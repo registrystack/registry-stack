@@ -1540,16 +1540,14 @@ async fn applied_clock_recompute_replays_for_a_day_across_directory_changes() {
     );
 }
 #[tokio::test]
-async fn activation_refuses_rebinding_a_producer_with_open_requests() {
+async fn rebinding_a_producer_blocks_its_open_requests() {
     let f = Fixture::new(project_value(false, false)).await;
     f.create("open").await;
     let mut active = f.project.clone();
     active.trusted_producers[0].subject = "replacement".into();
-    let conflicts = stranded_pinned_work(&f.store, &active, &[]).await.unwrap();
-    assert!(!conflicts.is_empty());
-    assert!(conflicts
-        .iter()
-        .any(|c| c.reason.contains("bound producer")));
+    let open_work = f.store.open_work(&active, &[], &[]).await.unwrap();
+    assert_eq!(open_work.reviews.blocked, 1);
+    assert!(open_work.reviews.blocked_by[0].reasons[0].contains("producer notice-service"));
 }
 
 #[tokio::test]

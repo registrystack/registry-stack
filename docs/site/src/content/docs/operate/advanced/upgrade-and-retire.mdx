@@ -93,7 +93,8 @@ later Casework: its resubmissions start at the first stage.
 Update the Casework producer pin and any authored initiator mapping, then
 recheck and package with the target release. Follow the Casework release notes
 for its retained-state requirements before restarting the paired runtimes and
-clients on the same release.
+clients on the same release. A review returned for changes before a release that
+changes policy digests restarts at the first stage when it is resubmitted.
 
 {/* Evidence: crates/registry-breg/src/review_store.rs, review_initiator_upgrade_required;
     crates/registry-breg/tests/support/review_go_live.rs, upgrade_preserves_terminal_status_for_a_previous_named_initiator;
@@ -992,9 +993,8 @@ are unchanged. These commands now refuse a known reviewer profile that cannot re
 review-context field. Grant the approved fields to that profile or change the BReg review context.
 Then rebuild the BReg package and pair again. A Casework-only schema change still fails its pinned
 digest. Check, test, and package the successor, then plan and apply with its new pin and
-confirm status. If the plan reports `casework.activation.stranded-work` for an earlier initiator
-claim, keep the previous compatible deployment and follow
-[the retained review procedure](../../casework/#refuse-a-package-that-strands-pinned-work).
+confirm status. If the plan reports blocked reviews, for example for an earlier initiator claim, see
+[Resolve blocked open work](../../casework/#resolve-blocked-open-work).
 Rerun Casework JSON report producers with the matching tools and update their consumers,
 including `rstack dev facts`. See [Plan, apply, and serve Casework](../../casework/#plan-apply-and-serve).
 
@@ -1033,7 +1033,7 @@ and apply local acceptance before use. Follow [Configure Registry Discovery](../
     crates/registry-breg/src/postgres/read.rs, attach_strong_etag();
     crates/registry-breg/tests/package_change_plan.rs, display_only_successor_is_not_an_empty_rebuild;
     crates/registry-breg/tests/postgres_statistics_http.rs;
-    products/casework/CHANGELOG.md, Unreleased; crates/registry-casework/src/pinned_work.rs;
+    products/casework/CHANGELOG.md, Unreleased; crates/registry-casework/src/open_work.rs;
     products/coordinator/CHANGELOG.md, Unreleased;
     products/evidence/OPERATOR-CONTRACT.md, Upgrade runtime and codelist headers from v0.52.0;
     crates/registry-evidence/src/bundle.rs; products/discovery/README.md;

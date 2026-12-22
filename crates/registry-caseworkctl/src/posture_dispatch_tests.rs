@@ -56,6 +56,16 @@ fn public_commands_resolve_posture_at_dispatch() {
         &["status", "--runtime-config", "/unused/runtime.yaml"],
         &["apply", "--runtime-config", "/unused/runtime.yaml"],
         &[
+            "review-recovery",
+            "cancel-review",
+            "--runtime-config",
+            "/unused/runtime.yaml",
+            "--request-id",
+            "00000000-0000-4000-8000-000000000000",
+            "--operator-reference",
+            "OPS-1042",
+        ],
+        &[
             "provision",
             "--runtime-config",
             "/unused/runtime.yaml",

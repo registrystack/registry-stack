@@ -153,9 +153,8 @@ fn model_visible_context(mut response: Value) -> Result<Value, ProviderFailure> 
         .get_mut("value")
         .and_then(Value::as_object_mut)
         .ok_or_else(|| static_casework_failure(CaseworkFailureClass::Protocol))?;
-    if context.remove("policyClosure").is_none() {
-        return Err(static_casework_failure(CaseworkFailureClass::Protocol));
-    }
+    // Absent on a settled review whose policy Casework can no longer run.
+    context.remove("policyClosure");
     Ok(response)
 }
 

@@ -6,7 +6,7 @@
 //! `caseworkctl plan` reads what an activation would do in a read-only
 //! transaction. `caseworkctl apply` runs, in one transaction under the
 //! migration lock, the ledger checks, the pending schema migrations, the
-//! pinned-work check, source binding generation registration, task template
+//! open-work count, source binding generation registration, task template
 //! activation, the ledger row, and, when the runtime connects as its own
 //! role, the grants that keep that role from writing the ledger. Startup only
 //! reads the ledger and refuses a database whose active package is not the
@@ -28,10 +28,10 @@ use tokio_postgres::{GenericClient, Transaction};
 use uuid::Uuid;
 
 use crate::audit::AuditOutcome;
-use crate::pinned_work::{compare_pinned_work, PinnedWorkVerdict, StrandedWork};
+use crate::open_work::{open_work_in, CurrentConfiguration, OpenWork};
 use crate::store::{
-    migrate_in, pending_migration_refusals, pinned_work_inventory_in, refuse_unsupported_schema,
-    BASELINE_SCHEMA_VERSION, MIGRATIONS, MIGRATION_LOCK_KEY, SUPPORTED_SCHEMA_VERSION,
+    migrate_in, pending_migration_refusals, refuse_unsupported_schema, BASELINE_SCHEMA_VERSION,
+    MIGRATIONS, MIGRATION_LOCK_KEY, SUPPORTED_SCHEMA_VERSION,
 };
 use crate::{PostgresStore, StoreError};
 
@@ -91,13 +91,14 @@ const MAX_TASK_TEMPLATE_BYTES: usize = 65536;
 const EFFECTS_SCHEMA_VERSION: i64 = BASELINE_SCHEMA_VERSION;
 
 /// The audit profile an operator's activation is recorded under.
-const OPERATOR_PROFILE: &str = "system:operator";
+pub(crate) const OPERATOR_PROFILE: &str = "system:operator";
 
 /// The audit event of one package activation.
 const ACTIVATION_EVENT: &str = "casework.package-activated";
 
-/// The keyed-hash class of an operator reference, scoped by activation id.
-const OPERATOR_REFERENCE_HASH_CLASS: &str = "casework-operator-reference-v1";
+/// The keyed-hash class of an operator reference, scoped by the id of the
+/// activation or the review it is recorded with.
+pub(crate) const OPERATOR_REFERENCE_HASH_CLASS: &str = "casework-operator-reference-v1";
 
 const REFUSAL_PREFIX: &str = "casework.activation";
 
@@ -115,6 +116,17 @@ pub struct ActivationCandidate<'a> {
     pub project: &'a CaseworkProject,
     /// The read-only context providers built from the package and runtime bindings.
     pub providers: &'a [&'a dyn ReviewContextProvider],
+    /// The completion destinations the runtime configuration names.
+    pub completion_destinations: &'a [String],
+}
+
+impl ActivationCandidate<'_> {
+    pub(crate) fn configuration(&self) -> CurrentConfiguration<'_> {
+        CurrentConfiguration {
+            project: self.project,
+            providers: self.providers.to_vec(),
+        }
+    }
 }
 
 /// Operator-supplied references an activation records.
@@ -123,6 +135,9 @@ pub struct ApplyRequest {
     /// Stored and audited only as a keyed hash scoped by the activation id.
     pub operator_reference: Option<String>,
     pub backup_references: Vec<String>,
+    /// How many blocked items of open work the operator accepts, as `plan`
+    /// counted them.
+    pub accept_blocked: u64,
 }
 
 /// Validate one `--operator-reference` value.
@@ -165,17 +180,6 @@ impl ApplyRequest {
     }
 }
 
-/// The pinned-work verdict an activation reaches.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[cfg_attr(feature = "schema", schemars(extend("additionalProperties" = false)))]
-#[serde(rename_all = "camelCase")]
-pub struct PinnedWorkEffect {
-    /// `clear`, `acknowledged`, or `refused`.
-    pub verdict: &'static str,
-    pub stranded: Vec<StrandedWork>,
-}
-
 /// What an activation does to one task template version.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -208,7 +212,8 @@ pub struct TaskTemplateEffect {
 #[cfg_attr(feature = "schema", schemars(extend("additionalProperties" = false)))]
 #[serde(rename_all = "camelCase")]
 pub struct ActivationEffects {
-    pub pinned_work: PinnedWorkEffect,
+    /// The open work this package lets continue, and what it blocks.
+    pub open_work: OpenWork,
     pub task_templates: Vec<TaskTemplateEffect>,
 }
 
@@ -471,6 +476,17 @@ pub enum ActivationError {
     Store(#[from] StoreError),
     #[error("{}", describe_refusals(.0))]
     Refused(Vec<ActivationRefusal>),
+    /// The package would block more open work than the operator accepted.
+    /// Nothing was changed.
+    #[error(
+        "this package would block {} item(s) of open work and --accept-blocked accepts {accepted}, so nothing was changed. {}",
+        .open_work.blocked(),
+        describe_blocked(.open_work)
+    )]
+    OpenWorkBlocked {
+        open_work: Box<OpenWork>,
+        accepted: u64,
+    },
     /// The activation committed, but the audit destination did not accept
     /// its response entry.
     #[error(
@@ -480,6 +496,15 @@ pub enum ActivationError {
         activation_id: Uuid,
         package_digest: String,
     },
+}
+
+fn describe_blocked(open_work: &OpenWork) -> String {
+    open_work
+        .blocked_groups()
+        .into_iter()
+        .map(|group| group.blocked)
+        .collect::<Vec<_>>()
+        .join(". ")
 }
 
 fn describe_refusals(refusals: &[ActivationRefusal]) -> String {
@@ -626,18 +651,14 @@ impl PostgresStore {
                         },
                     );
                 }
-                if applied.effects.pinned_work.verdict == "acknowledged" {
-                    tracing::warn!(
-                        stranded = %crate::describe_stranded_work(&applied.effects.pinned_work.stranded),
-                        "activated an acknowledged Casework policy package that strands pinned work"
-                    );
-                }
                 Ok(applied)
             }
             Err(error) => {
                 drop(transaction);
                 let outcome = match &error {
-                    ActivationError::Refused(_) => AuditOutcome::Refused,
+                    ActivationError::Refused(_) | ActivationError::OpenWorkBlocked { .. } => {
+                        AuditOutcome::Refused
+                    }
                     ActivationError::Store(_) | ActivationError::AppliedUnaudited { .. } => {
                         AuditOutcome::Failed
                     }
@@ -797,6 +818,9 @@ async fn apply_in(
     if !before.refusals.is_empty() {
         return Err(ActivationError::Refused(before.refusals));
     }
+    if let Some(effects) = &before.effects {
+        refuse_unaccepted_blocks(&effects.open_work, request.accept_blocked)?;
+    }
     let schema_versions_applied = match migrate_in(transaction).await {
         Ok(versions) => versions,
         Err(error) if migration_refusal_code(&error).is_some() => {
@@ -812,6 +836,7 @@ async fn apply_in(
     if !refusals.is_empty() {
         return Err(ActivationError::Refused(refusals));
     }
+    refuse_unaccepted_blocks(&effects.open_work, request.accept_blocked)?;
     crate::task_grants::activate_task_templates_in(
         transaction,
         audit,
@@ -877,6 +902,18 @@ async fn apply_in(
         activation,
         schema_versions_applied,
         effects,
+    })
+}
+
+/// Refuse an apply that would block more open work than the operator read in
+/// the plan. Fewer is fine: the work moved on meanwhile.
+fn refuse_unaccepted_blocks(open_work: &OpenWork, accepted: u64) -> Result<(), ActivationError> {
+    if open_work.blocked() <= accepted {
+        return Ok(());
+    }
+    Err(ActivationError::OpenWorkBlocked {
+        open_work: Box::new(open_work.clone()),
+        accepted,
     })
 }
 
@@ -1000,8 +1037,8 @@ async fn analyze(
     })
 }
 
-/// The effects of the first activation of an empty database: nothing is
-/// pinned, every source generation is recorded, and every template is added.
+/// The effects of the first activation of an empty database: no work is
+/// open, every source generation is recorded, and every template is added.
 fn empty_database_effects(
     candidate: &ActivationCandidate<'_>,
     refusals: &mut Vec<ActivationRefusal>,
@@ -1018,34 +1055,24 @@ fn empty_database_effects(
         }
     }
     ActivationEffects {
-        pinned_work: PinnedWorkEffect {
-            verdict: "clear",
-            stranded: Vec::new(),
-        },
+        open_work: OpenWork::default(),
         task_templates,
     }
 }
 
-/// Read the pinned-work verdict, source generation changes, and task
+/// Read what happens to open work, source generation changes, and task
 /// template changes against a schema at least [`EFFECTS_SCHEMA_VERSION`].
 async fn evaluate_effects(
     transaction: &Transaction<'_>,
     candidate: &ActivationCandidate<'_>,
 ) -> Result<(ActivationEffects, Vec<ActivationRefusal>), StoreError> {
     let mut refusals = Vec::new();
-    let inventory = pinned_work_inventory_in(transaction).await?;
-    let stranded = compare_pinned_work(candidate.project, candidate.providers, &inventory);
-    let verdict = match crate::pinned_work_verdict(&stranded, candidate.package_digest) {
-        PinnedWorkVerdict::Clear => "clear",
-        PinnedWorkVerdict::Refused => {
-            refusals.push(ActivationRefusal::new(
-                "stranded-work",
-                "casework.yaml:/reviewPolicies",
-                crate::stranded_work_refusal(&stranded, candidate.package_digest),
-            ));
-            "refused"
-        }
-    };
+    let open_work = open_work_in(
+        transaction,
+        &candidate.configuration(),
+        candidate.completion_destinations,
+    )
+    .await?;
     let mut task_templates = Vec::new();
     let mut configured = BTreeSet::new();
     let stored: BTreeMap<(String, String), (Value, bool)> = transaction
@@ -1102,7 +1129,7 @@ async fn evaluate_effects(
     }
     Ok((
         ActivationEffects {
-            pinned_work: PinnedWorkEffect { verdict, stranded },
+            open_work,
             task_templates,
         },
         refusals,
@@ -1146,7 +1173,7 @@ async fn relation_exists(transaction: &Transaction<'_>, name: &str) -> Result<bo
         .map_err(platform_error)
 }
 
-async fn latest_activation(
+pub(crate) async fn latest_activation(
     transaction: &Transaction<'_>,
 ) -> Result<Option<Activation>, StoreError> {
     platform_activation::active_activation(transaction, &activation_layout())
@@ -1320,7 +1347,7 @@ mod tests {
     /// not shown to need nothing. The plan names the unobserved role.
     #[test]
     fn an_unobserved_runtime_role_needs_a_person() {
-        use super::{unattended_reasons, ActivationEffects, Analysis, PinnedWorkEffect};
+        use super::{unattended_reasons, ActivationEffects, Analysis};
         use registry_platform_activation::{Activation, PlanKind, RoleMode};
         let analysis = |role_observed| Analysis {
             active: Some(Activation {
@@ -1341,10 +1368,7 @@ mod tests {
             schema_version: Some(1),
             pending_schema_versions: Vec::new(),
             effects: Some(ActivationEffects {
-                pinned_work: PinnedWorkEffect {
-                    verdict: "clear",
-                    stranded: Vec::new(),
-                },
+                open_work: crate::OpenWork::default(),
                 task_templates: Vec::new(),
             }),
             refusals: Vec::new(),
@@ -1438,6 +1462,7 @@ mod tests {
         ApplyRequest {
             operator_reference: operator.map(str::to_owned),
             backup_references: backups.iter().copied().map(str::to_owned).collect(),
+            accept_blocked: 0,
         }
     }
 

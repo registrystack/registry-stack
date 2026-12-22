@@ -137,11 +137,8 @@ impl CaseworkService {
                     )
                     .await?;
                 let anchor_record = &records[&request_id];
-                let profile = self.review_display_profile(
-                    &anchor_record.policy.context,
-                    source_profile,
-                    delegated.is_some(),
-                );
+                let profile =
+                    self.review_display_profile(anchor_record, source_profile, delegated.is_some());
                 observations.display(anchor_record, profile, true, true)?;
                 let current = self.store.review_task(actor, anchor).await?;
                 if staffing_position(&current) != *key
@@ -243,11 +240,8 @@ impl CaseworkService {
                 let record = records
                     .get(&task.request_id)
                     .ok_or(ReviewRuntimeError::Corrupt)?;
-                let profile = self.review_display_profile(
-                    &record.policy.context,
-                    source_profile,
-                    delegated.is_some(),
-                );
+                let profile =
+                    self.review_display_profile(record, source_profile, delegated.is_some());
                 let display_reference = match observations.display(record, profile, true, false) {
                     Ok(reference) => reference,
                     Err(ReviewRuntimeError::SourceProfileRequired) => {
@@ -434,7 +428,7 @@ impl CaseworkService {
                 .await?;
             self.preflight_review_record_source(
                 &record,
-                if matches!(record.policy.context, ReviewContextPolicy::Submitted) {
+                if record.submitted {
                     None
                 } else {
                     source_profile
@@ -450,7 +444,14 @@ impl CaseworkService {
         let mut client = self.store.client().await?;
         let tx = client.transaction().await?;
         let directory_revision = lock_staffing_directory(&tx).await?;
-        validate_caseload_set(&tx, actor, &request, &tasks).await?;
+        validate_caseload_set(
+            &self.store.current_configuration()?,
+            &tx,
+            actor,
+            &request,
+            &tasks,
+        )
+        .await?;
         let preview = ReviewCaseloadPreview {
             preview_id: Uuid::new_v4(),
             directory_revision,
@@ -485,7 +486,7 @@ impl CaseworkService {
             let record = self.store.review_request_for_task(task.task_id).await?;
             self.preflight_review_record_source(
                 &record,
-                if matches!(record.policy.context, ReviewContextPolicy::Submitted) {
+                if record.submitted {
                     None
                 } else {
                     source_profile
@@ -518,7 +519,14 @@ impl CaseworkService {
         if current_directory != directory_revision {
             return Err(ReviewRuntimeError::RevisionConflict);
         }
-        validate_caseload_set(&tx, actor, &movement, &tasks).await?;
+        validate_caseload_set(
+            &self.store.current_configuration()?,
+            &tx,
+            actor,
+            &movement,
+            &tasks,
+        )
+        .await?;
         let now = Utc::now();
         let mut moved = Vec::new();
         for task in &tasks {
@@ -630,6 +638,7 @@ async fn ensure_supervisor_staffs_holder(
     }
 }
 async fn validate_caseload_set(
+    configuration: &CurrentConfiguration<'_>,
     tx: &Transaction<'_>,
     actor: &ActorContext,
     movement: &ReviewCaseloadMoveRequest,
@@ -668,31 +677,14 @@ async fn validate_caseload_set(
             return Err(ReviewRuntimeError::RevisionConflict);
         }
         ensure_actor_serves_review_queue(tx, actor, &queue).await?;
+        record.ensure_continues(configuration)?;
         let stage = record
             .policy
+            .closure()?
             .stages
             .get(usize::from(stage_index))
             .ok_or(ReviewRuntimeError::Corrupt)?;
-        let membership_kinds = record
-            .policy
-            .dependencies
-            .access_profiles
-            .iter()
-            .filter(|profile| stage.deciding_profiles.contains(&profile.id))
-            .filter_map(|profile| match profile.acts_as {
-                CaseworkActsAs::Staff => Some("staff".to_owned()),
-                CaseworkActsAs::Supervisor => Some("supervisor".to_owned()),
-                CaseworkActsAs::Administrator
-                | CaseworkActsAs::Requester
-                | CaseworkActsAs::Operator
-                | CaseworkActsAs::Recovery => None,
-            })
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect::<Vec<_>>();
-        if membership_kinds.is_empty() {
-            return Err(ReviewRuntimeError::Corrupt);
-        }
+        let membership_kinds = configuration.membership_kinds(&stage.deciding_profiles);
         // Absence can become active without a Directory write. Check after
         // acquiring task locks and refuse the named target rather than
         // silently redirecting an exact previewed move set.
@@ -755,7 +747,7 @@ impl CaseworkService {
         for record in &records {
             self.preflight_review_record_source(
                 record,
-                if matches!(record.policy.context, ReviewContextPolicy::Submitted) {
+                if record.submitted {
                     None
                 } else {
                     source_profile
@@ -775,6 +767,7 @@ impl CaseworkService {
             let row=tx.query_opt("SELECT t.request_id,t.revision FROM casework_review_tasks t JOIN casework_review_requests r ON r.request_id=t.request_id WHERE t.task_id=$1 AND t.state IN('open','claimed') AND r.lifecycle='reviewing' AND t.stage_index=r.active_stage_index FOR SHARE OF r,t",&[&task_id]).await?.ok_or(ReviewRuntimeError::NotFound)?;
             let request_id: Uuid = row.get(0);
             let record = load_request_by_id(&tx, request_id, false).await?;
+            record.ensure_continues(&self.store.current_configuration()?)?;
             let plans = calculate_review_clocks(&tx, &record, task_id).await?;
             let subject_due:Option<DateTime<Utc>>=tx.query_one("SELECT min(due_at) FROM casework_review_clock_occurrences WHERE request_id=$1 AND scope='subject' AND state='running'",&[&request_id]).await?.get(0);
             let deadline_at = plans.iter().map(|p| p.due_at).chain(subject_due).min();
@@ -823,7 +816,7 @@ impl CaseworkService {
             let record = self.store.review_request_for_task(task.task_id).await?;
             self.preflight_review_record_source(
                 &record,
-                if matches!(record.policy.context, ReviewContextPolicy::Submitted) {
+                if record.submitted {
                     None
                 } else {
                     source_profile
@@ -916,12 +909,9 @@ async fn calculate_review_clocks(
             .calendar
             .as_ref()
             .ok_or(ReviewRuntimeError::Corrupt)?;
-        if !record
-            .policy
-            .dependencies
-            .clocks
-            .contains(&definition.clock)
-            || !record.policy.dependencies.calendars.contains(calendar)
+        let dependencies = &record.policy.closure()?.dependencies;
+        if !dependencies.clocks.contains(&definition.clock)
+            || !dependencies.calendars.contains(calendar)
         {
             return Err(ReviewRuntimeError::Corrupt);
         }

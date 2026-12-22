@@ -981,55 +981,6 @@ impl ReviewPolicy {
         out
     }
 
-    fn digest_with(
-        &self,
-        dependencies: &crate::ReviewPolicyDependencies,
-    ) -> Result<ReviewPolicyDigest, ReviewPolicyError> {
-        self.check()?;
-        let mut policy = self.clone();
-        // Authored presentation stays in the immutable closure and package, but
-        // does not change the behavioral identity used for request admission.
-        policy.label = None;
-        for stage in &mut policy.stages {
-            stage.label = None;
-        }
-        for outcome in &mut policy.outcomes {
-            outcome.label.clear();
-        }
-        for rule in &mut policy.routing {
-            rule.label = None;
-            rule.because.clear();
-        }
-        let mut dependencies = dependencies.clone();
-        for queue in &mut dependencies.queues {
-            queue.label.clear();
-        }
-        for team in &mut dependencies.teams {
-            team.label.clear();
-        }
-        for template in &mut dependencies.task_templates {
-            template.label.clear();
-        }
-        for clock in &mut dependencies.clocks {
-            if let ClockPolicy::Stage { steps, .. } = clock {
-                for step in steps {
-                    step.because.clear();
-                }
-            }
-        }
-        for profile in &mut dependencies.access_profiles {
-            profile.label = None;
-            profile.description = None;
-        }
-        if let Some(provider) = &mut dependencies.context_provider {
-            provider.description = None;
-        }
-        let value = json!({"schema":"registry-casework-review-policy/v1","policy":policy,"dependencies":dependencies});
-        let bytes = registry_platform_canonical_json::canonicalize_json(&value)
-            .map_err(|_| ReviewPolicyError::Canonical)?;
-        Ok(ContentDigest::for_bytes(&bytes))
-    }
-
     pub fn compile(
         &self,
         project: &crate::CaseworkProject,
@@ -1062,13 +1013,24 @@ impl ReviewPolicy {
         &self,
         dependencies: crate::ReviewPolicyDependencies,
     ) -> Result<ReviewPolicyClosure, ReviewPolicyError> {
-        let snapshot = ReviewPolicyClosure {
+        self.closure_in(ReviewPolicyClosureFormat::CURRENT, dependencies)
+    }
+
+    fn closure_in(
+        &self,
+        format: ReviewPolicyClosureFormat,
+        dependencies: crate::ReviewPolicyDependencies,
+    ) -> Result<ReviewPolicyClosure, ReviewPolicyError> {
+        self.check()?;
+        let mut snapshot = ReviewPolicyClosure {
+            format,
             resubmission: self.resubmission,
             correctable: self.correctable.clone(),
             identity: ReviewPolicyIdentity {
                 id: self.id.clone(),
                 version: self.version.clone(),
-                digest: self.digest_with(&dependencies)?,
+                // Replaced below. The digest never covers itself.
+                digest: ContentDigest::for_bytes(&[]),
             },
             dependencies,
             label: self.label.clone(),
@@ -1082,8 +1044,165 @@ impl ReviewPolicy {
             result_schema: self.result_schema.clone(),
             outcomes: self.outcomes.clone(),
         };
-        snapshot.check_encoding_bound()?;
+        let document = serde_json::to_value(&snapshot).map_err(|_| ReviewPolicyError::Canonical)?;
+        check_encoding_bound(&document)?;
+        snapshot.identity.digest = closure_digest(format, &document)?;
         Ok(snapshot)
+    }
+}
+
+/// The form a review policy closure is stored in, named inside the closure.
+///
+/// This is the one list of forms this release reads. A change that adds a
+/// member, or changes what one means, adds a variant here and moves
+/// [`Self::CURRENT`] to it. Earlier variants stay, because an open review keeps
+/// the closure it was accepted under. A review whose closure names a form
+/// outside this list is blocked, never read as one of these.
+///
+/// Casework lists, shows and cancels even a review it cannot run by reading
+/// `identity`, `stages`, `outcomes`, `context` and `retention` from the stored
+/// document, so a new form keeps those members where they are.
+///
+/// The name also heads the digest preimage, so a closure cannot be relabelled
+/// as another form without changing its digest.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum ReviewPolicyClosureFormat {
+    /// Closures that carry no `format` member.
+    #[default]
+    #[serde(rename = "registry-casework-review-policy/v1")]
+    V1,
+    /// Holds only the queues, teams and access profiles the policy uses, and
+    /// no work list settings.
+    #[serde(rename = "registry-casework-review-policy/v2")]
+    V2,
+}
+
+impl ReviewPolicyClosureFormat {
+    /// The form new closures are written in.
+    pub const CURRENT: Self = Self::V2;
+
+    fn is_unnamed(&self) -> bool {
+        *self == Self::V1
+    }
+}
+
+/// Why a stored review policy closure cannot be used. The review that holds it
+/// is blocked. No other review is affected.
+#[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
+pub enum StoredClosureError {
+    #[error("its stored policy uses the format {0}, which this release does not read")]
+    UnknownFormat(String),
+    #[error("its stored policy holds something this release does not read: {0}")]
+    Unreadable(String),
+    #[error("its stored policy does not match the digest it was accepted under")]
+    DigestMismatch,
+}
+
+/// The digest of a closure, taken over the JSON document itself.
+///
+/// No member passes through this release's types, so a document stored by
+/// another release keeps the digest it was accepted under. PostgreSQL `jsonb`
+/// keeps neither key order nor number spelling. The canonical encoding fixes
+/// both, so the stored document and the one that was frozen encode alike.
+///
+/// Presentation text stays in the closure but does not change the identity a
+/// request is accepted under, so it is cleared here.
+fn closure_digest(
+    format: ReviewPolicyClosureFormat,
+    document: &Value,
+) -> Result<ReviewPolicyDigest, ReviewPolicyError> {
+    let mut policy = document
+        .as_object()
+        .cloned()
+        .ok_or(ReviewPolicyError::Canonical)?;
+    policy.remove("format");
+    let mut dependencies = policy
+        .remove("dependencies")
+        .ok_or(ReviewPolicyError::Canonical)?;
+    let mut identity = policy
+        .remove("identity")
+        .ok_or(ReviewPolicyError::Canonical)?;
+    for member in ["id", "version"] {
+        policy.insert(member.to_owned(), identity[member].take());
+    }
+    policy.remove("label");
+    let mut policy = Value::Object(policy);
+    for stage in objects(&mut policy, "stages") {
+        stage.remove("label");
+    }
+    for outcome in objects(&mut policy, "outcomes") {
+        clear_text(outcome, "label");
+    }
+    for rule in objects(&mut policy, "routing") {
+        rule.remove("label");
+        clear_text(rule, "because");
+    }
+    for named in ["queues", "teams", "taskTemplates"] {
+        for item in objects(&mut dependencies, named) {
+            clear_text(item, "label");
+        }
+    }
+    for clock in objects(&mut dependencies, "clocks") {
+        if let Some(steps) = clock.get_mut("steps").and_then(Value::as_array_mut) {
+            for step in steps.iter_mut().filter_map(Value::as_object_mut) {
+                clear_text(step, "because");
+            }
+        }
+    }
+    for profile in objects(&mut dependencies, "accessProfiles") {
+        profile.remove("label");
+        profile.remove("description");
+    }
+    if let Some(provider) = dependencies
+        .get_mut("contextProvider")
+        .and_then(Value::as_object_mut)
+    {
+        provider.remove("description");
+    }
+    let value = json!({"schema":format,"policy":policy,"dependencies":dependencies});
+    let bytes = registry_platform_canonical_json::canonicalize_json(&value)
+        .map_err(|_| ReviewPolicyError::Canonical)?;
+    Ok(ContentDigest::for_bytes(&bytes))
+}
+
+fn objects<'a>(
+    parent: &'a mut Value,
+    member: &str,
+) -> impl Iterator<Item = &'a mut serde_json::Map<String, Value>> {
+    parent
+        .get_mut(member)
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_object_mut)
+}
+
+/// Empty a text member that is always written, keeping it present.
+fn clear_text(object: &mut serde_json::Map<String, Value>, member: &str) {
+    if let Some(text) = object.get_mut(member) {
+        *text = Value::String(String::new());
+    }
+}
+
+fn check_encoding_bound(document: &Value) -> Result<(), ReviewPolicyError> {
+    let bytes = registry_platform_canonical_json::canonicalize_json(document)
+        .map_err(|_| ReviewPolicyError::Canonical)?;
+    if bytes.len() > MAXIMUM_REVIEW_POLICY_CLOSURE_BYTES {
+        return Err(ReviewPolicyError::ClosureSize);
+    }
+    Ok(())
+}
+
+/// What a reader error says about the closure, without quoting any value the
+/// closure holds.
+fn unreadable_detail(error: &serde_json::Error) -> String {
+    let text = error.to_string();
+    let detail = text.split(", expected").next().unwrap_or_default();
+    if detail.starts_with("unknown field `") || detail.starts_with("missing field `") {
+        detail.chars().take(160).collect()
+    } else {
+        "a value it cannot interpret".to_owned()
     }
 }
 
@@ -1102,6 +1221,9 @@ pub struct ReviewPolicyIdentity {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ReviewPolicyClosure {
+    /// The form this closure is stored in. Absent names the first form.
+    #[serde(default, skip_serializing_if = "ReviewPolicyClosureFormat::is_unnamed")]
+    pub format: ReviewPolicyClosureFormat,
     #[serde(default, skip_serializing_if = "ReviewResubmissionPolicy::is_default")]
     pub resubmission: ReviewResubmissionPolicy,
     /// Inputs whose correction alone lets a resumed review carry the earlier
@@ -1144,27 +1266,47 @@ impl ReviewPolicyClosure {
         }
     }
 
+    /// Read a closure exactly as it is stored.
+    ///
+    /// The digest is taken over the document, and the document is read
+    /// strictly. A member this release does not know could be a control such
+    /// as `excludeInitiator`, so it is refused and never ignored.
+    pub fn from_stored(document: &Value) -> Result<Self, StoredClosureError> {
+        if let Some(format) = document.get("format") {
+            if serde_json::from_value::<ReviewPolicyClosureFormat>(format.clone()).is_err() {
+                let name: String = format
+                    .as_str()
+                    .unwrap_or("without a name")
+                    .chars()
+                    .filter(|character| !character.is_control())
+                    .take(128)
+                    .collect();
+                return Err(StoredClosureError::UnknownFormat(name));
+            }
+        }
+        let closure: Self = serde_json::from_value(document.clone())
+            .map_err(|error| StoredClosureError::Unreadable(unreadable_detail(&error)))?;
+        check_encoding_bound(document)
+            .map_err(|error| StoredClosureError::Unreadable(error.to_string()))?;
+        match closure_digest(closure.format, document) {
+            Ok(digest) if digest == closure.identity.digest => Ok(closure),
+            _ => Err(StoredClosureError::DigestMismatch),
+        }
+    }
+
+    /// Verify a closure this process holds as a value, such as one a service
+    /// answered. A stored closure is read with [`Self::from_stored`] instead.
     pub fn verify(&self) -> Result<(), ReviewPolicyError> {
-        self.check_encoding_bound()?;
-        let policy = self.as_policy();
-        if policy.digest_with(&self.dependencies)? != self.identity.digest {
+        let document = serde_json::to_value(self).map_err(|_| ReviewPolicyError::Canonical)?;
+        check_encoding_bound(&document)?;
+        self.as_policy().check()?;
+        if closure_digest(self.format, &document)? != self.identity.digest {
             return Err(ReviewPolicyError::DigestMismatch);
         }
         Ok(())
     }
 
-    fn check_encoding_bound(&self) -> Result<(), ReviewPolicyError> {
-        let value = serde_json::to_value(self).map_err(|_| ReviewPolicyError::Canonical)?;
-        let bytes = registry_platform_canonical_json::canonicalize_json(&value)
-            .map_err(|_| ReviewPolicyError::Canonical)?;
-        if bytes.len() > MAXIMUM_REVIEW_POLICY_CLOSURE_BYTES {
-            return Err(ReviewPolicyError::ClosureSize);
-        }
-        Ok(())
-    }
-
     pub fn validate_display(&self, display: &Value) -> Result<(), ReviewDecisionValidationError> {
-        self.verify()?;
         validate_display(&self.display_schema, display)?;
         Ok(())
     }
@@ -1173,7 +1315,6 @@ impl ReviewPolicyClosure {
         &self,
         constraints: &Value,
     ) -> Result<(), ReviewDecisionValidationError> {
-        self.verify()?;
         validate_result_constraints(self.result_schema.as_ref(), constraints)?;
         Ok(())
     }
@@ -1186,7 +1327,6 @@ impl ReviewPolicyClosure {
         result: Option<&Value>,
         constraints: Option<&Value>,
     ) -> Result<(), ReviewDecisionValidationError> {
-        self.verify()?;
         let outcome_policy = self
             .outcomes
             .iter()
@@ -1376,6 +1516,7 @@ pub struct ReviewTask {
     #[cfg_attr(feature = "schema", schemars(with = "String"))]
     pub title: Option<String>,
     pub deadline_at: Option<DateTime<Utc>>,
+    /// When this task was opened.
     pub created_at: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_reference: Option<String>,
@@ -1618,7 +1759,11 @@ pub struct ReviewTaskContext {
     #[cfg_attr(feature = "schema", schemars(with = "String"))]
     pub title: Option<String>,
     pub policy: PolicyBinding,
-    pub policy_closure: ReviewPolicyClosure,
+    /// The frozen policy. Absent only for a settled review whose policy this
+    /// release cannot read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(with = "ReviewPolicyClosure"))]
+    pub policy_closure: Option<ReviewPolicyClosure>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result_constraints: Option<Value>,
     pub context: ReviewTaskContextData,
@@ -2064,7 +2209,6 @@ impl ReviewProgress {
         result_constraints: Option<Value>,
         policy: &ReviewPolicyClosure,
     ) -> Result<Self, ReviewDecisionValidationError> {
-        policy.verify()?;
         if let Some(constraints) = &result_constraints {
             policy.validate_result_constraints(constraints)?;
         }
@@ -2119,7 +2263,6 @@ pub fn record_review_decision(
     decision: Decision,
 ) -> Result<ReviewTransition, ReviewDecisionError> {
     check_task_holder(&task.state, &decision.reviewer)?;
-    policy.verify()?;
     if progress.settlement.is_some() {
         return Err(ReviewDecisionError::AlreadySettled);
     }
@@ -4914,13 +5057,12 @@ mod tests {
         let decoded: ReviewStagePolicy = serde_json::from_value(encoded).unwrap();
         assert_eq!(decoded.asks, Some(ReviewStageAsksPolicy::default()));
 
-        let defaults = crate::ReviewPolicyDependencies::default();
-        let plain_digest = plain.digest_with(&defaults).unwrap();
-        assert_ne!(plain_digest, asking.digest_with(&defaults).unwrap());
+        let plain_digest = digest_of(&plain);
+        assert_ne!(plain_digest, digest_of(&asking));
         // The same policy without the member decodes and digests as before.
         let without: ReviewPolicy =
             serde_json::from_value(serde_json::to_value(&plain).unwrap()).unwrap();
-        assert_eq!(plain_digest, without.digest_with(&defaults).unwrap());
+        assert_eq!(plain_digest, digest_of(&without));
     }
 
     #[test]
@@ -4932,14 +5074,52 @@ mod tests {
         assert!(refused.is_err());
     }
 
+    fn digest_of(policy: &ReviewPolicy) -> ReviewPolicyDigest {
+        policy
+            .closure_with(crate::ReviewPolicyDependencies::default())
+            .unwrap()
+            .identity
+            .digest
+    }
+
+    #[test]
+    fn a_stored_closure_is_verified_over_its_document_and_not_over_these_types() {
+        // Another release may write a member this one leaves out when it holds
+        // the default. Reading it through these types would lose the member
+        // and with it the digest the review was accepted under.
+        let closure = approval_policy(vec![stage("review", 1)])
+            .closure_with(crate::ReviewPolicyDependencies::default())
+            .unwrap();
+        let mut document = serde_json::to_value(&closure).unwrap();
+        assert!(document.get("correctable").is_none());
+        document["correctable"] = json!([]);
+        assert_eq!(
+            ReviewPolicyClosure::from_stored(&document),
+            Err(StoredClosureError::DigestMismatch),
+            "the document was changed after it was frozen"
+        );
+        document["identity"]["digest"] = json!(closure_digest(closure.format, &document).unwrap());
+        let read = ReviewPolicyClosure::from_stored(&document).unwrap();
+        assert_eq!(read.stages, closure.stages);
+        assert_eq!(read.verify(), Err(ReviewPolicyError::DigestMismatch));
+    }
+
     #[test]
     fn a_policy_without_optional_keys_keeps_its_digest() {
         // Pinned before `correctable` existed: an absent optional key must
         // leave every existing policy digest unchanged.
         let policy = approval_policy(vec![stage("review", 1)]);
-        let dependencies = crate::ReviewPolicyDependencies::default();
+        let first_form = policy
+            .closure_in(
+                ReviewPolicyClosureFormat::V1,
+                crate::ReviewPolicyDependencies {
+                    inbox: Some(crate::InboxPolicy::default()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
         assert_eq!(
-            policy.digest_with(&dependencies).unwrap().as_str(),
+            first_form.identity.digest.as_str(),
             "sha256:bfe441357262bb1bc769a1cfbe2048b2410042e721e2d41cfc4332a8aa1cad78"
         );
     }
@@ -4948,7 +5128,7 @@ mod tests {
     fn correctable_inputs_bind_the_policy_and_reach_the_closure() {
         let original = approval_policy(vec![stage("technical", 1), stage("authority", 1)]);
         let dependencies = crate::ReviewPolicyDependencies::default();
-        let original_digest = original.digest_with(&dependencies).unwrap();
+        let original_digest = digest_of(&original);
         let mut configured = serde_json::to_value(&original).unwrap();
         assert!(configured.get("correctable").is_none());
         configured["resubmission"] = json!("resume-at-returning-stage");
@@ -4959,11 +5139,11 @@ mod tests {
         let mut resume_only = policy.clone();
         resume_only.correctable.clear();
         assert_ne!(
-            policy.digest_with(&dependencies).unwrap(),
-            resume_only.digest_with(&dependencies).unwrap(),
+            digest_of(&policy),
+            digest_of(&resume_only),
             "the correctable list is part of the reviewed policy"
         );
-        assert_ne!(policy.digest_with(&dependencies).unwrap(), original_digest);
+        assert_ne!(digest_of(&policy), original_digest);
         let closure = policy.closure_with(dependencies.clone()).unwrap();
         assert_eq!(closure.correctable, ["place-of-birth", "child-name"]);
         assert_eq!(closure.as_policy(), policy);
@@ -4971,8 +5151,8 @@ mod tests {
         empty["correctable"] = json!([]);
         let empty: ReviewPolicy = serde_json::from_value(empty).unwrap();
         assert_eq!(
-            empty.digest_with(&dependencies).unwrap(),
-            resume_only.digest_with(&dependencies).unwrap(),
+            digest_of(&empty),
+            digest_of(&resume_only),
             "an empty list is the same policy as an absent one"
         );
     }
@@ -5041,8 +5221,7 @@ mod tests {
     fn ask_timing_options_and_resubmission_round_trip_without_changing_defaults() {
         let original = approval_policy(vec![stage("review", 1)]);
         let original_bytes = serde_json::to_value(&original).unwrap();
-        let dependencies = crate::ReviewPolicyDependencies::default();
-        let original_digest = original.digest_with(&dependencies).unwrap();
+        let original_digest = digest_of(&original);
         let mut configured = original_bytes.clone();
         configured["stages"][0]["asks"] = json!({
             "answerWithin": {"hours": 48},
@@ -5063,15 +5242,12 @@ mod tests {
             true
         );
         assert_eq!(encoded["resubmission"], "resume-at-returning-stage");
-        assert_ne!(policy.digest_with(&dependencies).unwrap(), original_digest);
+        assert_ne!(digest_of(&policy), original_digest);
         let mut defaults = original_bytes.clone();
         defaults["resubmission"] = json!("first-stage");
         let defaults: ReviewPolicy = serde_json::from_value(defaults).unwrap();
         assert_eq!(serde_json::to_value(&defaults).unwrap(), original_bytes);
-        assert_eq!(
-            defaults.digest_with(&dependencies).unwrap(),
-            original_digest
-        );
+        assert_eq!(digest_of(&defaults), original_digest);
         let asks: ReviewStageAsksPolicy = serde_json::from_value(json!({
             "pauseClocks": false,
             "onDue": "return-to-reviewer",
@@ -5094,10 +5270,7 @@ mod tests {
             serde_json::to_value(&explicit_false_asks).unwrap(),
             serde_json::to_value(&omitted_asks).unwrap()
         );
-        assert_eq!(
-            explicit_false_asks.digest_with(&dependencies).unwrap(),
-            omitted_asks.digest_with(&dependencies).unwrap()
-        );
+        assert_eq!(digest_of(&explicit_false_asks), digest_of(&omitted_asks));
     }
 
     #[test]

@@ -14,9 +14,9 @@ use axum::{extract::State, http::StatusCode, routing::post, Router};
 use chrono::{TimeDelta, Utc};
 use registry_casework::{
     claim_review_completion_for_test, dispatch_review_completions_once_for_test,
-    finish_review_completion_for_test, validate_retained_completion_destinations_for_test,
-    CaseworkService, CompletionBacklog, DatabaseConfig, PostgresStore, ReviewCreateOutcome,
-    ReviewResultRead, ReviewRuntimeError, ReviewTaskDecisionRequest, RuntimeError, StoreError,
+    finish_review_completion_for_test, CaseworkService, CompletionBacklog, DatabaseConfig,
+    PostgresStore, ReviewCreateOutcome, ReviewResultRead, ReviewRuntimeError,
+    ReviewTaskDecisionRequest, StoreError,
 };
 use registry_casework_core::*;
 use registry_platform_authcommon::FailedCheck;
@@ -30,6 +30,8 @@ use tracing_subscriber::fmt::MakeWriter;
 use uuid::Uuid;
 #[path = "support/ask_limit.rs"]
 mod ask_limit;
+#[path = "support/open_work.rs"]
+mod open_work;
 #[path = "support/schema_backup.rs"]
 mod schema_backup;
 #[path = "support/source_ask_answers.rs"]
@@ -537,68 +539,6 @@ fn request(subject_id: &str, requester_reference: &str) -> ReviewCreateRequest {
         result_constraints: None,
         first_submitted_at: None,
     }
-}
-
-fn pre_binding_policy_snapshot() -> ReviewPolicyClosure {
-    let project = project("1");
-    let mut snapshot = project
-        .compile_policy("registry-correction")
-        .expect("compile the current policy before modelling its old wire shape");
-    snapshot.dependencies.trusted_producers[0].trusted_initiator_principal_claim = None;
-
-    // Reproduce the policy's canonical behavioural digest after removing the
-    // field that did not exist when this retained closure was admitted. This
-    // bypasses current authoring validation only in the fixture; production
-    // reads still verify the stored closure normally.
-    let mut policy = project.review_policies[0].clone();
-    policy.label = None;
-    for stage in &mut policy.stages {
-        stage.label = None;
-    }
-    for outcome in &mut policy.outcomes {
-        outcome.label.clear();
-    }
-    for rule in &mut policy.routing {
-        rule.label = None;
-        rule.because.clear();
-    }
-    let mut dependencies = snapshot.dependencies.clone();
-    for queue in &mut dependencies.queues {
-        queue.label.clear();
-    }
-    for team in &mut dependencies.teams {
-        team.label.clear();
-    }
-    for template in &mut dependencies.task_templates {
-        template.label.clear();
-    }
-    for clock in &mut dependencies.clocks {
-        if let ClockPolicy::Stage { steps, .. } = clock {
-            for step in steps {
-                step.because.clear();
-            }
-        }
-    }
-    for profile in &mut dependencies.access_profiles {
-        profile.label = None;
-        profile.description = None;
-    }
-    if let Some(provider) = &mut dependencies.context_provider {
-        provider.description = None;
-    }
-    let value = json!({
-        "schema": "registry-casework-review-policy/v1",
-        "policy": policy,
-        "dependencies": dependencies,
-    });
-    snapshot.identity.digest = ContentDigest::for_bytes(
-        &registry_platform_canonical_json::canonicalize_json(&value)
-            .expect("canonicalize the old policy closure"),
-    );
-    snapshot
-        .verify()
-        .expect("the pre-binding stored closure has a valid canonical digest");
-    snapshot
 }
 
 fn bind_request(
@@ -1145,6 +1085,7 @@ async fn configured_completion_worker_retries_a_development_response() {
                 package_digest: package.digest(),
                 project: package.project(),
                 providers: &[],
+                completion_destinations: &[],
             },
             &registry_casework::ApplyRequest::default(),
         )
@@ -1718,49 +1659,20 @@ async fn completion_dispatcher_leases_one_at_a_time_and_fences_a_stale_owner() {
 }
 
 #[tokio::test]
-async fn retained_completion_work_requires_its_runtime_destination_until_drain() {
-    let fixture = fixture().await;
-    let request_id =
-        settle_review_for_completion(&fixture, "retained-completion-destination").await;
-    assert!(matches!(
-        validate_retained_completion_destinations_for_test(&fixture.store, &[]).await,
-        Err(RuntimeError::CompletionConfiguration)
-    ));
-    validate_retained_completion_destinations_for_test(&fixture.store, &["registry-completion"])
-        .await
-        .expect("the retained destination permits startup");
-    fixture
-        .database
-        .execute(
-            "UPDATE casework_review_completion_outbox
-                SET state='delivered',attempt=1,next_attempt_at=NULL,
-                    delivered_at=transaction_timestamp()
-              WHERE request_id=$1",
-            &[&request_id],
-        )
-        .await
-        .expect("drain retained completion work");
-    validate_retained_completion_destinations_for_test(&fixture.store, &[])
-        .await
-        .expect("a drained destination may be removed");
-}
-
-#[tokio::test]
-async fn completion_delivery_stops_at_its_window_and_never_sends_to_an_unconfigured_destination() {
+async fn completion_delivery_stops_at_its_window() {
     let fixture = fixture().await;
     let closed = settle_review_for_completion(&fixture, "closed-completion-window").await;
     let closing = settle_review_for_completion(&fixture, "closing-completion-window").await;
-    let orphaned = settle_review_for_completion(&fixture, "unconfigured-completion").await;
     fixture
         .database
         .execute(
             "UPDATE casework_review_completion_outbox
              SET next_attempt_at=transaction_timestamp()+interval '1 hour'
-             WHERE request_id IN ($1,$2)",
-            &[&closing, &orphaned],
+             WHERE request_id=$1",
+            &[&closing],
         )
         .await
-        .expect("hold the other completion deliveries back");
+        .expect("hold the other completion delivery back");
 
     // A delivery whose result window closed before it was sent expires at
     // claim and is never leased.
@@ -1835,39 +1747,6 @@ async fn completion_delivery_stops_at_its_window_and_never_sends_to_an_unconfigu
     assert_eq!(
         closed_by_retry.get::<_, Option<String>>(2).as_deref(),
         Some("delivery_failed")
-    );
-
-    // A delivery whose destination this runtime does not configure is set
-    // aside without a send, so it cannot stall the deliveries behind it.
-    fixture
-        .database
-        .execute(
-            "UPDATE casework_review_completion_outbox
-             SET next_attempt_at=transaction_timestamp() WHERE request_id=$1",
-            &[&orphaned],
-        )
-        .await
-        .expect("make the unconfigured completion delivery due");
-    assert!(
-        claim_review_completion_for_test(fixture.store.clone(), "another-destination", 3)
-            .await
-            .expect("claim beside an unconfigured destination")
-            .is_none()
-    );
-    let set_aside = fixture
-        .database
-        .query_one(
-            "SELECT state,attempt,last_failure_class
-             FROM casework_review_completion_outbox WHERE request_id=$1",
-            &[&orphaned],
-        )
-        .await
-        .expect("unconfigured completion delivery");
-    assert_eq!(set_aside.get::<_, String>(0), "expired");
-    assert_eq!(set_aside.get::<_, i16>(1), 0);
-    assert_eq!(
-        set_aside.get::<_, Option<String>>(2).as_deref(),
-        Some("destination_unconfigured")
     );
 }
 
@@ -2182,34 +2061,6 @@ async fn a_completion_finish_after_retention_erased_its_row_is_refused() {
     assert_eq!(
         count_for_request(&fixture, "casework_review_completion_outbox", request_id).await,
         0
-    );
-}
-
-#[tokio::test]
-async fn a_lapsed_completion_lease_for_an_unconfigured_destination_dead_letters_without_a_send() {
-    let fixture = fixture().await;
-    let request_id = settle_review_for_completion(&fixture, "unconfigured-lapsed-completion").await;
-    let lease = claim_review_completion_for_test(fixture.store.clone(), "registry-completion", 3)
-        .await
-        .expect("lease the completion delivery")
-        .expect("the completion delivery");
-    assert_eq!(lease.attempt(), 1);
-    lapse_completion_lease(&fixture, request_id).await;
-    assert!(
-        claim_review_completion_for_test(fixture.store.clone(), "another-destination", 3)
-            .await
-            .expect("recover beside an unconfigured destination")
-            .is_none()
-    );
-    assert_eq!(
-        completion_outbox_row(&fixture, request_id).await,
-        (
-            "dead-lettered".to_owned(),
-            1,
-            None,
-            Some("destination_unconfigured".to_owned()),
-            true
-        )
     );
 }
 
@@ -2911,381 +2762,6 @@ async fn recovery_pins_policy_and_terminal_settlement_emits_atomically() {
         .await,
         0
     );
-}
-
-#[tokio::test]
-async fn activation_preflight_counts_in_flight_reviews_a_package_would_strand() {
-    let fixture = fixture().await;
-    for index in 0..3 {
-        fixture
-            .service_v1
-            .create_review_request(
-                &fixture.producer,
-                request(
-                    &format!("record-pinned-{index}"),
-                    &format!("producer-ref-pinned-{index}"),
-                ),
-                &format!("create-pinned-{index}"),
-            )
-            .await
-            .expect("create pinned review");
-    }
-    let cancelled = request("record-pinned-cancelled", "producer-ref-pinned-cancelled");
-    let created = fixture
-        .service_v1
-        .create_review_request(
-            &fixture.producer,
-            cancelled.clone(),
-            "create-pinned-cancelled",
-        )
-        .await
-        .expect("create cancelled review");
-    fixture
-        .service_v1
-        .cancel_review_request(
-            &fixture.producer,
-            created.accepted.request_id,
-            ReviewCancelRequest {
-                subject: cancelled.subject,
-                reason: "no longer needed".to_owned(),
-            },
-            "cancel-pinned",
-        )
-        .await
-        .expect("cancel the fourth review");
-
-    let stranded = |candidate: CaseworkProject| {
-        let store = fixture.store.clone();
-        async move {
-            candidate.check().expect("candidate project");
-            registry_casework::stranded_pinned_work(&store, &candidate, &[])
-                .await
-                .expect("preflight")
-        }
-    };
-
-    assert!(stranded(project("1")).await.is_empty());
-
-    let mut moved_queue = project("2");
-    moved_queue.queues[0].id = "triage".to_owned();
-    moved_queue.teams[0].serves = vec!["triage".into()];
-    for stage in &mut moved_queue.review_policies[0].stages {
-        stage.queue = "triage".to_owned();
-    }
-    assert_eq!(
-        stranded(moved_queue).await,
-        vec![registry_casework::StrandedWork {
-            policy: "registry-correction".into(),
-            version: "1".into(),
-            reviews: 3,
-            reason: "queue review is removed".into()
-        }]
-    );
-
-    let mut renamed_profile = project("2");
-    renamed_profile.access_profiles[0].id = "clerk".to_owned();
-    renamed_profile.teams[0].member_profiles = vec!["clerk".into()];
-    for stage in &mut renamed_profile.review_policies[0].stages {
-        stage.deciding_profiles = vec!["clerk".to_owned()];
-    }
-    assert_eq!(
-        stranded(renamed_profile).await,
-        vec![registry_casework::StrandedWork {
-            policy: "registry-correction".into(),
-            version: "1".into(),
-            reviews: 3,
-            reason: "a required reviewer profile is removed".into()
-        }]
-    );
-
-    let mut edited_in_place = project("1");
-    edited_in_place.review_policies[0].stages[1].deciding_profiles = vec!["supervisor".to_owned()];
-    assert!(
-        stranded(edited_in_place).await.is_empty(),
-        "accepted reviews keep their pinned stage rules when a policy changes"
-    );
-}
-
-#[tokio::test]
-async fn activation_preserves_the_claim_binding_of_retained_initiators() {
-    let fixture = fixture().await;
-    let cancelled = request(
-        "record-retained-initiator",
-        "producer-ref-retained-initiator",
-    );
-    let request_id = fixture
-        .service_v1
-        .create_review_request(
-            &fixture.producer,
-            cancelled.clone(),
-            "create-retained-initiator",
-        )
-        .await
-        .expect("create review with an initiator")
-        .accepted
-        .request_id;
-    fixture
-        .service_v1
-        .cancel_review_request(
-            &fixture.producer,
-            request_id,
-            ReviewCancelRequest {
-                subject: cancelled.subject,
-                reason: "no longer needed".to_owned(),
-            },
-            "cancel-retained-initiator",
-        )
-        .await
-        .expect("retain the cancelled review result");
-
-    let mut changed = project("2");
-    for profile in &mut changed.access_profiles {
-        if profile.id != "producer" {
-            profile.principal_claim = "registry_principal".to_owned();
-        }
-    }
-    changed.trusted_producers[0].trusted_initiator_principal_claim =
-        Some("registry_principal".to_owned());
-    changed.check().expect("candidate project");
-    assert_eq!(
-        registry_casework::stranded_pinned_work(&fixture.store, &changed, &[])
-            .await
-            .expect("preflight changed initiator claim"),
-        vec![registry_casework::StrandedWork {
-            policy: "registry-correction".into(),
-            version: "1".into(),
-            reviews: 1,
-            reason: "the retained initiator principal claim changed".into(),
-        }]
-    );
-
-    let legacy_snapshot = serde_json::to_value(pre_binding_policy_snapshot())
-        .expect("serialize a pre-binding retained policy");
-    fixture
-        .database
-        .execute(
-            "UPDATE casework_review_requests
-             SET policy_snapshot=$2
-             WHERE request_id=$1",
-            &[&request_id, &legacy_snapshot],
-        )
-        .await
-        .expect("model a retained request admitted before the claim binding was stored");
-    assert_eq!(
-        registry_casework::stranded_pinned_work(&fixture.store, &project("2"), &[])
-            .await
-            .expect("preflight legacy retained initiator"),
-        vec![registry_casework::StrandedWork {
-            policy: "registry-correction".into(),
-            version: "1".into(),
-            reviews: 1,
-            reason: "the retained initiator principal claim cannot be established".into(),
-        }]
-    );
-}
-
-#[tokio::test]
-async fn activation_uses_the_accepted_producers_pin_in_a_multi_producer_project() {
-    let fixture = fixture().await;
-    let retained_project = multi_producer_project("1");
-    let service = CaseworkService::new(
-        fixture.store.clone(),
-        retained_project,
-        Vec::<Arc<dyn registry_casework_core::ReviewContextProvider>>::new(),
-    )
-    .expect("multi-producer service");
-    let cancelled = bind_request(
-        &service,
-        request(
-            "record-retained-multi-producer",
-            "producer-ref-retained-multi-producer",
-        ),
-    );
-    let request_id = service
-        .create_review_request(
-            &fixture.producer,
-            cancelled.clone(),
-            "create-retained-multi-producer",
-        )
-        .await
-        .expect("create review under the primary producer")
-        .accepted
-        .request_id;
-    service
-        .cancel_review_request(
-            &fixture.producer,
-            request_id,
-            ReviewCancelRequest {
-                subject: cancelled.subject,
-                reason: "no longer needed".to_owned(),
-            },
-            "cancel-retained-multi-producer",
-        )
-        .await
-        .expect("retain the cancelled review result");
-
-    assert!(
-        registry_casework::stranded_pinned_work(&fixture.store, &multi_producer_project("2"), &[],)
-            .await
-            .expect("preflight the retained multi-producer review")
-            .is_empty(),
-        "an unrelated producer profile is not a human claim"
-    );
-}
-
-/// Removing a bound producer must not orphan its open review. The candidate
-/// becomes safe only once the producer has settled or cancelled that review.
-#[tokio::test]
-async fn activation_plan_refuses_a_package_that_drops_the_producer_of_an_in_flight_review() {
-    let fixture = fixture().await;
-    let in_flight = fixture
-        .service_v1
-        .create_review_request(
-            &fixture.producer,
-            request("record-producer-open", "producer-ref-producer-open"),
-            "create-producer-open",
-        )
-        .await
-        .expect("create the in-flight review")
-        .accepted
-        .request_id;
-    let cancelled = request(
-        "record-producer-cancelled",
-        "producer-ref-producer-cancelled",
-    );
-    let cancelled_id = fixture
-        .service_v1
-        .create_review_request(
-            &fixture.producer,
-            cancelled.clone(),
-            "create-producer-cancelled",
-        )
-        .await
-        .expect("create the review to cancel")
-        .accepted
-        .request_id;
-    fixture
-        .service_v1
-        .cancel_review_request(
-            &fixture.producer,
-            cancelled_id,
-            ReviewCancelRequest {
-                subject: cancelled.subject,
-                reason: "no longer needed".to_owned(),
-            },
-            "cancel-producer-cancelled",
-        )
-        .await
-        .expect("cancel the second review");
-    let mut renamed = project("1");
-    renamed.trusted_producers[0].id = "registry-service".to_owned();
-    renamed.check().expect("candidate project");
-    let digest = format!("sha256:{}", "c".repeat(64));
-    let candidate = registry_casework::ActivationCandidate {
-        posture: registry_platform_config::Posture::Production,
-        database_id: "casework-review-test",
-        package_digest: &digest,
-        project: &renamed,
-        providers: &[],
-    };
-
-    let plan = fixture
-        .store
-        .plan_activation(&candidate)
-        .await
-        .expect("plan while the review is in flight");
-    let stranded: Vec<_> = plan
-        .refusals
-        .iter()
-        .filter(|refusal| refusal.code == "casework.activation.stranded-work")
-        .collect();
-    assert_eq!(stranded.len(), 1, "{:?}", plan.refusals);
-    assert_eq!(stranded[0].path, "casework.yaml:/reviewPolicies");
-    assert!(
-        stranded[0]
-            .message
-            .contains("the bound producer can no longer recover or cancel this review"),
-        "{}",
-        stranded[0].message
-    );
-    assert!(
-        !stranded[0].message.contains("record-producer-open"),
-        "the refusal names the producer and a count, never a subject"
-    );
-    assert!(!plan.changes_pending);
-    let pinned = plan.effects.expect("effects").pinned_work;
-    assert_eq!(pinned.verdict, "refused");
-    // The cancelled review is terminal, so the producer the package still
-    // lacks for it is not a conflict.
-    assert_eq!(
-        pinned.stranded,
-        vec![registry_casework::StrandedWork {
-            policy: "registry-correction".into(),
-            version: "1".into(),
-            reviews: 1,
-            reason: "the bound producer can no longer recover or cancel this review".into()
-        }]
-    );
-
-    for (stage_index, reviewer) in [(0, &fixture.reviewer_a), (1, &fixture.reviewer_b)] {
-        let task = task_id(&fixture, in_flight, stage_index).await;
-        fixture
-            .service_v1
-            .claim_review_task(
-                reviewer,
-                task,
-                None,
-                "",
-                1,
-                &format!("claim-producer-open-{stage_index}"),
-            )
-            .await
-            .expect("claim the stage task");
-        fixture
-            .service_v1
-            .decide_review_task(
-                reviewer,
-                task,
-                ReviewTaskDecisionRequest {
-                    decision: DecisionKind::Approve {
-                        outcome: "approved".into(),
-                        public_reason: None,
-                    },
-                },
-                None,
-                "",
-                2,
-                &format!("approve-producer-open-{stage_index}"),
-            )
-            .await
-            .expect("approve the stage task");
-    }
-    let lifecycle: String = fixture
-        .database
-        .query_one(
-            "SELECT lifecycle FROM casework_review_requests WHERE request_id=$1",
-            &[&in_flight],
-        )
-        .await
-        .expect("settled review")
-        .get(0);
-    assert_eq!(lifecycle, "approved");
-
-    let plan = fixture
-        .store
-        .plan_activation(&candidate)
-        .await
-        .expect("plan after the review settled");
-    assert!(
-        plan.refusals
-            .iter()
-            .all(|refusal| refusal.code != "casework.activation.stranded-work"),
-        "{:?}",
-        plan.refusals
-    );
-    let pinned = plan.effects.expect("effects").pinned_work;
-    assert_eq!(pinned.verdict, "clear");
-    assert!(pinned.stranded.is_empty());
 }
 
 #[tokio::test]
@@ -9637,7 +9113,7 @@ async fn supervisory_state_filter_large_queue_plan() {
                     CASE WHEN state<>'open' THEN $3::text END,
                     CASE WHEN state<>'open' THEN 'claim' END,
                     CASE state WHEN 'open' THEN 1 WHEN 'claimed' THEN 2 ELSE 3 END,
-                    created_at,updated_at,terminal_at
+                    created_at,updated_at,terminal_at,created_at
              FROM requests JOIN backlog ON id=request_id",
             &[
                 &seed.accepted.request_id,
@@ -9709,6 +9185,27 @@ async fn supervisory_state_filter_large_queue_plan() {
             format!("record-{}", 119 - index)
         );
     }
+
+    // Without a state to narrow by, the position index serves the order and
+    // the scan stops at the limit instead of sorting the whole queue.
+    let mut every_state = params.to_vec();
+    let any_state = None::<&[&str]>;
+    *every_state.last_mut().unwrap() = &any_state;
+    let explained: serde_json::Value = fixture
+        .database
+        .query_one(
+            &format!("EXPLAIN (ANALYZE, FORMAT JSON, COSTS OFF, TIMING OFF, SUMMARY OFF) {sql}"),
+            &every_state,
+        )
+        .await
+        .expect("explain every supervisory candidate")
+        .get(0);
+    let plan = &explained[0]["Plan"];
+    assert!(
+        plan.to_string()
+            .contains("casework_review_task_queue_position_idx"),
+        "the queue is read in its stored order: {plan}"
+    );
 
     let page = fixture
         .service_v1
