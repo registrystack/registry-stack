@@ -30,7 +30,10 @@ use crate::migration_plan::{
     ValidatedReviewedMigrationAssertion, ValidatedReviewedMigrationPlan,
     ValidatedReviewedMigrationStep,
 };
-use crate::model::{CompiledBlindIndex, CompiledEntity, CompiledField, CompiledRegistry};
+use crate::model::{
+    CompiledAction, CompiledBlindIndex, CompiledEntity, CompiledEventDelivery, CompiledEventOwner,
+    CompiledField, CompiledRegistry,
+};
 use crate::mutation::install_mutation_schema;
 use crate::package::{CompiledRegistryMigrationBaseline, MAX_MIGRATION_STATEMENTS};
 
@@ -2220,8 +2223,11 @@ impl DedicatedApplyConnection {
 
     /// Records or resumes a successor only when the durable source identity,
     /// exact target, ordered checksums, and activation all agree.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn begin_successor_package(
         &mut self,
+        registry: &CompiledRegistry,
+        predecessor: Option<&CompiledRegistryMigrationBaseline>,
         current: &ExpectedRegistryIdentity,
         target: &ExpectedRegistryIdentity,
         ledger: &MigrationLedgerEntry,
@@ -2247,6 +2253,8 @@ impl DedicatedApplyConnection {
         let began = async {
             let fresh = begin_successor_in(
                 &transaction,
+                registry,
+                predecessor,
                 current,
                 target,
                 ledger,
@@ -2278,8 +2286,11 @@ impl DedicatedApplyConnection {
 
     /// Rehearses successor begin in a transaction it rolls back, leaving the
     /// current catalog and state unchanged when planning.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn rehearse_successor_package(
         &mut self,
+        registry: &CompiledRegistry,
+        predecessor: Option<&CompiledRegistryMigrationBaseline>,
         current: &ExpectedRegistryIdentity,
         target: &ExpectedRegistryIdentity,
         ledger: &MigrationLedgerEntry,
@@ -2304,6 +2315,8 @@ impl DedicatedApplyConnection {
         let rehearsed = async {
             begin_successor_in(
                 &transaction,
+                registry,
+                predecessor,
                 current,
                 target,
                 ledger,
@@ -3417,8 +3430,11 @@ async fn execute_initial_package_ddl_in(
 /// The begin of a successor activation, inside the caller's transaction.
 /// Records maintenance for a successor, or verifies that the recorded
 /// maintenance is this successor's. Returns whether maintenance began here.
+#[allow(clippy::too_many_arguments)]
 async fn begin_successor_in(
     transaction: &tokio_postgres::Transaction<'_>,
+    registry: &CompiledRegistry,
+    predecessor: Option<&CompiledRegistryMigrationBaseline>,
     current: &ExpectedRegistryIdentity,
     target: &ExpectedRegistryIdentity,
     ledger: &MigrationLedgerEntry,
@@ -3429,8 +3445,13 @@ async fn begin_successor_in(
     // successor could add new flip rows while an erase lifecycle is using
     // the current durable flip manifest for crash-resumable correlation.
     verify_complete_history_coverage(transaction).await?;
-    verify_retained_hook_delivery_bindings(transaction, event_destination_compatibility_inventory)
-        .await?;
+    verify_retained_hook_delivery_bindings(
+        transaction,
+        registry,
+        predecessor,
+        event_destination_compatibility_inventory,
+    )
+    .await?;
     super::catalog::ensure_activation_posture_columns(transaction).await?;
     let fresh = transaction
         .query_opt(
@@ -3645,11 +3666,88 @@ pub struct RetainedLocalHookDeliveries {
     pub truncated: bool,
 }
 
-/// Include retired local program kinds so an upgrade cannot strand their work.
+/// Whether an answer from `delivery` applies under no more authority in
+/// `successor` than in the active package `predecessor`.
+///
+/// An answer to a local delivery applies under the principal its hook names in
+/// the active package, so carried work runs under the new package's grants.
+/// The principal must be the one the work was captured under, and every Action
+/// it may answer with must stand unchanged in the predecessor: the Action
+/// revision covers what the Action writes and checks, and the permission
+/// covers what the principal may do with it. An Action or grant the successor
+/// takes away is no obstacle. A hook without a principal can change nothing.
+fn keeps_hook_authority(
+    successor: &CompiledRegistry,
+    predecessor: Option<&CompiledRegistryMigrationBaseline>,
+    delivery: &CompiledEventDelivery,
+) -> bool {
+    let Some(principal) = delivery.principal.as_deref() else {
+        return true;
+    };
+    let CompiledEventOwner::RecordType { record_type, .. } = &delivery.owner else {
+        return false;
+    };
+    let Some(predecessor) = predecessor else {
+        return false;
+    };
+    let captured = predecessor
+        .entities
+        .get(record_type)
+        .and_then(|entity| entity.hooks.get(&delivery.event_id));
+    if captured.and_then(|hook| hook.principal.as_deref()) != Some(principal) {
+        return false;
+    }
+    successor.actions().actions.iter().all(|action| {
+        let permission = |action: &CompiledAction| {
+            action
+                .permissions
+                .iter()
+                .find(|grant| grant.profile_id == principal)
+                .cloned()
+        };
+        let granted = permission(action);
+        granted.is_none()
+            || predecessor.actions.actions.iter().any(|before| {
+                before.id == action.id
+                    && before.definition_revision == action.definition_revision
+                    && permission(before) == granted
+            })
+    })
+}
+
+/// Unfinished local deliveries, leaving out those `successor` would run with
+/// the captured program under the same compiled delivery id and attempt
+/// budget, and under no more authority than the active package
+/// `predecessor` gives them. Include retired local program kinds so an upgrade
+/// cannot strand their work.
 pub(crate) async fn retained_local_hook_deliveries(
     transaction: &impl GenericClient,
+    successor: Option<(
+        &CompiledRegistry,
+        Option<&CompiledRegistryMigrationBaseline>,
+    )>,
 ) -> Result<RetainedLocalHookDeliveries> {
     const LIMIT: usize = 100;
+    let mut delivery_ids = Vec::new();
+    let mut kinds = Vec::new();
+    let mut digests = Vec::new();
+    let mut timeouts = Vec::new();
+    let mut attempts = Vec::new();
+    for delivery in successor.into_iter().flat_map(|(registry, predecessor)| {
+        registry
+            .event_deliveries()
+            .deliveries
+            .iter()
+            .filter(move |delivery| keeps_hook_authority(registry, predecessor, delivery))
+    }) {
+        if let Some(handler) = &delivery.handler {
+            delivery_ids.push(delivery.id.as_str());
+            kinds.push(handler.kind.shared().as_str());
+            digests.push(handler.digest.as_str());
+            timeouts.push(i64::from(delivery.attempt_timeout_ms));
+            attempts.push(i16::from(delivery.maximum_attempts));
+        }
+    }
     let rows = transaction
         .query(
             "SELECT delivery.compiled_delivery_id
@@ -3664,9 +3762,26 @@ pub(crate) async fn retained_local_hook_deliveries(
                 OR (state.state = 'dead-lettered' AND delivery.operator_replay))
            AND outbox.payload IS NOT NULL
            AND outbox.payload_expires_at > transaction_timestamp()
+           AND NOT EXISTS (
+               SELECT 1
+                 FROM unnest($2::text[], $3::text[], $4::text[], $5::bigint[], $6::smallint[])
+                      AS carried(compiled_delivery_id, handler_kind, digest, timeout_ms, attempts)
+                WHERE carried.compiled_delivery_id = delivery.compiled_delivery_id
+                  AND carried.handler_kind = delivery.handler_kind
+                  AND carried.digest = delivery.destination_binding_digest
+                  AND carried.timeout_ms = delivery.deployed_attempt_timeout_ms
+                  AND carried.attempts = delivery.deployed_maximum_attempts
+           )
          ORDER BY delivery.compiled_delivery_id, delivery.event_id
          LIMIT $1",
-            &[&101_i64],
+            &[
+                &101_i64,
+                &delivery_ids,
+                &kinds,
+                &digests,
+                &timeouts,
+                &attempts,
+            ],
         )
         .await?;
     let mut identifiers = BTreeSet::new();
@@ -3692,6 +3807,8 @@ pub(crate) async fn retained_local_hook_deliveries(
 /// maintenance transition commit together.
 async fn verify_retained_hook_delivery_bindings(
     transaction: &impl GenericClient,
+    successor: &CompiledRegistry,
+    predecessor: Option<&CompiledRegistryMigrationBaseline>,
     inventory: Option<&EventDestinationCompatibilityInventory>,
 ) -> Result<()> {
     let tables = transaction
@@ -3710,10 +3827,12 @@ async fn verify_retained_hook_delivery_bindings(
         return Err(PostgresKernelError::RegistryUnavailable);
     }
 
-    // A local program remains bound to its capturing activation, even when
-    // the successor contains identical bytes. Settle it with the active
-    // package before maintenance instead of carrying it into new authority.
-    let retained = retained_local_hook_deliveries(transaction).await?;
+    // A captured local program may finish under the successor only when the
+    // successor holds that same program for that same delivery and lets it
+    // change no more than before. Any other work settles with the active
+    // package first.
+    let retained =
+        retained_local_hook_deliveries(transaction, Some((successor, predecessor))).await?;
     if retained.retained_deliveries != 0 {
         return Err(PostgresKernelError::RetainedLocalHooks(retained));
     }
