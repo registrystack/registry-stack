@@ -22,7 +22,9 @@ use registry_breg::migration_plan::open_work::{
     classify_open_work, review_authority_absent_warning, OpenWorkDecision,
 };
 use registry_breg::migration_plan::{ReviewedMigrationError, ReviewedMigrationRecovery};
-use registry_breg::open_work_report::OpenProposalImpact;
+use registry_breg::open_work_report::{
+    blocked_open_work, OpenImportRunImpact, OpenProposalImpact, OpenWorkBlocked,
+};
 use registry_breg::package::{
     inspect_package_integrity_with_verified_envelope, load_predecessor_rehearsal_baseline,
     verify_shared_package, CompiledRegistryChangeClass, MigrationInspectionPlanKind,
@@ -1037,6 +1039,10 @@ struct ApplyArgs {
     /// Database identity the runtime configuration must name. Apply refuses another identity before any database contact.
     #[arg(long, value_name = "DATABASE_ID", value_parser = parse_expected_database_id)]
     expected_database_id: Option<String>,
+
+    /// How many items of open work this package may block. Take it from `plan`. Apply is refused, and changes nothing, when it finds more.
+    #[arg(long, value_name = "COUNT", default_value_t = 0)]
+    accept_blocked: u64,
 }
 
 #[derive(Debug, Args)]
@@ -2790,6 +2796,7 @@ struct ApplySuccessReport {
     schema_fingerprint: String,
     activation_id: String,
     open_proposals: Vec<OpenProposalImpact>,
+    open_import_runs: OpenImportRunImpact,
 }
 
 #[derive(Serialize)]
@@ -2828,6 +2835,11 @@ struct PlanSuccessReport {
     prepared_indexes: Vec<registry_breg::migration::PlannedIndexPreparation>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     hierarchy_fills: Vec<registry_breg::migration::PlannedHierarchyFill>,
+    open_import_runs: OpenImportRunImpact,
+    /// The apply command that accepts the open work this package blocks,
+    /// present only when it blocks some.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    apply_command: Option<String>,
 }
 
 /// The activation `bregctl apply` would report, or `none` when the package is
@@ -7722,9 +7734,30 @@ fn apply(posture: DeclaredPosture, args: &ApplyArgs) -> Result<ApplySuccessRepor
             operator_reference: args.operator_reference.as_deref(),
             expected_digest: args.expected_digest.as_deref(),
             expected_database_id: args.expected_database_id.as_deref(),
+            accepted_blocks: args.accept_blocked,
         },
     )
-    .map_err(|error| lifecycle_refusal("apply", error))?;
+    .map_err(|error| match error {
+        ApplyLifecycleError::Apply(registry_breg::migration::MigrationError::OpenWorkBlocked(
+            refused,
+        )) => {
+            let command = ApplyCommand {
+                posture: posture.posture,
+                runtime_config: &args.runtime_config,
+                package: &args.package,
+                backups: &args.backups,
+                operator_reference: args.operator_reference.as_deref(),
+                expected_digest: args.expected_digest.as_deref(),
+                expected_database_id: args.expected_database_id.as_deref(),
+            };
+            Refusal::Tool(open_work_refusal(
+                "apply",
+                &refused,
+                &command.accepting(refused.blocked()),
+            ))
+        }
+        error => lifecycle_refusal("apply", error),
+    })?;
     Ok(ApplySuccessReport {
         diagnostics: runtime_posture_findings(outcome.diagnostics),
         ok: true,
@@ -7738,7 +7771,88 @@ fn apply(posture: DeclaredPosture, args: &ApplyArgs) -> Result<ApplySuccessRepor
         schema_fingerprint: outcome.schema_fingerprint,
         activation_id: outcome.activation_id,
         open_proposals: outcome.open_proposals,
+        open_import_runs: outcome.open_import_runs,
     })
+}
+
+/// One `bregctl apply`, as an operator pastes it into a shell.
+struct ApplyCommand<'a> {
+    posture: Posture,
+    runtime_config: &'a Path,
+    package: &'a Path,
+    backups: &'a [String],
+    operator_reference: Option<&'a str>,
+    expected_digest: Option<&'a str>,
+    expected_database_id: Option<&'a str>,
+}
+
+impl ApplyCommand<'_> {
+    /// The command that applies the package and lets it block `blocked` items
+    /// of open work.
+    fn accepting(&self, blocked: u64) -> String {
+        let mut words = vec![
+            "bregctl apply --runtime-config".to_owned(),
+            shell_quote(&self.runtime_config.display().to_string()),
+        ];
+        if self.posture == Posture::Development {
+            words.push("--posture development".to_owned());
+        }
+        words.push("--package".to_owned());
+        words.push(shell_quote(&self.package.display().to_string()));
+        for (option, value) in self
+            .backups
+            .iter()
+            .map(|backup| ("--backup", backup.as_str()))
+            .chain(
+                [
+                    ("--expected-digest", self.expected_digest),
+                    ("--expected-database-id", self.expected_database_id),
+                    ("--operator-reference", self.operator_reference),
+                ]
+                .into_iter()
+                .filter_map(|(option, value)| Some((option, value?))),
+            )
+        {
+            words.push(option.to_owned());
+            words.push(shell_quote(value));
+        }
+        words.push(format!("--accept-blocked {blocked}"));
+        words.join(" ")
+    }
+}
+
+/// Quote unless every character is known to be literal to a POSIX shell.
+fn shell_quote(value: &str) -> String {
+    let literal = !value.is_empty()
+        && value.chars().all(|character| {
+            character.is_ascii_alphanumeric()
+                || ['_', '.', '/', ':', '@', '=', '-'].contains(&character)
+        });
+    if literal {
+        return value.to_owned();
+    }
+    format!("'{}'", value.replace('\'', r"'\''"))
+}
+
+/// Refuse an activation that would block more open work than the operator
+/// accepted, with what it found and the command that accepts it.
+fn open_work_refusal(
+    command: &'static str,
+    refused: &OpenWorkBlocked,
+    apply: &str,
+) -> FailureReport {
+    source_failure(
+        command,
+        diagnostic(
+            "apply.open-work.blocked",
+            "openWork",
+            &format!(
+                "{refused}. Run `bregctl plan` again to see what the package blocks. To block it and apply, run `{apply}`"
+            ),
+        ),
+        DiagnosticArtifact::PackageActivation,
+        SuggestedAction::RerunPlanOnIntendedPackage,
+    )
 }
 
 /// Runs the shared `provision` command, which writes its own report and sets
@@ -7772,6 +7886,33 @@ fn plan(posture: DeclaredPosture, args: &PlanArgs) -> Result<PlanSuccessReport, 
         },
     )
     .map_err(|error| lifecycle_refusal("plan", error))?;
+    let blocked = blocked_open_work(&outcome.plan.open_proposals, &outcome.plan.open_import_runs);
+    let apply_command = (blocked > 0).then(|| {
+        // The count holds for the package this plan read, so the command pins
+        // it. The plan cannot name the file of a backup nobody gave it.
+        let backups = args
+            .backups
+            .iter()
+            .cloned()
+            .chain(
+                outcome
+                    .plan
+                    .required_backups
+                    .iter()
+                    .map(|binding| format!("{binding}=BINDING_FILE")),
+            )
+            .collect::<Vec<_>>();
+        ApplyCommand {
+            posture: posture.posture,
+            runtime_config: &args.runtime_config,
+            package: &args.package,
+            backups: &backups,
+            operator_reference: None,
+            expected_digest: Some(&outcome.package_digest),
+            expected_database_id: args.expected_database_id.as_deref(),
+        }
+        .accepting(blocked)
+    });
     Ok(PlanSuccessReport {
         diagnostics: runtime_posture_findings(outcome.diagnostics),
         ok: true,
@@ -7802,6 +7943,67 @@ fn plan(posture: DeclaredPosture, args: &PlanArgs) -> Result<PlanSuccessReport, 
         open_proposals: outcome.plan.open_proposals,
         prepared_indexes: outcome.plan.prepared_indexes,
         hierarchy_fills: outcome.plan.hierarchy_fills,
+        open_import_runs: outcome.plan.open_import_runs,
+        apply_command,
+    })
+}
+
+/// What a plan leaves out of its counts, how each blocked item gets on, and
+/// the command that accepts the blocks.
+fn push_planned_blocks(
+    proposals: &[OpenProposalImpact],
+    runs: &OpenImportRunImpact,
+    apply_command: Option<&str>,
+    lines: &mut report::Lines,
+) {
+    if !proposals.is_empty() {
+        lines.blank();
+        lines.prose(
+            0,
+            "The blocked counts leave out Proposals whose target Record moved after Submit, which plan does not read, or moves in a migration of this package. BReg never applies those, so apply asks nobody to accept them.",
+        );
+    }
+    let Some(command) = apply_command else {
+        return;
+    };
+    if proposals.iter().any(|impact| impact.blocked > 0) {
+        lines.blank();
+        lines.prose(
+            0,
+            "The requester takes a blocked Proposal further with Rebase and Submit, or ends it with Cancel. An operator can end it with `bregctl review-recovery cancel-proposal`.",
+        );
+    }
+    if runs.blocked > 0 {
+        lines.blank();
+        lines.prose(
+            0,
+            "To finish a blocked import, open a new authority with `bregctl import-authority open` and import the remaining lines in a new run.",
+        );
+    }
+    lines.heading("To block this open work and apply, run:");
+    lines.bullet(command);
+}
+
+fn push_open_import_runs(runs: &OpenImportRunImpact, lines: &mut report::Lines) {
+    if runs.continues == 0 && runs.blocked == 0 {
+        return;
+    }
+    lines.heading("Open import runs:");
+    lines.bullet(&format!(
+        "{} continue, {} blocked{}",
+        runs.continues,
+        runs.blocked,
+        oldest_blocked(runs.oldest_blocked_at)
+    ));
+}
+
+/// The age an operator weighs before blocking what has waited longest.
+fn oldest_blocked(at: Option<chrono::DateTime<chrono::Utc>>) -> String {
+    at.map_or_else(String::new, |at| {
+        format!(
+            ", the oldest from {}",
+            at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+        )
     })
 }
 
@@ -7814,8 +8016,8 @@ fn push_open_proposals(impacts: &[OpenProposalImpact], lines: &mut report::Lines
     lines.heading("Open submitted Proposals by Action:");
     for impact in impacts {
         let mut line = format!(
-            "{}: {} carried, {} blocked",
-            impact.action_id, impact.carried, impact.blocked
+            "{}: {} continue, {} blocked",
+            impact.action_id, impact.continues, impact.blocked
         );
         if !impact.blocked_by_detail.is_empty() {
             let details = impact
@@ -7825,12 +8027,31 @@ fn push_open_proposals(impacts: &[OpenProposalImpact], lines: &mut report::Lines
                 .collect::<Vec<_>>();
             line.push_str(&format!(" ({})", details.join(", ")));
         }
+        line.push_str(&oldest_blocked(impact.oldest_blocked_at));
         lines.bullet(&line);
+        if impact.may_be_blocked > 0 {
+            lines.listed(
+                2,
+                &format!(
+                    "{} more may be blocked: they change a Record of a type a migration of this package rewrites",
+                    impact.may_be_blocked
+                ),
+            );
+        }
+        if impact.additional_forms_changed > 0 {
+            lines.listed(
+                2,
+                &format!(
+                    "{} open Proposal(s) hold an additional form entry this package asks for in another form; they continue, and the entry shows as changed without its content",
+                    impact.additional_forms_changed
+                ),
+            );
+        }
         if impact.review_requests_unsettled > 0 {
             lines.listed(
                 2,
                 &format!(
-                    "{} carried review request(s) may have been sent under the replaced review pin, outcome not known yet",
+                    "{} review request(s) of continuing Proposals may have been sent under the replaced review pin, outcome not known yet",
                     impact.review_requests_unsettled
                 ),
             );
@@ -9147,6 +9368,13 @@ fn lifecycle_failure(command: &'static str, error: ApplyLifecycleError) -> Failu
                     ),
                     DiagnosticArtifact::PackageActivation,
                     SuggestedAction::CorrectRuntimeConfiguration,
+                );
+            }
+            registry_breg::migration::MigrationError::OpenWorkBlocked(refused) => {
+                return open_work_refusal(
+                    command,
+                    &refused,
+                    &format!("bregctl apply ... --accept-blocked {}", refused.blocked()),
                 );
             }
             registry_breg::migration::MigrationError::ConflictingImportRuns => (
@@ -16155,6 +16383,7 @@ fn write_apply_success(
             ("activation id", report.activation_id.clone()),
         ]);
         push_open_proposals(&report.open_proposals, &mut lines);
+        push_open_import_runs(&report.open_import_runs, &mut lines);
         lines.findings(&report_findings(&report.diagnostics));
         stdout.write_all(lines.finish().as_bytes())
     };
@@ -16283,6 +16512,13 @@ fn write_plan_success(
                 );
             }
         }
+        push_open_import_runs(&report.open_import_runs, &mut lines);
+        push_planned_blocks(
+            &report.open_proposals,
+            &report.open_import_runs,
+            report.apply_command.as_deref(),
+            &mut lines,
+        );
         if !report.required_backups.is_empty() {
             lines.blank();
             lines.item("apply requires --backup for");
@@ -22280,6 +22516,7 @@ fn apply_lifecycle_enforces_shared_operator_reference_grammar_before_runtime_con
                 operator_reference,
                 expected_digest: None,
                 expected_database_id: None,
+                accepted_blocks: 0,
             },
         )
     };
@@ -25232,14 +25469,17 @@ fn open_proposals_are_reported_by_action() {
     let impacts = [
         OpenProposalImpact {
             action_id: "correct-name".to_owned(),
-            carried: 3,
+            continues: 3,
             blocked: 3,
+            oldest_blocked_at: Some("2026-03-02T08:30:00Z".parse().unwrap()),
             blocked_by_detail: [
                 ("outside-ceiling".to_owned(), 1),
                 ("shape-changed".to_owned(), 2),
             ]
             .into(),
             review_requests_unsettled: 1,
+            may_be_blocked: 3,
+            additional_forms_changed: 2,
             dropped_recovery_targets: vec![registry_breg::open_work_report::DroppedTarget {
                 profile_id: "clerk".to_owned(),
                 record_type: "target".to_owned(),
@@ -25248,10 +25488,13 @@ fn open_proposals_are_reported_by_action() {
         },
         OpenProposalImpact {
             action_id: "register-contact".to_owned(),
-            carried: 1,
+            continues: 1,
             blocked: 0,
+            oldest_blocked_at: None,
             blocked_by_detail: Default::default(),
             review_requests_unsettled: 0,
+            may_be_blocked: 0,
+            additional_forms_changed: 0,
             dropped_recovery_targets: Vec::new(),
         },
     ];
@@ -25259,16 +25502,18 @@ fn open_proposals_are_reported_by_action() {
     push_open_proposals(&impacts, &mut lines);
     let text = lines.finish();
     assert!(
-        text.contains("correct-name: 3 carried, 3 blocked (outside-ceiling 1, shape-changed 2)"),
+        text.contains("correct-name: 3 continue, 3 blocked (outside-ceiling 1, shape-changed 2), the oldest from 2026-03-02T08:30:00Z"),
         "{text}"
     );
     assert!(
-        text.ends_with("register-contact: 1 carried, 0 blocked\n"),
+        text.ends_with("register-contact: 1 continue, 0 blocked\n"),
         "an Action with nothing more to say has one line: {text}"
     );
     let unwrapped = text.split_whitespace().collect::<Vec<_>>().join(" ");
     for line in [
-        "1 carried review request(s) may have been sent under the replaced review pin, outcome not known yet",
+        "3 more may be blocked: they change a Record of a type a migration of this package rewrites",
+        "1 review request(s) of continuing Proposals may have been sent under the replaced review pin, outcome not known yet",
+        "2 open Proposal(s) hold an additional form entry this package asks for in another form; they continue, and the entry shows as changed without its content",
         "`clerk` can no longer read or cancel 4 open Proposal(s), drafts included, that name a `target` Record",
     ] {
         assert!(unwrapped.contains(line), "{text}");
@@ -25277,11 +25522,99 @@ fn open_proposals_are_reported_by_action() {
         serde_json::to_value(&impacts[0]).unwrap(),
         json!({
             "actionId": "correct-name",
-            "carried": 3,
+            "continues": 3,
             "blocked": 3,
+            "oldestBlockedAt": "2026-03-02T08:30:00Z",
             "blockedByDetail": {"outside-ceiling": 1, "shape-changed": 2},
+            "mayBeBlocked": 3,
             "reviewRequestsUnsettled": 1,
+            "additionalFormsChanged": 2,
             "droppedRecoveryTargets": [{"profileId": "clerk", "recordType": "target", "open": 4}],
         })
     );
+}
+
+#[test]
+fn a_plan_that_blocks_open_work_prints_the_command_that_accepts_it() {
+    let proposals = [OpenProposalImpact {
+        action_id: "correct-name".to_owned(),
+        continues: 0,
+        blocked: 2,
+        oldest_blocked_at: None,
+        blocked_by_detail: [("shape-changed".to_owned(), 2)].into(),
+        may_be_blocked: 0,
+        review_requests_unsettled: 0,
+        additional_forms_changed: 0,
+        dropped_recovery_targets: Vec::new(),
+    }];
+    let runs = OpenImportRunImpact {
+        continues: 1,
+        blocked: 1,
+        oldest_blocked_at: None,
+    };
+    let backups = ["steps/drop.json=BINDING_FILE".to_owned()];
+    let command = ApplyCommand {
+        posture: Posture::Development,
+        runtime_config: Path::new("/etc/breg/run time.yaml"),
+        package: Path::new("/srv/registry/it's/package"),
+        backups: &backups,
+        operator_reference: Some("OPS-1042"),
+        expected_digest: Some("sha256:ab"),
+        expected_database_id: None,
+    }
+    .accepting(3);
+    assert_eq!(
+        command,
+        r"bregctl apply --runtime-config '/etc/breg/run time.yaml' --posture development --package '/srv/registry/it'\''s/package' --backup steps/drop.json=BINDING_FILE --expected-digest sha256:ab --operator-reference OPS-1042 --accept-blocked 3"
+    );
+    let mut lines = report::Lines::new();
+    push_open_import_runs(&runs, &mut lines);
+    push_planned_blocks(&proposals, &runs, Some(&command), &mut lines);
+    let text = lines.finish();
+    assert!(text.contains("1 continue, 1 blocked\n"), "{text}");
+    assert!(
+        text.lines().any(|line| line.trim() == command),
+        "the command stays on one line, so it can be copied: {text}"
+    );
+    let unwrapped = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    for sentence in [
+        "The blocked counts leave out Proposals whose target Record moved after Submit",
+        "`bregctl review-recovery cancel-proposal`",
+        "`bregctl import-authority open`",
+    ] {
+        assert!(unwrapped.contains(sentence), "{text}");
+    }
+
+    let mut lines = report::Lines::new();
+    push_open_import_runs(&OpenImportRunImpact::default(), &mut lines);
+    push_planned_blocks(&[], &OpenImportRunImpact::default(), None, &mut lines);
+    assert_eq!(lines.finish().trim(), "", "nothing open needs no line");
+}
+
+#[test]
+fn an_apply_over_the_accepted_count_names_what_it_found_and_the_command() {
+    let refused = OpenWorkBlocked {
+        accepted: 1,
+        proposals: [("shape-changed".to_owned(), 2)].into(),
+        import_runs: 1,
+    };
+    let report = open_work_refusal("apply", &refused, "bregctl apply --accept-blocked 3");
+    let diagnostic = &report.diagnostics[0];
+    assert_eq!(diagnostic.code, "apply.open-work.blocked");
+    assert_eq!(diagnostic.path, "openWork");
+    for detail in [
+        "would block 3 item(s)",
+        "2 Proposal(s) `shape-changed`",
+        "1 import run(s)",
+        "accepts 1",
+        "nothing was changed",
+        "Run `bregctl plan` again",
+        "run `bregctl apply --accept-blocked 3`",
+    ] {
+        assert!(
+            diagnostic.message.contains(detail),
+            "missing {detail}: {}",
+            diagnostic.message
+        );
+    }
 }

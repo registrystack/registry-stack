@@ -18,7 +18,7 @@ use serde_json::Value;
 
 use crate::generated_ddl::{DdlStatement, DdlStatementKind};
 use crate::migration::{ActivationPlan, PlannedActivation};
-use crate::open_work_report::OpenProposalImpact;
+use crate::open_work_report::{OpenImportRunImpact, OpenProposalImpact};
 use crate::package::{
     CompiledRegistryChange, CompiledRegistryChangeClass, CompiledRegistryChangeCode,
     VerifiedPackage, VerifiedPredecessorPackage,
@@ -63,6 +63,7 @@ const UNCLASSIFIED_CHANGE: &str = "breg.unattended.unclassified-change";
 const DERIVED_SQL_CHANGED: &str = "breg.unattended.derived-sql-changed";
 const TIMEZONE_CHANGED: &str = "breg.unattended.timezone-changed";
 const FROZEN_PROPOSALS_AFFECTED: &str = "breg.unattended.frozen-proposals-affected";
+const OPEN_IMPORT_RUNS_AFFECTED: &str = "breg.unattended.open-import-runs-affected";
 const UNRECOGNISED_STATEMENT: &str = "breg.unattended.unrecognised-statement";
 
 /// The reasons the activation `plan` describes needs a person, in a stable
@@ -173,6 +174,7 @@ fn successor_reasons(
         )),
     }
     blocked_proposal_reasons(&plan.open_proposals, reasons);
+    blocked_import_run_reason(&plan.open_import_runs, reasons);
     if !plan.timer_previews.is_empty() {
         reasons.push(UnattendedReason::new(
             TIMER_CHANGE,
@@ -252,6 +254,22 @@ fn blocked_proposal_reasons(impacts: &[OpenProposalImpact], reasons: &mut Vec<Un
             format!(
                 "apply would block {} open submitted Proposal(s) of the Action `{}` and withdraw their Reviews; a person checks them first",
                 impact.blocked, impact.action_id
+            ),
+        ));
+    }
+}
+
+/// Apply blocks the open import runs whose rules the package changes. A
+/// blocked run cannot continue, so a person decides what becomes of the rest
+/// of its file.
+fn blocked_import_run_reason(runs: &OpenImportRunImpact, reasons: &mut Vec<UnattendedReason>) {
+    if runs.blocked > 0 {
+        reasons.push(UnattendedReason::new(
+            OPEN_IMPORT_RUNS_AFFECTED,
+            "openImportRuns",
+            format!(
+                "apply would block {} open import run(s), because the package changes a rule of their Record type or access profile; a person checks them first",
+                runs.blocked
             ),
         ));
     }

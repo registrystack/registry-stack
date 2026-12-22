@@ -206,7 +206,7 @@ even when the package is already active. A request that waits longer than
 Keep `runtime.yaml` pointing at the active package through `plan` and `apply`.
 Replace `<package-digest>` with the digest printed by `bregctl package` for the successor in
 `build-2/package`. The rehearsal's `planDigest` identifies only the migration plan.
-Review [the impact on open Proposals](#read-what-a-plan-does-to-open-proposals) before applying.
+Review [the impact on open work](#read-what-a-plan-does-to-open-work) before applying.
 
 ```sh test-skip="needs the reader's production database"
 bregctl plan --runtime-config /etc/breg/runtime.yaml --package /srv/registry/build-2/package \
@@ -224,7 +224,8 @@ Running servers on the predecessor return `503` on `/ready` and reads once the d
 
 `--operator-reference` is optional on `bregctl apply` and must follow the shared identifier grammar
 in [operator references across BReg commands](../breg/#operator-references-across-breg-commands).
-`--backup` stays separate. BReg stores a supplied reference only as an activation-scoped keyed hash
+`--backup` stays separate. `--accept-blocked` is needed only when the package blocks open work, and
+`plan` then prints the whole `apply` command. BReg stores a supplied reference only as an activation-scoped keyed hash
 (`operatorReference` in `breg-activation-audit/v1` and `operator_reference_hash` in the ledger), so
 read the original reference from your external change or ticket record.
 
@@ -279,7 +280,7 @@ Operational checks before and after `apply`:
 Automated pipelines may run `apply` unattended only when `plan` reports `pending: true` and
 `appliesUnattended: true` (`unattendedReasons` empty), which holds only for an unchanged rebuild or
 purely additive plain optional fields / encrypted-field vocabulary or length widenings with no
-open submitted Proposal that apply would block, no table-locking constraints, and no compiler
+open submitted Proposal or import run that apply would block, no table-locking constraints, and no compiler
 schema drift (apply a no-change rebuild first when crossing compiler releases, runtime-file changes
 always need a person).
 
@@ -289,40 +290,58 @@ always need a person).
 | `reviewed-migration`, `data-backfill-required`, `destructive-or-irreversible`, `unsupported-change` | Non-additive or reviewed migration |
 | `access-or-disclosure-change`, `derived-sql-changed`, `record-type-added` | Alters access, disclosure, derived SQL, or Record types |
 | `frozen-proposals-affected` | `openProposals` counts at least one open submitted Proposal that apply would block as `package-changed`, withdrawing its Review |
+| `open-import-runs-affected` | `openImportRuns` counts at least one open import run that apply would block |
 | `lock-or-rewrite-risk`, `unrecognised-statement`, `engine-schema-change` | Table-locking constraint, index, or added or changed `requiredWhen`/`allowedWhen` rule, non-trivial DDL, or engine schema change |
 | `timezone-changed`, `timer-change`, `statistical-release-hidden`, `unclassified-change` | Timezone, timer, statistical dataset definition, or other model change, such as a removed `requiredWhen`/`allowedWhen` rule |
 
 Only `plan` gives this answer, and `apply` does not compute it again. A Proposal submitted between
 `plan` and `apply` is not in it.
 
-### Read what a plan does to open Proposals
+### Read what a plan does to open work
+
+A package that changes no rule of an open item leaves it alone. When a package blocks open work,
+`plan` prints an `apply` command that ends in `--accept-blocked <count>`. Run it to accept that
+number of blocked items. The default is 0. If `apply` finds more than you accepted, for example
+because more people submitted, it refuses with `apply.open-work.blocked` and changes nothing. Run
+`plan` again.
 
 Before you activate the package, review `openProposals` in the `plan` report.
 It lists changed Proposal Actions and any others with affected submissions or recovery grants.
-For each Action, `carried` counts submissions that can continue and `blocked` counts those that would stop.
+For each Action, `continues` counts submissions that can continue and `blocked` counts those that would stop.
+`oldestBlockedAt` is the time the oldest of those was submitted.
 `blockedByDetail` groups them by [reason for the block](../../configure/breg-proposals/#package-activation-blocks-and-apply-authority).
 Neither count includes Proposals an earlier activation already blocked.
+`mayBeBlocked` counts more Proposals that change a Record of a type a reviewed migration of this package rewrites.
+You do not accept these: BReg blocks the ones whose Record the migration did rewrite.
 
-The counts are preliminary. BReg checks the targets of submitted Patches in stages.
+`openImportRuns` gives the same counts for open import runs.
+To finish a blocked import, open a new authority and
+[import the remaining lines in a new run](../breg-data/#resume-and-recover-ingestion-runs).
+
+The Proposal counts are preliminary. BReg checks the targets of submitted Patches in stages.
+`--accept-blocked` never counts `target-changed`, because `plan` cannot see it. BReg never applies a
+Proposal to a Record that moved since Submit.
 
 1. **When you run `plan`**, BReg does not read target Records.
    An edit since Submit does not affect the count.
 2. **When you run `apply`**, BReg reads the targets before running reviewed migrations.
    It can count a previously unseen change as `target-changed` and refuse a package that passed `plan`.
 3. **During activation**, BReg runs the reviewed migrations and checks the resulting Records.
-   If a migration rewrites the target, BReg can block a submission as `target-changed` even if both reports counted it as carried.
+   If a migration rewrites the target, BReg can block a submission as `target-changed` even if both reports counted it as continuing.
    If activation blocks a submission, [help the requester recover the Proposal](#recover-a-blocked-proposal).
 
 For recovery grants and event destinations, both commands allow for a possible rewrite before it happens.
 On a changed Action, they treat every submitted Patch targeting a Record type a reviewed data step rewrites as potentially blocked.
 Without a recovery grant, both refuse with `apply.proposals.recovery-required`.
 
-Reactivating the same package for a role change blocks no open Proposals.
+Reactivating the same package for a role change blocks only Proposals this BReg release can no longer evaluate, and counts them the same way.
 If a target has changed, BReg can still refuse the later Apply of the Proposal.
 
 Check the remaining fields before deciding whether to proceed.
 
-- `reviewRequestsUnsettled` counts carried Proposals under an exact review pin the package replaces,
+- `additionalFormsChanged` counts open Proposals that hold an additional form entry the package asks
+  for in another form. They continue. The entry stays, marked `contractChanged` and without its content.
+- `reviewRequestsUnsettled` counts continuing Proposals under an exact review pin the package replaces,
   whose review request may have been sent with no outcome known yet. The handoff settles them after
   activation. Those never sent are blocked as `review-pin-changed`.
 - `droppedRecoveryTargets` names each access profile and Record type the package leaves out of one

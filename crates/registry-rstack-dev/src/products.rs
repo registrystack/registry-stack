@@ -783,6 +783,8 @@ pub(super) struct ProductRunner<'a> {
     /// The runtime configuration the run wrote for each product.
     runtime_configs: BTreeMap<String, PathBuf>,
     created_kept_keys: RefCell<Vec<PathBuf>>,
+    /// What each retained BReg project's activation blocked, when it did.
+    blocked_open_work: Vec<Value>,
     breg_client_declarations: BregClientDeclarations,
     /// The compiled revision of each kept BReg project this run activated.
     breg_revisions: BTreeMap<String, String>,
@@ -967,6 +969,7 @@ impl<'a> ProductRunner<'a> {
             messaging_providers: None,
             runtime_configs: BTreeMap::new(),
             created_kept_keys: RefCell::default(),
+            blocked_open_work: Vec::new(),
             breg_client_declarations,
             breg_revisions: BTreeMap::new(),
             dev_ui_url: None,
@@ -979,6 +982,10 @@ impl<'a> ProductRunner<'a> {
 
     pub(super) fn created_kept_keys(&self) -> std::cell::Ref<'_, Vec<PathBuf>> {
         self.created_kept_keys.borrow()
+    }
+
+    pub(super) fn blocked_open_work(&self) -> &[Value] {
+        &self.blocked_open_work
     }
 
     /// Reserve no authority for a new key until its file and its marker are
@@ -3159,6 +3166,7 @@ impl<'a> ProductRunner<'a> {
             baseline.as_deref().unwrap_or(&package),
             urls.clone(),
         )?;
+        let accepted = u64::MAX.to_string();
         let mut apply = vec![
             "--runtime-config".as_ref(),
             config.as_os_str(),
@@ -3167,9 +3175,20 @@ impl<'a> ProductRunner<'a> {
         ];
         if baseline.is_none() {
             apply.push("--initial".as_ref());
+        } else {
+            // A development run replaces its own retained package on every
+            // change, and the work it blocks is the developer's test data. The
+            // run report says what it blocked.
+            apply.extend([
+                std::ffi::OsStr::new("--accept-blocked"),
+                std::ffi::OsStr::new(&accepted),
+            ]);
         }
-        self.tool(Product::Breg, "apply", &apply)
+        let mut applied = self
+            .tool_output(Product::Breg, "apply", &apply)
             .map_err(retained_refusal)?;
+        self.blocked_open_work
+            .extend(blocked_open_work(&name, &tool_document(&mut applied)?)?);
         let config = self.project_config(entry, &name, bind, &package, urls)?;
         self.tool(
             Product::Breg,
@@ -4756,6 +4775,16 @@ impl<'a> ProductRunner<'a> {
     }
 
     fn tool(&self, product: Product, stage: &str, args: &[&std::ffi::OsStr]) -> Result<()> {
+        self.tool_output(product, stage, args).map(drop)
+    }
+
+    /// Run a product tool and answer what it wrote to stdout.
+    fn tool_output(
+        &self,
+        product: Product,
+        stage: &str,
+        args: &[&std::ffi::OsStr],
+    ) -> Result<fs::File> {
         self.ensure_active()?;
         let mut arguments = vec![std::ffi::OsStr::new(stage)];
         arguments.extend_from_slice(args);
@@ -5128,8 +5157,49 @@ fn failure_detail(path: &Path) -> String {
     }
 }
 
+/// The JSON report a successful tool wrote to `output`.
+fn tool_document(output: &mut fs::File) -> Result<Value> {
+    output.rewind()?;
+    let mut bytes = Vec::new();
+    output.take(MAX_TOOL_REPORT + 1).read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.len() as u64 <= MAX_TOOL_REPORT,
+        "product report exceeds the run limit"
+    );
+    serde_json::from_slice(&bytes).context("invalid product report")
+}
+
+/// The open work one `bregctl apply` report says it blocked, by reason, or
+/// `None` when it blocked nothing.
+fn blocked_open_work(project: &str, applied: &Value) -> Result<Option<Value>> {
+    let mut reasons = BTreeMap::<String, u64>::new();
+    for (reason, count) in applied["openProposals"]
+        .as_array()
+        .context("bregctl apply reported no open Proposals")?
+        .iter()
+        .filter_map(|impact| impact["blockedByDetail"].as_object())
+        .flatten()
+    {
+        *reasons.entry(reason.clone()).or_default() +=
+            count.as_u64().context("invalid blocked Proposal count")?;
+    }
+    let runs = applied["openImportRuns"]["blocked"]
+        .as_u64()
+        .context("bregctl apply reported no open import runs")?;
+    let blocked = reasons.values().sum::<u64>() + runs;
+    Ok((blocked > 0).then(|| {
+        json!({
+            "project": project,
+            "blocked": blocked,
+            "proposals": reasons,
+            "importRuns": runs,
+        })
+    }))
+}
+
 /// Run a product tool with its stderr in `<root>/logs/<name>.log`. Stdout is
-/// the JSON report, which supplies the diagnostic codes of a failure.
+/// the JSON report, which supplies the diagnostic codes of a failure and which
+/// a success answers.
 fn run_logged_tool(
     binary: &Path,
     args: &[&std::ffi::OsStr],
@@ -5137,7 +5207,7 @@ fn run_logged_tool(
     (product, stage): (&str, &str),
     retain_receipt: bool,
     active: impl Fn() -> Result<()>,
-) -> Result<()> {
+) -> Result<fs::File> {
     let name = format!("{product}-{stage}");
     let mut output = tempfile::tempfile_in(root)?;
     let mut command =
@@ -5165,7 +5235,7 @@ fn run_logged_tool(
             if serde_json::from_slice::<Value>(&bytes)
                 .is_ok_and(|report| only_refusal(&report, code))
             {
-                return Ok(());
+                return Ok(output);
             }
             output.rewind()?;
         }
@@ -5174,7 +5244,7 @@ fn run_logged_tool(
     if retain_receipt {
         retain_tool_receipt(&mut output, root, product, stage)?;
     }
-    Ok(())
+    Ok(output)
 }
 
 fn spawn_guarded_tool(
@@ -14795,6 +14865,39 @@ printf '%s' '{"ok":true,"explanation":{"deliveries":[{"destinationId":"declared"
                 Some(3)
             );
         }
+    }
+
+    #[test]
+    fn a_retained_activation_reports_what_it_blocked_and_why() {
+        let applied = |blocked: Value, runs: u64| {
+            json!({
+                "openProposals": [
+                    {"actionId": "a", "blockedByDetail": blocked},
+                    {"actionId": "b", "blockedByDetail": {"shape-changed": 1}}
+                ],
+                "openImportRuns": {"continues": 4, "blocked": runs}
+            })
+        };
+        assert_eq!(
+            blocked_open_work(
+                "breg",
+                &applied(json!({"shape-changed": 2, "field-changed": 1}), 3)
+            )
+            .unwrap(),
+            Some(json!({
+                "project": "breg",
+                "blocked": 7,
+                "proposals": {"field-changed": 1, "shape-changed": 3},
+                "importRuns": 3
+            }))
+        );
+        let nothing = json!({
+            "openProposals": [{"actionId": "a", "blockedByDetail": {}}],
+            "openImportRuns": {"continues": 1, "blocked": 0}
+        });
+        assert_eq!(blocked_open_work("breg", &nothing).unwrap(), None);
+        // A report without the counts is refused, never read as nothing blocked.
+        assert!(blocked_open_work("breg", &json!({"ok": true})).is_err());
     }
 
     #[test]

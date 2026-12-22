@@ -20,6 +20,7 @@ use uuid::Uuid;
 
 use crate::audit::{DirectPartyBasis, RegistryAudit, RegistryAuditError};
 use crate::model::CompiledRegistry;
+use crate::open_work_report::OpenImportRunImpact;
 use crate::postgres::{ClaimContext, SqlIdentifier};
 
 /// The product-owned ingestion tables and the privileges the runtime role
@@ -929,6 +930,46 @@ pub(crate) async fn changed_run_ids(
         }
     }
     Ok(changed)
+}
+
+/// What the activation of `registry` as `package_digest` does to the open
+/// runs, as [`changed_run_ids`] decides it.
+pub(crate) async fn open_run_impact(
+    client: &impl GenericClient,
+    registry: &CompiledRegistry,
+    package_digest: &str,
+) -> Result<OpenImportRunImpact, IngestionStoreError> {
+    let installed: bool = client
+        .query_one(
+            "SELECT to_regclass('registry_internal.registry_ingestion_runs') IS NOT NULL",
+            &[],
+        )
+        .await
+        .map_err(|_| IngestionStoreError::Unavailable)?
+        .get(0);
+    if !installed {
+        return Ok(OpenImportRunImpact::default());
+    }
+    let changed = changed_run_ids(client, registry, package_digest).await?;
+    let row = client
+        .query_one(
+            "SELECT count(*) FILTER (WHERE NOT run_id = ANY($1))::bigint,
+                    count(*) FILTER (WHERE run_id = ANY($1))::bigint,
+                    min(created_at) FILTER (WHERE run_id = ANY($1))
+               FROM registry_internal.registry_ingestion_runs
+              WHERE status = 'open'",
+            &[&changed],
+        )
+        .await
+        .map_err(|_| IngestionStoreError::Unavailable)?;
+    let count = |index: usize| {
+        u64::try_from(row.get::<_, i64>(index)).map_err(|_| IngestionStoreError::Unavailable)
+    };
+    Ok(OpenImportRunImpact {
+        continues: count(0)?,
+        blocked: count(1)?,
+        oldest_blocked_at: row.get(2),
+    })
 }
 
 /// Block the open runs the activation changed a rule of, in the transaction

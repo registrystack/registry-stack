@@ -48,6 +48,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import shutil
 import signal
 import socket
@@ -1948,7 +1949,9 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
     if (plan["activePackageDigest"] != old_digest or plan["packageDigest"] != digest
             or plan["activation"] != "successor" or plan["pending"] is not True):
         raise RehearsalError("BReg plan did not name the active predecessor and pending successor")
-    new.run("bregctl", "apply", *old_runtime, *target)
+    # The plan prints the command that accepts the open work this upgrade blocks.
+    accepted = shlex.split(plan.get("applyCommand", ""))[-2:]
+    new.run("bregctl", "apply", *old_runtime, *target, *accepted)
     losses = row_count_losses(rows_before, postgres.row_counts("breg_rehearsal"))
     if losses:
         raise RehearsalError("BReg activation dropped rows: " + "; ".join(losses))

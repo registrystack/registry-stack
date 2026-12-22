@@ -897,8 +897,10 @@ async fn the_runtime_role_cannot_write_the_ledger_or_carry_by_context_alone() {
     assert_eq!(stored_state(&fixture, uncarried.id()).await.2, None);
 
     assert_runtime_cannot_write_the_ledger(&fixture, carried.id()).await;
-    let reactivated =
-        proposal_activation::reactivate_for_role_change(&fixture, &package, &a2).await;
+    let reactivated = proposal_activation::change_roles(&fixture, &package, &a2, 1)
+        .await
+        .expect("the operator accepts the submission the role change blocks");
+    assert_blocked(&fixture, uncarried.id(), "not-carried-forward").await;
     assert_eq!(
         carry_rows(&fixture, carried.id(), &reactivated.activation_id).await,
         1,
@@ -1273,11 +1275,9 @@ async fn applied_outcomes() -> Outcomes {
         &scenario.candidate,
     )
     .await;
-    let active = registry_breg::migration::apply_verified_package(apply_request(
-        &scenario.fixture,
-        &package,
-        &archive,
-    ))
+    let active = registry_breg::migration::apply_verified_package(
+        apply_request(&scenario.fixture, &package, &archive).with_accepted_blocks(1),
+    )
     .await
     .expect("the successor activates through apply");
     assert_every_submission_is_current_carried_or_blocked(
@@ -1330,9 +1330,9 @@ async fn reconcile_completes_an_activation_with_the_carry_rows_and_blocks_of_an_
     held.batch_execute(&format!("LOCK TABLE {LEDGER} IN SHARE MODE"))
         .await
         .unwrap();
-    let refused = registry_breg::migration::apply_verified_package(apply_request(
-        fixture, &package, &archive,
-    ))
+    let refused = registry_breg::migration::apply_verified_package(
+        apply_request(fixture, &package, &archive).with_accepted_blocks(1),
+    )
     .await;
     held.rollback().await.unwrap();
     drop(holder);
@@ -2458,7 +2458,7 @@ async fn a_blocked_carried_submission_is_refused_by_apply_the_worker_and_the_row
     let impacts: Vec<_> = plan
         .open_proposals
         .iter()
-        .map(|impact| (impact.action_id.as_str(), impact.carried, impact.blocked))
+        .map(|impact| (impact.action_id.as_str(), impact.continues, impact.blocked))
         .collect();
     assert_eq!(impacts, [("correct-name", 1, 0)]);
     assert!(
@@ -2679,8 +2679,8 @@ async fn apply_refuses_before_maintenance_to_block_a_submission_whose_target_was
     fixture.finish().await;
 }
 
-/// A role change blocks no open Proposal, so it needs no event destination: a
-/// carried submission whose target was edited stays carried with its Review.
+/// A role change reads no target Record: a carried submission whose target was
+/// edited stays carried with its Review.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_role_change_keeps_a_carried_submission_whose_target_was_edited() {
     let mut source = notifying(&registry_source(false));
@@ -2752,6 +2752,42 @@ async fn a_role_change_keeps_a_carried_submission_whose_target_was_edited() {
     fixture.finish().await;
 }
 
+/// A role change blocks a submission this release cannot evaluate, and asks
+/// the operator to accept that as any other activation does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_role_change_asks_before_it_blocks_a_submission_it_cannot_evaluate() {
+    use registry_breg::migration::MigrationError;
+    let source = registry_source(false);
+    let (fixture, id, package, active) =
+        carried_across(&source, &changed_action(&source, "correct-name")).await;
+    fixture
+        .database
+        .admin
+        .execute(
+            "UPDATE registry_internal.registry_proposal_submissions
+                SET snapshot=jsonb_set(snapshot,'{evaluationContract}','2')
+              WHERE proposal_id=$1",
+            &[&uuid::Uuid::parse_str(&id).unwrap()],
+        )
+        .await
+        .unwrap();
+    let refused = proposal_activation::change_roles(&fixture, &package, &active, 0).await;
+    let Err(MigrationError::OpenWorkBlocked(refused)) = refused else {
+        panic!("the role change blocked open work unasked: {refused:?}");
+    };
+    assert_eq!(
+        refused.proposals,
+        std::collections::BTreeMap::from([("evaluation-contract-retired".to_owned(), 1)])
+    );
+    assert_eq!(active_identity(&fixture).await, active);
+    assert_eq!(block(&fixture, &id).await, (None, None));
+    proposal_activation::change_roles(&fixture, &package, &active, 1)
+        .await
+        .expect("the accepted count applies");
+    assert_blocked(&fixture, &id, "evaluation-contract-retired").await;
+    fixture.finish().await;
+}
+
 /// Apply is the backstop for what a role change leaves carried: it writes at
 /// the target revision Submit froze, with no authored guard to say so.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2808,7 +2844,78 @@ async fn apply_after_a_role_change_refuses_a_submission_whose_target_was_edited(
     fixture.finish().await;
 }
 
+/// An activation blocks open work only when the operator accepted it. An
+/// apply that finds more than the accepted count refuses with its own count
+/// and changes nothing, also when the number rose after the plan.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn apply_refuses_to_block_more_open_work_than_the_operator_accepted() {
+    use registry_breg::migration::MigrationError;
+    use registry_breg::open_work_report::{blocked_open_work, OpenWorkBlocked};
+    let source = registry_source(false);
+    let (fixture, published) = proposal_activation::start_over_published_package(
+        &source,
+        claims(),
+        |mutations| mutations,
+        None,
+    )
+    .await;
+    let (_, first) = submitted(&fixture.http, "correct-name", "first").await;
+    let archive = published.predecessor();
+    let (package, _published) = proposal_activation::publish_successor(
+        &fixture,
+        &fixture.registry,
+        &fixture.identity,
+        archive.migration_baseline(),
+        &proposal_activation::stating(&guarded(&source), "correct-name", "resubmit"),
+    )
+    .await;
+    let plan = || async {
+        let plan = registry_breg::migration::plan_verified_package(apply_request(
+            &fixture, &package, &archive,
+        ))
+        .await
+        .expect("a plan reports blocks and refuses nothing");
+        blocked_open_work(&plan.open_proposals, &plan.open_import_runs)
+    };
+    let apply = |accepted| {
+        registry_breg::migration::apply_verified_package(
+            apply_request(&fixture, &package, &archive).with_accepted_blocks(accepted),
+        )
+    };
+    let refused = |accepted, blocked| {
+        Err(MigrationError::OpenWorkBlocked(OpenWorkBlocked {
+            accepted,
+            proposals: std::collections::BTreeMap::from([(
+                "statement-resubmit".to_owned(),
+                blocked,
+            )]),
+            import_runs: 0,
+        }))
+    };
+    assert_eq!(plan().await, 1);
+    let before = activation_footprint(&fixture).await;
+    assert_eq!(apply(0).await, refused(0, 1));
+    let (_, second) = submitted(&fixture.http, "correct-name", "second").await;
+    assert_eq!(
+        apply(1).await,
+        refused(1, 2),
+        "the count the plan gave no longer covers the open work"
+    );
+    assert_eq!(active_identity(&fixture).await, fixture.identity);
+    assert_eq!(activation_footprint(&fixture).await, before);
+    for proposal in [&first, &second] {
+        assert_eq!(block(&fixture, proposal.id()).await, (None, None));
+    }
+    assert_eq!(plan().await, 2);
+    apply(2).await.expect("the accepted count applies");
+    for proposal in [&first, &second] {
+        assert_blocked(&fixture, proposal.id(), "statement-resubmit").await;
+    }
+    fixture.finish().await;
+}
+
 /// The apply report counts the block activation makes for an edited target.
+/// The package did not cause that block, so apply asks nobody to accept it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_apply_report_counts_a_submission_whose_target_was_edited_as_blocked() {
     let source = registry_source(false);
@@ -2840,7 +2947,8 @@ async fn the_apply_report_counts_a_submission_whose_target_was_edited_as_blocked
     assert_eq!(block(&fixture, untouched.id()).await, (None, None));
     let report = &applied.open_proposals[0];
     assert_eq!(report.action_id, "correct-name");
-    assert_eq!((report.carried, report.blocked), (1, 1));
+    assert_eq!((report.continues, report.blocked), (1, 1));
+    assert!(report.oldest_blocked_at.is_some());
     assert_eq!(
         report.blocked_by_detail,
         std::collections::BTreeMap::from([("target-changed".to_owned(), 1)])
@@ -3024,13 +3132,20 @@ async fn a_reviewed_rewrite_of_a_carried_target_blocks_it_when_recovery_remains(
     assert_eq!(
         plan.open_proposals
             .iter()
-            .map(|impact| (impact.action_id.as_str(), impact.carried, impact.blocked))
+            .map(|impact| {
+                (
+                    impact.action_id.as_str(),
+                    impact.continues,
+                    impact.blocked,
+                    impact.may_be_blocked,
+                )
+            })
             .collect::<Vec<_>>(),
-        [("correct-name", 1, 0)]
+        [("correct-name", 1, 0, 1)]
     );
     registry_breg::migration::apply_verified_package(apply_request(&fixture, &package, &archive))
         .await
-        .unwrap();
+        .expect("no operator is asked to accept what may be blocked");
     assert_eq!(record_revision(&fixture, &record).await, revision + 1);
     assert_eq!(
         block(&fixture, carried.id()).await,
@@ -3081,9 +3196,15 @@ async fn a_reviewed_rewrite_of_another_record_type_carries_the_submission() {
     )
     .await;
     let revision = record_revision(&fixture, &record).await;
-    registry_breg::migration::plan_verified_package(apply_request(&fixture, &package, &archive))
-        .await
-        .unwrap();
+    let plan = registry_breg::migration::plan_verified_package(apply_request(
+        &fixture, &package, &archive,
+    ))
+    .await
+    .unwrap();
+    assert!(plan
+        .open_proposals
+        .iter()
+        .all(|impact| impact.may_be_blocked == 0));
     registry_breg::migration::apply_verified_package(apply_request(&fixture, &package, &archive))
         .await
         .unwrap();
