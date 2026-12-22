@@ -1,0 +1,59 @@
+apiVersion: id.registrystack.org/formats/breg/project/v1
+kind: BRegProject
+project:
+  id: grant-register
+  canonicalBaseIri: https://grants.example.test
+  version: 0.1.0
+  defaultLanguage: en
+  timezone: UTC
+package:
+  sourceRevision: grant-register-text-populations
+
+datasets:
+  registry: {}
+
+recordTypes:
+  grant:
+    primaryDataset: registry
+    route: grants
+    mutationMode: mutable
+    fields:
+      - {id: number, type: string, required: true, minimumLength: 1, maximumLength: 40, classification: internal}
+      - {id: area-code, type: string, required: true, minimumLength: 1, maximumLength: 40, classification: internal}
+      - {id: remarks, type: string, maximumLength: 120, classification: internal}
+      - {id: budget, type: decimal, precision: 28, scale: 0, classification: internal}
+      - {id: appealed, type: boolean, required: true, classification: internal}
+      - {id: issued-on, type: date, required: true, classification: internal}
+
+statisticalDatasets:
+  northern-grants:
+    recordType: grant
+    population: startswith(areaCode, 'N-') and budget lt 99999999999999999999
+    period: {type: flow, field: issued-on, granularity: month, firstPeriod: 2025-01}
+    dimensions: [appealed]
+    disclosure: {type: minimum-count-and-rounding, minimumCount: 5, roundingBase: 5}
+  renewed-grants:
+    recordType: grant
+    population: not (contains(remarks, 'refused')) or contains(remarks, 'renewed')
+    period: {type: flow, field: issued-on, granularity: month, firstPeriod: 2025-01}
+    dimensions: [appealed]
+    disclosure: {type: minimum-count-and-rounding, minimumCount: 5, roundingBase: 5}
+
+accessProfiles:
+  grant-officer:
+    default: true
+    principalClaim: registry_principal
+    requiredScopes: [registry:permits:write]
+    requiredPurposes: [permit-administration]
+    permissions:
+      datasets:
+        - {dataset: northern-grants, operations: [read-live]}
+        - {dataset: renewed-grants, operations: [read-live]}
+      records:
+        - recordType: grant
+          operations: [create, get, list]
+          readableFields: [number, area-code, remarks, budget, appealed, issued-on]
+          writableFields: [number, area-code, remarks, budget, appealed, issued-on]
+          filterableFields: [area-code, remarks, budget, appealed, issued-on]
+          allowCount: true
+          rowBoundaries: unrestricted

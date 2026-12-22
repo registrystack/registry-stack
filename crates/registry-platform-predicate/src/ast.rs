@@ -758,11 +758,28 @@ impl Serialize for PredicateExpr {
     }
 }
 
+/// Read a predicate that may hold the string functions of `$filter`, which an
+/// authored predicate cannot. For stored predicates that filter text produced.
+pub fn deserialize_with_string_functions<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<PredicateExpr, D::Error> {
+    Node::<true>::deserialize(deserializer).map(|node| node.0)
+}
+
 impl<'de> Deserialize<'de> for PredicateExpr {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct PredicateVisitor;
+        Node::<false>::deserialize(deserializer).map(|node| node.0)
+    }
+}
 
-        impl<'de> Visitor<'de> for PredicateVisitor {
+/// One node of the tree, and whether it may be a string function.
+struct Node<const STRING_FUNCTIONS: bool>(PredicateExpr);
+
+impl<'de, const STRING_FUNCTIONS: bool> Deserialize<'de> for Node<STRING_FUNCTIONS> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct PredicateVisitor<const STRING_FUNCTIONS: bool>;
+
+        impl<'de, const STRING_FUNCTIONS: bool> Visitor<'de> for PredicateVisitor<STRING_FUNCTIONS> {
             type Value = PredicateExpr;
 
             fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -770,9 +787,9 @@ impl<'de> Deserialize<'de> for PredicateExpr {
             }
 
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                let mut all_of: Option<Vec<PredicateExpr>> = None;
-                let mut any_of: Option<Vec<PredicateExpr>> = None;
-                let mut not_expr: Option<Box<PredicateExpr>> = None;
+                let mut all_of: Option<Vec<Node<STRING_FUNCTIONS>>> = None;
+                let mut any_of: Option<Vec<Node<STRING_FUNCTIONS>>> = None;
+                let mut not_expr: Option<Node<STRING_FUNCTIONS>> = None;
                 let mut field: Option<String> = None;
                 let mut output: Option<String> = None;
                 let mut op: Option<FieldOperator> = None;
@@ -795,7 +812,7 @@ impl<'de> Deserialize<'de> for PredicateExpr {
                             if not_expr.is_some() {
                                 return Err(de::Error::duplicate_field("not"));
                             }
-                            not_expr = Some(Box::new(map.next_value()?));
+                            not_expr = Some(map.next_value()?);
                         }
                         "field" => {
                             if field.is_some() {
@@ -821,6 +838,12 @@ impl<'de> Deserialize<'de> for PredicateExpr {
                         "lessThan" => set_op(&mut op, FieldOperator::LessThan(map.next_value()?))?,
                         "greaterThan" => {
                             set_op(&mut op, FieldOperator::GreaterThan(map.next_value()?))?
+                        }
+                        "startswith" if STRING_FUNCTIONS => {
+                            set_op(&mut op, FieldOperator::StartsWith(map.next_value()?))?
+                        }
+                        "contains" if STRING_FUNCTIONS => {
+                            set_op(&mut op, FieldOperator::Contains(map.next_value()?))?
                         }
                         "startswith" | "contains" => {
                             let _: serde::de::IgnoredAny = map.next_value()?;
@@ -860,14 +883,17 @@ impl<'de> Deserialize<'de> for PredicateExpr {
                         "predicate node must be exactly one of allOf, anyOf, not, or a leaf test",
                     ));
                 }
+                let inner = |items: Vec<Node<STRING_FUNCTIONS>>| {
+                    items.into_iter().map(|node| node.0).collect()
+                };
                 if let Some(items) = all_of {
-                    return Ok(PredicateExpr::AllOf(items));
+                    return Ok(PredicateExpr::AllOf(inner(items)));
                 }
                 if let Some(items) = any_of {
-                    return Ok(PredicateExpr::AnyOf(items));
+                    return Ok(PredicateExpr::AnyOf(inner(items)));
                 }
-                if let Some(inner) = not_expr {
-                    return Ok(PredicateExpr::Not(inner));
+                if let Some(node) = not_expr {
+                    return Ok(PredicateExpr::Not(Box::new(node.0)));
                 }
 
                 let (subject_kind, subject) = match (field, output) {
@@ -910,7 +936,9 @@ impl<'de> Deserialize<'de> for PredicateExpr {
             Ok(())
         }
 
-        deserializer.deserialize_map(PredicateVisitor)
+        deserializer
+            .deserialize_map(PredicateVisitor::<STRING_FUNCTIONS>)
+            .map(Self)
     }
 }
 
