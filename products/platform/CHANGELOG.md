@@ -11,6 +11,10 @@
   under the prefix gets a new name when its content changes, and that the
   page host answers a missing file with `404`. Browsers keep these files for
   up to a year, also after you remove the key.
+- In the business-registration Compose example, Session waits until PostgreSQL
+  is healthy. Before, Session could start first and stop when the whole host
+  started at once, as in a restore. If you copied the example, add
+  `depends_on: {postgres: {condition: service_healthy}}` to `session`.
 - `rstack dev` starts Coordinator workflows from the BReg hooks of the same
   project, and keeps undelivered events over a restart. It refuses to start
   while BReg keeps an event for a trigger or hook that you removed or changed,

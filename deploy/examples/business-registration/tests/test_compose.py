@@ -346,6 +346,14 @@ class ComposeReference(unittest.TestCase):
         for name, service in self.services.items():
             self.assertIn("no-new-privileges:true", service.get("security_opt", []), name)
 
+    def test_every_service_with_a_database_waits_until_it_is_healthy(self):
+        # Each of them stops when it starts before PostgreSQL answers, as in a
+        # restore that starts the whole host at once.
+        for name in ("breg", "session", "thunderid"):
+            with self.subTest(service=name):
+                waits = self.services[name].get("depends_on", {})
+                self.assertEqual(waits.get("postgres", {}).get("condition"), "service_healthy")
+
     def test_breg_waits_for_the_issuer_from_its_own_namespace(self):
         readiness = self.services["issuer-ready"]
         self.assertEqual(readiness["network_mode"], self.services["breg"]["network_mode"])
