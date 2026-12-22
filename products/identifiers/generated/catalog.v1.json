@@ -2473,7 +2473,7 @@
       "description": "This operation does not accept Registry-Acting-For or Registry-Acting-For-Actor headers.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "9cc7ef4730a169a8a4d8242375ce63f76cc505eec131a9f9f6360627b1b22456"
       },
       "problem": {
         "code": "acting-for.unsupported",
@@ -2492,7 +2492,7 @@
       "description": "Starts stay held after a restore until an operator releases the admission hold.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "9cc7ef4730a169a8a4d8242375ce63f76cc505eec131a9f9f6360627b1b22456"
       },
       "problem": {
         "code": "admission.held",
@@ -2511,7 +2511,7 @@
       "description": "This instance runs in recovery-only mode and admits no runs. Send starts to the ordinary service.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "9cc7ef4730a169a8a4d8242375ce63f76cc505eec131a9f9f6360627b1b22456"
       },
       "problem": {
         "code": "admission.recovery-only",
@@ -2530,7 +2530,7 @@
       "description": "The operation may have completed, but its audited result could not be released. Inspect the run before repeating the operation.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "9cc7ef4730a169a8a4d8242375ce63f76cc505eec131a9f9f6360627b1b22456"
       },
       "problem": {
         "code": "audit.response-unavailable",
@@ -2549,7 +2549,7 @@
       "description": "The caller credential or completion signature is missing, invalid, or expired.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "9cc7ef4730a169a8a4d8242375ce63f76cc505eec131a9f9f6360627b1b22456"
       },
       "problem": {
         "code": "authentication.refused",
@@ -2568,7 +2568,7 @@
       "description": "The run's original connection settings differ from this service's runtime configuration.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "9cc7ef4730a169a8a4d8242375ce63f76cc505eec131a9f9f6360627b1b22456"
       },
       "problem": {
         "code": "binding.conflict",
@@ -2587,7 +2587,7 @@
       "description": "Connection settings that runs in progress use differ from this service's runtime configuration.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "9cc7ef4730a169a8a4d8242375ce63f76cc505eec131a9f9f6360627b1b22456"
       },
       "problem": {
         "code": "binding.live-conflict",
@@ -2606,7 +2606,7 @@
       "description": "The call context could not be verified for this request.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "9cc7ef4730a169a8a4d8242375ce63f76cc505eec131a9f9f6360627b1b22456"
       },
       "problem": {
         "code": "call-context.invalid",
@@ -2625,7 +2625,7 @@
       "description": "Starting this workflow requires a verified call context naming the party.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "9cc7ef4730a169a8a4d8242375ce63f76cc505eec131a9f9f6360627b1b22456"
       },
       "problem": {
         "code": "call-context.required",
@@ -2644,7 +2644,7 @@
       "description": "That step is not waiting.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "9cc7ef4730a169a8a4d8242375ce63f76cc505eec131a9f9f6360627b1b22456"
       },
       "problem": {
         "code": "check.not-waiting",
@@ -2663,7 +2663,7 @@
       "description": "The workflow's workflow definition, one of its mappings or one of its Transforms refused the request.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "9cc7ef4730a169a8a4d8242375ce63f76cc505eec131a9f9f6360627b1b22456"
       },
       "problem": {
         "code": "definition.refused",
@@ -2682,7 +2682,7 @@
       "description": "An apply changed the active packages after this service started. Restart it with the runtime file that apply used.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "9cc7ef4730a169a8a4d8242375ce63f76cc505eec131a9f9f6360627b1b22456"
       },
       "problem": {
         "code": "deployment.activation-changed",
@@ -2701,7 +2701,7 @@
       "description": "The deployment's activation, runtime configuration or state key custody check failed.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "9cc7ef4730a169a8a4d8242375ce63f76cc505eec131a9f9f6360627b1b22456"
       },
       "problem": {
         "code": "deployment.refused",
@@ -2720,7 +2720,7 @@
       "description": "An evaluation may have completed at its provider, so the run is never evaluated again.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "9cc7ef4730a169a8a4d8242375ce63f76cc505eec131a9f9f6360627b1b22456"
       },
       "problem": {
         "code": "evaluation.uncertain",
@@ -2739,7 +2739,7 @@
       "description": "The signed event must satisfy the accepted canonical envelope and typed event contract.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "9cc7ef4730a169a8a4d8242375ce63f76cc505eec131a9f9f6360627b1b22456"
       },
       "problem": {
         "code": "event.invalid",
@@ -2758,7 +2758,7 @@
       "description": "The signed event exceeds the event value profile: 131072 canonical bytes, 32 levels of nesting, 4096 values, 256 items per array, 256 members per object, and 16384 bytes per string. Have the producer project fewer or smaller fields into the event.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "9cc7ef4730a169a8a4d8242375ce63f76cc505eec131a9f9f6360627b1b22456"
       },
       "problem": {
         "code": "event.too-large",
@@ -2777,7 +2777,7 @@
       "description": "Send a fresh signed delivery from the exact configured source to its accepted trigger.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "9cc7ef4730a169a8a4d8242375ce63f76cc505eec131a9f9f6360627b1b22456"
       },
       "problem": {
         "code": "event.unauthenticated",
@@ -2796,7 +2796,7 @@
       "description": "Execution is under restore hold until an operator releases it.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "9cc7ef4730a169a8a4d8242375ce63f76cc505eec131a9f9f6360627b1b22456"
       },
       "problem": {
         "code": "execution.held",
@@ -2815,7 +2815,7 @@
       "description": "Supply an Idempotency-Key header of 1 to 256 bytes.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "9cc7ef4730a169a8a4d8242375ce63f76cc505eec131a9f9f6360627b1b22456"
       },
       "problem": {
         "code": "idempotency.key-invalid",
@@ -2834,7 +2834,7 @@
       "description": "This request does not match the start recorded for this key. To recover the run, use the original caller, workflow, revision, input and idempotency key. If acting for a party, use the same actor and party. A new key can start a second run.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "9cc7ef4730a169a8a4d8242375ce63f76cc505eec131a9f9f6360627b1b22456"
       },
       "problem": {
         "code": "idempotency.key-reused",
@@ -2853,7 +2853,7 @@
       "description": "The start input does not satisfy the workflow's declared input schema and value bounds.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "9cc7ef4730a169a8a4d8242375ce63f76cc505eec131a9f9f6360627b1b22456"
       },
       "problem": {
         "code": "input.invalid",
@@ -2872,7 +2872,7 @@
       "description": "A mutation may have completed at its provider, so the run never sends it again. Reconcile it when its operation offers a read-only receipt lookup; otherwise inspect or cancel the run.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "9cc7ef4730a169a8a4d8242375ce63f76cc505eec131a9f9f6360627b1b22456"
       },
       "problem": {
         "code": "mutation.uncertain",
@@ -2891,7 +2891,7 @@
       "description": "The caller's policy does not allow this operation.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "9cc7ef4730a169a8a4d8242375ce63f76cc505eec131a9f9f6360627b1b22456"
       },
       "problem": {
         "code": "operation.not-authorized",
@@ -2910,7 +2910,7 @@
       "description": "The original command's receipt can no longer be recovered. This is not evidence that the command was not sent.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "9cc7ef4730a169a8a4d8242375ce63f76cc505eec131a9f9f6360627b1b22456"
       },
       "problem": {
         "code": "receipt.expired",
@@ -2929,7 +2929,7 @@
       "description": "The run's progress changed while it was being reconciled. Inspect it again.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "9cc7ef4730a169a8a4d8242375ce63f76cc505eec131a9f9f6360627b1b22456"
       },
       "problem": {
         "code": "reconcile.raced",
@@ -2948,7 +2948,7 @@
       "description": "Reconcile applies only to a held mutation with a prepared command, its original binding and no active lease.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "9cc7ef4730a169a8a4d8242375ce63f76cc505eec131a9f9f6360627b1b22456"
       },
       "problem": {
         "code": "reconcile.refused",
@@ -2967,7 +2967,7 @@
       "description": "The held operation has no original-result lookup.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "9cc7ef4730a169a8a4d8242375ce63f76cc505eec131a9f9f6360627b1b22456"
       },
       "problem": {
         "code": "reconcile.unsupported",
@@ -2986,7 +2986,7 @@
       "description": "For starter workflows, use a lowercase, hyphenated party UUID in the input and check the starter's token subject. For signed page context, check the person's subject. In either case, the subject must contain 1 to 512 visible ASCII characters.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "9cc7ef4730a169a8a4d8242375ce63f76cc505eec131a9f9f6360627b1b22456"
       },
       "problem": {
         "code": "request.acting-for-invalid",
@@ -3005,7 +3005,7 @@
       "description": "The request body exceeds the accepted size: 65536 bytes for a JSON request, or 1048576 bytes for a signed event delivery.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "9cc7ef4730a169a8a4d8242375ce63f76cc505eec131a9f9f6360627b1b22456"
       },
       "problem": {
         "code": "request.body-too-large",
@@ -3024,7 +3024,7 @@
       "description": "The request could not be read as a Coordinator request.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "9cc7ef4730a169a8a4d8242375ce63f76cc505eec131a9f9f6360627b1b22456"
       },
       "problem": {
         "code": "request.invalid",
@@ -3043,7 +3043,7 @@
       "description": "The list limit must be between 1 and 100.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "9cc7ef4730a169a8a4d8242375ce63f76cc505eec131a9f9f6360627b1b22456"
       },
       "problem": {
         "code": "request.limit-out-of-range",
@@ -3062,7 +3062,7 @@
       "description": "The route exists but not for this method.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "9cc7ef4730a169a8a4d8242375ce63f76cc505eec131a9f9f6360627b1b22456"
       },
       "problem": {
         "code": "request.method-not-allowed",
@@ -3081,7 +3081,7 @@
       "description": "The requested route does not exist.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "9cc7ef4730a169a8a4d8242375ce63f76cc505eec131a9f9f6360627b1b22456"
       },
       "problem": {
         "code": "request.not-found",
@@ -3100,7 +3100,7 @@
       "description": "reasonCode must name a closed operator reason code, and operatorReference must satisfy the operator reference grammar when supplied or required.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "9cc7ef4730a169a8a4d8242375ce63f76cc505eec131a9f9f6360627b1b22456"
       },
       "problem": {
         "code": "request.reason-invalid",
@@ -3119,7 +3119,7 @@
       "description": "The retention cutoff must be in the past and the limit between 1 and 100.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "9cc7ef4730a169a8a4d8242375ce63f76cc505eec131a9f9f6360627b1b22456"
       },
       "problem": {
         "code": "request.retention-invalid",
@@ -3138,7 +3138,7 @@
       "description": "The request body could not be processed.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "9cc7ef4730a169a8a4d8242375ce63f76cc505eec131a9f9f6360627b1b22456"
       },
       "problem": {
         "code": "request.unprocessable",
@@ -3157,7 +3157,7 @@
       "description": "The request body is not JSON.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "9cc7ef4730a169a8a4d8242375ce63f76cc505eec131a9f9f6360627b1b22456"
       },
       "problem": {
         "code": "request.unsupported-media-type",
@@ -3176,7 +3176,7 @@
       "description": "This recovery action requires execution to be under restore hold.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "9cc7ef4730a169a8a4d8242375ce63f76cc505eec131a9f9f6360627b1b22456"
       },
       "problem": {
         "code": "restore.hold-required",
@@ -3195,7 +3195,7 @@
       "description": "Held work no longer matches its protected definition or prepared command.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "9cc7ef4730a169a8a4d8242375ce63f76cc505eec131a9f9f6360627b1b22456"
       },
       "problem": {
         "code": "restore.lease-incompatible",
@@ -3214,7 +3214,7 @@
       "description": "Execution history must be complete and the prior deployment fenced before recovery is reviewed.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "9cc7ef4730a169a8a4d8242375ce63f76cc505eec131a9f9f6360627b1b22456"
       },
       "problem": {
         "code": "restore.review-required",
@@ -3233,7 +3233,7 @@
       "description": "Held work remains unresolved, so the restore hold cannot be released.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "9cc7ef4730a169a8a4d8242375ce63f76cc505eec131a9f9f6360627b1b22456"
       },
       "problem": {
         "code": "restore.unresolved",
@@ -3249,10 +3249,10 @@
       "compatibilityLine": "v1alpha1",
       "owner": "coordinator",
       "title": "Retry refused",
-      "description": "Retry-same applies only to held work before its original deadline.",
+      "description": "Inspect the run again. Retry-same requires held work before its deadline and any confirmed step and generation must still match.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "9cc7ef4730a169a8a4d8242375ce63f76cc505eec131a9f9f6360627b1b22456"
       },
       "problem": {
         "code": "retry.refused",
@@ -3271,7 +3271,7 @@
       "description": "This service's Coordinator version cannot interpret the run's pinned definition.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "9cc7ef4730a169a8a4d8242375ce63f76cc505eec131a9f9f6360627b1b22456"
       },
       "problem": {
         "code": "run.definition-incompatible",
@@ -3290,7 +3290,7 @@
       "description": "No run with this identifier is visible to the caller.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "9cc7ef4730a169a8a4d8242375ce63f76cc505eec131a9f9f6360627b1b22456"
       },
       "problem": {
         "code": "run.not-visible",
@@ -3309,7 +3309,7 @@
       "description": "Retention erased this run's payloads, so it can no longer be retried or reconciled.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "9cc7ef4730a169a8a4d8242375ce63f76cc505eec131a9f9f6360627b1b22456"
       },
       "problem": {
         "code": "run.payload-erased",
@@ -3328,7 +3328,7 @@
       "description": "Coordinator could not complete the request.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "9cc7ef4730a169a8a4d8242375ce63f76cc505eec131a9f9f6360627b1b22456"
       },
       "problem": {
         "code": "runtime.failure",
@@ -3347,7 +3347,7 @@
       "description": "A dependency of the Coordinator, such as its database, audit stream or token verifier, is unavailable. Try again after the service recovers.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "9cc7ef4730a169a8a4d8242375ce63f76cc505eec131a9f9f6360627b1b22456"
       },
       "problem": {
         "code": "service.unavailable",
@@ -3366,7 +3366,7 @@
       "description": "This deployment does not serve the named workflow.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "9cc7ef4730a169a8a4d8242375ce63f76cc505eec131a9f9f6360627b1b22456"
       },
       "problem": {
         "code": "workflow.not-served",
@@ -3385,7 +3385,7 @@
       "description": "The expected workflow revision differs from the active revision or the original admission.",
       "source": {
         "path": "crates/registry-coordinator/src/problem.rs",
-        "sha256": "85bc4b6629b0366b28ef145f40d185c6d494064129c29d2c903443875d17926e"
+        "sha256": "9cc7ef4730a169a8a4d8242375ce63f76cc505eec131a9f9f6360627b1b22456"
       },
       "problem": {
         "code": "workflow.revision-mismatch",
@@ -7309,7 +7309,7 @@
       },
       "artifact": {
         "path": "products/casework/contracts/cli/report.schema.json",
-        "sha256": "8c8de7fb74beb02c75d75908d0bdc9c1e27555299c17a97a5d302aba7063f6cd",
+        "sha256": "b2e1e179dc365dde58dfc2b08684d2ba92c849f10b8532ddaeb779567c21d93d",
         "mediaType": "application/schema+json"
       }
     },
@@ -8241,7 +8241,7 @@
       "description": "Checked Registry Session browser route inventory JSON Schema.",
       "source": {
         "path": "crates/registry-session/src/schema.rs",
-        "sha256": "8f8dd943afa96010b902bede0481a66e1bde09e2a0c189bd4181c6386c6a0eea"
+        "sha256": "45443591db9f1869c118ed578fca81d7529c6fbd6b17695e11298f89893086df"
       },
       "artifact": {
         "path": "products/platform/generated/session-runtime/session-route-inventory.v1alpha1.schema.json",
@@ -8259,11 +8259,11 @@
       "description": "Registry Stack session service runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-session/src/schema.rs",
-        "sha256": "8f8dd943afa96010b902bede0481a66e1bde09e2a0c189bd4181c6386c6a0eea"
+        "sha256": "45443591db9f1869c118ed578fca81d7529c6fbd6b17695e11298f89893086df"
       },
       "artifact": {
         "path": "products/platform/generated/session-runtime/session-runtime.schema.json",
-        "sha256": "e79c4423fe47c44fad1d69489574ee0b10c76e030e4a7d6a0f32e96560913713",
+        "sha256": "9606e0f8671f3923d0c78829dd42209bbc5ac6f981807720f2d4a503a8256d53",
         "mediaType": "application/schema+json"
       }
     },

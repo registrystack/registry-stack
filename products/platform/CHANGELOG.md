@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Set `directBrowserAccess: false` on a Registry Session module to keep
+  product calls behind a declared `asCaller` function. The module's sign-in
+  restrictions and the product's permissions still apply. Existing
+  configurations continue to allow direct calls as before.
+- Generated TypeScript server clients can read a BReg project's
+  caller-filtered package and action summary with `registryMetadata()`.
+  The helper is also available on a function's declared BReg caller client.
 - `registry-platform-postgres` adds `set_runtime_session_defaults` (30-second
   `statement_timeout` and `idle_in_transaction_session_timeout` startup options
   prepended before caller URL options) and `migration_lock_timeout_sql`

@@ -10,7 +10,7 @@ use napi_derive::napi;
 use registry_coordinator_client::{
     BearerToken, CoordinatorClient as CoreClient, CoordinatorClientConfig as CoreConfig,
     CoordinatorClientError, CoordinatorComplete, CoordinatorProtocolFailure, CoordinatorReason,
-    ProposalTurn, RunListQuery, RunListState, StartRunRequest,
+    ExpectedRetry, ProposalTurn, RunListQuery, RunListState, StartRunRequest,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -202,6 +202,29 @@ impl CoordinatorClient {
         let run_id = run_id_value(run_id)?;
         let reason: CoordinatorReason = input(reason)?;
         outcome(self.inner.retry_same(&token, run_id, &reason).await)
+    }
+
+    #[napi(
+        js_name = "retrySameIf",
+        ts_args_type = "token: string, runId: import('./client').RunId, reason: import('./client').OperatorReason, expected: import('./client').ExpectedRetry",
+        ts_return_type = "Promise<import('./client').CoordinatorOutcome<import('./client').RetryScheduled>>"
+    )]
+    pub async fn retry_same_if(
+        &self,
+        token: String,
+        run_id: String,
+        reason: Value,
+        expected: Value,
+    ) -> Result<CoordinatorOutcome> {
+        let token = bearer(token)?;
+        let run_id = run_id_value(run_id)?;
+        let reason: CoordinatorReason = input(reason)?;
+        let expected: ExpectedRetry = input(expected)?;
+        outcome(
+            self.inner
+                .retry_same_if(&token, run_id, &reason, &expected)
+                .await,
+        )
     }
 
     #[napi(

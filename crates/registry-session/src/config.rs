@@ -452,6 +452,10 @@ pub struct ModuleConfig {
         schemars(with = "UniqueList<LocalId>", skip_serializing_if = "Option::is_none")
     )]
     pub sign_ins: Option<UniqueList<LocalId>>,
+    /// Set to false to refuse direct browser calls to this module. The module's
+    /// signIns still apply to functions that declare it in asCaller.
+    #[serde(default = "default_direct_browser_access")]
+    pub direct_browser_access: bool,
     /// The host's cluster the gateway forwards the module's calls to. Required
     /// when the file has a `gateway` block.
     #[serde(default)]
@@ -469,6 +473,10 @@ pub struct ModuleConfig {
     pub source_reads: Option<SourceReadsConfig>,
 }
 
+const fn default_direct_browser_access() -> bool {
+    true
+}
+
 impl Identified for ModuleConfig {
     fn id(&self) -> &str {
         self.id.as_str()
@@ -482,6 +490,10 @@ impl ModuleConfig {
         self.sign_ins
             .as_ref()
             .is_none_or(|kinds| kinds.iter().any(|allowed| allowed.as_str() == kind))
+    }
+
+    pub(crate) fn admits_browser(&self, kind: &str) -> bool {
+        self.direct_browser_access && self.admits(kind)
     }
 
     /// The audiences a kind admitted to the module needs: the module's own,
@@ -2355,6 +2367,7 @@ fn module_findings(
 ) {
     let mut dedicated = BTreeMap::new();
     let person_deferred = defers("/personAudience");
+    direct_browser_alias_findings(config, defers, findings);
     for (index, module) in config.modules.iter().enumerate() {
         let base = format!("/modules/{index}");
         let audience_pointer = format!("{base}/audience");
@@ -2407,6 +2420,65 @@ fn module_findings(
             }
         }
     }
+}
+
+/// Check overlapping aliases visible in the runtime file. Distinct clusters
+/// may still lead to the same service, which only the operator can verify.
+fn direct_browser_alias_findings(
+    config: &RuntimeConfig,
+    defers: &dyn Fn(&str) -> bool,
+    findings: &mut Vec<Finding>,
+) {
+    if config
+        .modules
+        .iter()
+        .all(|module| module.direct_browser_access)
+    {
+        return;
+    }
+    let targets = config
+        .modules
+        .iter()
+        .enumerate()
+        .filter_map(|(index, module)| {
+            let upstream = module.upstream.as_ref()?;
+            let base = format!("/modules/{index}");
+            let (prefix, field) = match &upstream.prefix_rewrite {
+                Some(rewrite) => (rewrite.as_str(), "upstream/prefixRewrite"),
+                None => (module.prefix.as_str(), "prefix"),
+            };
+            if defers(&format!("{base}/upstream/cluster")) || defers(&format!("{base}/{field}")) {
+                return None;
+            }
+            Some((
+                index,
+                module,
+                (&upstream.cluster, prefix.trim_end_matches('/')),
+            ))
+        })
+        .collect::<Vec<_>>();
+    for &(index, direct, target) in &targets {
+        if direct.direct_browser_access
+            && targets.iter().any(|(_, restricted, other)| {
+                !restricted.direct_browser_access
+                    && upstream_namespaces_overlap(*other, target)
+                    && config.sign_ins.iter().any(|kind| {
+                        direct.admits(kind.id.as_str()) && restricted.admits(kind.id.as_str())
+                    })
+            })
+        {
+            findings.push(Finding::new(
+                "platform.session-runtime.direct-browser-alias",
+                &format!("/modules/{index}/upstream"),
+                "this browser route reaches an overlapping path namespace on the same upstream cluster as a restricted module for the same sign-in kind",
+                "Set directBrowserAccess to false here too, separate the sign-in kinds, or route to a different target.",
+            ));
+        }
+    }
+}
+
+fn upstream_namespaces_overlap(left: (&ClusterName, &str), right: (&ClusterName, &str)) -> bool {
+    left.0 == right.0 && (prefix_holds(left.1, right.1) || prefix_holds(right.1, left.1))
 }
 
 /// A prefix and its rewrite both end with `/`, or neither does: the gateway
@@ -2531,7 +2603,10 @@ fn kind_findings(config: &RuntimeConfig, findings: &mut Vec<Finding>) {
     for sign_in in &config.sign_ins {
         let kind = sign_in.id.as_str();
         let pointer = format!("/signIns/{}", escape_pointer_segment(kind));
-        let reaches = config.modules.iter().any(|module| module.admits(kind))
+        let reaches = config
+            .modules
+            .iter()
+            .any(|module| module.admits_browser(kind))
             || config.pages.iter().any(|page| page.admits(kind))
             || config
                 .functions()
@@ -2542,8 +2617,8 @@ fn kind_findings(config: &RuntimeConfig, findings: &mut Vec<Finding>) {
                 "platform.session-runtime.unreachable-sign-in-kind",
                 &pointer,
                 "no module, page or function uses the sign-in kind",
-                "Name the kind in a module's signIns, a page's signIn or a function's page \
-                 caller, or remove it.",
+                "Name the kind in a browser module's signIns, a page's signIn or a function's \
+                 page caller, or remove it.",
             ));
         }
         let audiences = config.audience_set(kind);
@@ -2943,6 +3018,54 @@ audit:
             assert!(RuntimeConfig::load_without_substitution(&path, posture).is_err());
         }
         assert!(load(&document()).is_ok());
+    }
+
+    #[test]
+    fn a_direct_route_cannot_overlap_a_restricted_target_for_the_same_sign_in() {
+        let runtime = include_str!("../tests/gateway/runtime.yaml")
+            .replace(
+                "product: breg",
+                "product: breg\n    directBrowserAccess: false\n    signIns: [staff]",
+            )
+            .replace("cluster: documents", "cluster: registry");
+        for overlap in [
+            runtime.clone(),
+            runtime.replacen("prefixRewrite: /\n", "prefixRewrite: /registry/\n", 1),
+            runtime.replace(
+                "cluster: registry\n      prefixRewrite: /\n      timeoutSeconds: 120",
+                "cluster: registry\n      prefixRewrite: /documents/\n      timeoutSeconds: 120",
+            ),
+        ] {
+            refused(
+                &overlap,
+                &code("direct-browser-alias"),
+                "/modules/1/upstream",
+            );
+        }
+        let separated = runtime
+            .replacen("prefixRewrite: /\n", "prefixRewrite: /registry/\n", 1)
+            .replace(
+                "cluster: registry\n      prefixRewrite: /\n      timeoutSeconds: 120",
+                "cluster: registry\n      prefixRewrite: /documents/\n      timeoutSeconds: 120",
+            );
+        let segment_boundary = separated.replace(
+            "prefixRewrite: /documents/",
+            "prefixRewrite: /registry-archive/",
+        );
+        for alternative in [
+            runtime.replace(
+                "product: documents",
+                "product: documents\n    signIns: [citizen]",
+            ),
+            runtime.replace(
+                "product: documents",
+                "product: documents\n    directBrowserAccess: false",
+            ),
+            separated,
+            segment_boundary,
+        ] {
+            assert!(load(&alternative).is_ok());
+        }
     }
 
     #[test]
@@ -4601,6 +4724,16 @@ audit:
                  scopes: []\nsession:\n",
             );
         refused(&text, &code("unreachable-sign-in-kind"), "/signIns/orphan");
+        let restricted = text.replacen(
+            "signIns: [citizen, staff]",
+            "signIns: [citizen, staff, orphan]\n    directBrowserAccess: false",
+            1,
+        );
+        refused(
+            &restricted,
+            &code("unreachable-sign-in-kind"),
+            "/signIns/orphan",
+        );
         // A page of its own kind is enough to reach.
         let reached = text.replace(
             "  - prefix: /staff/\n    signIn: staff\n",

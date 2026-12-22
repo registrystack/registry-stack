@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- HTTP run inspection reports the caller's workflow permission as
+  `recovery.retryAuthorized` separately from the run's `recovery.retryAllowed`.
+  To confirm the inspected job, send its `step` and `generation` together in
+  `expected` on `retry-same`. A stale confirmation returns `409 retry.refused`.
+  Rust and Python clients expose `retry_same_if` and the Node client exposes
+  `retrySameIf`. Existing requests without `expected` still work. The
+  TypeScript client refuses an `expected` that JSON would drop, such as
+  `undefined`, instead of sending an unconditional retry.
+- A retry that waits behind a cancellation that stops the run is now refused
+  with `409 retry.refused`. Before, it could report `retry-scheduled` for a
+  cancelled run, whose completion time and failure code could then change when
+  its deadline passed.
 - Set `checkoutBaseUrl` on a payment connection to let the exact run owner
   reopen a pending simulator checkout through
   `POST /v1/runs/{runId}/collection-checkout`. The origin is pinned for the

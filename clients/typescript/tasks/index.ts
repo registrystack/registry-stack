@@ -2,6 +2,8 @@
 // the Document Store, and review tasks in Casework. The generated service file attaches them
 // as `registry.proposals`, `registry.documents` and, in a page client, `registry.casework.reviews`.
 
+export { withRegistryMetadata, type RegistryMetadata } from './registry.ts'
+
 export {
   availabilityMessages,
   proposalCommands,

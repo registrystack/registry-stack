@@ -799,6 +799,10 @@ export function generate(source: string, settings: Settings = {}): string {
         || receiptLookup
       definition.mutating = method !== 'get' && !(bregProbe && method === 'head') && !(method === 'post' && safePost)
       if (title === 'Registry Messaging API') definition.messaging = true
+      // Without its confirmation a retry is unconditional, so a dropped one must not be sent.
+      if (title === 'Registry Coordinator' && method === 'post' && path === '/v1/runs/{runId}/retry-same') {
+        definition.keptBodyFields = ['expected']
+      }
       let requestType = ''
       let availabilityRequest: { schema: Node; pointer: string } | undefined
       let hasAttachments = false
@@ -1294,6 +1298,9 @@ export function generate(source: string, settings: Settings = {}): string {
     '}',
     '',
     'export class Client {',
+    ...(breg ? [
+      '  static readonly registryMetadataProblems = Object.freeze({ ...routes.getRegistryMetadata?.problemValidators })',
+    ] : []),
     '  readonly #transport: ' + (breg ? 'Pick<Transport, "call" | "profile">' : 'Transport'),
     '  constructor(transport: ' + (breg ? 'Pick<Transport, "call" | "profile">' : 'Transport') + ') {',
     '    assertClientVersion(' + quote(packageVersion) + ')',

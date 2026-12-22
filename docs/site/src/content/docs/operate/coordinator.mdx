@@ -389,6 +389,23 @@ coordinatorctl retry-same --run <run-id> --reason-code receiver-recovered --oper
   --url https://coordinator.example.org --token-file /run/operator-token
 ```
 
+Before an application offers a retry, read `GET /v1/runs/{runId}/inspect` and check that `recovery.retryAllowed` and `recovery.retryAuthorized` are both present and true.
+`retryAllowed` describes the run, and `retryAuthorized` says whether the caller's profile can retry this workflow.
+Older servers can omit `retryAuthorized`. Neither field proves authority at the receiving product or that an original receipt exists.
+
+To confirm the job you inspected, find the entry in `steps` whose `step` matches `run.step`.
+Send its `step` and `generation` in `POST /v1/runs/{runId}/retry-same`. This example confirms generation 2 of the `notify` step:
+
+```json
+{"reasonCode":"receiver-recovered","expected":{"step":"notify","generation":2}}
+```
+
+If either value has changed, Coordinator returns `409 retry.refused`. Inspect again before deciding whether to retry.
+Without `expected`, as with `coordinatorctl retry-same`, Coordinator retries the job that is current when the request arrives.
+
+{/* Evidence: crates/registry-coordinator/src/http.rs encode_inspection, RetrySame, expected_retry;
+    crates/registry-coordinator/tests/deployment_postgres.rs retry_confirmation_is_workflow_authorized_and_fenced_to_the_inspected_job. */}
+
 :::danger[A fresh idempotency key is a fresh operation]
 Starting the same work under a new key can repeat downstream effects.
 Use `reconcile` where the receiver supports it. Before using `retry-same`, check that the receiver still recognises the original key and prevents duplicate effects.

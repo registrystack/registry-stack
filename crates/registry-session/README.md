@@ -1214,6 +1214,20 @@ be silent as the same person. Pages sign out with a form `POST` to `/session/sig
 decide who may act: a person can sign in through either kind of application, and every
 refusal of a staff action must come from the product itself.
 
+Set `directBrowserAccess: false` on a module to refuse every direct browser
+method at the check listener. Leave `signIns` in place for declared `asCaller`
+functions. The check refuses the browser route before looking up the session.
+The pass listener still checks the live session, function and module binding.
+The function must limit the operations it offers and the fields it returns.
+Omitting the key retains direct routing for admitted sign-ins.
+
+The runtime rejects a direct browser route for an overlapping sign-in when
+its effective upstream path namespace overlaps a restricted module's namespace
+on the same cluster. It compares paths at segment boundaries. Check distinct
+clusters and routes outside Session that reach the same service yourself.
+Verify the runtime file with the Session binary you deploy. A binary that
+rejects the key needs upgrading before you enable this restriction.
+
 ### Pages do not consult the issuer
 
 A page route needs a session of its kind and nothing more. A session revoked at
