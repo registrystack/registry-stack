@@ -1352,7 +1352,11 @@ async fn freeze_under_an_earlier_revision(fixture: &client_http::ClientFixture, 
             "review":snapshot["reviewRequirement"],"application":snapshot["applicationPolicy"],
             "systemGrantRevision":snapshot["systemGrantRevision"],"planningBinding":snapshot["planningBinding"],
             "effects":snapshot["effects"]});
-        for member in ["applicationPreconditions", "attachments"] {
+        for member in [
+            "applicationPreconditions",
+            "attachments",
+            "evaluationContract",
+        ] {
             if let Some(value) = snapshot.get(member) {
                 digest_input[member] = value.clone();
             }

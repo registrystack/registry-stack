@@ -137,7 +137,7 @@ journeys:
         request:
           type: create
           data: {jurisdiction: zone-a, label: first, quantity: 1, validFrom: 2, validTo: 1}
-        expect: {outcome: refusal, status: 409, problemCode: mutation.conflict}
+        expect: {outcome: refusal, status: 422, problemCode: field.rule-failed}
       - id: batch-create-out-of-order
         recordType: widget
         accessProfile: operator
@@ -150,7 +150,7 @@ journeys:
           type: batch
           items:
             - {type: create, data: {jurisdiction: zone-a, label: second, quantity: 1, validFrom: 2, validTo: 1}}
-        expect: {outcome: refusal, status: 409, problemCode: mutation.conflict}
+        expect: {outcome: refusal, status: 422, problemCode: field.rule-failed}
       - id: create-out-of-order-without-reading-valid-to
         recordType: widget
         accessProfile: write-only-end
@@ -162,7 +162,7 @@ journeys:
         request:
           type: create
           data: {jurisdiction: zone-a, label: third, quantity: 1, validFrom: 2, validTo: 1}
-        expect: {outcome: refusal, status: 409, problemCode: mutation.conflict}
+        expect: {outcome: refusal, status: 422, problemCode: field.rule-failed}
 "#;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -716,8 +716,9 @@ async fn fixture_test_accepts_the_real_runtime_row_local_constraint_refusal() {
         .await
         .expect("runner derives exact package and same-database facts");
     // The runtime names the constraint to `operator`, which reads both
-    // compared fields, and withholds it from `write-only-end`; the runner
-    // accepts both answers.
+    // compared fields, and withholds it from `write-only-end`. The runner
+    // accepts the answer without names from either, and refuses one that
+    // names a rule or constraint the step's profile cannot read.
     let completed = runner
         .run_all()
         .await

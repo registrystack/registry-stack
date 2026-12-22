@@ -603,8 +603,8 @@ fn check_printed_authoring_fragments(bregctl: &Path, variant: &str) {
             .as_array_mut()
             .unwrap()
             .push(json!({
-                "input":"facility", "field":"address-line",
-                "equalsFromInput":"expected-address"
+                "input":"facility",
+                "when":{"field":"address-line","equals":{"input":"expected-address"}}
             }));
     }
     if variant == "oversized-context" {
