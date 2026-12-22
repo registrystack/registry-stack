@@ -1541,6 +1541,65 @@ async fn a_batch_grant_chunk_says_that_a_governed_create_needs_a_proposal() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_import_chunk_that_breaks_a_conditional_rule_writes_and_spends_nothing() {
+    let mut source: Value = serde_json::from_str(FIXTURE).expect("fixture JSON parses");
+    source["recordTypes"]["widget"]["fields"]
+        .as_array_mut()
+        .expect("widget fields are listed")
+        .push(json!({
+            "id":"note","type":"string","maximumLength":64,"classification":"public",
+            "requiredWhen":{"field":"label","equals":"ruled-1"}
+        }));
+    for profile in ["loader", "second-loader"] {
+        let grant = &mut source["accessProfiles"][profile]["permissions"]["records"][0];
+        for list in ["readableFields", "writableFields"] {
+            grant[list]
+                .as_array_mut()
+                .expect("the grant lists its fields")
+                .push(json!("note"));
+        }
+    }
+    let project = parse_project_json(&serde_json::to_vec(&source).expect("fixture serializes"))
+        .expect("rule fixture parses");
+    let harness = Harness::create_with(
+        compile_project(&project, &[], CompileProfile::Authoring).expect("rule fixture compiles"),
+    )
+    .await;
+    let authority = harness.open("widget", "loader", 2, &[]).await;
+    // `ruled-0` satisfies the rule and shares the chunk with `ruled-1`.
+    let load = plan("ruled", 2);
+    let run_id = harness.created_run("widgets", "loader", &load).await;
+
+    let response = harness.submit("widgets", "loader", &run_id, &load, 0).await;
+    let status = response.status();
+    let problem = body_json(response).await;
+    assert_eq!(status, StatusCode::PRECONDITION_FAILED, "{problem}");
+    assert_eq!(problem["code"], "precondition.failed", "{problem}");
+
+    assert_eq!(harness.widget_count().await, 0);
+    assert_eq!(
+        harness.authority(authority.authority_id).await,
+        ("open".to_owned(), 0),
+        "a refused chunk spends none of the authority"
+    );
+    let run = body_json(
+        send(
+            &harness.app,
+            Method::GET,
+            &format!("/v1/records/widgets/ingestion-runs/{run_id}?accessProfile=loader"),
+            Value::Null,
+        )
+        .await,
+    )
+    .await;
+    let run = run.get("run").unwrap_or(&run);
+    assert_eq!(run["status"], "open", "{run}");
+    assert_eq!(run["nextChunkIndex"], 0, "{run}");
+    assert_eq!(run["committedItems"], 0, "{run}");
+    assert_eq!(run["lastAttempt"]["outcome"], "refused", "{run}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn every_chunk_counts_against_the_authority_until_it_is_exhausted() {
     let harness = Harness::create().await;
     assert!(
