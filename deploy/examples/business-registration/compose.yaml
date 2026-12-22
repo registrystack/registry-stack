@@ -133,6 +133,9 @@ services:
       - ${REFERENCE_CONFIG}/session/secrets:/run/session-secrets:ro
       - ${REFERENCE_CONFIG}/session/audit:/var/lib/session
       - ${REFERENCE_CONFIG}/trust:/run/trust:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
 
   application:
     build:
