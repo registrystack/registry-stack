@@ -548,6 +548,27 @@ fn a_prediction_of_the_procedure_deadline_is_one_clear_choice() {
     refused("deadline", &|_| {});
 }
 
+/// The time for the whole case can bring a warning. The owner decides about it,
+/// and the saved version stays readable, also one that was saved before
+/// Coordinator had the warning.
+#[test]
+fn a_saved_procedure_with_a_long_case_can_be_checked_and_opened_again() {
+    let temp = installation();
+    let root = temp.path();
+    let mut choices = journey();
+    choices["limitSeconds"] = json!(100 * DAY);
+    save(root, &plan(root, &choices, true));
+    let refused = promote(root, &examples(), false);
+    assert_eq!(refused["diagnostics"][0]["code"], "coordinator.case.long");
+
+    let promoted = run(root, "author", &["--promote"], true);
+    let checked = install(&promoted["files"]);
+    let report = run(checked.path(), "check", &[], true);
+    assert_eq!(report["diagnostics"][0]["code"], "coordinator.case.long");
+    let reopened = run(checked.path(), "author", &["--draft"], true);
+    assert_eq!(reopened["choices"]["limitSeconds"], 100 * DAY);
+}
+
 #[test]
 fn a_deadline_example_covers_no_decision_work_or_ending() {
     let temp = installation();
@@ -607,10 +628,17 @@ fn a_deadline_example_covers_no_decision_work_or_ending() {
     );
     assert!(without(&["unpaid"]).contains("each ending"));
 
-    let promoted = promote(root, &all, true);
+    // Both offices can take their full time, and the case has less than that.
+    let refused = promote(root, &all, false);
+    assert_eq!(refused["diagnostics"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        refused["diagnostics"][0]["code"],
+        "coordinator.wait.longer-than-case"
+    );
+    let promoted = run(root, "author", &["--promote"], true);
     let checked = install(&promoted["files"]);
     let root = checked.path();
-    run(root, "check", &["--deny-warnings"], true);
+    run(root, "check", &[], true);
     let tested = run(root, "test", &[], true);
     assert_eq!(tested["fixtures"].as_array().unwrap().len(), all.len());
     let fixture = read_yaml(&root.join("fixtures/both-slow.yaml"));

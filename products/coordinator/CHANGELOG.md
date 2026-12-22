@@ -42,6 +42,25 @@
   follows the route of a correction that is overdue. Check the named call: it
   could already run without that check. The workflow and its digest are
   unchanged.
+- A whole case and a wait for a Casework decision can end with a calendar
+  date. Write `limit: {after: {months: 1}, anchor: {type: wait-opened}}` on the
+  wait in a procedure, `limit` with `type: case-started` under `workflow`, and
+  the `workflow.timezone` of the institution. Units are `calendarDays`,
+  `months` and `years`. The last day counts in full, until midnight. The
+  checker refuses a wait that could end on the same day as its case or later,
+  and a calendar limit on a wait without `cutoff: completedAt`.
+- `workflow.deadlineSeconds` is no longer required in the project format: a
+  workflow sets exactly one of `deadlineSeconds` and `limit`. Existing projects
+  keep their digest and their behaviour. A Coordinator without this change
+  refuses a package that uses `limit`, so upgrade every replica before you
+  apply one. Before you go back, finish the cases it started and remove the
+  package.
+- `coordinatorctl check` warns with `coordinator.case.long` when a whole case
+  can stay open for more than 90 days, and with
+  `coordinator.wait.longer-than-case` when the waits on one route can together
+  take longer than the case. Existing workflows with limits in seconds get both
+  too, so a script that uses `--deny-warnings` can stop on them. `explain` shows
+  the time zone.
 
 ## 0.61.0
 

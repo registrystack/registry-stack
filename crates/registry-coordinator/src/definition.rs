@@ -1161,7 +1161,7 @@ impl Definition {
         }
         acting_for_warnings(&definition.workflow, &mut document);
         unowned_stop_warning(&definition.workflow, &mut document);
-        long_route_warning(&definition.workflow, &mut document);
+        case_limit_warnings(&definition.workflow, &mut document);
         Ok((definition, document))
     }
 
@@ -3775,9 +3775,14 @@ fn wait_findings(
     }
     if let (Some(limit), Some(case)) = (limit, case) {
         if (limit.is_calendar() || case.is_calendar()) && !limit.fits_in(case) {
+            let member = if limit.is_calendar() {
+                "limit"
+            } else {
+                "timeoutSeconds"
+            };
             findings.push(authored(
                 "definition.wait",
-                &format!("steps.{name}.limit"),
+                &format!("steps.{name}.{member}"),
                 &format!("This wait takes {limit} and the whole case takes {case}. On some dates the case ends first or on the same day, and an answer on the last day is then lost."),
                 "Give the whole case more time, or shorten this wait.",
             ));
@@ -3940,11 +3945,44 @@ fn check_mappings(flow: &Workflow) -> Vec<CoordinatorError> {
 /// A call that changes something, or a wait on another service, can stop with
 /// work outstanding. A stopped read leaves nothing to take over. An open review
 /// already requires an office, so only other work reaches this warning.
+/// Warnings about the time for the whole case. A run that was admitted under
+/// it goes on, so a restored snapshot never comes here.
+fn case_limit_warnings(flow: &Workflow, document: &mut Document) {
+    let Ok(case) = flow.run_limit() else {
+        return;
+    };
+    let pointer = if case.is_calendar() {
+        "/workflow/limit"
+    } else {
+        "/workflow/deadlineSeconds"
+    };
+    if case.most_seconds() > crate::follow_check::LONG_FOLLOW_SECONDS {
+        let warning = document.diagnostic_at_value(
+            Severity::Warning,
+            "coordinator.case.long",
+            pointer,
+            "This case can stay open for more than 90 days. Open cases do not survive an upgrade that changes the Coordinator database.",
+            "Shorten the time for the whole case to 90 days or less, or agree with the operator how open cases are finished before such an upgrade.",
+        );
+        document.push_warning(warning);
+    }
+    if let Some(message) = long_route(flow, case) {
+        let warning = document.diagnostic_at_value(
+            Severity::Warning,
+            "coordinator.wait.longer-than-case",
+            pointer,
+            &message,
+            "Give the whole case more time, or shorten one of these waits.",
+        );
+        document.push_warning(warning);
+    }
+}
+
 /// Each wait is checked alone against the case. Waits that follow each other
 /// can still take longer together, and the case then cuts the last one short.
 /// Time for a corrected record is not counted: it opens only when an office
 /// asks for a correction.
-fn long_route_warning(flow: &Workflow, document: &mut Document) {
+fn long_route(flow: &Workflow, case: TimeLimit) -> Option<String> {
     fn longest<'a>(
         flow: &'a Workflow,
         name: &'a str,
@@ -3965,25 +4003,10 @@ fn long_route_warning(flow: &Workflow, document: &mut Document) {
         known.insert(name, (seconds, waits.clone()));
         (seconds, waits)
     }
-    let Ok(case) = flow.run_limit() else {
-        return;
-    };
     let (seconds, waits) = longest(flow, &flow.start, &mut BTreeMap::new());
-    if seconds < u64::from(case.least_seconds()) {
-        return;
-    }
-    let warning = document.diagnostic_at_value(
-        Severity::Warning,
-        "coordinator.wait.longer-than-case",
-        if case.is_calendar() {
-            "/workflow/limit"
-        } else {
-            "/workflow/deadlineSeconds"
-        },
-        &format!("The waits on one route can together take longer than the whole case ({case}): {}. The case then ends before the last wait does.", waits.join(", ")),
-        "Give the whole case more time, or shorten one of these waits.",
-    );
-    document.push_warning(warning);
+    (seconds >= u64::from(case.least_seconds())).then(|| {
+        format!("The waits on one route can together take longer than the whole case ({case}): {}. The case then ends before the last wait does.", waits.join(", "))
+    })
 }
 
 fn unowned_stop_warning(flow: &Workflow, document: &mut Document) {

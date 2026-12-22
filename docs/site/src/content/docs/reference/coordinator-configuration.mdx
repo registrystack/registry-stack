@@ -89,6 +89,7 @@ await-review:
 
 Attach an interrupting timer to the subprocess.
 Use a single whole unit in `timeDuration`, such as `P14D`, `PT12H`, `PT30M` or `PT60S`.
+A day here is always 24 hours. For a time that ends with a date, use a [calendar limit](#calendar-limits).
 Route the timeout to a bound step or an unbound end event with `rs:terminal="timeout"` for a failed wait.
 An optional interrupting message with `messageRef="Cancel"` follows the [cancellation rules](../../operate/coordinator/#waits).
 A service task can catch interrupting errors with code `failure` or `declared-refusal` where the operation permits that route.
@@ -116,6 +117,7 @@ For the same reason, no two steps of a procedure with a correction may ask under
 ### Which deadline applies?
 
 - `workflow.deadlineSeconds` limits the entire run from admission.
+  Use `workflow.limit` instead for [calendar days, months or years](#calendar-limits).
   A correction, restart or late reply cannot extend it.
   Allow time for follow-up calls after the last wait.
 - A boundary timer normally starts when the run enters that wait.
@@ -145,6 +147,9 @@ If the time limit must be strict, leave `resultOf` out.
 Invalid or mismatched evidence requires investigation.
 The hard run deadline still applies.
 
+Without this setting, a wait can lose an answer that was given in time.
+If Casework cannot be read around the end of the wait, the run can take the timeout route without a last read.
+
 In an offline Casework fixture, use `type: event` with `at` for availability and `finalReadAt` to simulate a final read at or after timeout.
 Use `value.completedAt` for the decision itself.
 For repeated reviews and questions use `type: events` with one result per visit in `values`.
@@ -166,6 +171,96 @@ Run `coordinatorctl test <project>` to inspect the individual results.
     crates/registry-coordinator/tests/correction_postgres.rs delayed_final_read_uses_only_the_pinned_decision_cutoff, late_result_cannot_resume_a_corrected_run;
     crates/registry-coordinator/tests/review_wait_postgres.rs a_decision_after_the_cutoff_counts_if_it_came_before_the_withdrawal;
     crates/registry-coordinator/tests/bpmn.rs only_an_explicit_casework_subprocess_can_select_completion_time. */}
+
+### Calendar limits
+
+"One month to decide" and "a year to object" are dates, not a number of seconds.
+Write them with `limit`, for the whole case, for an office's decision or for both:
+
+```yaml
+workflow:
+  timezone: Africa/Dakar
+  limit:
+    after:
+      months: 2
+    anchor:
+      type: case-started
+  bindings:
+    await-review:
+      type: wait-for
+      cutoff: completedAt
+      limit:
+        after:
+          months: 1
+        anchor:
+          type: wait-opened
+      completion:
+        step: request-review
+        name: result
+```
+
+In `procedure.bpmn`, set the interrupting timer of that wait to `<timeDate>limit</timeDate>`.
+The binding then holds the length, and the drawing cannot show a different one.
+
+| Member | What you write |
+| --- | --- |
+| `after` | One of `calendarDays` (1 to 3650), `months` (1 to 120) or `years` (1 to 10) |
+| `anchor.type` | `case-started` for the whole case, `wait-opened` for a wait |
+| `workflow.timezone` | The IANA time zone of the institution. Required with a calendar limit and refused without one |
+
+The day on which the time starts is not counted.
+The last day counts in full, until midnight in `workflow.timezone`.
+If the last month is too short, its last day counts: one month from 31 January ends with 28 February, or 29 February in a leap year.
+Weekends and holidays are normal days here. The last day does not move if it falls on one.
+
+| Limit in Africa/Dakar | Starts | Last day |
+| --- | --- | --- |
+| `months: 1` | 31 January 2027, 09:00 | 28 February 2027 |
+| `calendarDays: 30` | 1 March 2027, 16:00 | 31 March 2027 |
+| `years: 1` | 29 February 2028, 10:00 | 28 February 2029 |
+
+For a decision, the time at which Casework records the answer counts.
+An answer recorded on the last day at 23:59 is in time, also when Coordinator reads it the next morning.
+An answer that comes later is late for the wait.
+If the timeout route withdraws the request with [`resultOf`](../../configure/coordinator/#take-a-review-request-back), an answer recorded before the withdrawal can still be used.
+
+Coordinator works out the end once, when the case or the wait starts, and stores it.
+A different time zone or limit is a new version of the workflow. Open cases keep the version and the end they started with.
+
+A wait takes a calendar limit only for a Casework result with `cutoff: completedAt`, in a procedure.
+Any other wait, a correction window, a reminder and the service deadline still take a length in seconds or days of 24 hours.
+You can use them in a case with a calendar limit.
+
+#### Leave room after the last wait
+
+A wait must end before the case does, whatever the date.
+The checker compares the longest the wait can take with the shortest the case can take, and it refuses a pair that could end on the same day.
+One month fits in two months. 27 days do not fit in one month, because in February both can end at the same midnight.
+
+The smallest room the checker accepts is not a recommendation.
+The time between the end of a wait and the end of the case is also the time in which Casework may be unavailable.
+If Casework stays unavailable until the case ends, an answer given in time is lost.
+Ask the operator how long an outage can last, add the time for the steps that follow, and give the case at least that much more.
+
+The checker also warns about these limits:
+
+- `coordinator.wait.longer-than-case`: the waits on one route can together take longer than the whole case. The case then ends before the last wait does.
+- `coordinator.case.long`: the whole case can stay open for more than 90 days, in seconds or calendar units. Open cases do not survive an upgrade that changes the Coordinator database ([#2498](https://github.com/registrystack/registry-stack/issues/2498)). Agree with the operator how they are finished before such an upgrade.
+
+A calendar trigger has its own `timezone`, which decides when a case starts.
+If the two differ, a start shortly after midnight can fall on another date in `workflow.timezone`, and the last day moves with it.
+
+#### Tell people the date
+
+A request or a letter is written before its wait opens, so it cannot show the stored end.
+In the request to an office, write the rule: "Please answer within 10 days of the date of this request."
+Print a date for an applicant only if you know that the law gives no extra day for a weekend or a holiday.
+
+{/* Evidence: crates/registry-platform-calendar/src/calendar_limit.rs;
+    crates/registry-coordinator/src/definition/time_limit.rs;
+    crates/registry-coordinator/src/definition.rs wait_findings, timezone_finding, case_limit_warnings, long_route;
+    crates/registry-coordinator/src/authoring/procedure.rs wait_time, stop_timer;
+    crates/registry-coordinator/tests/calendar_limits.rs a_wait_fits_in_its_case_on_every_date_or_is_refused, only_a_decision_with_a_cutoff_ends_on_a_calendar_date, a_rehearsed_month_ends_with_its_last_day, the_store_keeps_the_same_last_day_as_a_rehearsal, an_older_case_goes_on_beside_a_calendar_case, check_warns_when_a_case_can_stay_open_for_more_than_ninety_days. */}
 
 ### Bounded poll fixtures
 
@@ -233,7 +328,7 @@ review-timed-out:
 ```
 
 To remind the office while the review continues, attach a second timer with `cancelActivity="false"` to the review subprocess.
-Use a positive duration shorter than the interrupting timer and set `cutoff: completedAt` on the wait.
+Use a positive duration shorter than the interrupting timer, or than the shortest its [calendar limit](#calendar-limits) can be, and set `cutoff: completedAt` on the wait.
 Route the second timer to an exclusive gateway with two conditions.
 The `pending` branch calls `messaging.submit-message/v1` and ends.
 The `settled` branch goes directly to the same end.
