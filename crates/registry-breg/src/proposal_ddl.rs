@@ -25,6 +25,7 @@ pub(super) fn target_policies(
         let CompiledActionExecution::Proposal { proposal } = &action.execution else {
             continue;
         };
+        // Grants share a policy only when their whole boundary is the same.
         #[allow(clippy::type_complexity)]
         let mut grouped_reads: BTreeMap<
             (
@@ -32,39 +33,10 @@ pub(super) fn target_policies(
                 Option<&'static str>,
                 BTreeSet<String>,
                 Vec<crate::contract::RowBoundarySource>,
-                Vec<(
-                    String,
-                    String,
-                    String,
-                    String,
-                    String,
-                    String,
-                    Option<String>,
-                    Option<String>,
-                )>,
-            ),
-            (
                 Vec<crate::model::CompiledMembershipBoundary>,
-                BTreeSet<(&'static str, &'static str)>,
             ),
+            BTreeSet<(&'static str, &'static str)>,
         > = BTreeMap::new();
-        let membership_key = |boundaries: &[crate::model::CompiledMembershipBoundary]| {
-            boundaries
-                .iter()
-                .map(|b| {
-                    (
-                        b.field.clone(),
-                        b.membership_entity.clone(),
-                        b.membership_table.clone(),
-                        b.membership_key_column.clone(),
-                        b.principal_column.clone(),
-                        b.active_column.clone(),
-                        b.valid_from_column.clone(),
-                        b.valid_until_column.clone(),
-                    )
-                })
-                .collect::<Vec<_>>()
-        };
         for grant in &action.permissions {
             if !grant.operations.contains(&Operation::Start) {
                 continue;
@@ -82,10 +54,9 @@ pub(super) fn target_policies(
                     None,
                     grant.required_purposes.clone(),
                     target.row_boundaries.clone(),
-                    membership_key(&target.membership_boundaries),
+                    target.membership_boundaries.clone(),
                 ))
-                .or_insert_with(|| (target.membership_boundaries.clone(), BTreeSet::new()))
-                .1
+                .or_default()
                 .insert(("preparation", "start"));
         }
         for grant in &proposal.permissions {
@@ -117,16 +88,15 @@ pub(super) fn target_policies(
                     ProposalOperation::Message => "message",
                     ProposalOperation::GetApplicationActor => continue,
                 };
-                let pairs = &mut grouped_reads
+                let pairs = grouped_reads
                     .entry((
                         grant.profile_id.clone(),
                         party,
                         grant.required_purposes.clone(),
                         target.row_boundaries.clone(),
-                        membership_key(&target.membership_boundaries),
+                        target.membership_boundaries.clone(),
                     ))
-                    .or_insert_with(|| (target.membership_boundaries.clone(), BTreeSet::new()))
-                    .1;
+                    .or_default();
                 pairs.insert(("inspection", name));
                 if matches!(
                     operation,
@@ -157,8 +127,7 @@ pub(super) fn target_policies(
                 );
             }
         }
-        for ((profile, party, purposes, boundaries, _), (membership_boundaries, pairs)) in
-            grouped_reads
+        for ((profile, party, purposes, boundaries, membership_boundaries), pairs) in grouped_reads
         {
             let first_policy = result.len();
             add_grouped_read_policies(
