@@ -22,7 +22,10 @@
   A GovStack Create or Update of a Record type whose changes need a Proposal
   still answers `502`. Replace the pack and its digest in your project when
   you upgrade BReg. With the older pack, the caller is asked to retry a write
-  that cannot succeed.
+  that cannot succeed. The pack also treats `422 field.rule-failed` as invalid
+  content and answers `422`, and treats `409 hierarchy.cycle`,
+  `hierarchy.too-deep` and `hierarchy.move-too-large` as final refusals that
+  answer `502`.
 
 - The facade and payment host runtime pool now opens at most
   `database.pool.maximumConnections` PostgreSQL connections (`2` to `128`,
