@@ -145,6 +145,10 @@
   `requiredWhen` or `allowedWhen` rule, on a Record write, an Action input
   and a Proposal Submit. A journey can also expect `409 hierarchy.cycle`,
   `hierarchy.too-deep` and `hierarchy.move-too-large`.
+- `bregctl migration draft` covers a changed membership boundary and an added,
+  changed or removed `hierarchy`. A reviewed migration of these needs no
+  authored SQL, because BReg generates it. Before, a package that changed
+  such a boundary and an Action together had no draft.
 - A List with `include=actions` and `Registry-Acting-For` answers
   `outside-boundary` for an Action that cannot be narrowed to that party, as
   reading one Record already does.

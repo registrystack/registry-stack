@@ -3475,8 +3475,11 @@ fn encryption_cover_matches_implicit_lookup_index(
             == cover.target.member_id.as_deref()
 }
 
-/// Whether every cover names a change that alters no table, column, or index,
-/// so a descriptor with no steps and no assertions can review it.
+/// Whether every cover names a change that alters no table, column, or index of
+/// a Record type, so a descriptor with no steps and no assertions can review
+/// it. A membership or hierarchy change is one of them: the compiler generates
+/// its policies, helpers and closure table, and leaves an author nothing to
+/// write.
 #[cfg(feature = "tooling")]
 pub fn covers_are_metadata_only(covers: &[ReviewedChangeCover]) -> bool {
     covers.iter().all(|cover| {
@@ -3488,6 +3491,10 @@ pub fn covers_are_metadata_only(covers: &[ReviewedChangeCover]) -> bool {
                 | CompiledRegistryChangeCode::EntityClassificationChanged
                 | CompiledRegistryChangeCode::EntityAccessRequirementsChanged
                 | CompiledRegistryChangeCode::EntityGeoJsonChanged
+                | CompiledRegistryChangeCode::EntityMembershipChanged
+                | CompiledRegistryChangeCode::EntityHierarchyAdded
+                | CompiledRegistryChangeCode::EntityHierarchyChanged
+                | CompiledRegistryChangeCode::EntityHierarchyRemoved
                 | CompiledRegistryChangeCode::FieldClassificationChanged
                 | CompiledRegistryChangeCode::FieldTemporalRoleChanged
                 | CompiledRegistryChangeCode::AccessProfileAdded
@@ -3653,8 +3660,12 @@ mod tests {
     }
 
     #[test]
-    fn recipient_timer_and_statistical_dataset_changes_are_metadata_only_covers() {
+    fn changes_that_leave_an_author_no_sql_are_metadata_only_covers() {
         for code in [
+            CompiledRegistryChangeCode::EntityMembershipChanged,
+            CompiledRegistryChangeCode::EntityHierarchyAdded,
+            CompiledRegistryChangeCode::EntityHierarchyChanged,
+            CompiledRegistryChangeCode::EntityHierarchyRemoved,
             CompiledRegistryChangeCode::RecipientOrganizationAdded,
             CompiledRegistryChangeCode::RecipientOrganizationRemoved,
             CompiledRegistryChangeCode::RecipientOrganizationChanged,
@@ -3674,5 +3685,45 @@ mod tests {
         assert!(!covers_are_metadata_only(&[cover(
             CompiledRegistryChangeCode::ConsentRecordChanged
         )]));
+    }
+
+    #[test]
+    fn a_boundary_change_beside_one_that_needs_sql_still_demands_steps() {
+        let descriptor = |covers: Vec<ReviewedChangeCover>| ReviewedMigrationDescriptor {
+            id: "review".to_owned(),
+            change_class: CompiledRegistryChangeClass::AccessOrDisclosureChange,
+            covers,
+            open_work: Vec::new(),
+            recovery: ReviewedMigrationRecovery::ExactTargetResume,
+            history: None,
+            lock_timeout_ms: 1_000,
+            statement_timeout_ms: 1_000,
+            steps: Vec::new(),
+            pre_assertions: Vec::new(),
+            post_assertions: Vec::new(),
+            rehearsal_receipt_path: "modules/core/migrations/review/rehearsal.json".to_owned(),
+            backup_binding_path: None,
+        };
+        let codes = |covers| {
+            descriptor_problems(&descriptor(covers), Some("modules/core/migrations/review"))
+                .iter()
+                .map(|problem| problem.code)
+                .collect::<Vec<_>>()
+        };
+        let boundary = cover(CompiledRegistryChangeCode::EntityMembershipChanged);
+        assert_eq!(codes(vec![boundary.clone()]), Vec::<&str>::new());
+        let mut covers = vec![
+            boundary,
+            cover(CompiledRegistryChangeCode::ConsentRecordChanged),
+        ];
+        covers.sort();
+        assert_eq!(
+            codes(covers),
+            [
+                "breg.migration.steps",
+                "breg.migration.assertions",
+                "breg.migration.assertions"
+            ]
+        );
     }
 }
