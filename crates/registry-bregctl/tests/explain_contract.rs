@@ -630,7 +630,92 @@ fn explain_access_matches_contract() {
         let explanation = explain("access", &fixture_path(relative));
         assert_matches_contract(name, "AccessExplanation", &explanation);
         assert_eq!(explanation["timers"], json!([]), "{name}");
+        assert!(explanation.get("hierarchies").is_none(), "{name}");
     }
+
+    let project = hierarchy_project();
+    let explanation = explain("access", project.path());
+    assert_matches_contract("hierarchy", "AccessExplanation", &explanation);
+    assert_eq!(
+        explanation["hierarchies"],
+        json!([{
+            "recordType": "organization",
+            "parentField": "parent-organization",
+            "maxDepth": 12,
+            "maxClosureRewriteRows": 100_000,
+            "parentWriteProfiles": ["steward"]
+        }])
+    );
+    let record = explanation["recordTypes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|record| record["recordType"] == "facility")
+        .unwrap();
+    let member = record["profiles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|profile| profile["id"] == "member")
+        .unwrap();
+    let reach = explanation["rowReach"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["recordType"] == "facility" && row["profile"] == "member")
+        .unwrap();
+    for boundaries in [
+        &member["membershipBoundaries"],
+        &reach["membershipBoundaries"],
+    ] {
+        assert_eq!(boundaries[0]["withinHierarchy"], "organization");
+        assert_eq!(boundaries[0]["fields"], json!(["organization"]));
+    }
+
+    let mut unknown = explanation.clone();
+    unknown["hierarchies"][0]["depth"] = json!(3);
+    assert!(!load_schema("AccessExplanation").is_valid(&unknown));
+}
+
+/// The membership fixture with organizations in a tree: members reach the
+/// facilities at or below their organization, and the steward can move one.
+fn hierarchy_project() -> tempfile::TempDir {
+    let project = tempfile::tempdir().unwrap();
+    let fixture =
+        fixture_path("products/breg/fixtures/organization-membership-access").join("registry.yaml");
+    let mut source = registry_platform_yaml::Reader::new("registry.yaml")
+        .scan(&std::fs::read(fixture).unwrap())
+        .unwrap()
+        .unwrap()
+        .to_json_value();
+    let organization = &mut source["recordTypes"]["organization"];
+    organization["hierarchy"] = json!({"parent": "parent-organization"});
+    organization["fields"].as_array_mut().unwrap().push(json!({
+        "id": "parent-organization",
+        "type": "reference",
+        "target": "organization",
+        "classification": "internal"
+    }));
+    let facility = &mut source["accessProfiles"]["member"]["permissions"]["records"][0];
+    assert_eq!(facility["recordType"], "facility");
+    facility["rowBoundaries"] = json!([{
+        "within": "organization",
+        "fields": ["organization"],
+        "membership": "membership"
+    }]);
+    let steward = &mut source["accessProfiles"]["steward"];
+    steward["requireAccessReason"] = json!(true);
+    let grant = &mut steward["permissions"]["records"][0];
+    assert_eq!(grant["recordType"], "organization");
+    grant["operations"] = json!(["create", "get", "patch"]);
+    grant["readableFields"] = json!(["name", "parent-organization"]);
+    grant["writableFields"] = json!(["name", "parent-organization"]);
+    std::fs::write(
+        project.path().join("registry.yaml"),
+        serde_norway::to_string(&source).unwrap(),
+    )
+    .unwrap();
+    project
 }
 
 #[test]
