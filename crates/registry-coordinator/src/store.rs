@@ -3461,24 +3461,16 @@ impl Store {
                     )
                     .await?;
                 }
-                let mut correction = None;
-                if definition.workflow.correction_routes.get(step) == Some(next) {
-                    // Persist the decision instant even if the result was read
-                    // late. A restart or a pending read never opens a new window.
-                    correction = Some(
-                        definition
-                            .workflow
-                            .correction_windows
-                            .get(next)
-                            .map_or(crate::definition::MAXIMUM_WAIT_SECONDS, |window| {
-                                window.timeout_seconds
-                            }),
-                    );
+                let corrects = definition.workflow.correction_routes.get(step) == Some(next);
+                if corrects {
                     wait = Some(("revision".into(), false));
                 }
                 if let Some((key, follows)) = &wait {
                     // Rust counts the dates: the zone data of the server may
                     // differ from the data that checked this workflow.
+                    // A correction window starts at the decision, even if the
+                    // result was read late. A restart or a pending read never
+                    // opens a new window.
                     let started_at: DateTime<Utc> = match correction_start {
                         Some(decided_at) => decided_at,
                         None => tx
@@ -3486,12 +3478,17 @@ impl Store {
                             .await?
                             .get(0),
                     };
-                    let ends_at = match correction {
-                        Some(seconds) => definition
-                            .workflow
-                            .end_of(crate::definition::TimeLimit::Seconds(seconds), started_at),
-                        None => definition.wait_ends_at(next, started_at),
+                    let window = definition.workflow.correction_windows.get(next);
+                    let ends_at = match window.filter(|_| corrects) {
+                        Some(window) => Some(definition.workflow.end_of(
+                            crate::definition::TimeLimit::Seconds(window.timeout_seconds),
+                            started_at,
+                        )),
+                        // Without a window the applicant has until the case ends.
+                        None if corrects => None,
+                        None => Some(definition.wait_ends_at(next, started_at)),
                     }
+                    .transpose()
                     .map_err(|_| DispatchError::Unavailable)?;
                     tx.execute(
                         &format!(
