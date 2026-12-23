@@ -973,6 +973,46 @@ async fn the_custodian_quota_holds_against_concurrent_reservations() {
     );
 }
 
+/// The space of an upload that never started is free as soon as it is removed.
+/// Content that arrived counts until it is erased.
+#[tokio::test]
+async fn a_removed_document_counts_against_the_quota_only_while_it_has_content() {
+    let project = STARTER_PROJECT.replacen(
+        "maximumCustodianBytes: 1073741824",
+        "maximumCustodianBytes: 1000",
+        1,
+    );
+    assert_ne!(project, STARTER_PROJECT);
+    let deployment = Deployment::with_project(DATABASE_STORAGE, DISABLED_VERIFIER, &project).await;
+    deployment.migrate().await;
+    let verifier = FakeVerifier::new("binding-a", APPROVE);
+    let (_prepared, api) = start(&deployment, &verifier).await;
+    let reserve = |seed| {
+        let (api, content) = (api.clone(), pdf(600, seed));
+        async move {
+            api.reserve(APP, "citizen-delivery", CITIZEN.subject, &content, PDF)
+                .await
+        }
+    };
+
+    // Many uploads that never start, each removed, leave room for the next.
+    for seed in 0..5 {
+        let (document, _, _) = reservation(&reserve(seed).await);
+        reserve(100)
+            .await
+            .assert_problem(ProblemCode::CustodyQuotaExceeded);
+        assert_eq!(api.erase(CITIZEN, &document).await.status, 200);
+    }
+
+    let (document, _, path) = reservation(&reserve(6).await);
+    let put = api.put(APP, &path, PDF, Body::from(pdf(600, 6))).await;
+    assert_eq!(put.status, 200);
+    assert_eq!(api.erase(CITIZEN, &document).await.status, 200);
+    reserve(7)
+        .await
+        .assert_problem(ProblemCode::CustodyQuotaExceeded);
+}
+
 #[tokio::test]
 async fn custodian_quotas_are_independent_for_humans_and_services_with_the_same_subject() {
     let project = STARTER_PROJECT.replacen(
