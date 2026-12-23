@@ -510,6 +510,7 @@ async fn settle_open(
 /// authorities it moved. Adopting a restored copy calls this, so an authority
 /// the copy carries from its backup, even one an operator closed after the
 /// backup was taken, admits no work until an operator opens a new one.
+#[cfg(feature = "tooling")]
 pub(crate) async fn supersede_every_open(
     transaction: &Transaction<'_>,
     pending: &mut Vec<Value>,
