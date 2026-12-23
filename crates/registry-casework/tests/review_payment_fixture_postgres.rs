@@ -296,6 +296,7 @@ impl PaymentStore {
             initiator: None,
             changed_inputs: None,
             compared_submission_digest: None,
+            work: None,
             context: ReviewContext::Submitted {
                 snapshot: json!({
                     "batchId": batch.id,

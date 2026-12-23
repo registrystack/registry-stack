@@ -424,6 +424,41 @@ impl ReviewContext {
     }
 }
 
+/// The piece of a producer's work a request is for: one step of one procedure,
+/// asked in one round. Procedures that share a policy ask about the same
+/// subject without replacing each other's requests. A provider compares the
+/// parts and gives them no other meaning.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReviewWork {
+    #[cfg_attr(feature = "schema", schemars(length(min = 1, max = MAXIMUM_IDENTIFIER_BYTES), regex(pattern = r"^[^\u0000-\u001F\u007F-\u009F]+$"), extend("x-maximum-utf8-bytes" = MAXIMUM_IDENTIFIER_BYTES)))]
+    pub procedure: String,
+    #[cfg_attr(feature = "schema", schemars(length(min = 1, max = MAXIMUM_IDENTIFIER_BYTES), regex(pattern = r"^[^\u0000-\u001F\u007F-\u009F]+$"), extend("x-maximum-utf8-bytes" = MAXIMUM_IDENTIFIER_BYTES)))]
+    pub step: String,
+    /// A request that leaves the round out means round 1, and has the same
+    /// submission digest as one that names it.
+    #[serde(default = "first_work_round")]
+    #[cfg_attr(feature = "schema", schemars(range(min = 1)))]
+    pub round: u32,
+}
+
+const fn first_work_round() -> u32 {
+    1
+}
+
+impl ReviewWork {
+    pub fn check(&self) -> Result<(), ProtocolError> {
+        for value in [&self.procedure, &self.step] {
+            check_bounded_text(value, MAXIMUM_IDENTIFIER_BYTES).map_err(|_| ProtocolError::Work)?;
+        }
+        if self.round == 0 {
+            return Err(ProtocolError::Work);
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -476,6 +511,16 @@ pub struct ReviewCreateRequest {
     )]
     #[cfg_attr(feature = "schema", schemars(with = "ContentDigest"))]
     pub compared_submission_digest: Option<SubmissionDigest>,
+    /// The piece of the producer's work this request is for. Requests that
+    /// name different procedures or steps, and requests with and without this
+    /// member, never replace or resume each other.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_present_pin",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "schema", schemars(with = "ReviewWork"))]
+    pub work: Option<ReviewWork>,
     pub context: ReviewContext,
     #[serde(
         default,
@@ -539,6 +584,9 @@ impl ReviewCreateRequest {
             }
         } else if self.compared_submission_digest.is_some() {
             return Err(ProtocolError::ComparedSubmission);
+        }
+        if let Some(work) = &self.work {
+            work.check()?;
         }
         self.subject.check()?;
         self.context.check()?;
@@ -1062,6 +1110,10 @@ pub enum ProtocolError {
     #[error("a compared submission digest requires the changed inputs")]
     ComparedSubmission,
     #[error(
+        "work names a procedure and a step, each non-blank text of at most 128 UTF-8 bytes without control characters, and a round of 1 or more"
+    )]
+    Work,
+    #[error(
         "ask times must be ordered, match the ask state and have at most microsecond precision"
     )]
     AskTimes,
@@ -1099,6 +1151,7 @@ mod tests {
             }),
             changed_inputs: None,
             compared_submission_digest: None,
+            work: None,
             context: ReviewContext::CurrentSource {
                 binding: SourceContextBinding {
                     reference: "proposal-7".to_owned(),
@@ -1232,6 +1285,112 @@ mod tests {
             let mut input = body.clone();
             input["comparedSubmissionDigest"] = invalid;
             assert!(serde_json::from_value::<ReviewCreateRequest>(input).is_err());
+        }
+    }
+
+    #[test]
+    fn work_binds_the_submission_and_a_missing_round_is_the_first() {
+        // Without `work` the digest is the one pinned in
+        // `a_request_without_optional_members_keeps_its_submission_digest`.
+        let mut bare = request();
+        bare.initiator = None;
+        let body = serde_json::to_value(&bare).unwrap();
+        assert!(body.get("work").is_none());
+        let digest = |body: &Value| {
+            let request: ReviewCreateRequest = serde_json::from_value(body.clone()).unwrap();
+            submission_digest("producer", "source", &request).unwrap()
+        };
+        let with = |work: Value| {
+            let mut body = body.clone();
+            body["work"] = work;
+            body
+        };
+
+        let first = with(json!({"procedure":"small-event-permit","step":"check-place","round":1}));
+        // Computed outside this crate from the canonical JSON of the request.
+        assert_eq!(
+            digest(&first).as_str(),
+            "sha256:7840bc13dbe6f84d32a9e0c548e025c784965d38d15cb90bbd49ceab5069176a"
+        );
+        let unnumbered = with(json!({"procedure":"small-event-permit","step":"check-place"}));
+        assert_eq!(digest(&unnumbered), digest(&first));
+        let parsed: ReviewCreateRequest = serde_json::from_value(unnumbered).unwrap();
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), first);
+
+        let distinct = [
+            body.clone(),
+            first,
+            with(json!({"procedure":"small-event-permit","step":"check-place","round":2})),
+            with(json!({"procedure":"small-event-permit","step":"check-date"})),
+            with(json!({"procedure":"street-closure","step":"check-place"})),
+            with(json!({"procedure":"check-place","step":"small-event-permit"})),
+        ]
+        .iter()
+        .map(digest)
+        .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(distinct.len(), 6);
+    }
+
+    #[test]
+    fn work_names_a_bounded_procedure_step_and_round() {
+        let work = |procedure: &str, step: &str, round: u32| {
+            let mut request = request();
+            request.work = Some(ReviewWork {
+                procedure: procedure.to_owned(),
+                step: step.to_owned(),
+                round,
+            });
+            request
+        };
+        let longest = "x".repeat(MAXIMUM_IDENTIFIER_BYTES);
+        work(&longest, &longest, u32::MAX).check().unwrap();
+
+        let too_long = "x".repeat(MAXIMUM_IDENTIFIER_BYTES + 1);
+        // The unit separator and a C1 control are named because a provider
+        // may join identifiers with a control character.
+        for invalid in [
+            "",
+            " ",
+            too_long.as_str(),
+            "check\u{1f}place",
+            "check\nplace",
+            "check\u{85}place",
+        ] {
+            for request in [
+                work(invalid, "check-place", 1),
+                work("small-event-permit", invalid, 1),
+            ] {
+                assert_eq!(request.check(), Err(ProtocolError::Work), "{invalid:?}");
+                assert_eq!(
+                    submission_digest("producer", "source", &request),
+                    Err(ProtocolError::Work)
+                );
+            }
+        }
+        assert_eq!(
+            work("small-event-permit", "check-place", 0).check(),
+            Err(ProtocolError::Work)
+        );
+
+        let body = serde_json::to_value(request()).unwrap();
+        for shaped in [
+            Value::Null,
+            json!("small-event-permit"),
+            json!({}),
+            json!({"procedure":"small-event-permit"}),
+            json!({"step":"check-place"}),
+            json!({"procedure":"small-event-permit","step":"check-place","round":null}),
+            json!({"procedure":"small-event-permit","step":"check-place","round":"1"}),
+            json!({"procedure":"small-event-permit","step":"check-place","round":-1}),
+            json!({"procedure":"small-event-permit","step":"check-place","round":1.5}),
+            json!({"procedure":"small-event-permit","step":"check-place","label":"Small event"}),
+        ] {
+            let mut input = body.clone();
+            input["work"] = shaped.clone();
+            assert!(
+                serde_json::from_value::<ReviewCreateRequest>(input).is_err(),
+                "{shaped}"
+            );
         }
     }
 
@@ -1806,6 +1965,12 @@ mod tests {
         }
         assert!(!required.contains(&json!("initiator")));
         assert!(!required.contains(&json!("resultConstraints")));
+        assert!(!required.contains(&json!("work")));
+        let work = &create["$defs"]["ReviewWork"];
+        assert_eq!(work["additionalProperties"], false);
+        assert_eq!(work["required"], json!(["procedure", "step"]));
+        assert_eq!(work["properties"]["round"]["minimum"], 1);
+        assert_eq!(work["properties"]["round"]["default"], 1);
 
         let result = serde_json::to_value(schemars::schema_for!(ReviewResult)).unwrap();
         let status = &result["$defs"]["ReviewResultStatus"];

@@ -294,6 +294,7 @@ impl Fixture {
             }),
             changed_inputs: None,
             compared_submission_digest: None,
+            work: None,
             context: if self.project.context_providers.is_empty() {
                 ReviewContext::Submitted {
                     snapshot: json!({"title":"Private notice","region":"north"}),
