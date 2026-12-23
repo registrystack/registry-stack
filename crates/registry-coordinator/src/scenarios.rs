@@ -16,7 +16,10 @@ use registry_platform_yaml::{
     ExternalId, ForeignValue, FormatSpec, Invalid, LocalId, Reader, Report, RetiredApiVersion,
     Severity, Source,
 };
-use registry_review_protocol::{ReviewCreateRequest, ReviewRequestAccepted, ReviewResult};
+use registry_review_protocol::{
+    ReviewCancelResponse, ReviewCreateRequest, ReviewRequestAccepted, ReviewResult,
+    ReviewResultStatus,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -3949,6 +3952,14 @@ fn play(
                                     Some(now),
                                     &place,
                                 )?;
+                                if parse_timestamp(&answer["completedAt"])? > now {
+                                    return Err(error(
+                                        "scenario.wait-event",
+                                        format!("{place}/completedAt"),
+                                        "The reply to a withdrawal cannot hold a decision that the office makes later.",
+                                        "Set completedAt to the time of the withdrawal or earlier.",
+                                    ));
+                                }
                                 if !definition.workflow.record_review_identity(
                                     wait,
                                     answer,
@@ -3964,6 +3975,14 @@ fn play(
                                 outputs.insert(wait.to_owned(), answer.clone());
                                 completion = Some((answered.clone(), None));
                                 break;
+                            }
+                            if call.operation == crate::protocol::Operation::CancelReviewRequest {
+                                check_withdrawal_reply(
+                                    &step,
+                                    &command.input["request"],
+                                    &at,
+                                    value,
+                                )?;
                             }
                             completion = Some((next.clone(), Some(value.clone())));
                             break;
@@ -4349,6 +4368,60 @@ fn check_review_receipt(step: &str, input: &Value, at: &str, value: &Value) -> R
     ))
 }
 
+/// As the review client requires: the reply names the request that the step
+/// withdraws, and `cancelled` holds no other ending.
+fn check_withdrawal_reply(step: &str, request: &Value, at: &str, value: &Value) -> Result<()> {
+    let accepted = ReviewRequestAccepted::deserialize(request);
+    let reply = ReviewCancelResponse::deserialize(value);
+    let (Ok(accepted), Ok(reply)) = (accepted, reply) else {
+        return Err(error(
+            "scenario.reply",
+            format!("{at}/value"),
+            format!("The reply to {step} cannot be matched to the request that it withdraws."),
+            "Supply the outcome and the result of that review request.",
+        ));
+    };
+    let (ReviewCancelResponse::Cancelled { result }
+    | ReviewCancelResponse::AlreadyTerminal { result }) = &reply;
+    if let Some(member) = differing_member(&accepted, result) {
+        return Err(error(
+            "scenario.reply",
+            format!("{at}/value/result/{member}"),
+            format!("The reply to {step} has a different {member} from the request that it withdraws."),
+            "Copy requestId, subject, policy and submissionDigest from the request that this step withdraws.",
+        ));
+    }
+    if matches!(reply, ReviewCancelResponse::Cancelled { .. })
+        && result.status != ReviewResultStatus::Cancelled
+    {
+        return Err(error(
+            "scenario.reply",
+            format!("{at}/value/result/status"),
+            format!("The reply to {step} says cancelled, and its result has another status."),
+            "Use status cancelled, or outcome already-terminal for a request that ended before.",
+        ));
+    }
+    Ok(())
+}
+
+/// The first member that shows that a result answers another request.
+fn differing_member(
+    accepted: &ReviewRequestAccepted,
+    result: &ReviewResult,
+) -> Option<&'static str> {
+    [
+        ("requestId", result.request_id != accepted.request_id),
+        ("subject", result.subject != accepted.subject),
+        ("policy", result.policy != accepted.policy),
+        (
+            "submissionDigest",
+            result.submission_digest != accepted.submission_digest,
+        ),
+    ]
+    .into_iter()
+    .find_map(|(member, differs)| differs.then_some(member))
+}
+
 fn checked_refusal_output(
     contract: &OperationContract,
     code: &str,
@@ -4559,18 +4632,7 @@ fn correlate_review(
             "Supply a result retained beyond the read time. An expired result requires attention.",
         ));
     }
-    let differs = [
-        ("requestId", result.request_id != accepted.request_id),
-        ("subject", result.subject != accepted.subject),
-        ("policy", result.policy != accepted.policy),
-        (
-            "submissionDigest",
-            result.submission_digest != accepted.submission_digest,
-        ),
-    ]
-    .into_iter()
-    .find_map(|(member, differs)| differs.then_some(member));
-    match differs {
+    match differing_member(&accepted, &result) {
         Some(member) => Err(error(
             "scenario.wait-event",
             format!("{path}/{member}"),

@@ -17,6 +17,11 @@
   step can read the result of the wait, and a withdrawn review leaves the
   correction. A second wait with `resultOf` stays refused there. Existing
   workflows with a correction keep their digest and behaviour.
+- `coordinatorctl test` now holds every reply to a review withdrawal to the
+  request that the step withdraws, as a run does. An example fails if the
+  reply names another request, subject, policy or submission digest, or if
+  `outcome: cancelled` has a result with another status. This also applies to
+  existing examples: copy those members from the accepted request.
 - A lost reply to a review withdrawal no longer holds the run. This also
   applies to existing workflows. Coordinator sends the same withdrawal again
   with the same key, at most 15 minutes apart, until Casework confirms or the
