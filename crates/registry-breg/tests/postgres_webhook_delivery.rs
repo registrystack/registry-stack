@@ -2132,6 +2132,7 @@ async fn real_postgres_a_changed_recipient_never_receives_a_delivery_captured_fo
     let database = TestDatabase::create(6).await;
     let (migration, migration_task) = database.connect_migration().await;
     let compiled = compiled_registry();
+    database.provision_policy_roles(&compiled).await;
     install_compiled_schema(&migration, &compiled, &database.runtime_role)
         .await
         .unwrap();

@@ -1093,6 +1093,13 @@ async fn spatial_package_as_a_non_superuser_owner_names_the_postgis_statement() 
         "{refused:#}"
     );
 
+    // Roles belong to the server, and PostgreSQL drops none that the
+    // rehearsal database still names in its policies and grants.
+    deployment
+        .admin
+        .batch_execute(&format!("DROP DATABASE {rehearsal} WITH (FORCE)"))
+        .await
+        .unwrap();
     deployment.drop_policy_roles().await;
     let package_arguments: [&std::ffi::OsStr; 4] = [
         "--package".as_ref(),

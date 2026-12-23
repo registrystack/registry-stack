@@ -543,7 +543,7 @@ async fn a_source_view_never_shows_a_predicate_a_record_that_row_security_hides(
     // early as row security allows, and it is not leakproof.
     database
         .admin
-        .batch_execute(&format!(
+        .batch_execute(
             "CREATE SCHEMA leak_probe;
              CREATE FUNCTION leak_probe.observe(id uuid, hidden uuid[]) RETURNS boolean
                  LANGUAGE plpgsql COST 0.000001 AS $$
@@ -554,8 +554,8 @@ async fn a_source_view_never_shows_a_predicate_a_record_that_row_security_hides(
                      RETURN true;
                  END $$;
              GRANT USAGE ON SCHEMA leak_probe TO PUBLIC;
-             GRANT EXECUTE ON FUNCTION leak_probe.observe(uuid, uuid[]) TO PUBLIC"
-        ))
+             GRANT EXECUTE ON FUNCTION leak_probe.observe(uuid, uuid[]) TO PUBLIC",
+        )
         .await
         .expect("administrator installs the probe");
 
