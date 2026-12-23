@@ -904,6 +904,72 @@ async fn v060_predecessor_resumes_after_the_policy_roles_hold_their_grants() {
     }
 }
 
+/// The earlier release compares its whole catalog at start, so a member that the
+/// failed activation leaves behind keeps it from serving again. The way back
+/// restores the exact catalog, and the same package can activate afterwards.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn v060_predecessor_gets_its_exact_catalog_back_after_a_failed_activation() {
+    for target in [PlanChoice::Schema, PlanChoice::SecondTable] {
+        let fixture = V059PredecessorFixture::install_sealed_by("0.60.0", target).await;
+        let before = managed_catalog(&fixture.database).await;
+        assert!(!before.iter().any(|entry| entry.contains("policy_layout")));
+        fixture.plan().await.expect("the v0.60 database plans");
+
+        fixture
+            .database
+            .admin
+            .batch_execute(
+                "CREATE FUNCTION public.fixture_refuse_target_table() RETURNS event_trigger
+                     LANGUAGE plpgsql SET search_path = pg_catalog AS $$
+                 BEGIN
+                     IF EXISTS (SELECT 1 FROM registry_internal.registry_state
+                                 WHERE maintenance_status = 'applying') THEN
+                         RAISE EXCEPTION 'the fixture refuses the target catalog';
+                     END IF;
+                 END
+                 $$;
+                 CREATE EVENT TRIGGER fixture_refuse_target_table ON ddl_command_end
+                     WHEN TAG IN ('CREATE TABLE')
+                     EXECUTE FUNCTION public.fixture_refuse_target_table();",
+            )
+            .await
+            .expect("administrator installs the fault");
+        fixture
+            .apply()
+            .await
+            .expect_err("the first activation fails after maintenance began");
+        assert_ne!(fixture.status().await.maintenance_status, "ready");
+        fixture
+            .database
+            .admin
+            .batch_execute(
+                "DROP EVENT TRIGGER fixture_refuse_target_table;
+                 DROP FUNCTION public.fixture_refuse_target_table();",
+            )
+            .await
+            .expect("administrator removes the fault");
+
+        let reverted = fixture
+            .reconcile_execute("v060-way-back")
+            .await
+            .expect("nothing of the target committed, so the activation can go back");
+        assert_eq!(reverted.outcome, ReconcileOutcome::Revertible);
+        assert!(reverted.executed);
+        let ready = fixture.status().await;
+        assert_eq!(ready.maintenance_status, "ready");
+        assert_eq!(ready.identity, fixture.current);
+        assert_eq!(managed_catalog(&fixture.database).await, before);
+
+        let activated = fixture
+            .apply()
+            .await
+            .expect("the same package activates after the way back");
+        assert_eq!(activated.schema_fingerprint, fixture.target_fingerprint);
+        assert_eq!(fixture.policy_layout().await, ("role-scoped".to_owned(), 0));
+        fixture.finish().await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn v059_predecessor_refuses_unrelated_extra_grant() {
     let fixture = V059PredecessorFixture::install().await;
@@ -1595,6 +1661,11 @@ async fn reproduced_seal_reverts_an_interruption_before_target_ddl() {
     fixture
         .assert_before_target_ddl(&ready, HookRetentionPrivileges::S3)
         .await;
+    assert_eq!(
+        fixture.policy_layout().await.0,
+        "role-scoped",
+        "a way back never removes the layout a registry already uses"
+    );
     let entries = fixture.database.activation_audit_entries();
     let [request, response] = &entries[audit.len()..] else {
         panic!("one reconciliation request and response must follow initial activation");
@@ -2222,7 +2293,7 @@ impl V059PredecessorFixture {
             .database
             .admin
             .query_one(
-                "SELECT policy_layout,
+                "SELECT coalesce(to_jsonb(registry_state) ->> 'policy_layout', 'legacy'),
                         (SELECT count(*) FROM pg_catalog.pg_policies
                           WHERE schemaname = 'registry_data' AND permissive = 'PERMISSIVE'
                             AND roles && ARRAY['public', $1]::name[])
@@ -2729,7 +2800,8 @@ async fn downgrade_to_legacy_policy_layout(
     }
     migration
         .batch_execute(
-            "UPDATE registry_internal.registry_state SET policy_layout = 'legacy' WHERE singleton;",
+            "ALTER TABLE registry_internal.registry_state DROP COLUMN policy_layout;
+             ALTER TABLE registry_internal.registry_migrations DROP COLUMN policy_layout;",
         )
         .await
         .unwrap();
@@ -2813,6 +2885,60 @@ async fn delivery_table_changes(database: &TestDatabase) -> (i64, bool) {
         raised_limits,
         regclass_name(database, QUEUE_INDEX).await.is_some(),
     )
+}
+
+/// Every relation, column, constraint, index, trigger, policy, function, comment and privilege in the
+/// managed schemas, as text.
+async fn managed_catalog(database: &TestDatabase) -> Vec<String> {
+    database
+        .admin
+        .query(
+            "WITH space AS (SELECT oid FROM pg_catalog.pg_namespace WHERE nspname LIKE 'registry\\_%'),
+                  relation AS (SELECT c.* FROM pg_catalog.pg_class c JOIN space ON space.oid = c.relnamespace)
+             SELECT concat_ws(' ', 'relation', oid::regclass, relkind, relowner::regrole, relrowsecurity,
+                              relforcerowsecurity, relacl, reloptions,
+                              CASE WHEN relkind = 'v' THEN pg_get_viewdef(oid) END) AS entry FROM relation
+             UNION ALL
+             SELECT concat_ws(' ', 'schema', oid::regnamespace, nspowner::regrole, nspacl)
+               FROM pg_catalog.pg_namespace WHERE oid IN (SELECT oid FROM space)
+             UNION ALL
+             SELECT concat_ws(' ', 'trigger', tgrelid::regclass, tgenabled, pg_get_triggerdef(t.oid))
+               FROM pg_catalog.pg_trigger t JOIN relation ON relation.oid = tgrelid WHERE NOT tgisinternal
+             UNION ALL
+             SELECT concat_ws(' ', 'comment', classoid::regclass, objoid, objsubid, description)
+               FROM pg_catalog.pg_description
+              WHERE objoid IN (SELECT oid FROM relation)
+                 OR objoid IN (SELECT p.oid FROM pg_catalog.pg_policy p JOIN relation ON relation.oid = p.polrelid)
+             UNION ALL
+             SELECT concat_ws(' ', 'column', a.attrelid::regclass, a.attname,
+                              format_type(a.atttypid, a.atttypmod), a.attnotnull, a.attacl,
+                              pg_get_expr(d.adbin, d.adrelid))
+               FROM pg_catalog.pg_attribute a JOIN relation ON relation.oid = a.attrelid
+               LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+              WHERE a.attnum > 0 AND NOT a.attisdropped
+             UNION ALL
+             SELECT concat_ws(' ', 'constraint', c.conrelid::regclass, c.conname, c.convalidated,
+                              pg_get_constraintdef(c.oid))
+               FROM pg_catalog.pg_constraint c JOIN relation ON relation.oid = c.conrelid
+             UNION ALL
+             SELECT concat_ws(' ', 'index', i.indisvalid, pg_get_indexdef(i.indexrelid))
+               FROM pg_catalog.pg_index i JOIN relation ON relation.oid = i.indexrelid
+             UNION ALL
+             SELECT concat_ws(' ', 'policy', p) FROM pg_catalog.pg_policies p
+              WHERE schemaname LIKE 'registry\\_%'
+             UNION ALL
+             SELECT concat_ws(' ', 'function', p.oid::regprocedure, p.proowner::regrole, p.proacl,
+                              md5(p.prosrc), p.prosecdef, p.provolatile,
+                              p.proconfig)
+               FROM pg_catalog.pg_proc p JOIN space ON space.oid = p.pronamespace
+             ORDER BY entry",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect()
 }
 
 async fn hook_retention_privileges(database: &TestDatabase) -> HookRetentionPrivileges {

@@ -130,7 +130,7 @@ use reconcile_lifecycle::{
 };
 use registry_breg::data::DataError;
 use registry_breg::migration_reconcile::{
-    ReconcileError, ReconcileOutcome, UNRESOLVABLE_STEPS_COMMITTED,
+    ReconcileError, ReconcileOutcome, UNRESOLVABLE_CATALOG_UNMATCHED, UNRESOLVABLE_STEPS_COMMITTED,
     UNRESOLVABLE_TARGET_FIELD_KEY_BOUND,
 };
 use registry_breg_client::{
@@ -9806,6 +9806,10 @@ fn unresolvable_reconcile_failure(
             SuggestedAction::RetryPinnedApply,
             "Fix the cause and retry the exact pinned `bregctl apply`. Restore the pre-activation backup only if you cannot safely continue.",
         ),
+        Some(UNRESOLVABLE_CATALOG_UNMATCHED) => (
+            SuggestedAction::ReconcileFailedMigration,
+            "Inspect the cause and reconcile the exact pinned target. If a failed `bregctl apply` left this state, correct the cause and run the same apply again, or restore the backup taken before it.",
+        ),
         _ => (
             SuggestedAction::ReconcileFailedMigration,
             "Inspect the cause and reconcile the exact pinned target.",
@@ -18954,7 +18958,7 @@ mod tests {
             (
                 UNRESOLVABLE_CATALOG_UNMATCHED,
                 "reconcile-failed-migration",
-                "Inspect the cause and reconcile the exact pinned target",
+                "Inspect the cause and reconcile the exact pinned target. If a failed `bregctl apply` left this state, correct the cause and run the same apply again, or restore the backup taken before it.",
             ),
             (
                 UNRESOLVABLE_STEPS_COMMITTED,

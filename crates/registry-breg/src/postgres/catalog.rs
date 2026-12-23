@@ -2245,6 +2245,31 @@ pub(crate) async fn ensure_activation_policy_layout_columns(
     Ok(())
 }
 
+/// Takes the policy_layout columns out when an activation is abandoned on a
+/// registry that never used policy roles. An earlier release refuses to start
+/// on columns it does not know, and a missing column means the legacy layout.
+pub(crate) async fn drop_unused_policy_layout_columns(client: &impl GenericClient) -> Result<()> {
+    let in_use = client
+        .query_one(
+            "SELECT EXISTS (
+                 SELECT 1 FROM registry_internal.registry_state
+                 WHERE to_jsonb(registry_state) ->> 'policy_layout' <> 'legacy'
+             )",
+            &[],
+        )
+        .await?
+        .try_get::<_, bool>(0)?;
+    if !in_use {
+        client
+            .batch_execute(
+                "ALTER TABLE registry_internal.registry_state DROP COLUMN IF EXISTS policy_layout;
+                 ALTER TABLE registry_internal.registry_migrations DROP COLUMN IF EXISTS policy_layout",
+            )
+            .await?;
+    }
+    Ok(())
+}
+
 /// Initializes a Registry state row against an explicit closed catalog,
 /// records the applied initial activation in the ledger the way an initial
 /// apply would, and records the physical claim of the database it runs in.
