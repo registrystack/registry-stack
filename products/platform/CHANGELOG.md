@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.61.0
+
 - The `list_my_review_tasks` tool of `registry-mcp` now tells an assistant to
   follow `nextCursor` until none is returned. Before, its description did not
   say that more review tasks can follow the first page.
@@ -45,6 +47,10 @@
   under the prefix gets a new name when its content changes, and that the
   page host answers a missing file with `404`. Browsers keep these files for
   up to a year, also after you remove the key.
+- `stage-runtime.sh` in the business-registration example now keeps the staged
+  `secrets` folder private to its owner. Before, other accounts on the machine
+  could list the file names in it, but not read the files. For a deployment
+  staged earlier, run `chmod 700` on that folder.
 - In the business-registration Compose example, Session waits until PostgreSQL
   is healthy. Before, Session could start first and stop when the whole host
   started at once, as in a restore. If you copied the example, add
@@ -242,7 +248,8 @@
   schema first on its `search_path` and restore read access. Start
   `registry-session --runtime-config FILE` and confirm a fresh sign-in.
 - BREAKING: Upgrading Session from v0.60.x to v0.61.0 signs everyone out
-  once and ends sign-ins in progress. Stop the old process first.
+  once and ends sign-ins in progress. Stop the old process and back up its
+  database first. v0.60.x refuses to start on that database afterwards.
 - Session accepts a review bearer only when its sealed session holds it.
 - Session checks the absolute session deadline from the sealed session.
 - The Compose reference host's Casework run follows one signed call across
@@ -358,9 +365,10 @@
   `registry_platform_crypto::tls::install_default_provider()`. Operators:
   - Regenerate the Session gateway (`registry-session gateway envoy`): the
     generated listener now sets `ecdh_curves: [X25519MLKEM768, X25519, P-256]`,
-    and `--verify-assembled` refuses an assembly generated before this change.
-    Envoy offers only classical groups without that setting. The listener needs
-    a standard Envoy build that has the group.
+    and Envoy offers only classical groups without it. An assembly generated
+    before this change still works. `--verify-assembled` accepts it, but refuses
+    it together with `--checked-route`. The new listener needs a standard Envoy
+    build that has the group.
   - An ingress you run in front of Registry Stack needs the group for browser
     traffic to use it (Traefik on Go 1.24 or later offers it by default).
   - PostgreSQL 17 negotiates a classical group. PostgreSQL 18 with
@@ -444,6 +452,16 @@
   `request refused` with the reason in `failed_check` and a fixed `remedy`
   where one exists, never the token or a claim value. The answer is still a
   `401 session.refused` that does not name the reason.
+
+- BREAKING: The reference Helm chart refuses to render shared Secrets and
+  storage claims once you set `functions.connections`,
+  `functions.provided.secretName`, `functions.provided.operation.adminSecretName`,
+  `functions.secretName` or `serviceRuntime`. Two services cannot use the same
+  Secret or claim, and one service cannot use it twice, for example for its
+  runtime and its migration. A Functions Secret must serve nothing else. Several connections can share one
+  Secret, and several ingresses one TLS Secret. v0.60.0 accepted shared ones.
+  Run `helm template` with your values before the upgrade and give each one
+  named by `Use a separate secret` or `Use a separate storage claim` its own.
 
 ## 0.60.0
 

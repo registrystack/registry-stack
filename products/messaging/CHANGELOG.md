@@ -2,12 +2,16 @@
 
 ## Unreleased
 
+## 0.61.0
+
 - BREAKING: `audit.retentionDays` (1 to 36500) is now required whenever
   `audit.destination` is `file` (or omitted).
 
 - BREAKING: `Idempotency-Key` now accepts 1 to 256 visible ASCII bytes
   (`0x21..=0x7e`), rejects duplicate headers, and answers `400
-  idempotency.key-invalid`. Apply migration `0104_idempotency_key_length.sql` to
+  idempotency.key-invalid`. v0.60.0 answered `request.invalid` for a missing or
+  malformed key. Update clients that match that code. Apply migration
+  `0104_idempotency_key_length.sql` to
   widen `messaging_idempotency.idempotency_key` to 256 bytes, then confirm schema
   version `104` with `messagingctl status --runtime-config FILE` before
   restarting.

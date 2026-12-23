@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.61.0
+
 - BREAKING: `audit.retentionDays` (1 to 36500) is now required whenever
   `audit.destination` is `file` (or omitted).
 - BREAKING: Endpoint `attemptTimeoutMilliseconds` is now capped at `300000`

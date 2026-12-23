@@ -907,6 +907,9 @@ To release blocked deliveries, restore the old entry and restart. Otherwise they
 `retention.hookPayloadRetentionDays`. While the old entry is missing, replaying one of its
 dead-lettered deliveries returns `503`. Discarding it still works.
 
+Before you remove an entry, change or remove the hook that names it in the active package.
+`documents serve` does not start while a hook names a destination that the runtime file lacks.
+
 A changed timeout or attempt count applies to new events only and blocks nothing.
 
 To change the recipient without blocking anything:
@@ -932,6 +935,7 @@ To change the recipient without blocking anything:
     crates/registry-platform-hooks/src/delivery/url_binding.rs;
     crates/registry-documents/src/config.rs,
     private_hook_settings_have_positioned_offline_diagnostics;
+    crates/registry-documents/src/hooks.rs, DestinationInventoryMismatch;
     crates/registry-documents/tests/postgres_hooks.rs;
     observed with documents 0.43.0-dev on 2026-10-22. */}
 

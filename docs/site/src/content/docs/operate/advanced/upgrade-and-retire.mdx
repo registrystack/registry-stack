@@ -139,7 +139,7 @@ Reloading Records changes their IDs. Stop if you cannot remap references or acco
    Stop the wallet adapter before Evidence. Drain Evidence calls that read BReg before stopping BReg.
    After the last write, refresh your backups.
 3. [Upgrade BReg](#upgrade-a-retained-breg-database) before its callers.
-   For v0.61.0, start the upgraded Casework before BReg.
+   For v0.61.0, stop the old Casework before you run `caseworkctl apply`, and start the upgraded one before BReg.
    Check the active digest and read a Record created before the upgrade if you retained the database.
    [Pair Casework](../../casework/#plan-apply-and-serve) with the matching BReg context before starting it.
 4. For Evidence, keep the previous bundle, authority store and both audit streams.
@@ -189,18 +189,24 @@ Then use the v0.61.0 tools for each service you run.
    Except in Document Store, request sessions also default to 30 seconds per statement and per idle transaction.
    Rehearse normal worker and payment traffic and check for timeouts.
    If reapplying the reference PostgreSQL manifest, allow for a restart, a 1 GiB memory request and a 4 GiB limit.
+   If you deploy with the reference Helm chart and set `functions.connections` or `functions.provided.secretName`, check the Secrets and storage claims in your values.
+   The v0.61.0 chart then refuses to render if two services use the same Secret or claim, or if one service uses it twice, for example for its runtime and its migration. v0.60.x accepted that.
+   It also refuses a Functions Secret that anything else uses. Several connections can still share one Secret, and several ingresses one TLS Secret.
+   Run `helm template` with your values and the new chart. For an error that starts with `Use a separate`, create a Secret or claim of its own and name it in the values.
 4. For service projects, [check SQL migrations](../../../configure/run-a-project-with-rstack-dev/#postgresql-migrations) for transaction control and the 1 MiB limit.
    Split only unapplied files. For an applied file over 1 MiB, keep the earlier build tools.
    Restart after migration edits. Flatten store values to at most 100 levels and name at least one collection in each declared store.
    For browser previews, run `rstack install session` and switch scripts to `signInAs` in the run report.
    Run `rstack service check service.yaml` and rebuild with `rstack dev start PROJECT`.
    Confirm that you can sign in and that the host applied the expected migration versions.
+   If you kept local development data of a project with a Coordinator, start it once with `rstack dev start PROJECT --clean`. This deletes the local data of every product in the project.
 5. Run `registry-session --runtime-config FILE check` offline.
    For standalone Envoy, set `gateway.service.host` to a numeric loopback address and omit `gateway.hostFilters`.
    [Regenerate the gateway](../../../configure/session/#3-generate-and-verify-envoy-configuration) with `registry-session --runtime-config FILE gateway envoy`.
    Check the assembled file with `--verify-assembled` and `envoy --mode validate`.
    Check that the [Session runtime role](../../../configure/session/#set-up-the-session-database) has schema usage and finds all three tables in the migration schema.
    With the runtime connection settings, run `psql -c 'SELECT 1 FROM sessions, pending_sign_ins, review_tokens LIMIT 0'`. Expect zero rows and no error.
+   This proves read access only. The role also needs `INSERT`, `UPDATE` and `DELETE` on the three tables.
    A generated TLS listener needs an Envoy build with `X25519MLKEM768`.
 6. If BReg, Casework, Evidence or Render accepts access tokens issued through a token exchange, check a token for the `registry_assertion_issuer` claim.
    v0.61.0 refuses tokens with this claim when `assertionIssuers` is omitted. Tokens without it need no change.
@@ -216,8 +222,9 @@ Then use the v0.61.0 tools for each service you run.
    This applies to BReg, `breg-mcp`, `breg-review`, `registry-mcp`, Casework, Document Store, Evidence and its two wallet services, Messaging, Render, Scheduling and Session.
    Set it in the Evidence deployment target before you package. Adapter's `audit` block [changes separately](#check-the-remaining-services-before-reopening-traffic).
    Earlier releases used 90 days when it was omitted. Write `90` to keep that period.
+   Change the `runtime.example.yaml` in a Scheduling project too, because `schedulingctl check` also reads it.
    A lower value deletes sealed audit files older than it at the first start, so [ship sealed files](../../retention-and-persistent-state/#audit-retention) before you lower it.
-   Leave it out with `destination: stdout`, which refuses it.
+   Leave it out with `destination: stdout`, which refuses it. Coordinator has no such setting. Leave its `auditFile` as it is.
    v0.61.0 refuses to start without the value and names `audit.retentionDays` as the setting to add. Add it and start again.
 8. Change the Discovery binary and its runtime file together. v0.61.0 requires `listener.tlsTermination` and v0.60.x refuses it.
    Keep the old file, and restore it with the old binary if you roll back.
@@ -230,19 +237,30 @@ Then use the v0.61.0 tools for each service you run.
    Coordinator and the Adapter facade accepted spaces in v0.60.x. v0.61.0 refuses them, and a repeated header is refused even when both values match.
    Finish or reconcile work started under such a key **before you upgrade**. Its original key no longer works, and retrying with a new key can repeat the effect.
    Casework, Coordinator, Document Store, Messaging and Scheduling answer `400 idempotency.key-invalid`. The Adapter facade answers `400` instead of `422`.
+   In v0.60.x, Casework, Document Store, Messaging and Scheduling answered `request.invalid` for a missing or wrong key. Update clients that match that code.
+   Settle BReg requests with an unknown answer **before you upgrade**. Sent again after it, they answer `409 idempotency.key-reused`, so look up the Record before you use a new key.
 10. Check these limits and clients before switching:
     - In the Evidence deployment target, keep `maximumDataOperations` at 100 or less, `maximumResponseBytes` at 16 MiB (`16777216`) or less and each `attemptTimeoutMilliseconds` at `300000` or less.
       v0.61.0 refuses higher values. Run `evidencectl check PROJECT --target TARGET` to find them.
       For a local target whose public signing key file doesn't exist yet, `check` skips these limits, and `evidencectl package` refuses them.
     - Send a Scheduling list `limit` from 1 to 200, or omit it. Other values now answer `400 request.limit-out-of-range` instead of being adjusted.
     - Upgrade Render and its clients together. A v0.60.x client that sends `Idempotency-Key` to a v0.61.0 server fails.
+      Render audit records no longer carry `correlationId`. Match them with the caller by `traceId`.
+    - In BReg clients, expect `422 field.rule-failed` when a value breaks a `compare`, `int-range`, `vocabulary` or stored `pattern` rule. v0.60.x answered `409 mutation.conflict`.
+      Read `rule` instead of `constraintKind`. Read `recordType`, `constraintId`, `field`, `left` and `right` inside `constraint`, and `constraint.field` instead of `fieldId`.
+      The filters `ne` and `not (...)` now also match Records where the field is empty. Add `and <field> ne null` to keep the earlier result.
+      In an answer about the availability of an Action, read `code` and `label` instead of `guardReason` and `guardLabel`, and don't read `recovery`. Expect new values of `reason` when `available` is `false` or `null`.
+    - Delete `visibleWhen` from the form sections and form fields in your Registry Manifest metadata, because v0.61.0 refuses it. Then run `registry-manifest validate metadata.yaml`.
+      If the condition must hold, enforce it with [`allowedWhen` or `requiredWhen`](../../../reference/breg-configuration/#unified-predicates) on the BReg field.
+    - In Node.js code that lists Coordinator runs, pass the filters as one object: `client.list(token, limit, { cursor, state })`.
 11. If the BReg review context changes, package BReg, [pair Casework again](../../../configure/casework/#pair-and-verify-the-export) and package the Casework project.
     If a BReg Action or another producer [pins a Casework policy](../../../configure/casework/#pin-a-policy-and-submit-a-request) by `version` and `digest`, update the pin before you package that producer.
     v0.61.0 changes every Casework policy digest, even when the policy itself is unchanged.
     Run the v0.61.0 `caseworkctl check PROJECT --format json` on the Casework project and copy `version` and `digest` from the policy's entry in `policyBindings`.
     `check` can warn with `casework.review-policy.undeclared-initiator-exclusion`. Write `excludeInitiator` at every stage to say if the person who asked for a review may decide it. `false` allows it and keeps the digest. `true` stops that person, changes the digest and [needs a trusted initiator](../../../configure/casework/#read-the-review-policy-and-its-producer) from every producer. Choose before you copy the digest.
+    It can also warn with `casework.review-policy.resume-without-correctable`. Add `correctable` to a policy with `resubmission: resume-at-returning-stage`, or every resubmission starts at the first stage. Both warnings stop a pipeline that uses `--deny-warnings`.
     Pair before you copy the digest, because pairing changes it. Then update the pin and package BReg again. The pin is not part of the context contract.
-    A new digest in the pin changes the BReg Action, so `bregctl test` answers `migration.review.required`. Write the reviewed migration with [`bregctl migration draft`](../../breg-changes/#write-a-reviewed-migration-descriptor), set `openWork` to `resubmit` and pass it to `test` and `package`. This can [leave no way back](#stop-services-and-activate-the-successor).
+    A new digest in the pin changes the BReg Action, so `bregctl test` answers `migration.review.required`. Write the reviewed migration with [`bregctl migration draft`](../../breg-changes/#write-a-reviewed-migration-descriptor), set `openWork` to `resubmit` for the Action in its `descriptor.json` and pass the output directory with `--reviewed-migrations` to `test` and `package`. This can [leave no way back](#stop-services-and-activate-the-successor).
     Casework answers a pin with the old digest with `409 review.policy-mismatch`. BReg ends that review as refused, and the requester must revise and submit it again.
     A producer that names only the policy `id` needs no change.
 12. If a Casework `resultSchema` declares a `format`, such as `date`, check what your clients send for it.
@@ -274,7 +292,12 @@ Then use the v0.61.0 tools for each service you run.
     crates/registry-breg/src/compiler/review_context.rs,
     crates/registry-adapter/src/facade.rs, crates/registry-adapter/src/payments/http.rs, crates/registry-coordinator/src/http.rs,
     crates/registry-evidence/src/config.rs, SourceAcquisitionConfig::limits, crates/registry-evidencectl/src/check.rs, deploymentInputs,
-    crates/registry-evidence-authoring/src/target_binding.rs, crates/registry-scheduling/src/http.rs, crates/registry-render/src/server.rs. */}
+    crates/registry-evidence-authoring/src/target_binding.rs, crates/registry-scheduling/src/http.rs, crates/registry-render/src/server.rs,
+    crates/registry-session/src/store_postgres/migrations/grants.rs, TablePrivilege, crates/registry-breg/src/idempotency.rs,
+    crates/registry-breg/src/correlation.rs, constraintId, crates/registry-casework-core/src/config.rs, resume-without-correctable,
+    crates/registry-coordinator/src/deployment.rs, auditFile, deploy/helm/registry-stack/templates/service-runtime.yaml,
+    crates/registry-breg/src/postgres/read.rs, crates/registry-breg/src/api/actions/availability.rs, AvailabilityReason,
+    crates/registry-manifest-core/src/lib.rs, crates/registry-coordinator-client-node/index.d.ts, RunListFilters. */}
 
 ### Choose a date and finish open applications
 
@@ -345,18 +368,21 @@ The owner needs two steps, Rebase and Submit. Revise answers `412`.
    Earlier uploads lack a stated actor, so test these downloads too.
 2. For protected statistics, [declare the contributor](../../../configure/breg-statistics/#minimum-count-and-rounding) and set `minimumCount` to at least 3.
    Upgrade Proposal and statistics clients, hook schema copies and dashboards together.
-   Select a `table` for dimension filters and CSV.
+   Name a `table` in each request that filters by dimension or asks for `text/csv`. Without it, the request answers `400 query.invalid`.
    Every statistical dataset counts as changed in this upgrade, also when you didn't edit it, because v0.61.0 computes its definition digest differently.
-   So a registry with statistics always needs a reviewed migration. Once the [policy roles](#create-the-policy-roles) exist on the disposable database, write it with [`bregctl migration draft`](../../breg-changes/#write-a-reviewed-migration-descriptor).
+   This alone needs no reviewed migration, so don't write one for it. First run `bregctl test` without `--reviewed-migrations`.
+   Only if it answers `migration.review.required`, write one with [`bregctl migration draft`](../../breg-changes/#write-a-reviewed-migration-descriptor), once the [policy roles](#create-the-policy-roles) exist on the disposable database.
+   `migration draft` also writes a migration that you don't need, and it can [leave no way back](#stop-services-and-activate-the-successor).
 3. Run `bregctl diff PROJECT --package BASELINE` against the active package directory.
    [Resolve each migration decision](../../breg-changes/#write-a-reviewed-migration-descriptor) in `openWork`, even with no open Proposals.
-   Where an Action needs a statement, use `openWork: resubmit`.
+   Where an Action needs a statement, use `resubmit`. It goes into `modules/<module>/migrations/<id>/descriptor.json` in the directory of your reviewed migrations, for example `"openWork": [{"action": "amend", "mode": "resubmit"}]`.
    [Finish every Proposal submitted under v0.60.x](#choose-a-date-and-finish-open-applications) before the upgrade. You [check that none is left](#stop-services-and-activate-the-successor) after you pause callers.
    BReg v0.61.0 blocks each one that is left (`evaluation-contract-retired`), whatever `openWork` says. Its owner can then rebase and submit it again, or cancel it.
    Finish or cancel work on Actions leaving Proposal mode or being removed, and drafts that reference a removed Record type.
    Settle reviews that need the old context. A v0.60.x submission has no stored context revision.
    Have whoever started each open ingestion run finish or [cancel](../../breg-data/#resume-and-recover-ingestion-runs) it before you activate. A run opened under v0.60.x does not name the rules it was planned against, so BReg v0.61.0 blocks each one that is left. `bregctl plan` counts them.
 4. For existing and possible new blocks, grant Get on the Action and grant Cancel with Get or List.
+   A new grant changes the Action, so the upgrade then needs a reviewed migration, which can [leave no way back](#stop-services-and-activate-the-successor).
    Cover stored input targets and bind destinations for `blocked` events.
    [Create the policy roles](#create-the-policy-roles) on a disposable database, then
    [test on it](../../breg-changes/#test-and-package-the-successor).
@@ -367,6 +393,11 @@ The owner needs two steps, Rebase and Submit. Revise answers `412`.
    BReg v0.61.0 can build indexes before activation, but only in a database that already ran a v0.61.0 activation. `bregctl plan` lists each index as `in activation` for this upgrade, also the one it adds for waiting events.
    The activation also reads the two event delivery tables to raise their attempt limits, for some packages twice. The plan does not list this.
    Raise `operationalTimeouts.migrationStatementMilliseconds` above the longest statement if 60 seconds is too short.
+
+{/* Evidence: crates/registry-bregctl/src/reviewed_migrations.rs, descriptor.json;
+    crates/registry-breg/src/immediate_actions.rs, migration_review_revision;
+    crates/registry-breg/src/statistics.rs, CellFilterRefusal;
+    crates/registry-breg/src/api/statistics.rs, statistics_invalid_query_at. */}
 
 ### Create the policy roles
 
@@ -458,6 +489,9 @@ Skip this step if you don't run Coordinator. Otherwise do it before you stop v0.
    Compare each one with the contract in the workflow's project. If they differ, replace it and package the workflow again.
    The Action's `revision` changes in v0.61.0 if one of its inputs has a `pattern`, or if you rewrote a condition of the Action or of a constraint on a Record type it uses.
    `coordinatorctl plan` and `apply` don't compare the contract with BReg. With an old one they succeed, and every call to that Action then stops with `action-contract-changed`.
+   If a workflow polls with `bounded-poll`, set `intervalSeconds` to at least 30 and place each wait directly after the read it repeats. v0.61.0 refuses to package any other layout.
+   In its fixtures, move the first successful answer of that read from `replies` to [the first response of the wait](../../../reference/coordinator-configuration/#bounded-poll-fixtures). Give each review receipt in a fixture a nonzero `requestId`.
+   `coordinatorctl check` can warn with `coordinator.follow-up.stopped-unowned`. Set `workflow.deadlineFollowUp` to the [office that owns stopped runs](../../../reference/coordinator-configuration/#work-lists-and-reminders). The warning stops a pipeline that uses `--deny-warnings`.
 5. With the v0.61.0 tools, [plan and apply](../../coordinator/#apply-and-start) the new installation. Expect `schema.pending` to contain only `10`.
    Don't start it yet. Coordinator refuses to call an Action whose contract in BReg differs from the one in its workflow.
    You start it [just before BReg v0.61.0](#stop-services-and-activate-the-successor) if BReg hooks start its workflows, and [with the remaining services](#check-the-remaining-services-before-reopening-traffic) if not.
@@ -467,6 +501,9 @@ Skip this step if you don't run Coordinator. Otherwise do it before you stop v0.
 {/* Evidence: crates/registry-coordinator/src/store.rs SCHEMA_VERSION;
     crates/registry-coordinator/src/deployment.rs UNSUPPORTED_LAYOUT, current_ledger;
     crates/registry-coordinator/src/breg_action.rs binding, action-contract-changed;
+    crates/registry-coordinator/src/operations.rs MINIMUM_OBSERVATION_INTERVAL_SECONDS;
+    crates/registry-coordinator/src/definition.rs wait_findings, stopped-unowned;
+    crates/registry-coordinator/src/scenarios.rs poll_wait, check_review_receipt;
     crates/registry-breg/src/immediate_actions.rs definition_revision;
     crates/registry-breg/src/proposal_workflow.rs evaluable;
     crates/registry-coordinator/tests/deployment_postgres.rs prior_layouts_cannot_be_planned_or_activated_over_existing_work. */}
@@ -474,7 +511,9 @@ Skip this step if you don't run Coordinator. Otherwise do it before you stop v0.
 ### Stop services and activate the successor
 
 :::caution[A reviewed migration can leave no way back to v0.60.x]
-This applies if the `plan kind` in `bregctl plan` is `reviewed`, as it is for every registry with statistics and for every Action whose pinned Casework policy digest you update.
+This applies if `bregctl plan` shows `reviewed` as the `plan kind`. You get it when you package with `--reviewed-migrations`, for example after you update the digest of a pinned Casework policy. Statistics alone don't need it.
+With `compatible-additive`, `apply` commits all changes to tables and views together. If it fails before that, `bregctl migration reconcile` answers `revertible`, and its `--apply` lets you start v0.60.x again. If it answers `completable`, its `--apply` finishes the upgrade.
+With `reviewed`, the way back can close early.
 `apply` then commits each new table, column or index in a step of its own, and at the latest drops the read views in one.
 If it stops after it has committed its first step, v0.60.x cannot start again and `bregctl migration reconcile` answers `unresolvable`.
 Only two ways remain, in this order:
@@ -523,8 +562,10 @@ If its receiver is down, repair it and replay its dead letters now. You can leav
 BReg refuses an answer that arrives after the activation (`hook.proposal.package-unavailable`), also after a replay, and somebody must then make that change again.
 Such an answer writes to the database, so refresh your backups after the last one and when no submitted Proposal is left.
 
-Stop the old Session process. The first v0.61.0 start signs everyone out and ends pending sign-ins.
+Stop the old Session process and back up its database. The first v0.61.0 start signs everyone out and ends pending sign-ins.
+v0.60.x refuses to start on that database afterwards, so you need this backup to go back.
 If you run BReg, activate it before starting its callers.
+Stop the old Casework before you run `caseworkctl apply`. It cannot create review tasks in the new schema.
 Start v0.61.0 Casework before BReg and any other service that submits reviews to it. Step 2 says when.
 If you run `registry-mcp`, stop it before Casework and start v0.61.0 of it after Casework.
 Upgrade the Adapter job host and other BReg clients to v0.61.0 before you resume them.
@@ -545,14 +586,17 @@ If a client or test expects 400 `request.invalid` when a direct write needs a Pr
    Leave each hook destination's `maximumAttempts` in the file. v0.60.x needs it if you have to go back.
    Activation raises the database limit from 20 to 100 attempts, adds an index for waiting deliveries, and leaves those deliveries on their original schedule.
    Pass the successor **package digest** from `bregctl package` as `--expected-digest` to both commands.
-   This upgrade rebuilds the read views. If `plan` answers `apply.database.dependent-objects`, [drop your own views on them](../../breg-changes/#keep-your-own-reports-out-of-the-way) and create them again after `apply`.
+   This upgrade rebuilds the read views. If `plan` answers `apply.database.dependent-objects`, save the definitions of [your own views on them](../../breg-changes/#keep-your-own-reports-out-of-the-way), drop the views and create them again after `apply`.
+   Drop them only after your last backup, so that the backup still holds them.
    Look for **Open submitted Proposals by Action** in `bregctl plan`. The command omits this section when nothing is affected.
    `bregctl apply` refuses to block open work until you accept the count. `plan` prints the command, which ends in `--accept-blocked <count>`.
    Only `bregctl apply` checks live targets, so it can find more blocks.
    If `apply` fails with `apply.migration.failed`, fix the cause and run the same `apply` again. Do this even when `bregctl migration reconcile` answers `unresolvable` and suggests another reconcile.
-   If you cannot fix the cause, [recover the activation](../../breg-changes/#recover-a-failed-activation) before you continue. When `migration reconcile` reports `revertible`, `--apply` abandons the new package, and you can restart v0.60.x with the unchanged runtime file.
+   If you cannot fix the cause, [recover the activation](../../breg-changes/#recover-a-failed-activation) before you continue. Run `migration reconcile` without `--apply` first and read the outcome.
+   With `completable`, `--apply` finishes the activation of v0.61.0, and v0.60.x cannot start again.
+   With `revertible`, `--apply` abandons the new package, and you can restart v0.60.x with the unchanged runtime file.
    With a reviewed migration this is possible only until `apply` has committed its first step. Otherwise, restore the backup.
-2. If BReg submits reviews to Casework, [apply Casework's database changes](#apply-the-database-changes-before-restarting) and start Casework v0.61.0 now, while BReg is stopped. It starts without BReg.
+2. If BReg submits reviews to Casework, stop the old Casework, [apply Casework's database changes](#apply-the-database-changes-before-restarting) and start Casework v0.61.0 now, while BReg is stopped. It starts without BReg.
    Keep callers paused until both run v0.61.0. A v0.60.x Casework refuses every review request from BReg v0.61.0.
    BReg sends the request again until the [deadline for the review](#upgrade-workflows-that-submit-reviews), so the review is late but not lost.
    In that wrong order, the BReg log repeats `remote-uncertain`. The applicant sees `submitted` and the officer sees nothing. `bregctl doctor` does not report it. Once Casework v0.61.0 runs, the review arrives by itself.
@@ -567,6 +611,7 @@ If a client or test expects 400 `request.invalid` when a direct write needs a Pr
    Readers can now see earlier series. [Withdraw](../../../configure/breg-statistics/#publish-read-and-withdraw-releases) releases that must stay hidden and those published with `minimumCount: 2`.
    Republish the periods you still need under the new definition.
    Before you let callers back in, run `bregctl doctor --runtime-config FILE`. It warns with `hooks.retries.earlier-limit` while a destination keeps its number.
+   It warns with `hooks.retention.shorter-than-retries` if `retention.hookPayloadRetentionDays` ends before the last attempt. The default of 7 days is long enough.
    Events that waited during the upgrade are still sent, with their old limit, also after a replay.
    A receiver that is down does not hold up the upgrade, unless its hook answers with a change. [Replay its dead letters](../../breg-webhooks/#inspect-and-recover-deliveries) once it is repaired.
    After these checks pass, review any `DROP ROLE` statements `bregctl provision` printed for profiles the successor removes, and run them yourself.
@@ -575,7 +620,9 @@ If a client or test expects 400 `request.invalid` when a direct write needs a Pr
 {/* Evidence: crates/registry-breg/src/consent.rs, crates/registry-breg/src/access.rs,
     crates/registry-breg/src/api/{acting_for,proposals}.rs, crates/registry-breg/src/compiler.rs, boundary_field_sets,
     crates/registry-breg/src/{compiler,postgres,api}/statistics.rs, crates/registry-bregctl/src/lib.rs, push_open_proposals,
-    crates/registry-breg/src/migration_reconcile.rs, UNRESOLVABLE_CATALOG_UNMATCHED,
+    crates/registry-breg/src/migration_reconcile.rs, UNRESOLVABLE_CATALOG_UNMATCHED and classify,
+    crates/registry-breg/src/runtime_config.rs, hook_destination_diagnostics,
+    crates/registry-casework/migrations/0206_review_waiting_since.sql, waiting_since,
     crates/registry-breg/src/postgres/interlock.rs, execute_reviewed_package_plan, drop_managed_read_views,
     crates/registry-breg/src/migration_plan/open_work.rs, crates/registry-breg/src/{open_work_report,proposal_retention}.rs,
     crates/registry-breg/src/proposal_retention.rs, ProposalRetentionListItem,
@@ -596,7 +643,7 @@ If a client or test expects 400 `request.invalid` when a direct write needs a Pr
 In Document Store, give each operator profile `actorKind: human` and a person's sign-in.
 Run `documentsctl check PROJECT` and [repackage changed projects](../../documents/#change-the-project).
 
-Stop the old Casework process before its row. It does not know the tables that v0.61.0 adds for files of results.
+Stop the old Casework process before its row. It cannot create review tasks in the new schema, and it does not know the tables that v0.61.0 adds for files of results.
 Drain Document Store before its backfill. One apply runs migrations 103 and 104.
 Run each applicable row with the migration credential available **even if the package digest is unchanged**.
 Allow a quiet window for the indexes. The five-second timeout applies to each lock wait while running the migration SQL.
@@ -610,12 +657,17 @@ If BReg submits reviews to Casework, you do the Casework row [before you start B
 | --- | --- | --- | --- | --- |
 | [Casework](../../casework/#plan-apply-and-serve) | `caseworkctl apply --runtime-config FILE` | `caseworkctl status --runtime-config FILE` | `activation.schemaVersion` | 207 |
 | [Document Store](../../documents/#check-apply-and-start) | `documentsctl apply --runtime-config FILE` | `documentsctl status --runtime-config FILE` | `schema version` | 104 |
-| [Messaging](../../messaging/#record-and-serve-the-package) | `messagingctl apply --runtime-config FILE` | `messagingctl status --runtime-config FILE` | `schema version` | 104 |
+| [Messaging](../../messaging/#record-and-serve-the-package) | `messagingctl apply --runtime-config FILE` | `messagingctl --format json status --runtime-config FILE` | `schemaVersion` | 104 |
 
 [Scheduling](../../scheduling/#upgrade) stays at 201. Run `schedulingctl status --runtime-config FILE` and check `schemaVersion`.
 If the ledger is unreadable, restore grants with `schedulingctl apply --runtime-config FILE` and check again.
 After an unacknowledged swap, repeat `schedulingctl records apply --runtime-config FILE RECORDS` with the same records file.
 Handle `409 booking.duplicate-active` when confirming an arrival-window hold. The hold stays active.
+
+If you change or remove a hook destination in the same window, Scheduling and Document Store no longer refuse it. They block the events that still wait for the old destination and send them nowhere.
+For [Scheduling](../../scheduling/#change-a-hook-destination), run `schedulingctl plan --runtime-config FILE` before `apply` and stop if `blockedHookDeliveries` is not empty.
+For [Document Store](../../documents/#move-a-hook), look for `hooks.delivery.retained_blocked` in the log after the start.
+To send these events, restore the old destination and restart.
 
 {/* Evidence: crates/registry-caseworkctl/src/provider_pair.rs, crates/registry-documents-core/src/project.rs,
     crates/registry-platform-postgres/src/lib.rs, migration_lock_timeout_sql,
@@ -623,12 +675,14 @@ Handle `409 booking.duplicate-active` when confirming an arrival-window hold. Th
     crates/registry-documents/migrations/0104_verification_job_part.sql, crates/registry-messaging/src/{store,activation}.rs,
     crates/registry-scheduling/src/store.rs, crates/registry-scheduling/src/store/activation.rs,
     crates/registry-caseworkctl/src/{lib,report}.rs, crates/registry-documentsctl/src/lib.rs,
-    crates/registry-messagingctl/src/lib.rs, crates/registry-schedulingctl/src/{lib,activation,records}.rs. */}
+    crates/registry-messagingctl/src/lib.rs, crates/registry-schedulingctl/src/{lib,activation,records}.rs,
+    crates/registry-platform-hooks/src/delivery/binding.rs, BlockedDeliveries. */}
 
 ### Check the remaining services before reopening traffic
 
 1. Keep the old Adapter journal separately. Replace the old `audit` block, even on a payment-only host.
    Set `hashKeyRef`, `retentionDays` and an absolute `path` on [persistent storage per writer](../../adapter/#keep-the-facade-audit-journal), or set `hashKeyRef` and `destination: stdout` and omit `path`, `rotateBytes` and `retentionDays`.
+   With several replicas, give each one its own `path`. Two replicas cannot share a journal.
    Keep PostgreSQL for writes and payments. Run `adapterctl check PROJECT --runtime-config FILE` for a facade, adding `--payments-config` with the payment file when applicable.
    Check `/ready`, collect each replica's journal and update monitors to `readiness.audit` and `adapter_audit_write_failures_total`.
    Retry a failed write with its original key.
@@ -651,6 +705,7 @@ Handle `409 booking.duplicate-active` when confirming an arrival-window hold. Th
 3. Regenerate and review [Coordinator bundles](https://github.com/registrystack/registry-stack/blob/main/deploy/OPERATIONS.md#include-coordinator-in-a-reviewed-service-bundle) made with the earlier chart.
    Pass `--coordinator-runtime FILE` to `deploy/helm_service_bundle.py` and `--operator-reference` with your change reference to an `install` that activates Coordinator.
    Direct `coordinatorctl apply` keeps the reference optional.
+   For a bundle that contains `functions.provided.operation` or an enabled `evidenceOid4vp`, `deploy/stack_operator.py` refuses `install` and `stop`. `status` still works. [Review a separate shutdown](https://github.com/registrystack/registry-stack/blob/main/deploy/README.md) and make a new bundle without them.
    Confirm the active workflows with `coordinatorctl --runtime-config FILE deployment-status`.
    Unless you started it before BReg, start `coordinator --runtime-config FILE` once BReg and the other services that your workflows call are ready.
    Then reopen its callers and event sources. If BReg hooks start its workflows, run [`bregctl hook list`](../../breg-webhooks/#inspect-and-recover-deliveries) and replay the dead letters that opened no case, neither in the old Coordinator nor in the new one.
@@ -1197,8 +1252,7 @@ If the project declares `statisticalDatasets`, rename `unit` to `recordType` and
 [predicate](../../../reference/breg-configuration/#unified-predicates). A sealed legacy package
 keeps its measure order. Compiling a successor orders the measures by ID, which can change the
 definition digest and start a new release series after activation. Review the affected series
-and both digests in database-aware `bregctl plan` before applying. `bregctl migration draft` writes
-the [review](../../breg-changes/#write-a-reviewed-migration-descriptor) the change needs. Result documents and discovery
+and both digests in database-aware `bregctl plan` before applying. Result documents and discovery
 call the Record type `unitType`. See [Statistical dataset declarations](../../../reference/breg-configuration/#statistical-dataset-declarations).
 
 If the successor introduces attested filing, a v0.52 binary cannot read submissions made under a
@@ -1521,6 +1575,7 @@ If you cannot account for every effect, keep traffic stopped and repair the upgr
   Check which bookings already exist before rebooking. Tell affected people about any change.
 - For Scheduling and Document Store, restore the pre-upgrade database, because v0.60.0 refuses to start on one that retains
   a blocked hook delivery or one captured with a different timeout or attempt count than its destination now has.
+- For Session, restore its pre-upgrade database. v0.60.x refuses to start on one that v0.61.0 has opened. Everyone may have to sign in again.
 - For Coordinator, never point v0.60.x at the database of v0.61.0, or the other way round. Neither can read it.
   To go back, start the v0.60.x binaries or image with the untouched old namespace, state keys, packages and runtime file.
   Start it after BReg and the other services it calls are back on v0.60.x.
@@ -1539,6 +1594,7 @@ Restore compatible clients and verify readiness and a synthetic request before r
 {/* Evidence: crates/registry-messagingctl/src/lib.rs, eligible_dispatch;
     crates/registry-messaging/tests/postgres_migrate.rs, a_store_carrying_an_unknown_version_is_not_ready;
     products/scheduling/README.md, records apply;
+    crates/registry-session/src/store_postgres/migrations.rs, SchemaVersion;
     crates/registry-breg/src/migration.rs, MigrationError::PackageBinding;
     crates/registry-casework-breg/src/lib.rs, BregContextProvider;
     crates/registry-evidence/src/config.rs, maximumAssertionValiditySeconds;

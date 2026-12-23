@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.61.0
+
 - BREAKING: PostgreSQL row policies on Record tables now name one derived
   `NOLOGIN` role per access profile and operation kind, and the runtime login
   alone reads no governed row. `bregctl plan`, `bregctl apply` and `breg`
@@ -54,11 +56,13 @@
   before anything changes, for every object an activation drops. Drop them,
   apply, then create them again. BReg never drops them. A registry that an
   earlier apply left in maintenance stays there until an apply succeeds.
-  With a reviewed migration, which every registry with statistics needs for
-  this upgrade, `apply` commits each new table, column or index in a step of
-  its own, and at the latest drops the read views in one. If it stops after it
-  has committed its first step, v0.60.x cannot start again. Correct the data
-  with SQL and run the same `apply` again, or restore the backup. The
+  With a reviewed migration, `apply` commits each new table, column or index
+  in a step of its own, and at the latest drops the read views in one. If it
+  stops after it has committed its first step, v0.60.x cannot start again.
+  Correct the data with SQL and run the same `apply` again, or restore the
+  backup. Statistics alone need no reviewed migration. `bregctl test` answers
+  `migration.review.required` when a package needs one. Don't add one
+  otherwise, because it can cost the way back. The
   [upgrade guide](https://docs.registrystack.org/operate/advanced/upgrade-and-retire/#stop-services-and-activate-the-successor)
   says how to find such data first. `bregctl migration reconcile` now names
   both ways when it answers `unresolvable` for this reason.
@@ -200,9 +204,10 @@
 - BREAKING: `blockedReason` names every block of an open Proposal, not only
   `package-changed`, and its schema accepts any kebab-case code of at most 64
   characters. Treat a reason you do not know as blocked, never as a decision.
-  `turn` still says who acts next. Upgrade the BReg clients and Coordinator
-  before BReg, or together with it: earlier ones refuse a Proposal whose
-  reason they do not know, and the new ones read the earlier BReg.
+  `turn` still says who acts next. Stop Coordinator and pause the callers, then
+  upgrade the BReg clients together with BReg. Earlier clients refuse a
+  Proposal whose reason they do not know, and the new ones refuse the Action
+  availability answers of an earlier BReg.
 - A review authority that closes a Review BReg did not withdraw, as
   `cancelled` or `superseded`, now blocks the Proposal with `review-ended` and
   sends one `proposal.blocked` event with authority kind `review`. The
@@ -219,9 +224,12 @@
     Record type or Action, not the package. Today's grants, fields,
     memberships and party still decide whether the caller may see it. A
     changed contract still answers `409 idempotency.key-reused`. A receipt
-    from an earlier release is refused once, after the upgrade. A field rule
-    on an Action input that reads today's date refuses new requests only, not
-    the retry of an Action that took effect. Another body under a used key
+    from an earlier release is refused after the upgrade, as v0.60.0 refused
+    receipts of Record writes and Actions after any activation. Settle
+    requests with an unknown answer before the upgrade, or look up the Record
+    before you use a new key. A field rule on an Action input that reads
+    today's date refuses new requests only, not the retry of an Action that took
+    effect. Another body under a used key
     answers `409 idempotency.key-reused` also where a field rule refuses it,
     which could answer `422 field.rule-failed`. An Action request that a
     field rule or a pattern refuses now leaves an attempt and its refusal in
@@ -241,9 +249,9 @@
   counts the Proposals and import runs the package blocks and prints the
   command, which ends in `--accept-blocked <count>`. The default is 0. An apply
   that finds more refuses with `apply.open-work.blocked` and changes nothing.
-  In the reports, `openProposals` gives `continues` instead of `carried`, and
-  adds `oldestBlockedAt`, `additionalFormsChanged` and `mayBeBlocked`, the
-  Proposals on Records a migration of the package can move. The count to accept
+  In the reports, `openProposals` gives `continues`, `oldestBlockedAt`,
+  `additionalFormsChanged` and `mayBeBlocked`, the Proposals on Records a
+  migration of the package can move. The count to accept
   includes those, so it is an upper bound. `openImportRuns` is new.
   A plan that blocks an import run no longer applies unattended
   (`breg.unattended.open-import-runs-affected`). An edit of the target Record
@@ -253,7 +261,7 @@
   accepts the blocks of your development data and prints how many and why.
 - When no access profile can start an Action, a blocked Proposal on it no longer
   names Rebase. Its recovery is `cancel`, or `revise` where Revise still lifts
-  the block. Update BReg clients before BReg: earlier clients refuse
+  the block. Update BReg clients together with BReg: earlier clients refuse
   `package-changed` with `cancel`. In the reports, `openProposals` adds
   `closedToNewWork`, which says that a blocked Proposal on the Action can only be
   cancelled until you grant Start again.
@@ -342,7 +350,10 @@
   test` journeys, expecting the new answers.
   - A `compare`, `int-range`, `vocabulary` or stored `pattern` violation
     answers `422 field.rule-failed` with `rule` and a nested `constraint`, not
-    `409 mutation.conflict` with flat members. An Action or a Proposal Apply
+    `409 mutation.conflict` with flat members. Read `rule` instead of
+    `constraintKind`. Read `recordType`, `constraintId`, `field`, `left` and
+    `right` inside `constraint`, and `constraint.field` instead of `fieldId`.
+    An Action or a Proposal Apply
     answers a stored `compare`, `int-range` or `vocabulary` violation with the
     code alone. A timer Action refused this way records `declared-refusal`,
     not `effect-conflict`.
@@ -523,7 +534,6 @@
   enters it too. Releases stored before this change then form an earlier series. A protected dataset under
   `minimum-count-and-rounding` must withdraw any unwithdrawn release of a period
   from an earlier series before publishing that period under the new series.
-  `bregctl migration draft` writes the review of the change.
   Refs #3373.
 - Added: statistical release publication and dry run refuse with `422`
   `statistical-dataset.release-refused` under two new refusal codes:
@@ -617,7 +627,8 @@
   Proposal patches. Such a package activated and, once the migration moved
   the target, left the Proposal blocked as `target-changed` with no profile
   able to Rebase or cancel it. Restore the recovery grants and bind the
-  destinations for `blocked` events before running `bregctl plan` again.
+  destinations for `blocked` events before running `bregctl plan` again. A new
+  grant changes the Action, so the package then needs a reviewed migration.
 - Fixed: the `apply.proposals.recovery-required` message says what the check
   accepts, a profile with Get and a profile with Cancel plus Get or List, and
   that it also covers Proposals blocked before this activation.

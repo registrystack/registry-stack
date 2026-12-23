@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.61.0
+
 - BREAKING: Running cases do not survive this upgrade. This version refuses a
   Coordinator database of schema 8, the layout of v0.60.x, and there is no
   upgrade in place (#2498). Finish or settle every open case on the old version
@@ -50,9 +52,20 @@
   acts next. `package-changed` keeps `proposal-package-changed`, and every other
   reason, including one a later BReg release adds, holds as
   `proposal-application-blocked`. Before, a reason without a blocked
-  `applicationStatus` was refused as `invalid-response`. Upgrade Coordinator
-  before BReg, or together with it: an earlier Coordinator refuses the reasons
-  the new BReg serves, and this one reads the current BReg unchanged.
+  `applicationStatus` was refused as `invalid-response`. Stop the old
+  Coordinator before you upgrade BReg: it refuses the reasons the new BReg
+  serves. Start this one just before the new BReg if BReg hooks start its
+  workflows, and otherwise after BReg and the other services it calls.
+
+- BREAKING: `coordinatorctl check` and `package` refuse a `bounded-poll`
+  completion with an `intervalSeconds` below 30, which could be 1 before, and a
+  wait that does not directly follow the read it repeats. Raise the interval
+  and place each wait directly after its read.
+- BREAKING: In a fixture, the first successful answer of a polled read belongs
+  in the first entry of `waits.<wait>.responses`, not in `replies.<call>`.
+  `coordinatorctl check` reports the old place as
+  `coordinator.scenario.wait-observation`, and `package` refuses it. Move the
+  answer.
 
 - The serving runtime pool now opens at most
   `database.pool.maximumConnections` PostgreSQL connections (`2` to `128`,
@@ -206,8 +219,10 @@
   status and `coordinatorctl list --office` include it. A cancelled run, or a
   failed run that cannot be recovered, is handed over at once and blocks
   erasure until the work is closed. Fixtures that stop report the same office
-  in `followUp`. The checker warns if work can be left outstanding and no
-  office is named. A workflow with `deadlineFollowUp`, `followUp` or `reminders`
+  in `followUp`. The checker warns with `coordinator.follow-up.stopped-unowned`
+  if work can be left outstanding and no office is named. The warning stops a
+  pipeline that uses `--deny-warnings`. A workflow with `deadlineFollowUp`,
+  `followUp` or `reminders`
   needs at least one entry in both `operatorProfiles` and `recoveryProfiles` of
   its `deployment.workflows` entry. Coordinator refuses to deploy it without
   somebody who can see and close the work.

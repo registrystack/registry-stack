@@ -730,7 +730,7 @@ jobs:
     name: Build exact release docs archive once
     needs: validate
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
