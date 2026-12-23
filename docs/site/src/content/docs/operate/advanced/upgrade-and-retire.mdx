@@ -189,12 +189,17 @@ Then use the v0.61.0 tools for each service you run.
    Except in Document Store, request sessions also default to 30 seconds per statement and per idle transaction.
    Rehearse normal worker and payment traffic and check for timeouts.
    If reapplying the reference PostgreSQL manifest, allow for a restart, a 1 GiB memory request and a 4 GiB limit.
+   If you deploy with the reference Helm chart and set `functions.connections` or `functions.provided.secretName`, check the Secrets and storage claims in your values.
+   The v0.61.0 chart then refuses to render if two services use the same Secret or claim, or if one service uses it twice, for example for its runtime and its migration. v0.60.x accepted that.
+   It also refuses a Functions Secret that anything else uses. Several connections can still share one Secret, and several ingresses one TLS Secret.
+   Run `helm template` with your values and the new chart. For an error that starts with `Use a separate`, create a Secret or claim of its own and name it in the values.
 4. For service projects, [check SQL migrations](../../../configure/run-a-project-with-rstack-dev/#postgresql-migrations) for transaction control and the 1 MiB limit.
    Split only unapplied files. For an applied file over 1 MiB, keep the earlier build tools.
    Restart after migration edits. Flatten store values to at most 100 levels and name at least one collection in each declared store.
    For browser previews, run `rstack install session` and switch scripts to `signInAs` in the run report.
    Run `rstack service check service.yaml` and rebuild with `rstack dev start PROJECT`.
    Confirm that you can sign in and that the host applied the expected migration versions.
+   If you kept local development data of a project with a Coordinator, start it once with `rstack dev start PROJECT --clean`. This deletes the local data of every product in the project.
 5. Run `registry-session --runtime-config FILE check` offline.
    For standalone Envoy, set `gateway.service.host` to a numeric loopback address and omit `gateway.hostFilters`.
    [Regenerate the gateway](../../../configure/session/#3-generate-and-verify-envoy-configuration) with `registry-session --runtime-config FILE gateway envoy`.
@@ -242,6 +247,11 @@ Then use the v0.61.0 tools for each service you run.
       Render audit records no longer carry `correlationId`. Match them with the caller by `traceId`.
     - In BReg clients, expect `422 field.rule-failed` when a value breaks a `compare`, `int-range`, `vocabulary` or stored `pattern` rule. v0.60.x answered `409 mutation.conflict`.
       Read `rule` instead of `constraintKind`. Read `recordType`, `constraintId`, `field`, `left` and `right` inside `constraint`, and `constraint.field` instead of `fieldId`.
+      The filters `ne` and `not (...)` now also match Records where the field is empty. Add `and <field> ne null` to keep the earlier result.
+      In an answer about the availability of an Action, read `code` and `label` instead of `guardReason` and `guardLabel`, and don't read `recovery`. Expect new values of `reason` when `available` is `false` or `null`.
+    - Delete `visibleWhen` from the form sections and form fields in your Registry Manifest metadata, because v0.61.0 refuses it. Then run `registry-manifest validate metadata.yaml`.
+      If the condition must hold, enforce it with [`allowedWhen` or `requiredWhen`](../../../reference/breg-configuration/#unified-predicates) on the BReg field.
+    - In Node.js code that lists Coordinator runs, pass the filters as one object: `client.list(token, limit, { cursor, state })`.
 11. If the BReg review context changes, package BReg, [pair Casework again](../../../configure/casework/#pair-and-verify-the-export) and package the Casework project.
     If a BReg Action or another producer [pins a Casework policy](../../../configure/casework/#pin-a-policy-and-submit-a-request) by `version` and `digest`, update the pin before you package that producer.
     v0.61.0 changes every Casework policy digest, even when the policy itself is unchanged.
@@ -284,7 +294,9 @@ Then use the v0.61.0 tools for each service you run.
     crates/registry-evidence-authoring/src/target_binding.rs, crates/registry-scheduling/src/http.rs, crates/registry-render/src/server.rs,
     crates/registry-session/src/store_postgres/migrations/grants.rs, TablePrivilege, crates/registry-breg/src/idempotency.rs,
     crates/registry-breg/src/correlation.rs, constraintId, crates/registry-casework-core/src/config.rs, resume-without-correctable,
-    crates/registry-coordinator/src/deployment.rs, auditFile. */}
+    crates/registry-coordinator/src/deployment.rs, auditFile, deploy/helm/registry-stack/templates/service-runtime.yaml,
+    crates/registry-breg/src/postgres/read.rs, crates/registry-breg/src/api/actions/availability.rs, AvailabilityReason,
+    crates/registry-manifest-core/src/lib.rs, crates/registry-coordinator-client-node/index.d.ts, RunListFilters. */}
 
 ### Choose a date and finish open applications
 
@@ -651,13 +663,19 @@ If the ledger is unreadable, restore grants with `schedulingctl apply --runtime-
 After an unacknowledged swap, repeat `schedulingctl records apply --runtime-config FILE RECORDS` with the same records file.
 Handle `409 booking.duplicate-active` when confirming an arrival-window hold. The hold stays active.
 
+If you change or remove a hook destination in the same window, Scheduling and Document Store no longer refuse it. They block the events that still wait for the old destination and send them nowhere.
+For [Scheduling](../../scheduling/#change-a-hook-destination), run `schedulingctl plan --runtime-config FILE` before `apply` and stop if `blockedHookDeliveries` is not empty.
+For [Document Store](../../documents/#move-a-hook), look for `hooks.delivery.retained_blocked` in the log after the start.
+To send these events, restore the old destination and restart.
+
 {/* Evidence: crates/registry-caseworkctl/src/provider_pair.rs, crates/registry-documents-core/src/project.rs,
     crates/registry-platform-postgres/src/lib.rs, migration_lock_timeout_sql,
     crates/registry-casework/src/{store,activation}.rs, crates/registry-documents/src/{store,activation}.rs,
     crates/registry-documents/migrations/0104_verification_job_part.sql, crates/registry-messaging/src/{store,activation}.rs,
     crates/registry-scheduling/src/store.rs, crates/registry-scheduling/src/store/activation.rs,
     crates/registry-caseworkctl/src/{lib,report}.rs, crates/registry-documentsctl/src/lib.rs,
-    crates/registry-messagingctl/src/lib.rs, crates/registry-schedulingctl/src/{lib,activation,records}.rs. */}
+    crates/registry-messagingctl/src/lib.rs, crates/registry-schedulingctl/src/{lib,activation,records}.rs,
+    crates/registry-platform-hooks/src/delivery/binding.rs, BlockedDeliveries. */}
 
 ### Check the remaining services before reopening traffic
 
