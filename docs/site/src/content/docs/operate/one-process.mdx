@@ -18,8 +18,8 @@ In return, the products give up their isolation from each other.
 `registry-compact` is not part of a numbered release.
 You [build it from source](#build-from-source).
 
-It also uses less memory.
-In a test with BReg, Casework, Coordinator, Messaging and Evidence in production posture, the shared process used about 112 MiB.
+The shared process also uses less memory.
+In a test with Base Registry Engine (BReg), Casework, Coordinator, Messaging and Evidence in production posture, the shared process used about 112 MiB.
 The five separate servers used about 169 MiB together.
 PostgreSQL used about the same in both cases, and its memory is not included.
 The test ran on one Linux machine with little data and short trials, so measure with your own service before you size a host.
@@ -52,7 +52,7 @@ Stop one layout before you start the other.
 
 | Placement | Products and services |
 | --- | --- |
-| In the shared process | Base Registry Engine (BReg), Casework, Coordinator, Messaging, Evidence, Scheduling, Document Store, Discovery and the Adapter record facade |
+| In the shared process | BReg, Casework, Coordinator, Messaging, Evidence, Scheduling, Document Store, Discovery and the Adapter record facade |
 | In a process of its own, started with `--process` | Render, Session, `breg-mcp`, `registry-mcp`, `breg-review`, `evidence-oid4vci`, `evidence-oid4vp` and, if you choose, Evidence |
 | Run it yourself | Adapter payments, the Functions host, and further instances of the same product |
 
