@@ -103,13 +103,15 @@ impl FakeDocuments {
         self.with(|inner| inner.documents[&document_id].status)
     }
 
-    /// Serve the store on loopback and connect Casework to it.
-    pub async fn connect(&self) -> DocumentStore {
+    /// Serve the store on loopback, beside an issuer of its token at
+    /// `/oauth2/token`, and return its base URL.
+    pub async fn serve(&self) -> String {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("a loopback listener");
         let address = listener.local_addr().expect("the listener address");
         let app = Router::new()
+            .route("/oauth2/token", post(token))
             .route("/v1/documents", post(reserve))
             .route("/v1/documents/{id}", get(read))
             .route("/v1/documents/{id}/erasure", post(erase))
@@ -122,8 +124,13 @@ impl FakeDocuments {
             .layer(axum::middleware::from_fn_with_state(self.clone(), silence))
             .with_state(self.clone());
         tokio::spawn(async move { axum::serve(listener, app).await.expect("the fake store") });
+        format!("http://{address}/")
+    }
+
+    /// Serve the store and connect Casework to it.
+    pub async fn connect(&self) -> DocumentStore {
         DocumentStore::new(
-            format!("http://{address}/").parse().expect("a URL"),
+            self.serve().await.parse().expect("a URL"),
             PeerPolicy::from_posture(Posture::Production),
             Arc::new(StaticToken::new("synthetic-casework-token").expect("a token")),
             "case-files",
@@ -146,6 +153,11 @@ impl FakeDocuments {
             }
         })
     }
+}
+
+async fn token() -> Json<Value> {
+    Json(json!({"access_token": "synthetic-casework-token",
+                "token_type": "Bearer", "expires_in": 300}))
 }
 
 async fn silence(
