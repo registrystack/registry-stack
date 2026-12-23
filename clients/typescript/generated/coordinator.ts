@@ -1,5 +1,5 @@
 // Generated for Stack version 0.62.0, client version 0.62.0.
-// Source SHA-256 ff26fa3f26b58e95ea9a837526f0990a574bb39b6b155839b4ce45e04cac055c
+// Source SHA-256 a543df549067840ee096a5d2dffb930737f4b566efcd04f5c756a7af905f2163
 // Unconstrained JSON /components/schemas/HookEnvelope/properties/data
 // Unconstrained JSON /components/schemas/RunStatus/properties/output
 // Unconstrained JSON /components/schemas/Start/properties/input
@@ -59,7 +59,7 @@ export interface Operations {
   "restoreHold": { input: CallOptions & ({ body: Schema_Reason }) & { accept?: "application/json" | "*/*" }; required: true; output: Schema_Hold }
   "retainTerminal": { input: CallOptions & ({ body: Schema_Retention }) & { accept?: "application/json" | "*/*" }; required: true; output: Schema_RetentionResult }
   "receiveReviewCompletion": { input: CallOptions & { headers: { "Registry-Recipient-Binding": (string); "webhook-id": (string); "webhook-timestamp": (string); "webhook-signature": (string) } } & ({ body: Uint8Array }); required: true; output: undefined }
-  "listRuns": { input: CallOptions & { query?: { "limit"?: (number); "cursor"?: (string); "state"?: ("running" | "finished" | "failed" | "cancelled" | "cancelled-after-effect" | "expired" | "attention" | "cancel-requested") & (string); "office"?: (string); "reminder"?: ("unknown") & (string); "attention"?: (boolean); "proposal"?: (string); "turn"?: ("party" | "official" | "nobody") & (string); "outcome"?: (string) } } & { accept?: "application/json" | "*/*" }; required: false; output: Schema_RunList }
+  "listRuns": { input: CallOptions & { query?: { "limit"?: (number); "cursor"?: (string); "order"?: ("admitted" | "deadline") & (string); "workflow"?: (string); "workflowRevision"?: (string); "step"?: (string); "failureCode"?: (string); "uncertain"?: (boolean); "current"?: true & (boolean); "waiting"?: true & (boolean); "deadlineBefore"?: (string); "waitEndsBefore"?: (string); "openWork"?: true & (boolean); "state"?: ("running" | "finished" | "failed" | "cancelled" | "cancelled-after-effect" | "expired" | "attention" | "cancel-requested") & (string); "office"?: (string); "reminder"?: ("unknown") & (string); "attention"?: (boolean); "proposal"?: (string); "turn"?: ("party" | "official" | "nobody") & (string); "outcome"?: (string) } } & { accept?: "application/json" | "*/*" }; required: false; output: Schema_RunList }
   "startRun": { input: CallOptions & ({ body: Schema_Start }) & { accept?: "application/json" | "*/*" }; required: true; output: Schema_RunStatus }
   "runStatus": { input: CallOptions & { path: { "runId": (string) } } & { accept?: "application/json" | "*/*" }; required: true; output: Schema_RunStatus }
   "acceptLateDecision": { input: CallOptions & { path: { "runId": (string) } } & ({ body: Schema_OfficeDisposition }) & { accept?: "application/json" | "*/*" }; required: true; output: Schema_RunStatus }

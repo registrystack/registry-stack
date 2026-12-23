@@ -10,10 +10,28 @@ class TypingContractTests(unittest.TestCase):
     def test_office_and_unknown_reminders_follow_outcome_and_default_to_none(self) -> None:
         stub = ast.parse(STUB.read_text(encoding="utf-8"))
         args = next(node.args for node in ast.walk(stub) if isinstance(node, ast.FunctionDef) and node.name == "list")
-        self.assertEqual([arg.arg for arg in args.args[-3:]], ["outcome", "office", "unknown_reminders"])
-        self.assertEqual(ast.unparse(args.args[-2].annotation), "str | None")
-        self.assertEqual(ast.unparse(args.args[-1].annotation), "bool | None")
-        self.assertEqual([ast.unparse(default) for default in args.defaults[-2:]], ["None", "None"])
+        names = [arg.arg for arg in args.args]
+        after = args.args[names.index("outcome"):]
+        self.assertEqual(
+            [(arg.arg, ast.unparse(arg.annotation)) for arg in after],
+            [
+                ("outcome", "str | None"),
+                ("office", "str | None"),
+                ("unknown_reminders", "bool | None"),
+                ("workflow", "str | None"),
+                ("workflow_revision", "str | None"),
+                ("step", "str | None"),
+                ("failure_code", "str | None"),
+                ("uncertain", "bool | None"),
+                ("current", "bool | None"),
+                ("waiting", "bool | None"),
+                ("deadline_before", "str | None"),
+                ("wait_ends_before", "str | None"),
+                ("open_work", "bool | None"),
+                ("order", "RunListOrder | None"),
+            ],
+        )
+        self.assertEqual({ast.unparse(default) for default in args.defaults[-len(after):]}, {"None"})
 
     def test_recovery_actions_declare_their_selectors_and_typed_answers(self) -> None:
         stub = ast.parse(STUB.read_text(encoding="utf-8"))

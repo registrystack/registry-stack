@@ -2,6 +2,7 @@
 use std::fmt;
 
 use crate::PeerPolicy;
+use chrono::{DateTime, SecondsFormat, Utc};
 use registry_platform_canonical_json::parse_json_strict;
 use registry_platform_httpsec::{response_trace_id, ProblemDocument, TraceContext};
 use registry_platform_httputil::client::{
@@ -18,8 +19,8 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use crate::{
     BearerToken, CoordinatorClientConfig, CoordinatorClientError as Error,
     CoordinatorProtocolFailure as Failure, CoordinatorReason, CoordinatorReasonCode, ExpectedRetry,
-    OperatorReference, ReminderState, RetryScheduled, RunInspection, RunList, RunListQuery,
-    RunStatus, StartRunRequest, Uuid, WorkResolution, WorkflowContract,
+    OperatorReference, ReminderState, RetryScheduled, RunInspection, RunList, RunListOrder,
+    RunListQuery, RunStatus, StartRunRequest, Uuid, WorkResolution, WorkflowContract,
 };
 
 const MAXIMUM_REQUEST_BYTES: usize = 65_536;
@@ -229,9 +230,9 @@ impl CoordinatorClient {
         self.list_page(token, &RunListQuery::new(limit)).await
     }
 
-    /// One stable page of caller-visible runs under optional state,
-    /// attention, Proposal, turn, outcome, office and reminder filters.
-    /// Pass `next_cursor` back unchanged with the same filters and caller.
+    /// One stable page of caller-visible runs under the filters of the query,
+    /// which all apply together. Pass `next_cursor` back unchanged with the
+    /// same filters, order and caller.
     pub async fn list_page(
         &self,
         token: &BearerToken,
@@ -242,10 +243,22 @@ impl CoordinatorClient {
                 .cursor
                 .as_deref()
                 .is_some_and(|cursor| !valid_cursor(cursor))
-            || [query.outcome.as_deref(), query.office.as_deref()]
-                .into_iter()
-                .flatten()
-                .any(|name| !valid_name(name))
+            || [
+                &query.outcome,
+                &query.office,
+                &query.workflow,
+                &query.step,
+                &query.failure_code,
+            ]
+            .into_iter()
+            .flatten()
+            .any(|name| !valid_name(name))
+            || query
+                .workflow_revision
+                .as_deref()
+                .is_some_and(|revision| !valid_revision(revision))
+            || query.workflow.is_none()
+                && (query.workflow_revision.is_some() || query.step.is_some())
         {
             return Err(Error::invalid_request("the run list query is invalid"));
         }
@@ -274,23 +287,55 @@ impl CoordinatorClient {
         if query.unknown_reminders {
             parameters.push(("reminder", "unknown".to_owned()));
         }
+        for (name, value) in [
+            ("workflow", &query.workflow),
+            ("workflowRevision", &query.workflow_revision),
+            ("step", &query.step),
+            ("failureCode", &query.failure_code),
+        ] {
+            if let Some(value) = value {
+                parameters.push((name, value.clone()));
+            }
+        }
+        if let Some(uncertain) = query.uncertain {
+            parameters.push(("uncertain", uncertain.to_string()));
+        }
+        for (name, selected) in [
+            ("current", query.current),
+            ("waiting", query.waiting),
+            ("openWork", query.open_work),
+        ] {
+            if selected {
+                parameters.push((name, "true".to_owned()));
+            }
+        }
+        for (name, time) in [
+            ("deadlineBefore", query.deadline_before),
+            ("waitEndsBefore", query.wait_ends_before),
+        ] {
+            if let Some(time) = time {
+                parameters.push((name, query_time(time)));
+            }
+        }
+        if query.order == RunListOrder::Deadline {
+            parameters.push(("order", "deadline".to_owned()));
+        }
         let request = self
             .prepare(token, Method::GET, "v1/runs", None, None)?
             .query(&parameters);
         let value: RunList = self.answer(self.send(request).await?).await?;
         if value.runs.len() > query.limit as usize
-            || value.runs.iter().any(|run| {
-                query.state.is_some_and(|state| run.state != state.as_str())
-                    || query.attention.is_some_and(|attention| {
-                        attention != matches!(run.state.as_str(), "attention" | "failed")
-                    })
-                    || query
-                        .outcome
-                        .as_deref()
-                        .is_some_and(|outcome| run.outcome.as_deref() != Some(outcome))
-            })
+            || !value.runs.iter().all(|run| selected(query, run))
             || value.runs.windows(2).any(|pair| {
-                (pair[0].admitted_at, pair[0].run_id) <= (pair[1].admitted_at, pair[1].run_id)
+                let [before, after] = pair else { return true };
+                match query.order {
+                    RunListOrder::Admitted => {
+                        (before.admitted_at, before.run_id) <= (after.admitted_at, after.run_id)
+                    }
+                    RunListOrder::Deadline => {
+                        (before.deadline_at, before.run_id) >= (after.deadline_at, after.run_id)
+                    }
+                }
             })
             || value.next_cursor.as_deref().is_some_and(|cursor| {
                 !valid_cursor(cursor)
@@ -762,6 +807,31 @@ fn resolved_handover(
         return Err(protocol(200, Failure::Body));
     }
     Ok(CoordinatorComplete { value })
+}
+
+/// Whether a returned run satisfies each filter that its status can show.
+fn selected(query: &RunListQuery, run: &RunStatus) -> bool {
+    let is = |filter: &Option<String>, value: &str| filter.as_deref().is_none_or(|f| f == value);
+    query.state.is_none_or(|state| run.state == state.as_str())
+        && query.attention.is_none_or(|attention| {
+            attention == matches!(run.state.as_str(), "attention" | "failed")
+        })
+        && (query.outcome.is_none() || run.outcome == query.outcome)
+        && is(&query.workflow, &run.workflow)
+        && is(&query.workflow_revision, &run.workflow_revision)
+        && is(&query.step, &run.step)
+        && is(
+            &query.failure_code,
+            run.failure_code.as_deref().unwrap_or("none"),
+        )
+        && query.uncertain.is_none_or(|value| run.uncertain == value)
+        && query
+            .deadline_before
+            .is_none_or(|before| run.deadline_at < before)
+}
+
+fn query_time(time: DateTime<Utc>) -> String {
+    time.to_rfc3339_opts(SecondsFormat::AutoSi, true)
 }
 
 /// A workflow's outcome, office and step share the same local name syntax.

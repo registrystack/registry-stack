@@ -275,7 +275,10 @@ export type RunListState =
 /** Whose turn a followed BReg Proposal showed at its last answered read. */
 export type ProposalTurn = 'party' | 'official' | 'nobody'
 
-/** Repeat the same filters with the returned cursor to read another page. */
+/** `admitted` gives the newest admission first. `deadline` gives the nearest time limit first, and only runs that have not ended. */
+export type RunListOrder = 'admitted' | 'deadline'
+
+/** Repeat the same filters and order with the returned cursor to read another page. All filters apply together. */
 export interface RunListFilters {
   cursor?: string | null
   state?: RunListState | null
@@ -285,9 +288,29 @@ export interface RunListFilters {
   outcome?: string | null
   office?: string | null
   unknownReminders?: boolean | null
+  workflow?: string | null
+  /** A computed revision. Requires `workflow`. */
+  workflowRevision?: string | null
+  /** The step where the run is now. Requires `workflow`. */
+  step?: string | null
+  /** An exact failure code, or `none` for runs without one. */
+  failureCode?: string | null
+  /** Whether the result of the current step is unknown. */
+  uncertain?: boolean | null
+  /** Runs that have not ended, or that ended with an unknown result or an unconfirmed reminder. Requires inspection access. */
+  current?: boolean | null
+  /** Runs that wait now for an answer at their current step. Requires inspection access. */
+  waiting?: boolean | null
+  /** Runs that have not ended and whose limit is before this RFC 3339 time. */
+  deadlineBefore?: string | null
+  /** Waiting runs whose wait ends before this RFC 3339 time. Requires inspection access. */
+  waitEndsBefore?: string | null
+  /** Runs with an open handover. With `office`, leaves out its stopped runs. Requires inspection access. */
+  openWork?: boolean | null
+  order?: RunListOrder | null
 }
 
-/** One stable page of runs the caller may read, newest admission first. */
+/** One stable page of runs the caller may read, in the requested order. */
 export interface RunList { runs: ReadonlyArray<RunStatus>; nextCursor?: string }
 
 /** The runtime accepted a same-command retry; the worker has not run it yet. */
@@ -350,7 +373,7 @@ export class CoordinatorClient {
   resolveLateDecision(token: string, runId: RunId, outcomeReference: string, noticeReference: string): Promise<CoordinatorOutcome<RunInspection>>
   /**
    * Read one stable page of caller-visible runs. Pass `nextCursor` unchanged
-   * with the same caller and filters. `attention: true` selects the effective states
+   * with the same caller, filters and order. `attention: true` selects the effective states
    * `attention` and `failed`. `proposal` selects runs waiting on that BReg
    * Proposal; `turn` selects runs whose Proposal wait last showed that turn.
    * `outcome` selects runs that finished with that workflow outcome, matched

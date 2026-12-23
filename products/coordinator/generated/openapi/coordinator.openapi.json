@@ -4053,13 +4053,115 @@
             }
           },
           {
-            "description": "Opaque nextCursor from the previous page. Keep every filter unchanged; a cursor from an earlier version is refused. The current caller is authorized again on each page.",
+            "description": "Opaque nextCursor from the previous page. Keep every filter and the order unchanged; a cursor from an earlier version is refused. The current caller is authorized again on each page.",
             "in": "query",
             "name": "cursor",
             "schema": {
               "maxLength": 4096,
               "minLength": 1,
               "type": "string"
+            }
+          },
+          {
+            "description": "admitted returns the newest admission first. deadline returns the nearest time limit first, with limits that have passed before the others, and only runs that have not ended.",
+            "in": "query",
+            "name": "order",
+            "schema": {
+              "default": "admitted",
+              "enum": [
+                "admitted",
+                "deadline"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "description": "Selects runs of this workflow. A workflow that the caller may not read gives an empty page, like one that does not exist.",
+            "in": "query",
+            "name": "workflow",
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Selects runs of this revision. Requires workflow.",
+            "in": "query",
+            "name": "workflowRevision",
+            "schema": {
+              "pattern": "^sha256:[0-9a-f]{64}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Selects runs that are at this step now. Requires workflow.",
+            "in": "query",
+            "name": "step",
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Selects runs with this failureCode, matched exactly. none selects runs without one.",
+            "in": "query",
+            "name": "failureCode",
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Selects runs by whether the result of the current step is unknown.",
+            "in": "query",
+            "name": "uncertain",
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Selects runs that can still need somebody: runs that have not ended, runs under restore review, and ended runs with an unknown result or an unconfirmed reminder. Leaves out runs whose payload retention erased. Requires inspection access.",
+            "in": "query",
+            "name": "current",
+            "schema": {
+              "const": true,
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Selects runs that wait now for an answer at their current step. A timer step is not such a wait. Requires inspection access.",
+            "in": "query",
+            "name": "waiting",
+            "schema": {
+              "const": true,
+              "type": "boolean"
+            }
+          },
+          {
+            "description": "Selects runs that have not ended and whose deadlineAt is before this time.",
+            "in": "query",
+            "name": "deadlineBefore",
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Selects waiting runs whose wait ends before this time, as waiting does. Requires inspection access.",
+            "in": "query",
+            "name": "waitEndsBefore",
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Selects runs with an open handover. With office, only the open handovers of that office and not its stopped runs. Requires inspection access.",
+            "in": "query",
+            "name": "openWork",
+            "schema": {
+              "const": true,
+              "type": "boolean"
             }
           },
           {

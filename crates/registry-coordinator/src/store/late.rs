@@ -449,6 +449,15 @@ impl Store {
         .map_err(unavailable)?;
         tx.execute(
             &format!(
+                "UPDATE {}.jobs SET workflow_id=$2 WHERE run_id=$1",
+                self.namespace
+            ),
+            &[&child, &flow.id],
+        )
+        .await
+        .map_err(unavailable)?;
+        tx.execute(
+            &format!(
                 "UPDATE {}.run_work SET body=$2 WHERE run_id=$1 AND visit=0",
                 self.namespace
             ),

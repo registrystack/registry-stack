@@ -787,22 +787,13 @@ impl Store {
                     "choose a run list limit between 1 and 100",
                 ));
             }
-            let flows = Self::run_list_flows(allowed_flows)?;
-            let anchor = self.run_list_anchor(cursor, actor, &flows, &filter)?;
-            let after_admitted_at = anchor
-                .as_ref()
-                .map(|(admitted_at, _)| admitted_at.to_owned());
-            let after_run_id = anchor.map(|(_, run_id)| run_id);
-            let state_value = filter.state.map(RunListState::as_str);
-            let proposal_key = filter.proposal.map(|id| self.proposal_wait_key(id));
-            let turn_value = filter.turn.map(ProposalTurn::as_str);
-            if filter.office.is_some() || filter.unknown_reminders {
+            filter.check()?;
+            if filter.reads_operator_facts() {
                 Self::operator(actor)?;
             }
-            let office = filter
-                .office
-                .as_deref()
-                .map(|office| self.office_key(office));
+            let flows = Self::run_list_flows(allowed_flows)?;
+            let anchor = self.run_list_anchor(cursor, actor, &flows, &filter)?;
+            let (query, found) = self.run_list_query(limit, &filter, actor, &flows, anchor)?;
             let mut client = self.client().await.map_err(unavailable)?;
             let tx = client
                 .build_transaction()
@@ -811,48 +802,8 @@ impl Store {
                 .await
                 .map_err(unavailable)?;
             self.verify_transaction(&tx).await.map_err(unavailable)?;
-            // Match visits before paging runs. Several unconfirmed reminders on
-            // one run must occupy just one place on the operator's list.
-            let query = format!(
-                "{} WHERE (r.owner_hash=$1 OR $2) AND r.workflow_id=ANY($3)
-                    AND ($4::text IS NULL OR {state}=$4)
-                    AND ($5::boolean IS NULL OR ({state} IN ('attention','failed'))=$5)
-                    AND ($6::timestamptz IS NULL OR (r.admitted_at,r.run_id)<($6,$7))
-                    AND ($9::text IS NULL OR EXISTS(SELECT 1 FROM {ns}.completion_waits w
-                        WHERE w.run_id=r.run_id AND w.follows_proposal AND w.wait_key=$9))
-                    AND ($10::text IS NULL OR EXISTS(SELECT 1 FROM {ns}.completion_waits w
-                        WHERE w.run_id=r.run_id AND w.last_observation->>'turn'=$10))
-                    AND ($11::text IS NULL OR r.outcome=$11)
-                    AND ($12::text IS NULL OR r.stop_office=$12 AND {stopped}
-                        OR EXISTS(SELECT 1 FROM {ns}.run_work w
-                        WHERE w.run_id=r.run_id AND w.office_key=$12 AND w.state='open'))
-                    AND (NOT $13::boolean OR EXISTS(SELECT 1 FROM {ns}.run_work w
-                        WHERE w.run_id=r.run_id AND w.visit>0 AND w.state='unknown'))
-                 ORDER BY r.admitted_at DESC,r.run_id DESC LIMIT $8",
-                self.status_select(),
-                state = Self::status_state(),
-                stopped = self.stopped_predicate(),
-                ns = self.namespace
-            );
             let rows = tx
-                .query(
-                    &query,
-                    &[
-                        &self.owner(actor)?,
-                        &actor.operator,
-                        &flows,
-                        &state_value,
-                        &filter.attention,
-                        &after_admitted_at,
-                        &after_run_id,
-                        &(i64::from(limit) + 1),
-                        &proposal_key,
-                        &turn_value,
-                        &filter.outcome,
-                        &office,
-                        &filter.unknown_reminders,
-                    ],
-                )
+                .query(&query, &found.values())
                 .await
                 .map_err(unavailable)?;
             tx.commit().await.map_err(unavailable)?;

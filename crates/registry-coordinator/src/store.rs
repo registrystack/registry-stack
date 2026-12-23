@@ -44,6 +44,7 @@ use uuid::Uuid;
 mod check_now;
 mod confirmation;
 mod continuity;
+mod find;
 mod late;
 pub use continuity::{FollowUpStatus, ReminderStatus, ResolvedBy, RevisionStatus};
 mod readiness;
@@ -322,6 +323,9 @@ pub struct RunStatus {
 /// The shown states in which a run does not go on by itself, as SQL text.
 const STOP_STATES: &str =
     "'attention','failed','finished','expired','cancelled','cancelled-after-effect'";
+/// The states of a run that has ended, as SQL text. A failed run is not one of
+/// them: an operator may still recover it.
+const ENDED_STATES: &str = "'finished','expired','cancelled','cancelled-after-effect'";
 
 /// The closed progress states accepted by the run-list filter.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -371,10 +375,56 @@ impl ProposalTurn {
     }
 }
 
-/// The optional filters a run-list page applies. A cursor is valid only with
-/// the filters that produced it.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+/// The order of a run list.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RunListOrder {
+    /// The newest admission first.
+    #[default]
+    Admitted,
+    /// The nearest time limit first, and only runs that have not ended. A
+    /// limit that has passed comes before the others.
+    Deadline,
+}
+
+impl RunListOrder {
+    /// The column of the order, its direction, and the comparison that selects
+    /// the runs after a position. The run ID decides between equal times.
+    fn sql(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Self::Admitted => ("admitted_at", "DESC", "<"),
+            Self::Deadline => ("deadline_at", "ASC", ">"),
+        }
+    }
+}
+
+/// The optional filters a run-list page applies, all together. A cursor is
+/// valid only with the filters and the order that produced it.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RunListFilter {
+    /// Runs of this workflow.
+    pub workflow: Option<String>,
+    /// Runs of this revision. It needs `workflow`.
+    pub workflow_revision: Option<String>,
+    /// Runs that are at this step now. It needs `workflow`.
+    pub step: Option<String>,
+    /// Runs with this failure code, or `none` for runs without one.
+    pub failure_code: Option<String>,
+    /// Whether the result of the current step is unknown.
+    pub uncertain: Option<bool>,
+    /// Runs that can still need somebody: not ended, or ended with an unknown
+    /// result or an unconfirmed reminder.
+    pub current: bool,
+    /// Runs that wait now for an answer at their current step.
+    pub waiting: bool,
+    /// Runs that have not ended and whose time limit is before this time.
+    pub deadline_before: Option<DateTime<Utc>>,
+    /// Waiting runs whose wait ends before this time.
+    pub wait_ends_before: Option<DateTime<Utc>>,
+    /// Leaves out the stopped runs that `office` selects by itself.
+    pub open_work: bool,
+    pub order: RunListOrder,
     /// An operator's open follow-up list for this office.
     pub office: Option<String>,
     /// Runs with an unconfirmed reminder, even after the run closes.
@@ -399,29 +449,21 @@ pub struct RunListPage {
 }
 
 const MAX_RUN_LIST_CURSOR_BYTES: usize = 4096;
+const RUN_LIST_CURSOR_VERSION: u8 = 3;
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RunListCursor {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    office: Option<String>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    unknown_reminders: bool,
     version: u8,
-    admitted_at: DateTime<Utc>,
+    /// The time of the last run on the page, in the column of the order.
+    at: DateTime<Utc>,
     run_id: Uuid,
     owner: String,
     operator: bool,
     flow_binding: String,
-    state: Option<RunListState>,
-    attention: Option<bool>,
-    /// The keyed Proposal wait commitment, never the Proposal id itself.
-    proposal: Option<String>,
-    turn: Option<ProposalTurn>,
-    /// Absent when the list has no outcome filter, so a cursor from a list
-    /// without one keeps its version-2 shape.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    outcome: Option<String>,
+    /// The keyed commitment of every filter and the order, so the cursor names
+    /// no Proposal, office or step.
+    filter_binding: String,
 }
 
 /// Bounded durable step state from Dispatch, without prepared request contents.
@@ -841,9 +883,12 @@ pub(crate) fn schema_statements(namespace: &str) -> Result<Vec<String>> {
     // The core job shape is widened by exactly one product state: a
     // zero-attempt hold that restore places before any command is frozen.
     // The table is still empty, so the constraint is replaced, not migrated.
+    // The workflow of a job finds the jobs with an unknown result.
     statements.push(format!(
         "ALTER TABLE {0}.jobs ADD COLUMN command jsonb,
-                ADD COLUMN uncertain boolean NOT NULL DEFAULT false,
+                ADD COLUMN workflow_id text,
+                ADD COLUMN uncertain boolean NOT NULL DEFAULT false
+                CHECK(NOT uncertain OR workflow_id IS NOT NULL),
                 ADD COLUMN receipt_expired boolean NOT NULL DEFAULT false,
                 ADD COLUMN pure boolean NOT NULL DEFAULT false,
                 ADD COLUMN failure_code text,
@@ -887,6 +932,7 @@ pub(crate) fn schema_statements(namespace: &str) -> Result<Vec<String>> {
         namespace
     ));
     statements.push(continuity::office_work_schema(namespace));
+    statements.push(find::index_statements(namespace));
     statements.push(crate::deployment::activation_ledger_statements(namespace));
     Ok(statements)
 }
@@ -1906,10 +1952,10 @@ impl Store {
         let next_due_at: Option<DateTime<Utc>> = tx
             .query_one(
                 &format!(
-                    "UPDATE {}.jobs SET pure=$3 WHERE run_id=$1 AND step=$2 RETURNING next_attempt_at",
+                    "UPDATE {}.jobs SET pure=$3,workflow_id=$4 WHERE run_id=$1 AND step=$2 RETURNING next_attempt_at",
                     self.namespace
                 ),
-                &[&run, &definition.workflow.start, &pure],
+                &[&run, &definition.workflow.start, &pure, &definition.workflow.id],
             )
             .await
             .map_err(unavailable)?
@@ -2476,6 +2522,15 @@ impl Store {
         Ok(flows)
     }
 
+    fn run_list_filter_binding(&self, filter: &RunListFilter) -> Result<String> {
+        let filter = serde_json::to_vec(filter)
+            .map_err(|_| unavailable("cannot bind the run-list filters"))?;
+        Ok(self.security.keys.commitment(
+            "run-list-filter",
+            &[self.security.database_id.as_bytes(), &filter],
+        ))
+    }
+
     fn run_list_flow_binding(flows: &[String]) -> Result<String> {
         let value = serde_json::to_value(flows)
             .map_err(|_| unavailable("cannot bind the run-list flow policy"))?;
@@ -2510,21 +2565,15 @@ impl Store {
         let value =
             registry_platform_canonical_json::parse_json_strict(&bytes).map_err(|_| invalid())?;
         let decoded: RunListCursor = serde_json::from_value(value).map_err(|_| invalid())?;
-        if decoded.version != 2
+        if decoded.version != RUN_LIST_CURSOR_VERSION
             || decoded.owner != self.owner(actor)?
             || decoded.operator != actor.operator
             || decoded.flow_binding != Self::run_list_flow_binding(flows)?
-            || decoded.state != filter.state
-            || decoded.attention != filter.attention
-            || decoded.proposal != filter.proposal.map(|id| self.proposal_wait_key(id))
-            || decoded.turn != filter.turn
-            || decoded.outcome != filter.outcome
-            || decoded.office != filter.office
-            || decoded.unknown_reminders != filter.unknown_reminders
+            || decoded.filter_binding != self.run_list_filter_binding(filter)?
         {
             return Err(invalid());
         }
-        Ok(Some((decoded.admitted_at, decoded.run_id)))
+        Ok(Some((decoded.at, decoded.run_id)))
     }
 
     fn run_list_cursor(
@@ -2535,19 +2584,16 @@ impl Store {
         filter: &RunListFilter,
     ) -> Result<String> {
         let document = serde_json::to_vec(&RunListCursor {
-            version: 2,
-            admitted_at: status.admitted_at.to_owned(),
+            version: RUN_LIST_CURSOR_VERSION,
+            at: match filter.order {
+                RunListOrder::Admitted => status.admitted_at,
+                RunListOrder::Deadline => status.deadline_at,
+            },
             run_id: status.run_id,
             owner: self.owner(actor)?,
             operator: actor.operator,
             flow_binding: Self::run_list_flow_binding(flows)?,
-            state: filter.state,
-            attention: filter.attention,
-            proposal: filter.proposal.map(|id| self.proposal_wait_key(id)),
-            turn: filter.turn,
-            outcome: filter.outcome.clone(),
-            office: filter.office.clone(),
-            unknown_reminders: filter.unknown_reminders,
+            filter_binding: self.run_list_filter_binding(filter)?,
         })
         .map_err(|_| unavailable("cannot encode the run-list cursor"))?;
         let cursor = URL_SAFE_NO_PAD.encode(document);
@@ -3637,10 +3683,10 @@ impl Store {
                 );
                 tx.execute(
                     &format!(
-                        "UPDATE {}.jobs SET pure=$3 WHERE run_id=$1 AND step=$2",
+                        "UPDATE {}.jobs SET pure=$3,workflow_id=$4 WHERE run_id=$1 AND step=$2",
                         self.namespace
                     ),
-                    &[&id, &next, &pure],
+                    &[&id, &next, &pure, &definition.workflow.id],
                 )
                 .await?;
                 if let Some(wait_step) = pending_wait.filter(|_| deferred_to_wait) {
@@ -3712,10 +3758,10 @@ impl Store {
         );
         tx.execute(
             &format!(
-                "UPDATE {}.jobs SET pure=$3 WHERE run_id=$1 AND step=$2",
+                "UPDATE {}.jobs SET pure=$3,workflow_id=$4 WHERE run_id=$1 AND step=$2",
                 self.namespace
             ),
-            &[&run, next, &pure],
+            &[&run, next, &pure, &definition.workflow.id],
         )
         .await?;
         self.end_waits(tx, run, step, true).await?;
@@ -4077,31 +4123,36 @@ fn admitted_run_status(
 }
 
 impl Store {
-    fn status_from_row(&self, row: &Row) -> Result<RunStatus> {
-        let run_id: Uuid = row.get(13);
-        let step: String = row.get(4);
-        // The labels are presentation only. Status stays the recovery view of a
-        // run whose snapshot cannot be opened, so that failure is logged and the
-        // labels are omitted; the paths that act on the snapshot still refuse it.
-        let mut summary = match row
-            .get::<_, Option<Value>>(18)
-            .as_ref()
-            .map(|sealed| {
-                let snapshot: RunSnapshot = self.open_value(run_id, "snapshot", "", sealed)?;
-                crate::definition::snapshot_summary(&snapshot, &step, snapshot.ending())
-            })
-            .transpose()
-        {
+    /// The names in a run's sealed snapshot. They are presentation only. Status
+    /// stays the recovery view of a run whose snapshot cannot be opened, so that
+    /// failure is logged and the names are omitted. The paths that act on the
+    /// snapshot still refuse it.
+    fn snapshot_names(
+        &self,
+        run: Uuid,
+        sealed: Option<&Value>,
+    ) -> crate::definition::SnapshotSummary {
+        let read = |sealed: &Value| {
+            let snapshot: RunSnapshot = self.open_value(run, "snapshot", "", sealed)?;
+            crate::definition::snapshot_summary(&snapshot, snapshot.ending())
+        };
+        match sealed.map(read).transpose() {
             Ok(summary) => summary.unwrap_or_default(),
             Err(error) => {
                 tracing::warn!(
-                    run = %run_id,
+                    run = %run,
                     code = %error.code,
                     "the run's workflow snapshot could not be read, so its status carries no labels or stopped-work office"
                 );
                 crate::definition::SnapshotSummary::default()
             }
-        };
+        }
+    }
+
+    fn status_from_row(&self, row: &Row) -> Result<RunStatus> {
+        let run_id: Uuid = row.get(13);
+        let step: String = row.get(4);
+        let mut summary = self.snapshot_names(run_id, row.get::<_, Option<Value>>(18).as_ref());
         let office = match row.get::<_, Option<Value>>(20) {
             Some(open) => {
                 let (work, _, _) = self.handover(
@@ -4122,8 +4173,8 @@ impl Store {
             workflow_label: summary.workflow_label,
             workflow_revision: row.get(2),
             binding_digest: row.get(3),
+            step_label: crate::definition::step_label(&summary.steps, &step),
             step,
-            step_label: summary.step_label,
             state: row.get(5),
             outcome: row.get(6),
             failure_code: row.get(7),
@@ -5354,7 +5405,7 @@ mod tests {
             (SCHEMA_VERSION, digest.as_str()),
             (
                 11,
-                "09a32d4c11e66d11ea703cb766c112520cd5da8ad6f0d3897565679e82036118"
+                "28744a7c7c14f8f0afe4222d55d316ff96893f4a670ec40211826a71c48b3d89"
             ),
             "{MIGRATION_PIN_RULE}"
         );
@@ -5561,9 +5612,12 @@ workflow:
         assert_eq!(status.step, "complete");
         assert_eq!(
             status.step_label,
-            crate::definition::snapshot_summary(&snapshot, "complete", None)
-                .unwrap()
-                .step_label
+            crate::definition::step_label(
+                &crate::definition::snapshot_summary(&snapshot, None)
+                    .unwrap()
+                    .steps,
+                "complete"
+            )
         );
         assert_eq!(status.step_label.as_deref(), Some("Complete immediately"));
         assert_eq!(status.state, "running");

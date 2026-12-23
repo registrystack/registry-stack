@@ -816,6 +816,32 @@ test('list combines office with outcome and refuses invalid office names before 
   assert.equal(requests.length, 1);
 });
 
+test('list forwards the place, doubt and time filters and the order', async (context) => {
+  const { baseUrl, requests } = await serve(context, () => ({ status: 200, document: { runs: [] } }));
+  const { CoordinatorClient } = require('../client');
+  const client = new CoordinatorClient({ baseUrl });
+  const workflowRevision = `sha256:${'0a'.repeat(32)}`;
+  await client.list('token', 5, {
+    workflow: 'permit', workflowRevision, step: 'await-review', failureCode: 'none', uncertain: false,
+    current: true, waiting: true, openWork: true, order: 'deadline',
+    deadlineBefore: '2026-10-10T14:00:00+02:00', waitEndsBefore: '2026-10-11T12:00:00Z',
+  });
+  assert.deepEqual(Object.fromEntries(new URL(requests[0].path, baseUrl).searchParams), {
+    limit: '5', workflow: 'permit', workflowRevision, step: 'await-review', failureCode: 'none', uncertain: 'false',
+    current: 'true', waiting: 'true', openWork: 'true', order: 'deadline',
+    deadlineBefore: '2026-10-10T12:00:00Z', waitEndsBefore: '2026-10-11T12:00:00Z',
+  });
+  await client.list('token', 5, { current: false, waiting: null, openWork: false });
+  assert.equal(requests[1].path, '/v1/runs?limit=5');
+  for (const filters of [
+    { step: 'await-review' }, { workflowRevision }, { workflow: 'permit', workflowRevision: 'sha256:00' },
+    { failureCode: '' }, { deadlineBefore: 'tomorrow' }, { order: 'newest' }, { uncertain: 'false' },
+  ]) {
+    await assert.rejects(async () => client.list('token', 5, filters), error => error.kind === 'invalid-request');
+  }
+  assert.equal(requests.length, 2);
+});
+
 test('list rejects a misspelled or misplaced filter before it could return a broader page', async (context) => {
   const { baseUrl, requests } = await serve(context, () => ({ status: 200, document: { runs: [] } }));
   const { CoordinatorClient } = require('../client');

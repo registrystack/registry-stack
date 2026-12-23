@@ -1471,6 +1471,70 @@ async fn reconcile_reminder_checks_its_arguments_and_calls_no_service_without_th
 }
 
 #[tokio::test]
+async fn list_forwards_the_place_doubt_and_time_filters_and_the_order() {
+    let server = MockServer::start().await;
+    let root = tempfile::tempdir().unwrap();
+    Mock::given(method("GET"))
+        .and(path("/v1/runs"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"runs":[]})))
+        .expect(2)
+        .mount(&server)
+        .await;
+    let revision = format!("sha256:{}", "0a".repeat(32));
+    for (arguments, query) in [
+        (
+            vec![
+                "--workflow",
+                "permit",
+                "--workflow-revision",
+                revision.as_str(),
+                "--step",
+                "await-review",
+                "--failure-code",
+                "none",
+                "--uncertain",
+                "false",
+                "--current",
+            ],
+            format!("limit=20&workflow=permit&workflowRevision={revision}&step=await-review&failureCode=none&uncertain=false&current=true"),
+        ),
+        (
+            vec![
+                "--waiting",
+                "--deadline-before",
+                "2026-10-10T14:00:00+02:00",
+                "--wait-ends-before",
+                "2026-10-11T12:00:00Z",
+                "--open-work",
+                "--order",
+                "deadline",
+            ],
+            "limit=20&waiting=true&deadlineBefore=2026-10-10T12:00:00Z&waitEndsBefore=2026-10-11T12:00:00Z&openWork=true&order=deadline".to_owned(),
+        ),
+    ] {
+        let output = remote_json(&server, root.path(), "list", &arguments).await;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.last().unwrap().url.query(), Some(query.as_str()));
+    }
+    for refused in [
+        vec!["--step", "await-review"],
+        vec!["--workflow-revision", revision.as_str()],
+        vec!["--workflow", "permit", "--workflow-revision", "sha256:00"],
+        vec!["--deadline-before", "tomorrow"],
+        vec!["--order", "newest"],
+    ] {
+        let output = remote_json(&server, root.path(), "list", &refused).await;
+        assert_eq!(output.status.code(), Some(2), "{refused:?}");
+    }
+    server.verify().await;
+}
+
+#[tokio::test]
 async fn list_forwards_the_office_filter_beside_the_others_and_refuses_an_invalid_name() {
     let server = MockServer::start().await;
     let root = tempfile::tempdir().unwrap();

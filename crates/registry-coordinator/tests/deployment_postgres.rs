@@ -5612,9 +5612,10 @@ async fn two_flows_upgrade_roll_back_and_remove_without_touching_each_other() {
     f.admin
         .execute(
             &format!(
-                "INSERT INTO {}.run_work(run_id,step,visit,state,body) VALUES
-                 ($1,'remind',1,'unknown','{{}}'), ($1,'remind',2,'unknown','{{}}'),
-                 ($2,'remind',1,'unknown','{{}}')",
+                "INSERT INTO {0}.run_work(run_id,workflow_id,step,visit,state,body)
+                 SELECT r.run_id,r.workflow_id,'remind',visit,'unknown','{{}}'
+                 FROM {0}.runs r CROSS JOIN generate_series(1,2) visit
+                 WHERE r.run_id=$1 OR r.run_id=$2 AND visit=1",
                 f.namespace
             ),
             &[&delayed_run_id, &governed_run_id],
@@ -5635,6 +5636,36 @@ async fn two_flows_upgrade_roll_back_and_remove_without_touching_each_other() {
         response.json::<Value>().await.unwrap()["code"],
         "operation.not-authorized"
     );
+
+    for filter in [
+        "current=true",
+        "waiting=true",
+        "waitEndsBefore=2126-01-01T00:00:00Z",
+        "openWork=true",
+    ] {
+        let response = http
+            .get(format!("{origin}/v1/runs?{filter}"))
+            .bearer_auth(&producer_b)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 403, "{filter}");
+    }
+    // A workflow outside the policy gives the same answer as an absent one.
+    for workflow in [GOVERNED, "absent"] {
+        let response = http
+            .get(format!("{origin}/v1/runs?workflow={workflow}&current=true"))
+            .bearer_auth(&operator_a)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(
+            response.json::<Value>().await.unwrap(),
+            json!({"runs": []}),
+            "{workflow}"
+        );
+    }
 
     // Multiple visits occupy just one place on a page, within the operator's scope.
     for (credential, query, expected) in [

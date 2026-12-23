@@ -171,6 +171,12 @@
   and `followUpRecordedAt`, the time of the handover to the office. A package
   keeps its office names outside the workflow revision. Build a package again
   to add them. Coordinator v0.61.0 and earlier refuse a package that has them.
+- `coordinatorctl list`, `GET /v1/runs` and the clients find runs by
+  `workflow`, `workflowRevision`, `step`, `failureCode`, `uncertain`,
+  `deadlineBefore` and, for operators, `current`, `waiting`, `waitEndsBefore`
+  and `openWork`. All filters apply before the page is cut.
+  `order=deadline` puts the nearest time limit first. A cursor of an earlier
+  release is refused, so start such a list again.
 
 ## 0.61.0
 

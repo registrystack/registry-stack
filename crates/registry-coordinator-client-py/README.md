@@ -72,7 +72,12 @@ argument accepts one of the eight closed run states. `attention=True` selects
 effective state `attention` or `failed`; it can be combined with an exact
 state when that is useful. `proposal=` selects runs waiting on that BReg
 Proposal, and `turn=` (`"party"`, `"official"` or `"nobody"`) selects runs
-whose Proposal wait last showed that turn. With workflow inspection access,
+whose Proposal wait last showed that turn. `workflow=` selects one workflow,
+and `workflow_revision=` and `step=` need it. `failure_code=` is matched
+exactly, with `"none"` for runs without a code. `uncertain=`,
+`deadline_before=` and `order="deadline"` work for every caller. `current=`,
+`waiting=`, `wait_ends_before=` and `open_work=` need inspection access. Times
+are RFC 3339 strings. With workflow inspection access,
 `client.list(operator_token, 20, office="permits")` finds open handovers for
 that office, including those on closed runs. Also with inspection access,
 `client.list(operator_token, 20, unknown_reminders=True)` finds runs with an

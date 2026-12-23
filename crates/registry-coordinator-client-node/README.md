@@ -71,7 +71,11 @@ runs whose effective state is `attention` or `failed`; `state` accepts any one
 of the eight closed run states. `proposal` selects runs waiting on that BReg
 Proposal, and `turn` (`'party'`, `'official'` or `'nobody'`) selects runs whose
 Proposal wait last showed that turn. `outcome` selects finished runs with the
-exact named outcome. `office` requires inspection access and selects open
+exact named outcome. `workflow` selects one workflow, and `workflowRevision`
+and `step` need it. `failureCode` is matched exactly, with `'none'` for runs
+without a code. `uncertain`, `deadlineBefore` and `order: 'deadline'` work for
+every caller. `current`, `waiting`, `waitEndsBefore` and `openWork` require
+inspection access. Times are RFC 3339 strings. `office` requires inspection access and selects open
 handovers for that office, including those on closed runs. Set `unknownReminders`
 to `true` to find unconfirmed submissions even without a handover. This also
 requires inspection access. When you supply both filters, a run must match both.

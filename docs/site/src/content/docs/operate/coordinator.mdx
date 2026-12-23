@@ -447,6 +447,30 @@ Pass only an incident or change ticket ID, never personal data, because `reasonC
     crates/registry-coordinator/src/reason.rs CoordinatorReasonCode, OperatorReference, OPERATOR_REFERENCE_PATTERN;
     crates/registry-coordinator/src/store/check_now.rs. */}
 
+### Find the runs that need somebody
+
+`list` and `GET /v1/runs` take filters. They apply together, and before the page is cut, so every run that matches appears on some page.
+
+- `coordinatorctl list --current` leaves out what is over. It shows runs that have not ended, runs under restore review, and ended runs with an unknown result or an unconfirmed reminder.
+- `--order deadline` puts the nearest time limit first. A limit that has passed comes before the others. The list then holds only runs that have not ended.
+- `--deadline-before` takes a time and shows the runs whose limit is before it.
+- `--waiting` shows the runs that wait for an answer now, and `--wait-ends-before` those whose wait ends before a time. A run at a timer step is not waiting in this sense.
+- `--workflow`, `--workflow-revision`, `--step`, `--failure-code` and `--uncertain` narrow the list. A step or a revision needs its workflow. `--failure-code none` shows runs without a code.
+
+For example, after an outage of the permit register:
+
+```sh
+coordinatorctl list --workflow permit --step await-review --current \
+  --order deadline --url "$URL" --token-file "$TOKEN_FILE"
+```
+
+`--current`, `--waiting`, `--wait-ends-before`, `--open-work`, `--office` and `--unknown-reminders` need a profile in `operatorProfiles`.
+A workflow that the caller may not read gives an empty list, like one that does not exist.
+Pass each `nextCursor` with the same filters and order. Any change is refused, and so is a cursor from an earlier release.
+
+{/* Evidence: crates/registry-coordinator/src/store/find.rs run_list_query, run_list_conditions, current_runs;
+    crates/registry-coordinator/tests/run_find_postgres.rs every_filter_selects_its_exact_runs_before_paging, a_workflow_outside_the_policy_looks_like_an_absent_one, a_requester_finds_own_runs_and_no_operator_facts, a_cursor_continues_only_the_list_that_gave_it. */}
+
 ## Check an office's work list
 
 An expired permit review can still need attention in Casework.
@@ -466,6 +490,7 @@ Check the original receipt before taking action. Do not send another reminder.
 
 1. Use `coordinatorctl list --office permits` or `GET /v1/runs?office=permits` to find the runs this office must act on.
    The list holds open handovers, including those on closed runs, and stopped runs.
+   Add `--open-work` or `openWork=true` for the open handovers alone.
    `followUpRecordedAt` is when a handover was recorded. A stopped run without a handover has only `stoppedAt`.
    Replace `permits` with the [work list key](../../reference/coordinator-configuration/#work-lists-and-reminders).
 2. Use `coordinatorctl inspect` on the run and read `run.office`.
@@ -613,7 +638,7 @@ The answer of `reconcile` is the inspection of the run, with one more member. `r
 | `not-confirmed` | `false` | The service cannot match a receipt, or the receipt expired. This does not show that the request never arrived. | Ask the owning service how the request stands. |
 | `still-unknown` | `false` | The payment service has this request, but does not know how it ended. Money may have moved. | Ask the payment service. |
 | `unavailable` | `false` | The service gave no usable answer, for example during an outage or after ten seconds. This says nothing about the request. | Check again later. |
-| `unavailable` | `true` | Coordinator cannot check this receipt, and a later check meets the same cause. For example, the service refuses the lookup or does not know the request, or the connection has no access for receipts. | Check the connection and its access, then ask the owning service. |
+| `unavailable` | `true` | Coordinator cannot check this receipt, and a later check meets the same cause. For example, the service refuses the access of the connection, or does not know the request. This does not show that the request is lost. | Ask an administrator to check the connection and its access, then check again. If the access is right, ask the owning service. |
 
 For a payment step, every answer except `confirmed` means: do not pay again, and do not start a new case or a new version of the payment instruction.
 

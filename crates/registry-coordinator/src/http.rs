@@ -9,8 +9,8 @@ use crate::{
     reason::{parse_wire_reason, CoordinatorReasonCode, OPERATOR_REFERENCE_PATTERN},
     runtime::RuntimeConfig,
     store::{
-        ExpectedRetry, ProposalTurn, RetryBlockReason, RunInspection, RunListFilter, RunListState,
-        RunStatus, Store,
+        ExpectedRetry, ProposalTurn, RetryBlockReason, RunInspection, RunListFilter, RunListOrder,
+        RunListState, RunStatus, Store,
     },
     CoordinatorError, Result,
 };
@@ -149,9 +149,28 @@ enum ReminderFilter {
     Unknown,
 }
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct List {
-    #[serde(default, deserialize_with = "outcome_name")]
+    #[serde(default, deserialize_with = "declared_name")]
+    workflow: Option<String>,
+    #[serde(default, deserialize_with = "revision")]
+    workflow_revision: Option<String>,
+    #[serde(default, deserialize_with = "declared_name")]
+    step: Option<String>,
+    #[serde(default, deserialize_with = "declared_name")]
+    failure_code: Option<String>,
+    uncertain: Option<bool>,
+    #[serde(default, deserialize_with = "only_true")]
+    current: bool,
+    #[serde(default, deserialize_with = "only_true")]
+    waiting: bool,
+    deadline_before: Option<chrono::DateTime<chrono::Utc>>,
+    wait_ends_before: Option<chrono::DateTime<chrono::Utc>>,
+    #[serde(default, deserialize_with = "only_true")]
+    open_work: bool,
+    #[serde(default)]
+    order: RunListOrder,
+    #[serde(default, deserialize_with = "declared_name")]
     office: Option<String>,
     reminder: Option<ReminderFilter>,
     #[serde(default = "limit")]
@@ -161,14 +180,15 @@ struct List {
     attention: Option<bool>,
     proposal: Option<Uuid>,
     turn: Option<ProposalTurn>,
-    #[serde(default, deserialize_with = "outcome_name")]
+    #[serde(default, deserialize_with = "declared_name")]
     outcome: Option<String>,
 }
 fn limit() -> u32 {
     20
 }
-/// A workflow outcome name, as a definition declares one.
-fn outcome_name<'de, D>(deserializer: D) -> std::result::Result<Option<String>, D::Error>
+/// A name as a definition declares one: a workflow, step, office or outcome.
+/// Failure codes have the same form.
+fn declared_name<'de, D>(deserializer: D) -> std::result::Result<Option<String>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
@@ -177,8 +197,56 @@ where
         Ok(Some(name))
     } else {
         Err(serde::de::Error::custom(
-            "an outcome is 1 to 64 letters, digits, hyphens or underscores",
+            "a name is 1 to 64 letters, digits, hyphens or underscores",
         ))
+    }
+}
+/// A computed workflow revision.
+fn revision<'de, D>(deserializer: D) -> std::result::Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = String::deserialize(deserializer)?;
+    if crate::definition::valid_revision(&value) {
+        Ok(Some(value))
+    } else {
+        Err(serde::de::Error::custom("expected a computed revision"))
+    }
+}
+/// A filter that only narrows. `false` is refused, because a caller could read
+/// it as the opposite selection.
+fn only_true<'de, D>(deserializer: D) -> std::result::Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    if bool::deserialize(deserializer)? {
+        Ok(true)
+    } else {
+        Err(serde::de::Error::custom("leave the filter out instead"))
+    }
+}
+impl List {
+    fn filter(self) -> RunListFilter {
+        RunListFilter {
+            workflow: self.workflow,
+            workflow_revision: self.workflow_revision,
+            step: self.step,
+            failure_code: self.failure_code,
+            uncertain: self.uncertain,
+            current: self.current,
+            waiting: self.waiting,
+            deadline_before: self.deadline_before,
+            wait_ends_before: self.wait_ends_before,
+            open_work: self.open_work,
+            order: self.order,
+            office: self.office,
+            unknown_reminders: matches!(self.reminder, Some(ReminderFilter::Unknown)),
+            state: self.state,
+            attention: self.attention,
+            proposal: self.proposal,
+            turn: self.turn,
+            outcome: self.outcome,
+        }
     }
 }
 pub(crate) const WEBHOOK_CHALLENGE: &str =
@@ -2166,7 +2234,43 @@ mod list_query_tests {
         ] {
             assert!(parse(refused).is_err(), "{refused}");
         }
+        let revision = format!("sha256:{}", "0a".repeat(32));
+        let query = parse(&format!(
+            "/v1/runs?workflow=permit&workflowRevision={revision}&step=await-review&failureCode=none\
+             &uncertain=false&current=true&waiting=true&openWork=true&order=deadline\
+             &deadlineBefore=2026-10-10T12:00:00Z&waitEndsBefore=2026-10-11T12:00:00Z"
+        ))
+        .unwrap();
+        let filter = query.0.filter();
+        assert_eq!(filter.workflow.as_deref(), Some("permit"));
+        assert_eq!(filter.workflow_revision, Some(revision));
+        assert_eq!(filter.step.as_deref(), Some("await-review"));
+        assert_eq!(filter.failure_code.as_deref(), Some("none"));
+        assert_eq!(filter.uncertain, Some(false));
+        assert!(filter.current && filter.waiting && filter.open_work);
+        assert_eq!(filter.order, RunListOrder::Deadline);
+        assert!(filter.deadline_before < filter.wait_ends_before);
+        assert!(filter.check().is_ok());
         for refused in [
+            "step=await-review".to_owned(),
+            format!("workflowRevision=sha256:{}", "0a".repeat(32)),
+        ] {
+            let filter = parse(&format!("/v1/runs?{refused}")).unwrap().0.filter();
+            assert_eq!(filter.check().unwrap_err().code, "request.invalid");
+        }
+        for refused in [
+            "/v1/runs?workflow=",
+            "/v1/runs?workflow=a.b",
+            "/v1/runs?step=has%20space",
+            "/v1/runs?failureCode=",
+            "/v1/runs?workflowRevision=sha256:00",
+            "/v1/runs?current=false",
+            "/v1/runs?waiting=false",
+            "/v1/runs?openWork=false",
+            "/v1/runs?order=newest",
+            "/v1/runs?deadlineBefore=tomorrow",
+            "/v1/runs?waitEndsBefore=2026-10-10",
+            "/v1/runs?workflowDescription=x",
             "/v1/runs?state=waiting",
             "/v1/runs?state=ATTENTION",
             "/v1/runs?attention=maybe",
@@ -2373,13 +2477,15 @@ async fn list(
             let Query(q) = query.map_err(|_| {
                 CoordinatorError::new("request.invalid", "supply the declared bounded list query")
             })?;
-            let unknown_reminders = matches!(q.reminder, Some(ReminderFilter::Unknown));
-            let workflows = if q.office.is_some() || unknown_reminders {
+            let (limit, cursor) = (q.limit, q.cursor.clone());
+            let filter = q.filter();
+            filter.check()?;
+            let workflows = if filter.reads_operator_facts() {
                 c.authorized_workflows(Action::Inspect)?
             } else {
                 workflows
             };
-            if !(1..=100).contains(&q.limit) {
+            if !(1..=100).contains(&limit) {
                 return Err(CoordinatorError::new(
                     "list-limit-invalid",
                     "limit must be between 1 and 100",
@@ -2387,21 +2493,7 @@ async fn list(
             }
             encode(
                 s.store
-                    .list_owned_page(
-                        q.limit,
-                        q.cursor.as_deref(),
-                        RunListFilter {
-                            office: q.office,
-                            unknown_reminders,
-                            state: q.state,
-                            attention: q.attention,
-                            proposal: q.proposal,
-                            turn: q.turn,
-                            outcome: q.outcome,
-                        },
-                        &c.actor,
-                        workflows,
-                    )
+                    .list_owned_page(limit, cursor.as_deref(), filter, &c.actor, workflows)
                     .await?,
             )
         }
@@ -3377,7 +3469,18 @@ pub fn openapi() -> Value {
         if id == "listRuns" {
             op["parameters"] = json!([
                 {"name":"limit","in":"query","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},
-                {"name":"cursor","in":"query","description":"Opaque nextCursor from the previous page. Keep every filter unchanged; a cursor from an earlier version is refused. The current caller is authorized again on each page.","schema":{"type":"string","minLength":1,"maxLength":4096}},
+                {"name":"cursor","in":"query","description":"Opaque nextCursor from the previous page. Keep every filter and the order unchanged; a cursor from an earlier version is refused. The current caller is authorized again on each page.","schema":{"type":"string","minLength":1,"maxLength":4096}},
+                {"name":"order","in":"query","description":"admitted returns the newest admission first. deadline returns the nearest time limit first, with limits that have passed before the others, and only runs that have not ended.","schema":{"type":"string","enum":["admitted","deadline"],"default":"admitted"}},
+                {"name":"workflow","in":"query","description":"Selects runs of this workflow. A workflow that the caller may not read gives an empty page, like one that does not exist.","schema":{"type":"string","pattern":"^[A-Za-z0-9_-]{1,64}$"}},
+                {"name":"workflowRevision","in":"query","description":"Selects runs of this revision. Requires workflow.","schema":{"type":"string","pattern":"^sha256:[0-9a-f]{64}$"}},
+                {"name":"step","in":"query","description":"Selects runs that are at this step now. Requires workflow.","schema":{"type":"string","pattern":"^[A-Za-z0-9_-]{1,64}$"}},
+                {"name":"failureCode","in":"query","description":"Selects runs with this failureCode, matched exactly. none selects runs without one.","schema":{"type":"string","pattern":"^[A-Za-z0-9_-]{1,64}$"}},
+                {"name":"uncertain","in":"query","description":"Selects runs by whether the result of the current step is unknown.","schema":{"type":"boolean"}},
+                {"name":"current","in":"query","description":"Selects runs that can still need somebody: runs that have not ended, runs under restore review, and ended runs with an unknown result or an unconfirmed reminder. Leaves out runs whose payload retention erased. Requires inspection access.","schema":{"type":"boolean","const":true}},
+                {"name":"waiting","in":"query","description":"Selects runs that wait now for an answer at their current step. A timer step is not such a wait. Requires inspection access.","schema":{"type":"boolean","const":true}},
+                {"name":"deadlineBefore","in":"query","description":"Selects runs that have not ended and whose deadlineAt is before this time.","schema":{"type":"string","format":"date-time"}},
+                {"name":"waitEndsBefore","in":"query","description":"Selects waiting runs whose wait ends before this time, as waiting does. Requires inspection access.","schema":{"type":"string","format":"date-time"}},
+                {"name":"openWork","in":"query","description":"Selects runs with an open handover. With office, only the open handovers of that office and not its stopped runs. Requires inspection access.","schema":{"type":"boolean","const":true}},
                 {"name":"state","in":"query","schema":run_state},
                 {"name":"office","in":"query","description":"Work this office must act on in this workflow operator list: open handovers, including those of closed runs, and stopped runs that name it for the run deadline. Requires inspection access.","schema":{"type":"string","pattern":"^[A-Za-z0-9_-]{1,64}$"}},
                 {"name":"reminder","in":"query","description":"Select runs with an unconfirmed reminder submission, including closed runs without a handover. Requires workflow inspection access. Inspect the run for the step and visit.","schema":{"type":"string","enum":["unknown"]}},
