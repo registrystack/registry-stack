@@ -194,17 +194,28 @@ replace the SQL above:
 ```sh
 bregctl provision --package /var/lib/breg/build-1/package \
   --runtime-config /etc/breg/runtime.yaml --print-sql --format json > provision.json
-jq -r '.statements[] | select(.step | test("^(role|database)[.]"))
-  | select(.step != "role.policy-postgis") | .sql + ";"' provision.json > new-server.sql
+jq -r '"SET createrole_self_grant = \u0027set,inherit\u0027;", (.statements[]
+  | select(.step | test("^(role|database)[.]"))
+  | select(.step != "role.policy-postgis") | .sql + ";")' provision.json > new-server.sql
 ```
 
 Point the runtime file at the new server and database before you run this, because the statements
-use its database name. As the administrator, run
+use its database name. As an administrator with `CREATEROLE` and `CREATEDB`, run
 `psql --dbname=postgres -v ON_ERROR_STOP=1 -f new-server.sql`, set the password of each login role
-with `\password`, then run `pg_restore`. Do not start with a full `bregctl provision`: it creates
-schemas that `pg_restore` then finds in its way.
+with `\password`, then run `pg_restore` as the same administrator. The first line of the file lets
+an administrator who is not a superuser act as the roles it creates. Without it, `pg_restore`
+cannot give the restored objects to the migration role. Do not start with a full
+`bregctl provision`: it creates schemas that `pg_restore` then finds in its way.
 
-If the project uses PostGIS, restore as a superuser, then run
+If the project uses PostGIS, do all of this as a superuser, because PostgreSQL lets only a
+superuser create the PostGIS extension that the dump holds. The dump also names the role that
+installed PostGIS, so use a superuser of the same name. This prints the name last:
+
+```sh
+pg_restore --list /srv/backup/registry-before-build-2.dump | grep 'SCHEMA - registry_spatial_ext'
+```
+
+Then run
 `bregctl provision --package /var/lib/breg/build-1/package` with `--runtime-config` and
 `--admin-url-file` as a superuser. It adds the membership in the `bbox` role, which the dump does
 not hold either.
@@ -234,7 +245,8 @@ including one you closed after the backup point. Adopting supersedes every impor
 copy held open, so open again the ones you still need.
 
 {/* Evidence: products/breg/scripts/test-backup-restore.sh, checkpoints "restoring the backup onto a
-    second, empty cluster" and "refusing to serve the
+    second, empty cluster without a superuser", "restoring the bbox registry onto a second, empty
+    cluster as a superuser" and "refusing to serve the
     restored copy before adoption" (startup.instance-claim.mismatch, the startup refusal, the
     reopened authority, instance-claim.acknowledgement.required), "adopting the restored copy"
     (supersededImportAuthorities), and "refusing a restored runtime file that renames the instance
