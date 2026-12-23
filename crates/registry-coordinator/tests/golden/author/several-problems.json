@@ -133,6 +133,10 @@
       "wait": {
         "minimumSeconds": 1,
         "pendingExit": "pending-at-limit"
+      },
+      "whenLate": {
+        "text": "The case is closed. Nobody is told. Your support can see what is left to do. The office's task stays open, but an answer no longer changes anything.",
+        "type": "close-case"
       }
     },
     {
