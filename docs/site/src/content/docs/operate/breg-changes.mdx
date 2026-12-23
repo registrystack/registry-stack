@@ -340,6 +340,7 @@ Without a recovery grant, both refuse with `apply.proposals.recovery-required`.
 `bregctl apply` reports what the activation did block in `blockedOpenWork`: Proposals by reason, and import runs.
 The audit entry of the activation records the same, with the count you accepted (`acceptedBlocks`).
 If you finish a failed activation with `bregctl migration reconcile --apply`, its audit entry records `blockedOpenWork`.
+The field is absent if the database connection fails while the activation commits. `bregctl proposal-retention list` and `bregctl data runs list` then show what is blocked.
 
 Reactivating the same package for a role change blocks only Proposals this BReg release can no longer evaluate, and counts them the same way.
 If a target has changed, BReg can still refuse the later Apply of the Proposal.
