@@ -293,22 +293,20 @@ async fn a_host_owned_shutdown_returns_cleanly_and_releases_the_listener() {
         .to_string(),
     );
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let service = tokio::spawn(async move {
-        registry_adapter::serve::serve_from_path_until(
-            &opencrvs_project(),
-            None,
-            Some(&opencrvs_pack()),
-            &runtime,
-            registry_platform_config::DeclaredPosture {
-                posture: registry_platform_config::Posture::Production,
-                source: registry_platform_config::PostureSource::Default,
-            },
-            async {
-                stopped.await.ok();
-            },
-        )
-        .await
-    });
+    let inputs = registry_adapter::serve::StartupInputs::load(
+        &opencrvs_project(),
+        None,
+        Some(&opencrvs_pack()),
+        &runtime,
+        registry_platform_config::DeclaredPosture {
+            posture: registry_platform_config::Posture::Production,
+            source: registry_platform_config::PostureSource::Default,
+        },
+    )
+    .unwrap();
+    let service = tokio::spawn(inputs.serve_until(async {
+        stopped.await.ok();
+    }));
     let client = registry_platform_httputil::reqwest_client();
     let health = format!(
         "http://{address}{}",

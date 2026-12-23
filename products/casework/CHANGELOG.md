@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- When both the package and a `contextProviders` read URL are wrong, startup now
+  reports the package first. The refusals themselves are unchanged.
 - `caseworkctl check` warns with
   `casework.review-policy.undeclared-initiator-exclusion` at each review stage
   that leaves out `excludeInitiator`. Such a stage lets the person who asked

@@ -11,9 +11,9 @@ use axum::http::header::CONTENT_TYPE;
 use axum::http::{Request, StatusCode};
 use registry_discovery::{
     canonical_index_bytes, catalog_revision, index_catalog_revision, mapping_revision,
-    package_limits, prepare, router, serve_from_path_until, CompiledEvidenceMapping, Directory,
-    DiscoveryIndex, DiscoveryService, EvidenceTypeAlternative, EvidenceTypeResolveResponse,
-    OriginKind, OriginSummary, ServiceKind, ServiceRecord, ServiceSearchResponse,
+    package_limits, prepare, router, CompiledEvidenceMapping, Directory, DiscoveryIndex,
+    DiscoveryService, EvidenceTypeAlternative, EvidenceTypeResolveResponse, OriginKind,
+    OriginSummary, ServiceKind, ServiceRecord, ServiceSearchResponse, StartupInputs,
     INDEX_API_VERSION, INDEX_FILE, INDEX_KIND, PACKAGE_COMMAND,
 };
 use registry_platform_config::{write_package, DeclaredPosture, Posture, PostureSource};
@@ -174,7 +174,8 @@ async fn a_host_owned_shutdown_returns_cleanly_and_releases_the_listener() {
     let (_temporary, runtime) = packaged_runtime(&index());
     let address = reserve_runtime_address(&runtime).local_addr().unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let service = tokio::spawn(serve_from_path_until(runtime, PRODUCTION, async {
+    let inputs = StartupInputs::load(&runtime, PRODUCTION).unwrap();
+    let service = tokio::spawn(inputs.serve_until(async {
         stopped.await.ok();
     }));
     let mut stream = tokio::time::timeout(Duration::from_secs(30), async {

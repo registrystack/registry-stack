@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::num::NonZeroUsize;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -10,7 +10,7 @@ use futures::FutureExt;
 use registry_casework_core::{ReviewContextPolicy, ReviewContextProvider};
 use registry_platform_audit::{AuditProfile, AuditWriter};
 use registry_platform_config::{
-    DeclaredPosture, Posture, SecretError, SecretReference, SecretResolver,
+    DeclaredPosture, LoadedRuntimeConfig, Posture, SecretError, SecretReference, SecretResolver,
     UrlHookDestinationConfig,
 };
 use registry_platform_crypto::delivery_signature::{self, DeliveryKey, DeliveryKeys};
@@ -624,13 +624,79 @@ pub async fn serve_from_path_until(
     declared: DeclaredPosture,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<(), RuntimeError> {
-    let path = path.as_ref();
-    let configuration_refusal = |error| match crate::config::startup_report(path, &error, declared)
-    {
+    StartupInputs::load(path, declared)?
+        .serve_until(shutdown)
+        .await
+}
+
+/// The runtime configuration and package one start serves. They are read
+/// once, so what a caller inspected here is what [`Self::serve_until`] runs.
+pub struct StartupInputs {
+    path: PathBuf,
+    declared: DeclaredPosture,
+    loaded: LoadedRuntimeConfig<RuntimeConfig>,
+    package: crate::LoadedCaseworkPackage,
+}
+
+impl StartupInputs {
+    pub fn load(path: impl AsRef<Path>, declared: DeclaredPosture) -> Result<Self, RuntimeError> {
+        let path = path.as_ref();
+        let loaded = RuntimeConfig::load(path, declared)
+            .map_err(|error| configuration_refusal(path, declared, error))?;
+        // The posture is reported once, also when the package is then refused.
+        let package = loaded
+            .config
+            .load_package()
+            .inspect_err(|_| loaded.posture.log_startup())?;
+        Ok(Self {
+            path: path.to_owned(),
+            declared,
+            loaded,
+            package,
+        })
+    }
+
+    #[must_use]
+    pub fn config(&self) -> &RuntimeConfig {
+        &self.loaded.config
+    }
+
+    #[must_use]
+    pub fn package(&self) -> &crate::LoadedCaseworkPackage {
+        &self.package
+    }
+
+    /// Serve until `shutdown` resolves, then drain as
+    /// [`serve_from_path_until`] does.
+    pub async fn serve_until(
+        self,
+        shutdown: impl Future<Output = ()> + Send + 'static,
+    ) -> Result<(), RuntimeError> {
+        serve_inputs(self, shutdown).await
+    }
+}
+
+fn configuration_refusal(
+    path: &Path,
+    declared: DeclaredPosture,
+    error: crate::RuntimeConfigError,
+) -> RuntimeError {
+    match crate::config::startup_report(path, &error, declared) {
         Some(report) => RuntimeError::ConfigurationRefused(report),
         None => RuntimeError::Config(error),
-    };
-    let loaded = RuntimeConfig::load(path, declared).map_err(configuration_refusal)?;
+    }
+}
+
+async fn serve_inputs(
+    inputs: StartupInputs,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> Result<(), RuntimeError> {
+    let StartupInputs {
+        path,
+        declared,
+        loaded,
+        package,
+    } = inputs;
     loaded.posture.log_startup();
     let config = loaded.config;
     for (deployment, binding) in &config.context_providers {
@@ -649,9 +715,8 @@ pub async fn serve_from_path_until(
                     reason: refusal.reason,
                 },
             )
-            .map_err(configuration_refusal)?;
+            .map_err(|error| configuration_refusal(&path, declared, error))?;
     }
-    let package = config.load_package()?;
     let package_digest = package.digest().to_owned();
     tracing::info!(package_digest = %package_digest, "verified Casework package");
     let project = package.project();

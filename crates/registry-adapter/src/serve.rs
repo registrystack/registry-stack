@@ -8,6 +8,7 @@
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -19,7 +20,7 @@ use registry_platform_authcommon::{
 };
 use registry_platform_config::{
     DatabaseConfig, DatabasePoolConfig, JwksSource, OidcIssuerConfig, PooledDatabaseConfig,
-    SecretReference as ConfigSecretReference, SecretResolver,
+    PostureReport, SecretReference as ConfigSecretReference, SecretResolver,
 };
 use registry_platform_oidc::call_context::{
     refuse_unsupported_acting_for, ActingForUnsupported, CallContextVerificationError,
@@ -766,44 +767,93 @@ pub async fn run(
     pack_path: Option<&std::path::Path>,
     runtime_path: &std::path::Path,
 ) -> Result<(), ServeError> {
-    run_facade(
+    let inputs = StartupInputs::load(
         project_directory,
         profile_path,
         pack_path,
         runtime_path,
-        None,
-        &[],
         registry_platform_config::DeclaredPosture {
             posture: registry_platform_config::Posture::Production,
             source: registry_platform_config::PostureSource::Default,
         },
-        shutdown_signal,
-    )
-    .await
+    )?;
+    run_facade(inputs, &[], shutdown_signal).await
 }
 
-/// Serve the record facade alone, as [`run_configured`] does without a payment
-/// configuration, until `shutdown` resolves. It installs no signal handler and
-/// takes no payment configuration, so it never serves a payment route.
-pub async fn serve_from_path_until(
-    project_directory: &std::path::Path,
-    profile_path: Option<&std::path::Path>,
-    pack_path: Option<&std::path::Path>,
-    runtime_path: &std::path::Path,
+/// The runtime configuration, project, profile and pack one start serves. They
+/// are read once, so what a caller inspected here is what
+/// [`Self::serve_until`] runs.
+pub struct StartupInputs {
     declared: registry_platform_config::DeclaredPosture,
-    shutdown: impl std::future::Future<Output = ()>,
-) -> Result<(), ServeError> {
-    run_facade(
-        project_directory,
-        profile_path,
-        pack_path,
-        runtime_path,
-        None,
-        &[],
-        declared,
-        || Ok(shutdown),
-    )
-    .await
+    loaded: Loaded,
+    payments: Option<PaymentsFile>,
+    startup_posture: StartupPosture,
+    readiness_posture: serde_json::Map<String, serde_json::Value>,
+}
+
+impl StartupInputs {
+    /// Load a record facade alone. It takes no payment configuration, so it
+    /// never serves a payment route.
+    pub fn load(
+        project_directory: &std::path::Path,
+        profile_path: Option<&std::path::Path>,
+        pack_path: Option<&std::path::Path>,
+        runtime_path: &std::path::Path,
+        declared: registry_platform_config::DeclaredPosture,
+    ) -> Result<Self, ServeError> {
+        Self::load_with_payments(
+            project_directory,
+            profile_path,
+            pack_path,
+            runtime_path,
+            None,
+            declared,
+        )
+    }
+
+    fn load_with_payments(
+        project_directory: &std::path::Path,
+        profile_path: Option<&std::path::Path>,
+        pack_path: Option<&std::path::Path>,
+        runtime_path: &std::path::Path,
+        payments_path: Option<&std::path::Path>,
+        declared: registry_platform_config::DeclaredPosture,
+    ) -> Result<Self, ServeError> {
+        let (runtime, payments, readiness_posture) =
+            load_serve_configuration(runtime_path, payments_path, declared)?;
+        let startup_posture =
+            StartupPosture::of(&runtime, runtime_path, payments.as_ref(), payments_path);
+        // The posture is reported once, also when an artifact is then refused.
+        let loaded = crate::engine::load::load_with_target_from_runtime(
+            project_directory,
+            profile_path,
+            pack_path,
+            runtime_path,
+            runtime,
+            crate::govstack::target_attachment,
+        )
+        .inspect_err(|_| startup_posture.log())?;
+        Ok(Self {
+            declared,
+            loaded,
+            payments,
+            startup_posture,
+            readiness_posture,
+        })
+    }
+
+    #[must_use]
+    pub fn loaded(&self) -> &Loaded {
+        &self.loaded
+    }
+
+    /// Serve until `shutdown` resolves, installing no signal handler.
+    pub async fn serve_until(
+        self,
+        shutdown: impl std::future::Future<Output = ()>,
+    ) -> Result<(), ServeError> {
+        run_facade(self, &[], || Ok(shutdown)).await
+    }
 }
 
 /// Host a record facade, typed payment routes, or both on one listener.
@@ -818,17 +868,15 @@ pub async fn run_configured(
 ) -> Result<(), ServeError> {
     match (project_directory, payments_path) {
         (Some(project), payments) => {
-            run_facade(
+            let inputs = StartupInputs::load_with_payments(
                 project,
                 profile_path,
                 pack_path,
                 runtime_path,
                 payments,
-                payment_provider_pack,
                 declared,
-                shutdown_signal,
-            )
-            .await
+            )?;
+            run_facade(inputs, payment_provider_pack, shutdown_signal).await
         }
         (None, Some(payments)) if profile_path.is_none() && pack_path.is_none() => {
             crate::payments::http::run_only(runtime_path, payments, payment_provider_pack, declared)
@@ -1253,11 +1301,46 @@ pub(crate) async fn grant_when_split(
     grant_runtime_privileges(migration, &runtime_role, required).await
 }
 
+type PaymentsFile =
+    registry_platform_config::LoadedRuntimeConfig<crate::payments::config::PaymentsConfig>;
+
 type LoadedServeConfig = (
     registry_platform_config::LoadedRuntimeConfig<AdapterRuntimeConfig>,
-    Option<registry_platform_config::LoadedRuntimeConfig<crate::payments::config::PaymentsConfig>>,
+    Option<PaymentsFile>,
     serde_json::Map<String, serde_json::Value>,
 );
+
+/// What startup logs about the posture of the files it read.
+pub(crate) struct StartupPosture {
+    runtime: (PostureReport, PathBuf),
+    payments: Option<(PostureReport, PathBuf)>,
+}
+
+impl StartupPosture {
+    pub(crate) fn of(
+        runtime: &registry_platform_config::LoadedRuntimeConfig<AdapterRuntimeConfig>,
+        runtime_path: &std::path::Path,
+        payments: Option<&PaymentsFile>,
+        payments_path: Option<&std::path::Path>,
+    ) -> Self {
+        Self {
+            runtime: (runtime.posture.clone(), runtime_path.to_owned()),
+            payments: payments
+                .zip(payments_path)
+                .map(|(payments, path)| (payments.posture.clone(), path.to_owned())),
+        }
+    }
+
+    pub(crate) fn log(&self) {
+        let (runtime, runtime_path) = &self.runtime;
+        let payments = self
+            .payments
+            .iter()
+            .map(|(posture, path)| (posture, path.as_path()))
+            .collect::<Vec<_>>();
+        runtime.log_startup_with_files(runtime_path, &payments);
+    }
+}
 
 /// Read the two files before deciding whether any collected setting is allowed.
 pub(crate) fn load_serve_configuration(
@@ -1336,13 +1419,6 @@ pub(crate) fn load_serve_configuration(
                 setting
             }));
         }
-    }
-    if let Some((payments, file)) = payments.as_ref().zip(payments_path) {
-        runtime
-            .posture
-            .log_startup_with_files(runtime_path, &[(&payments.posture, file)]);
-    } else {
-        runtime.posture.log_startup_with_files(runtime_path, &[]);
     }
     Ok((runtime, payments, readiness_posture))
 }
@@ -1527,30 +1603,22 @@ pub(crate) async fn missing_table_privileges(
 
 /// `install` supplies the stop request once the configuration is checked and
 /// the audit journal is open, before any database work and the listeners.
-#[allow(clippy::too_many_arguments)]
 async fn run_facade<S>(
-    project_directory: &std::path::Path,
-    profile_path: Option<&std::path::Path>,
-    pack_path: Option<&std::path::Path>,
-    runtime_path: &std::path::Path,
-    payments_path: Option<&std::path::Path>,
+    inputs: StartupInputs,
     payment_provider_pack: &[std::path::PathBuf],
-    declared: registry_platform_config::DeclaredPosture,
     install: impl FnOnce() -> Result<S, ServeError>,
 ) -> Result<(), ServeError>
 where
     S: std::future::Future<Output = ()>,
 {
-    let (runtime, payments, readiness_posture) =
-        load_serve_configuration(runtime_path, payments_path, declared)?;
-    let loaded = crate::engine::load::load_with_target_from_runtime(
-        project_directory,
-        profile_path,
-        pack_path,
-        runtime_path,
-        runtime,
-        crate::govstack::target_attachment,
-    )?;
+    let StartupInputs {
+        declared,
+        loaded,
+        payments,
+        startup_posture,
+        readiness_posture,
+    } = inputs;
+    startup_posture.log();
     for unserved in &loaded.unserved {
         tracing::warn!(binding = %unserved.binding, reason = %unserved.reason,
             reason_code = unserved.reason_code, "binding not served");
