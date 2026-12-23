@@ -1472,7 +1472,7 @@ BREG_EXAMPLE = ROOT / "products/breg/examples/minimal"
 # successor from before v0.61.0 adds.
 BREG_ROW_BOUNDARY_INDEX_FIRST_RELEASE = (0, 61, 0)
 BREG_EXAMPLE_ROW_BOUNDARY_INDEXES = (("contact", "row-boundary:jurisdiction"),)
-# BReg from this release refuses to apply a submission an earlier release froze.
+# The upgrade to this BReg release blocks a submission an earlier release froze.
 BREG_EVALUATION_CONTRACT_FIRST_RELEASE = (0, 61, 0)
 BREG_KID = "upgrade-rehearsal-breg-issuer"
 BREG_HOOK_RETENTION_FIRST_RELEASE = (0, 60, 0)
@@ -1495,7 +1495,7 @@ def prepare_breg_proposal_action(model: dict[str, Any]) -> None:
     """Hold the example's Proposal Action for a manual Apply.
 
     A submission then stays open across the upgrade instead of applying on
-    Submit, and the editor profile can apply it afterwards.
+    Submit, and the editor profile can apply or rebase it afterwards.
     """
     proposal = model["actions"][BREG_PROPOSAL_ACTION]["execution"]["proposal"]
     proposal["application"] = {"mode": "manual"}
@@ -1503,8 +1503,9 @@ def prepare_breg_proposal_action(model: dict[str, Any]) -> None:
               if grant["action"] == BREG_PROPOSAL_ACTION]
     if len(grants) != 1:
         raise RehearsalError(f"BReg example must grant {BREG_PROPOSAL_ACTION} Proposals to one editor rule")
-    if "apply" not in grants[0]["operations"]:
-        grants[0]["operations"].append("apply")
+    for operation in ("apply", "rebase"):
+        if operation not in grants[0]["operations"]:
+            grants[0]["operations"].append(operation)
 
 
 def breg_proposal_retention_failures(label: str, before: dict[str, Any],
@@ -1590,14 +1591,15 @@ def finish_breg_proposals(origin: str, headers: dict[str, str], opened: dict[str
 
     The optional field changes the shape of the contact the submission creates.
     Only that submission needs recovery. The draft follows the active Action.
-    A retired submission cannot be applied. It stays readable and can be cancelled.
+    The upgrade blocks a retired submission, whose Apply is refused. Its owner
+    goes on with Rebase and a new Submit, which keep the first submission time.
     """
     draft, submitted = opened["draft"], opened["submitted"]
     carried, _ = breg_proposal(origin, headers, draft["id"])
     frozen, _ = breg_proposal(origin, headers, submitted["id"])
     failures = breg_proposal_retention_failures("draft", draft, carried)
     failures += breg_proposal_retention_failures("submitted", submitted, frozen,
-                                                 expect_package_block=action_changed)
+                                                 expect_package_block=action_changed or submission_retired)
     if not draft.get("input") or carried.get("input") != draft["input"]:
         failures.append("draft Proposal lost its saved input")
     # Both predecessor Proposals were opened on the same Action. Check the
@@ -1622,33 +1624,44 @@ def finish_breg_proposals(origin: str, headers: dict[str, str], opened: dict[str
         if cancelled.get("state") != "cancelled":
             raise RehearsalError("BReg candidate did not cancel the blocked submitted Proposal")
         counts = {"openProposalsRetained": 1, "openProposalsBlocked": 1, "blockedProposalsCancelled": 1}
-    elif submission_retired:
-        _, etag = breg_proposal(origin, headers, submitted["id"])
-        status, _, refusal = http(
-            "POST", f"{origin}/v1/proposals/{submitted['id']}/apply",
-            headers={**headers, "Idempotency-Key": "rehearsal-proposal-apply", "If-Match": etag},
-            body={"submissionVersion": submitted["submissionVersion"], "effectDigest": submitted["effectDigest"]})
-        expect_status("BReg retired Proposal apply", status, refusal, 410)
-        code = refusal.get("code") if isinstance(refusal, dict) else None
-        if code != "proposal.evaluation-contract-retired":
-            raise RehearsalError(f"BReg refused the retired submission with {code!r}")
-        cancelled = breg_proposal_transition(origin, headers, submitted["id"], "cancel",
-                                             "rehearsal-proposal-cancel-submitted", {})
-        if cancelled.get("state") != "cancelled":
-            raise RehearsalError("BReg candidate did not cancel the retired submitted Proposal")
-        counts = {"openProposalsRetained": 2, "retiredProposalsRefused": 1, "retiredProposalsCancelled": 1}
     else:
+        counts = {"openProposalsRetained": 2}
+        applying = submitted
+        if submission_retired:
+            _, etag = breg_proposal(origin, headers, submitted["id"])
+            status, _, refusal = http(
+                "POST", f"{origin}/v1/proposals/{submitted['id']}/apply",
+                headers={**headers, "Idempotency-Key": "rehearsal-proposal-apply-retired", "If-Match": etag},
+                body={"submissionVersion": submitted["submissionVersion"], "effectDigest": submitted["effectDigest"]})
+            expect_status("BReg retired Proposal apply", status, refusal, 410)
+            code = refusal.get("code") if isinstance(refusal, dict) else None
+            if code != "proposal.evaluation-contract-retired":
+                raise RehearsalError(f"BReg refused the retired submission with {code!r}")
+            rebased = breg_proposal_transition(origin, headers, submitted["id"], "rebase",
+                                               "rehearsal-proposal-rebase", {"input": frozen["input"]})
+            if rebased.get("state") != "draft" or "blockedReason" in rebased:
+                raise RehearsalError("BReg candidate did not rebase the blocked Proposal into a draft")
+            applying = breg_proposal_transition(origin, headers, submitted["id"], "submit",
+                                                "rehearsal-proposal-submit-rebased", {})
+            if (applying.get("state") != "submitted" or "blockedReason" in applying
+                    or applying.get("submissionVersion") != submitted["submissionVersion"] + 1):
+                raise RehearsalError("BReg candidate did not submit the rebased Proposal")
+            first = frozen.get("firstSubmittedAt")
+            if not first or applying.get("firstSubmittedAt") != first:
+                raise RehearsalError("BReg rebased Proposal lost the first submission time of the predecessor")
+            counts = {"openProposalsRetained": 1, "openProposalsBlocked": 1,
+                      "retiredProposalsRefused": 1, "retiredProposalsRebased": 1}
         applied = breg_proposal_transition(
             origin, headers, submitted["id"], "apply", "rehearsal-proposal-apply",
-            {"submissionVersion": submitted["submissionVersion"], "effectDigest": submitted["effectDigest"]})
-        record_id = check_breg_applied_proposal(submitted, applied)
+            {"submissionVersion": applying["submissionVersion"], "effectDigest": applying["effectDigest"]})
+        record_id = check_breg_applied_proposal(applying, applied)
         status, _, body = http("GET", f"{origin}/v1/records/contacts/{record_id}", headers=headers)
         expect_status("BReg GET applied contact", status, body, 200)
         effect = {key: body["data"]["domainData"].get(key) for key in ("name", "email", "jurisdiction")}
         if effect != {"name": "Proposal submitted", "email": "proposal-submitted@example.test",
                       "jurisdiction": BREG_PROPOSAL_JURISDICTION}:
             raise RehearsalError("BReg applied Proposal's contact does not hold the submitted input")
-        counts = {"openProposalsRetained": 2, "proposalsAppliedAfterUpgrade": 1}
+        counts["proposalsAppliedAfterUpgrade"] = 1
 
     edited_input = {"name": "Proposal draft", "email": "proposal-draft-edited@example.test",
                     "jurisdiction": BREG_PROPOSAL_JURISDICTION}
@@ -1979,16 +1992,18 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
                                               "email": f"{key}@example.test"}})["domainData"]
             if (allocated.get("jurisdiction"), allocated.get("number")) != (jurisdiction, number):
                 raise RehearsalError(f"BReg successor did not allocate {number} in {jurisdiction}")
+        submission_retired = breg_retires_submissions(previous_tool, candidate_tool)
         proposals = finish_breg_proposals(origin, proposal_headers, opened,
                                           action_changed=not release_only,
-                                          submission_retired=breg_retires_submissions(previous_tool, candidate_tool))
+                                          submission_retired=submission_retired)
     finally:
         service.stop()
     # Each candidate request writes a request and a response record: the Record
     # read, the allocations, two Proposal reads and three transitions (each
-    # a read, write and read). A release-only upgrade adds one read: of the
-    # created Record after Apply, or of the retired submission before it.
-    proposal_calls = 2 + 3 * 3 + int(release_only)
+    # a read, write and read). A release-only upgrade adds one read of the
+    # created Record after Apply. A retired submission adds a read and its
+    # refused Apply, then two transitions: Rebase and Submit.
+    proposal_calls = 2 + 3 * 3 + int(release_only) + (2 + 2 * 3) * int(submission_retired)
     candidate_records = 2 * (1 + len(expected_allocations) + proposal_calls)
     losses = audit_stream_losses("BReg", audit_before,
                                  audit_record_count(work, "breg_rehearsal-audit.jsonl"),
