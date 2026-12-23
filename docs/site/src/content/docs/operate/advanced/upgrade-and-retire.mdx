@@ -240,7 +240,9 @@ Then use the v0.61.0 tools for each service you run.
     If a BReg Action or another producer [pins a Casework policy](../../../configure/casework/#pin-a-policy-and-submit-a-request) by `version` and `digest`, update the pin before you package that producer.
     v0.61.0 changes every Casework policy digest, even when the policy itself is unchanged.
     Run the v0.61.0 `caseworkctl check PROJECT --format json` on the Casework project and copy `version` and `digest` from the policy's entry in `policyBindings`.
+    `check` can warn with `casework.review-policy.undeclared-initiator-exclusion`. Write `excludeInitiator` at every stage to say if the person who asked for a review may decide it. `false` allows it and keeps the digest. `true` stops that person, changes the digest and [needs a trusted initiator](../../../configure/casework/#read-the-review-policy-and-its-producer) from every producer. Choose before you copy the digest.
     Pair before you copy the digest, because pairing changes it. Then update the pin and package BReg again. The pin is not part of the context contract.
+    A new digest in the pin changes the BReg Action, so `bregctl test` answers `migration.review.required`. Write the reviewed migration with [`bregctl migration draft`](../../breg-changes/#write-a-reviewed-migration-descriptor), set `openWork` to `resubmit` and pass it to `test` and `package`. This can [leave no way back](#stop-services-and-activate-the-successor).
     Casework answers a pin with the old digest with `409 review.policy-mismatch`. BReg ends that review as refused, and the requester must revise and submit it again.
     A producer that names only the policy `id` needs no change.
 12. If a Casework `resultSchema` declares a `format`, such as `date`, check what your clients send for it.
@@ -274,11 +276,67 @@ Then use the v0.61.0 tools for each service you run.
     crates/registry-evidence/src/config.rs, SourceAcquisitionConfig::limits, crates/registry-evidencectl/src/check.rs, deploymentInputs,
     crates/registry-evidence-authoring/src/target_binding.rs, crates/registry-scheduling/src/http.rs, crates/registry-render/src/server.rs. */}
 
+### Choose a date and finish open applications
+
+Do this if BReg reviews or applies Proposals. BReg v0.61.0 cannot apply an application that was submitted under v0.60.x.
+
+:::caution[An application that is left has to be reviewed again]
+The upgrade blocks it and withdraws its review. The review disappears from the officers' lists, also when an officer has claimed it.
+A decision that BReg has not read yet is lost. The application can show `approved` and still not be applied.
+Its owner must Rebase and Submit it, and an officer must decide again.
+:::
+
+1. Choose the date on which you [pause callers](#stop-services-and-activate-the-successor), and tell everyone concerned:
+   - applicants, and the offices that submit for them: submit nothing from that date until you reopen
+   - officers: decide open reviews before that date. From that date, decide nothing and send nothing back
+   - people who apply approved Proposals: apply them before that date
+2. While BReg v0.60.x runs, list what is left. Run this query in the registry database as the migration login or a PostgreSQL superuser. It only reads:
+
+   ```sql
+   SELECT p.action_id, p.proposal_id,
+          CASE WHEN r.status = 'changes-requested' THEN 'returned'
+               WHEN r.status IS NOT NULL THEN r.status
+               WHEN s.state IS NOT NULL THEN 'in review'
+               ELSE 'no review' END AS waits_for
+     FROM registry_internal.registry_proposal_state p
+     LEFT JOIN registry_internal.registry_proposal_review_submissions s
+            USING (action_id, proposal_id, submission_version)
+     LEFT JOIN registry_internal.registry_proposal_review_results r
+            USING (action_id, proposal_id, submission_version)
+    WHERE p.state = 'submitted'
+    ORDER BY waits_for, p.action_id;
+   ```
+
+   `bregctl proposal-retention list` shows the same Proposals, but calls all of them `submitted`.
+
+   | `waits_for` | What to do before the upgrade |
+   | --- | --- |
+   | `in review` | An officer decides it in Casework. If one has already decided, keep both services running until BReg has read the decision |
+   | `approved` | Someone with the Apply grant applies it. With automatic application, wait. If it stays, [find out why](../../breg-changes/#recover-a-blocked-proposal) |
+   | `returned` | Its owner uses Revise. It becomes a draft, which the upgrade keeps. The owner can submit it after the upgrade. Its review can start again at the first stage |
+   | another value | Its owner uses Revise, or cancels it |
+   | `no review` | Someone with the Apply grant applies it, or its owner cancels it |
+
+3. Repeat the query until it returns no rows. Let the last decisions arrive in BReg and be applied **before** the last check.
+4. Check that Casework has no open work from BReg either. With a [`metricsListener`](../../casework/#scrape-metrics-and-the-running-version), `casework_open_review_requests` and `casework_open_review_tasks` count open reviews.
+   They are up to five seconds old and count the reviews of every producer.
+
+If you must upgrade with applications left, tell their owners first. BReg reports `package-changed`, which does not say that the review ended or that an approval no longer counts.
+The owner needs two steps, Rebase and Submit. Revise answers `412`.
+
+{/* Evidence: crates/registry-breg/src/proposal_workflow.rs, CURRENT_EVALUATION_CONTRACT;
+    crates/registry-breg/src/proposal_retention/carry.rs, EvaluationContractRetired;
+    crates/registry-breg/src/review_store.rs, schedule_cancellation;
+    crates/registry-breg/src/proposal_retention.rs, ProposalRetentionListItem;
+    crates/registry-casework/src/metrics.rs, metrics_router. */}
+
 ### Prepare the BReg successor
 
 1. [Check the active seal](#upgrade-a-retained-breg-database) and run `bregctl check PROJECT`.
    Rewrite each condition it refuses in the [predicate grammar](../../../reference/breg-configuration/#unified-predicates).
    Keep the active package unchanged. `bregctl` reads the old conditions in it.
+   Write one `when` for each old condition, even if two of them name the same input. `bregctl diff` then reports no change for them.
+   If you join them with `allOf`, `diff` reports `action-changed`, although the rule is the same. The upgrade then needs a reviewed migration, which can [leave no way back](#stop-services-and-activate-the-successor). Join them in a later change.
    Change hooks in a package of their own, before or after this upgrade. If a timer causes the events of a hook you change, the plan of this upgrade shows the hook, but not the timer.
    The plan does not list a Record hook whose local script changed only in content. This holds for every release. Compare the script files of the two package directories before `apply`.
    Give consent-gated and ungated readers of the same Record type separate clients.
@@ -293,7 +351,7 @@ Then use the v0.61.0 tools for each service you run.
 3. Run `bregctl diff PROJECT --package BASELINE` against the active package directory.
    [Resolve each migration decision](../../breg-changes/#write-a-reviewed-migration-descriptor) in `openWork`, even with no open Proposals.
    Where an Action needs a statement, use `openWork: resubmit`.
-   Plan to apply or cancel every Proposal submitted under v0.60.x before the upgrade. You [check that none is left](#stop-services-and-activate-the-successor) after you pause callers.
+   [Finish every Proposal submitted under v0.60.x](#choose-a-date-and-finish-open-applications) before the upgrade. You [check that none is left](#stop-services-and-activate-the-successor) after you pause callers.
    BReg v0.61.0 blocks each one that is left (`evaluation-contract-retired`), whatever `openWork` says. Its owner can then rebase and submit it again, or cancel it.
    Finish or cancel work on Actions leaving Proposal mode or being removed, and drafts that reference a removed Record type.
    Settle reviews that need the old context. A v0.60.x submission has no stored context revision.
@@ -303,6 +361,7 @@ Then use the v0.61.0 tools for each service you run.
    [Create the policy roles](#create-the-policy-roles) on a disposable database, then
    [test on it](../../breg-changes/#test-and-package-the-successor).
    Package with that receipt and the same `--baseline-package`.
+   Each `bregctl test` needs a clean, provisioned test database. Drop and provision it again before the next one. If you [pin a Casework policy](#prepare-before-stopping-services), you test at least twice: once to pair Casework, and once with the new pin.
    Only pass `--reviewed-migrations` to `test` and `package` if you have a reviewed migration. Use the same directory for both.
    Time the `index-added` changes and the whole activation on the restored copy. This activation builds every added index while it stops reads and writes across the registry.
    BReg v0.61.0 can build indexes before activation, but only in a database that already ran a v0.61.0 activation. `bregctl plan` lists each index as `in activation` for this upgrade, also the one it adds for waiting events.
@@ -415,7 +474,7 @@ Skip this step if you don't run Coordinator. Otherwise do it before you stop v0.
 ### Stop services and activate the successor
 
 :::caution[A reviewed migration can leave no way back to v0.60.x]
-This applies if the `plan kind` in `bregctl plan` is `reviewed`, as it is for every registry with statistics.
+This applies if the `plan kind` in `bregctl plan` is `reviewed`, as it is for every registry with statistics and for every Action whose pinned Casework policy digest you update.
 `apply` then commits each new table, column or index in a step of its own, and at the latest drops the read views in one.
 If it stops after it has committed its first step, v0.60.x cannot start again and `bregctl migration reconcile` answers `unresolvable`.
 Only two ways remain, in this order:
@@ -457,7 +516,7 @@ bregctl --format json proposal-retention list --limit 100 --runtime-config /etc/
 
 Look for entries with `"current": true` and `"proposalState": "submitted"`.
 If `nextCursor` is not null, repeat the command with `--after-cursor` and that value until it is.
-Apply or cancel each Proposal you find, then run the check again.
+[Finish each Proposal you find](#choose-a-date-and-finish-open-applications), then run the check again.
 Do not rely on `GET /v1/proposals`, which shows only what its caller may read.
 If a `url` hook [answers with a change](../../breg-webhooks/#settle-local-hooks-before-go-live), also wait until `bregctl hook list` shows none of its events.
 If its receiver is down, repair it and replay its dead letters now. You can leave a dead letter that you no longer need.
@@ -496,6 +555,7 @@ If a client or test expects 400 `request.invalid` when a direct write needs a Pr
 2. If BReg submits reviews to Casework, [apply Casework's database changes](#apply-the-database-changes-before-restarting) and start Casework v0.61.0 now, while BReg is stopped. It starts without BReg.
    Keep callers paused until both run v0.61.0. A v0.60.x Casework refuses every review request from BReg v0.61.0.
    BReg sends the request again until the [deadline for the review](#upgrade-workflows-that-submit-reviews), so the review is late but not lost.
+   In that wrong order, the BReg log repeats `remote-uncertain`. The applicant sees `submitted` and the officer sees nothing. `bregctl doctor` does not report it. Once Casework v0.61.0 runs, the review arrives by itself.
 3. If BReg hooks start Coordinator workflows, start Coordinator v0.61.0 now too. It also starts without BReg.
    If BReg starts first, an event saved by v0.60.x that finds no Coordinator is tried up to 5 times in about 15 seconds and then becomes a dead letter. Its case opens only when you replay the event.
    BReg v0.61.0 tries an event it saves itself for 88 hours, once you remove `maximumAttempts` in step 4. Its case then opens late, up to an hour after Coordinator is back.
@@ -541,6 +601,8 @@ Drain Document Store before its backfill. One apply runs migrations 103 and 104.
 Run each applicable row with the migration credential available **even if the package digest is unchanged**.
 Allow a quiet window for the indexes. The five-second timeout applies to each lock wait while running the migration SQL.
 Casework and Messaging take activation locks before that timeout starts. The full apply can take longer.
+If you repackaged the Casework project, name the new package in `package.root` and `package.expectedDigest` of the Casework runtime file **before** you run `caseworkctl plan` and `caseworkctl apply`.
+With the old package in the file, `plan` exits 0 without a warning. Check that `candidatePackageDigest` in its answer is the new digest.
 Confirm the active digest and schema version before restarting each service.
 If BReg submits reviews to Casework, you do the Casework row [before you start BReg](#stop-services-and-activate-the-successor).
 
