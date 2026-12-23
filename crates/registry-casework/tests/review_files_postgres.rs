@@ -2402,20 +2402,25 @@ async fn a_case_replaced_by_its_next_version_gives_up_its_file() {
     let mut next = subject("lot-replaced");
     next["version"] = json!("2");
     next["digest"] = json!(digest(b"lot-replaced, corrected"));
-    f.send(
-        "requester",
-        "/v1/review-requests",
-        None,
-        json!({
-            "policy": {"id": "seed-tests"},
-            "subject": next,
-            "requesterReference": "lot-replaced",
-            "context": {"mode": "submitted",
-                        "snapshot": {"lot": "lot-0008", "samplingVisit": "visit-3"}}
-        }),
-    )
-    .await
-    .ok();
+    let corrected = json!({
+        "policy": {"id": "seed-tests"},
+        "subject": next,
+        "requesterReference": "lot-replaced",
+        "context": {"mode": "submitted",
+                    "snapshot": {"lot": "lot-0008", "samplingVisit": "visit-3"}}
+    });
+    // The same version for another piece of work replaces nothing.
+    let mut other_work = corrected.clone();
+    other_work["work"] = json!({"procedure": "seed-export", "step": "check-lot"});
+    f.send("requester", "/v1/review-requests", None, other_work)
+        .await
+        .ok();
+    assert_eq!(f.files().await, (1, 0), "the case keeps its file");
+    f.get("analyst", &content_path(task)).await.ok();
+
+    f.send("requester", "/v1/review-requests", None, corrected)
+        .await
+        .ok();
     let earlier = f
         .get(
             "requester",
