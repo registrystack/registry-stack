@@ -114,6 +114,19 @@ fn check_activation_posture(regression: Option<Regression>) {
             )
             .await
             .unwrap();
+            let runtime_role = registry_breg::postgres::SqlIdentifier::parse(&role).unwrap();
+            // The profiles, and so the roles, do not depend on the fingerprint.
+            let candidate = prepare_packaging_candidate(
+                &packaging_project(),
+                &format!("sha256:{}", "0".repeat(64)),
+            );
+            registry_breg::postgres::provision_policy_roles(
+                &admin,
+                &runtime_role,
+                &registry_breg::postgres::required_policy_roles(candidate.registry(), &runtime_role),
+            )
+            .await
+            .unwrap();
             drop(database_admin);
             database_owner.await.unwrap().unwrap();
             let database_admin_url = database_url.clone();
@@ -490,6 +503,16 @@ externalRefresh:
                 .batch_execute(&format!("DROP DATABASE {database} WITH (FORCE)"))
                 .await
                 .unwrap();
+            for policy_role in
+                registry_breg::postgres::list_derived_policy_roles(&admin, &runtime_role)
+                    .await
+                    .unwrap()
+            {
+                admin
+                    .batch_execute(&format!("DROP ROLE \"{policy_role}\""))
+                    .await
+                    .unwrap();
+            }
             admin
                 .batch_execute(&format!("DROP ROLE {role}"))
                 .await
