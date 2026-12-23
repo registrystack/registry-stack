@@ -16,6 +16,7 @@ use serde_json::{json, Value};
 use served_harness::upstream::{Response, UpstreamDouble};
 use served_harness::{Served, SUBJECT};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 const RETRIEVE: &str =
     "/govstack/registries/v1/collections/birth-registrations/records/EVT-SYNTHETIC-001";
@@ -224,6 +225,126 @@ async fn a_read_only_project_ignores_a_declared_database_it_does_not_need() {
 
     let (status, _, ready) = served.get(registry_platform_httputil::probe::READY_PATH, None);
     assert_eq!(status, 200, "readiness still ignores the database: {ready}");
+}
+
+/// A host that owns shutdown stops the record facade through the future it
+/// passed, and the listener's address is free again once the call returns. The
+/// seam takes no payment configuration, so no payment route answers.
+#[tokio::test]
+async fn a_host_owned_shutdown_returns_cleanly_and_releases_the_listener() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let directory = tempfile::Builder::new()
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir_in(std::env::temp_dir().canonicalize().unwrap())
+        .unwrap();
+    let write = |name: &str, text: &str| {
+        let path = directory.path().join(name);
+        std::fs::write(&path, text).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        path
+    };
+    let key = registry_platform_testing::access_token_test_key(jsonwebtoken::Algorithm::ES256);
+    write(
+        "jwks",
+        &registry_platform_testing::jwks_from_private_jwk(&key).to_string(),
+    );
+    write("audit-key", served_harness::AUDIT_KEY);
+    write("client-id", served_harness::USERNAME);
+    write("client-secret", served_harness::PASSWORD);
+    let address = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let runtime = write(
+        "runtime.yaml",
+        &json!({
+            "apiVersion": registry_adapter_core::ADAPTER_RUNTIME_API_VERSION,
+            "kind": registry_adapter_core::ADAPTER_RUNTIME_KIND,
+            "id": "host-owned-shutdown",
+            "secretProviders": {"file": {"root": directory.path()}},
+            "endpoints": [{
+                "endpoint": "events",
+                "baseUrl": "http://127.0.0.1:9",
+                "credential": {
+                    "type": "oauth2-client-credentials",
+                    "tokenEndpoint": "http://127.0.0.1:9/oauth/token",
+                    "clientIdRef": "secret:file/client-id",
+                    "clientSecretRef": "secret:file/client-secret",
+                    "scope": "recordsearch",
+                    "credentialPlacement": "form-body",
+                    "maximumCacheSeconds": 300,
+                    "assumedLifetimeSeconds": 600,
+                },
+            }],
+            "listener": {"bind": address.to_string()},
+            "oidc": {"issuers": {"primary": {
+                "issuer": served_harness::ISSUER,
+                "audience": served_harness::AUDIENCE,
+                "jwksSource": {"type": "static", "documentRef": "secret:file/jwks"},
+                "allowedClients": ["synthetic-client"],
+            }}},
+            "allowedPrivateCidrs": ["192.168.0.0/16"],
+            "audit": {
+                "hashKeyRef": "secret:file/audit-key",
+                "path": directory.path().join("audit.jsonl"),
+            },
+        })
+        .to_string(),
+    );
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let service = tokio::spawn(async move {
+        registry_adapter::serve::serve_from_path_until(
+            &opencrvs_project(),
+            None,
+            Some(&opencrvs_pack()),
+            &runtime,
+            registry_platform_config::DeclaredPosture {
+                posture: registry_platform_config::Posture::Production,
+                source: registry_platform_config::PostureSource::Default,
+            },
+            async {
+                stopped.await.ok();
+            },
+        )
+        .await
+    });
+    let client = registry_platform_httputil::reqwest_client();
+    let health = format!(
+        "http://{address}{}",
+        registry_platform_httputil::probe::HEALTH_PATH
+    );
+    let answered = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            if service.is_finished() {
+                break None;
+            }
+            if let Ok(response) = client.get(&health).send().await {
+                break Some(response.status().as_u16());
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .expect("the facade answers on its listener");
+    if answered.is_none() {
+        panic!("the facade stopped before serving: {:?}", service.await);
+    }
+    assert_eq!(answered, Some(200));
+    let payment = client
+        .get(format!("http://{address}/v1/payments/test/collections"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(payment.status().as_u16(), 404);
+
+    stop.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(20), service)
+        .await
+        .expect("the facade returns after its shutdown future resolves")
+        .expect("the facade task joins")
+        .expect("a requested stop is not a failure");
+    std::net::TcpListener::bind(address).expect("the listener address is free again");
 }
 
 #[test]

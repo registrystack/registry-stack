@@ -51,5 +51,6 @@ pub use runtime_config::{
 pub use server::{router, DiscoveryService, ServiceConfigError};
 #[cfg(feature = "server")]
 pub use startup::{
-    load_runtime, prepare, serve, PreparedDiscovery, MAXIMUM_LISTENER_BIND_CHARACTERS,
+    load_runtime, prepare, serve, serve_from_path_until, PreparedDiscovery,
+    MAXIMUM_LISTENER_BIND_CHARACTERS,
 };

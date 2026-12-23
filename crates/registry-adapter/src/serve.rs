@@ -777,6 +777,31 @@ pub async fn run(
             posture: registry_platform_config::Posture::Production,
             source: registry_platform_config::PostureSource::Default,
         },
+        shutdown_signal,
+    )
+    .await
+}
+
+/// Serve the record facade alone, as [`run_configured`] does without a payment
+/// configuration, until `shutdown` resolves. It installs no signal handler and
+/// takes no payment configuration, so it never serves a payment route.
+pub async fn serve_from_path_until(
+    project_directory: &std::path::Path,
+    profile_path: Option<&std::path::Path>,
+    pack_path: Option<&std::path::Path>,
+    runtime_path: &std::path::Path,
+    declared: registry_platform_config::DeclaredPosture,
+    shutdown: impl std::future::Future<Output = ()>,
+) -> Result<(), ServeError> {
+    run_facade(
+        project_directory,
+        profile_path,
+        pack_path,
+        runtime_path,
+        None,
+        &[],
+        declared,
+        || Ok(shutdown),
     )
     .await
 }
@@ -801,6 +826,7 @@ pub async fn run_configured(
                 payments,
                 payment_provider_pack,
                 declared,
+                shutdown_signal,
             )
             .await
         }
@@ -1499,7 +1525,10 @@ pub(crate) async fn missing_table_privileges(
         .collect())
 }
 
-async fn run_facade(
+/// `install` supplies the stop request once the configuration is checked and
+/// the audit journal is open, before any database work and the listeners.
+#[allow(clippy::too_many_arguments)]
+async fn run_facade<S>(
     project_directory: &std::path::Path,
     profile_path: Option<&std::path::Path>,
     pack_path: Option<&std::path::Path>,
@@ -1507,7 +1536,11 @@ async fn run_facade(
     payments_path: Option<&std::path::Path>,
     payment_provider_pack: &[std::path::PathBuf],
     declared: registry_platform_config::DeclaredPosture,
-) -> Result<(), ServeError> {
+    install: impl FnOnce() -> Result<S, ServeError>,
+) -> Result<(), ServeError>
+where
+    S: std::future::Future<Output = ()>,
+{
     let (runtime, payments, readiness_posture) =
         load_serve_configuration(runtime_path, payments_path, declared)?;
     let loaded = crate::engine::load::load_with_target_from_runtime(
@@ -1623,7 +1656,7 @@ async fn run_facade(
     // listener binds: a destination the writer cannot open refuses startup.
     let audit =
         FacadeAudit::open(&loaded.runtime, &loaded.resolver, loaded.posture.posture()).await?;
-    let shutdown = shutdown_signal()?;
+    let shutdown = install()?;
     let mut readiness_requirements = Requirements::none();
     let (store, payments_router) = match &database {
         Some(database) => {
