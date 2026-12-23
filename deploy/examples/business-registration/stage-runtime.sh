@@ -31,7 +31,8 @@ if [[ "$product" == --workspace ]]; then
   umask 077
   for entry in "$@"; do
     target="$workspace/${entry%%=*}"
-    install -d "$(dirname -- "$target")"
+    # Not `install -d`: GNU ignores the umask and leaves directories readable.
+    mkdir -p -- "$(dirname -- "$target")"
     cp -R -- "${entry#*=}" "$target"
   done
   exit 0
