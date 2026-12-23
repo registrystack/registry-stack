@@ -37,7 +37,7 @@ use registry_platform_yaml::{
     Expect, ForeignValue, FormatSpec, Invalid, LocalId, ProjectIdentity, Reader, RemovedKey,
     RetiredApiVersion, Severity,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -779,7 +779,7 @@ impl schemars::JsonSchema for Fields {
 }
 
 /// A member name a fields mapping writes.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 struct FieldName(String);
 
 impl<'de> Deserialize<'de> for FieldName {

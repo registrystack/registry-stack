@@ -17,6 +17,7 @@ mod draft;
 pub(crate) use draft::owner_pointer;
 pub(super) use draft::{Authoring, DRAFT_FORMAT};
 mod event;
+mod identity;
 pub(crate) mod installation_check;
 mod question;
 mod record_read;
@@ -233,6 +234,10 @@ struct Start {
     input: AuthoredMapping,
     /// Required role of the mapped workflow input.
     produces: LocalId,
+    /// The record that the event is about, with its version. An owner's
+    /// question needs it when no record read supplies one.
+    #[serde(default)]
+    subject: Option<identity::Identity>,
 }
 
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -576,7 +581,7 @@ impl CoordinatorService {
                 .suggest("Give the field in types and the field in the event of this start the same type and limits.")));
             }
         }
-        Ok(())
+        self.check_start_identity(start)
     }
 
     fn exits(&self, offer: &Offer) -> Result<Vec<String>> {
@@ -821,6 +826,63 @@ fn check_offices(installation: &packs::Installation) -> Result<()> {
                     )
                     .suggest("Add the office to workLists in dependencies.yaml or select a service for your offices."));
                 }
+            }
+        }
+    }
+    for (office, entry) in &installation.work_lists {
+        let refused = |path: String, reason: String, action: &str| {
+            CoordinatorError::new("coordinator.dependencies.office-fact", reason)
+                .at("dependencies.yaml", format!("/workLists/{office}/{path}"))
+                .suggest(action)
+        };
+        if let Some(questions) = &entry.questions {
+            // An answer never counts as an approval, so no policy serves both.
+            let decides = policies.iter().find(|(policy, (_, purpose, _))| {
+                policy[0] == questions.policy.as_str() && *purpose == question::Purpose::Approval
+            });
+            if let Some((_, (work, ..))) = decides {
+                return Err(refused(
+                    "questions/policy".into(),
+                    format!("{work} uses the policy {} for a decision. An answer to a question is not an approval.", questions.policy),
+                    "Name the general policy of this office with purpose answer.",
+                ));
+            }
+        }
+        for (index, fact) in entry.facts.iter().enumerate() {
+            let Some(source) = &fact.from else {
+                continue;
+            };
+            let Some(service) = installation.services.get(source.pack.as_str()) else {
+                return Err(refused(
+                    format!("facts/{index}/from/pack"),
+                    format!("No installed service has the alias {}.", source.pack),
+                    "Use an alias from releases.",
+                ));
+            };
+            let Some(schema) = service.types.get(&source.kind) else {
+                return Err(refused(
+                    format!("facts/{index}/from/type"),
+                    format!(
+                        "The service {} declares no type {}.",
+                        source.pack, source.kind
+                    ),
+                    "Use a type that this service declares.",
+                ));
+            };
+            let schema = schema.0.as_value();
+            let field = &source.field.0;
+            let required = schema["required"]
+                .as_array()
+                .is_some_and(|names| names.iter().any(|name| name == field));
+            if !required || schema["properties"][field]["type"] != "string" {
+                return Err(refused(
+                    format!("facts/{index}/from/field"),
+                    format!(
+                        "The type {} has no required text field {field}.",
+                        source.kind
+                    ),
+                    "Use a required text field of this type.",
+                ));
             }
         }
     }

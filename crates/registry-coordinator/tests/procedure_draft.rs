@@ -34,6 +34,8 @@ mod officer_decision;
 mod order;
 #[path = "procedure_draft/overdue_work.rs"]
 mod overdue_work;
+#[path = "procedure_draft/owner_question.rs"]
+mod owner_question;
 #[path = "procedure_draft/problems.rs"]
 mod problems;
 #[path = "procedure_draft/providers.rs"]
