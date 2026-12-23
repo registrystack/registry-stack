@@ -280,6 +280,10 @@ curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8105/ready
 Startup verifies the package against the activation record and refuses pending schema migrations, an unapplied package, or a mismatched `databaseId`.
 `/ready` returns `200` when PostgreSQL, schema version, and the audit destination are healthy, and unavailable otherwise because no booking proceeds without audit.
 
+On SIGTERM or Ctrl-C, `scheduling serve` accepts no new request, finishes the ones it is answering, and exits `0`.
+After 30 seconds it exits `1` with the remaining requests unanswered.
+Give your container or service manager a stop timeout above 30 seconds, because the defaults of Docker (10 seconds) and Kubernetes (30 seconds) are too short.
+
 ## Read the deployment
 
 Inspect activations and undelivered reminder intents:

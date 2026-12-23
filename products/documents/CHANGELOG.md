@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.61.0
+
 - BREAKING: a changed hook destination no longer refuses startup, so a
   deployment that relied on that refusal now serves. After a restart, check the
   startup log for `hooks.delivery.retained_blocked`, and restore the old
