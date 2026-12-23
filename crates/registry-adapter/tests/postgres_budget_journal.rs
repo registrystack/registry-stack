@@ -80,7 +80,10 @@ async fn an_over_bound_source_body_has_one_bounded_problem_and_complete_terminal
 #[tokio::test]
 async fn an_attempt_deadline_has_one_bounded_problem_and_complete_terminal_journal() {
     let upstream = UpstreamDouble::start();
-    upstream.delay_answers(Duration::from_millis(100));
+    // An attempt that ends before its connection is up is
+    // `upstream.connection`, not `upstream.timeout`. The deadline leaves time
+    // to connect, and the source holds every answer far past it.
+    upstream.delay_answers(Duration::from_secs(30));
     let canary = format!(r#"{{"canary":"{SOURCE_CANARY}"}}"#);
     upstream.respond_with(vec![
         Response::json(200, &canary),
@@ -91,7 +94,7 @@ async fn an_attempt_deadline_has_one_bounded_problem_and_complete_terminal_journ
     replace_pack_text(
         directory.path(),
         "    attemptTimeoutMilliseconds: 10000\n",
-        "    attemptTimeoutMilliseconds: 1\n",
+        "    attemptTimeoutMilliseconds: 1000\n",
     );
     let served = Served::start_with_project(&upstream.url(""), directory.path()).await;
     let token = served.token("records.read");
@@ -106,6 +109,18 @@ async fn an_attempt_deadline_has_one_bounded_problem_and_complete_terminal_journ
         "source.unavailable",
     )
     .await;
+
+    let attempts = served.journal_details("exchangeSent").await;
+    assert_eq!(attempts.len(), 2, "one redelivery: {attempts:?}");
+    for attempt in &attempts {
+        assert_eq!(attempt["class"], "upstream.timeout", "{attempt}");
+        assert_eq!(attempt["certainty"], "maybe-sent", "{attempt}");
+    }
+    assert_eq!(
+        upstream.request_count(),
+        2,
+        "every attempt reached the source before its deadline"
+    );
 }
 
 #[tokio::test]
