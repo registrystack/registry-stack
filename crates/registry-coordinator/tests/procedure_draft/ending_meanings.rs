@@ -508,3 +508,15 @@ fn a_later_refusal_adds_to_a_recorded_approval_and_an_appeal_replaces_a_refusal(
     assert_eq!(report["proposedMeanings"]["end-1"], "granted");
     assert_eq!(accepted(root, &edit, "end-1"), ["granted"]);
 }
+
+/// The proposals read the results of placed work. A withdrawal is not among
+/// them, so an answer that a withdrawal brings never looks like a closed one.
+#[test]
+fn a_draft_places_no_withdrawal_that_a_proposal_would_have_to_read() {
+    let temp = permits::installation();
+    let mut edit = permits::journey();
+    edit["placements"][0]["resultOf"] = json!("work-1");
+    let refused = plan(temp.path(), &edit, false);
+    let found = &refused["diagnostics"][0];
+    assert_eq!(found["path"], "/placements/0/resultOf", "{refused}");
+}
