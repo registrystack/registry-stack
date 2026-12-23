@@ -203,7 +203,7 @@ fn day_ten_example() -> Value {
     )
 }
 
-fn full_examples(expiry_office: &str) -> Vec<Value> {
+pub(super) fn full_examples(expiry_office: &str) -> Vec<Value> {
     vec![
         correct_twice_example(),
         day_ten_example(),
