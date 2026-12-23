@@ -1839,6 +1839,8 @@ async fn internal_store_index_prepared_and_adopted() {
         false,
     );
     let internal_idx = "registry_internal.registry_immediate_action_results_target_idx";
+    // The first Action adds an Action role for the profile that invokes it.
+    database.provision_policy_roles(next_pkg.registry()).await;
 
     let plan = plan_pkg(
         &database,

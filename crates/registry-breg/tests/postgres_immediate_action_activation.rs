@@ -380,15 +380,16 @@ async fn reviewed_activation_updates_immediate_action_policies_and_consumed_keys
     )
     .await;
     assert!(
-        action_package
+        !action_package
             .package
             .manifest()
             .migration_plan
             .statements
             .iter()
             .any(|statement| statement.sql.starts_with("CREATE POLICY ")),
-        "reviewed action-add activation must carry compiler-owned policy creates"
+        "a package cannot name the policy roles of the deployment that applies it"
     );
+    assert_eq!(action_policy_roles(&database).await, Vec::<String>::new());
     let active_action = apply_package(
         &database,
         &action_package.package,
@@ -398,6 +399,14 @@ async fn reviewed_activation_updates_immediate_action_policies_and_consumed_keys
     )
     .await;
     assert_exact_catalog(&database, &action_registry, &active_action).await;
+    let policy_roles = action_policy_roles(&database).await;
+    assert!(
+        !policy_roles.is_empty()
+            && policy_roles.iter().all(|role| {
+                registry_breg::postgres::is_derived_policy_role_name(&database.runtime_role, role)
+            }),
+        "activation installs the action policies for derived roles only: {policy_roles:?}"
+    );
     assert_eq!(
         action_result_indexes(&database).await.len(),
         2,
@@ -645,30 +654,24 @@ async fn recipient_added_successor_matches_fresh_install_and_refuses_consumed_ke
         .collect::<Vec<_>>();
     assert_eq!(
         statements.len(),
-        9,
-        "the recipient change rewrites exactly four grouped policies around one vocabulary change"
-    );
-    let installed_policy_ids = statements[5..].to_vec();
-    let dropped_policy_ids = installed_policy_ids
-        .iter()
-        .map(|id| format!("{id}.drop"))
-        .collect::<Vec<_>>();
-    assert_eq!(
-        statements[..4],
-        dropped_policy_ids,
-        "a recipient addition retires Action policies before replacing the check, then reinstalls them"
+        5,
+        "the recipient change drops exactly four grouped policies before one vocabulary change; \
+         activation installs them again for the roles of its deployment"
     );
     assert_eq!(
         statements[4],
         "entity.consent-decision.field.recipient.vocabulary"
     );
-    for (id, prefix) in installed_policy_ids.iter().zip([
+    for (id, prefix) in statements[..4].iter().zip([
         "entity.consent-decision.policy.registry_action_rls_insert_",
         "entity.consent-decision.policy.registry_action_rls_select_",
         "entity.person.policy.registry_action_link_rls_lock_update_",
         "entity.person.policy.registry_action_link_rls_select_",
     ]) {
-        assert!(id.starts_with(prefix), "unexpected grouped policy id {id}");
+        assert!(
+            id.starts_with(prefix) && id.ends_with(".drop"),
+            "unexpected grouped policy id {id}"
+        );
     }
     // The recipient widens the action contract, whose fingerprint the action
     // policies embed, so the rehearsal must reconcile policies as activation
@@ -1184,6 +1187,24 @@ async fn live_schema_fingerprint(database: &TestDatabase, registry: &CompiledReg
     .expect("live fingerprint computes");
     task.abort();
     fingerprint
+}
+
+/// The roles the installed action policies name.
+async fn action_policy_roles(database: &TestDatabase) -> Vec<String> {
+    database
+        .admin
+        .query(
+            "SELECT DISTINCT role::text
+               FROM pg_catalog.pg_policies, unnest(roles) AS role
+              WHERE policyname LIKE 'registry\\_action\\_%'
+              ORDER BY 1",
+            &[],
+        )
+        .await
+        .expect("the action policies are readable")
+        .into_iter()
+        .map(|row| row.get(0))
+        .collect()
 }
 
 async fn action_result_indexes(database: &TestDatabase) -> Vec<(String, String)> {

@@ -199,6 +199,7 @@ async fn a_successor_adds_reference_indexes_to_a_database_activated_without_them
         "reference:site",
         &[
             "entity.asset.index.by-owner.drop",
+            "registry.read-views.drop",
             "entity.asset.index.by-owner",
             "entity.asset.index.reference:site",
             "entity.asset.source-view",
@@ -215,6 +216,7 @@ async fn a_successor_adds_row_boundary_indexes_to_a_database_activated_without_t
         "row-boundary:code",
         &[
             "entity.asset.index.by-owner.drop",
+            "registry.read-views.drop",
             "entity.asset.index.by-owner",
             "entity.asset.index.row-boundary:code",
             "entity.asset.source-view",

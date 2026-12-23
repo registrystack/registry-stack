@@ -598,6 +598,7 @@ async fn fixture_journeys_accept_the_real_conditional_rule_refusals() {
     let suite = validate_fixture_journeys(FIELD_RULE_JOURNEY_SOURCE, &compiled)
         .expect("field rule journeys preflight");
     let database = TestDatabase::create(8).await;
+    database.provision_policy_roles(&compiled).await;
     let idp = MockIdp::start().await;
     let config_path = package.write_runtime_config(&database, &idp);
     let config =

@@ -333,7 +333,18 @@ impl TestDatabase {
         registry_breg::postgres::provision_policy_roles(&self.admin, &self.runtime_role, &required)
             .await
             .expect("test administrator can provision derived policy roles");
-        if registry.ddl().requires_postgis {
+        // The grant follows the PostGIS install, as `bregctl provision` orders
+        // them. Without the schema the product names PostGIS as missing.
+        let postgis: bool = self
+            .admin
+            .query_one(
+                "SELECT pg_catalog.to_regnamespace('registry_spatial_ext') IS NOT NULL",
+                &[],
+            )
+            .await
+            .expect("test administrator reads the schemas")
+            .get(0);
+        if registry.ddl().requires_postgis && postgis {
             registry_breg::postgres::grant_policy_roles_postgis_usage(&self.admin, &required)
                 .await
                 .expect("test administrator owns the PostGIS schema");
