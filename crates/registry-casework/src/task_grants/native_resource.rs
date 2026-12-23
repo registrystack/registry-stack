@@ -191,6 +191,7 @@ pub(super) async fn start_from_runtime(
         registry_breg::compile_project(&project, &[], registry_breg::CompileProfile::Production)
             .unwrap(),
     );
+    db.provision_policy_roles(&registry).await;
     let (migration, task) = db.connect_migration().await;
     install_compiled_schema(&migration, &registry, &db.runtime_role)
         .await
