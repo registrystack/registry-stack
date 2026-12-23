@@ -67,7 +67,7 @@ pub use registry_casework_core::{
     TaskApprovalRequest, TaskAssertionResponse, TaskAuthorizationMode, TaskGrantBounds,
     TaskGrantList, TaskGrantRevocation, TaskGrantStatus, TaskGrantStatusDetails, TaskGrantView,
     TaskPermission, TaskTemplatePreview, TaskTemplatePreviews, TeamRecord, WorkingDays,
-    WorkingDaysBefore, WorkingWeekday,
+    WorkingDaysBefore, WorkingWeekday, MAXIMUM_REVIEW_CONSTRAINT_TITLE_CHARS,
 };
 pub use registry_platform_httputil::client::BearerToken;
 pub use registry_review_client::{ReviewMutationErrorClass, ReviewProgressCode};
