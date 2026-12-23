@@ -235,6 +235,11 @@
               "x-registry-passthrough": "Normalized logical field schema and effective classification; compiler-owned metadata."
             }
           },
+          "inputSchema": {
+            "type": "object",
+            "description": "What a create of this Record type accepts, with the field rules a client can evaluate.",
+            "x-registry-foreign": "json-schema-2020-12"
+          },
           "readPaths": {
             "type": "object",
             "x-registry-passthrough": "Compiler-resolved read paths, separate from relationship edges."
@@ -413,6 +418,16 @@
               },
               "x-registry-passthrough": "Normalized compiled logical field metadata; its field type and schema are owned by the engine."
             }
+          },
+          "inputSchema": {
+            "type": "object",
+            "description": "What an immediate Action accepts, with its input rules. A Proposal Action has submissionSchema instead.",
+            "x-registry-foreign": "json-schema-2020-12"
+          },
+          "submissionSchema": {
+            "type": "object",
+            "description": "What Submit requires of a Proposal: its inputs, attachment slots and stated document types, with their rules.",
+            "x-registry-foreign": "json-schema-2020-12"
           },
           "execution": {
             "type": "object",

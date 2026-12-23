@@ -2298,6 +2298,22 @@ fn validate_action_display_text(action: &ActionSource, path: &str, errors: &mut 
                 errors,
             );
         }
+        for slot in &proposal.attachments {
+            let path = format!("{path}.execution.proposal.attachments[id={}]", slot.id);
+            validate_authored_text(
+                slot.label.as_deref(),
+                slot.description.as_deref(),
+                &path,
+                errors,
+            );
+            for document_type in slot.document_types.iter().flatten() {
+                validate_display_text(
+                    &document_type.label,
+                    &format!("{path}.documentTypes[id={}].label", document_type.id),
+                    errors,
+                );
+            }
+        }
     }
 }
 

@@ -2316,6 +2316,8 @@ impl PostgresRecordMutationService {
                     | MutationError::FormUndeclared
                     | MutationError::FormLimitReached
                     | MutationError::AttachmentRequired { .. }
+                    | MutationError::AttachmentNotAllowed { .. }
+                    | MutationError::AttachmentDocumentType { .. }
                     | MutationError::AttachmentVerificationPending { .. }
                     | MutationError::AttachmentVerificationRejected { .. }
                     | MutationError::AttachmentContentType

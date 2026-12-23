@@ -375,6 +375,10 @@ pub async fn upload(registry: &Registry, proposal: &registry_breg_client::BRegPr
     key: &registry_breg_client::BRegIdempotencyKey) -> bool {
     registry.upload_proposal_attachment(proposal, "slot", "application/pdf", b"value", key).await.is_ok()
 }
+pub async fn upload_typed(registry: &Registry, proposal: &registry_breg_client::BRegProposal,
+    key: &registry_breg_client::BRegIdempotencyKey) -> bool {
+    registry.upload_typed_proposal_attachment(proposal, "slot", Some("type"), "application/pdf", b"value", key).await.is_ok()
+}
 pub async fn delete(registry: &Registry, proposal: &registry_breg_client::BRegProposal,
     key: &registry_breg_client::BRegIdempotencyKey) -> bool {
     registry.delete_proposal_attachment(proposal, "slot", key).await.is_ok()
@@ -515,6 +519,7 @@ verdicts=(
   'refuses|invoke|a governed action target-condition read|disallowed method `registry_breg_client::BaseRegistryClient::action_target_conditions`'
   'refuses|invoke|a governed action invocation|disallowed method `registry_breg_client::BaseRegistryClient::invoke_action`'
   'refuses|attachments|an attachment upload|disallowed method `registry_breg_client::BaseRegistryClient::upload_proposal_attachment`'
+  'refuses|attachments|an attachment upload with a document type|disallowed method `registry_breg_client::BaseRegistryClient::upload_typed_proposal_attachment`'
   'refuses|attachments|an attachment removal|disallowed method `registry_breg_client::BaseRegistryClient::delete_proposal_attachment`'
   'refuses|ingestion|an ingestion run opened|disallowed method `registry_breg_client::BaseRegistryClient::create_ingestion_run`'
   'refuses|ingestion|an ingestion run opened with an access reason|disallowed method `registry_breg_client::BaseRegistryClient::create_ingestion_run_with_access_reason`'

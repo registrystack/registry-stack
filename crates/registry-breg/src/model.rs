@@ -125,10 +125,43 @@ pub enum CompiledGeneratedIdentifierStrategy {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledAttachmentSlot {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     pub required: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required_when: Option<registry_platform_predicate::PredicateExpr>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_when: Option<registry_platform_predicate::PredicateExpr>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub document_types: Vec<crate::contract::AttachmentDocumentTypeSource>,
     pub maximum_bytes: u32,
     pub content_types: Vec<String>,
     pub classification: Classification,
+}
+
+impl CompiledAttachmentSlot {
+    /// The authored conditions with their contract rule kinds.
+    pub fn rules(
+        &self,
+    ) -> impl Iterator<Item = (&'static str, &registry_platform_predicate::PredicateExpr)> {
+        [
+            ("required-when", self.required_when.as_ref()),
+            ("allowed-when", self.allowed_when.as_ref()),
+        ]
+        .into_iter()
+        .filter_map(|(kind, expr)| expr.map(|expr| (kind, expr)))
+    }
+
+    /// Whether the slot accepts this stated document type: one of its declared
+    /// types, or none when it declares none.
+    pub fn accepts_document_type(&self, document_type: Option<&str>) -> bool {
+        match document_type {
+            Some(id) => self.document_types.iter().any(|declared| declared.id == id),
+            None => self.document_types.is_empty(),
+        }
+    }
 }
 
 /// A record type's write-once file slot. The first file written to it is

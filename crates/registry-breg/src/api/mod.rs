@@ -1190,6 +1190,22 @@ async fn registry_metadata(
                     .is_some_and(|id| grant.readable_inputs.contains(id))
             });
         }
+        // The submission schema names every input and attachment slot, so it
+        // is served only to a reader that can read all of them.
+        if !action
+            .inputs
+            .iter()
+            .all(|input| grant.readable_inputs.contains(&input.id))
+            || !proposal
+                .attachments
+                .keys()
+                .all(|slot| grant.readable_attachments.contains(slot))
+        {
+            description
+                .as_object_mut()
+                .expect("Action description")
+                .remove("submissionSchema");
+        }
         // The subject input is named only to a reader that can read it.
         if !description["subject"]["input"]
             .as_str()
@@ -7530,6 +7546,12 @@ fn mutation_problem_response(error: MutationError) -> Response {
         MutationError::AttachmentLimitReached => fixed_problem(ProblemCode::AttachmentLimitReached),
         MutationError::AttachmentRequired { slot } => {
             attachment_slot_problem(ProblemCode::AttachmentRequired, &slot)
+        }
+        MutationError::AttachmentNotAllowed { slot } => {
+            attachment_slot_problem(ProblemCode::AttachmentNotAllowed, &slot)
+        }
+        MutationError::AttachmentDocumentType { slot } => {
+            attachment_slot_problem(ProblemCode::AttachmentDocumentType, &slot)
         }
         MutationError::AttachmentVerificationPending { slot } => {
             attachment_slot_problem(ProblemCode::AttachmentVerificationPending, &slot)

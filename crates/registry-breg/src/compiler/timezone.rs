@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 use crate::contract::FieldTypeSource;
 use crate::diagnostics::Diagnostic;
 use crate::model::{
-    CompiledActionInventory, CompiledEntity, CompiledQueryKind, CompiledRouteInventory,
-    CompiledStatisticalDataset,
+    CompiledActionExecution, CompiledActionInventory, CompiledEntity, CompiledQueryKind,
+    CompiledRouteInventory, CompiledStatisticalDataset,
 };
 
 const PATH: &str = "project.timezone";
@@ -71,6 +71,16 @@ fn today_sites(
         }
     }
     for action in &actions.actions {
+        if let CompiledActionExecution::Proposal { proposal } = &action.execution {
+            for (id, slot) in &proposal.attachments {
+                if slot.rules().any(|(_, expr)| expr.uses_today()) {
+                    sites.push(format!(
+                        "the Action `{}` attachment `{id}` condition (`today`)",
+                        action.id
+                    ));
+                }
+            }
+        }
         if action
             .handler
             .as_ref()

@@ -2693,10 +2693,12 @@ async fn proposal_metadata_roundtrips_exact_profile_inventory_and_document_requi
                 assert_eq!(action.attachments().len(), 1);
                 assert!(action.invoke_path().is_none());
                 assert!(!rendered.contains("private-file"));
+                assert!(action.submission_schema().is_none());
             } else {
                 assert_eq!(action.inputs().len(), 2);
                 assert_eq!(action.attachments().len(), 2);
                 assert!(action.invoke_path().is_some());
+                assert!(action.submission_schema().is_some());
             }
             let slot = action
                 .attachments()

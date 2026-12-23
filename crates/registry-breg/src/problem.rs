@@ -64,6 +64,8 @@ pub enum ProblemCode {
     ProposalFormUndeclared,
     ProposalFormLimitReached,
     AttachmentRequired,
+    AttachmentNotAllowed,
+    AttachmentDocumentType,
     AttachmentSlotWriteOnce,
     AttachmentTooLarge,
     AttachmentVerificationPending,
@@ -137,7 +139,9 @@ impl ProblemCode {
         Self::ActionRefused,
         Self::AttachmentContentType,
         Self::AttachmentDigestMismatch,
+        Self::AttachmentDocumentType,
         Self::AttachmentLimitReached,
+        Self::AttachmentNotAllowed,
         Self::AttachmentRequired,
         Self::AttachmentSlotWriteOnce,
         Self::AttachmentTooLarge,
@@ -217,7 +221,9 @@ impl ProblemCode {
         Self::ActionRefused,
         Self::AttachmentContentType,
         Self::AttachmentDigestMismatch,
+        Self::AttachmentDocumentType,
         Self::AttachmentLimitReached,
+        Self::AttachmentNotAllowed,
         Self::AttachmentRequired,
         Self::AttachmentSlotWriteOnce,
         Self::AttachmentTooLarge,
@@ -296,6 +302,8 @@ impl ProblemCode {
             Self::ProposalFormUndeclared => "proposal.form-undeclared",
             Self::ProposalFormLimitReached => "proposal.form-limit-reached",
             Self::AttachmentRequired => "attachment.required",
+            Self::AttachmentNotAllowed => "attachment.not-allowed",
+            Self::AttachmentDocumentType => "attachment.document-type",
             Self::AttachmentVerificationPending => "attachment.verification-pending",
             Self::AttachmentVerificationRejected => "attachment.verification-rejected",
             Self::AttachmentSlotWriteOnce => "attachment.slot-write-once",
@@ -420,6 +428,8 @@ impl ProblemCode {
             Self::ActionRefused
             | Self::AttachmentDigestMismatch
             | Self::AttachmentRequired
+            | Self::AttachmentNotAllowed
+            | Self::AttachmentDocumentType
             | Self::AttachmentVerificationRejected
             | Self::FieldRuleFailed
             | Self::StatisticalDatasetReleaseRefused => 422,
@@ -491,6 +501,8 @@ impl ProblemCode {
             Self::ProposalFormUndeclared => "The Action does not declare this additional form.",
             Self::ProposalFormLimitReached => "The submission has reached the entry limit for this form.",
             Self::AttachmentRequired => "The required attachment slot is empty.",
+            Self::AttachmentNotAllowed => "The attachment slot does not accept a file for the answers given. Remove the file before submitting.",
+            Self::AttachmentDocumentType => "The file does not state a document type that its attachment slot accepts. Upload it with one of the slot's document types, or with none when the slot declares none.",
             Self::AttachmentVerificationPending => "The attachment is awaiting verification. Refresh the Proposal before submitting.",
             Self::AttachmentVerificationRejected => "The attachment was rejected by verification. Replace or remove the file before submitting.",
             Self::AuthenticationRefused => "The bearer token or delivery signature was not accepted.",

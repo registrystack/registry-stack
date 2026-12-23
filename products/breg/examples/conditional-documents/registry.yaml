@@ -1,0 +1,163 @@
+apiVersion: id.registrystack.org/formats/breg/project/v1
+kind: BRegProject
+project:
+  id: conditional-documents
+  version: '1'
+  defaultLanguage: en
+  canonicalBaseIri: https://licences.example.test
+datasets:
+  licences: {}
+vocabularies:
+  nationality-status:
+    values: [national, foreign]
+recordTypes:
+  licence:
+    primaryDataset: licences
+    route: licences
+    mutationMode: mutable
+    fields:
+      - id: applicant-name
+        type: string
+        required: true
+        maximumLength: 160
+        classification: internal
+      - id: nationality-status
+        type: vocabulary-code
+        vocabulary: nationality-status
+        required: true
+        classification: internal
+      - id: permit-number
+        type: string
+        maximumLength: 40
+        classification: internal
+      - id: jurisdiction
+        type: string
+        required: true
+        maximumLength: 64
+        classification: internal
+actions:
+  apply-licence:
+    label: Apply for a licence
+    execution:
+      mode: proposal
+      proposal:
+        review:
+          type: none
+        application:
+          mode: manual
+        retention:
+          mode: operator-erase
+        attachments:
+          - id: proof-of-identity
+            label: Proof of identity
+            description: A clear scan of one document.
+            required: true
+            documentTypes:
+              - id: passport
+                label: Passport
+              - id: national-id
+                label: National ID card
+            maximumBytes: 4096
+            contentTypes: [text/plain]
+            classification: restricted
+          - id: birth-certificate
+            label: Birth certificate
+            requiredWhen:
+              field: proof-of-identity
+              equals: national-id
+            allowedWhen:
+              field: proof-of-identity
+              equals: national-id
+            maximumBytes: 4096
+            contentTypes: [text/plain]
+            classification: restricted
+          - id: residence-permit
+            label: Residence permit
+            requiredWhen:
+              field: nationality-status
+              equals: foreign
+            allowedWhen:
+              field: nationality-status
+              equals: foreign
+            maximumBytes: 4096
+            contentTypes: [text/plain]
+            classification: restricted
+    inputs:
+      - id: applicant-name
+        type: string
+        required: true
+        maximumLength: 160
+        classification: internal
+      - id: nationality-status
+        type: vocabulary-code
+        vocabulary: nationality-status
+        required: true
+        classification: internal
+      - id: permit-number
+        type: string
+        maximumLength: 40
+        classification: internal
+        requiredWhen:
+          field: nationality-status
+          equals: foreign
+        allowedWhen:
+          field: nationality-status
+          equals: foreign
+      - id: jurisdiction
+        type: string
+        required: true
+        maximumLength: 64
+        classification: internal
+    plan:
+      type: fixed
+      effects:
+        - id: licence
+          target:
+            recordType: licence
+          operation: create
+          set:
+            applicant-name:
+              fromInput: applicant-name
+            nationality-status:
+              fromInput: nationality-status
+            permit-number:
+              fromInput: permit-number
+            jurisdiction:
+              fromInput: jurisdiction
+accessProfiles:
+  clerk:
+    default: true
+    principalClaim: sub
+    requiredScopes: [proposal:manage]
+    requiredPurposes: [registry-administration]
+    permissions:
+      records:
+        - recordType: licence
+          operations: [get, list]
+          readableFields: [applicant-name, nationality-status, permit-number, jurisdiction]
+          rowBoundaries:
+            - field: jurisdiction
+              claim: jurisdiction
+              operator: equals
+      actions:
+        - action: apply-licence
+          operations: [start]
+          targets:
+            - recordType: licence
+              rowBoundaries:
+                - field: jurisdiction
+                  claim: jurisdiction
+                  operator: equals
+      proposals:
+        - action: apply-licence
+          operations: [get, list, edit, submit, revise, rebase, cancel, apply]
+          party: owner
+          readableInputs: [applicant-name, nationality-status, permit-number, jurisdiction]
+          readableAttachments: [proof-of-identity, birth-certificate, residence-permit]
+          writableAttachments: [proof-of-identity, birth-certificate, residence-permit]
+          targets:
+            - recordType: licence
+              rowBoundaries:
+                - field: jurisdiction
+                  claim: jurisdiction
+                  operator: equals

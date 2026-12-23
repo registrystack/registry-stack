@@ -622,6 +622,18 @@ fn action_integrity(
         ] {
             add_collisions(document, errors, code, &values);
         }
+        for (index, slot) in proposal.attachments.iter().enumerate() {
+            add_collisions(
+                document,
+                errors,
+                "breg.attachment.document-type-lookalike",
+                &indexed_ids(
+                    &format!("{base}/execution/proposal/attachments/{index}/documentTypes"),
+                    slot.document_types.as_deref().unwrap_or_default(),
+                    |item| &item.id,
+                ),
+            );
+        }
         if let Some(submit_guards) = &proposal.submit_guards {
             let identity = format!("{base}/execution/proposal/submitGuards/identity");
             add_collisions(
@@ -1179,6 +1191,35 @@ fn add_nested_display_warnings(
                 "Proposal hooks",
                 &values,
             );
+            let attachments = format!("{action_pointer}/execution/proposal/attachments");
+            let values = display_labels(
+                &attachments,
+                &proposal.attachments,
+                |slot| &slot.id,
+                |slot| slot.label.as_deref(),
+            );
+            add_duplicate_labels(
+                document,
+                warnings,
+                "breg.attachment.duplicate-label",
+                "attachment slots",
+                &values,
+            );
+            for (index, slot) in proposal.attachments.iter().enumerate() {
+                let values = display_labels(
+                    &format!("{attachments}/{index}/documentTypes"),
+                    slot.document_types.as_deref().unwrap_or_default(),
+                    |document_type| &document_type.id,
+                    |document_type| Some(document_type.label.as_str()),
+                );
+                add_duplicate_labels(
+                    document,
+                    warnings,
+                    "breg.attachment.document-type-duplicate-label",
+                    "document types of one attachment slot",
+                    &values,
+                );
+            }
             if let Some(submit_guards) = &proposal.submit_guards {
                 let values = display_labels(
                     &format!("{action_pointer}/execution/proposal/submitGuards/identity"),

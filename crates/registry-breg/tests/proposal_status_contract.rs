@@ -375,7 +375,11 @@ fn every_proposal_error_response_declares_its_problem_body() {
                     expected.extend([Code::PreconditionRequired, Code::ProposalRejected]);
                 }
                 if method == "patch" || id.starts_with("proposals.additions.") {
-                    expected.extend([Code::AttachmentContentType, Code::AttachmentTooLarge]);
+                    expected.extend([
+                        Code::AttachmentContentType,
+                        Code::AttachmentDocumentType,
+                        Code::AttachmentTooLarge,
+                    ]);
                     if method == "post" {
                         expected.insert(Code::AttachmentLimitReached);
                     }
@@ -384,6 +388,7 @@ fn every_proposal_error_response_declares_its_problem_body() {
                 }
                 if id == "proposals.submit" {
                     expected.extend([
+                        Code::AttachmentDocumentType,
                         Code::AttachmentRequired,
                         Code::AttachmentVerificationPending,
                         Code::AttachmentVerificationRejected,

@@ -687,3 +687,27 @@ invariants:
     refusal: "Any other difference refuses the adoption with the cause, and the transaction rolls back, so the claim and every definition stay as they were. A definition of these kinds that somebody changed holds the package's text again, and the report and the audit entry name it."
     negativeId: BREG-NEG-345
     negativeTest: {path: crates/registry-breg/tests/postgres_restored_definitions.rs, name: adoption_refuses_what_a_restore_does_not_change}
+  - id: BREG-SEC-346
+    state: enforced
+    targetWave: W5
+    threat: "Submit freezes a document the answers do not call for, so a registry keeps an identity document it must not ask for, or it freezes a submission without one they do call for."
+    enforcementPoint: "mutation/proposal.rs judges every slot's required and allowed condition over the draft's stored inputs and files, inside the Submit transaction, and the submit link uses the same judgement."
+    refusal: "Answer 422 attachment.not-allowed or attachment.required, name the slot, and freeze nothing. BReg does not delete the file."
+    negativeId: BREG-NEG-346
+    negativeTest: {path: crates/registry-breg/tests/support/proposal_conditional_documents.rs, name: submit_refuses_a_document_the_answers_no_longer_call_for_and_keeps_it}
+  - id: BREG-SEC-347
+    state: enforced
+    targetWave: W5
+    threat: "A file enters a slot without a document type the slot declares, so a condition or a reviewer reads a type nobody stated."
+    enforcementPoint: "Upload reads exactly one Registry-Document-Type header, only for a slot that declares types, and compares it with the declared ids before it stores the bytes. The type is part of the idempotency digest."
+    refusal: "Refuse with 422 attachment.document-type."
+    negativeId: BREG-NEG-347
+    negativeTest: {path: crates/registry-breg/tests/support/proposal_conditional_documents.rs, name: an_upload_states_exactly_one_type_its_slot_declares}
+  - id: BREG-SEC-348
+    state: enforced
+    targetWave: W5
+    threat: "The stored document type changes after a reviewer read it, and Apply commits the request under the other type."
+    enforcementPoint: "The submission manifest freezes the type with the file's digest, and Apply compares both with the stored row inside its transaction."
+    refusal: "Refuse Apply without changing a Record."
+    negativeId: BREG-NEG-348
+    negativeTest: {path: crates/registry-breg/tests/support/proposal_conditional_documents.rs, name: apply_refuses_a_file_whose_stored_type_is_not_the_submitted_one}

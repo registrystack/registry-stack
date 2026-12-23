@@ -4,8 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::contract::{
-    AttachmentSlotSource, RecordAttachmentSlotSource, MAX_ATTACHMENT_BYTES,
-    MAX_ATTACHMENT_CONTENT_TYPES, MAX_ATTACHMENT_SLOTS,
+    ActionInputSource, AttachmentSlotSource, RecordAttachmentSlotSource, MAX_ATTACHMENT_BYTES,
+    MAX_ATTACHMENT_CONTENT_TYPES, MAX_ATTACHMENT_DOCUMENT_TYPES, MAX_ATTACHMENT_SLOTS,
 };
 use crate::diagnostics::Diagnostic;
 use crate::logical_names::reserved_logical_name;
@@ -48,7 +48,12 @@ pub(crate) fn validate_additions(
     validate_slots(
         &[AttachmentSlotSource {
             id: slot.id.clone(),
+            label: None,
+            description: None,
             required: false,
+            required_when: None,
+            allowed_when: None,
+            document_types: None,
             maximum_bytes: slot.maximum_bytes,
             content_types: slot.content_types.clone(),
             classification: slot.classification,
@@ -72,6 +77,74 @@ pub(crate) fn validate_additions(
             "addition maximumCount must be between 1 and 32",
         ));
     }
+}
+
+/// Validates the document types of a Proposal's slots, and the conditions that
+/// decide when each slot needs or accepts a file. A condition reads the
+/// Action's inputs and the Proposal's other slots.
+pub(crate) fn validate_slot_rules(
+    slots: &[AttachmentSlotSource],
+    inputs: &[ActionInputSource],
+    base: &str,
+    errors: &mut Vec<Diagnostic>,
+) {
+    for slot in slots {
+        let path = format!("{base}[id={}]", slot.id);
+        let Some(types) = &slot.document_types else {
+            continue;
+        };
+        if !(1..=MAX_ATTACHMENT_DOCUMENT_TYPES).contains(&types.len()) {
+            errors.push(Diagnostic::error(
+                "breg.attachment.document-types-bounds-invalid",
+                format!("{path}.documentTypes"),
+                "documentTypes holds between one and sixteen document types; remove it from a slot that accepts any document",
+            ));
+        }
+        let mut ids = BTreeSet::new();
+        for document_type in types {
+            if !ids.insert(&document_type.id) {
+                errors.push(Diagnostic::error(
+                    "breg.attachment.document-type-duplicate",
+                    format!("{path}.documentTypes[id={}]", document_type.id),
+                    "document type ids must be unique within a slot",
+                ));
+            }
+        }
+    }
+    let catalog = crate::predicate::site::catalog_for_slots(slots, inputs);
+    let mut rules = Vec::new();
+    for slot in slots {
+        for (kind, expr) in [
+            ("requiredWhen", slot.required_when.as_ref()),
+            ("allowedWhen", slot.allowed_when.as_ref()),
+        ] {
+            let Some(expr) = expr else {
+                continue;
+            };
+            let rule_path = format!("{base}[id={}].{kind}", slot.id);
+            if slot.required {
+                errors.push(Diagnostic::error(
+                    "breg.field-rule.required-conflict",
+                    &rule_path,
+                    &format!(
+                        "attachment slot `{}` declares `required: true` and cannot also declare `{kind}`: remove `required: true` or `{kind}`",
+                        slot.id
+                    ),
+                ));
+            }
+            crate::predicate::site::check_proposal_slot_rule(expr, &catalog, &rule_path, errors);
+            rules.push((slot.id.as_str(), kind, expr));
+        }
+    }
+    let ids = slots.iter().map(|slot| slot.id.as_str()).collect();
+    crate::predicate::site::check_field_rule_cycles(
+        rules,
+        &ids,
+        |owner, kind| format!("{base}[id={owner}].{kind}"),
+        |owner| format!("{base}[id={owner}]"),
+        "attachment slot",
+        errors,
+    );
 }
 
 /// Validates a record type's slots. Each must also declare `writeOnce: true`,
@@ -200,7 +273,12 @@ pub(crate) fn compile_slots(
                 slot.id.clone(),
                 CompiledAttachmentSlot {
                     id: slot.id.clone(),
+                    label: slot.label.clone(),
+                    description: slot.description.clone(),
                     required: slot.required,
+                    required_when: slot.required_when.clone(),
+                    allowed_when: slot.allowed_when.clone(),
+                    document_types: slot.document_types.clone().unwrap_or_default(),
                     maximum_bytes: slot.maximum_bytes,
                     content_types: slot.content_types.clone(),
                     classification: slot.classification,

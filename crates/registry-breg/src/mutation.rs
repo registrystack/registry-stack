@@ -2994,6 +2994,13 @@ pub enum MutationError {
     FormLimitReached,
     #[error("the required attachment slot is empty")]
     AttachmentRequired { slot: String },
+    /// A file sits in a slot whose `allowedWhen` condition does not hold.
+    #[error("the attachment slot does not accept a file for this submission")]
+    AttachmentNotAllowed { slot: String },
+    /// A file states no document type its slot declares, or states one to a
+    /// slot that declares none.
+    #[error("the attachment does not state a document type its slot accepts")]
+    AttachmentDocumentType { slot: String },
     #[error("the attachment is awaiting verification")]
     AttachmentVerificationPending { slot: String },
     #[error("the attachment was rejected by verification")]
@@ -3158,6 +3165,8 @@ impl MutationError {
             | Self::FormUndeclared
             | Self::FormLimitReached
             | Self::AttachmentRequired { .. }
+            | Self::AttachmentNotAllowed { .. }
+            | Self::AttachmentDocumentType { .. }
             | Self::AttachmentVerificationPending { .. }
             | Self::AttachmentVerificationRejected { .. }
             | Self::AttachmentContentType

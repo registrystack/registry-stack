@@ -7,6 +7,8 @@ a synthetic population directory.
 [`required-attachment/`](required-attachment/README.md) adds a manual name
 correction whose Submit requires a supporting text file. It includes a
 reproducible OpenAPI document with the attachment problem responses.
+[`conditional-documents/`](conditional-documents/README.md) asks for a residence
+permit or a birth certificate only when the applicant's answers call for it.
 `reviewed-change/registry.yaml` adds one fixed-plan name correction to one Record
 type. It requires an external review authority and uses the omitted automatic
 application default. Its explicit profile grants record creation and reading,
@@ -50,6 +52,7 @@ From the repository root:
 
 ```sh
 cargo run --locked -p registry-bregctl -- check products/breg/examples/minimal
+cargo run --locked -p registry-bregctl -- check products/breg/examples/conditional-documents
 cargo run --locked -p registry-bregctl -- check products/breg/examples/reviewed-change
 cargo run --locked -p registry-bregctl -- check products/breg/examples/facility
 cargo run --locked -p registry-bregctl -- check products/breg/examples/future-activation --production

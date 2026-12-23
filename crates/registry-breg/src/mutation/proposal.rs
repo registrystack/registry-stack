@@ -318,19 +318,19 @@ fn validate_attachment_authority(
                 && grant.operations.contains(&operation)
         })
         .ok_or(MutationError::PreconditionFailed)?;
-    let (maximum_bytes, content_types) = if operation == ProposalOperation::Add {
+    let (maximum_bytes, content_types, typed_slot) = if operation == ProposalOperation::Add {
         let slot = proposal
             .additions
             .as_ref()
             .filter(|slot| slot.id == attachment.slot_id)
             .ok_or(MutationError::PreconditionFailed)?;
-        (slot.maximum_bytes, &slot.content_types)
+        (slot.maximum_bytes, &slot.content_types, None)
     } else {
         let slot = proposal
             .attachments
             .get(&attachment.slot_id)
             .ok_or(MutationError::PreconditionFailed)?;
-        (slot.maximum_bytes, &slot.content_types)
+        (slot.maximum_bytes, &slot.content_types, Some(slot))
     };
     if !grant.writable_attachments.contains(&attachment.slot_id) {
         return Err(MutationError::PreconditionFailed);
@@ -339,11 +339,18 @@ fn validate_attachment_authority(
         (Some(content_type), Some(bytes))
             if !bytes.is_empty()
                 && bytes.len() <= maximum_bytes as usize
-                && content_types.contains(content_type) =>
+                && content_types.contains(content_type)
+                && typed_slot.map_or(attachment.document_type.is_none(), |slot| {
+                    slot.accepts_document_type(attachment.document_type.as_deref())
+                }) =>
         {
             Ok(())
         }
-        (None, None) if operation == ProposalOperation::Edit => Ok(()),
+        (None, None)
+            if operation == ProposalOperation::Edit && attachment.document_type.is_none() =>
+        {
+            Ok(())
+        }
         _ => Err(MutationError::InvalidRequest),
     }
 }
@@ -1091,6 +1098,14 @@ impl MutationTransaction {
                 "contentType":attachment.content_type,"sha256":attachment.sha256(),
                 "byteSize":attachment.bytes.as_ref().map(Vec::len)})),
         });
+        // Bound only when stated, so every other upload keeps its request digest.
+        if let Some(document_type) = input
+            .attachment
+            .as_ref()
+            .and_then(|attachment| attachment.document_type.as_ref())
+        {
+            canonical_request["attachment"]["documentType"] = json!(document_type);
+        }
         if let Some(form) = &input.form {
             route = format!(
                 "/v1/proposals/{}/additional-forms/{}",
@@ -2369,10 +2384,14 @@ impl MutationTransaction {
                                 .await?;
                             let attachments = crate::attachment_store::submission_manifest(
                                 tx,
-                                &action.id,
                                 id,
                                 document.header.submission_version,
-                                &policy.attachments,
+                                crate::attachment_store::SubmissionFacts {
+                                    registry,
+                                    action,
+                                    inputs: values,
+                                    now: trusted_now,
+                                },
                             )
                             .await?;
 
@@ -2771,6 +2790,7 @@ impl MutationTransaction {
                                         document.header.submission_version,
                                         &attachment.slot_id,
                                         content_type,
+                                        attachment.document_type.as_deref(),
                                         bytes,
                                         &actor,
                                         stated_actor.as_deref(),
@@ -3252,6 +3272,7 @@ impl MutationTransaction {
                     &document,
                     input.claims,
                     input.authority,
+                    input.correlation.request_instant(),
                 )
                 .await?
             }
@@ -5477,8 +5498,9 @@ impl MutationTransaction {
         document: &ProposalDocument,
         claims: Option<&crate::api::VerifiedRequestClaims>,
         current: &ProposalAuthority,
+        now: time::OffsetDateTime,
     ) -> Result<Value, MutationError> {
-        self.proposal_public_projection(guarded, registry, document, claims, current)
+        self.proposal_public_projection(guarded, registry, document, claims, current, now)
             .await
             .map(|(value, _)| value)
     }
@@ -5490,6 +5512,7 @@ impl MutationTransaction {
         document: &ProposalDocument,
         claims: Option<&crate::api::VerifiedRequestClaims>,
         current: &ProposalAuthority,
+        now: time::OffsetDateTime,
     ) -> Result<(Value, Option<Side>), MutationError> {
         let action = proposal_action(registry, &document.action_id)?;
         // The revision the Proposal answers to under the active package: a
@@ -5691,25 +5714,34 @@ impl MutationTransaction {
             },
             _ => false,
         };
-        let attachment_refusal = if document.header.state == "draft"
-            && document.blocked_reason.is_none()
-            && document.action_revision == action.definition_revision
-        {
-            let CompiledActionExecution::Proposal { proposal } = &action.execution else {
-                return Err(MutationError::Unavailable);
-            };
+        let draft_inputs = document.input.as_ref().filter(|_| {
+            document.header.state == "draft"
+                && document.blocked_reason.is_none()
+                && document.action_revision == action.definition_revision
+        });
+        let attachment_refusal = if let Some(inputs) = draft_inputs {
             match crate::attachment_store::submission_manifest(
                 guarded.transaction(),
-                &document.action_id,
                 document.proposal_id,
                 document.header.submission_version,
-                &proposal.attachments,
+                crate::attachment_store::SubmissionFacts {
+                    registry,
+                    action,
+                    inputs,
+                    now,
+                },
             )
             .await
             {
                 Ok(_) => None,
                 Err(MutationError::AttachmentRequired { .. }) => {
                     Some(LinkRefusal::AttachmentRequired)
+                }
+                Err(MutationError::AttachmentNotAllowed { .. }) => {
+                    Some(LinkRefusal::AttachmentNotAllowed)
+                }
+                Err(MutationError::AttachmentDocumentType { .. }) => {
+                    Some(LinkRefusal::AttachmentDocumentType)
                 }
                 Err(MutationError::AttachmentVerificationPending { .. }) => {
                     Some(LinkRefusal::AttachmentPending)
@@ -6009,11 +6041,15 @@ impl MutationTransaction {
                 let path = format!("/v1/proposals/{}/attachments/{id}", document.proposal_id);
                 let mut descriptor = json!({"id":id,"required":slot.required,"maximumBytes":slot.maximum_bytes,
                     "contentTypes":slot.content_types,"classification":slot.classification,"links":{}});
+                crate::artifacts::describe_attachment_slot(&mut descriptor, slot);
                 if readable {
                     if let Some(metadata) = metadata.get(id) {
                         descriptor["value"] = json!({"submissionVersion":document.header.submission_version,
                             "sha256":metadata.sha256,"byteSize":metadata.byte_size,"contentType":metadata.content_type,
                             "uploadedAt":metadata.uploaded_at,"verificationStatus":metadata.verification_status});
+                        if let Some(document_type) = &metadata.document_type {
+                            descriptor["value"]["documentType"] = json!(document_type);
+                        }
                         if metadata.verification_status.permits_content() {
                             descriptor["links"]["download"] = json!({"method":"GET","path":format!("{path}?submissionVersion={}",document.header.submission_version),
                                 "accessProfile":current.common.access_profile(),"operation":"download",

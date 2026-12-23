@@ -236,7 +236,48 @@
           ],
           "type": "fixed"
         },
-        "revision": "sha256:50148480ed74a0609df9d7a66a542007522705cfb17b1dd41181721f36f31d75"
+        "revision": "sha256:50148480ed74a0609df9d7a66a542007522705cfb17b1dd41181721f36f31d75",
+        "submissionSchema": {
+          "$id": "urn:breg:action:register-entry:submission",
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "additionalProperties": false,
+          "properties": {
+            "attachments": {
+              "additionalProperties": false,
+              "properties": {},
+              "required": [],
+              "type": "object"
+            },
+            "input": {
+              "additionalProperties": false,
+              "properties": {
+                "active": {
+                  "type": "boolean"
+                },
+                "code": {
+                  "maxLength": 80,
+                  "minLength": 0,
+                  "type": "string"
+                },
+                "recordedOn": {
+                  "format": "date",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "code",
+                "active",
+                "recordedOn"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "input",
+            "attachments"
+          ],
+          "type": "object"
+        }
       }
     ],
     "routes": [

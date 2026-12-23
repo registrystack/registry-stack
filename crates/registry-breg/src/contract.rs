@@ -3165,6 +3165,7 @@ pub const MAX_MIRRORED_REVIEW_ASKS: usize = 50;
 /// Bounds both database content and optional external storage operations.
 pub const MAX_ATTACHMENT_BYTES: u32 = 16 * 1024 * 1024;
 pub const MAX_ATTACHMENT_CONTENT_TYPES: usize = 16;
+pub const MAX_ATTACHMENT_DOCUMENT_TYPES: usize = 16;
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -3173,7 +3174,31 @@ pub struct AttachmentSlotSource {
     #[serde(deserialize_with = "local_id")]
     #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::LocalId"))]
     pub id: String,
+    /// The name an applicant sees for this file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// Help text shown beside the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Submit always needs this file.
+    #[serde(default)]
     pub required: bool,
+    /// Predicate over the Action's inputs and the Proposal's other slots that
+    /// makes this file required at Submit when true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required_when: Option<registry_platform_predicate::PredicateExpr>,
+    /// Predicate over the Action's inputs and the Proposal's other slots that
+    /// restricts when Submit accepts a file in this slot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allowed_when: Option<registry_platform_predicate::PredicateExpr>,
+    /// The documents this slot accepts. An upload states one of them. It is the
+    /// applicant's statement, which a reviewer confirms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(extend("minItems" = 1, "maxItems" = MAX_ATTACHMENT_DOCUMENT_TYPES))
+    )]
+    pub document_types: Option<Vec<AttachmentDocumentTypeSource>>,
     #[serde(deserialize_with = "bounded_u32::<_, 1, MAX_ATTACHMENT_BYTES>")]
     #[cfg_attr(
         feature = "schema",
@@ -3182,6 +3207,17 @@ pub struct AttachmentSlotSource {
     pub maximum_bytes: u32,
     pub content_types: Vec<String>,
     pub classification: Classification,
+}
+
+/// One document an attachment slot accepts.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct AttachmentDocumentTypeSource {
+    #[serde(deserialize_with = "local_id")]
+    #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::LocalId"))]
+    pub id: String,
+    pub label: String,
 }
 
 /// Supporting files added to the current submission while its review is open.
