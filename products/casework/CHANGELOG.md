@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.61.0
+
 - The work list no longer closes when a source is slow or hides a case.
   `GET /v1/review-tasks` by due date or subject, the delegated list, and
   holdings read the source in groups of five, two at once. When

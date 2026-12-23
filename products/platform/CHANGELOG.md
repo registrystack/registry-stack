@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.61.0
+
 - The `list_my_review_tasks` tool of `registry-mcp` now tells an assistant to
   follow `nextCursor` until none is returned. Before, its description did not
   say that more review tasks can follow the first page.
@@ -45,6 +47,10 @@
   under the prefix gets a new name when its content changes, and that the
   page host answers a missing file with `404`. Browsers keep these files for
   up to a year, also after you remove the key.
+- `stage-runtime.sh` in the business-registration example now keeps the staged
+  `secrets` folder private to its owner. Before, other accounts on the machine
+  could list the file names in it, but not read the files. For a deployment
+  staged earlier, run `chmod 700` on that folder.
 - In the business-registration Compose example, Session waits until PostgreSQL
   is healthy. Before, Session could start first and stop when the whole host
   started at once, as in a restore. If you copied the example, add

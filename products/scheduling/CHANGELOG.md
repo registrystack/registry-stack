@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.61.0
+
 - `scheduling serve` now stops cleanly on SIGTERM or Ctrl-C: it accepts no new
   request, finishes the ones it is answering, and exits `0`. A stop now takes as
   long as those requests, up to 30 seconds. After that it exits `1` with
