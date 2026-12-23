@@ -1,14 +1,16 @@
 # SPDX-License-Identifier: Apache-2.0
 
+import json
 import tempfile
 import unittest
+from contextlib import nullcontext
 from pathlib import Path
 from subprocess import CompletedProcess
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import production_compact as production
-from bench import PRODUCTS, PreparedService
+from bench import PRODUCTS, PreparedService, launches
 
 
 class ProductionCompact(unittest.TestCase):
@@ -19,20 +21,20 @@ class ProductionCompact(unittest.TestCase):
                 name: SimpleNamespace(config=Path(f"/{name}/runtime.yaml"))
                 for name in PRODUCTS
             },
+            posture="production",
         )
 
     def test_neither_layout_asks_for_development(self):
         for layout, count in (("compact", 1), ("standalone", 5)):
-            commands = production.commands(Path("/bins"), self.fixtures, layout)
+            commands = launches(Path("/bins"), self.fixtures, layout)
             self.assertEqual(len(commands), count)
             for command in commands:
                 self.assertNotIn("--development", command)
                 self.assertNotIn("--posture", command)
                 self.assertNotIn("development", command)
 
-    def test_every_product_has_an_anonymous_call_and_a_refused_setting(self):
+    def test_every_product_has_an_anonymous_call(self):
         self.assertEqual(set(production.PROTECTED), set(PRODUCTS))
-        self.assertEqual(set(production.DEVELOPMENT_ONLY), set(PRODUCTS))
 
     def test_a_refusal_must_name_the_product_and_the_setting(self):
         text = "registry-compact stopped: casework: the.code\n  next line\n"
@@ -51,31 +53,43 @@ class ProductionCompact(unittest.TestCase):
                     CompletedProcess([], code, out, err), "casework", "the.code"
                 )
 
-    def test_a_refused_setting_leaves_the_runtime_file_as_it_was(self):
+    def test_each_product_is_refused_once_and_its_input_restored(self):
         with tempfile.TemporaryDirectory() as folder:
-            config = Path(folder) / "runtime.yaml"
-            original = b"audit: {path: /audit}  # reviewed\n"
-            config.write_bytes(original)
-            config.chmod(0o400)
-            seen = []
+            original = b"database: {transport: verified-tls}  # reviewed\n"
+            prepared = {}
+            for name in PRODUCTS:
+                config = Path(folder) / name
+                config.write_bytes(original)
+                prepared[name] = SimpleNamespace(config=config)
+            command = ["host", *(fixture.config for fixture in prepared.values())]
+            local = SimpleNamespace(config=Path("/local/runtime.yaml"))
+            refused = {}
 
-            def host(*_, **__):
-                seen.append(config.read_text())
-                return CompletedProcess([], 0, "", "")
+            def start(started, _, product, code):
+                changed = [
+                    name
+                    for name, fixture in prepared.items()
+                    if fixture.config.read_bytes() != original
+                ]
+                refused[product] = (code, changed, local.config in started)
 
-            code = "platform.posture.generated-audit-key"
-            settings = {"evidence": (code, "audit", "hashKeyCustody", "generated")}
             with (
-                patch.object(production, "DEVELOPMENT_ONLY", settings),
-                patch("production_compact.subprocess.run", side_effect=host),
-                self.assertRaises(RuntimeError),
+                patch.object(production, "start_refused", start),
+                patch.object(
+                    production, "evidence_fixture", lambda *_: nullcontext(local)
+                ),
             ):
                 production.refuse_development_settings(
-                    ["host"], {"evidence": SimpleNamespace(config=config)}
+                    command, prepared, Path(folder), Path("/bins")
                 )
-            self.assertIn("hashKeyCustody: generated", seen[0])
-            self.assertEqual(config.read_bytes(), original)
-            self.assertEqual(config.stat().st_mode & 0o777, 0o400)
+            self.assertEqual(set(refused), set(PRODUCTS))
+            self.assertEqual(
+                refused.pop("evidence"), (production.LOCAL_PACKAGE, [], True)
+            )
+            for name, seen in refused.items():
+                self.assertEqual(seen, (production.PLAINTEXT, [name], False))
+            for fixture in prepared.values():
+                self.assertEqual(fixture.config.read_bytes(), original)
 
     def test_an_outage_must_not_produce_an_answer(self):
         production.check_outage(503, b'{"code":"evidence.unavailable"}')
@@ -86,6 +100,42 @@ class ProductionCompact(unittest.TestCase):
         ):
             with self.assertRaises(RuntimeError):
                 production.check_outage(status, raw)
+
+    def test_the_log_must_name_evidence_and_its_signer(self):
+        fields = {"product": "evidence", "reason": "runtime signing failed"}
+        ready = json.dumps({"level": "INFO", "fields": {"message": "listening"}})
+
+        def line(level="WARN", **changes):
+            return json.dumps({"level": level, "fields": fields | changes})
+
+        production.check_reported(f"{ready}\nplain text\n{line()}\n")
+        for log in (
+            "",
+            "evidence: runtime signing failed",
+            line("INFO"),
+            line(product="breg"),
+            line(reason="database"),
+        ):
+            with self.subTest(log=log), self.assertRaises(RuntimeError):
+                production.check_reported(log)
+
+    def test_evidence_must_not_serve_while_its_signer_is_absent(self):
+        prepared = {name: Mock() for name in PRODUCTS}
+        with (
+            patch.object(production, "wait_ready") as wait,
+            patch.object(production, "check_peers"),
+            patch.object(production, "check_reported"),
+            patch.object(production, "check"),
+            patch.object(production, "probe", return_value=False) as ready,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "answered"):
+                production.start_without_signer([], prepared, Mock())
+            prepared["evidence"].request.side_effect = ConnectionRefusedError
+            production.start_without_signer([], prepared, Mock())
+            self.assertNotIn("evidence", wait.call_args.args[1])
+            ready.return_value = True
+            with self.assertRaisesRegex(RuntimeError, "ready"):
+                production.start_without_signer([], prepared, Mock())
 
     def test_every_journal_has_records_without_protected_values(self):
         good = {"breg": '{"a":1}\n', "evidence": '{"b":2}\n{"c":3}\n'}
