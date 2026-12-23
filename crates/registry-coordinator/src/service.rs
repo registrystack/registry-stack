@@ -76,8 +76,9 @@ pub async fn serve_from_path_until(
         .await
 }
 
-/// The runtime configuration and packages one start serves. They are read
-/// once, so what a caller inspected here is what [`Self::serve_until`] runs.
+/// The runtime configuration and packages one start serves. Neither is read again
+/// after [`Self::load`], so what a caller inspected here is what
+/// [`Self::serve_until`] runs.
 pub struct StartupInputs {
     declared: registry_platform_config::DeclaredPosture,
     runtime: RuntimeConfig,
