@@ -15,7 +15,7 @@ instructions as submitted context, and the answers to choose from as
 Copy this project and change what is yours:
 
 - the labels of the policy, stage, queue, team and outcomes. Keep the part of
-  an outcome label that says who reads the public reason;
+  an outcome label that says a reason can be read outside the office;
 - the facts and their titles in `schemas/office-question.schema.json`;
 - the retention days, and clocks if you add them;
 - the staffing: access profiles, queue, team, and the number of approvals;
@@ -24,8 +24,10 @@ Copy this project and change what is yours:
 Keep these, because Registry Coordinator reads them:
 
 - the outcomes `done` and `could-not-do`. `done` needs a result and allows a
-  public reason. `could-not-do` needs a public reason. A private reason is
-  optional for both, and never leaves Casework;
+  public reason. `could-not-do` needs a public reason. The office that runs
+  the procedure reads the public reason, and so does anyone to whom the
+  procedure shows it. A private reason is optional for both, and never leaves
+  Casework;
 - the one result field `result`, as text;
 - `instructions` in the display schema, and no required field there.
 
