@@ -24,12 +24,19 @@
   logs each one. A changed `attemptTimeoutMilliseconds` or `maximumAttempts`
   applies to later events and blocks nothing. Events captured by v0.60.0 are
   read the same way (#3420).
+  Startup still refuses while a hook in the package names a destination that the
+  runtime file lacks. Change or remove that hook before you remove its
+  destination.
+  To go back, restore the pre-upgrade database: v0.60.0 refuses to start on one
+  that retains a blocked delivery, or one captured with another timeout or
+  attempt count.
 - BREAKING: `audit.retentionDays` (1 to 36500) is now required whenever
   `audit.destination` is `file` (or omitted).
 
 - BREAKING: `Idempotency-Key` now accepts 1 to 256 visible ASCII bytes
   (`0x21..=0x7e`), rejects duplicate headers, and answers `400
-  idempotency.key-invalid`.
+  idempotency.key-invalid`. v0.60.0 answered `request.invalid` for a missing or
+  malformed key. Update clients that match that code.
 - BREAKING: List routes now refuse `limit=0` and `limit > 200` with `400
   request.limit-out-of-range` instead of clamping silently.
 
