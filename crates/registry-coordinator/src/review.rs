@@ -10,6 +10,7 @@ use crate::event_trigger::IngressKeys;
 use registry_casework_client::{
     submission_digest, CaseworkAuth, CaseworkClient, CaseworkClientError, CaseworkProblemCode,
     ReviewCancelRequest, ReviewCreateRequest, ReviewRequestAccepted, ReviewResultResponse,
+    ReviewValidationReason,
 };
 use registry_platform_httputil::client::{PrivateKeyJwt, RetryAfter, TokenProvider};
 use serde::Deserialize;
@@ -293,9 +294,9 @@ fn own_work_refusal(
     match code {
         // A Casework from before `work` refuses exactly this member.
         CaseworkProblemCode::RequestUnprocessable
-            if validation
-                .as_ref()
-                .is_some_and(|refused| refused.path == "$.work") =>
+            if validation.as_ref().is_some_and(|refused| {
+                refused.path == "$.work" && refused.reason == ReviewValidationReason::SchemaMismatch
+            }) =>
         {
             Some(CASEWORK_TOO_OLD)
         }
