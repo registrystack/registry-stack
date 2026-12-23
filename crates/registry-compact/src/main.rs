@@ -4,11 +4,13 @@
 //! trades isolation for memory. Under production, the default, every product
 //! refuses what its own server refuses.
 mod instance;
+mod log;
 mod packages;
+mod process;
 mod refusal;
 mod supervisor;
 
-use packages::{Member, Verified};
+use packages::{Audit, Member, Verified};
 use registry_platform_config::{sha256_uri, DeclaredPosture};
 use serde_json::{json, Value};
 use std::{
@@ -21,13 +23,25 @@ use std::{
     time::Duration,
 };
 use supervisor::{drain_bound, supervise, Restarts, Stop};
-use tokio::sync::mpsc;
+use tokio::sync::oneshot;
 use tracing_subscriber::{
-    filter::{LevelFilter, Targets},
+    filter::{dynamic_filter_fn, LevelFilter, Targets},
+    layer::Context,
     prelude::*,
+    Layer,
 };
 
-const PRODUCTS: [&str; 5] = ["breg", "casework", "coordinator", "messaging", "evidence"];
+const PRODUCTS: [&str; 9] = [
+    "breg",
+    "casework",
+    "coordinator",
+    "messaging",
+    "evidence",
+    "scheduling",
+    "documents",
+    "discovery",
+    "adapter",
+];
 type Status = Result<(), &'static str>;
 
 #[derive(Default)]
@@ -87,6 +101,7 @@ struct Placement {
     declaration: String,
     functions: Vec<String>,
     workflows: Vec<PathBuf>,
+    processes: BTreeMap<&'static str, process::Placed>,
 }
 
 fn assignments(
@@ -100,6 +115,7 @@ fn assignments(
     }
     let mut only = BTreeSet::new();
     let mut overrides = BTreeMap::new();
+    let mut processes = BTreeMap::new();
     let mut external_functions = false;
     let mut workspace = None;
     while let Some(flag) = args.next() {
@@ -114,6 +130,21 @@ fn assignments(
                 let path = PathBuf::from(args.next().ok_or("missing runtime file")?);
                 if !path.is_absolute() || overrides.insert(name, path).is_some() {
                     return Err("expected one absolute runtime file per product");
+                }
+            }
+            "--process" => {
+                let name = args.next().ok_or("missing service")?;
+                let service = process::service(&name)
+                    .ok_or("this service cannot run as a process of this host")?;
+                let placed = process::Placed {
+                    binary: args.next().ok_or("missing service binary")?.into(),
+                    runtime: args.next().ok_or("missing service runtime file")?.into(),
+                };
+                if !placed.binary.is_absolute()
+                    || !placed.runtime.is_absolute()
+                    || processes.insert(service.name, placed).is_some()
+                {
+                    return Err("expected one absolute binary and runtime file per service");
                 }
             }
             "--workspace-root" if workspace.is_none() => {
@@ -149,6 +180,9 @@ fn assignments(
     for project in service.products {
         let name = project.product;
         if filter && !only.contains(name) {
+            continue;
+        }
+        if !PRODUCTS.contains(&name) && processes.contains_key(name) {
             continue;
         }
         if !PRODUCTS.contains(&name) {
@@ -191,27 +225,30 @@ fn assignments(
     if members.is_empty() {
         return Err("no products selected");
     }
+    if processes.keys().any(|name| members.contains_key(name)) {
+        return Err("a product already runs in the shared process, select the others with --only");
+    }
     Ok(Placement {
         runtimes: members,
         projects,
         declaration,
         functions,
         workflows,
+        processes,
     })
 }
 
-// In this laboratory the prepared files are private and fixed for the run.
+// The operator prepares these files and keeps them unchanged while the host runs.
 // Check the native definitions, since service project names may be aliases.
 fn verify_coordinator(
     path: &Path,
     workflows: &[PathBuf],
     posture: DeclaredPosture,
 ) -> Result<Verified, String> {
-    use registry_coordinator::{definition::Definition, deployment, runtime::RuntimeConfig};
-    let runtime =
-        RuntimeConfig::load_with_posture(path, posture).map_err(|error| error.to_string())?;
-    let deployment = deployment::config(&runtime).map_err(|error| error.to_string())?;
-    let prepared = deployment::load_workflows(deployment).map_err(|error| error.to_string())?;
+    use registry_coordinator::{definition::Definition, service::StartupInputs};
+    let inputs = StartupInputs::load(path, posture).map_err(|error| error.to_string())?;
+    let deployment = inputs.deployment().map_err(|error| error.to_string())?;
+    let prepared = inputs.workflows();
     let mismatch = "workflows differ from service.yaml";
     if workflows.len() != prepared.len() {
         return Err(mismatch.to_owned());
@@ -230,26 +267,25 @@ fn verify_coordinator(
             return Err(mismatch.to_owned());
         }
     }
-    prepared
-        .validate(&runtime)
-        .map_err(|error| error.to_string())?;
     Ok(Verified {
         package: prepared.digest().to_owned(),
         listeners: std::iter::once(deployment.listener.bind.socket_addr())
             .chain(
                 deployment
                     .metrics_listener
+                    .as_ref()
                     .map(|metrics| metrics.bind.socket_addr()),
             )
             .collect(),
-        audit: Some(deployment.audit_path.clone()),
-        stop_within: COORDINATOR_STOP,
+        audit: Audit::File(deployment.audit_path.clone()),
+        stop_within: Some(COORDINATOR_STOP),
         log_level: LevelFilter::INFO,
-        member: Member::FromPath(path.to_owned()),
+        member: Member::Coordinator(Box::new(inputs)),
     })
 }
 
-/// One attempt of ten seconds and the five its lease grants to record it.
+/// Its own limit: one attempt of ten seconds and the five its lease grants to
+/// record it.
 const COORDINATOR_STOP: Duration = Duration::from_secs(15);
 
 // Only the permit example has a local Functions adapter. Other hosts may
@@ -276,6 +312,15 @@ struct Checked {
     runtime_digest: String,
 }
 
+/// Which file this is and when it last changed.
+fn identity(path: &Path) -> Result<impl PartialEq, String> {
+    let info = path
+        .metadata()
+        .map_err(|error| format!("cannot read its runtime.yaml: {error}"))?;
+    let changed = (info.ctime(), info.ctime_nsec());
+    Ok((info.dev(), info.ino(), info.size(), changed))
+}
+
 /// Verify one selected product. The first start and every restart go through
 /// here, so a package that no longer matches its project never serves.
 fn check(
@@ -284,6 +329,9 @@ fn check(
     posture: DeclaredPosture,
 ) -> Result<Checked, String> {
     let path = &placement.runtimes[name];
+    // The product reads the file itself. Unchanged in between, it read the
+    // bytes this digest names.
+    let before = identity(path)?;
     let runtime_digest = std::fs::read(path)
         .map(|bytes| sha256_uri(&bytes))
         .map_err(|error| format!("cannot read its runtime.yaml: {error}"))?;
@@ -293,6 +341,9 @@ fn check(
         let project = placement.projects[name].values().next();
         packages::verify(name, project.ok_or("missing project")?, path, posture)?
     };
+    if identity(path)? != before {
+        return Err("its runtime.yaml changed while the host checked it".to_owned());
+    }
     Ok(Checked {
         verified,
         runtime_digest,
@@ -315,6 +366,13 @@ fn check_again(
         );
     }
     if current.verified.package != package {
+        // The other products take a changed package only from a prepared,
+        // verified directory. The Adapter reads the project being edited.
+        if name == "adapter" {
+            return Err(
+                "its project changed after the host checked it, restart the host".to_owned(),
+            );
+        }
         tracing::info!(
             product = name,
             started_with = package,
@@ -325,8 +383,11 @@ fn check_again(
     Ok(current.verified.member)
 }
 
-fn local_function_port(placement: &Placement) -> Result<Option<u16>, &'static str> {
-    let Some(path) = placement.runtimes.get("coordinator") else {
+fn local_function_port(
+    placement: &Placement,
+    coordinator: Option<&Checked>,
+) -> Result<Option<u16>, &'static str> {
+    let (Some(path), Some(checked)) = (placement.runtimes.get("coordinator"), coordinator) else {
         return Ok(None);
     };
     if placement.functions != ["digest-application"] {
@@ -334,6 +395,9 @@ fn local_function_port(placement: &Placement) -> Result<Option<u16>, &'static st
     }
     let unreadable = "coordinator: cannot read its function binding";
     let bytes = std::fs::read(path).map_err(|_| unreadable)?;
+    if sha256_uri(&bytes) != checked.runtime_digest {
+        return Err("coordinator: its runtime.yaml changed while the host checked it");
+    }
     let document = registry_platform_yaml::Reader::new("runtime.yaml")
         .scan(&bytes)
         .map_err(|_| unreadable)?
@@ -342,13 +406,17 @@ fn local_function_port(placement: &Placement) -> Result<Option<u16>, &'static st
     Ok(function_port(&document["connections"]["digester"]))
 }
 
+/// What `--inspect` prints, and what the host starts.
+type Inspected = (
+    Value,
+    BTreeMap<&'static str, Checked>,
+    Vec<process::Checked>,
+);
+
 // All files are operator-prepared and kept read-only for the lifetime of the
 // installation. Validate native packages before collecting placement metadata.
 // Never serialize a runtime, a secret reference or a private filesystem path.
-fn inspect(
-    placement: &Placement,
-    posture: DeclaredPosture,
-) -> Result<(Value, BTreeMap<&'static str, Checked>), String> {
+fn inspect(placement: &Placement, posture: DeclaredPosture) -> Result<Inspected, String> {
     let mut members = BTreeMap::new();
     let mut products = BTreeMap::new();
     let mut resources = Resources::default();
@@ -361,8 +429,9 @@ fn inspect(
             .iter()
             .try_for_each(|listener| resources.bind(*listener))
             .and_then(|()| match &verified.audit {
-                Some(path) => resources.audit(path),
-                None => resources.audit_to_stdout(),
+                Audit::File(path) => resources.audit(path),
+                Audit::Stdout => resources.audit_to_stdout(),
+                Audit::Absent => Ok(()),
             })
             .map_err(|reason| format!("{name}: {reason}"))?;
         products.insert(
@@ -376,20 +445,66 @@ fn inspect(
         );
         members.insert(name, checked);
     }
-    let port = local_function_port(placement)?;
+    let mut services = Vec::new();
+    let mut processes = BTreeMap::new();
+    for (&name, placed) in &placement.processes {
+        let checked = process::service(name)
+            .ok_or_else(|| "unknown service".to_owned())
+            .and_then(|service| process::check(service, placed))
+            .map_err(|reason| format!("{name}: {reason}"))?;
+        checked
+            .listeners
+            .iter()
+            .try_for_each(|listener| resources.bind(*listener))
+            .and_then(|()| match &checked.audit {
+                Some(path) => resources.audit(path),
+                None => Ok(()),
+            })
+            .map_err(|reason| format!("{name}: {reason}"))?;
+        processes.insert(
+            name,
+            json!({
+                "runtimeDigest": checked.runtime_digest,
+                "listeners": checked.listeners,
+            }),
+        );
+        services.push(checked);
+    }
+    let port = local_function_port(placement, members.get("coordinator"))?;
     if let Some(port) = port {
         resources.bind(([127, 0, 0, 1], port).into())?;
     }
-    let stop_within = drain_bound(members.values().map(|member| member.verified.stop_within));
+    let stops = members
+        .iter()
+        .map(|(name, member)| (*name, member.verified.stop_within))
+        .chain(
+            services
+                .iter()
+                .map(|service| (service.service.name, service.stop_within)),
+        )
+        .collect::<Vec<_>>();
+    let without_limit = stops
+        .iter()
+        .filter(|(_, limit)| limit.is_none())
+        .map(|(name, _)| *name)
+        .collect::<Vec<_>>();
+    // The longest the host itself takes. There is no such number while it
+    // waits without a limit for one of its members.
+    let stop_seconds = without_limit
+        .is_empty()
+        .then(|| drain_bound(stops.iter().filter_map(|(_, limit)| *limit)) + log::FLUSH)
+        .map(|bound| bound.as_secs_f64().ceil() as u64);
     let report = json!({
         "declarationDigest": placement.declaration,
         "functions": placement.functions,
         "functionPort": port,
         "products": products,
+        "processes": processes,
         "posture": posture.posture.as_str(),
-        "stopSeconds": stop_within.as_secs_f64().ceil() as u64,
+        "stopSeconds": stop_seconds,
+        "stopsWithoutLimit": without_limit,
     });
-    Ok((report, members))
+    Ok((report, members, services))
 }
 
 async fn stopped(mut stop: Stop) {
@@ -429,45 +544,17 @@ async fn run_register(
 
 async fn run_evidence(
     inputs: registry_evidence::bundle::DeploymentInputs,
+    path: &Path,
     stop: Stop,
 ) -> Result<(), String> {
     use registry_evidence::{runtime::EvidenceRuntime, server};
     inputs.runtime().posture.log_startup();
     let runtime = EvidenceRuntime::initialize_from(inputs)
         .await
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| refusal::evidence_start(error, path))?;
     server::serve(Arc::new(runtime), stopped(stop))
         .await
-        .map_err(|error| error.to_string())
-}
-
-async fn run_product(
-    name: &'static str,
-    path: PathBuf,
-    posture: DeclaredPosture,
-    stop: Stop,
-) -> Result<(), String> {
-    let shutdown = stopped(stop);
-    match name {
-        "breg" | "evidence" => Err("verified startup inputs required".to_owned()),
-        "coordinator" => {
-            registry_coordinator::service::serve_from_path_until(path, posture, shutdown)
-                .await
-                .map_err(|error| error.to_string())
-        }
-        "casework" => registry_casework::serve_from_path_until(path, posture, shutdown)
-            .await
-            .map_err(|error| refusal::casework(&error)),
-        "messaging" => registry_messaging::runtime::serve_from_path_until(
-            path,
-            posture,
-            registry_messaging::dispatch::Transports::new(),
-            shutdown,
-        )
-        .await
-        .map_err(refusal::messaging),
-        _ => Err("unknown product".to_owned()),
-    }
+        .map_err(|error| refusal::evidence_service(&error))
 }
 
 /// Two worker threads per product, unless `TOKIO_WORKER_THREADS` sets a total
@@ -495,19 +582,51 @@ fn member(
     let mut first = Some(member);
     let start = move |stop: Stop| {
         let (first, placement, reviewed) = (first.take(), placement.clone(), reviewed.clone());
-        instance::start(name, workers, listeners[0], move || async move {
-            let member = match first {
-                Some(member) => member,
-                None => check_again(name, &placement, posture, &reviewed.0, &reviewed.1)?,
-            };
-            match member {
-                Member::Register(inputs) => {
-                    Box::pin(run_register(*inputs, &placement.runtimes[name], stop)).await
+        let patience = instance::Patience::of(stop_within, &stop);
+        instance::start(
+            name,
+            workers,
+            listeners.clone(),
+            patience,
+            move || async move {
+                let member = match first {
+                    Some(member) => member,
+                    None => check_again(name, &placement, posture, &reviewed.0, &reviewed.1)?,
+                };
+                match member {
+                    Member::Register(inputs) => {
+                        Box::pin(run_register(*inputs, &placement.runtimes[name], stop)).await
+                    }
+                    Member::Casework(inputs) => Box::pin((*inputs).serve_until(stopped(stop)))
+                        .await
+                        .map_err(|error| refusal::casework(&error)),
+                    Member::Coordinator(inputs) => Box::pin((*inputs).serve_until(stopped(stop)))
+                        .await
+                        .map_err(|error| error.to_string()),
+                    Member::Messaging(inputs) => {
+                        let transports = registry_messaging::dispatch::Transports::new();
+                        Box::pin((*inputs).serve_until(transports, stopped(stop)))
+                            .await
+                            .map_err(refusal::messaging)
+                    }
+                    Member::Evidence(inputs) => {
+                        Box::pin(run_evidence(*inputs, &placement.runtimes[name], stop)).await
+                    }
+                    Member::Scheduling(inputs) => Box::pin((*inputs).serve_until(stopped(stop)))
+                        .await
+                        .map_err(|error| refusal::scheduling(&error)),
+                    Member::Documents(inputs) => Box::pin((*inputs).serve_until(stopped(stop)))
+                        .await
+                        .map_err(|error| error.to_string()),
+                    Member::Discovery(inputs) => Box::pin((*inputs).serve_until(stopped(stop)))
+                        .await
+                        .map_err(|error| error.to_string()),
+                    Member::Adapter(inputs) => Box::pin((*inputs).serve_until(stopped(stop)))
+                        .await
+                        .map_err(|error| error.to_string()),
                 }
-                Member::Evidence(inputs) => Box::pin(run_evidence(*inputs, stop)).await,
-                Member::FromPath(path) => Box::pin(run_product(name, path, posture, stop)).await,
-            }
-        })
+            },
+        )
     };
     supervisor::Member {
         name,
@@ -542,43 +661,89 @@ fn take_posture(
     Ok((posture, rest))
 }
 
-/// Pass every stop request on. The handlers are installed before anything
-/// starts, and again for the next request once one has arrived.
-fn stop_requests() -> Result<mpsc::Receiver<()>, &'static str> {
-    let unavailable = "stop signal handlers are unavailable";
-    let mut next = Box::pin(registry_platform_httpsec::shutdown_signal().map_err(|_| unavailable)?);
-    let (request, requests) = mpsc::channel(1);
-    tokio::spawn(async move {
-        loop {
-            next.as_mut().await;
-            let following = registry_platform_httpsec::shutdown_signal();
-            if request.send(()).await.is_err() {
-                return;
-            }
-            match following {
-                Ok(signal) => next.set(signal),
-                Err(_) => return,
-            }
-        }
-    });
-    Ok(requests)
+/// The products a start will serve, once verified.
+type Verification = oneshot::Receiver<Result<(Placement, Inspected), String>>;
+
+/// Verify the products on a thread of their own, so that a stop request is
+/// answered meanwhile.
+fn verify_aside(args: Vec<String>, posture: DeclaredPosture) -> Result<Verification, String> {
+    let (report, verified) = oneshot::channel();
+    let verify = move || -> Result<(Placement, Inspected), String> {
+        let placement = assignments(args.into_iter(), false)?;
+        let inspected = inspect(&placement, posture)?;
+        Ok((placement, inspected))
+    };
+    std::thread::Builder::new()
+        .name("verification".to_owned())
+        .stack_size(instance::STACK_BYTES)
+        .spawn(move || {
+            let _ = report.send(verify());
+        })
+        .map_err(|error| format!("could not start a thread to verify the products: {error}"))?;
+    Ok(verified)
 }
 
-/// Each product at the level its own server would use. All lines go to
-/// standard error, which keeps standard output for audit entries. The thread
-/// name tells which product wrote a line, also for shared crates.
-fn log_targets(levels: &BTreeMap<&'static str, LevelFilter>) -> Targets {
-    let shared = levels.values().max().copied().unwrap_or(LevelFilter::INFO);
-    levels
-        .iter()
-        .map(|(name, level)| (format!("registry_{name}"), *level))
-        .collect::<Targets>()
+/// The products whose own servers log every crate at their level, not only
+/// their own.
+const LOG_EVERY_CRATE: [&str; 2] = ["evidence", "scheduling"];
+/// Where every product declares its posture.
+const POSTURE_LOG_TARGET: &str = "registry_platform_config::posture";
+
+/// What is shown whichever thread writes it.
+fn log_targets() -> Targets {
+    Targets::new()
         .with_target(module_path!(), LevelFilter::INFO)
-        .with_target("registry_platform_config::posture", shared)
         .with_target(
             registry_platform_audit::AUDIT_WRITER_LOG_TARGET,
             LevelFilter::WARN,
         )
+}
+
+/// What one product's own server would show.
+fn product_log_targets(product: &str, level: LevelFilter) -> Targets {
+    let targets = log_targets();
+    if LOG_EVERY_CRATE.contains(&product) {
+        return targets.with_default(level);
+    }
+    // Discovery declares its posture at any level of its own.
+    let posture = match product {
+        "discovery" => LevelFilter::INFO,
+        _ => level,
+    };
+    targets
+        .with_target(format!("registry_{product}"), level)
+        .with_target(POSTURE_LOG_TARGET, posture)
+}
+
+/// Each product at the level and with the crates its own server would show. A
+/// crate that several products use is told apart by the thread, which has the
+/// name of its product. On a thread without such a name, each product's own
+/// crate still counts. All lines go to standard error, which keeps standard
+/// output for audit entries.
+fn log_filter<S: tracing::Subscriber>(
+    levels: BTreeMap<&'static str, LevelFilter>,
+) -> impl Layer<S> {
+    let elsewhere = levels.iter().fold(log_targets(), |targets, (name, level)| {
+        targets.with_target(format!("registry_{name}"), *level)
+    });
+    let most = levels
+        .values()
+        .copied()
+        .fold(LevelFilter::INFO, LevelFilter::max);
+    let products = levels
+        .into_iter()
+        .map(|(name, level)| (name, product_log_targets(name, level)))
+        .collect::<BTreeMap<_, _>>();
+    let shows = move |metadata: &tracing::Metadata<'_>, _: &Context<'_, S>| {
+        let thread = std::thread::current();
+        let product = thread.name().and_then(|thread| products.get(thread));
+        product
+            .unwrap_or(&elsewhere)
+            .would_enable(metadata.target(), metadata.level())
+    };
+    // Dynamic, because one line in a shared crate is shown for one product and
+    // not for another.
+    dynamic_filter_fn(shows).with_max_level_hint(most)
 }
 
 /// A dump of this process would hold the secrets of every product in it. The
@@ -604,79 +769,94 @@ async fn start() -> Result<(), String> {
             error.suggested_action()
         )
     })?;
-    let placement = Arc::new(assignments(args, inspect_only)?);
-    let (report, checked) = inspect(&placement, posture)?;
     if inspect_only {
+        let (report, ..) = inspect(&assignments(args, true)?, posture)?;
         println!("{report}");
         return Ok(());
     }
+    // Before anything that takes time: as the first process of a container, a
+    // program without a handler never sees the request. Once installed, the
+    // handlers stay, so a repeated request ends nothing early.
+    let mut requested = Box::pin(
+        registry_platform_httpsec::shutdown_signal()
+            .map_err(|_| "stop signal handlers are unavailable")?,
+    );
+    let verified = verify_aside(args.collect(), posture)?;
+    let (placement, (_, checked, services)) = tokio::select! {
+        biased;
+        () = &mut requested => {
+            log::line("registry-compact: asked to stop before any product started");
+            return Ok(());
+        }
+        verified = verified => verified
+            .map_err(|_| "panicked while verifying; its message is on standard error")??,
+    };
+    let placement = Arc::new(placement);
     refuse_core_dumps()?;
     let levels = checked
         .iter()
         .map(|(name, checked)| (*name, checked.verified.log_level))
-        .collect();
+        .collect::<BTreeMap<_, _>>();
     tracing_subscriber::registry()
-        .with(log_targets(&levels))
+        .with(log_filter(levels))
         .with(
             tracing_subscriber::fmt::layer()
                 .json()
                 .with_thread_names(true)
                 .with_current_span(false)
                 .with_span_list(false)
-                .with_writer(std::io::stderr),
+                .with_writer(|| log::Lines),
         )
         .init();
-    let signals = stop_requests()?;
-    // Whatever already holds a listener would answer in the product's place.
-    for (name, checked) in &checked {
-        for listener in &checked.verified.listeners {
-            std::net::TcpListener::bind(listener)
-                .map_err(|error| format!("{name}: could not bind {listener}: {error}"))?;
-        }
-    }
     let total = std::env::var("TOKIO_WORKER_THREADS")
         .ok()
         .and_then(|total| total.parse().ok());
     let workers = workers(total, checked.len());
     tracing::info!(
-        products = ?levels.keys().collect::<Vec<_>>(),
+        products = ?checked.keys().collect::<Vec<_>>(),
+        processes = ?placement.processes.keys().collect::<Vec<_>>(),
         posture = posture.posture.as_str(),
-        "starting the products that share this process"
+        "starting the products that share this process and the services beside it"
     );
     let members = checked
         .into_iter()
         .map(|(name, checked)| member(name, checked, placement.clone(), posture, workers))
+        .chain(services.into_iter().map(|service| supervisor::Member {
+            name: service.service.name,
+            stop_within: service.stop_within,
+            start: Box::new(move |stop| process::start(&service, posture, stop)),
+        }))
         .collect();
-    supervise(members, Restarts::HOST, signals).await
+    supervise(members, Restarts::HOST, requested).await
 }
 
-// This runtime only supervises. Each product brings its own.
+// This runtime only supervises. Each product brings its own. It polls every
+// task on the main thread, which services beside this process depend on.
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
-    match start().await {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_some_and(|first| first == process::LAUNCH) {
+        eprintln!("{}", process::become_service(args));
+        return ExitCode::FAILURE;
+    }
+    if let Err(error) = log::start() {
+        eprintln!("registry-compact stopped: could not start a thread for its log: {error}");
+        return ExitCode::FAILURE;
+    }
+    let code = match start().await {
         Ok(()) => ExitCode::SUCCESS,
         Err(reason) => {
-            eprintln!("registry-compact stopped: {reason}");
+            log::line(&format!("registry-compact stopped: {reason}"));
             ExitCode::FAILURE
         }
-    }
+    };
+    log::flush();
+    code
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[tokio::test]
-    async fn inspected_packages_cannot_be_reopened_through_the_path_only_runner() {
-        let posture = registry_platform_config::declared(Some("development")).unwrap();
-        for product in ["breg", "evidence"] {
-            let (_sender, stop) = tokio::sync::watch::channel(false);
-            assert_eq!(
-                run_product(product, PathBuf::from("untrusted"), posture, stop).await,
-                Err("verified startup inputs required".to_owned())
-            );
-        }
-    }
 
     #[test]
     fn the_development_host_requires_a_direct_key_for_its_coordinator_binding() {
@@ -790,21 +970,118 @@ mod tests {
     #[test]
     fn each_product_keeps_its_own_log_level_and_audit_warnings_always_show() {
         use tracing_subscriber::filter::LevelFilter as Level;
-        let targets = log_targets(&BTreeMap::from([
-            ("breg", Level::ERROR),
-            ("evidence", Level::WARN),
-        ]));
-        let shows = |target, level| targets.would_enable(target, &level);
-        assert!(!shows("registry_breg::startup", tracing::Level::WARN));
-        assert!(shows("registry_evidence::server", tracing::Level::WARN));
-        assert!(!shows("registry_evidence::server", tracing::Level::INFO));
-        assert!(!shows("registry_casework", tracing::Level::ERROR));
-        assert!(!shows("hyper", tracing::Level::ERROR));
-        assert!(shows(
-            registry_platform_audit::AUDIT_WRITER_LOG_TARGET,
+        let breg = product_log_targets("breg", Level::ERROR);
+        let evidence = product_log_targets("evidence", Level::WARN);
+        let shows = |targets: &Targets, target, level| targets.would_enable(target, &level);
+        assert!(!shows(
+            &breg,
+            "registry_breg::startup",
             tracing::Level::WARN
         ));
-        assert!(shows(module_path!(), tracing::Level::INFO));
+        assert!(shows(
+            &evidence,
+            "registry_evidence::server",
+            tracing::Level::WARN
+        ));
+        assert!(!shows(
+            &evidence,
+            "registry_evidence::server",
+            tracing::Level::INFO
+        ));
+        assert!(!shows(&breg, "registry_casework", tracing::Level::ERROR));
+        assert!(!shows(&breg, "hyper", tracing::Level::ERROR));
+        for targets in [&breg, &evidence, &log_targets()] {
+            assert!(shows(
+                targets,
+                registry_platform_audit::AUDIT_WRITER_LOG_TARGET,
+                tracing::Level::WARN
+            ));
+            assert!(shows(targets, module_path!(), tracing::Level::INFO));
+        }
+    }
+
+    #[test]
+    fn a_shared_crate_logs_as_the_product_whose_thread_runs_it() {
+        use std::sync::Mutex;
+        #[derive(Clone, Default)]
+        struct Lines(Arc<Mutex<Vec<String>>>);
+        impl<S: tracing::Subscriber> Layer<S> for Lines {
+            fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
+                let thread = std::thread::current().name().unwrap().to_owned();
+                let metadata = event.metadata();
+                let line = format!("{thread} {} {}", metadata.target(), metadata.level());
+                self.0.lock().unwrap().push(line);
+            }
+        }
+        let lines = Lines::default();
+        let logs = tracing::Dispatch::new(
+            tracing_subscriber::registry()
+                .with(log_filter(BTreeMap::from([
+                    ("breg", LevelFilter::ERROR),
+                    ("casework", LevelFilter::INFO),
+                    ("evidence", LevelFilter::WARN),
+                    ("scheduling", LevelFilter::INFO),
+                    ("discovery", LevelFilter::WARN),
+                    ("adapter", LevelFilter::INFO),
+                ])))
+                .with(lines.clone()),
+        );
+        // The same statements on every thread, so that an answer remembered
+        // for one product would show for the next.
+        let products = [
+            "breg",
+            "casework",
+            "evidence",
+            "scheduling",
+            "discovery",
+            "adapter",
+            "breg",
+            "other",
+        ];
+        for product in products {
+            let logs = logs.clone();
+            let write = move || {
+                tracing::dispatcher::with_default(&logs, || {
+                    tracing::warn!(target: "registry_adapter_engine::route", "engine");
+                    tracing::error!(target: "registry_breg_client", "client");
+                    tracing::info!(target: "registry_platform_hooks", "platform");
+                    tracing::info!(target: POSTURE_LOG_TARGET, "posture");
+                    tracing::warn!(
+                        target: registry_platform_audit::AUDIT_WRITER_LOG_TARGET,
+                        "audit"
+                    );
+                });
+            };
+            let thread = std::thread::Builder::new().name(product.to_owned());
+            thread.spawn(write).unwrap().join().unwrap();
+        }
+        assert_eq!(
+            *lines.0.lock().unwrap(),
+            [
+                "breg registry_breg_client ERROR",
+                "breg registry_platform_audit::writer WARN",
+                "casework registry_platform_config::posture INFO",
+                "casework registry_platform_audit::writer WARN",
+                "evidence registry_adapter_engine::route WARN",
+                "evidence registry_breg_client ERROR",
+                "evidence registry_platform_audit::writer WARN",
+                "scheduling registry_adapter_engine::route WARN",
+                "scheduling registry_breg_client ERROR",
+                "scheduling registry_platform_hooks INFO",
+                "scheduling registry_platform_config::posture INFO",
+                "scheduling registry_platform_audit::writer WARN",
+                "discovery registry_platform_config::posture INFO",
+                "discovery registry_platform_audit::writer WARN",
+                "adapter registry_adapter_engine::route WARN",
+                "adapter registry_platform_config::posture INFO",
+                "adapter registry_platform_audit::writer WARN",
+                "breg registry_breg_client ERROR",
+                "breg registry_platform_audit::writer WARN",
+                "other registry_adapter_engine::route WARN",
+                "other registry_breg_client ERROR",
+                "other registry_platform_audit::writer WARN",
+            ]
+        );
     }
 
     #[test]
@@ -873,6 +1150,59 @@ mod tests {
     }
 
     #[test]
+    fn a_process_is_a_known_service_that_does_not_also_share_this_process() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../products/platform/examples/service-previews/permit-review");
+        let input = |options: &str| {
+            let service = root.join("service.yaml").display().to_string();
+            assignments(
+                [service, "--external-functions".to_owned()]
+                    .into_iter()
+                    .chain(options.split_whitespace().map(str::to_owned)),
+                false,
+            )
+        };
+        let placed = input("--process session /bin/s /s.yaml --process evidence /bin/e /e.yaml");
+        assert_eq!(
+            placed.unwrap().processes.into_keys().collect::<Vec<_>>(),
+            ["evidence", "session"]
+        );
+        for options in [
+            "--process functions /bin/f /f.yaml",
+            "--process breg /bin/b /b.yaml",
+            "--process session bin/s /s.yaml",
+            "--process session /bin/s s.yaml",
+            "--process session /bin/s",
+            "--process session /bin/s /s.yaml --process session /bin/s /t.yaml",
+        ] {
+            assert!(input(options).is_err(), "{options}");
+        }
+    }
+
+    #[test]
+    fn evidence_cannot_run_in_both_places() {
+        let directory = tempfile::tempdir().unwrap();
+        let service = directory.path().join("service.yaml");
+        std::fs::write(
+            &service,
+            "apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1\n\
+             kind: RStackService\nproducts:\n  evidence:\n    projects:\n      \
+             one:\n        path: evidence\n",
+        )
+        .unwrap();
+        std::fs::create_dir(directory.path().join("evidence")).unwrap();
+        std::fs::write(directory.path().join("evidence/evidence.yaml"), "").unwrap();
+        let args = ["--process", "evidence", "/bin/e", "/e.yaml"].map(str::to_owned);
+        let result = assignments(
+            std::iter::once(service.display().to_string()).chain(args),
+            false,
+        );
+        assert!(result
+            .unwrap_err()
+            .contains("already runs in the shared process"));
+    }
+
+    #[test]
     fn only_service_yaml_can_select_products() {
         for input in ["dev.yaml", "runtime.yaml", "breg", "another-service.yaml"] {
             assert_eq!(
@@ -898,7 +1228,7 @@ mod tests {
         let (flag, args) = take_posture(args.lines().map(str::to_owned)).unwrap();
         let posture = registry_platform_config::declared(flag.as_deref()).unwrap();
         let placement = Arc::new(assignments(args.into_iter(), false).unwrap());
-        let (_, checked) = inspect(&placement, posture).unwrap();
+        let (_, checked, _) = inspect(&placement, posture).unwrap();
         for (name, checked) in checked {
             let listener = checked.verified.listeners[0];
             let mut member = member(name, checked, placement.clone(), posture, 2);
