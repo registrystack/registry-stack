@@ -138,9 +138,12 @@ pub(crate) fn action_contract(
 }
 
 /// The contract reference of a statistical release operation under
-/// `profile_id`. The definition digest covers what a release computes and
-/// discloses. The dataset's release hooks are left out, because a hook
-/// changes who is told and never what a release means.
+/// `profile_id`. The definition digest covers what a release computes. The
+/// first period and the dominance limit of sums are outside that digest and
+/// still decide whether a release is accepted, so they are named beside it.
+/// The dataset's release hooks are left out, because a hook changes who is
+/// told and never what a release means. Member codes are left out, because
+/// another code keeps the release series.
 pub(crate) fn dataset_contract(dataset: &CompiledStatisticalDataset, profile_id: &str) -> String {
     let permission = dataset.access_profiles.get(profile_id).map(|profile| {
         let mut profile = profile.clone();
@@ -151,6 +154,8 @@ pub(crate) fn dataset_contract(dataset: &CompiledStatisticalDataset, profile_id:
         DATASET_CONTRACT_DOMAIN,
         &json!({
             "definitionDigest": dataset.definition_digest,
+            "period": dataset.period,
+            "sumDisclosure": dataset.sum_disclosure,
             "permission": permission,
         }),
     )
@@ -388,6 +393,94 @@ mod tests {
             let mut changed = project();
             change(&mut changed);
             assert_eq!(contract(&changed), base, "{name}");
+        }
+    }
+
+    /// The definition digest names what a release computes. The first period
+    /// and the dominance limit are outside it and still decide whether a
+    /// release is accepted.
+    #[test]
+    fn a_rule_of_a_publication_outside_its_definition_changes_the_dataset_contract() {
+        type Change = fn(&mut Value);
+        let source = json!({
+            "apiVersion": "id.registrystack.org/formats/breg/project/v1",
+            "kind": "BRegProject",
+            "project": {"id": "dataset-contract-test", "version": "1", "defaultLanguage": "en",
+                "canonicalBaseIri": "https://contract.example.test", "timezone": "UTC"},
+            "datasets": {"main": {}},
+            "recordTypes": {"visit": {"primaryDataset": "main", "route": "visits",
+                "mutationMode": "mutable", "fields": [
+                    {"id": "active", "type": "boolean", "required": true,
+                        "classification": "internal"},
+                    {"id": "visited-on", "type": "date", "required": true,
+                        "classification": "internal"}]}},
+            "accessProfiles": {
+                "publisher": {"principalClaim": "sub", "requiredScopes": "unrestricted",
+                    "permissions": {
+                        "records": [{"recordType": "visit", "operations": ["list"],
+                            "allowCount": true, "rowBoundaries": "unrestricted",
+                            "readableFields": ["active", "visited-on"],
+                            "filterableFields": ["active", "visited-on"]}],
+                        "datasets": [{"dataset": "visit-counts",
+                            "operations": ["publish", "read-releases"]}]}},
+                "reader": {"principalClaim": "sub", "requiredScopes": "unrestricted",
+                    "permissions": {"datasets": [{"dataset": "visit-counts",
+                        "operations": ["read-releases"]}]}}
+            },
+            "statisticalDatasets": {"visit-counts": {"recordType": "visit",
+                "population": {"field": "active", "isNull": false},
+                "period": {"type": "flow", "field": "visited-on", "granularity": "month",
+                    "firstPeriod": "2025-01"},
+                "dimensions": ["active"],
+                "disclosure": {"type": "minimum-count-and-rounding", "minimumCount": 5,
+                    "roundingBase": 5, "contributor": {"type": "each-record"}}}}
+        });
+        let dataset = |change: Change| {
+            let mut source = source.clone();
+            change(&mut source);
+            let project =
+                parse_project_json(&serde_json::to_vec(&source).expect("project serializes"))
+                    .expect("project parses");
+            compile_project(&project, &[], CompileProfile::Authoring)
+                .expect("project compiles")
+                .statistical_datasets()["visit-counts"]
+                .clone()
+        };
+        let base = dataset(|_| {});
+        let contract = dataset_contract(&base, "publisher");
+
+        let moved = dataset(|project| {
+            project["statisticalDatasets"]["visit-counts"]["period"]["firstPeriod"] =
+                json!("2025-06");
+        });
+        assert_eq!(moved.definition_digest, base.definition_digest);
+        assert_ne!(dataset_contract(&moved, "publisher"), contract);
+
+        let sums = |dominance_percent| {
+            let mut dataset = base.clone();
+            dataset.sum_disclosure = Some(crate::statistics::SumDisclosure {
+                dominance_percent,
+                integer_sums: Default::default(),
+            });
+            dataset_contract(&dataset, "publisher")
+        };
+        assert_ne!(sums(70), sums(80));
+
+        let unchanged: [(&str, Change); 2] = [
+            ("labels", |project| {
+                project["statisticalDatasets"]["visit-counts"]["label"] = json!("Visits");
+                project["accessProfiles"]["publisher"]["label"] = json!("Publisher");
+            }),
+            ("another profile's grant", |project| {
+                project["accessProfiles"]["reader"]["requiredScopes"] = json!(["visits:read"]);
+            }),
+        ];
+        for (name, change) in unchanged {
+            assert_eq!(
+                dataset_contract(&dataset(change), "publisher"),
+                contract,
+                "{name}"
+            );
         }
     }
 

@@ -181,6 +181,47 @@ async fn moving_first_period_forward_hides_old_releases_without_changing_the_def
         assert_eq!(body["code"], "request.timeout");
     }
     database.admin.batch_execute("ROLLBACK").await.unwrap();
+    // An activation that changes a label only keeps the held answers.
+    let mut labelled = source.clone();
+    labelled["statisticalDatasets"]["units-by-category"]["label"] = json!("Units by category");
+    let labelled = parse_project_json(&serde_json::to_vec(&labelled).unwrap()).unwrap();
+    let labelled = Arc::new(compile_project(&labelled, &[], CompileProfile::Authoring).unwrap());
+    let mut labelled_identity = identity.clone();
+    labelled_identity.activation_id =
+        registry_breg::postgres::test_activation_id("first-period-label");
+    labelled_identity.package_digest = format!("sha256:{}", "2".repeat(64));
+    database.admin.execute("UPDATE registry_internal.registry_state SET active_package_digest = $1, active_activation_id = $2::text::uuid WHERE singleton", &[&labelled_identity.package_digest, &labelled_identity.activation_id]).await.unwrap();
+    let mut labelled_app = make_app(labelled, labelled_identity);
+    for (path, key, body, status) in [
+        (
+            "2025-01/versions",
+            "first-period-key",
+            r#"{"status":"final"}"#,
+            StatusCode::CREATED,
+        ),
+        (
+            "2025-02/versions/1/withdrawal",
+            "withdraw-retry-key",
+            r#"{"reason":"computation-error"}"#,
+            StatusCode::OK,
+        ),
+    ] {
+        let retry = call(
+            &mut labelled_app,
+            "POST",
+            &format!("/v1/statistics/units-by-category/releases/{path}?accessProfile=publisher"),
+            &claims,
+            Some(key),
+            Some(body),
+        )
+        .await;
+        assert_eq!(retry.status(), status, "{path}");
+        let retry: serde_json::Value =
+            serde_json::from_slice(&to_bytes(retry.into_body(), 1024 * 1024).await.unwrap())
+                .unwrap();
+        assert_eq!(retry["version"], 1, "{path}: {retry}");
+    }
+    drop(labelled_app);
     source["statisticalDatasets"]["units-by-category"]["period"]["firstPeriod"] = json!("2025-06");
     let successor_project = parse_project_json(&serde_json::to_vec(&source).unwrap()).unwrap();
     let successor =
