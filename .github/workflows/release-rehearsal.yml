@@ -190,7 +190,8 @@ jobs:
     name: Build canonical Linux ${{ matrix.group }} binary shard
     needs: validate
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    # The core shard compiles registry-compact, which links nine products.
+    timeout-minutes: 150
     permissions:
       actions: read
       contents: read
