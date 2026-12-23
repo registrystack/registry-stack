@@ -35,12 +35,20 @@ class Services(unittest.TestCase):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         ca = root / "ca.pem"
         ca.write_text("test root")
+        administrators = []
+
+        def ctl(*args):
+            if "provision" in args:
+                file = args[args.index("--admin-url-file") + 1]
+                administrators.append(file.read_text())
+            return {"schemaFingerprint": "test"}
+
         with (
             patch("services.sql"),
             patch(
                 "services.role", return_value="postgresql://synthetic@127.0.0.1/breg"
             ),
-            patch("services.tool", return_value={"schemaFingerprint": "test"}) as tool,
+            patch("services.tool", side_effect=ctl) as tool,
         ):
             app = breg_fixture(root, root, "postgresql://127.0.0.1/breg", ca=ca)
         for path in [app.config, root / "rehearsal.yaml"]:
@@ -53,6 +61,11 @@ class Services(unittest.TestCase):
             .read_text()
             .endswith("?sslmode=verify-full")
         )
+        # bregctl refuses an administrator URL that names the database it prepares.
+        self.assertEqual(
+            administrators, ["postgresql://127.0.0.1/postgres?sslmode=verify-full"] * 2
+        )
+        self.assertFalse((root / "secrets/admin-database-url").exists())
         self.assertFalse((root / "secrets/migration-database-url").exists())
         for invocation in (tool.call_args_list[0], tool.call_args_list[-1]):
             args = invocation.args
