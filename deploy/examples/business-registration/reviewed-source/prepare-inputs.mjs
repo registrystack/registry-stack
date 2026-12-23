@@ -4,7 +4,7 @@
 // credential, the identity deployment beside the service's own service.yaml,
 // and the Session and relay configuration. It writes no value to stdout.
 import { generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto'
-import { copyFile, mkdir, readFile, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { writeSessionStoreInputs } from '../tests/session-store-inputs.mjs'
@@ -137,13 +137,13 @@ await yaml('breg/rehearsal/credentials.yaml', {
 
 // Identity generation reads service.yaml beside the deployment file, so the
 // deployment sits next to a link to the service's own file, never a copy.
-await copyFile(new URL('identity-deployment.yaml', here), join(root, 'identity/identity-deployment.yaml'))
+await write('identity/identity-deployment.yaml', await readFile(new URL('identity-deployment.yaml', here)))
 await symlink(join(service, 'service.yaml'), join(root, 'identity/service.yaml'))
 
 // The desk runs in the function host's namespace with no product route.
 // Casework's relay reaches the gateway's review socket from the products'
 // namespace.
-await copyFile(new URL('session.yaml', here), join(root, 'session.yaml'))
+await write('session.yaml', await readFile(new URL('session.yaml', here)))
 const edge = await read(new URL('edge.yaml', base))
 const upstreams = await read(new URL('upstreams.yaml', base))
 const functionRelay = await read(new URL('function-relay.yaml', base))
