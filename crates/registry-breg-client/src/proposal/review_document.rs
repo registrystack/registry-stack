@@ -11,6 +11,8 @@ struct ReviewDocument {
     slot_id: String,
     sha256: String,
     content_type: String,
+    /// The document the applicant stated this file is.
+    document_type: Option<String>,
     byte_size: u64,
     download: ReviewDocumentLink,
 }
@@ -58,6 +60,10 @@ impl BaseRegistryClient {
             || matches!(document.slot_id.as_str(), "." | "..")
             || !digest(&format!("sha256:{}", document.sha256))
             || !crate::attachment::valid_attachment_content_type(&document.content_type)
+            || document
+                .document_type
+                .as_deref()
+                .is_some_and(|document_type| !identifier(document_type))
             || !(1..=MAX_BREG_ATTACHMENT_BYTES).contains(&document.byte_size)
             || document.download.method != "GET"
             || document.download.operation != binding.operation
@@ -97,7 +103,7 @@ impl BaseRegistryClient {
             availability: None,
         };
         let response = self
-            .proposal_attachment_exchange(&link, None, None, None, document.byte_size, Some(&query))
+            .proposal_attachment_exchange(&link, None, None, document.byte_size, Some(&query))
             .await?;
         crate::attachment::verify_download(
             response,
@@ -239,6 +245,36 @@ mod tests {
                 "contract":{"id":"urn:registry:breg:review-context:registry:correct:review","revision":REVISION,"schemaDigest":REVISION},
                 "fields":{"optionalDocument":null,"supportingDocument":{"type":"document","slotId":"support","sha256":hash,"contentType":"application/pdf","byteSize":PDF.len(),
                     "download":{"method":"GET","operation":"get-review-context","accessProfile":"reviewer","path":path}}}}})
+    }
+
+    #[tokio::test]
+    async fn a_document_with_a_stated_type_is_shown_and_downloads() {
+        let fixture = Fixture::new().await;
+        let mut typed = context();
+        typed["context"]["fields"]["supportingDocument"]["documentType"] = json!("passport");
+        let document: BRegProposalReviewDocument = serde_json::from_value(typed.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&document).unwrap(), typed);
+        let response = fixture
+            .client
+            .download_proposal_review_document(
+                &fixture.binding(false),
+                &document,
+                "supportingDocument",
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.value.as_bytes(), PDF);
+        typed["context"]["fields"]["supportingDocument"]["documentType"] = json!("not an id");
+        let document: BRegProposalReviewDocument = serde_json::from_value(typed).unwrap();
+        assert!(fixture
+            .client
+            .download_proposal_review_document(
+                &fixture.binding(false),
+                &document,
+                "supportingDocument",
+            )
+            .await
+            .is_err());
     }
 
     #[tokio::test]

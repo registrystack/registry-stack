@@ -1375,8 +1375,11 @@ fn action_value(value: &breg_client_sdk::BRegActionDescriptor) -> Value {
         "maximum_input_string_bytes": value.maximum_input_string_bytes(),
         "attachments": value.attachments().iter().map(|slot| json!({
             "id": slot.identifier(), "required": slot.required(),
+            "label": slot.label(), "description": slot.description(),
+            "document_types": slot.document_types(),
             "content_types": slot.content_types(), "maximum_bytes": slot.maximum_bytes(),
         })).collect::<Vec<_>>(),
+        "submission_schema": value.submission_schema(),
         "inputs": value.inputs().iter().map(form_input_value).collect::<Vec<_>>(),
         "messages": value.maximum_message_count().map(|limit| json!({"maximumCount":limit,"maximumTextBytes":2000})),
         "additional_forms": value.additional_forms().iter().map(|(id, inputs)| {
@@ -3482,6 +3485,8 @@ impl BaseRegistryClient {
         raw_value(py, &response.value, &response.metadata)
     }
 
+    #[pyo3(signature = (proposal, slot, content_type, bytes, key, *, document_type=None))]
+    #[allow(clippy::too_many_arguments)]
     fn upload_proposal_attachment(
         &self,
         py: Python<'_>,
@@ -3490,19 +3495,22 @@ impl BaseRegistryClient {
         content_type: &str,
         bytes: &[u8],
         key: &str,
+        document_type: Option<&str>,
     ) -> PyResult<Proposal> {
         let proposal = proposal.inner.clone();
         let bytes = bytes.to_vec();
         let key = BRegIdempotencyKey::parse(key).map_err(|error| invalid(py, error.to_string()))?;
         let response = py
             .detach(|| {
-                self.runtime.block_on(self.inner.upload_proposal_attachment(
-                    &proposal,
-                    slot,
-                    content_type,
-                    &bytes,
-                    &key,
-                ))
+                self.runtime
+                    .block_on(self.inner.upload_typed_proposal_attachment(
+                        &proposal,
+                        slot,
+                        document_type,
+                        content_type,
+                        &bytes,
+                        &key,
+                    ))
             })
             .map_err(|error| sdk_error(py, error))?;
         Ok(Proposal {

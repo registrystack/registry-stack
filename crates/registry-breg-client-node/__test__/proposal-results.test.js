@@ -120,6 +120,8 @@ test('Proposal response boundaries preserve disclosure and exact Action revision
       try {
         for (const [code, status, detail] of [
           ['attachment.required', 422, 'The required attachment slot is empty.'],
+          ['attachment.not-allowed', 422, "The attachment slot does not accept a file for the answers given. Remove the file before submitting."],
+          ['attachment.document-type', 422, "The file does not state a document type that its attachment slot accepts. Upload it with one of the slot's document types, or with none when the slot declares none."],
           ['attachment.verification-pending', 409, 'The attachment is awaiting verification. Refresh the Proposal before submitting.'],
           ['attachment.verification-rejected', 422, 'The attachment was rejected by verification. Replace or remove the file before submitting.'],
         ]) {

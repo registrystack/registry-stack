@@ -691,7 +691,7 @@ export function createSessionPassForwarder({ session, productId, breg, products,
     const carriesBody = !['GET', 'HEAD'].includes(request.method)
       && ((length !== null && length !== '0') || decision.headers.has('transfer-encoding'))
     for (const name of ['accept', 'authorization', 'content-type', ...(carriesBody && length !== null ? ['content-length'] : []),
-      'idempotency-key', 'if-match', 'if-none-match', 'traceparent']) {
+      'idempotency-key', 'if-match', 'if-none-match', 'registry-document-type', 'traceparent']) {
       const value = decision.headers.get(name)
       if (value !== null) headers.set(name, value)
     }
@@ -872,7 +872,7 @@ export async function startPreviewGateway({
       throw new Error('The checked request carries no product authorization.')
     }
     const headers = new Headers({ authorization: credential })
-    for (const name of ['accept', 'content-type', 'if-match', 'if-none-match', 'idempotency-key']) {
+    for (const name of ['accept', 'content-type', 'if-match', 'if-none-match', 'idempotency-key', 'registry-document-type']) {
       const value = request.headers[name]
       if (typeof value === 'string') headers.set(name, value)
     }

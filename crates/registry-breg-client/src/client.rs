@@ -186,6 +186,13 @@ pub struct BaseRegistryClient {
     caller: Caller,
 }
 
+/// One file for an attachment slot, as the wire carries it.
+pub(crate) struct AttachmentUpload<'a> {
+    pub(crate) bytes: &'a [u8],
+    pub(crate) content_type: &'a str,
+    pub(crate) document_type: Option<&'a str>,
+}
+
 impl BaseRegistryClient {
     pub(crate) fn without_mutation_retries(&self) -> Self {
         Self {
@@ -1717,8 +1724,7 @@ impl BaseRegistryClient {
     pub(crate) async fn proposal_attachment_exchange(
         &self,
         link: &BRegProposalLink,
-        body: Option<Vec<u8>>,
-        content_type: Option<&str>,
+        file: Option<AttachmentUpload<'_>>,
         key: Option<&BRegIdempotencyKey>,
         maximum_bytes: u64,
         bound_query: Option<&[(String, String)]>,
@@ -1759,11 +1765,12 @@ impl BaseRegistryClient {
         if let Some(etag) = link.if_match() {
             builder = builder.header(IF_MATCH, etag);
         }
-        if let Some(media) = content_type {
-            builder = builder.header(CONTENT_TYPE, media);
-        }
-        if let Some(bytes) = body {
-            builder = builder.body(bytes);
+        if let Some(file) = file {
+            builder = builder.header(CONTENT_TYPE, file.content_type);
+            if let Some(document_type) = file.document_type {
+                builder = builder.header("registry-document-type", document_type);
+            }
+            builder = builder.body(file.bytes.to_vec());
         }
         if let Some(key) = key {
             self.send_keyed(
@@ -3364,6 +3371,8 @@ async fn breg_problem_in_context(
         || matches!(
             code,
             BRegProblemCode::AttachmentRequired
+                | BRegProblemCode::AttachmentNotAllowed
+                | BRegProblemCode::AttachmentDocumentType
                 | BRegProblemCode::AttachmentVerificationPending
                 | BRegProblemCode::AttachmentVerificationRejected
         ) && extensions.field_path.is_none()
@@ -3496,6 +3505,8 @@ impl BRegProblemPath {
                 code,
                 BRegProblemCode::RequestInvalid
                     | BRegProblemCode::AttachmentRequired
+                    | BRegProblemCode::AttachmentNotAllowed
+                    | BRegProblemCode::AttachmentDocumentType
                     | BRegProblemCode::AttachmentVerificationPending
                     | BRegProblemCode::AttachmentVerificationRejected
             ),
@@ -4060,6 +4071,8 @@ mod ask_field_paths {
             assert!(category.permits(BRegProblemCode::RequestInvalid), "{path}");
             for code in [
                 BRegProblemCode::AttachmentRequired,
+                BRegProblemCode::AttachmentNotAllowed,
+                BRegProblemCode::AttachmentDocumentType,
                 BRegProblemCode::AttachmentVerificationPending,
                 BRegProblemCode::AttachmentVerificationRejected,
             ] {

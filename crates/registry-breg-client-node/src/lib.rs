@@ -2502,6 +2502,7 @@ fn action_descriptor_value(value: &registry_breg_client::BRegActionDescriptor) -
         "inputMode": value.input_mode(),
         "maximumInputStringBytes": value.maximum_input_string_bytes(),
         "attachments": value.attachments(),
+        "submissionSchema": value.submission_schema(),
         "inputs": value.inputs().iter().map(form_input_value).collect::<Vec<_>>(),
         "messages": value.maximum_message_count().map(|limit| json!({"maximumCount":limit,"maximumTextBytes":2000})),
         "additionalForms": value.additional_forms().iter().map(|(id, inputs)| {
@@ -3989,10 +3990,18 @@ impl BaseRegistryClient {
         content_type: String,
         bytes: Buffer,
         key: String,
+        document_type: Option<String>,
     ) -> Result<Proposal> {
         let key = idempotency_key(key)?;
         self.inner
-            .upload_proposal_attachment(&proposal.inner, &slot, &content_type, &bytes, &key)
+            .upload_typed_proposal_attachment(
+                &proposal.inner,
+                &slot,
+                document_type.as_deref(),
+                &content_type,
+                &bytes,
+                &key,
+            )
             .await
             .map(|response| Proposal {
                 response_etag: response

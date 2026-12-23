@@ -2300,6 +2300,8 @@ fn problem_response(code: BRegProblemCode) -> MockResponse {
     } else if matches!(
         code,
         BRegProblemCode::AttachmentRequired
+            | BRegProblemCode::AttachmentNotAllowed
+            | BRegProblemCode::AttachmentDocumentType
             | BRegProblemCode::AttachmentVerificationPending
             | BRegProblemCode::AttachmentVerificationRejected
     ) {
@@ -2364,6 +2366,8 @@ fn problem_detail(code: BRegProblemCode) -> &'static str {
             "The supporting document slot has reached its file limit."
         }
         Code::AttachmentRequired => "The required attachment slot is empty.",
+        Code::AttachmentNotAllowed => "The attachment slot does not accept a file for the answers given. Remove the file before submitting.",
+        Code::AttachmentDocumentType => "The file does not state a document type that its attachment slot accepts. Upload it with one of the slot's document types, or with none when the slot declares none.",
         Code::AttachmentVerificationPending => "The attachment is awaiting verification. Refresh the Proposal before submitting.",
         Code::AttachmentVerificationRejected => "The attachment was rejected by verification. Replace or remove the file before submitting.",
         Code::AttachmentSlotWriteOnce => {

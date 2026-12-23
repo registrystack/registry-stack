@@ -5,6 +5,42 @@ pub const MAX_BREG_ATTACHMENT_CONTENT_TYPES: usize = 16;
 pub const MAX_BREG_ATTACHMENT_SLOTS: usize = 8;
 pub const MAX_BREG_ATTACHMENT_CONTENT_TYPE_BYTES: usize = 255;
 
+pub const MAX_BREG_ATTACHMENT_DOCUMENT_TYPES: usize = 16;
+
+/// One document an attachment slot accepts. An upload states one of them, and
+/// the reviewer confirms it.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BRegAttachmentDocumentType {
+    id: String,
+    label: String,
+}
+
+impl BRegAttachmentDocumentType {
+    #[must_use]
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+    #[must_use]
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+}
+
+/// A slot declares at most sixteen document types with distinct identifiers.
+pub(crate) fn valid_document_types(types: &[BRegAttachmentDocumentType]) -> bool {
+    let ids = types
+        .iter()
+        .map(|item| item.id.as_str())
+        .collect::<std::collections::BTreeSet<_>>();
+    types.len() <= MAX_BREG_ATTACHMENT_DOCUMENT_TYPES
+        && ids.len() == types.len()
+        && types.iter().all(|item| {
+            crate::metadata::valid_metadata_identifier(&item.id) && !item.label.is_empty()
+        })
+}
+
 /// Check downloaded bytes against the exact frozen document advertisement.
 pub(crate) fn verify_download(
     response: crate::BRegComplete<crate::BRegRawDocument>,

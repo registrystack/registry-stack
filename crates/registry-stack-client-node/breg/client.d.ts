@@ -603,8 +603,17 @@ export interface BRegProposalActionDescriptor {
   readonly readableContextFields: ReadonlyArray<string>
 }
 
+/** One document an attachment slot accepts. An upload states one, and the reviewer confirms it. */
+export interface BRegAttachmentDocumentType {
+  readonly id: string
+  readonly label: string
+}
+
 export interface BRegActionAttachmentDescriptor {
   readonly id: string
+  readonly label?: string
+  readonly description?: string
+  readonly documentTypes?: ReadonlyArray<BRegAttachmentDocumentType>
   readonly required: boolean
   readonly contentTypes: ReadonlyArray<string>
   readonly maximumBytes: SafeInteger
@@ -614,6 +623,12 @@ export interface BRegActionDescriptor {
   readonly messages: {readonly maximumCount: number; readonly maximumTextBytes: 2000} | null
   readonly additionalForms: Readonly<Record<string, BRegActionDescriptor["inputs"]>>
   readonly attachments: ReadonlyArray<BRegActionAttachmentDescriptor>
+  /**
+   * The JSON Schema of what Submit requires of a complete Proposal, over
+   * `{input, attachments}`. `null` for an immediate Action or a server that
+   * predates it.
+   */
+  readonly submissionSchema: Readonly<Record<string, unknown>> | null
   readonly apiName: string
   readonly revision: string
   readonly display: Readonly<{label?: string; description?: string}>
@@ -1176,7 +1191,7 @@ export declare class BaseRegistryClient {
   readProposalReviewContextBatch(binding: BRegProposalReviewBinding, ids: string[], request?: ReadRequestOptions): Promise<CompleteOutcome<Array<BRegProposalReviewDocument | null>>>
   readProposalReviewById(binding: BRegProposalReviewBinding, id: string, request?: ReadRequestOptions): Promise<CompleteOutcome<BRegProposalReviewDocument>>
   downloadProposalReviewDocument(binding: BRegProposalReviewBinding, context: BRegProposalReviewDocument, field: string): Promise<RawOutcome>
-  uploadProposalAttachment(proposal: BRegProposal, slot: string, contentType: string, bytes: Buffer, key: string): Promise<BRegProposal>
+  uploadProposalAttachment(proposal: BRegProposal, slot: string, contentType: string, bytes: Buffer, key: string, documentType?: string): Promise<BRegProposal>
   deleteProposalAttachment(proposal: BRegProposal, slot: string, key: string): Promise<BRegProposal>
   executeRecoveredActionJson(binding: BRegActionBinding, recovered: BRegRecoveredAction): Promise<JsonOutcome>
   createRecord(binding: BRegCreateBinding, data: JsonObject, idempotencyKey: string, format?: RecordFormat | null): Promise<CompleteOutcome<RecordEnvelope>>
@@ -1217,17 +1232,18 @@ export declare class BaseRegistryClient {
 }
 
 export type BRegProposalTransition = 'edit' | 'submit' | 'revise' | 'rebase' | 'retry' | 'cancel' | 'apply'
-export type BRegAvailabilityReason = 'pending-review' | 'review-rejected' | 'review-changes-requested' | 'review-ended' | 'stale-revision' | 'package-changed' | 'target-outside-party' | 'transfer-refused' | 'dependency-outage' | 'invalid-input' | 'already-applied' | 'limit-reached' | 'application-pending' | 'attachment-required' | 'attachment-pending' | 'ask-answered' | 'ask-closed' | 'ask-due-passed'
+export type BRegAvailabilityReason = 'pending-review' | 'review-rejected' | 'review-changes-requested' | 'review-ended' | 'stale-revision' | 'package-changed' | 'target-outside-party' | 'transfer-refused' | 'dependency-outage' | 'invalid-input' | 'already-applied' | 'limit-reached' | 'application-pending' | 'attachment-required' | 'attachment-not-allowed' | 'attachment-document-type' | 'attachment-pending' | 'ask-answered' | 'ask-closed' | 'ask-due-passed'
 export type BRegRecoveryHint = 'refresh' | 'revise' | 'retry' | 'rebase' | 'cancel' | 'correct-input' | 'receipt-only'
 export type BRegAvailability =
   | { readonly available: true; readonly observedRevision: number }
   | { readonly available: false; readonly observedRevision: number; readonly reason: BRegAvailabilityReason; readonly recovery: BRegRecoveryHint }
 export interface BRegProposalLink { readonly method: 'GET' | 'POST'; readonly path: string; readonly accessProfile: string; readonly operation: string; readonly ifMatch?: string; readonly availability?: BRegAvailability }
 export interface BRegProposalAttachment {
+  readonly label?: string; readonly description?: string; readonly documentTypes?: ReadonlyArray<BRegAttachmentDocumentType>
   readonly id: string; readonly required: boolean; readonly maximumBytes: number
   readonly contentTypes: ReadonlyArray<string>; readonly classification: 'public' | 'internal' | 'restricted'
   readonly links: Readonly<Partial<Record<'download' | 'upload' | 'remove', Omit<BRegProposalLink, 'method'> & {readonly method: 'GET' | 'PATCH' | 'DELETE'}>>>
-  readonly value?: {readonly submissionVersion: number; readonly sha256: string; readonly contentType: string; readonly byteSize: number; readonly uploadedAt?: string; readonly verificationStatus: 'notRequired' | 'pending' | 'approved' | 'rejected'}
+  readonly value?: {readonly submissionVersion: number; readonly sha256: string; readonly contentType: string; readonly documentType?: string; readonly byteSize: number; readonly uploadedAt?: string; readonly verificationStatus: 'notRequired' | 'pending' | 'approved' | 'rejected'}
 }
 export interface BRegProposalAddition {
   readonly id: string; readonly submissionVersion: number; readonly sha256: string; readonly byteSize: number
@@ -1339,6 +1355,8 @@ export interface BRegProposalReviewAttachment {
   readonly slotId: string
   readonly sha256: string
   readonly contentType: string
+  /** The document the applicant stated this file is. */
+  readonly documentType?: string
   readonly byteSize: number
   readonly download: {
     readonly method: 'GET'

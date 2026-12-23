@@ -17,7 +17,7 @@ const draftWithSubmit = (availability: { available: boolean; reason?: string; re
 const helperCodes = [
   'client.action-id', 'client.action-unavailable', 'client.browser-only', 'client.command-unavailable',
   'client.content-digest', 'client.document-erased', 'client.document-erasure-pending', 'client.document-not-ready',
-  'client.document-rejected', 'client.document-suspended', 'client.file-too-large', 'client.file-type',
+  'client.document-rejected', 'client.document-suspended', 'client.document-type', 'client.file-too-large', 'client.file-type',
   'client.inputs-not-readable', 'client.invalid-interval', 'client.invalid-timeout', 'client.link-operation',
   'client.read-after-write', 'client.stale-copy', 'client.unknown-operation', 'client.unknown-policy',
   'client.unknown-slot', 'client.upload-path', 'client.wait-timeout',

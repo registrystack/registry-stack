@@ -284,7 +284,8 @@ Uploads refuse an empty body, a body larger than `maximumBytes`, and a content
 type outside `contentTypes` before I/O. Uploads and removals use the promoted
 slot condition and caller-chosen idempotency key and return a new Proposal.
 Downloads follow the promoted link and return bounded bytes with their stored
-content type. Keep the returned Proposal for subsequent operations; do not
+content type. When the slot lists `documentTypes`, pass the id of the one the
+file is as the last argument. Keep the returned Proposal for subsequent operations; do not
 substitute a Registry Record ETag or construct an attachment route.
 
 ## Record attachments

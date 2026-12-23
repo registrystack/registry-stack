@@ -143,12 +143,13 @@ projection!(availability {
     "available", "observedRevision", "reason" => optional(string), "recovery" => optional(string),
 });
 projection!(attachment {
-    "id", "required", "maximumBytes", "contentTypes", "classification",
+    "id", "label", "description", "documentTypes" => array(attachment_document_type), "required", "maximumBytes", "contentTypes", "classification",
     "links" => links(&["download", "upload", "remove"]),
     "value" => optional(attachment_value),
 });
+projection!(attachment_document_type { "id", "label" });
 projection!(attachment_value {
-    "submissionVersion", "sha256", "contentType", "byteSize", "uploadedAt", "verificationStatus",
+    "submissionVersion", "sha256", "contentType", "documentType", "byteSize", "uploadedAt", "verificationStatus",
 });
 projection!(addition_slot {
     "id", "maximumBytes", "maximumCount", "contentTypes", "classification",

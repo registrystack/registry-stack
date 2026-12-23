@@ -174,6 +174,8 @@ pub enum BRegProblemCode {
     AttachmentSlotWriteOnce,
     AttachmentLimitReached,
     AttachmentRequired,
+    AttachmentNotAllowed,
+    AttachmentDocumentType,
     AttachmentVerificationPending,
     AttachmentVerificationRejected,
     AttachmentTooLarge,
@@ -236,7 +238,7 @@ pub enum BRegProblemCode {
 }
 
 impl BRegProblemCode {
-    pub const ALL: [Self; 72] = [
+    pub const ALL: [Self; 74] = [
         Self::AccessProfileAmbiguous,
         Self::ActingForNotHeld,
         Self::ActingForTargetOutsideParty,
@@ -250,6 +252,8 @@ impl BRegProblemCode {
         Self::AttachmentSlotWriteOnce,
         Self::AttachmentLimitReached,
         Self::AttachmentRequired,
+        Self::AttachmentNotAllowed,
+        Self::AttachmentDocumentType,
         Self::AttachmentVerificationPending,
         Self::AttachmentVerificationRejected,
         Self::AttachmentTooLarge,
@@ -327,6 +331,8 @@ impl BRegProblemCode {
             Self::AttachmentSlotWriteOnce => "attachment.slot-write-once",
             Self::AttachmentLimitReached => "attachment.limit-reached",
             Self::AttachmentRequired => "attachment.required",
+            Self::AttachmentNotAllowed => "attachment.not-allowed",
+            Self::AttachmentDocumentType => "attachment.document-type",
             Self::AttachmentVerificationPending => "attachment.verification-pending",
             Self::AttachmentVerificationRejected => "attachment.verification-rejected",
             Self::AttachmentTooLarge => "attachment.too-large",
@@ -453,6 +459,8 @@ impl BRegProblemCode {
             Self::ActionRefused
             | Self::AttachmentDigestMismatch
             | Self::AttachmentRequired
+            | Self::AttachmentNotAllowed
+            | Self::AttachmentDocumentType
             | Self::AttachmentVerificationRejected
             | Self::FieldRuleFailed
             | Self::StatisticalDatasetReleaseRefused => 422,
@@ -533,6 +541,8 @@ impl BRegProblemCode {
                 "The supporting document slot has reached its file limit."
             }
             Self::AttachmentRequired => "The required attachment slot is empty.",
+            Self::AttachmentNotAllowed => "The attachment slot does not accept a file for the answers given. Remove the file before submitting.",
+            Self::AttachmentDocumentType => "The file does not state a document type that its attachment slot accepts. Upload it with one of the slot's document types, or with none when the slot declares none.",
             Self::AttachmentVerificationPending => {
                 "The attachment is awaiting verification. Refresh the Proposal before submitting."
             }
