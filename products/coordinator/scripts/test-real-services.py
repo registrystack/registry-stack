@@ -1626,11 +1626,17 @@ class Journey:
             for scenario in rehearsal["journeys"] for step in scenario["steps"]
         }
         for client in authored["clients"]:
+            # An agent acts under a task grant, so it is no test person. BReg
+            # admits its client from the access profile that names it.
+            if client["claims"].get("registry_actor_kind") == "agent":
+                continue
             for profile in client["accessProfiles"]:
                 alias = client["id"] if len(client["accessProfiles"]) == 1 else f'{client["id"]}-{profile}'
                 # The schema rehearsal needs the real token's exact principal.
                 bearer = self.token(client["id"], resource)
                 claims = dict(client["claims"])
+                # Casework reads this claim, and no BReg profile does.
+                claims.pop("casework_principal", None)
                 kind = claims.pop("registry_actor_kind", "service")
                 purpose = claims.pop("registry_purpose", None)
                 roles[alias] = {
@@ -2777,8 +2783,8 @@ class Journey:
                 time.sleep(0.2)
         assert delivered[0]["To"][0]["Address"] == "approve@example.invalid"
         assert delivered[0]["Subject"] == "Application approved"
-        open_after = http("GET", casework_url + "/v1/review-tasks?queue=applications&limit=25",
-                          staff, headers=headers)
+        open_after = http("GET", casework_url + "/v1/review-tasks?queue=applications&limit=25&accessProfile=staff",
+                          staff)
         assert not [item for item in open_after["items"] if item["state"] == "open"]
         # The live receiver refuses an inauthentic event and acknowledges an
         # authentic one for a request it does not know, so the answer reveals
