@@ -23,7 +23,7 @@ use registry_breg::migration_plan::open_work::{
 };
 use registry_breg::migration_plan::{ReviewedMigrationError, ReviewedMigrationRecovery};
 use registry_breg::open_work_report::{
-    blocked_open_work, OpenImportRunImpact, OpenProposalImpact, OpenWorkBlocked,
+    blocked_open_work, BlockedOpenWork, OpenImportRunImpact, OpenProposalImpact, OpenWorkBlocked,
 };
 use registry_breg::package::{
     inspect_package_integrity_with_verified_envelope, load_predecessor_rehearsal_baseline,
@@ -2797,6 +2797,7 @@ struct ApplySuccessReport {
     activation_id: String,
     open_proposals: Vec<OpenProposalImpact>,
     open_import_runs: OpenImportRunImpact,
+    blocked_open_work: BlockedOpenWork,
 }
 
 #[derive(Serialize)]
@@ -7772,6 +7773,7 @@ fn apply(posture: DeclaredPosture, args: &ApplyArgs) -> Result<ApplySuccessRepor
         activation_id: outcome.activation_id,
         open_proposals: outcome.open_proposals,
         open_import_runs: outcome.open_import_runs,
+        blocked_open_work: outcome.blocked_open_work,
     })
 }
 
@@ -8015,6 +8017,20 @@ fn push_open_import_runs(runs: &OpenImportRunImpact, lines: &mut report::Lines) 
     ));
 }
 
+/// What an activation blocked, where the counts before it are what it could.
+fn push_blocked_open_work(blocked: &BlockedOpenWork, lines: &mut report::Lines) {
+    if blocked.proposals.is_empty() && blocked.import_runs == 0 {
+        return;
+    }
+    lines.heading("This activation blocked:");
+    for (detail, count) in &blocked.proposals {
+        lines.bullet(&format!("{count} Proposal(s), {detail}"));
+    }
+    if blocked.import_runs > 0 {
+        lines.bullet(&format!("{} import run(s)", blocked.import_runs));
+    }
+}
+
 /// The age an operator weighs before blocking what has waited longest.
 fn oldest_blocked(at: Option<chrono::DateTime<chrono::Utc>>) -> String {
     at.map_or_else(String::new, |at| {
@@ -8027,11 +8043,11 @@ fn oldest_blocked(at: Option<chrono::DateTime<chrono::Utc>>) -> String {
 
 /// The open Proposals of each reported Action: one line of submission counts,
 /// then one for each thing the counts do not say.
-fn push_open_proposals(impacts: &[OpenProposalImpact], lines: &mut report::Lines) {
+fn push_open_proposals(heading: &str, impacts: &[OpenProposalImpact], lines: &mut report::Lines) {
     if impacts.is_empty() {
         return;
     }
-    lines.heading("Open submitted Proposals by Action:");
+    lines.heading(heading);
     for impact in impacts {
         let mut line = format!(
             "{}: {} continue, {} blocked",
@@ -16406,8 +16422,13 @@ fn write_apply_success(
             ("schema fingerprint", report.schema_fingerprint.clone()),
             ("activation id", report.activation_id.clone()),
         ]);
-        push_open_proposals(&report.open_proposals, &mut lines);
+        push_open_proposals(
+            "Open submitted Proposals by Action, counted before the activation:",
+            &report.open_proposals,
+            &mut lines,
+        );
         push_open_import_runs(&report.open_import_runs, &mut lines);
+        push_blocked_open_work(&report.blocked_open_work, &mut lines);
         lines.findings(&report_findings(&report.diagnostics));
         stdout.write_all(lines.finish().as_bytes())
     };
@@ -16524,7 +16545,11 @@ fn write_plan_success(
                 );
             }
         }
-        push_open_proposals(&report.open_proposals, &mut lines);
+        push_open_proposals(
+            "Open submitted Proposals by Action:",
+            &report.open_proposals,
+            &mut lines,
+        );
         push_prepared_indexes(&report.prepared_indexes, &mut lines);
         if !report.hierarchy_fills.is_empty() {
             lines.blank();
@@ -25489,6 +25514,37 @@ fn lookup_note_render_failure_precedes_output_and_is_distinct_from_write_failure
 }
 
 #[test]
+fn an_apply_reports_what_the_activation_blocked() {
+    let mut lines = report::Lines::new();
+    push_blocked_open_work(&BlockedOpenWork::default(), &mut lines);
+    assert_eq!(lines.finish().trim(), "", "nothing blocked needs no line");
+
+    let blocked = BlockedOpenWork {
+        proposals: [
+            ("shape-changed".to_owned(), 2),
+            ("target-changed".to_owned(), 1),
+        ]
+        .into(),
+        import_runs: 3,
+    };
+    let mut lines = report::Lines::new();
+    push_blocked_open_work(&blocked, &mut lines);
+    let text = lines.finish();
+    for line in [
+        "This activation blocked:",
+        "2 Proposal(s), shape-changed",
+        "1 Proposal(s), target-changed",
+        "3 import run(s)",
+    ] {
+        assert!(text.contains(line), "{text}");
+    }
+    assert_eq!(
+        serde_json::to_value(&blocked).unwrap(),
+        json!({"proposals": {"shape-changed": 2, "target-changed": 1}, "importRuns": 3})
+    );
+}
+
+#[test]
 fn open_proposals_are_reported_by_action() {
     let impacts = [
         OpenProposalImpact {
@@ -25525,7 +25581,7 @@ fn open_proposals_are_reported_by_action() {
         },
     ];
     let mut lines = report::Lines::new();
-    push_open_proposals(&impacts, &mut lines);
+    push_open_proposals("Open submitted Proposals by Action:", &impacts, &mut lines);
     let text = lines.finish();
     assert!(
         text.contains("correct-name: 3 continue, 3 blocked (outside-ceiling 1, shape-changed 2), the oldest from 2026-03-02T08:30:00Z"),

@@ -87,6 +87,16 @@ pub struct OpenImportRunImpact {
     pub oldest_blocked_at: Option<DateTime<Utc>>,
 }
 
+/// The open work an activation did block, as `bregctl apply` reports it and the
+/// audit entry of the activation records it.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlockedOpenWork {
+    /// The Proposals newly blocked, by detail code.
+    pub proposals: BTreeMap<String, u64>,
+    pub import_runs: usize,
+}
+
 /// Open work an activation would block because of what the package changes,
 /// which is what `--accept-blocked` accepts. It counts every submission the
 /// package's own migration may block, so it is an upper bound.

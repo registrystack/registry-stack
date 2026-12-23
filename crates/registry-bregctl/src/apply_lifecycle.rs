@@ -12,7 +12,7 @@ use registry_breg::migration::{
     ApplyRoles, ApplyTimeouts, ApplyVerifiedPackageRequest, DestructiveBackupEvidence,
     MigrationError, RecordedRegistryState,
 };
-use registry_breg::open_work_report::{OpenImportRunImpact, OpenProposalImpact};
+use registry_breg::open_work_report::{BlockedOpenWork, OpenImportRunImpact, OpenProposalImpact};
 use registry_breg::package::{
     MigrationInspectionSummary, PackageError, VerifiedPredecessorPackage,
 };
@@ -89,6 +89,8 @@ pub(crate) struct ApplyLifecycleOutcome {
     pub open_proposals: Vec<OpenProposalImpact>,
     /// The open import runs, counted at the same point.
     pub open_import_runs: OpenImportRunImpact,
+    /// What the activation blocked.
+    pub blocked_open_work: BlockedOpenWork,
 }
 
 /// What `bregctl plan` reports: the activation `bregctl apply` would make,
@@ -591,6 +593,7 @@ fn execute(
         identity: activated,
         open_proposals,
         open_import_runs,
+        blocked_open_work,
     } = runtime
         .block_on(apply_verified_package_with_report(apply))
         .map_err(ApplyLifecycleError::Apply)?;
@@ -608,6 +611,7 @@ fn execute(
         },
         open_proposals,
         open_import_runs,
+        blocked_open_work,
     }))
 }
 

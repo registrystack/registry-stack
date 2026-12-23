@@ -27,7 +27,8 @@ use crate::migration_plan::{
     ValidatedReviewedMigrationPlan,
 };
 use crate::open_work_report::{
-    open_proposal_impacts_reading, OpenImportRunImpact, OpenProposalImpact, OpenWorkBlocked,
+    open_proposal_impacts_reading, BlockedOpenWork, OpenImportRunImpact, OpenProposalImpact,
+    OpenWorkBlocked,
 };
 use crate::package::{
     CompiledRegistryChangeClass, CompiledRegistryChangeCode, CompiledRegistryMigrationBaseline,
@@ -1486,6 +1487,8 @@ pub struct AppliedActivation {
     pub open_proposals: Vec<OpenProposalImpact>,
     /// The open import runs, counted at the same point.
     pub open_import_runs: OpenImportRunImpact,
+    /// What the activation blocked, where the counts above are what it could.
+    pub blocked_open_work: BlockedOpenWork,
 }
 
 /// The activation a package would make, as [`plan_verified_package`]
@@ -2537,11 +2540,12 @@ async fn activate_inner(
         };
         return finish_activation(connection, audit, attempt, settled, target)
             .await
-            .map(|identity| {
+            .map(|(identity, blocked_open_work)| {
                 Activated::Applied(AppliedActivation {
                     identity,
                     open_proposals,
                     open_import_runs,
+                    blocked_open_work,
                 })
             });
     }
@@ -2700,11 +2704,12 @@ async fn activate_inner(
     };
     finish_activation(connection, audit, attempt, settled, target)
         .await
-        .map(|identity| {
+        .map(|(identity, blocked_open_work)| {
             Activated::Applied(AppliedActivation {
                 identity,
                 open_proposals,
                 open_import_runs,
+                blocked_open_work,
             })
         })
 }
@@ -3300,11 +3305,8 @@ async fn finish_activation(
     mut attempt: ActivationAttempt,
     settled: crate::postgres::SettledOpenWork,
     target: ExpectedRegistryIdentity,
-) -> Result<ExpectedRegistryIdentity> {
-    attempt.record["blockedOpenWork"] = json!({
-        "proposals": settled.blocked_proposals,
-        "importRuns": settled.blocked_import_runs,
-    });
+) -> Result<(ExpectedRegistryIdentity, BlockedOpenWork)> {
+    attempt.record["blockedOpenWork"] = json!(settled.blocked);
     let answered = attempt.respond("applied").await;
     let appended = audit.append_all(settled.import_entries).await;
     connection
@@ -3314,7 +3316,7 @@ async fn finish_activation(
     if answered.is_err() || appended.is_err() {
         return Err(MigrationError::ActivationAuditIncomplete);
     }
-    Ok(target)
+    Ok((target, settled.blocked))
 }
 
 /// One activation's audit request, accepted before the activation changes
