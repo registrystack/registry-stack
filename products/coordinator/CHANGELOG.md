@@ -124,8 +124,10 @@
   `review-result-expired` or `casework-too-old` when a person has to act first,
   and `retry-same` then sends the same request. After `question-changed` a step
   is no longer uncertain, also when an earlier attempt got no reply, because the
-  run then has no open request in Casework. Operations without the mark keep their revision. No request
-  can name `work` itself, with the mark or without.
+  run then has no open request in Casework. No request can name `work` itself,
+  with the mark or without.
+- The files of a project stay the same. A package with a review request gets a
+  new digest when you build it again.
 - The owner of a procedure can write a question for an office, with `ask` in
   place of `offer` in `choices.json`: the question, the instructions, the facts
   and up to ten answers. Each answer, *could not do it* and a closed request

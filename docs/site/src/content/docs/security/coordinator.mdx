@@ -537,6 +537,10 @@ In the permit example Messaging receives a general request to check current revi
 A decision can arrive between the pending check and delivery.
 Ask staff to check Casework before acting.
 
+In `dependencies.yaml`, `facts` limits which facts a procedure's owner can show an office with a question of their own.
+It doesn't limit the owner's text. A question that stands after an earlier answer can repeat what that answer was, also when `resultOf` doesn't pass it on. Coordinator can't check this.
+The office also gets the reference and the ID and version of the record, which the service declares. Don't declare a field as `reference` that not every office may see, such as a national ID number.
+
 Before setting a hard deadline, agree who will monitor [open handovers](../../operate/coordinator/#check-an-offices-work-list).
 An operator's reference cannot establish an authoritative decision.
 By default the open handover of a finished run can prevent erasure indefinitely, even if another service has closed the case.
@@ -556,6 +560,8 @@ If the check fails, the handover stays open. The check never repeats the origina
 
 {/* Evidence: products/coordinator/examples/permit-decision/workflow.yaml;
     crates/registry-coordinator/src/http.rs office, run_recovery_caller;
+    crates/registry-coordinator/src/authoring/planner/question.rs alsoSent; crates/registry-coordinator/src/authoring/planner/draft/own.rs;
+    crates/registry-coordinator/src/authoring/procedure/packs/installed/offices.rs check_facts;
     crates/registry-coordinator/tests/review_wait_postgres.rs unknown_reminders_are_scoped_to_the_operator_workflows_and_cursor;
     crates/registry-coordinator/tests/deployment_postgres.rs two_flows_upgrade_roll_back_and_remove_without_touching_each_other;
     crates/registry-coordinator/src/store/continuity.rs resolve_follow_up_owned, reserve_reminder;
