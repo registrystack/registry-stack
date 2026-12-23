@@ -108,7 +108,7 @@ as_root chmod 0600 "$backup"/{postgres-data,issuer-certs,issuer-secrets,referenc
 
 # Destroy the instance as the README removes it, locally built images included,
 # and keep the replaced configuration aside.
-if [[ ${REFERENCE_SERVICE_RUNTIME_IMAGE+x} ]]; then
+if [[ ${REFERENCE_SERVICE_RUNTIME_IMAGE+x} || ${REFERENCE_COMPACT_IMAGE+x} ]]; then
   # The shared image belongs to the operator and must survive the restore.
   "${compose[@]}" --profile setup down --volumes --remove-orphans
 else

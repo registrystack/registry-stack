@@ -77,6 +77,52 @@ test('rollback checks both log streams for every drained product before replacin
   assert.deepEqual(events, [...ids.flatMap(id => ['drained ' + id, 'logs ' + id]), 'replace'])
 })
 
+test('the compact rollback drains the one container and never runs both layouts', async t => {
+  const config = mkdtempSync(join(tmpdir(), 'reviewed-notice-rollback-'))
+  t.after(() => rmSync(config, { recursive: true, force: true }))
+  mkdirSync(join(config, 'trust'))
+  writeFileSync(join(config, 'trust/https-ca.pem'), 'synthetic CA')
+  const image = 'sha256:' + 'a'.repeat(64)
+  assert.equal(process.env.REFERENCE_COMPACT_IMAGE, undefined)
+  process.env.REFERENCE_COMPACT_IMAGE = image
+  t.after(() => { delete process.env.REFERENCE_COMPACT_IMAGE })
+  const overlay = ['--file', join(recipe, 'reviewed-notice/compose.compact.yaml')]
+  const events = []
+  // One stand-in Docker: it knows which layout each Compose call names.
+  const run = args => {
+    const compact = args.includes(overlay[1])
+    const command = args.find(arg => ['ps', 'stop', 'up', 'start'].includes(arg))
+    const names = args.slice(args.indexOf(command) + 1).filter(arg => /^[a-z]/.test(arg))
+    if (command === 'ps') {
+      const known = compact ? 'compact' : 'breg casework coordinator messaging'
+      assert.ok(known.includes(names.at(-1)) || ['postgres', 'session', 'upstreams', 'mail-relay'].includes(names.at(-1)))
+      return Buffer.from(names.at(-1)).toString('hex').padEnd(12, '0').slice(0, 12)
+    }
+    events.push([compact ? 'compact' : 'native', command, ...names, ...args.filter(arg => arg === '--remove-orphans')].join(' '))
+    if (command === 'up') throw new Error('Reached replacement.')
+    return ''
+  }
+  const mock = t.mock.method(childProcess, 'spawnSync', (_, args) => {
+    if (args[0] === 'compose') return { status: 0, stdout: run(args) }
+    if (args[0] === 'inspect') return { status: 0, stdout: args[2] === '{{.Image}}' ? image : 'exited 0' }
+    assert.equal(args[0], 'logs')
+    return { status: 0, stdout: 'started', stderr: 'drained' }
+  })
+  syncBuiltinESMExports()
+  t.after(() => {
+    mock.mock.restore()
+    syncBuiltinESMExports()
+  })
+  const composeArgs = ['compose', ...overlay]
+  const replace = retainedReview({ config, composeArgs, compose: (...args) => run([...composeArgs, ...args]) })
+  await assert.rejects(replace('native'), /Reached replacement/)
+  assert.deepEqual(events.splice(0), ['compact stop gateway', 'compact stop compact',
+    'native up never breg casework coordinator messaging --remove-orphans'])
+  await assert.rejects(replace('common'), /Reached replacement/)
+  assert.deepEqual(events, ['native stop gateway', 'native stop coordinator', 'native stop breg casework messaging',
+    'compact up never compact --remove-orphans'])
+})
+
 test('the mailbox probe waits for delivery after Messaging accepts a notice', () => {
   const probe = readFileSync(new URL('./reviewed-notice-mailbox.mjs', import.meta.url), 'utf8')
   const run = spawnSync(process.execPath, ['--input-type=module', '-e', `
@@ -104,7 +150,8 @@ test('reviewed-notice inputs keep secrets private and relays exact', { skip: !ya
   const read = path => readFileSync(join(root, path), 'utf8')
 
   for (const path of ['intake/key.json', 'coordinator/admin/secrets/admission-key', 'session/secrets/audit-key',
-    'thunderid/secrets/REVIEWER_PASSWORD', 'breg/admin/secrets/runtime-database-url']) {
+    'thunderid/secrets/REVIEWER_PASSWORD', 'breg/admin/secrets/runtime-database-url', 'session.yaml',
+    'identity/identity-deployment.yaml']) {
     assert.equal(statSync(join(root, path)).mode & 0o777, 0o600, path)
   }
   for (const key of ['state-key-1', 'admission-key', 'audit-key']) {
