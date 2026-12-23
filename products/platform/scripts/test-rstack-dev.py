@@ -2145,7 +2145,19 @@ actions:
         else:
             status, body = get_body(clean["products"][product] + path, headers)
             assert status == 200 and expected not in body
-        dev(bin_dir, env, checkout, "stop", clean["run_id"], "--clean")
+        # A run that has just ended still holds its project for a moment. The
+        # command that cleans it waits for the release.
+        dev(bin_dir, env, checkout, "stop", clean["run_id"])
+        [project_lock] = state.glob("development-project-*.lock")
+        with project_lock.open("r+") as held:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            release = threading.Timer(2, fcntl.flock, (held, fcntl.LOCK_UN))
+            release.start()
+            try:
+                cleaned = dev(bin_dir, env, checkout, "stop", clean["run_id"], "--clean")
+            finally:
+                release.join()
+        assert cleaned["cleaned"], cleaned
         assert not project_volumes(checkout, state)
         print(f"{product} retained its record and appended to the same audit journal after an edit, then --clean removed the record")
     finally:
