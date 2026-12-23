@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.61.0
+
 - BREAKING: Running cases do not survive this upgrade. This version refuses a
   Coordinator database of schema 8, the layout of v0.60.x, and there is no
   upgrade in place (#2498). Finish or settle every open case on the old version

@@ -7,6 +7,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.61.0]
+
+- Registry Stack beta-75 packages Registry Manifest 0.61.0.
+
 - BREAKING: `visibleWhen` on form sections and form fields is removed and
   refused, and compiled metadata no longer carries it. Delete it. Enforce the
   condition where the data is written, for a Base Registry Engine register with
