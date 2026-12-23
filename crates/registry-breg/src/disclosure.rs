@@ -76,6 +76,13 @@ impl DisclosurePlan<'_> {
         self.conditions.is_empty()
     }
 
+    /// Whether a `record` condition binds the profile, whatever the state.
+    pub(crate) fn may_withhold_record(&self) -> bool {
+        self.conditions
+            .iter()
+            .any(|condition| matches!(condition.withhold, DisclosureWithhold::Record))
+    }
+
     /// Whether a `record` condition matches `state`, so the record behaves as absent.
     pub fn withholds_record(&self, state: &Map<String, Value>) -> Result<bool, DisclosureError> {
         self.any_matching(state, |withhold| {

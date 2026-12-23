@@ -534,16 +534,18 @@ pub(super) fn replayed_record_ids(body: &[u8]) -> Result<Vec<Uuid>, MutationErro
     Ok(vec![json_key(id).ok_or(MutationError::Unavailable)?])
 }
 
-/// Whether the caller's profile bounds the rows a direct write may touch, so
-/// a replay has to check each written record again.
+/// Whether the caller's profile bounds the rows a direct write may touch, or a
+/// disclosure condition may hide one from it, so a replay has to check each
+/// written record again.
 pub(super) fn replay_is_bounded(entity: &CompiledEntity, claims: &ClaimContext) -> bool {
     !claims.row_boundaries().is_empty()
+        || crate::disclosure::plan(entity, claims.access_profile()).may_withhold_record()
         || !crate::membership::boundaries(entity, claims.access_profile()).is_empty()
 }
 
 /// A replay returns a stored write only while each written record is inside
-/// the caller's row boundaries, and the caller still holds the membership each
-/// needs now. A removed member who resends a key gets the refusal a fresh
+/// the caller's row boundaries, no disclosure condition hides it from the
+/// caller, and the caller still holds the membership each needs now. A removed member who resends a key gets the refusal a fresh
 /// request would.
 ///
 /// The values come from the record's latest revision, not the live row: a
@@ -580,15 +582,11 @@ pub(super) async fn recheck_replayed_boundaries(
             .as_deref()
             .and_then(|text| serde_json::from_str(text).ok())
             .ok_or(MutationError::PreconditionFailed)?;
-        if !crate::postgres::snapshot_matches_boundaries(
-            entity,
-            &snapshot,
-            *record_id,
-            claims.row_boundaries(),
-        )
-        .map_err(|_| MutationError::Unavailable)?
+        if !claims
+            .authorizes_record_snapshot(entity, &snapshot, *record_id)
+            .map_err(|_| MutationError::Unavailable)?
         {
-            return Err(MutationError::PreconditionFailed);
+            return Err(MutationError::ReplayOutsideBoundary);
         }
         snapshots.push((*record_id, snapshot));
     }

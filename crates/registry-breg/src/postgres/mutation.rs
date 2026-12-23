@@ -2224,6 +2224,7 @@ impl PostgresRecordMutationService {
                         (IngestionAttemptOutcome::Refused, Some(IngestionServiceError::ActingForNotHeld))
                     }
                     MutationError::PreconditionFailed
+                    | MutationError::ReplayOutsideBoundary
                     | MutationError::ProposalTargetChanged
                     | MutationError::FieldGuardFailed { .. }
                     | MutationError::ProposalGuardFailed(_)

@@ -3958,6 +3958,26 @@ async fn proposal_target_revision_change_keeps_the_rebase_recovery() {
     fixture.database.cleanup().await;
 }
 
+/// Runs the named test of this module in a process of its own. True in that
+/// process. False in the calling one, once the other has passed.
+fn in_own_process(test: &str) -> bool {
+    const CHILD: &str = "BREG_TEST_MEMBERSHIP_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        return true;
+    }
+    let outcome = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &format!("membership_write_journeys::{test}")])
+        .env(CHILD, "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&outcome.stdout);
+    assert!(
+        outcome.status.success() && stdout.contains("1 passed; 0 failed"),
+        "{stdout}"
+    );
+    false
+}
+
 #[tokio::test]
 async fn membership_diagnostics_count_only_observed_denials() {
     use registry_breg::metrics::{metrics_app, Metrics};
@@ -3967,21 +3987,7 @@ async fn membership_diagnostics_count_only_observed_denials() {
 
     // The request counters and log budgets are process-wide. Observe exact
     // deltas in one test process with no other requests using the recorder.
-    const CHILD: &str = "BREG_TEST_MEMBERSHIP_DIAGNOSTICS_CHILD";
-    if std::env::var_os(CHILD).is_none() {
-        let outcome = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--exact",
-                "membership_write_journeys::membership_diagnostics_count_only_observed_denials",
-            ])
-            .env(CHILD, "1")
-            .output()
-            .unwrap();
-        let stdout = String::from_utf8_lossy(&outcome.stdout);
-        assert!(
-            outcome.status.success() && stdout.contains("1 passed; 0 failed"),
-            "{stdout}"
-        );
+    if !in_own_process("membership_diagnostics_count_only_observed_denials") {
         return;
     }
 
@@ -5040,6 +5046,15 @@ fn claimed_intake_project() -> Value {
 
 #[tokio::test]
 async fn a_stored_record_write_replays_only_while_the_record_is_inside_the_row_boundary() {
+    use registry_platform_testing::CapturedDiagnosticLogs;
+    use tracing::instrument::WithSubscriber;
+
+    // The log budget of a failed check is process-wide.
+    if !in_own_process(
+        "a_stored_record_write_replays_only_while_the_record_is_inside_the_row_boundary",
+    ) {
+        return;
+    }
     let fixture = Fixture::configured(
         Duration::from_secs(2),
         claimed_intake_project(),
@@ -5153,6 +5168,7 @@ async fn a_stored_record_write_replays_only_while_the_record_is_inside_the_row_b
     }
     let before = fixture.durable_state().await;
     for ((token, profile, path, body, key), first) in writes.iter().zip(&stored) {
+        let capture = CapturedDiagnosticLogs::default();
         let replay = request_with_key(
             &fixture.app,
             token,
@@ -5163,11 +5179,22 @@ async fn a_stored_record_write_replays_only_while_the_record_is_inside_the_row_b
             None,
             key,
         )
+        .with_subscriber(capture.subscriber())
         .await;
+        let checks: Vec<_> = capture
+            .text()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter(|event| event["fields"]["message"] == "request refused")
+            .map(|event| event["fields"]["failed_check"].clone())
+            .collect();
         if *profile == MEMBERSHIP_WRITER {
             assert_eq!(replay.success(first.status).body, first.body);
+            assert!(checks.is_empty(), "{key}: {checks:?}");
         } else {
+            // Only the operator's log names the check.
             replay.problem(StatusCode::PRECONDITION_FAILED, "precondition.failed");
+            assert_eq!(checks, ["row-boundary"], "{key}");
         }
     }
     assert_eq!(fixture.durable_state().await, before);
