@@ -50,7 +50,8 @@ Check that the same products and endpoints remain enabled. Keep current state.
 [Reverting a release](advanced/upgrade-and-retire/#roll-back) has separate constraints.
 
 To serve several products from a single process on one host, use a different program, `registry-compact`.
-It has no numbered release and no Helm chart, and the products give up their isolation from each other.
+Numbered releases include it from v0.61.0, for Linux amd64 only.
+It has no Helm chart, and the products give up their isolation from each other.
 [Decide whether that suits your service](one-process/).
 
 {/* Evidence: crates/registry-service-runtime/src/main.rs, USAGE;
