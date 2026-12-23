@@ -137,13 +137,23 @@ pub async fn run(
             // handler refuses startup.
             let shutdown =
                 registry_platform_httpsec::shutdown_signal().map_err(RuntimeError::Signal)?;
-            prepare_with(Path::new(path), None, declared)
-                .await?
-                .serve_until(shutdown)
-                .await
+            serve_from_path_until(path, declared, shutdown).await
         }
         _ => Err(RuntimeError::Arguments),
     }
+}
+
+/// Prepare the deployment at `path` and serve it until `shutdown` resolves,
+/// as [`Prepared::serve_until`] does.
+pub async fn serve_from_path_until(
+    path: impl AsRef<Path>,
+    declared: DeclaredPosture,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+) -> Result<(), RuntimeError> {
+    prepare_with(path.as_ref(), None, declared)
+        .await?
+        .serve_until(shutdown)
+        .await
 }
 
 /// The runtime document at `path`, or a refusal that reports every rule it

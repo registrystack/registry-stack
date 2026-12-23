@@ -6968,32 +6968,23 @@ async fn a_database_that_refuses_at_startup_names_the_step_and_the_cause() {
     );
 }
 
-#[tokio::test]
-async fn configured_reminder_worker_retries_a_development_response() {
-    let fx = fixture().await;
-    let receiver = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/events"))
-        .respond_with(ResponseTemplate::new(400).append_header("registry-posture", "development"))
-        .with_priority(1)
-        .up_to_n_times(1)
-        .expect(1)
-        .mount(&receiver)
-        .await;
-    Mock::given(method("POST"))
-        .and(path("/events"))
-        .respond_with(ResponseTemplate::new(204))
-        .with_priority(2)
-        .expect(1)
-        .mount(&receiver)
-        .await;
-
-    let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+/// Write a deployment under `root` that serves `fx`'s database on a free
+/// loopback port, activate its package, and return the runtime file with that
+/// address.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the helper edits the runtime document this suite just wrote; it reads no operator configuration"
+)]
+async fn activated_deployment(
+    fx: &Fixture,
+    root: &std::path::Path,
+    reminders_url: Option<String>,
+) -> (std::path::PathBuf, std::net::SocketAddr) {
     let base = std::env::var("SCHEDULING_TEST_DATABASE_URL")
         .expect("SCHEDULING_TEST_DATABASE_URL names a disposable PostgreSQL test server");
     let separator = if base.contains('?') { '&' } else { '?' };
     let scoped = format!("{base}{separator}options=-csearch_path%3D{}", fx.schema);
-    let runtime = sealed_deployment(root.path(), POLICY, &scoped, DATABASE_ID);
+    let runtime = sealed_deployment(root, POLICY, &scoped, DATABASE_ID);
     let mut config: Value =
         serde_norway::from_str(&std::fs::read_to_string(&runtime).unwrap()).unwrap();
     let bind = std::net::TcpListener::bind("127.0.0.1:0")
@@ -7001,7 +6992,7 @@ async fn configured_reminder_worker_retries_a_development_response() {
         .local_addr()
         .unwrap();
     config["listener"]["bind"] = json!(bind.to_string());
-    let secrets = root.path().join("secrets");
+    let secrets = root.join("secrets");
     std::fs::create_dir(&secrets).unwrap();
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&secrets, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -7026,10 +7017,12 @@ async fn configured_reminder_worker_retries_a_development_response() {
         "type": "static",
         "documentRef": "secret:file/issuer-jwks"
     });
-    config["destinations"]["reminders"] = json!({
-        "url": format!("{}/events", receiver.uri()),
-        "hmacSha256KeyRef": "secret:file/reminder"
-    });
+    if let Some(url) = reminders_url {
+        config["destinations"]["reminders"] = json!({
+            "url": url,
+            "hmacSha256KeyRef": "secret:file/reminder"
+        });
+    }
     std::fs::write(&runtime, serde_json::to_vec_pretty(&config).unwrap()).unwrap();
     let declared = registry_scheduling::config::DEFAULT_POSTURE;
     let candidate = registry_scheduling::config::RuntimeConfig::load(&runtime, declared)
@@ -7059,6 +7052,165 @@ async fn configured_reminder_worker_retries_a_development_response() {
         )
         .await
         .unwrap();
+    (runtime, bind)
+}
+
+/// A host that owns shutdown stops the service through the future it passed,
+/// and the listener's address is free again once the call returns.
+#[tokio::test]
+async fn a_host_owned_shutdown_returns_cleanly_and_releases_the_listener() {
+    let fx = fixture().await;
+    let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let (runtime, bind) = activated_deployment(&fx, root.path(), None).await;
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let service = tokio::spawn(registry_scheduling::runtime::serve_from_path_until(
+        runtime,
+        registry_scheduling::config::DEFAULT_POSTURE,
+        async {
+            stopped.await.ok();
+        },
+    ));
+    let client = registry_platform_httputil::reqwest_client();
+    let answered = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            assert!(!service.is_finished(), "the service stopped before serving");
+            if let Ok(response) = client
+                .get(format!("http://{bind}{HEALTH_PATH}"))
+                .send()
+                .await
+            {
+                break response.status();
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .expect("the service answers on its listener");
+    assert_eq!(answered.as_u16(), 200);
+
+    stop.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), service)
+        .await
+        .expect("the service returns after its shutdown future resolves")
+        .expect("the service task joins")
+        .expect("a requested stop is not a failure");
+    std::net::TcpListener::bind(bind).expect("the listener address is free again");
+}
+
+/// Every worker has stopped when a clean stop returns, so the audit file's
+/// single-writer lock is free for a start that follows in the same process.
+#[tokio::test]
+async fn a_start_right_after_a_clean_stop_takes_the_audit_lock() {
+    let fx = fixture().await;
+    let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let (runtime, _) = activated_deployment(&fx, root.path(), None).await;
+    for start in ["first", "second"] {
+        registry_scheduling::runtime::serve_from_path_until(
+            &runtime,
+            registry_scheduling::config::DEFAULT_POSTURE,
+            std::future::ready(()),
+        )
+        .await
+        .unwrap_or_else(|error| panic!("the {start} start stops cleanly: {error}"));
+    }
+}
+
+/// A start refused because its port is taken leaves no worker behind to hold
+/// the audit lock.
+#[tokio::test]
+async fn a_start_after_a_refused_bind_takes_the_audit_lock() {
+    let fx = fixture().await;
+    let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let (runtime, bind) = activated_deployment(&fx, root.path(), None).await;
+    let start = || {
+        registry_scheduling::runtime::serve_from_path_until(
+            &runtime,
+            registry_scheduling::config::DEFAULT_POSTURE,
+            std::future::ready(()),
+        )
+    };
+    let occupied = std::net::TcpListener::bind(bind).unwrap();
+    let refused = start().await.expect_err("an occupied port refuses startup");
+    assert!(
+        matches!(&refused, registry_scheduling::runtime::RuntimeError::Listen(error)
+            if error.kind() == std::io::ErrorKind::AddrInUse),
+        "{refused}"
+    );
+    drop(occupied);
+    start().await.expect("the start on the freed port serves");
+}
+
+/// A host that drops the service instead of stopping it stops the workers too.
+/// Dropping cannot wait for them, so the lock is free shortly afterwards.
+#[tokio::test]
+async fn a_dropped_service_releases_the_audit_lock() {
+    let fx = fixture().await;
+    let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let (runtime, bind) = activated_deployment(&fx, root.path(), None).await;
+    let service = tokio::spawn(registry_scheduling::runtime::serve_from_path_until(
+        runtime.clone(),
+        registry_scheduling::config::DEFAULT_POSTURE,
+        std::future::pending(),
+    ));
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while tokio::net::TcpStream::connect(bind).await.is_err() {
+            assert!(!service.is_finished(), "the service stopped before serving");
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .expect("the service listens");
+    service.abort();
+    assert!(service
+        .await
+        .expect_err("the service was dropped")
+        .is_cancelled());
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while let Err(error) = registry_scheduling::runtime::serve_from_path_until(
+            &runtime,
+            registry_scheduling::config::DEFAULT_POSTURE,
+            std::future::ready(()),
+        )
+        .await
+        {
+            assert!(
+                matches!(
+                    error,
+                    registry_scheduling::runtime::RuntimeError::AuditDestination(_)
+                ),
+                "{error}"
+            );
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .expect("the dropped service's workers release the audit lock");
+}
+
+#[tokio::test]
+async fn configured_reminder_worker_retries_a_development_response() {
+    let fx = fixture().await;
+    let receiver = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/events"))
+        .respond_with(ResponseTemplate::new(400).append_header("registry-posture", "development"))
+        .with_priority(1)
+        .up_to_n_times(1)
+        .expect(1)
+        .mount(&receiver)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/events"))
+        .respond_with(ResponseTemplate::new(204))
+        .with_priority(2)
+        .expect(1)
+        .mount(&receiver)
+        .await;
+
+    let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let (runtime, _) =
+        activated_deployment(&fx, root.path(), Some(format!("{}/events", receiver.uri()))).await;
+    let declared = registry_scheduling::config::DEFAULT_POSTURE;
     let (appointment, _) = booked(&fx, 90, 200, "configured-reminder-posture").await;
     let outbox_id = intent_of(&fx, &appointment, "confirmation").await;
     make_intent_due(&fx, outbox_id).await;

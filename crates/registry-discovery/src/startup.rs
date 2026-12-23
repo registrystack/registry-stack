@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Strict startup-only runtime and immutable-index activation.
 
+use std::future::Future;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -90,10 +91,37 @@ pub fn prepare(
     })
 }
 
+/// Serve the runtime at `runtime_path` until a stop signal.
 pub async fn serve(runtime_path: &Path, declared: DeclaredPosture) -> Result<(), StartupError> {
+    serve_with(runtime_path, declared, || {
+        shutdown_after(registry_platform_httpsec::shutdown_signal)
+    })
+    .await
+}
+
+/// Serve as [`serve`] until `shutdown` resolves, installing no signal handler.
+/// Requests in flight get the configured `limits.shutdownGraceMilliseconds`.
+pub async fn serve_from_path_until(
+    runtime_path: impl AsRef<Path>,
+    declared: DeclaredPosture,
+    shutdown: impl Future<Output = ()>,
+) -> Result<(), StartupError> {
+    serve_with(runtime_path.as_ref(), declared, || Ok(shutdown)).await
+}
+
+/// `install` supplies the stop request once the runtime is prepared and before
+/// the listener binds, so a refused configuration is reported first.
+async fn serve_with<S>(
+    runtime_path: &Path,
+    declared: DeclaredPosture,
+    install: impl FnOnce() -> Result<S, StartupError>,
+) -> Result<(), StartupError>
+where
+    S: Future<Output = ()>,
+{
     tracing::info!(target: "registry_discovery::startup", "Discovery startup began");
     let prepared = prepare(runtime_path, declared)?;
-    let shutdown = shutdown_after(registry_platform_httpsec::shutdown_signal)?;
+    let shutdown = install()?;
     let listener = TcpListener::bind(prepared.bind)
         .await
         .map_err(|_| StartupError::Listener)?;

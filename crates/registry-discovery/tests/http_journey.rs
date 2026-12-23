@@ -11,10 +11,10 @@ use axum::http::header::CONTENT_TYPE;
 use axum::http::{Request, StatusCode};
 use registry_discovery::{
     canonical_index_bytes, catalog_revision, index_catalog_revision, mapping_revision,
-    package_limits, prepare, router, CompiledEvidenceMapping, Directory, DiscoveryIndex,
-    DiscoveryService, EvidenceTypeAlternative, EvidenceTypeResolveResponse, OriginKind,
-    OriginSummary, ServiceKind, ServiceRecord, ServiceSearchResponse, INDEX_API_VERSION,
-    INDEX_FILE, INDEX_KIND, PACKAGE_COMMAND,
+    package_limits, prepare, router, serve_from_path_until, CompiledEvidenceMapping, Directory,
+    DiscoveryIndex, DiscoveryService, EvidenceTypeAlternative, EvidenceTypeResolveResponse,
+    OriginKind, OriginSummary, ServiceKind, ServiceRecord, ServiceSearchResponse,
+    INDEX_API_VERSION, INDEX_FILE, INDEX_KIND, PACKAGE_COMMAND,
 };
 use registry_platform_config::{write_package, DeclaredPosture, Posture, PostureSource};
 
@@ -163,6 +163,46 @@ fn reserve_runtime_address(runtime: &std::path::Path) -> std::net::TcpListener {
     )
     .unwrap();
     listener
+}
+
+/// A host that owns shutdown stops the service through the future it passed,
+/// and the listener's address is free again once the call returns.
+#[tokio::test]
+async fn a_host_owned_shutdown_returns_cleanly_and_releases_the_listener() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let (_temporary, runtime) = packaged_runtime(&index());
+    let address = reserve_runtime_address(&runtime).local_addr().unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let service = tokio::spawn(serve_from_path_until(runtime, PRODUCTION, async {
+        stopped.await.ok();
+    }));
+    let mut stream = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            assert!(!service.is_finished(), "the service stopped before serving");
+            if let Ok(stream) = tokio::net::TcpStream::connect(address).await {
+                break stream;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .expect("the service listens");
+    stream
+        .write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).await.unwrap();
+    assert!(answer.starts_with("HTTP/1.1 200 "), "{answer}");
+
+    stop.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(20), service)
+        .await
+        .expect("the service returns after its shutdown future resolves")
+        .expect("the service task joins")
+        .expect("a requested stop is not a failure");
+    std::net::TcpListener::bind(address).expect("the listener address is free again");
 }
 
 #[test]
