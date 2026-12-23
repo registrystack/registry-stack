@@ -484,6 +484,9 @@ class ReviewSourceCreateContext(TypedDict):
 ReviewContext: TypeAlias = ReviewSubmittedCreateContext | ReviewSourceCreateContext
 class _ReviewCreateRequestOptional(TypedDict, total=False):
     title: str
+    # When the producer's work was first submitted, as an RFC 3339 time. A
+    # corrected version keeps it.
+    firstSubmittedAt: str
     initiator: HumanIdentity
     changedInputs: list[str]
     comparedSubmissionDigest: ContentDigest
