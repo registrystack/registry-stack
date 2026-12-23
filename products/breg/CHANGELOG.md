@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.61.0
+
 - BREAKING: PostgreSQL row policies on Record tables now name one derived
   `NOLOGIN` role per access profile and operation kind, and the runtime login
   alone reads no governed row. `bregctl plan`, `bregctl apply` and `breg`

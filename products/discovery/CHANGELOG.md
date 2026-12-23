@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.61.0
+
 - BREAKING: `listener.tlsTermination` is now required (adopting the shared
   `PrivateListenerConfig` posture check). Plaintext listeners are limited to
   loopback addresses (`loopback-plaintext` or `development-loopback`); private
@@ -9,6 +11,10 @@
   address also needs `networkExposure: container-private`, and the refusal
   names both settings. v0.60.x refuses `tlsTermination`, so change the binary
   and its runtime file together, including on rollback.
+- Use the [DCAT example](examples/evidence-dcat/README.md) to find the signed
+  Evidence operation offline. A catalogue listing grants no access.
+- The starter declares Discovery in `service.yaml`. Keep the development
+  issuer and audience in `dev.yaml`.
 
 ## 0.60.0
 
