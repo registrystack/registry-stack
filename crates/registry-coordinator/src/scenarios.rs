@@ -1258,7 +1258,15 @@ impl CoordinatorFixture {
                 "Keep one sample for each activity that the expected path does not reach.",
             ));
         }
-        // A path may only revisit a step after receiving a human result.
+        // A path may only revisit a step after receiving a human result, at a
+        // wait or in the reply to a withdrawal that came too late.
+        let answered = |step: &LocalId| {
+            let mut replies = self.replies.get(step).into_iter().flatten();
+            replies.any(|reply| {
+                matches!(reply, AuthoredReply::Success { value, .. }
+                    if crate::worker::answer_before_withdrawal(value.as_value()).is_some())
+            })
+        };
         // Rechecks while awaiting a new revision stay at the same step.
         let mut visited = BTreeSet::new();
         for (index, step) in self.expect.path.iter().enumerate() {
@@ -1274,7 +1282,8 @@ impl CoordinatorFixture {
             if matches!(
                 self.waits.get(step),
                 Some(AuthoredWait::Event { .. } | AuthoredWait::Events { .. })
-            ) {
+            ) || answered(step)
+            {
                 visited.clear();
             }
         }
