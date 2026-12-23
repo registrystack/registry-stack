@@ -1228,7 +1228,7 @@ Say what happens when the office is late:
 | `{"type": "keep-waiting"}` | The step stays open. A late answer counts if it arrives before the case reaches its limit. The case still ends at `limitSeconds`, with the work in `deadlineFollowUp` | `reminderAfterSeconds`, with `tell` |
 | `{"type": "close-case"}` | The case takes the route `pending-at-limit`. The office's task stays open, but an answer changes nothing | `waitSeconds`, or [`limit`](#set-a-calendar-limit-in-a-drawn-procedure) in calendar days, months or years |
 
-A question that keeps waiting needs `limitSeconds` for the whole procedure. `author` refuses it in a procedure with a calendar limit, because an answer on the last days could be lost there. Choose `close-case` with a `limit` instead.
+Known limit: a question that keeps waiting needs `limitSeconds` for the whole procedure. `author` refuses it in a procedure with a calendar limit, because an answer on the last days could be lost there. Choose `close-case` with a `limit` instead.
 
 Coordinator checks for an answer from time to time, so an answer in the last minutes before the limit can be missed.
 
