@@ -1,7 +1,7 @@
 # Compare five Rust services in one process and separately
 
 Use this development experiment to measure the cost of running BReg, Casework, Coordinator, Messaging and Evidence together.
-The [Rust example](../../crates/registry-compact-bench/host.rs) runs selected products as tasks on one Tokio runtime.
+The [Rust example](../../crates/registry-compact/src/main.rs) runs selected products as tasks on one Tokio runtime.
 Each keeps its own listener, authentication, authorisation, audit and storage.
 Calls between products still use HTTP.
 The existing standalone servers remain available.
@@ -37,7 +37,7 @@ The benchmark [assembles its own declaration](inventory.py) against the actual t
 For a prepared service, the shortest invocation is
 
 ```bash
-"$bins/examples/compact" --development /path/to/service.yaml
+"$bins/registry-compact" --development /path/to/service.yaml
 ```
 
 The project directories need their native project files and an already prepared `runtime.yaml` each.
@@ -91,8 +91,8 @@ export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
 registry_cargo_build "$PWD" --locked --release \
   -p registry-breg -p registry-bregctl -p registry-casework -p registry-caseworkctl \
   -p registry-coordinator -p registry-evidence -p registry-evidencectl \
-  -p registry-messaging -p registry-messagingctl -p registry-compact-bench \
-  --features registry-breg/runtime --bins --example compact --example reviewed-notice-input
+  -p registry-messaging -p registry-messagingctl -p registry-compact \
+  --features registry-breg/runtime --bins --example reviewed-notice-input
 bins="${CARGO_TARGET_DIR:-target}/release"
 lab=prototypes/compact
 uv run --frozen --project "$lab" python "$lab/qualify.py" --binaries "$bins"

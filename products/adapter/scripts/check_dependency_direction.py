@@ -198,7 +198,7 @@ CLIENT_SUPPORT = {
 # Adapter crates they may reach.
 ALLOWED_DEPENDENTS = {
     # The development benchmark inherits the engine through BReg and Evidence.
-    "registry-compact-bench": ENGINE_SURFACE,
+    "registry-compact": ENGINE_SURFACE,
     # The single-product entry point reaches these through BReg and Evidence.
     "registry-service-runtime": ENGINE_SURFACE,
     # Builds the published CLI reference from every binary's command

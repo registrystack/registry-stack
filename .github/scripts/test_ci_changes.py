@@ -2221,7 +2221,7 @@ class CiChangesTest(unittest.TestCase):
     def test_coordinator_selects_its_runtime_cli_reference_and_postgres_proof(self) -> None:
         consumers = [
             "registry-cli-docs",
-            "registry-compact-bench",
+            "registry-compact",
             "registry-coordinator",
             "registry-rstack",
             "registry-service-runtime",
@@ -4244,7 +4244,7 @@ class CiChangesTest(unittest.TestCase):
             "prototypes/compact/functions_host.py",
             "prototypes/compact/functions.test.mjs",
             "prototypes/compact/uv.lock",
-            "crates/registry-compact-bench/host.rs",
+            "crates/registry-compact/src/main.rs",
             "products/messaging/examples/starter/templates/appointment-reminder/1/template.yaml",
             "products/platform/examples/service-previews/permit-review/service.yaml",
             "clients/typescript/preview/host.mjs",
