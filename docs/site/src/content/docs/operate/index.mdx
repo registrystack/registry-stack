@@ -31,7 +31,7 @@ A fix for one product can then require a rollout to every product using that ima
    Run one product per container, for example with arguments `casework --runtime-config /etc/registry-casework/runtime.yaml`.
    Use an absolute path. Keep separate runtime files, credentials, database roles, network policies, resource limits and audit storage.
    Anyone able to select another server in this image could use any credentials you mounted.
-   There is no compact mode or reduction in Pods.
+   This image has no compact mode, and the chart still runs one Pod per product.
 4. Keep the [Evidence signer](../security/evidence/) on Vault or OpenBao Transit and its proxy in the Evidence Pod.
    Remove tracing directives from [`EVIDENCE_LOG`](../reference/environment-variables/#runtime-and-cli-variables) before switching.
    Functions still need a separate Node.js 24 host behind Session.
@@ -48,6 +48,10 @@ Check readiness and audit delivery privately before reopening.
 To return to native images, repeat the procedure with the same `service.yaml` and release, regenerating values or the bundle without `--service-runtime-image`.
 Check that the same products and endpoints remain enabled. Keep current state.
 [Reverting a release](advanced/upgrade-and-retire/#roll-back) has separate constraints.
+
+To serve several products from a single process on one host, use a different program, `registry-compact`.
+It has no numbered release and no Helm chart, and the products give up their isolation from each other.
+[Decide whether that suits your service](one-process/).
 
 {/* Evidence: crates/registry-service-runtime/src/main.rs, USAGE;
     crates/registry-service-runtime/tests/cli.rs;

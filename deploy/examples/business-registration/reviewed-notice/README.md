@@ -553,8 +553,8 @@ state, and that the restored instance files a new application.
 [`compose.compact.yaml`](compose.compact.yaml) replaces the `breg`,
 `casework`, `coordinator` and `messaging` containers with one container named
 `compact`. It runs the `registry-compact` host, which serves the four products
-that `service.yaml` declares in production posture. It uses less memory than
-four processes and gives up the isolation between them.
+that `service.yaml` declares in production posture. You run and update one
+container instead of four, and the products give up the isolation between them.
 
 Each product keeps its own runtime file, package, secrets, loopback listener,
 database, database roles, authentication and audit file. PostgreSQL, the
@@ -578,10 +578,12 @@ Read this before you choose the overlay.
   stop together.
 - A crash of the process, a new image or a restart of the container stops all
   four. When one product fails without crashing the process, the host restarts
-  that product alone. After repeated failures it logs `giving up` and keeps
-  serving the others. Docker does not see this, because the container still
-  runs. Watch the log, correct the cause and run
-  `"${compose[@]}" restart compact`, which restarts all four.
+  that product alone and the others keep serving. It exits, and Docker starts
+  all four again, when a product fails before it has served for 10 seconds
+  after the start, or when a failed product left work running that a new
+  instance could collide with.
+- After a crash or a restart of the container, one product that cannot start
+  keeps all four down. Separate containers would keep the other three serving.
 - You cannot upgrade, stop or limit one product on its own.
 
 ### First run
@@ -648,6 +650,16 @@ Compose reports the container as running before the products answer. The log
 has one `serving` line for each product once it does. If a package does not
 match its project, the log names the product and the container keeps
 restarting until you correct it.
+
+Watch the log of `compact`. The host retries a failed product without end and
+waits up to 60 seconds between attempts. From the fifth failure in a row it
+logs `keeps failing and is not serving` at error level, with the product and
+the reason. A product that starts but does not answer is not restarted. It logs
+`started but is not serving` at error level every 60 seconds. Raise an alert on
+`is not serving`, because Compose still reports the container as running. When
+you correct the cause of a failure, the next attempt succeeds and the log has a
+new `serving` line. A changed `runtime.yaml` is the exception: it
+needs `"${compose[@]}" restart compact`, which restarts all four products.
 
 Docker restarts the container when the host exits with an error. Like the other
 containers of this recipe, it does not start again after a reboot of the

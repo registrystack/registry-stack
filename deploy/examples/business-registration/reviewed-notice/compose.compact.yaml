@@ -39,9 +39,10 @@ services:
       - /run/messaging/runtime.yaml
     environment:
       SSL_CERT_FILE: /run/trust/https-ca.pem
-    # Docker starts the products again after a refused start or a crash. The host
-    # restarts one failed product itself. If it gives up on that product, it
-    # keeps serving the others, so an operator must restart the container.
+    # The host restarts one failed product itself and never gives up. It exits
+    # only when a product fails before it has served for 10 seconds after the
+    # start, or cannot be restarted in this process.
+    # Docker then starts all of them again, as it does after a crash.
     restart: on-failure
     # The limit covers all products together. Reaching it ends all of them.
     mem_limit: ${REFERENCE_COMPACT_MEMORY_LIMIT:-1g}

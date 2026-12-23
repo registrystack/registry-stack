@@ -125,6 +125,41 @@ Keep the previous image and matching configuration available for rollback.
     test_function_deployment_is_separate_and_checks_the_same_declaration, test_evidence_runs_the_transit_proxy_with_scoped_inputs,
     release/SERVICE-RUNTIME.md. */}
 
+### Running several products in one process
+
+`registry-compact` serves [several products from one process](../operate/one-process/).
+You run and update one program, and the products give up their isolation from each other.
+Production is the default.
+Each product keeps its own authentication, authorisation, audit, TLS, secrets, package checks and database roles.
+Sharing the process does not merge what callers may do.
+
+Accept these risks before you use it:
+
+- **Shared memory and credentials.** Code running in one product can read the memory, database credentials and keys of the others.
+  A flaw in one product can expose all of them.
+- **Evidence signing.** Code running in any shared product can use Evidence's signing access to sign false answers.
+  In production, Evidence refuses a signing key held on the machine, so the key itself stays in the external signer.
+- **Failure and updates.** A crash, exhausted memory, a new image or a restart affects every product.
+  A fix for one product means restarting all of them.
+- **Shared limits.** The products share one limit on simultaneous DNS lookups.
+  Slow lookups in one product can delay the others.
+- **One log.** All products write to the same log stream. Their audit journals stay separate.
+
+Supporting services started with `--process` have their own memory but run under the same account.
+They can read the same files as the shared process.
+
+`registry-compact` turns off core dump files for itself, because a dump would contain every product's secrets.
+A system crash collector can ignore that setting, so turn off collection on the host as well.
+
+Use separate containers when products need separate administrators or trust levels, or when no other product may reach Evidence's signing access.
+
+{/* Evidence: crates/registry-compact/src/main.rs, take_posture, refuse_core_dumps, Resources, log_targets;
+    crates/registry-compact/src/packages.rs, verify;
+    crates/registry-compact/src/process.rs, command;
+    crates/registry-evidence/src/config.rs, RuntimeSignerConfig;
+    crates/registry-evidence/src/bundle.rs, AssuranceProfile;
+    crates/registry-platform-httputil/src/destination.rs, DESTINATION_DNS_PERMITS. */}
+
 ### Token issuer and key endpoints
 
 Every product validating OIDC access tokens shares one issuer network policy (see [Bring your own issuer](../operate/advanced/connect-an-oidc-issuer/) for token claims and status codes):
