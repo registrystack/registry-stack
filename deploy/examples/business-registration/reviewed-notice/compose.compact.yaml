@@ -1,0 +1,70 @@
+# Serve BReg, Casework, Coordinator and Messaging from one process. Apply last.
+# Each product keeps its own runtime file, secrets, listener, database role and
+# audit file. PostgreSQL, the issuer, the gateway, Session and the
+# administration tools stay in their own containers.
+services:
+  breg: !reset null
+  casework: !reset null
+  coordinator: !reset null
+  messaging: !reset null
+
+  compact:
+    image: ${REFERENCE_COMPACT_IMAGE:?Set the verified local registry-compact image}
+    pull_policy: never
+    user: "${REFERENCE_UID:-1000}:${REFERENCE_GID:-1000}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    network_mode: service:upstreams
+    # The operator UID owns the runtime inputs, while the image's default
+    # workdir is private to UID 65532.
+    working_dir: /run/compact
+    command:
+      - --posture
+      - production
+      - /run/compact/reviewed-notice-service/service.yaml
+      - --workspace-root
+      - /run/compact
+      - --runtime
+      - breg
+      - /run/breg/runtime.yaml
+      - --runtime
+      - casework
+      - /run/casework/runtime.yaml
+      - --runtime
+      - coordinator
+      - /run/coordinator/runtime.yaml
+      - --runtime
+      - messaging
+      - /run/messaging/runtime.yaml
+    environment:
+      SSL_CERT_FILE: /run/trust/https-ca.pem
+    # Docker starts the products again after a refused start or a crash. The host
+    # restarts one failed product itself. If it gives up on that product, it
+    # keeps serving the others, so an operator must restart the container.
+    restart: on-failure
+    # The limit covers all products together. Reaching it ends all of them.
+    mem_limit: ${REFERENCE_COMPACT_MEMORY_LIMIT:-1g}
+    # Longer than the host's own drain bound, 75 seconds with these products:
+    # Messaging may take 65 to finish a send, then the host adds 10.
+    stop_grace_period: 90s
+    # Only what serving reads. The administrator and migration credentials
+    # stay in each product's admin directory, which no serving container mounts.
+    volumes:
+      - ${REFERENCE_CONFIG}/compact/workspace:/run/compact:ro
+      - ${REFERENCE_CONFIG}/breg/runtime:/run/breg:ro
+      - ${REFERENCE_CONFIG}/breg/audit:/var/lib/breg
+      - ${REFERENCE_CONFIG}/casework/runtime:/run/casework:ro
+      - ${REFERENCE_CONFIG}/casework/audit:/var/lib/casework
+      - ${REFERENCE_CONFIG}/coordinator/runtime:/run/coordinator:ro
+      - ${REFERENCE_CONFIG}/coordinator/audit:/var/lib/coordinator
+      - ${REFERENCE_CONFIG}/messaging/runtime:/run/messaging:ro
+      - ${REFERENCE_CONFIG}/messaging/audit:/var/lib/messaging
+      - ${REFERENCE_CONFIG}/trust:/run/trust:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      issuer-ready:
+        condition: service_completed_successfully
+      mail-relay:
+        condition: service_started

@@ -548,6 +548,187 @@ checks that the restored executables and environment file match, that the
 issuer keeps its signing keys, BReg its activation ledger and the run its
 state, and that the restored instance files a new application.
 
+## Run the four products in one process
+
+[`compose.compact.yaml`](compose.compact.yaml) replaces the `breg`,
+`casework`, `coordinator` and `messaging` containers with one container named
+`compact`. It runs the `registry-compact` host, which serves the four products
+that `service.yaml` declares in production posture. It uses less memory than
+four processes and gives up the isolation between them.
+
+Each product keeps its own runtime file, package, secrets, loopback listener,
+database, database roles, authentication and audit file. PostgreSQL, the
+issuer, the gateway, Session, the desk and the administration tools stay in
+their own containers. The products still call each other over HTTP with their
+own tokens.
+
+### What sharing a process gives up
+
+Read this before you choose the overlay.
+
+- Code running in one product can read the memory of the others. A flaw in one
+  product can expose the database passwords, signing keys and data of all of
+  them. Separate containers prevent this.
+- If you add Evidence to the process, code running in any shared product could
+  use Evidence's signing access to sign false answers. Keep Evidence in its
+  own container when that risk is not acceptable.
+- The container mounts the serving secrets of all four products, and one user
+  reads them. It never mounts the administrator or migration credentials.
+- The products share one memory limit. If one product uses it up, all four
+  stop together.
+- A crash of the process, a new image or a restart of the container stops all
+  four. When one product fails without crashing the process, the host restarts
+  that product alone. After repeated failures it logs `giving up` and keeps
+  serving the others. Docker does not see this, because the container still
+  runs. Watch the log, correct the cause and run
+  `"${compose[@]}" restart compact`, which restarts all four.
+- You cannot upgrade, stop or limit one product on its own.
+
+### First run
+
+Follow [Run a persistent instance](#run-a-persistent-instance) with three
+changes.
+
+**Build the image.** No release publishes this image yet. Build the
+`registry-compact` executable for Linux from the same source as the other
+executables, then build the image from it. Record the image ID. The overlay
+never pulls, so the image must be on the host.
+
+```bash
+context=$(mktemp -d)
+mkdir -p "$context/dist/image-bin" "$context/release/scripts"
+install -m 0755 /path/to/linux/registry-compact "$context/dist/image-bin/"
+install -m 0755 "$REPO/release/scripts/install-runtime-packages.sh" "$context/release/scripts/"
+install -m 0644 "$REPO/LICENSE" "$REPO/THIRD_PARTY_NOTICES" "$context/"
+docker buildx build --load --provenance=false --tag localhost/registry-compact:local \
+  --file "$REPO/release/docker/Dockerfile.registry-compact" "$context"
+REFERENCE_COMPACT_IMAGE=$(docker image inspect --format '{{.Id}}' localhost/registry-compact:local)
+```
+
+**Add the overlay.** Add the image to the environment file and the overlay as
+the last file of the `compose` array. Keep `native`, the array without the
+overlay, for a rollback.
+
+```bash
+printf 'REFERENCE_COMPACT_IMAGE=%s\n' "$REFERENCE_COMPACT_IMAGE" >>"$REFERENCE_ENV"
+native=("${compose[@]}")
+compose+=(--file "$RECIPE/reviewed-notice/compose.compact.yaml")
+run=("${compose[@]}" run -T --rm)
+```
+
+The memory limit is 1 GiB for the four products together. To change it, add
+`REFERENCE_COMPACT_MEMORY_LIMIT`, for example `2g`, to the environment file.
+
+**Stage the declaration.** At startup the host checks that each package
+matches the project `service.yaml` names. Step 6 changes the Casework project
+and the workflow in `WORK`, so the host must read those copies. After the
+`stage-runtime.sh` commands of step 9, add:
+
+```bash
+bash "$RECIPE/stage-runtime.sh" "$REFERENCE_CONFIG" --workspace \
+  reviewed-notice-service/service.yaml="$SERVICE/service.yaml" \
+  reviewed-notice-service/breg="$SERVICE/breg" \
+  reviewed-notice-service/casework="$WORK/projects/casework" \
+  reviewed-notice-service/messaging="$SERVICE/messaging" \
+  reviewed-notice="$WORK/projects/reviewed-notice"
+```
+
+This writes `compact/workspace/` in `REFERENCE_CONFIG`, with `service.yaml`
+unchanged. It holds no secret. The backup of `REFERENCE_CONFIG` includes it.
+
+Then start as in step 10. The prepared instance starts, and starts again after
+a stop, with one `docker compose up`:
+
+```bash
+"${compose[@]}" up --detach --wait --wait-timeout 120
+"${compose[@]}" logs compact
+```
+
+Compose reports the container as running before the products answer. The log
+has one `serving` line for each product once it does. If a package does not
+match its project, the log names the product and the container keeps
+restarting until you correct it.
+
+Docker restarts the container when the host exits with an error. Like the other
+containers of this recipe, it does not start again after a reboot of the
+machine. Run the same `up` command then.
+
+### Upgrade
+
+All four products stop during an upgrade. Read each product's release notes
+first. No runner rehearses an upgrade of this composition, so try it on a
+restored copy of the instance.
+
+1. Verify the new release's executables. Build the new packages as in steps 3,
+   5 and 6 and the new image as above. Do not change the running instance yet.
+2. Stop the instance and take a backup with
+   [Back up and restore the instance](#back-up-and-restore-the-instance).
+   Leave out the last command of the backup, which starts the instance again.
+   The host may need up to 90 seconds to finish work in progress.
+3. Point `REFERENCE_ARTIFACTS` in the environment file to the new executables
+   and `REFERENCE_COMPACT_IMAGE` to the new image. Move each old
+   `<product>/admin/package` aside and put the new package in its place. Set
+   `BREG_PACKAGE_DIGEST` to the new BReg package digest, and the new workflow
+   digest in `coordinator/admin/runtime.yaml` as step 6 does.
+4. Plan every change and read the plans. Then apply them. `apply` uses the
+   migration role, which only the administration containers can read.
+
+   ```bash
+   "${run[@]}" casework-admin plan --posture production --runtime-config /run/casework/runtime.yaml
+   "${run[@]}" messaging-admin plan --posture production --runtime-config /run/messaging/runtime.yaml
+   "${run[@]}" coordinator-admin --posture production --runtime-config /run/coordinator/runtime.yaml plan
+   "${run[@]}" breg-admin plan --posture production --runtime-config /run/breg/runtime.yaml \
+     --package /run/breg/package
+   ```
+
+   ```bash
+   "${run[@]}" casework-admin apply --posture production --runtime-config /run/casework/runtime.yaml
+   "${run[@]}" messaging-admin apply --posture production --runtime-config /run/messaging/runtime.yaml
+   "${run[@]}" coordinator-admin --posture production --runtime-config /run/coordinator/runtime.yaml apply
+   "${run[@]}" breg-admin apply --posture production --runtime-config /run/breg/runtime.yaml \
+     --package /run/breg/package --expected-digest "$BREG_PACKAGE_DIGEST"
+   ```
+
+5. Move each old `<product>/runtime` directory and `compact/workspace` aside,
+   outside `REFERENCE_CONFIG`. Stage them again with the commands of step 9 and
+   the `--workspace` command above.
+6. Start the instance and check the `serving` lines. If the upgrade fails,
+   restore the whole backup with the previous executables and image.
+
+### Return to separate containers
+
+The native containers use the same databases, runtime files, secrets and audit
+files, so this needs no migration. Never run both layouts at once. Stop the
+gateway first, so that no request arrives during the change:
+
+```bash
+"${compose[@]}" stop gateway
+"${compose[@]}" stop compact
+"${native[@]}" up --detach --remove-orphans --wait --wait-timeout 120
+```
+
+`--remove-orphans` removes the stopped `compact` container. Use the `native`
+array from then on, also for backups. To go the other way, stop the four
+product containers and run `up` with the `compose` array and
+`--remove-orphans`.
+
+This changes the layout only. To go back to an earlier release, restore the
+backup you took before the upgrade.
+
+### Run the journey with this overlay
+
+The runner checks this layout with the local image ID. Add
+`REFERENCE_COMPACT_ROLLBACK=1` to switch to the four native containers while an
+application awaits review, and back after the notice is delivered.
+
+```bash
+REFERENCE_COMPACT_IMAGE="$image" REFERENCE_COMPACT_ROLLBACK=1 \
+  bash "$recipe/tests/run-reviewed-notice.sh" /path/to/linux/binaries \
+    "$client/node_modules/yaml/dist/index.js" "$PWD/reviewed-notice-compact-receipt.json"
+```
+
+The receipt records the image ID and the four products in `compact`.
+
 ## What the runner sets at deploy time
 
 The service projects stay deployment-neutral. The runner fills in what only
@@ -572,6 +753,8 @@ listener in `upstreams` serves the same path on the private namespace at
 
 - Upgrade of this composition: no runner rehearses the products' upgrades
   together on this host, and each product's operate page covers its own.
+- Evidence. This service declares no Evidence project, so neither layout runs
+  it and the recipe has no signing service for it.
 - A staff application. The desk page proves sign-in only; the journey calls
   the Casework API through the gateway as a browser would.
 - The workflow's other branches (changed application, withdrawn notice

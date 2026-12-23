@@ -83,7 +83,7 @@ assert.equal(waiting.state, 'running')
 check('run-waits-for-review', { step: waiting.step })
 
 let switchProducts
-if (process.env.REFERENCE_SERVICE_RUNTIME_ROLLBACK === '1') {
+if ([process.env.REFERENCE_SERVICE_RUNTIME_ROLLBACK, process.env.REFERENCE_COMPACT_ROLLBACK].includes('1')) {
   switchProducts = retainedReview({ config, appPort, issuerPort, composeArgs, compose, inProducts, checkGateway })
   const milliseconds = await switchProducts('native')
   const retained = intake('status', started.runId)
