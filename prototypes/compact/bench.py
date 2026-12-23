@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 
 from casework_fixture import casework_fixture
 from database import cluster
+from deployment import STOP_SECONDS
 from evidence_fixture import evidence_fixture
 from inventory import prepare_service
 from messaging_fixture import messaging_fixture
@@ -195,7 +196,9 @@ def servers(commands, fixtures, workers=None):
             if child.poll() is None:
                 child.terminate()
         bad = []
-        deadline = time.monotonic() + 30
+        # A child can be the launcher, which stops its products and then the
+        # Functions host. Killing it earlier would orphan them.
+        deadline = time.monotonic() + STOP_SECONDS + 30
         for child in children:
             try:
                 code = child.wait(timeout=max(deadline - time.monotonic(), 0))

@@ -1608,6 +1608,16 @@ class GateInventoryTest(unittest.TestCase):
         )
         self.assertIn("GNU libc floor gate tests", self.module.missing_gates(text))
 
+    def test_missing_compact_launcher_gates_are_reported(self) -> None:
+        # The release tooling job runs only the production subset, which must
+        # not stand in for the whole suite.
+        for command, gate in (
+            ("discover -s prototypes/compact\n", "Compact launcher unit suite"),
+            ("node --test prototypes/compact/functions.test.mjs", "Compact Functions host tests"),
+        ):
+            with self.subTest(gate=gate):
+                self.assertIn(gate, self.module.missing_gates(self.workflow.replace(command, "true\n")))
+
     def test_missing_pull_request_concurrency_group_is_reported(self) -> None:
         text = self.workflow.replace(
             "format('pr-{0}', github.event.pull_request.number)",

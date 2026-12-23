@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import shlex
 import shutil
 import socket
 import subprocess
@@ -21,6 +22,12 @@ import functions_host
 ROOT = Path(__file__).resolve().parents[2]
 PERMIT = ROOT / "products/platform/examples/service-previews/permit-review"
 NAME = "digest-application"
+
+
+def executable(path, body):
+    path.parent.mkdir(exist_ok=True)
+    path.write_text("#!/bin/sh\n" + body)
+    path.chmod(0o700)
 
 
 class FunctionsHostTest(unittest.TestCase):
@@ -158,6 +165,53 @@ class FunctionsHostTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "start"):
                 with functions_host.start(self.service, reviewed, self.key):
                     self.fail("accepted another listener")
+
+    def test_version_manager_shim_resolves_to_the_node_that_runs(self):
+        with patch.dict(os.environ):
+            os.environ.pop("NODE_OPTIONS", None)
+            node = Path(
+                subprocess.check_output(
+                    ["node", "-p", "process.execPath"], text=True
+                ).strip()
+            )
+        shims = self.service.parent / "shims"
+        home = self.service.parent / "home"
+        # A shim finds its installations through the caller's HOME.
+        executable(
+            shims / "node",
+            f'[ "$HOME" = {shlex.quote(str(home))} ] || exit 1\n'
+            f'exec {shlex.quote(str(node))} "$@"\n',
+        )
+        with patch.dict(os.environ, {"HOME": str(home), "PATH": str(shims)}):
+            reviewed = functions_host.review(self.service, self.port)
+            self.assertEqual(
+                reviewed["nodeDigest"], sha256(node.read_bytes()).hexdigest()
+            )
+            with functions_host.start(self.service, reviewed, self.key):
+                self.assertEqual(self.request(True), 200)
+
+    def serve_stand_in(self, body):
+        """Serve with a child that never handles SIGTERM, so its stop is unclean."""
+        root = self.service.parent / "runtime"
+        executable(root / "node", body + "exec /bin/sleep 60\n")
+        env = {"HOME": str(root), "TMPDIR": str(root), "PATH": str(root)}
+        plan = {"bundleDigest": "0" * 64, "port": self.port}
+        return functions_host.serve(root, plan, self.key, env)
+
+    def test_failed_start_is_reported_while_the_child_is_still_running(self):
+        # The child closes its pipe well before it exits, as Node does when it
+        # cannot bind and the supervisor looks before the exit is visible.
+        with self.assertRaisesRegex(RuntimeError, "failed to start"):
+            with self.serve_stand_in("exec >&-\n"):
+                self.fail("accepted a child that never became ready")
+
+    def test_unclean_stop_is_reported_only_without_an_earlier_failure(self):
+        with self.assertRaisesRegex(RuntimeError, "did not stop cleanly"):
+            with self.serve_stand_in("echo ready\n"):
+                pass
+        with self.assertRaisesRegex(ValueError, "original"):
+            with self.serve_stand_in("echo ready\n"):
+                raise ValueError("original")
 
 
 if __name__ == "__main__":

@@ -22,6 +22,23 @@ class Layouts(unittest.TestCase):
         )
         self.assertNotEqual(service, fixtures)
 
+    def test_a_supervisor_is_not_killed_before_its_own_children(self):
+        from unittest.mock import Mock, patch
+
+        from bench import servers
+        from deployment import STOP_SECONDS
+
+        child = Mock()
+        child.poll.return_value = None
+        child.wait.return_value = 0
+        with (
+            patch("bench.subprocess.Popen", return_value=child),
+            patch("bench.time.monotonic", return_value=100.0),
+        ):
+            with servers([["launcher"]], {}):
+                pass
+        self.assertGreater(child.wait.call_args.kwargs["timeout"], STOP_SECONDS)
+
     def test_excluded_listener_must_refuse_connections(self):
         from qualify import closed
         from types import SimpleNamespace
