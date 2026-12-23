@@ -62,7 +62,7 @@ use registry_scheduling_core::{
     location_closure_intervals, location_open_intervals, AdmissionRefusal, AdmissionRequest,
     CalendarExceptionRecord, Channel, ExceptionRecordKind, LocationRecord, OfferingPolicy,
     PartyCounts, PoolMember, PublishedWindow, RequiredUnitsPolicy, ResourcePool, SchedulingFacts,
-    SchedulingPolicy, WindowStaffing, WindowSubquota, AUTHORED_POLICY_FILE,
+    SchedulingPolicy, WindowStaffing, WindowSubquota, AUTHORED_POLICY_FILE, SERVICES_PATH,
 };
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -7095,6 +7095,179 @@ async fn a_host_owned_shutdown_returns_cleanly_and_releases_the_listener() {
         .expect("the service task joins")
         .expect("a requested stop is not a failure");
     std::net::TcpListener::bind(bind).expect("the listener address is free again");
+}
+
+/// SIGTERM stops the `scheduling` program as a service manager stops it: it
+/// accepts nothing more, finishes the request it is answering, and exits 0.
+#[tokio::test]
+async fn a_terminated_scheduling_finishes_the_request_in_flight_and_exits_cleanly() {
+    let mut fx = fixture().await;
+    let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let (runtime, bind) = activated_deployment(&fx, root.path(), None).await;
+    // A file, unlike a pipe, never holds the program up.
+    let log = root.path().join("scheduling.log");
+    let mut service = tokio::process::Command::new(env!("CARGO_BIN_EXE_scheduling"))
+        .arg("--runtime-config")
+        .arg(&runtime)
+        .arg("serve")
+        .env_remove("REGISTRY_STACK_POSTURE")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::fs::File::create(&log).unwrap())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let written = || std::fs::read_to_string(&log).unwrap();
+    let client = registry_platform_httputil::reqwest_client();
+    let ready = format!("http://{bind}{READY_PATH}");
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while !matches!(client.get(&ready).send().await, Ok(answer) if answer.status() == 200) {
+            assert!(service.try_wait().unwrap().is_none(), "{}", written());
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("the program did not become ready: {}", written()));
+
+    // Readiness reads the migration ledger, so this lock keeps its answer
+    // waiting until the test releases it.
+    let held = fx.admin.transaction().await.unwrap();
+    held.batch_execute("LOCK TABLE scheduling_schema_migrations IN ACCESS EXCLUSIVE MODE")
+        .await
+        .unwrap();
+    let answering = tokio::spawn(client.get(&ready).send());
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !held
+            .query_one(
+                "SELECT EXISTS (SELECT FROM pg_locks \
+                 WHERE relation = 'scheduling_schema_migrations'::regclass AND NOT granted)",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get::<_, bool>(0)
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the request reaches the database");
+
+    let terminated = std::process::Command::new("kill")
+        .arg("-TERM")
+        .arg(service.id().unwrap().to_string())
+        .status()
+        .unwrap();
+    assert!(terminated.success());
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while tokio::net::TcpStream::connect(bind).await.is_ok() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("a stopping program accepts no new connection");
+    assert_eq!(
+        service.try_wait().unwrap(),
+        None,
+        "the program waits for the request it is answering: {}",
+        written()
+    );
+
+    held.rollback().await.unwrap();
+    let answer = answering
+        .await
+        .unwrap()
+        .expect("the request in flight is answered");
+    assert_eq!(answer.status(), 200);
+    let status = tokio::time::timeout(Duration::from_secs(20), service.wait())
+        .await
+        .expect("the program ends once the request is answered")
+        .unwrap();
+    assert_eq!(status.code(), Some(0), "{}", written());
+}
+
+/// A start serves the policy that [`StartupInputs::load`] verified, also when
+/// the package on disk is replaced before it serves.
+///
+/// [`StartupInputs::load`]: registry_scheduling::runtime::StartupInputs::load
+#[tokio::test]
+async fn a_package_replaced_after_the_load_does_not_change_what_is_served() {
+    let fx = fixture().await;
+    let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let (runtime, bind) = activated_deployment(&fx, root.path(), None).await;
+    let key = registry_platform_testing::access_token_test_key(Algorithm::ES256);
+    std::fs::write(
+        root.path().join("secrets/issuer-jwks"),
+        registry_platform_testing::jwks_from_private_jwk(&key).to_string(),
+    )
+    .unwrap();
+    let now = Utc::now().timestamp();
+    let reader = registry_platform_testing::sign_compact_jwt_with_key(
+        &key,
+        "at+jwt",
+        "canary-resource-key",
+        json!({
+            "iss": ISSUER,
+            "aud": AUDIENCE,
+            "iat": now,
+            "exp": now + 300,
+            "sub": "principal-read",
+            "azp": CLIENT,
+            "scope": "scheduling:read",
+            "registry_actor_kind": "service",
+        }),
+    );
+    let declared = registry_scheduling::config::DEFAULT_POSTURE;
+    let load = || registry_scheduling::runtime::StartupInputs::load(&runtime, declared).unwrap();
+    let inputs = load();
+    let verified = inputs.package_digest().to_owned();
+
+    let package = root.path().join("package");
+    std::fs::rename(&package, root.path().join("verified-package")).unwrap();
+    std::fs::create_dir(&package).unwrap();
+    let replacement = POLICY.replace("Registry record update", "Replaced after the load");
+    assert_ne!(replacement, POLICY);
+    std::fs::write(
+        package.join(registry_scheduling_core::AUTHORED_POLICY_FILE),
+        replacement,
+    )
+    .unwrap();
+    registry_platform_config::package::write_sum_file(
+        &package,
+        None,
+        &registry_scheduling::config::package_limits(),
+        registry_scheduling::config::PACKAGE_COMMAND,
+    )
+    .unwrap();
+    assert_ne!(load().package_digest(), verified);
+
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let service = tokio::spawn(inputs.serve_until(async {
+        stopped.await.ok();
+    }));
+    let client = registry_platform_httputil::reqwest_client();
+    let answer = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            assert!(!service.is_finished(), "the service stopped before serving");
+            if let Ok(answer) = client
+                .get(format!("http://{bind}{SERVICES_PATH}"))
+                .bearer_auth(&reader)
+                .send()
+                .await
+            {
+                break answer;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .expect("the service answers on its listener");
+    let status = answer.status();
+    let services = answer.text().await.unwrap();
+    assert_eq!(status, 200, "{services}");
+    assert!(services.contains("Registry record update"), "{services}");
+    assert!(!services.contains("Replaced after the load"), "{services}");
+    stop.send(()).unwrap();
+    service.await.unwrap().expect("a requested stop is clean");
 }
 
 /// Every worker has stopped when a clean stop returns, so the audit file's

@@ -98,9 +98,8 @@ const CASEWORK_STOP: Duration = Duration::from_secs(30);
 /// and an overrun of one, and the rest is for the record of its outcome. It sets
 /// no limit on its requests, its sweeps or the stop as a whole.
 const MESSAGING_STOP: Duration = Duration::from_secs(65);
-/// This host's choice. Scheduling lets a request in flight finish and sets no
-/// limit on it. The database ends one statement after thirty seconds, unless its
-/// runtime file says otherwise, but a request may need several.
+/// Scheduling gives the requests in flight thirty seconds, and five are for its
+/// workers to end.
 const SCHEDULING_STOP: Duration = Duration::from_secs(35);
 /// This host's choice. The Adapter does the same. It ends every exchange with
 /// its source at its own deadline, and five seconds are for it to journal and
