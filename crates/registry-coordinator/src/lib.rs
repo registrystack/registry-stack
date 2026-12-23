@@ -34,6 +34,7 @@ mod review;
 pub mod runtime;
 #[cfg(feature = "schema")]
 pub(crate) mod schema;
+mod stop_log;
 pub mod store;
 pub mod worker;
 

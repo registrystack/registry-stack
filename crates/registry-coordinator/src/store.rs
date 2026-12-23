@@ -10,6 +10,7 @@ use crate::{
     metrics::{DispatchDepth, Metrics, RunHolds, RunOutcome},
     protected_state::StateKeys,
     protocol::{CallRequest, HoldDetail, ProposalObservation},
+    stop_log::{StopLog, StoppedRun},
     CoordinatorError, Result,
 };
 use async_trait::async_trait;
@@ -145,11 +146,20 @@ pub struct Store {
     flows_digest: Option<String>,
     definitions: Arc<DefinitionCache>,
     metrics: Arc<Metrics>,
-    /// The terminal state each attempt or transition of the current dispatch
-    /// pass wrote, by job, until Dispatch reports whether its transaction
+    stops: Arc<StopLog>,
+    /// What each attempt or transition of the current dispatch pass left to
+    /// count or log, by job, until Dispatch reports whether its transaction
     /// committed. Each dispatcher starts with its own empty map, so an entry
     /// whose commit was never reported ends with that dispatcher.
-    settling: Arc<Mutex<BTreeMap<(Uuid, String), RunOutcome>>>,
+    settling: Arc<Mutex<BTreeMap<(Uuid, String), Settling>>>,
+}
+
+/// What a dispatch transaction wrote for a run, until its commit is known.
+struct Settling {
+    /// The terminal state to count.
+    outcome: Option<RunOutcome>,
+    /// The run to log, when it needs a person.
+    stopped: Option<StoppedRun>,
 }
 
 /// Construct only from a token verified and authorized by the service boundary.
@@ -1069,6 +1079,7 @@ impl Store {
             flows_digest: None,
             definitions: Arc::new(DefinitionCache::new(DEFINITION_CACHE_LIMIT)),
             metrics: Arc::default(),
+            stops: Arc::default(),
             settling: Arc::default(),
         };
         let client = store.client().await.map_err(unavailable)?;
@@ -1211,33 +1222,81 @@ impl Store {
         })
     }
 
-    /// Remember the terminal state a dispatch transaction wrote for a job,
-    /// to be counted once Dispatch reports the commit.
-    fn settle_later(&self, run: Uuid, step: &str, outcome: Option<RunOutcome>) {
-        let mut settling = self
-            .settling
-            .lock()
-            .expect("the settling map is never held across a panic");
-        match outcome {
-            Some(outcome) => {
-                settling.insert((run, step.to_owned()), outcome);
-            }
-            None => {
-                settling.remove(&(run, step.to_owned()));
-            }
-        }
+    /// The operational log of runs that need a person, shared by every clone.
+    pub(crate) fn stops(&self) -> &Arc<StopLog> {
+        &self.stops
     }
 
-    /// Count the terminal state a job's transaction wrote when it committed,
-    /// and forget it either way.
+    /// The run this transaction left in `attention` or `failed`, as its line
+    /// in the service log names it. Write the line only after the commit.
+    async fn stopped_run(
+        &self,
+        tx: &Transaction<'_>,
+        run: Uuid,
+        state: &'static str,
+    ) -> std::result::Result<Option<StoppedRun>, DispatchError> {
+        if !matches!(state, "attention" | "failed") {
+            return Ok(None);
+        }
+        let row = tx
+            .query_one(
+                &format!(
+                    "SELECT workflow_id,step,failure_code FROM {}.runs WHERE run_id=$1",
+                    self.namespace
+                ),
+                &[&run],
+            )
+            .await?;
+        let code: Option<String> = row.get(2);
+        // The hold of a refused definition wrote its own line.
+        if code.as_deref() == Some(DEFINITION_REFUSED) {
+            return Ok(None);
+        }
+        Ok(Some(StoppedRun {
+            run,
+            workflow: row.get(0),
+            step: row.get(1),
+            state,
+            code: code.unwrap_or_else(|| "none".to_owned()),
+        }))
+    }
+
+    /// Remember the state a dispatch transaction wrote for a job, to be
+    /// counted and logged once Dispatch reports the commit.
+    async fn settle_later(
+        &self,
+        tx: &Transaction<'_>,
+        run: Uuid,
+        step: &str,
+        state: &'static str,
+    ) -> std::result::Result<(), DispatchError> {
+        let written = Settling {
+            outcome: RunOutcome::from_state(state),
+            stopped: self.stopped_run(tx, run, state).await?,
+        };
+        self.settling
+            .lock()
+            .expect("the settling map is never held across a panic")
+            .insert((run, step.to_owned()), written);
+        Ok(())
+    }
+
+    /// Count and log what a job's transaction wrote when it committed, and
+    /// forget it either way.
     fn settle(&self, run: Uuid, step: &str, committed: bool) {
-        let outcome = self
+        let written = self
             .settling
             .lock()
             .expect("the settling map is never held across a panic")
             .remove(&(run, step.to_owned()));
-        if let (true, Some(outcome)) = (committed, outcome) {
+        let Some(written) = written.filter(|_| committed) else {
+            return;
+        };
+        if let Some(outcome) = written.outcome {
             self.metrics.record_run_finished(outcome);
+        }
+        if let Some(stopped) = &written.stopped {
+            self.stops.write(stopped);
         }
     }
 
@@ -4609,8 +4668,7 @@ impl DispatchStore for Store {
             && ((disposition == Disposition::Delivered && detail.recheck_seconds.is_none())
                 || detail.failure_code == Some("wait-timed-out"));
         self.end_waits(tx, id, step, step_ended).await?;
-        self.settle_later(id, step, RunOutcome::from_state(written));
-        Ok(())
+        self.settle_later(tx, id, step, written).await
     }
     /// A read that left a review wait open schedules the step again, as a
     /// fresh generation due at the wait's recheck time. Only a wait that
@@ -4804,12 +4862,8 @@ impl DispatchStore for Store {
         }
         self.end_waits(tx, audit.key.id(), audit.key.part(), false)
             .await?;
-        self.settle_later(
-            audit.key.id(),
-            audit.key.part(),
-            RunOutcome::from_state(state),
-        );
-        Ok(())
+        self.settle_later(tx, audit.key.id(), audit.key.part(), state)
+            .await
     }
     async fn may_have_reached_receiver(
         &self,

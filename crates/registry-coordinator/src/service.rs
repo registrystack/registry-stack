@@ -6,6 +6,7 @@ use crate::{
     metrics,
     protocol::AdapterSet,
     runtime::RuntimeConfig,
+    stop_log::WriteAtEnd,
     store::ATTEMPT_TIMEOUT,
     worker::Worker,
     CoordinatorError, Result,
@@ -148,6 +149,8 @@ async fn serve(
             .with_peer_policy(crate::adapters::peer_policy(runtime.posture())),
     );
     let store = deployment::open(&runtime, false).await?;
+    // The checks below can stop many runs before anything is served.
+    let _held_back = WriteAtEnd(store.stops().clone());
     // One worker serves every workflow: start it with each pinned definition
     // compiled, so only earlier snapshots of in-flight runs compile later.
     for (_, package) in workflows.iter() {
@@ -227,6 +230,8 @@ async fn serve(
         recovery_only,
         stopped,
         || async {
+            // Every mode runs this check, so none needs a timer of its own.
+            store.stops().write_held_back(false);
             deployment::check(&store, &runtime, workflows.digest())
                 .await
                 .map(|_| ())
