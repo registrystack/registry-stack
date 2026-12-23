@@ -74,7 +74,7 @@
         "workflowElapsedSeconds": {
           "description": "The virtual seconds from admission to where the run stops. Omit it to\nleave the time unchecked.",
           "format": "uint32",
-          "maximum": 31536000,
+          "maximum": 315792000,
           "minimum": 0,
           "type": "integer"
         }
@@ -531,7 +531,7 @@
         "elapsedSeconds": {
           "description": "Virtual seconds from run admission to the reminder submission.",
           "format": "uint32",
-          "maximum": 31536000,
+          "maximum": 315792000,
           "minimum": 1,
           "type": "integer"
         },
