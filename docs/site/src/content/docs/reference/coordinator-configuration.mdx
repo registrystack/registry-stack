@@ -288,7 +288,7 @@ Ask the operator how long an outage can last, add the time for the steps that fo
 
 The checker also warns about these limits:
 
-- `coordinator.wait.longer-than-case`: the waits on one route can together take longer than the whole case. The case then ends before the last wait does. This check does not know the service deadline: it can warn about waits that the deadline ends earlier, and it does not count the waits on the route after the deadline.
+- `coordinator.wait.longer-than-case`: the waits on one route can together take longer than the whole case. The case then ends before the last wait does. A question that stays open until the case ends (`keep-waiting`) isn't added to the others. This check does not know the service deadline: it can warn about waits that the deadline ends earlier, and it does not count the waits on the route after the deadline.
 - `coordinator.case.long`: the whole case can stay open for more than 90 days, in seconds or calendar units. Open cases do not survive an upgrade that changes the Coordinator database ([#2498](https://github.com/registrystack/registry-stack/issues/2498)). Agree with the operator how they are finished before such an upgrade.
 
 A calendar trigger has its own `timezone`, which decides when a case starts.
@@ -304,7 +304,7 @@ Print a date for an applicant only if you know that the law gives no extra day f
     crates/registry-coordinator/src/definition/time_limit.rs;
     crates/registry-coordinator/src/definition.rs wait_findings, timezone_finding, case_limit_warnings, long_route;
     crates/registry-coordinator/src/authoring/procedure.rs wait_time, stop_timer;
-    crates/registry-coordinator/tests/calendar_limits.rs a_wait_fits_in_its_case_on_every_date_or_is_refused, only_a_decision_with_a_cutoff_ends_on_a_calendar_date, a_rehearsed_month_ends_with_its_last_day, the_store_keeps_the_same_last_day_as_a_rehearsal, an_older_case_goes_on_beside_a_calendar_case, check_warns_when_a_case_can_stay_open_for_more_than_ninety_days. */}
+    crates/registry-coordinator/tests/calendar_limits.rs a_wait_fits_in_its_case_on_every_date_or_is_refused, only_a_decision_with_a_cutoff_ends_on_a_calendar_date, a_rehearsed_month_ends_with_its_last_day, the_store_keeps_the_same_last_day_as_a_rehearsal, an_older_case_goes_on_beside_a_calendar_case, check_warns_when_a_case_can_stay_open_for_more_than_ninety_days, a_wait_until_the_case_ends_is_not_added_to_the_others. */}
 
 ### Bounded poll fixtures
 

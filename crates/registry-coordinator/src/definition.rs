@@ -4035,11 +4035,14 @@ fn case_limit_warnings(flow: &Workflow, document: &mut Document) {
 /// Each wait is checked alone against the case. Waits that follow each other
 /// can still take longer together, and the case then cuts the last one short.
 /// Time for a corrected record is not counted: it opens only when an office
-/// asks for a correction.
+/// asks for a correction. A wait that takes all the time a wait can take stays
+/// open until the case ends, which more time for the case would not change. It
+/// is not counted either.
 fn long_route(flow: &Workflow, case: TimeLimit) -> Option<String> {
     fn longest<'a>(
         flow: &'a Workflow,
         name: &'a str,
+        longest_wait: u32,
         known: &mut BTreeMap<&'a str, (u64, Vec<&'a str>)>,
     ) -> (u64, Vec<&'a str>) {
         if let Some(found) = known.get(name) {
@@ -4047,17 +4050,21 @@ fn long_route(flow: &Workflow, case: TimeLimit) -> Option<String> {
         }
         let (mut seconds, mut waits) = flow
             .forward_targets(name)
-            .map(|next| longest(flow, next, known))
+            .map(|next| longest(flow, next, longest_wait, known))
             .max_by_key(|(seconds, _)| *seconds)
             .unwrap_or_default();
-        if let Some(limit) = flow.steps.get(name).and_then(Step::wait_limit) {
-            seconds += u64::from(limit.most_seconds());
+        let limit = flow.steps.get(name).and_then(Step::wait_limit);
+        let limit = limit.map(TimeLimit::most_seconds);
+        if let Some(limit) = limit.filter(|limit| *limit < longest_wait) {
+            seconds += u64::from(limit);
             waits.insert(0, name);
         }
         known.insert(name, (seconds, waits.clone()));
         (seconds, waits)
     }
-    let (seconds, waits) = longest(flow, &flow.start, &mut BTreeMap::new());
+    // A wait always ends before the case does, by one second at the least.
+    let longest_wait = case.least_seconds().saturating_sub(1);
+    let (seconds, waits) = longest(flow, &flow.start, longest_wait, &mut BTreeMap::new());
     (seconds >= u64::from(case.least_seconds())).then(|| {
         format!("The waits on one route can together take longer than the whole case ({case}): {}. The case then ends before the last wait does.", waits.join(", "))
     })
