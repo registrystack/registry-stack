@@ -1443,25 +1443,20 @@ async fn reviews_no_list_can_show_leave_the_work_behind_them_in_reach() {
     );
 }
 
-/// A page that spends its time on such reviews has read no source, so it asks
-/// for a narrower query and blames no source.
-#[tokio::test]
-async fn time_spent_on_reviews_no_list_can_show_asks_for_a_narrower_query() {
-    let mut fixture = fixture().await;
-    let mut before = project("1");
-    current_source(&mut before);
-    open_from_registry(&fixture, &before, "hidden").await;
-    let mut after = before.clone();
-    after.context_providers[0].deployment_ref = "another-registry".into();
-    after.inbox.page_deadline_milliseconds = 100;
+/// Read the staffing list of `project` while its tasks are locked until the
+/// deadline of the page has passed.
+async fn staffing_past_the_deadline(
+    fixture: &mut Fixture,
+    mut project: CaseworkProject,
+) -> Result<ReviewTaskPage, ReviewRuntimeError> {
+    project.inbox.page_deadline_milliseconds = 100;
     let service = CaseworkService::new(
         fixture.store.clone(),
-        after,
-        [registry(&fixture) as Arc<dyn ReviewContextProvider>],
+        project,
+        [registry(fixture) as Arc<dyn ReviewContextProvider>],
     )
     .unwrap();
     let observer = connect_review_test_database(&review_test_database_url()).await;
-    // The read waits for the tasks until its deadline has passed.
     let transaction = fixture.database.transaction().await.unwrap();
     transaction
         .batch_execute("LOCK TABLE casework_review_tasks IN ACCESS EXCLUSIVE MODE")
@@ -1500,8 +1495,35 @@ async fn time_spent_on_reviews_no_list_can_show_asks_for_a_narrower_query() {
         ),
         release
     );
+    answer
+}
+
+/// A page that spends its time on such reviews has read no source, so it asks
+/// for a narrower query and blames no source.
+#[tokio::test]
+async fn time_spent_on_reviews_no_list_can_show_asks_for_a_narrower_query() {
+    let mut fixture = fixture().await;
+    let mut project = project("1");
+    current_source(&mut project);
+    open_from_registry(&fixture, &project, "hidden").await;
+    project.context_providers[0].deployment_ref = "another-registry".into();
+    let answer = staffing_past_the_deadline(&mut fixture, project).await;
     assert!(
         matches!(answer, Err(ReviewRuntimeError::QueryTooBroad)),
+        "{answer:?}"
+    );
+}
+
+/// No narrower query helps where no review was passed over: the service itself
+/// is slow.
+#[tokio::test]
+async fn a_slow_database_is_not_a_query_too_broad() {
+    let mut fixture = fixture().await;
+    let project = project("1");
+    open(&fixture, &service(&fixture, &project), "submitted").await;
+    let answer = staffing_past_the_deadline(&mut fixture, project).await;
+    assert!(
+        matches!(answer, Err(ReviewRuntimeError::SourceUnavailable)),
         "{answer:?}"
     );
 }
