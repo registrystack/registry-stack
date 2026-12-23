@@ -215,6 +215,20 @@ class GeneratedContractTests(unittest.TestCase):
         self.assertEqual(task["properties"]["heldByCaller"]["type"], "boolean")
         self.assertIn("heldByCaller", task["required"])
 
+    def test_work_is_optional_and_its_round_starts_at_one(self):
+        create = self.schemas["ReviewCreateRequest"]
+        self.assertNotIn("work", create["required"])
+        self.assertIn("work", create["properties"])
+        work = self.schemas["InputReviewWork"]
+        self.assertFalse(work["additionalProperties"])
+        self.assertEqual(set(work["required"]), {"procedure", "step"})
+        for name in ("procedure", "step"):
+            self.assertEqual(work["properties"][name]["minLength"], 1)
+            self.assertEqual(work["properties"][name]["x-maximum-utf8-bytes"], 128)
+        self.assertEqual(work["properties"]["round"]["minimum"], 1)
+        for name in ("ReviewRequestView", "ReviewTask", "ReviewTaskContext", "ReviewResult"):
+            self.assertNotIn("work", self.schemas[name]["properties"])
+
     def test_subject_binding_uses_exact_serde_type_name(self):
         binding=self.schemas["InputSubjectBinding"]
         self.assertIn("type",binding["required"])

@@ -482,6 +482,12 @@ class ReviewSourceCreateContext(TypedDict):
     mode: Literal["current-source"]
     binding: SourceContextBinding
 ReviewContext: TypeAlias = ReviewSubmittedCreateContext | ReviewSourceCreateContext
+class _ReviewWorkOptional(TypedDict, total=False):
+    round: int
+
+class ReviewWork(_ReviewWorkOptional):
+    procedure: str
+    step: str
 class _ReviewCreateRequestOptional(TypedDict, total=False):
     title: str
     # When the producer's work was first submitted, as an RFC 3339 time. A
@@ -490,6 +496,7 @@ class _ReviewCreateRequestOptional(TypedDict, total=False):
     initiator: HumanIdentity
     changedInputs: list[str]
     comparedSubmissionDigest: ContentDigest
+    work: ReviewWork
     resultConstraints: JsonObject | None
 
 class ReviewCreateRequest(_ReviewCreateRequestOptional):

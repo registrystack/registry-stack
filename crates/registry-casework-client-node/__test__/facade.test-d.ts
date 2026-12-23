@@ -38,6 +38,12 @@ void unboundInitiator
 const corrected: ReviewCreateRequest = { ...submitted, firstSubmittedAt: '2026-01-05T08:00:00.123456Z', changedInputs: ['child-name'], comparedSubmissionDigest: digest }
 const untimed: string | undefined = submitted.firstSubmittedAt
 void corrected; void untimed
+const asked: ReviewCreateRequest = { ...submitted, work: { procedure: 'small-event-permit', step: 'check-place', round: 2 } }
+const askedFirst: ReviewCreateRequest = { ...submitted, work: { procedure: 'small-event-permit', step: 'check-place' } }
+void asked; void askedFirst
+// @ts-expect-error work names a step of its procedure
+const askedWithoutStep: ReviewCreateRequest = { ...submitted, work: { procedure: 'small-event-permit' } }
+void askedWithoutStep
 const current: ReviewCreateRequest = { ...submitted, context: { mode: 'current-source', binding: { reference: 'proposal-1' } } }
 void client.createOrRecoverReviewRequest(token, 'requester', 'submit-1', current, digest)
 const computed: ContentDigest = submissionDigest('producer', subject.source, submitted)

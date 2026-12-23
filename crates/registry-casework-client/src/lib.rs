@@ -60,7 +60,7 @@ pub use registry_casework_core::{
     ReviewTaskContext, ReviewTaskContextData, ReviewTaskDecisionRequest, ReviewTaskDraft,
     ReviewTaskDraftInput, ReviewTaskFile, ReviewTaskFileStatus, ReviewTaskMarker,
     ReviewTaskOwnership, ReviewTaskPage, ReviewTaskSort, ReviewTaskState, ReviewValidationError,
-    ReviewValidationReason, RoutingCondition, RoutingPredicate, RoutingRule,
+    ReviewValidationReason, ReviewWork, RoutingCondition, RoutingPredicate, RoutingRule,
     SchedulingTaskPermission, SourceContextBinding, StaffingDiagnostic, StageClockAnchor,
     StageClockAnchorType, SubjectBinding, SubjectClockAnchor, SubjectClockAnchorType,
     SubmissionDigest, SupervisoryReviewTask, SupervisoryReviewTaskPage, SupervisoryReviewTaskState,

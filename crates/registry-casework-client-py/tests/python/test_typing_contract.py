@@ -44,6 +44,9 @@ class TypingContractTests(unittest.TestCase):
         self.assertEqual(fields("_ReviewCreateRequestOptional")["firstSubmittedAt"], "str")
         self.assertEqual(fields("_ReviewCreateRequestOptional")["changedInputs"], "list[str]")
         self.assertEqual(fields("_ReviewCreateRequestOptional")["comparedSubmissionDigest"], "ContentDigest")
+        self.assertEqual(fields("_ReviewCreateRequestOptional")["work"], "ReviewWork")
+        self.assertEqual(fields("ReviewWork"), {"procedure": "str", "step": "str"})
+        self.assertEqual(fields("_ReviewWorkOptional"), {"round": "int"})
         self.assertEqual(fields("_ReviewContextAskOptional")["dueAt"], "str")
         self.assertEqual(fields("_ReviewContextAskOptional")["answer"], "ReviewContextAnswer")
         self.assertEqual(fields("ReviewContextAnswer")["documents"], "list[ReviewAnswerDocument]")
@@ -325,7 +328,7 @@ class TypingContractTests(unittest.TestCase):
 
         self.assertEqual(
             {node.target.id for node in optional.body if isinstance(node, ast.AnnAssign)},
-            {"changedInputs", "comparedSubmissionDigest", "firstSubmittedAt", "initiator", "resultConstraints", "title"},
+            {"changedInputs", "comparedSubmissionDigest", "firstSubmittedAt", "initiator", "resultConstraints", "title", "work"},
         )
         self.assertTrue(
             any(
