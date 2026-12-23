@@ -41,6 +41,10 @@ const PINS: &[(&str, &str)] = &[
         "0207_review_files.sql",
         "270280c7a8469eeaf09e775b3ec7e386ec422521036f1aff8d4ba7dae143315a",
     ),
+    (
+        "0208_review_work.sql",
+        "8927a45e7f7b4118660b3fe3c3ff630a61ca52aab7c5768ea203421ac09f399b",
+    ),
 ];
 
 #[test]
