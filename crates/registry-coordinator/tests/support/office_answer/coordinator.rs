@@ -135,7 +135,7 @@ pub struct NativeCoordinator {
     // Drop order: terminate process before dropping schema/role, then clean temp root.
     process: Option<CoordinatorProcess>,
     owned: OwnedCoordinator,
-    _root: EphemeralRoot,
+    root: EphemeralRoot,
 }
 
 impl NativeCoordinator {
@@ -372,7 +372,7 @@ impl NativeCoordinator {
             client,
             process: Some(process),
             owned,
-            _root: root,
+            root,
         }
     }
 
@@ -793,6 +793,69 @@ impl NativeCoordinator {
             "expected exactly 1 pending job row for advanced wait run {run} step {step}"
         );
         task.abort();
+    }
+
+    /// Let days pass for one waiting run: every saved time moves back together,
+    /// so that the case, its wait and its notice keep their distances.
+    #[allow(dead_code)]
+    pub async fn pass_days(&self, run: Uuid, step: &str, days: i32) {
+        let ns = &self.owned.namespace;
+        let (mut admin, connection) = tokio_postgres::connect(&self.owned.database, NoTls)
+            .await
+            .expect("connect to Coordinator admin database");
+        let task = tokio::spawn(connection);
+        let transaction = admin.transaction().await.expect("begin the passing days");
+        let runs = transaction
+            .execute(
+                &format!(
+                    "UPDATE {ns}.runs \
+                        SET admitted_at = admitted_at - ($2::integer * interval '1 day'), \
+                            deadline_at = deadline_at - ($2::integer * interval '1 day') \
+                      WHERE run_id = $1"
+                ),
+                &[&run, &days],
+            )
+            .await
+            .expect("move the times of the run");
+        let waits = transaction
+            .execute(
+                &format!(
+                    "UPDATE {ns}.completion_waits \
+                        SET started_at = started_at - ($3::integer * interval '1 day'), \
+                            timeout_at = timeout_at - ($3::integer * interval '1 day'), \
+                            not_before = statement_timestamp() - interval '1 second' \
+                      WHERE run_id = $1 AND step = $2"
+                ),
+                &[&run, &step, &days],
+            )
+            .await
+            .expect("move the times of the wait");
+        let jobs = transaction
+            .execute(
+                &format!(
+                    "UPDATE {ns}.jobs \
+                        SET next_attempt_at = statement_timestamp() \
+                      WHERE run_id = $1 AND step = $2 AND state = 'pending'"
+                ),
+                &[&run, &step],
+            )
+            .await
+            .expect("wake the waiting job");
+        assert_eq!((runs, waits, jobs), (1, 1, 1), "run {run} step {step}");
+        transaction.commit().await.expect("commit the passing days");
+        task.abort();
+    }
+
+    /// Everything that the service wrote outside its database.
+    #[allow(dead_code)]
+    pub fn written(&self) -> String {
+        ["service.log", "audit.jsonl"]
+            .map(|name| {
+                let path = self.root.path().join(name);
+                std::fs::read_to_string(&path)
+                    .unwrap_or_else(|error| panic!("read {}: {error}", path.display()))
+            })
+            .concat()
     }
 
     /// Timing acceleration: shift ONLY `completion_waits.started_at` back past

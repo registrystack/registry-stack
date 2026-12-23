@@ -200,6 +200,58 @@ impl Drop for ServiceProcess {
     }
 }
 
+/// Start Casework with the runtime configuration in `root` and wait for it.
+async fn serve(service_binary: &Path, root: &Path, origin: &str) -> ServiceProcess {
+    let service_log_path = root.join("service.log");
+    let service_log = OpenOptions::new()
+        .append(true)
+        .open(&service_log_path)
+        .expect("open Casework service log");
+    let mut process = ServiceProcess(
+        Command::new(service_binary)
+            .arg("--runtime-config")
+            .arg(root.join("runtime.yaml"))
+            .arg("serve")
+            .stdout(Stdio::from(
+                service_log
+                    .try_clone()
+                    .expect("clone Casework service log handle"),
+            ))
+            .stderr(Stdio::from(service_log))
+            .spawn()
+            .expect("spawn native Casework service"),
+    );
+
+    let ready_url = format!("{origin}/ready");
+    let ready_deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Some(status) = process
+            .0
+            .try_wait()
+            .expect("poll Casework process during readiness wait")
+        {
+            panic!(
+                "native Casework exited early with status {status}; inspect {}",
+                service_log_path.display()
+            );
+        }
+        if registry_platform_httputil::reqwest_client()
+            .get(&ready_url)
+            .send()
+            .await
+            .is_ok_and(|response| response.status().is_success())
+        {
+            return process;
+        }
+        assert!(
+            Instant::now() < ready_deadline,
+            "native Casework was not ready at {ready_url} within 30s; inspect {}",
+            service_log_path.display()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
 struct OwnedCaseworkSchema {
     database: String,
     schema: String,
@@ -244,9 +296,9 @@ pub struct NativeCasework {
     producer_token: BearerToken,
     // Drop order: stop the process first, then drop its isolated schema, then
     // clean up ephemeral fixture files on normal exit.
-    _process: ServiceProcess,
+    process: Option<ServiceProcess>,
     _owned_schema: OwnedCaseworkSchema,
-    _root: EphemeralRoot,
+    root: EphemeralRoot,
 }
 
 impl NativeCasework {
@@ -419,56 +471,9 @@ impl NativeCasework {
             &root.path().join("apply.log"),
         );
 
-        let service_log_path = root.path().join("service.log");
-        private_file(&service_log_path, b"");
-        let service_log = OpenOptions::new()
-            .append(true)
-            .open(&service_log_path)
-            .expect("open Casework service log");
+        private_file(&root.path().join("service.log"), b"");
         reserved_port.release();
-        let mut process = ServiceProcess(
-            Command::new(&service_binary)
-                .arg("--runtime-config")
-                .arg(&runtime_config_path)
-                .arg("serve")
-                .stdout(Stdio::from(
-                    service_log
-                        .try_clone()
-                        .expect("clone Casework service log handle"),
-                ))
-                .stderr(Stdio::from(service_log))
-                .spawn()
-                .expect("spawn native Casework service"),
-        );
-
-        let ready_url = format!("{origin}/ready");
-        let ready_deadline = Instant::now() + Duration::from_secs(30);
-        loop {
-            if let Some(status) = process
-                .0
-                .try_wait()
-                .expect("poll Casework process during readiness wait")
-            {
-                panic!(
-                    "native Casework exited early with status {status}; inspect {}",
-                    service_log_path.display()
-                );
-            }
-            if registry_platform_httputil::reqwest_client()
-                .get(&ready_url)
-                .send()
-                .await
-                .is_ok_and(|response| response.status().is_success())
-            {
-                break;
-            }
-            assert!(
-                Instant::now() < ready_deadline,
-                "native Casework was not ready at {ready_url} within 30s; inspect {}",
-                service_log_path.display()
-            );
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
+        let process = serve(&service_binary, root.path(), &origin).await;
 
         let base_url = Url::parse(&format!("{origin}/")).expect("parse Casework base URL");
         let client = CaseworkClient::new(CaseworkClientConfig::new_without_peer_policy(base_url))
@@ -551,10 +556,50 @@ impl NativeCasework {
             supervisor_token,
             staff_tokens,
             producer_token,
-            _process: process,
+            process: Some(process),
             _owned_schema: owned_schema,
-            _root: root,
+            root,
         }
+    }
+
+    /// Bring another version of the project into the same running installation,
+    /// as an operator does: package, stop, apply, start.
+    #[allow(dead_code)]
+    pub async fn reapply(&mut self, casework_yaml: &[u8]) {
+        let ctl_binary = require_binary("COORDINATOR_CASEWORKCTL_BIN");
+        let service_binary = require_binary("COORDINATOR_CASEWORK_BIN");
+        let root = self.root.path();
+        let version = Uuid::new_v4().simple().to_string();
+        let project_dir = root.join(format!("project-{version}"));
+        let package_dir = root.join(format!("package-{version}"));
+        private_file(&project_dir.join("casework.yaml"), casework_yaml);
+        run_caseworkctl(
+            &ctl_binary,
+            &[
+                OsStr::new("package"),
+                project_dir.as_os_str(),
+                OsStr::new("--output"),
+                package_dir.as_os_str(),
+            ],
+            &root.join(format!("package-{version}.log")),
+        );
+        let runtime_config_path = root.join("runtime.yaml");
+        let bytes = std::fs::read(&runtime_config_path).expect("read Casework runtime.yaml");
+        let mut runtime: Value =
+            serde_json::from_slice(&bytes).expect("parse the JSON of Casework runtime.yaml");
+        runtime["package"]["root"] = json!(package_dir);
+        write_json_document(&runtime_config_path, &runtime);
+        drop(self.process.take());
+        run_caseworkctl(
+            &ctl_binary,
+            &[
+                OsStr::new("apply"),
+                OsStr::new("--runtime-config"),
+                runtime_config_path.as_os_str(),
+            ],
+            &root.join(format!("apply-{version}.log")),
+        );
+        self.process = Some(serve(&service_binary, root, &self.origin).await);
     }
 
     fn supervisor_auth(&self) -> CaseworkAuth<'_> {
