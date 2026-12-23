@@ -505,6 +505,70 @@ fn a_log_that_nobody_reads_does_not_hold_up_a_stop() {
 }
 
 #[test]
+fn version_and_help_need_no_service_and_no_log() {
+    let ask = |argument: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_registry-compact"))
+            .arg(argument)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(0), "{argument}");
+        assert!(output.stderr.is_empty(), "{argument}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    // The release compares this line with its own version.
+    assert_eq!(
+        ask("--version"),
+        format!(
+            "registry-compact {}\n",
+            registry_platform_buildinfo::DISPLAY_VERSION
+        )
+    );
+    let help = ask("--help");
+    for argument in [
+        "--inspect",
+        "--posture",
+        "--development",
+        "--workspace-root",
+        "--only",
+        "--runtime",
+        "--process",
+        "--external-functions",
+    ] {
+        assert!(help.contains(argument), "{argument}");
+    }
+}
+
+#[test]
+fn wrong_arguments_end_with_status_two_and_a_refused_file_with_one() {
+    let refused = |arguments: &[&str], posture: Option<&str>| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_registry-compact"));
+        command.args(arguments).env_remove("REGISTRY_STACK_POSTURE");
+        if let Some(posture) = posture {
+            command.env("REGISTRY_STACK_POSTURE", posture);
+        }
+        let output = command.output().unwrap();
+        assert!(output.stdout.is_empty(), "{arguments:?}");
+        let log = String::from_utf8(output.stderr).unwrap();
+        assert!(log.contains("registry-compact stopped: "), "{log}");
+        (output.status.code(), log.contains("(see --help)"))
+    };
+    for arguments in [
+        &[][..],
+        &["runtime.yaml"],
+        &["service.yaml", "--unknown"],
+        &["service.yaml", "--runtime", "breg", "runtime.yaml"],
+        &["--version", "service.yaml"],
+        &["--posture", "unknown", "service.yaml"],
+        &["--development", "--development", "service.yaml"],
+    ] {
+        assert_eq!(refused(arguments, None), (Some(2), true), "{arguments:?}");
+    }
+    let absent = &["/absent/service.yaml"][..];
+    assert_eq!(refused(absent, Some("unknown")), (Some(2), true));
+    assert_eq!(refused(absent, None), (Some(1), false));
+}
+
+#[test]
 fn a_stop_while_the_host_verifies_ends_it_before_anything_starts() {
     use rustix::fs::{open, Mode, OFlags};
     let deployment = Deployment::new();
