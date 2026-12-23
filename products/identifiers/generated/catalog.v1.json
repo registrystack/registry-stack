@@ -7752,7 +7752,7 @@
       "description": "Registry Coordinator deterministic fixture authoring JSON Schema.",
       "source": {
         "path": "crates/registry-coordinator/src/scenarios.rs",
-        "sha256": "ec5463ccf25c1e6b74272b9f7374dafdfec2f162adf0c851c9cff4763a677ca1"
+        "sha256": "adac1a49d4eb4eea3f3e4e61dd5ba692efc4862ad62c16699c1e62f21491968b"
       },
       "artifact": {
         "path": "products/coordinator/generated/fixture/fixture.schema.json",
@@ -7788,11 +7788,11 @@
       "description": "Registry Coordinator portable project authoring JSON Schema.",
       "source": {
         "path": "crates/registry-coordinator/src/authoring.rs",
-        "sha256": "96b4c82d0b1d5b30cb0484ee3c6007089e3368f9e950f69690cd999e259309f7"
+        "sha256": "9f67cac9ffe81b34662c493bf5c1cd6e3fe6505b2aaa261eac563bf53d11218b"
       },
       "artifact": {
         "path": "products/coordinator/generated/project/project.schema.json",
-        "sha256": "d1002b5f61570deb562efba41d1ab8d5f22fa78c93d2ae07d9f65990a4b1b122",
+        "sha256": "57ce4ddd649491491298d43c917413d9365f6a4ffcab8ad4f190ca4f275e7410",
         "mediaType": "application/schema+json"
       }
     },
