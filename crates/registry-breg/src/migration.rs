@@ -20,7 +20,7 @@ use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
 use crate::audit::RegistryAudit;
 use crate::event_destination::EventDestinationCompatibilityInventory;
-use crate::generated_ddl::DdlStatement;
+use crate::generated_ddl::{DdlObjectOwner, DdlStatement, DdlStatementKind};
 use crate::history_schema::HistorySchemaDescriptor;
 use crate::migration_plan::{
     read_backup_binding_document, ExternalBackupBinding, ReviewedMigrationStepDescriptor,
@@ -36,10 +36,10 @@ use crate::package::{
 };
 use crate::postgres::{
     read_timer_activation_previews, statement_checksum, ActivationPlanKind, BackupReference,
-    ConnectionConfig, ExpectedManagedCatalog, ExpectedRegistryIdentity, MaintenanceTransition,
-    MigrationArtifactBinding, MigrationKind, MigrationLedgerEntry, MigrationLedgerStep,
-    MigrationLedgerStepKind, PackageDdlStatement, PostgresFailure, PostgresKernelError,
-    RegistryLockKey, ReviewedExecutionOutcome, ReviewedFieldEncryptionContext,
+    ConnectionConfig, DroppedObjects, ExpectedManagedCatalog, ExpectedRegistryIdentity,
+    MaintenanceTransition, MigrationArtifactBinding, MigrationKind, MigrationLedgerEntry,
+    MigrationLedgerStep, MigrationLedgerStepKind, PackageDdlStatement, PostgresFailure,
+    PostgresKernelError, RegistryLockKey, ReviewedExecutionOutcome, ReviewedFieldEncryptionContext,
     ReviewedPackageExecutionRequest, RoleMode, SqlIdentifier, SuccessorCatalogCheck,
     VerifiedPackageApplyConnection,
 };
@@ -382,6 +382,10 @@ pub enum MigrationError {
     /// A prepared index exists with a different definition or statement checksum.
     #[error("prepared index `{index}` does not match the expected definition")]
     PreparedIndexMismatch { index: String },
+    /// Objects outside the managed schemas depend on objects this activation
+    /// drops. `objects` names the first of them and `total` counts them all.
+    #[error("{}", crate::postgres::dependent_objects_message(.objects, *.total))]
+    DependentObjects { objects: Vec<String>, total: usize },
     /// Another session holds the index preparation advisory lock.
     #[error("another session is already preparing indexes for this registry")]
     PreparationInProgress,
@@ -1051,6 +1055,9 @@ fn named_refusal(error: crate::postgres::PostgresKernelError) -> Option<Migratio
         }
         crate::postgres::PostgresKernelError::PreparedIndexMismatch { index } => {
             Some(MigrationError::PreparedIndexMismatch { index })
+        }
+        crate::postgres::PostgresKernelError::DependentObjects { objects, total } => {
+            Some(MigrationError::DependentObjects { objects, total })
         }
         crate::postgres::PostgresKernelError::PreparationInProgress => {
             Some(MigrationError::PreparationInProgress)
@@ -2244,6 +2251,7 @@ async fn activate_inner(
             &target,
             &ledger,
             successor_catalog_check(),
+            retired_runtime_role.as_ref(),
         )
         .await;
         let open_proposals = rehearsed?;
@@ -2338,6 +2346,7 @@ async fn activate_inner(
     };
     if let (ApplyMode::Check, Some(current)) = (mode, current) {
         let checked = async {
+            refuse_outside_dependents(&connection, request, retired_runtime_role.as_ref()).await?;
             let open_proposals = refuse_open_work_and_stored_records(
                 &mut connection,
                 request,
@@ -2407,6 +2416,13 @@ async fn activate_inner(
             return Err(error);
         }
     };
+    if current.is_some() {
+        if let Err(refused) =
+            refuse_outside_dependents(&connection, request, retired_runtime_role.as_ref()).await
+        {
+            return refuse_and_release(connection, attempt, &target, refused).await;
+        }
+    }
     let mut open_proposals = Vec::new();
     let open_import_runs = match open_import_runs(&connection, request, current).await {
         Ok(runs) => runs,
@@ -2731,6 +2747,68 @@ fn runs_reviewed_steps(package: &VerifiedPackage) -> bool {
         .is_some_and(ValidatedReviewedMigrationPlan::runs_steps)
 }
 
+/// Refuse an activation PostgreSQL would stop at a drop, because an object
+/// outside the managed schemas depends on what it drops.
+async fn refuse_outside_dependents(
+    connection: &VerifiedPackageApplyConnection,
+    request: &ApplyVerifiedPackageRequest<'_>,
+    retired_runtime_role: Option<&SqlIdentifier>,
+) -> Result<()> {
+    let mut dropped = DroppedObjects::default();
+    if matches!(request.precondition, ApplyPrecondition::RoleChange { .. }) {
+        // A role change runs no package statement. It gives the candidate
+        // views of bbox queries to another owner by building them again.
+        if retired_runtime_role.is_some() {
+            for view in &request.package.registry().ddl().views {
+                if view.owner == DdlObjectOwner::SpatialBbox {
+                    dropped.add_relation(&view.schema, &view.name);
+                }
+            }
+        }
+    } else {
+        let statements = &request.package.manifest().migration_plan.statements;
+        let reviewed = request.package.reviewed_migration_plan();
+        let sql = statements.iter().map(|statement| &statement.sql).chain(
+            reviewed
+                .into_iter()
+                .flat_map(ValidatedReviewedMigrationPlan::migrations)
+                .flat_map(|migration| &migration.steps)
+                // The engine runs an encryption backfill, which carries no SQL.
+                .filter(|step| {
+                    !matches!(
+                        step.descriptor,
+                        ReviewedMigrationStepDescriptor::FieldEncryptionBackfill { .. }
+                    )
+                })
+                .map(|step| &step.sql),
+        );
+        for sql in sql {
+            dropped
+                .add_statement(sql)
+                .map_err(refusal_before_maintenance)?;
+        }
+        let rebuilds_read_views = statements.iter().any(|statement| {
+            statement.kind == DdlStatementKind::View
+                && !crate::postgres::is_spatial_candidate_view_sql(&statement.sql)
+        });
+        if reviewed.is_some() && rebuilds_read_views {
+            dropped.add_every_read_view();
+        }
+        // The engine drops the store of a retired last indexed projection.
+        if !crate::postgres::external_projection::enabled(request.package.registry()) {
+            for sql in crate::postgres::external_projection::uninstall_statements() {
+                dropped
+                    .add_statement(&sql)
+                    .map_err(refusal_before_maintenance)?;
+            }
+        }
+    }
+    dropped
+        .refuse_outside_dependents(connection.client_for_activation_inspection())
+        .await
+        .map_err(refusal_before_maintenance)
+}
+
 /// Refuse the open Proposals and existing records activation cannot carry, and
 /// count what it does to the Proposals it lets through.
 async fn refuse_open_work_and_stored_records(
@@ -2849,6 +2927,7 @@ async fn rehearse_begin(
     target: &ExpectedRegistryIdentity,
     ledger: &MigrationLedgerEntry,
     catalog_check: Option<SuccessorCatalogCheck<'_>>,
+    retired_runtime_role: Option<&SqlIdentifier>,
 ) -> Result<Vec<OpenProposalImpact>> {
     let role_change = matches!(request.precondition, ApplyPrecondition::RoleChange { .. });
     let Some(current) = current else {
@@ -2858,6 +2937,7 @@ async fn rehearse_begin(
             .map(|()| Vec::new())
             .map_err(|error| named_refusal(error).unwrap_or(MigrationError::ApplyFailed));
     };
+    refuse_outside_dependents(connection, request, retired_runtime_role).await?;
     // The guard reads current Proposal state before successor maintenance.
     let open_proposals = if role_change {
         role_change_proposal_impacts(

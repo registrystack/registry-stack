@@ -157,7 +157,7 @@ Reloading Records changes their IDs. Stop if you cannot remap references or acco
 
 ## Upgrade from v0.60.x to v0.61.0
 
-Rehearse these steps on restored copies first.
+Rehearse these steps on restored copies first, and work through the sections in the order they appear.
 If you use BReg, [replace any WebAssembly handlers](../../../configure/breg-wasm-action-handlers/) with the old tools before switching releases.
 Then use the v0.61.0 tools for each service you run.
 `FILE` is the absolute path to that service's runtime file. `PROJECT` is its project directory.
@@ -420,6 +420,7 @@ If a client or test expects 400 `request.invalid` when a direct write needs a Pr
 1. Check that the live server has the [policy roles](#create-the-policy-roles). Stop every v0.60.x `breg` and start none again.
    Keep the BReg runtime file on the original package through [plan and apply](../../breg-changes/#activate-the-successor).
    Pass the successor **package digest** from `bregctl package` as `--expected-digest` to both commands.
+   This upgrade rebuilds the read views. If `plan` answers `apply.database.dependent-objects`, [drop your own views on them](../../breg-changes/#keep-your-own-reports-out-of-the-way) and create them again after `apply`.
    Look for **Open submitted Proposals by Action** in `bregctl plan`. The command omits this section when nothing is affected.
    `bregctl apply` refuses to block open work until you accept the count. `plan` prints the command, which ends in `--accept-blocked <count>`.
    Only `bregctl apply` checks live targets, so it can find more blocks.

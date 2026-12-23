@@ -119,25 +119,11 @@ pub(crate) async fn reconcile(
     runtime_role: &SqlIdentifier,
 ) -> Result<(), ProjectionError> {
     if !enabled(registry) {
-        uninstall_queue(migration).await?;
-        let exists: bool=migration.query_one("SELECT to_regclass('registry_internal.registry_external_projection_scopes') IS NOT NULL",&[]).await.map_err(|_|ProjectionError::Unavailable)?.get(0);
-        if exists {
-            for function in RUNTIME_FUNCTIONS
-                .iter()
-                .copied()
-                .chain([BIND_ONCE_FUNCTION, MAINTENANCE_FUNCTION])
-            {
-                migration
-                    .batch_execute(&format!("DROP FUNCTION IF EXISTS {function};"))
-                    .await
-                    .map_err(|_| ProjectionError::Unavailable)?;
-            }
-            for table in [VALUES_TABLE, SNAPSHOTS_TABLE, REFRESHES_TABLE, SCOPES_TABLE] {
-                migration
-                    .batch_execute(&format!("DROP TABLE {table};"))
-                    .await
-                    .map_err(|_| ProjectionError::Unavailable)?;
-            }
+        for statement in uninstall_statements() {
+            migration
+                .batch_execute(&statement)
+                .await
+                .map_err(|_| ProjectionError::Unavailable)?;
         }
         return Ok(());
     }
@@ -226,30 +212,39 @@ pub(crate) async fn reconcile(
     Ok(())
 }
 
-/// Drops the managed refresh queue: its functions, then its tables (children
-/// before `plans`) and the work sequence. Nothing happens when it is absent.
-async fn uninstall_queue(migration: &impl GenericClient) -> Result<(), ProjectionError> {
+/// Drops the managed refresh queue and then the store. Each drops its
+/// functions first, then its tables, children before their parents. Nothing
+/// happens when they are absent.
+pub(crate) fn uninstall_statements() -> Vec<String> {
     use super::external_refresh_queue as queue;
-    for (identity, ..) in queue::MANAGED_FUNCTIONS {
-        migration
-            .batch_execute(&format!("DROP FUNCTION IF EXISTS {identity};"))
-            .await
-            .map_err(|_| ProjectionError::Unavailable)?;
-    }
-    for (table, _) in queue::TABLE_PRIVILEGES.iter().rev() {
-        migration
-            .batch_execute(&format!("DROP TABLE IF EXISTS {table};"))
-            .await
-            .map_err(|_| ProjectionError::Unavailable)?;
-    }
-    migration
-        .batch_execute(&format!(
-            "DROP SEQUENCE IF EXISTS {};",
-            queue::WORK_SEQUENCE
-        ))
-        .await
-        .map_err(|_| ProjectionError::Unavailable)?;
-    Ok(())
+    let drop_function = |identity: &str| format!("DROP FUNCTION IF EXISTS {identity}");
+    let drop_table = |table: &str| format!("DROP TABLE IF EXISTS {table}");
+    let mut statements = Vec::new();
+    statements.extend(
+        queue::MANAGED_FUNCTIONS
+            .iter()
+            .map(|(identity, ..)| drop_function(identity)),
+    );
+    statements.extend(
+        queue::TABLE_PRIVILEGES
+            .iter()
+            .rev()
+            .map(|(table, _)| drop_table(table)),
+    );
+    statements.push(format!("DROP SEQUENCE IF EXISTS {}", queue::WORK_SEQUENCE));
+    statements.extend(
+        RUNTIME_FUNCTIONS
+            .iter()
+            .copied()
+            .chain([BIND_ONCE_FUNCTION, MAINTENANCE_FUNCTION])
+            .map(drop_function),
+    );
+    statements.extend(
+        [VALUES_TABLE, SNAPSHOTS_TABLE, REFRESHES_TABLE, SCOPES_TABLE]
+            .into_iter()
+            .map(drop_table),
+    );
+    statements
 }
 
 /// Bind a migration-allowlisted projection under the exact active package.
@@ -2109,6 +2104,31 @@ pub(crate) mod postgres_tests {
             .values()
             .all(|count| count == 0));
         let without = super::super::external_view_query::tests::registry_with_external(false);
+        // An outside view on the store would stop the drops, so the check that
+        // runs before maintenance names it.
+        let mut dropped = super::super::DroppedObjects::default();
+        for sql in uninstall_statements() {
+            dropped.add_statement(&sql).unwrap();
+        }
+        dropped.refuse_outside_dependents(&migration).await.unwrap();
+        database
+            .admin
+            .batch_execute(&format!(
+                "CREATE SCHEMA reporting;
+                 CREATE VIEW reporting.cached AS SELECT count(*) FROM {SNAPSHOTS_TABLE}"
+            ))
+            .await
+            .unwrap();
+        assert!(matches!(
+            dropped.refuse_outside_dependents(&migration).await,
+            Err(crate::postgres::PostgresKernelError::DependentObjects { objects, total: 1 })
+                if objects == ["view reporting.cached"]
+        ));
+        database
+            .admin
+            .batch_execute("DROP SCHEMA reporting CASCADE")
+            .await
+            .unwrap();
         // Removing the last indexed projection retires the queue, then the store.
         reconcile(&migration, &without, &database.runtime_role)
             .await

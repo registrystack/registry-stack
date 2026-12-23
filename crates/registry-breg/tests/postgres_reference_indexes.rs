@@ -4,7 +4,8 @@
 //! them after activation, catalog verification refuses a database without
 //! them, a successor package adds them to a database activated without them,
 //! and a reference filter reaches them. A successor adds a compiler-owned
-//! row-boundary index the same way.
+//! row-boundary index the same way, and activation refuses to start when an
+//! object outside the registry schemas depends on what it drops.
 
 #![cfg(all(feature = "postgres-test", feature = "tooling"))]
 
@@ -27,8 +28,8 @@ use registry_breg::compiler::{compile_project, module_digest, CompileProfile};
 use registry_breg::contract::{parse_module_yaml, parse_project_yaml};
 use registry_breg::cursor::CursorCodec;
 use registry_breg::migration::{
-    apply_verified_package, ActivationDeployment, ApplyPrecondition, ApplyRoles, ApplyTimeouts,
-    ApplyVerifiedPackageRequest,
+    apply_verified_package, plan_verified_package, ActivationDeployment, ApplyPrecondition,
+    ApplyRoles, ApplyTimeouts, ApplyVerifiedPackageRequest, MigrationError,
 };
 use registry_breg::package::{
     compiled_registry_change_set_from_baseline, load_package, prepare_package,
@@ -234,91 +235,14 @@ async fn successor_adds_compiler_owned_index(
     member: &str,
     expected_statements: &[&str],
 ) {
-    let database = TestDatabase::create(2).await;
-    let registry = compile_registry();
-    let fingerprint = rehearsed_fingerprint(&database, &registry).await;
-    let initial = publish_and_load(
-        prepare_package(build_request(
-            None,
-            &fingerprint,
-            PackageMigrationPlanInput::InitialCompiledDdl,
-        ))
-        .expect("initial package prepares"),
-        local_context(),
-    );
-    let mut active = apply(
-        &database,
-        &initial.verified,
-        ApplyPrecondition::InitialActivation,
-    )
-    .await
-    .expect("initial package activates");
-
-    // The index is absent and the recorded fingerprint describes that catalog.
-    let index = registry.physical_names().entities["asset"].indexes[member].clone();
-    database
-        .admin
-        .batch_execute(&format!("DROP INDEX registry_data.\"{index}\""))
-        .await
-        .expect("test administrator removes the compiler-owned index");
-    let (migration, task) = database.connect_migration().await;
-    let prior_fingerprint = managed_schema_fingerprint(
-        &migration,
-        &database.runtime_role,
-        &ExpectedManagedCatalog::compiled(&registry),
-    )
-    .await
-    .expect("the index-free catalog is fingerprinted");
-    task.abort();
-    assert_ne!(prior_fingerprint, fingerprint);
-    database
-        .admin
-        .execute(
-            "UPDATE registry_internal.registry_state SET schema_fingerprint = $1",
-            &[&prior_fingerprint],
-        )
-        .await
-        .expect("test administrator records the prior engine's fingerprint");
-    active.schema_fingerprint = prior_fingerprint.clone();
-
-    // The predecessor baseline an older package yields carries no such index
-    // members, so the successor plan adds them as ordinary indexes.
-    let mut baseline =
-        CompiledRegistryMigrationBaseline::from_compiled(&active.package_digest, &registry);
-    for entity in baseline.entities.values_mut() {
-        entity.indexes.retain(|id, _| !id.starts_with(prefix));
-    }
-    for names in baseline.physical_names.entities.values_mut() {
-        names.indexes.retain(|id, _| !id.starts_with(prefix));
-    }
-    let successor_registry = compile_registry();
-    let change_set = compiled_registry_change_set_from_baseline(
-        &baseline,
-        &successor_registry,
-        &active.package_digest,
-    );
-    assert_eq!(
-        change_set
-            .changes
-            .iter()
-            .map(|change| (change.class, change.code))
-            .collect::<Vec<_>>(),
-        vec![(
-            CompiledRegistryChangeClass::CompatibleAdditive,
-            CompiledRegistryChangeCode::IndexAdded
-        )]
-    );
-    let successor = publish_and_load(
-        prepare_package(build_request(
-            Some(&active.package_digest),
-            &fingerprint,
-            PackageMigrationPlanInput::SuccessorFromBaseline {
-                prior_baseline: Box::new(baseline),
-            },
-        ))
-        .expect("successor package prepares without reviewed SQL"),
-        local_context(),
-    );
+    let ReleaseUpgrade {
+        database,
+        active,
+        successor,
+        fingerprint,
+        index,
+        ..
+    } = ReleaseUpgrade::prepare(prefix, member).await;
     assert_eq!(
         successor
             .verified
@@ -344,6 +268,265 @@ async fn successor_adds_compiler_owned_index(
     startup(&database, &successor)
         .await
         .expect("startup accepts the upgraded catalog");
+    database.cleanup().await;
+}
+
+/// A database an engine without the compiler-owned indexes activated, and the
+/// successor package this engine builds for it.
+struct ReleaseUpgrade {
+    database: TestDatabase,
+    registry: CompiledRegistry,
+    active: ExpectedRegistryIdentity,
+    successor: PublishedPackage,
+    fingerprint: String,
+    index: String,
+}
+
+impl ReleaseUpgrade {
+    async fn prepare(prefix: &str, member: &str) -> Self {
+        let database = TestDatabase::create(2).await;
+        let registry = compile_registry();
+        let fingerprint = rehearsed_fingerprint(&database, &registry).await;
+        let initial = publish_and_load(
+            prepare_package(build_request(
+                None,
+                &fingerprint,
+                PackageMigrationPlanInput::InitialCompiledDdl,
+            ))
+            .expect("initial package prepares"),
+            local_context(),
+        );
+        let mut active = apply(
+            &database,
+            &initial.verified,
+            ApplyPrecondition::InitialActivation,
+        )
+        .await
+        .expect("initial package activates");
+
+        // The index is absent and the recorded fingerprint describes that catalog.
+        let index = registry.physical_names().entities["asset"].indexes[member].clone();
+        database
+            .admin
+            .batch_execute(&format!("DROP INDEX registry_data.\"{index}\""))
+            .await
+            .expect("test administrator removes the compiler-owned index");
+        let (migration, task) = database.connect_migration().await;
+        let prior_fingerprint = managed_schema_fingerprint(
+            &migration,
+            &database.runtime_role,
+            &ExpectedManagedCatalog::compiled(&registry),
+        )
+        .await
+        .expect("the index-free catalog is fingerprinted");
+        task.abort();
+        assert_ne!(prior_fingerprint, fingerprint);
+        database
+            .admin
+            .execute(
+                "UPDATE registry_internal.registry_state SET schema_fingerprint = $1",
+                &[&prior_fingerprint],
+            )
+            .await
+            .expect("test administrator records the prior engine's fingerprint");
+        active.schema_fingerprint = prior_fingerprint.clone();
+
+        // The predecessor baseline an older package yields carries no such index
+        // members, so the successor plan adds them as ordinary indexes.
+        let mut baseline =
+            CompiledRegistryMigrationBaseline::from_compiled(&active.package_digest, &registry);
+        for entity in baseline.entities.values_mut() {
+            entity.indexes.retain(|id, _| !id.starts_with(prefix));
+        }
+        for names in baseline.physical_names.entities.values_mut() {
+            names.indexes.retain(|id, _| !id.starts_with(prefix));
+        }
+        let successor_registry = compile_registry();
+        let change_set = compiled_registry_change_set_from_baseline(
+            &baseline,
+            &successor_registry,
+            &active.package_digest,
+        );
+        assert_eq!(
+            change_set
+                .changes
+                .iter()
+                .map(|change| (change.class, change.code))
+                .collect::<Vec<_>>(),
+            vec![(
+                CompiledRegistryChangeClass::CompatibleAdditive,
+                CompiledRegistryChangeCode::IndexAdded
+            )]
+        );
+        let successor = publish_and_load(
+            prepare_package(build_request(
+                Some(&active.package_digest),
+                &fingerprint,
+                PackageMigrationPlanInput::SuccessorFromBaseline {
+                    prior_baseline: Box::new(baseline),
+                },
+            ))
+            .expect("successor package prepares without reviewed SQL"),
+            local_context(),
+        );
+        Self {
+            database,
+            registry,
+            active,
+            successor,
+            fingerprint,
+            index,
+        }
+    }
+}
+
+/// PostgreSQL refuses to drop an object another one depends on, and by then
+/// the registry is in maintenance. Plan and apply name an operator's own
+/// objects first, and change nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn activation_names_the_outside_objects_that_depend_on_what_it_drops() {
+    let ReleaseUpgrade {
+        database,
+        registry,
+        active,
+        successor,
+        ..
+    } = ReleaseUpgrade::prepare("reference:", "reference:site").await;
+    let asset = &registry.entities()["asset"];
+    let view = format!("registry_source.\"{}\"", asset.source_relation.sql_name);
+    let table = format!("registry_data.\"{}\"", asset.physical_table);
+    database
+        .admin
+        .batch_execute(&format!(
+            "CREATE SCHEMA reporting;
+             CREATE VIEW reporting.assets AS SELECT * FROM {view};
+             CREATE VIEW reporting.asset_count AS SELECT count(*) FROM reporting.assets;
+             CREATE MATERIALIZED VIEW reporting.asset_copy AS SELECT * FROM {view};
+             CREATE FUNCTION reporting.first_asset() RETURNS {view} LANGUAGE sql
+               BEGIN ATOMIC SELECT * FROM {view} LIMIT 1; END;
+             CREATE TABLE reporting.requests (id integer);
+             CREATE RULE count_assets AS ON INSERT TO reporting.requests
+               DO ALSO SELECT count(*) FROM {view};
+             CREATE VIEW reporting.stored_rows AS SELECT record_id FROM {table}"
+        ))
+        .await
+        .expect("an administrator builds reports on the registry schemas");
+    let expected = MigrationError::DependentObjects {
+        objects: [
+            "function reporting.first_asset()",
+            "materialized view reporting.asset_copy",
+            "rule count_assets on reporting.requests",
+            "view reporting.asset_count",
+            "view reporting.assets",
+        ]
+        .map(str::to_owned)
+        .to_vec(),
+        total: 5,
+    };
+    let state = || async {
+        database
+            .admin
+            .query_one(
+                "SELECT jsonb_build_array(
+                   (SELECT to_jsonb(s) FROM registry_internal.registry_state s),
+                   (SELECT count(*) FROM registry_internal.registry_migrations),
+                   (SELECT jsonb_agg(viewname ORDER BY viewname) FROM pg_catalog.pg_views
+                     WHERE schemaname IN ('registry_source', 'reporting')))",
+                &[],
+            )
+            .await
+            .expect("the registry state reads")
+            .get::<_, Value>(0)
+    };
+    let before = state().await;
+    assert_eq!(before[0]["maintenance_status"], "ready");
+    let planned = plan_verified_package(ApplyVerifiedPackageRequest::plan(
+        &database.migration_config,
+        &successor.verified,
+        ActivationDeployment::new("local", INSTANCE, DATABASE),
+        ApplyPrecondition::Successor { current: &active },
+        ApplyRoles::new(&database.migration_role, &database.runtime_role),
+        ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(5))
+            .expect("test timeouts are bounded"),
+    ))
+    .await;
+    assert_eq!(planned.err().as_ref(), Some(&expected));
+    let applied = apply(
+        &database,
+        &successor.verified,
+        ApplyPrecondition::Successor { current: &active },
+    )
+    .await;
+    assert_eq!(applied.err().as_ref(), Some(&expected));
+    assert_eq!(state().await, before, "a refusal changes nothing");
+
+    // A long list is cut, and the count still tells how many there are.
+    let more = (0..30)
+        .map(|number| format!("CREATE VIEW reporting.extra_{number:02} AS SELECT * FROM {view};"))
+        .collect::<String>();
+    database.admin.batch_execute(&more).await.unwrap();
+    let refused = apply(
+        &database,
+        &successor.verified,
+        ApplyPrecondition::Successor { current: &active },
+    )
+    .await
+    .expect_err("every dependent object is counted");
+    let MigrationError::DependentObjects { objects, total } = &refused else {
+        panic!("unexpected refusal: {refused:?}");
+    };
+    assert_eq!((objects.len(), *total), (20, 35));
+    assert!(refused.to_string().ends_with("and 15 more"), "{refused}");
+
+    // The operator removes the reports. The view on a table this activation
+    // keeps stays, and is no obstacle.
+    let drops = (0..30)
+        .map(|number| format!("DROP VIEW reporting.extra_{number:02};"))
+        .collect::<String>();
+    database
+        .admin
+        .batch_execute(&format!(
+            "{drops} DROP RULE count_assets ON reporting.requests;
+             DROP FUNCTION reporting.first_asset();
+             DROP MATERIALIZED VIEW reporting.asset_copy;
+             DROP VIEW reporting.asset_count, reporting.assets"
+        ))
+        .await
+        .expect("the administrator drops the reports");
+    // A grant to another role is not supported either: the runtime refuses to
+    // start with it, and a rebuilt view does not carry it over.
+    let grants = || async {
+        database
+            .admin
+            .query_one(
+                "SELECT count(*) FROM information_schema.role_table_grants
+                  WHERE table_schema = 'registry_source' AND grantee = 'pg_monitor'",
+                &[],
+            )
+            .await
+            .expect("the grants read")
+            .get::<_, i64>(0)
+    };
+    apply(
+        &database,
+        &successor.verified,
+        ApplyPrecondition::Successor { current: &active },
+    )
+    .await
+    .expect("the successor activates once nothing depends on the views");
+    startup(&database, &successor)
+        .await
+        .expect("startup accepts the activated catalog");
+    database
+        .admin
+        .batch_execute(&format!("GRANT SELECT ON {view} TO pg_monitor"))
+        .await
+        .expect("an administrator grants a reporting role");
+    assert_eq!(grants().await, 1);
+    assert_eq!(
+        startup(&database, &successor).await.err(),
+        Some(StartupError::DatabaseUnready)
+    );
     database.cleanup().await;
 }
 

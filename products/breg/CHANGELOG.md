@@ -18,7 +18,9 @@
   2. Activate with downtime, not as a rolling update. Pause callers, stop every
      `breg` of the previous release, take a backup, then run `bregctl plan` and
      `bregctl apply` from this release with the runtime file still on the
-     active package. Start only this release afterwards.
+     active package. If the plan blocks open work, use the `apply` command it
+     prints, which ends in `--accept-blocked <count>`. Start only this release
+     afterwards.
   3. Verify. Point the runtime file at the successor, run `bregctl verify`,
      start `breg`, then check `GET /ready`, `bregctl status`, a Record read and
      the open Proposals before reopening traffic. Review the SQL `provision`
@@ -45,6 +47,12 @@
   is wrong with it: missing, not granted to the runtime login, another
   membership, other attributes, a session default, or no `USAGE` on
   `registry_spatial_ext`.
+- BREAKING: an upgrade from v0.60.x rebuilds the read views in
+  `registry_source` and `registry_derived`. PostgreSQL refuses that while your
+  own view, function or rule in another schema depends on them. `bregctl plan`
+  and `bregctl apply` name such objects with `apply.database.dependent-objects`
+  before anything changes, for every object an activation drops. Drop them,
+  apply, then create them again. BReg never drops them.
 - BREAKING: `deploy/prepare_local.py`, the reference single-server setup, now
   requires `policy-roles.json` beside the package, for an install, an upgrade
   and a restore. [`deploy/README.md`](../../deploy/README.md#prepare-and-start-breg)

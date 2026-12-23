@@ -8,6 +8,7 @@ pub(crate) mod cancellation;
 pub(crate) mod catalog;
 mod config;
 mod context;
+pub(crate) mod dropped_dependents;
 pub(crate) mod external_label_acquisition;
 pub(crate) mod external_projection;
 pub(crate) mod external_refresh_queue;
@@ -197,6 +198,7 @@ pub async fn prepare_successor_indexes_for_test(
 pub fn index_preparation_lock_key_for_test(registry_id: &str) -> Result<i64> {
     Ok(RegistryLockKey::derive_index_preparation(registry_id)?.get())
 }
+pub(crate) use dropped_dependents::{dependent_objects_message, DroppedObjects};
 pub(crate) use mutation::{api_boundary, ActionTargetMembershipObservation};
 pub use mutation::{
     IngestionChunkSubmitInput, IngestionRunCreateInput, IngestionRunListQuery,
@@ -345,7 +347,9 @@ pub use schema::reconcile_compiled_runtime_acl_for_test;
 pub(crate) use schema::verify_postgres_17_or_newer;
 #[cfg(all(feature = "runtime", feature = "tooling"))]
 pub(crate) use schema::PreparedSchemaTestCatalogVerifier;
-pub(crate) use schema::{compiled_membership_source, compiled_pattern_field};
+pub(crate) use schema::{
+    compiled_membership_source, compiled_pattern_field, is_spatial_candidate_view_sql,
+};
 #[cfg(all(feature = "runtime", feature = "tooling"))]
 pub use schema::{
     prepare_schema_test_database_with_connections, PreparedSchemaTestDatabase, SchemaMeasurement,
@@ -569,6 +573,10 @@ pub enum PostgresKernelError {
     /// A prepared index exists with a different definition or statement checksum.
     #[error("prepared index `{index}` does not match the expected definition")]
     PreparedIndexMismatch { index: String },
+    /// Objects outside the managed schemas depend on objects this activation
+    /// drops. `objects` names the first of them and `total` counts them all.
+    #[error("{}", dependent_objects_message(.objects, *.total))]
+    DependentObjects { objects: Vec<String>, total: usize },
     /// Another session holds the index preparation advisory lock.
     #[error("another session is already preparing indexes for this registry")]
     PreparationInProgress,
