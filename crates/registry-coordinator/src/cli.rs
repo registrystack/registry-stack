@@ -2663,7 +2663,10 @@ fn render_activity(out: &mut String, group: &Value) {
     for (name, output) in group["outputs"].as_object().into_iter().flatten() {
         out.push_str(&format!(
             "  Output: {name} on {}\n",
-            text(&output["onExit"])
+            match output["onExit"].as_array() {
+                Some(exits) => exits.iter().map(text).collect::<Vec<_>>().join(" or "),
+                None => text(&output["onExit"]),
+            }
         ));
     }
 }
