@@ -7813,6 +7813,56 @@ fn current_staffing_diagnostic(task: &mut ReviewTask, shortfall: bool) {
 mod tests {
     use super::*;
 
+    fn binding_digest(work: Option<(&str, &str, u32)>) -> String {
+        let mut request: ReviewCreateRequest = serde_json::from_value(json!({
+            "policy": {"id": "office-question"},
+            "subject": {
+                "source": "events", "type": "event", "id": "event-7", "version": "1",
+                "digest": ContentDigest::for_bytes(b"event-7"),
+            },
+            "requesterReference": "event-7",
+            "context": {"mode": "submitted", "snapshot": {}},
+        }))
+        .unwrap();
+        request.work = work.map(|(procedure, step, round)| ReviewWork {
+            procedure: procedure.to_owned(),
+            step: step.to_owned(),
+            round,
+        });
+        review_submission_binding_digest("coordinator", &request)
+    }
+
+    /// Both values were computed outside this crate. A stored request is found
+    /// by this digest, so the first is what v0.60.0 stored for the same request.
+    #[test]
+    fn the_binding_digest_without_work_is_the_one_stored_requests_have() {
+        assert_eq!(
+            binding_digest(None),
+            "sha256:bd3e8308e06be4ebb276c7f315328bafbb18aa1b8198de881428320604f56664"
+        );
+        assert_eq!(
+            binding_digest(Some(("small-event-permit", "check-place", 1))),
+            "sha256:9c1e298339c1c40dc4aa3861f082f5ddc78c19d6e1b8428c824f1e40eecfdb37"
+        );
+    }
+
+    #[test]
+    fn different_work_never_has_the_same_binding_digest() {
+        let digests = [
+            None,
+            Some(("small-event-permit", "check-place", 1)),
+            Some(("small-event-permit", "check-place", 2)),
+            Some(("small-event-permit", "check-place", 11)),
+            Some(("small-event-permit", "check-place1", 1)),
+            Some(("small-event-permit", "check-date", 1)),
+            Some(("small-event", "permitcheck-place", 1)),
+            Some(("check-place", "small-event-permit", 1)),
+        ]
+        .map(binding_digest);
+        let distinct = digests.iter().collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(distinct.len(), digests.len());
+    }
+
     #[test]
     fn a_first_submission_is_never_later_than_the_receipt() {
         let received: DateTime<Utc> = "2026-03-02T10:00:00Z".parse().unwrap();
