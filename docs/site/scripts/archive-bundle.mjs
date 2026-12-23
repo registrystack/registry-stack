@@ -29,7 +29,7 @@ const sha256Pattern = /^[0-9a-f]{64}$/;
 const archivePathPattern = /^\/v\/[a-z0-9][a-z0-9.-]*\/$/;
 const archiveIdPattern = /^[a-z0-9][a-z0-9.-]*[a-z0-9]$/;
 const maximumArchiveBundleBytes = 256 * 1024 * 1024;
-const maximumExtractedBytes = 1024 * 1024 * 1024;
+const maximumExtractedBytes = 2 * 1024 * 1024 * 1024;
 const maximumArchiveEntries = 100_000;
 
 function compareNames(left, right) {
