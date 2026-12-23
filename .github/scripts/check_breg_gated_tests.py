@@ -43,8 +43,13 @@ Limits, stated so nobody trusts this for more than it reads:
 - Each item is checked against its own conditions and its file's, not against
   the conditions of a module that encloses it.
 - Files under `tests/<directory>/` and tests produced by macros are not read.
-  A `[[test]]` whose file is not `tests/<name>.rs` stops the gate with an
-  error.
+  A `[[test]]` whose file is neither `tests/<name>.rs` nor a program root
+  stops the gate with an error.
+- A program root is a `tests/<name>/main.rs` that holds only lint allowances and
+  `#[path]` modules naming files in `tests/`. Each such file is read as part of that program.
+  With `autotests = false`, a file in `tests/` that no target owns, or that
+  two own, stops the gate with an error: its tests would never run, or would
+  run twice.
 - `#[ignore]` is not read: an ignored test is credited to a command that
   builds it, although that command does not run it.
 - A `#[cfg_attr(...)]` that names a feature and adds `test`, `tokio::test`, or
@@ -53,7 +58,7 @@ Limits, stated so nobody trusts this for more than it reads:
   test in a way the scanner does not see.
 - The manifest shapes that change which targets a command builds stop the gate
   with an error instead of being modelled: `test = false` on a target,
-  `autotests = false`, a `[[bin]]` whose `path` is outside `src/`, and a shard
+  a `[[bin]]` whose `path` is outside `src/`, and a shard
   member that takes the crate as an optional dependency.
 - A file under `src/` belongs to a binary target when it is that target's root
   file or lies in its `src/bin/<name>/` directory, and to the library
@@ -130,6 +135,8 @@ ADDS_TEST_OR_CFG = re.compile(r"^(?:(?:tokio::)?test|cfg)\b")
 CFG_START = re.compile(r"^#\s*!?\s*\[\s*cfg(?:_attr)?\b")
 CANONICAL_CFG_START = re.compile(r"^#!?\[cfg(?:_attr)?\(")
 FOLDED_SCALAR = re.compile(r"^(\s*)(?:- )?run: >[-+]?\s*$")
+PROGRAM_ROOT = re.compile(r"tests/[^/]+/main\.rs")
+PROGRAM_MODULE = re.compile(r'#\[path = "\.\./(\w+)\.rs"\] mod \w+;')
 ITEM = re.compile(r"^(?:pub(?:\([^)]*\))?\s+)?(?:(?:async\s+)?fn\s+(\w+)|mod\s+(\w+))")
 
 
@@ -592,28 +599,60 @@ def refuse_targets_left_out_of_the_default_set(manifest: Mapping[str, Any]) -> N
             raise GateError(f"{name} sets test = false, which the gate does not model")
 
 
+def program_members(crate: Path, relative: str, target: str) -> list[str]:
+    """List the test files that a program root loads as its modules."""
+    path = crate / relative
+    refused = GateError(f"test target {target} is declared at {relative}, which the gate does not read")
+    if not PROGRAM_ROOT.fullmatch(relative) or not path.is_file():
+        raise refused
+    lines = [line.strip() for line in path.read_text(encoding="utf-8").splitlines()]
+    lines = [line for line in lines if line and not line.startswith(("//", "#![allow("))]
+    members = []
+    for attribute, module in zip(lines[::2], lines[1::2], strict=False):
+        loaded = PROGRAM_MODULE.fullmatch(f"{attribute} {module}")
+        if loaded is None or not (crate / "tests" / f"{loaded[1]}.rs").is_file():
+            raise refused
+        members.append(f"tests/{loaded[1]}.rs")
+    if len(lines) % 2 or not members:
+        raise refused
+    return members
+
+
+def test_file_owners(
+    crate: Path, manifest: Mapping[str, Any]
+) -> dict[str, tuple[str, tuple[str, ...]]]:
+    """Map each file in `tests/` to its target's name and required features."""
+    owners: dict[str, tuple[str, tuple[str, ...]]] = {}
+    for target in manifest.get("test", ()):
+        relative = target.get("path", f"tests/{target['name']}.rs")
+        files = [relative]
+        if not re.fullmatch(r"tests/[^/]+\.rs", relative):
+            files = program_members(crate, relative, target["name"])
+        for file in files:
+            if file in owners:
+                raise GateError(f"{file} belongs to both {owners[file][0]} and {target['name']}")
+            owners[file] = (target["name"], required_features(target))
+    discovers = manifest["package"].get("autotests", True)
+    for path in sorted((crate / "tests").glob("*.rs")):
+        file = path.relative_to(crate).as_posix()
+        if file not in owners:
+            if not discovers:
+                raise GateError(f"{file} belongs to no test target, and autotests = false: its tests never run")
+            owners[file] = (path.stem, ())
+        elif discovers and owners[file][0] != path.stem:
+            raise GateError(f"{file} is part of {owners[file][0]} and its own target; set autotests = false")
+    return owners
+
+
 def gated_tests(crate: Path) -> list[GatedTest]:
     manifest = tomllib.loads((crate / "Cargo.toml").read_text(encoding="utf-8"))
     refuse_targets_left_out_of_the_default_set(manifest)
-    if manifest["package"].get("autotests", True) is False:
-        raise GateError("the package sets autotests = false, which the gate does not model")
-    declared = {
-        target.get("path", f"tests/{target['name']}.rs"): (
-            target["name"],
-            required_features(target),
-        )
-        for target in manifest.get("test", ())
-    }
+    owners = test_file_owners(crate, manifest)
     binaries = binary_roots(crate, manifest)
-    for relative, (target, _) in declared.items():
-        if not re.fullmatch(r"tests/[^/]+\.rs", relative):
-            raise GateError(
-                f"test target {target} is declared at {relative}, which the gate does not read"
-            )
     found: list[GatedTest] = []
     for path in sorted((crate / "tests").glob("*.rs")):
         relative = path.relative_to(crate).as_posix()
-        target, required = declared.get(relative, (path.stem, ()))
+        target, required = owners[relative]
         file_conditions, items = scan(path, relative)
         base = required + file_conditions
         if names_feature(base):

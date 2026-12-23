@@ -547,6 +547,72 @@ class ScanTests(unittest.TestCase):
                 self.assertIn("nested", str(raised.exception))
                 self.assertIn("tests/nested/main.rs", str(raised.exception))
 
+    PROGRAM_MANIFEST = """
+        [package]
+        name = "registry-breg"
+        autotests = false
+
+        [features]
+        schema = []
+        tooling = []
+
+        [[test]]
+        name = "contract"
+        path = "tests/contract/main.rs"
+        required-features = ["tooling"]
+
+        [[test]]
+        name = "alone"
+    """
+    PROGRAM_ROOT = '//! Joined.\n\n#![allow(clippy::duplicate_mod)]\n\n#[path = "../first.rs"]\nmod first;\n#[path = "../second.rs"]\nmod second;\n'
+
+    def test_files_of_one_program_carry_its_name_and_features(self) -> None:
+        found = self.scan(
+            {
+                "tests/contract/main.rs": self.PROGRAM_ROOT,
+                "tests/first.rs": GATED_UNIT_TEST,
+                "tests/second.rs": "#[test]\nfn plain() {}\n",
+                "tests/alone.rs": GATED_UNIT_TEST,
+            },
+            self.PROGRAM_MANIFEST,
+        )
+        self.assertEqual(
+            {key: (test.target, test.conditions) for key, test in found.items()},
+            {
+                "tests/first.rs": ("contract", ('feature = "tooling"',)),
+                "tests/first.rs::schema_only": (
+                    "contract",
+                    ('feature = "tooling"', 'feature = "schema"'),
+                ),
+                "tests/second.rs": ("contract", ('feature = "tooling"',)),
+                "tests/alone.rs::schema_only": ("alone", ('feature = "schema"',)),
+            },
+        )
+
+    def test_a_test_file_without_exactly_one_program_is_refused(self) -> None:
+        files = {
+            "tests/contract/main.rs": self.PROGRAM_ROOT,
+            "tests/first.rs": GATED_UNIT_TEST,
+            "tests/second.rs": GATED_UNIT_TEST,
+            "tests/alone.rs": GATED_UNIT_TEST,
+        }
+        twice = self.PROGRAM_ROOT + '#[path = "../alone.rs"]\nmod alone;\n'
+        for name, changed, manifest, message in (
+            ("unlisted", {"tests/forgotten.rs": GATED_UNIT_TEST}, self.PROGRAM_MANIFEST, "tests/forgotten.rs"),
+            ("in two programs", {"tests/contract/main.rs": twice}, self.PROGRAM_MANIFEST, "both contract and alone"),
+            ("still discovered", {}, self.PROGRAM_MANIFEST.replace("autotests = false", ""), "autotests = false"),
+            ("test in the root", {"tests/contract/main.rs": self.PROGRAM_ROOT + "#[test]\nfn hidden() {}\n"},
+             self.PROGRAM_MANIFEST, "does not read"),
+            ("gated root", {"tests/contract/main.rs": '#![cfg(feature = "schema")]\n' + self.PROGRAM_ROOT},
+             self.PROGRAM_MANIFEST, "does not read"),
+            ("gated module", {"tests/contract/main.rs": self.PROGRAM_ROOT.replace("mod second", '#[cfg(windows)]\nmod second')},
+             self.PROGRAM_MANIFEST, "does not read"),
+        ):
+            with self.subTest(name=name):
+                with self.assertRaises(gate.GateError) as raised:
+                    self.scan({**files, **changed}, manifest)
+                self.assertIn(message, str(raised.exception))
+
     def test_blank_lines_and_comments_do_not_end_an_attribute_group(self) -> None:
         found = self.scan(
             {
