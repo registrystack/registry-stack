@@ -178,7 +178,7 @@ bregctl hook replay --runtime-config /etc/breg/runtime.yaml \
 If `hook.operation.refused` appears, rerun `hook list` to check generation, binding, and expiry.
 A delivery goes only to the destination it was captured for.
 If you change that `destinations.hooks` entry in anything but `deliveryCeilings`, or remove it, its unfinished deliveries are blocked: `blockedReason: destination-binding-refused`, nothing sent, no attempt spent.
-BReg starts and serves everything else, logs `hook.deliveries.destination_blocked`, and `doctor` names the destination as `hook-delivery.blocked`.
+BReg does not start while a hook of the active package names an entry that the file lacks. Otherwise it starts and serves everything else, logs `hook.deliveries.destination_blocked`, and `doctor` names the destination as `hook-delivery.blocked`.
 Restore the entry until the deliveries drain, or discard them. `plan` and `apply` refuse with `apply.hooks.retained-bindings` until then.
 
 If `doctor` reports `startup.hook.retained-bindings`, retained local work needs a program this package does not hold: start the package it was captured under until it drains, or discard each `discardEligible: true` delivery:
@@ -195,6 +195,7 @@ bregctl hook discard --runtime-config /etc/breg/runtime.yaml \
 See [Monitor and recover](../breg-monitor/) for other diagnostic codes.
 
 {/* Evidence: crates/registry-breg/src/{hooks,runtime_config}.rs;
+    crates/registry-breg/src/event_destination.rs, InventoryMismatch;
     crates/registry-platform-hooks/src/delivery/{service,binding}.rs, discard_eligible, binding_active, blocked_reason;
     crates/registry-breg/tests/postgres_webhook_delivery.rs, real_postgres_a_changed_recipient_never_receives_a_delivery_captured_for_the_old_one();
     crates/registry-bregctl/src/{hook_lifecycle,lib,doctor}.rs. */}

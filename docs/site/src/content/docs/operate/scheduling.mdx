@@ -247,11 +247,13 @@ To recompute a window's allocation, advance its `revision` and order overlapping
 ### Change a hook destination
 
 A captured hook event is only ever sent to the recipient it was captured for. If you change a destination's URL, key reference, transport or ranges under the same ID, or remove it, events already captured for it are blocked. They stay pending, spend no attempt and are sent nowhere. Other events continue, and `apply` and startup are not refused.
+Before you remove a destination, change or remove the hook that names it in the package. Scheduling does not start while a hook names a destination that the runtime file lacks.
 
 Run `plan` first. It reports `"retainedHookBindings": "blocked"` and lists each group in `blockedHookDeliveries` with its reason, destination, hook and counts. `apply` returns the same list, and startup logs it as `hooks.delivery.retained_blocked`.
 To deliver those events, bind the new recipient under a new ID and keep the old entry until its deliveries finish. If you already changed it, restore the old entry and restart. Otherwise the events expire after `retention.hookPayloadRetentionDays`.
 
 {/* Evidence: crates/registry-schedulingctl/src/activation.rs, blocked_json;
+    crates/registry-scheduling/src/hooks.rs, DestinationInventoryMismatch;
     crates/registry-platform-hooks/src/delivery/binding.rs, BlockedDeliveries;
     crates/registry-schedulingctl/tests/activation_postgres.rs,
     activation_reports_retained_hook_deliveries_a_changed_destination_blocks. */}

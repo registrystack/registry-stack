@@ -526,7 +526,9 @@ before restarting; `serve` refuses a package that is not the active one.
 Every captured delivery is pinned to its recipient: the destination id, URL,
 signing key reference, and any private transport and ranges. If you change
 one of those in place or remove the entry, the runtime starts, but the
-deliveries already captured are blocked. They stay pending, spend no attempt,
+deliveries already captured are blocked. The runtime does not start while a
+hook of the active package names an entry you removed, so change or remove that
+hook first. Blocked deliveries stay pending, spend no attempt,
 and are sent nowhere. Startup logs a warning for them with the error code
 `hooks.delivery.retained_blocked`, the reason `destination-binding-refused`,
 the destination id, and the counts. They continue when the old recipient is

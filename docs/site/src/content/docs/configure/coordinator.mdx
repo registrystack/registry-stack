@@ -472,7 +472,8 @@ The signature identifies the producer, so even an event naming a party cannot st
 ## Wait for a result
 
 `wait-until` pauses until a timestamp.
-`wait-for` observes a named completion exposed by an earlier accepted step (`result` for Casework, `proposal` for BReg Proposals, `collection`/`disbursement` for payments, or an authored `bounded-poll` on `external.get/v1` with a pure `interpret` Transform and `intervalSeconds`):
+`wait-for` observes a named completion exposed by an earlier accepted step (`result` for Casework, `proposal` for BReg Proposals, `collection`/`disbursement` for payments, or an authored `bounded-poll` on `external.get/v1` with a pure `interpret` Transform and `intervalSeconds` from 30 to 86,400).
+A `bounded-poll` wait must directly follow the read it repeats. This step waits for a Casework result:
 
 ```yaml
 await-review:
@@ -491,7 +492,8 @@ Timing out a wait never cancels downstream work in the owning product, and refus
 A `wait-for` declaring `onCancel` must directly follow its `completion.step` as its sole incoming transition (`coordinator.definition.wait` otherwise).
 See [Waits](../../operate/coordinator/#waits) for read floors, budgets, and cancellation timing.
 
-{/* Evidence: crates/registry-coordinator/src/definition.rs graph_findings;
+{/* Evidence: crates/registry-coordinator/src/definition.rs graph_findings, wait_findings;
+    crates/registry-coordinator/src/operations.rs MINIMUM_OBSERVATION_INTERVAL_SECONDS;
     crates/registry-coordinator/tests/wait_for_authoring.rs a_wait_with_on_cancel_must_directly_follow_the_call_it_observes. */}
 
 For a bounded poll, compare `served.yaml` and `conditional.yaml` in the school transport example's `fixtures/` directory.

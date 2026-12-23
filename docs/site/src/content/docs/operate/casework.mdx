@@ -326,10 +326,11 @@ Find them in `backupReferences`.
     crates/registry-platform-activation/src/lib.rs, Activation. */}
 
 Run `apply` for pending schema versions even when the package digest is unchanged.
-For v0.61.0, stop `registry-mcp` if you run it, then the old Casework process, because it does not know the new tables for files of results.
+For v0.61.0, stop `registry-mcp` if you run it, then the old Casework process, before you run `apply`. It cannot create review tasks in the new schema, and it does not know the new tables for files of results.
 One `apply` runs all pending versions. Allow time for index builds and confirm `schemaVersion` is `207` in `status` before you start the new Casework, then the new `registry-mcp`.
 
-{/* Evidence: crates/registry-casework/src/store.rs, MIGRATIONS, crates/registry-casework/src/activation.rs, ActivationStatus. */}
+{/* Evidence: crates/registry-casework/src/store.rs, MIGRATIONS, crates/registry-casework/src/activation.rs, ActivationStatus,
+    crates/registry-casework/migrations/0206_review_waiting_since.sql, waiting_since. */}
 
 If `apply` returns `casework.activation.applied-unaudited`, the database committed without audit: repair audit, inspect `status`, and record recovery.
 If the runtime role hits `casework.activation.ledger-unreadable`, rerun `apply` (or `provision` if `USAGE` on `public` was lost).
