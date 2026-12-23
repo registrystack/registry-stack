@@ -8017,9 +8017,21 @@ fn push_open_import_runs(runs: &OpenImportRunImpact, lines: &mut report::Lines) 
     ));
 }
 
-/// What an activation blocked, where the counts before it are what it could.
-fn push_blocked_open_work(blocked: &BlockedOpenWork, lines: &mut report::Lines) {
+/// What an activation blocked, where the counts before it, `counted`, are what
+/// it could. Counts that came to nothing are answered in words.
+fn push_blocked_open_work(
+    blocked: &BlockedOpenWork,
+    counted: &[OpenProposalImpact],
+    lines: &mut report::Lines,
+) {
     if blocked.proposals.is_empty() && blocked.import_runs == 0 {
+        if counted
+            .iter()
+            .any(|impact| impact.blocked + impact.may_be_blocked > 0)
+        {
+            lines.blank();
+            lines.prose(0, "This activation blocked no open work.");
+        }
         return;
     }
     lines.heading("This activation blocked:");
@@ -16428,7 +16440,11 @@ fn write_apply_success(
             &mut lines,
         );
         push_open_import_runs(&report.open_import_runs, &mut lines);
-        push_blocked_open_work(&report.blocked_open_work, &mut lines);
+        push_blocked_open_work(
+            &report.blocked_open_work,
+            &report.open_proposals,
+            &mut lines,
+        );
         lines.findings(&report_findings(&report.diagnostics));
         stdout.write_all(lines.finish().as_bytes())
     };
@@ -25516,8 +25532,36 @@ fn lookup_note_render_failure_precedes_output_and_is_distinct_from_write_failure
 #[test]
 fn an_apply_reports_what_the_activation_blocked() {
     let mut lines = report::Lines::new();
-    push_blocked_open_work(&BlockedOpenWork::default(), &mut lines);
+    push_blocked_open_work(&BlockedOpenWork::default(), &[], &mut lines);
     assert_eq!(lines.finish().trim(), "", "nothing blocked needs no line");
+
+    let mut counted = OpenProposalImpact {
+        action_id: "correct-name".to_owned(),
+        closed_to_new_work: false,
+        continues: 2,
+        blocked: 0,
+        oldest_blocked_at: None,
+        blocked_by_detail: Default::default(),
+        review_requests_unsettled: 0,
+        may_be_blocked: 1,
+        additional_forms_changed: 0,
+        dropped_recovery_targets: Vec::new(),
+    };
+    for (may_be_blocked, says) in [(1, true), (0, false)] {
+        counted.may_be_blocked = may_be_blocked;
+        let mut lines = report::Lines::new();
+        push_blocked_open_work(
+            &BlockedOpenWork::default(),
+            std::slice::from_ref(&counted),
+            &mut lines,
+        );
+        let text = lines.finish();
+        assert_eq!(
+            text.contains("This activation blocked no open work."),
+            says,
+            "{text}"
+        );
+    }
 
     let blocked = BlockedOpenWork {
         proposals: [
@@ -25528,7 +25572,7 @@ fn an_apply_reports_what_the_activation_blocked() {
         import_runs: 3,
     };
     let mut lines = report::Lines::new();
-    push_blocked_open_work(&blocked, &mut lines);
+    push_blocked_open_work(&blocked, &[], &mut lines);
     let text = lines.finish();
     for line in [
         "This activation blocked:",
