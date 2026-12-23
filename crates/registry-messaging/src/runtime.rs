@@ -52,6 +52,7 @@ use crate::http::{metrics_router, router, HttpState, Readiness};
 use crate::limits::{CallbackLimits, CallerLimits, CALLBACK_BURST, CALLBACK_REQUESTS_PER_MINUTE};
 use crate::messages::{MessageReader, MessageService, MessageStore};
 use crate::metrics::Metrics;
+use crate::package::LoadedPackage;
 use crate::providers::{activate_providers, ProviderActivationError};
 use crate::retention::{
     erase_expired, RetentionActor, RetentionError, RetentionReport, RetentionSweep, SWEEP_INTERVAL,
@@ -424,16 +425,56 @@ pub async fn serve_from_path_until(
     transports: Transports,
     shutdown: impl std::future::Future<Output = ()>,
 ) -> Result<(), RuntimeError> {
-    let config = load_config(path.as_ref(), declared)?;
-    config.posture_report().log_startup();
-    let listeners = Listeners::bind(&config).await?;
-    let app = assemble(&config, transports).await?;
-    tracing::info!(
-        listener = %config.listener.bind.socket_addr(),
-        metrics_listener = config.metrics_listener.is_some(),
-        "serving Registry Messaging"
-    );
-    listeners.serve_until(app, shutdown).await
+    StartupInputs::load(path, declared)?
+        .serve_until(transports, shutdown)
+        .await
+}
+
+/// The runtime configuration and package one start serves. They are read
+/// once, so what a caller inspected here is what [`Self::serve_until`] runs.
+pub struct StartupInputs {
+    config: RuntimeConfig,
+    package: LoadedPackage,
+}
+
+impl StartupInputs {
+    pub fn load(path: impl AsRef<Path>, declared: DeclaredPosture) -> Result<Self, RuntimeError> {
+        let config = load_config(path.as_ref(), declared)?;
+        // The posture is reported once, also when the package is then refused.
+        let package = config
+            .load_package()
+            .inspect_err(|_| config.posture_report().log_startup())?;
+        Ok(Self { config, package })
+    }
+
+    #[must_use]
+    pub fn config(&self) -> &RuntimeConfig {
+        &self.config
+    }
+
+    #[must_use]
+    pub fn package(&self) -> &LoadedPackage {
+        &self.package
+    }
+
+    /// Serve until `shutdown` resolves, then shut down gracefully, as
+    /// [`Listeners::serve_until`] does.
+    pub async fn serve_until(
+        self,
+        transports: Transports,
+        shutdown: impl std::future::Future<Output = ()>,
+    ) -> Result<(), RuntimeError> {
+        let Self { config, package } = self;
+        config.posture_report().log_startup();
+        let listeners = Listeners::bind(&config).await?;
+        let app = assemble_package(&config, package, transports).await?;
+        tracing::info!(
+            listener = %config.listener.bind.socket_addr(),
+            metrics_listener = config.metrics_listener.is_some(),
+            "serving Registry Messaging"
+        );
+        listeners.serve_until(app, shutdown).await
+    }
 }
 
 /// The assembled service: the routers both listeners serve, and the
@@ -480,7 +521,14 @@ pub async fn assemble(
     config: &RuntimeConfig,
     transports: Transports,
 ) -> Result<Assembled, RuntimeError> {
-    let loaded = config.load_package()?;
+    assemble_package(config, config.load_package()?, transports).await
+}
+
+async fn assemble_package(
+    config: &RuntimeConfig,
+    loaded: LoadedPackage,
+    transports: Transports,
+) -> Result<Assembled, RuntimeError> {
     let secrets = config.secret_resolver()?;
     let store = PostgresStore::connect_runtime(
         &config.database.as_database_config(),

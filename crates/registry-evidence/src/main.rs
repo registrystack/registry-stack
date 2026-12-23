@@ -2,7 +2,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fmt, fs,
+    fs,
     fs::File,
     io::{Read as _, Write as _},
     path::{Component, Path, PathBuf},
@@ -36,13 +36,17 @@ use registry_evidence::{
         AssertionChannel, JwksDocument, LookupResult, PublicValue, ScalarOrEntityReference,
         SubjectBinding, EVIDENCE_REQUEST_BATCH_MAX_ITEMS,
     },
-    pack_source::{PackSourceError, PackSourceExecutor, SourceBindingError},
+    pack_source::{PackSourceError, PackSourceExecutor},
     problem::ProblemCode,
+    refusal::{
+        deployment_load_error, push_dependency_error, refused_start, runtime_initialization_error,
+        CliError, CommandError, AUDIT_ROOT_WITHOUT_FILE, DEPENDENCY_UNAVAILABLE,
+        DEPLOYMENT_NOT_IMMUTABLE,
+    },
     rhai_runtime::{DerivedConceptValue, DerivedValue},
     runtime::{
-        pack_source_failure, validate_secret_material, AuditInitializationFault,
-        CallContextInitializationFault, EvidenceRuntime, RuntimeInitializationError,
-        SigningInitializationFault,
+        pack_source_failure, validate_secret_material, AuditInitializationFault, EvidenceRuntime,
+        RuntimeInitializationError,
     },
     selector::{
         resolve_offline_fixture_authorization, resolve_offline_fixture_subjects,
@@ -66,11 +70,9 @@ use registry_evidence::{
 use registry_evidence_verifier::status_list::{
     CredentialStatusPolicy, StatusOutcome, StatusReference,
 };
-use registry_platform_audit::{require_audit_under, AuditError, PersistentRootFault};
+use registry_platform_audit::{require_audit_under, AuditError};
 use registry_platform_config::{declared, DeclaredPosture, Posture, PostureSource};
-use registry_platform_crypto::{
-    canonicalize_json, parse_json_strict, LocalJwkSigner, PrivateJwk, TransitInitializationError,
-};
+use registry_platform_crypto::{canonicalize_json, parse_json_strict, LocalJwkSigner, PrivateJwk};
 use registry_platform_yaml::{Report, Severity};
 use serde_json::{Map as JsonMap, Value};
 use zeroize::Zeroizing;
@@ -88,113 +90,12 @@ const ACTIVATION_AUDIT_FAILED: &str = "activation audit initialization failed";
 const ACTIVATION_AUDIT_REFUSED: &str =
     "activation audit refused the request entry, so nothing was activated";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct CliError(&'static str);
-
 /// A fixture case `source` that holds a provider response, as the retired
 /// Source form wrote it, rather than a pack acquisition transcript.
 const FIXTURE_SOURCE_RETIRED: &str = "fixture case `source` holds a provider response, the retired Source form; record the pack's exact `intercepts` and `exchanges` instead (https://docs.registrystack.org/products/registry-evidence/authoring-form/#migrate-a-retired-source-project)";
 
 /// A fixture case `source` that is a malformed pack acquisition transcript.
 const FIXTURE_SOURCE_INVALID: &str = "fixture case `source` must contain only the pack's exact `intercepts` and `exchanges`; the transcript form is in step 5 of https://docs.registrystack.org/products/registry-evidence/authoring-form/#migrate-a-retired-source-project";
-
-impl fmt::Display for CliError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(self.0)
-    }
-}
-
-impl std::error::Error for CliError {}
-
-/// A command failure: a fixed operator message, or one artifact diagnostic.
-///
-/// The diagnostic names a bundle-relative artifact, a schema path, and a text
-/// location so an operator can find the defect. It carries no document value,
-/// which is what keeps a failed `check` safe to paste into a ticket.
-///
-/// A service failure carries an owned message instead, because the operating
-/// system decides both the address and the reason and neither is known when
-/// this enum is written. Those two are the whole diagnosis of a failed start,
-/// so a fixed string here would cost an operator the port and the cause.
-#[derive(Debug, PartialEq, Eq)]
-enum CommandError {
-    Cli(CliError),
-    Deployment(&'static str, ArtifactFault),
-    Package(registry_platform_config::PackageError),
-    /// One or more governed extract sources cannot answer at check time.
-    ///
-    /// Only governed profiles are named. Publisher metadata and filesystem
-    /// paths stay out of the diagnostic.
-    StaleExtract(String),
-    FutureExtract(String),
-    /// The audit boundary refused, with the value-free cause it reported.
-    ///
-    /// It separates its causes because an out-of-range destination, a
-    /// permission bit, and a second writer holding the destination lock have
-    /// nothing in common but the moment they fail.
-    Audit(&'static str, AuditInitializationFault),
-    /// The signing boundary refused, with the value-free cause it reported.
-    ///
-    /// A missing Transit socket, a retired key version, and a key that is not
-    /// the governed one each need a different fix, so each names itself.
-    Signing(SigningInitializationFault),
-    CallContext(CallContextInitializationFault),
-    /// The configured audit destination was not proven persistent.
-    ///
-    /// The fault names the side that failed and nothing else. Neither the
-    /// configured destination nor the declared root appears, which keeps the
-    /// diagnostic to the same value-free shape as the rest of `check`.
-    AuditRoot(PersistentRootFault),
-    Service(String),
-    /// A pack source did not compile against its reviewed connection and
-    /// runtime binding. It names the source and endpoint ids and the
-    /// value-free rule broken, never an origin, secret reference or trust bytes.
-    SourceBinding(SourceBindingError),
-    /// The shared configuration reader refused a configuration file. Its
-    /// diagnostics are printed unchanged after one sentence naming the step.
-    Refused(Box<Report>),
-}
-
-impl fmt::Display for CommandError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Cli(error) => fmt::Display::fmt(error, formatter),
-            Self::Deployment(message, fault) => write!(formatter, "{message}: {fault}"),
-            Self::Package(error) => fmt::Display::fmt(error, formatter),
-            Self::FutureExtract(profile) => write!(
-                formatter,
-                "extract {profile} exceeds the allowed clock skew of {} minutes",
-                registry_adapter_engine::component::sqlite_extract::MAXIMUM_PUBLICATION_SKEW
-                    .num_minutes()
-            ),
-            Self::StaleExtract(profile) => write!(formatter, "extract {profile} is stale"),
-            Self::Audit(message, fault) => write!(formatter, "{message}: {fault}"),
-            Self::Signing(fault) => {
-                write!(formatter, "runtime signing initialization failed: {fault}")
-            }
-            Self::CallContext(fault) => fmt::Display::fmt(fault, formatter),
-            Self::AuditRoot(fault) => write!(formatter, "audit destination check failed: {fault}"),
-            Self::Service(reason) => write!(formatter, "service failed: {reason}"),
-            Self::SourceBinding(error) => write!(
-                formatter,
-                "source pack or connection binding failed compilation: {error}"
-            ),
-            Self::Refused(report) => write!(
-                formatter,
-                "the configuration reader refused the configuration\n{}",
-                report.render_human().trim_end()
-            ),
-        }
-    }
-}
-
-impl std::error::Error for CommandError {}
-
-impl From<CliError> for CommandError {
-    fn from(error: CliError) -> Self {
-        Self::Cli(error)
-    }
-}
 
 #[derive(Debug, Default, PartialEq, Eq)]
 struct FixtureSummary {
@@ -312,7 +213,10 @@ async fn run(cli: Cli, declared: DeclaredPosture) -> Result<ExitCode, CommandErr
                     ConfigError::Refused(report) => CommandError::Refused(report),
                     error => CommandError::Deployment(
                         "runtime authority binding is invalid",
-                        ArtifactFault::new(runtime_path.display().to_string(), error.fault()),
+                        Box::new(ArtifactFault::new(
+                            runtime_path.display().to_string(),
+                            error.fault(),
+                        )),
                     ),
                 }
             })?;
@@ -325,7 +229,10 @@ async fn run(cli: Cli, declared: DeclaredPosture) -> Result<ExitCode, CommandErr
                 loaded.config.validate().map_err(|error| {
                     CommandError::Deployment(
                         "runtime authority binding is invalid",
-                        ArtifactFault::new(runtime_path.display().to_string(), error.fault()),
+                        Box::new(ArtifactFault::new(
+                            runtime_path.display().to_string(),
+                            error.fault(),
+                        )),
                     )
                 })?;
                 None
@@ -804,10 +711,15 @@ async fn run(cli: Cli, declared: DeclaredPosture) -> Result<ExitCode, CommandErr
             let runtime = match EvidenceRuntime::initialize_from(deployment).await {
                 Ok(runtime) => Arc::new(runtime),
                 Err(error) => {
-                    return Ok(refuse_start(
-                        &runtime_config,
-                        runtime_initialization_error(error),
-                    ))
+                    let (text, unavailable) =
+                        refused_start(&runtime_config, runtime_initialization_error(error));
+                    eprint!("evidence: {text}");
+                    // The unavailable class exits 3, as `check` does.
+                    return Ok(if unavailable {
+                        ExitCode::from(3)
+                    } else {
+                        ExitCode::FAILURE
+                    });
                 }
             };
             // The startup announcement belongs to the server, which makes it
@@ -1192,7 +1104,10 @@ async fn run_credential_status_command(
             ConfigError::Refused(report) => CommandError::Refused(report),
             error => CommandError::Deployment(
                 "runtime configuration is invalid",
-                ArtifactFault::new(runtime_config.display().to_string(), error.fault()),
+                Box::new(ArtifactFault::new(
+                    runtime_config.display().to_string(),
+                    error.fault(),
+                )),
             ),
         },
     )?;
@@ -1481,7 +1396,10 @@ fn run_runtime_status(
             ConfigError::Refused(report) => CommandError::Refused(report),
             error => CommandError::Deployment(
                 "runtime configuration is invalid",
-                ArtifactFault::new(runtime_config.display().to_string(), error.fault()),
+                Box::new(ArtifactFault::new(
+                    runtime_config.display().to_string(),
+                    error.fault(),
+                )),
             ),
         },
     )?;
@@ -1608,7 +1526,7 @@ fn discovery_config_invalid(error: ConfigError) -> CommandError {
     }
     CommandError::Deployment(
         "discovery description configuration is not valid Evidence configuration",
-        ArtifactFault::new("evidence.yaml", error.fault()),
+        Box::new(ArtifactFault::new("evidence.yaml", error.fault())),
     )
 }
 
@@ -1925,7 +1843,7 @@ async fn prove_runtime_dependencies(
             } else {
                 CommandError::Deployment(
                     "the governed extract source is unavailable",
-                    fault.clone(),
+                    Box::new(fault.clone()),
                 )
             }
         } else {
@@ -1985,18 +1903,6 @@ fn prove_audit_root(audit_path: Option<&Path>, root: &Path) -> Result<(), Comman
     require_audit_under(path, root).map_err(CommandError::AuditRoot)
 }
 
-const AUDIT_ROOT_WITHOUT_FILE: CliError = CliError(
-    "--require-audit-under needs a file audit destination; this runtime writes audit to stdout",
-);
-const DEPENDENCY_UNAVAILABLE: &str = "a required runtime dependency is unavailable";
-const DEPLOYMENT_UNAVAILABLE: &str = "deployment input is unavailable";
-const DEPLOYMENT_NOT_IMMUTABLE: &str = "deployment input is not immutable";
-const SECRETS_UNAVAILABLE: &str = "runtime secret initialization failed";
-const SOURCES_UNAVAILABLE: &str = "runtime source initialization failed";
-const RATE_LIMIT_UNAVAILABLE: &str = "runtime rate-limit initialization failed";
-const STATUS_DATABASE_UNAVAILABLE: &str = "the credential status database is unavailable";
-const STATUS_INITIALIZATION_FAILED: &str = "runtime credential status initialization failed";
-
 /// Report a failure of the offline check's compilation step as one
 /// diagnostic under `code`.
 fn push_command_error(check: &mut OfflineCheck, code: &str, error: CommandError) {
@@ -2005,231 +1911,6 @@ fn push_command_error(check: &mut OfflineCheck, code: &str, error: CommandError)
         CommandError::Deployment(_, fault) => check.push_artifact_fault(code, &fault, ACTION),
         CommandError::Refused(report) => check.extend(*report),
         other => check.push_deployment(Severity::Error, code, other.to_string(), ACTION),
-    }
-}
-
-/// Report a failure of the target-host proof as one diagnostic about the
-/// deployment. A dependency that could not be read or reached makes the check
-/// exit 3; a deployment input the runtime refuses makes it exit 1.
-fn push_dependency_error(check: &mut OfflineCheck, error: CommandError) {
-    let unavailable = |check: &mut OfflineCheck, code: &str, message: String, action: &str| {
-        check.mark_unavailable();
-        check.push_deployment(Severity::Error, code, message, action);
-    };
-    match error {
-        CommandError::Deployment(message, fault) if message == DEPLOYMENT_NOT_IMMUTABLE => check
-            .push_artifact_fault(
-                "evidence.deployment.not-immutable",
-                &fault,
-                "Make the file read-only for every user, or mount it on a read-only filesystem.",
-            ),
-        CommandError::Deployment(message, fault) if message == STATUS_INITIALIZATION_FAILED => check
-            .push_artifact_fault(
-                "evidence.deployment.invalid-input",
-                &fault,
-                "Provision the secret the credentialStatus member's reference names, readable by this user and by no other, or correct the member, then run the check again.",
-            ),
-        CommandError::Deployment(_, fault) => check.push_artifact_fault(
-            "evidence.deployment.invalid-input",
-            &fault,
-            "Correct the deployment input the message names, then run the check again.",
-        ),
-        CommandError::Refused(report) => check.extend(*report),
-        CommandError::Package(error) => check.push_deployment(
-            Severity::Error,
-            "evidence.deployment.package-refused",
-            error.naming_root_as("package.root").to_string(),
-            "Deploy the whole package directory `evidencectl package` built, unchanged.",
-        ),
-        future @ CommandError::FutureExtract(..) => unavailable(
-            check,
-            "evidence.deployment.future-extract",
-            future.to_string(),
-            "Check the publisher's clock or the extract's publication time, then republish the extract and restart Evidence.",
-        ),
-        stale @ CommandError::StaleExtract(_) => unavailable(
-            check,
-            "evidence.deployment.stale-extract",
-            stale.to_string(),
-            "Publish a current extract for the named profile or bind one in sourceExtracts.",
-        ),
-        CommandError::Audit(message, fault) => {
-            let action = match &fault {
-                AuditInitializationFault::Configuration => {
-                    "Correct the audit block in the runtime file."
-                }
-                AuditInitializationFault::Secret => {
-                    "Provision the audit hash key the audit block references, and make it readable by this user."
-                }
-                AuditInitializationFault::Storage | AuditInitializationFault::File(_) => {
-                    "Make the audit destination writable by this user and free of another writer, as the message says."
-                }
-            };
-            // An out-of-range audit block is refused input; a key, a file,
-            // or storage this host could not use is an unavailable
-            // dependency.
-            if fault == AuditInitializationFault::Configuration {
-                check.push_deployment(
-                    Severity::Error,
-                    "evidence.deployment.audit-refused",
-                    format!("{message}: {fault}"),
-                    action,
-                );
-            } else {
-                unavailable(
-                    check,
-                    "evidence.deployment.audit-unavailable",
-                    format!("{message}: {fault}"),
-                    action,
-                );
-            }
-        }
-        // A signing key this host could not read, or a provider that did not
-        // serve it, is an unavailable dependency. A key that is served but is
-        // not the one the bundle governs is refused input.
-        CommandError::Signing(fault) => {
-            let message = CommandError::Signing(fault).to_string();
-            let action = "Provision the signing key the signer block names, as the message says.";
-            if signing_dependency_unavailable(fault) {
-                unavailable(check, "evidence.deployment.signing-unavailable", message, action);
-            } else {
-                check.push_deployment(
-                    Severity::Error,
-                    "evidence.deployment.signing-refused",
-                    message,
-                    action,
-                );
-            }
-        }
-        CommandError::CallContext(fault) => {
-            let action = "Check the Session public key set under secretProviders.file.root, then run the check again.";
-            match fault {
-                CallContextInitializationFault::Unavailable => unavailable(
-                    check, "evidence.deployment.unavailable", fault.to_string(), action,
-                ),
-                CallContextInitializationFault::Invalid => check.push_deployment(
-                    Severity::Error, "evidence.deployment.invalid-input", fault.to_string(), action,
-                ),
-            }
-        }
-        CommandError::AuditRoot(fault) => check.push_deployment(
-            Severity::Error,
-            "evidence.deployment.audit-outside-root",
-            CommandError::AuditRoot(fault).to_string(),
-            "Point audit.path at a file under the directory --require-audit-under names, or mount persistent storage there.",
-        ),
-        CommandError::Cli(error) if error == AUDIT_ROOT_WITHOUT_FILE => check.push_deployment(
-            Severity::Error,
-            "evidence.deployment.audit-not-a-file",
-            error.to_string(),
-            "Set audit.path to a file, or leave out --require-audit-under.",
-        ),
-        CommandError::Cli(error) => {
-            let message = error.to_string();
-            match error.0 {
-                DEPLOYMENT_UNAVAILABLE => unavailable(
-                    check,
-                    "evidence.deployment.unavailable",
-                    message,
-                    "Make the runtime file, the package, and the files they name readable by this user.",
-                ),
-                SECRETS_UNAVAILABLE => unavailable(
-                    check,
-                    "evidence.deployment.secret-unavailable",
-                    message,
-                    "Provision every secret the runtime file references, readable by this user and by no other.",
-                ),
-                SOURCES_UNAVAILABLE => unavailable(
-                    check,
-                    "evidence.deployment.source-unavailable",
-                    message,
-                    "Provision the source credentials and trust the sources need, then run the check again.",
-                ),
-                RATE_LIMIT_UNAVAILABLE => unavailable(
-                    check,
-                    "evidence.deployment.rate-limit-unavailable",
-                    message,
-                    "Correct the rateLimits block, then run the check again.",
-                ),
-                STATUS_DATABASE_UNAVAILABLE => unavailable(
-                    check,
-                    "evidence.deployment.credential-status-unavailable",
-                    message,
-                    "Point credentialStatus.database at a PostgreSQL this host can reach with the configured URLs and trust, then run the check again.",
-                ),
-                DEPENDENCY_UNAVAILABLE => unavailable(
-                    check,
-                    "evidence.deployment.dependency-unavailable",
-                    message,
-                    "Make the signer and every source and token issuer reachable from this host, then run the check again.",
-                ),
-                _ => check.push_deployment(
-                    Severity::Error,
-                    "evidence.deployment.refused",
-                    message,
-                    "Correct the deployment the message names, then run the check again.",
-                ),
-            }
-        }
-        CommandError::Service(reason) => unavailable(
-            check,
-            "evidence.deployment.unavailable",
-            reason,
-            "Run the check again on the target host.",
-        ),
-        CommandError::SourceBinding(error) => check.push_deployment(
-            Severity::Error,
-            "evidence.deployment.refused",
-            CommandError::SourceBinding(error).to_string(),
-            "Correct the named endpoint's sourceConnections entry in the runtime file, or its reviewed policy in the bundle and rebuild with `evidencectl package`, then run the check again.",
-        ),
-    }
-}
-
-/// Whether a signing fault means the key or its provider could not be reached
-/// or read from this host, rather than that what it served is refused.
-fn signing_dependency_unavailable(fault: SigningInitializationFault) -> bool {
-    matches!(
-        fault,
-        SigningInitializationFault::LocalKey
-            | SigningInitializationFault::Transit(
-                TransitInitializationError::Unavailable
-                    | TransitInitializationError::Refused
-                    | TransitInitializationError::ProviderFailed
-                    | TransitInitializationError::InvalidResponse
-            )
-    )
-}
-
-/// Report a startup failure with the artifact diagnostic it carries.
-///
-/// The failure class stays a fixed operator message. When the loader knew
-/// which artifact failed, the value-free diagnostic is appended so that
-/// `evidence check` names a file, a schema path, and a text location instead
-/// of only a class. Public HTTP problems are unaffected and stay generic.
-fn deployment_load_error(error: BundleError) -> CommandError {
-    let error = match error {
-        BundleError::Package(error) => return CommandError::Package(error),
-        BundleError::Refused(report) => return CommandError::Refused(report),
-        other => other,
-    };
-    let message = match &error {
-        BundleError::Unavailable => DEPLOYMENT_UNAVAILABLE,
-        BundleError::NotImmutable(_) => DEPLOYMENT_NOT_IMMUTABLE,
-        BundleError::UnsupportedEntry => "deployment contains an unsupported entry",
-        BundleError::InvalidPath => "deployment contains an invalid path binding",
-        BundleError::UnknownFile(_) => "deployment artifact closure is invalid",
-        BundleError::TooLarge => "deployment exceeds a Version 1 size bound",
-        BundleError::Config(_) => "deployment configuration is invalid",
-        BundleError::InvalidArtifact(_) => "deployment artifact is invalid",
-        BundleError::InvalidScript(_) => "deployment script is invalid",
-        BundleError::Package(_) | BundleError::Refused(_) => {
-            unreachable!("package errors and reader refusals returned above")
-        }
-    };
-    match error.artifact_fault() {
-        Some(fault) => CommandError::Deployment(message, fault.clone()),
-        None => CommandError::Cli(CliError(message)),
     }
 }
 
@@ -2242,59 +1923,8 @@ fn deployment_load_error(error: BundleError) -> CommandError {
 /// names the file, exactly as a load failure does.
 fn kernel_compile_error(message: &'static str, error: KernelError) -> CommandError {
     match error.artifact_fault() {
-        Some(fault) => CommandError::Deployment(message, fault.clone()),
+        Some(fault) => CommandError::Deployment(message, Box::new(fault.clone())),
         None => CommandError::Cli(CliError(message)),
-    }
-}
-
-/// Report a refused start as `check --require-runtime-dependencies` reports
-/// the same failure: the class line first, unchanged, then the diagnostic
-/// with its code and fix. The unavailable class exits 3, as `check` does, and
-/// any other refusal exits 1.
-fn refuse_start(runtime_config: &Path, error: CommandError) -> ExitCode {
-    eprintln!("evidence: {error}");
-    let mut check = OfflineCheck::new(runtime_config.display().to_string());
-    push_dependency_error(&mut check, error);
-    eprint!("{}", check.report().render_human());
-    if check.is_unavailable() {
-        ExitCode::from(3)
-    } else {
-        ExitCode::FAILURE
-    }
-}
-
-fn runtime_initialization_error(error: RuntimeInitializationError) -> CommandError {
-    match error {
-        RuntimeInitializationError::Bundle => {
-            CliError("runtime bundle initialization failed").into()
-        }
-        RuntimeInitializationError::Secrets => CliError(SECRETS_UNAVAILABLE).into(),
-        RuntimeInitializationError::Audit(fault) => {
-            CommandError::Audit("runtime audit initialization failed", fault)
-        }
-        RuntimeInitializationError::Signing(fault) => CommandError::Signing(fault),
-        RuntimeInitializationError::CallContext(fault) => CommandError::CallContext(fault),
-        RuntimeInitializationError::Source(error) => CommandError::SourceBinding(error),
-        RuntimeInitializationError::ChannelSource { pointer, cause } => {
-            tracing::error!(%pointer, cause, "an Evidence source is on the wrong acquisition channel");
-            CliError(SOURCES_UNAVAILABLE).into()
-        }
-        RuntimeInitializationError::RateLimit => CliError(RATE_LIMIT_UNAVAILABLE).into(),
-        RuntimeInitializationError::CredentialStatus(fault) => {
-            CommandError::Deployment(STATUS_INITIALIZATION_FAILED, fault.artifact_fault())
-        }
-        RuntimeInitializationError::CredentialStatusUnavailable(cause) => {
-            tracing::error!(cause, "the credential status database is unavailable");
-            CliError(STATUS_DATABASE_UNAVAILABLE).into()
-        }
-        RuntimeInitializationError::Authentication(error) => {
-            tracing::error!(%error, "runtime authentication initialization failed");
-            CliError("evidence.bundle.invalid-authentication").into()
-        }
-        RuntimeInitializationError::IssuerTrust => CliError(
-            "runtime authentication initialization failed: the access-token issuer TLS trust profile does not resolve to a bound certificate bundle trusted beside the system roots",
-        )
-        .into(),
     }
 }
 
@@ -6209,22 +5839,6 @@ mod tests {
     #[test]
     fn an_installed_stop_signal_is_handed_to_the_server() {
         assert_eq!(stop_signal(|| Ok(7_u8)).expect("the install succeeds"), 7);
-    }
-
-    /// The issuer trust refusal covers every way a named profile fails to
-    /// resolve, not only a file that holds no certificate.
-    #[test]
-    fn an_issuer_trust_refusal_names_a_profile_that_does_not_resolve() {
-        let CommandError::Cli(CliError(message)) =
-            runtime_initialization_error(RuntimeInitializationError::IssuerTrust)
-        else {
-            panic!("an issuer trust refusal is a plain CLI error");
-        };
-        assert_eq!(
-            message,
-            "runtime authentication initialization failed: the access-token issuer TLS trust \
-             profile does not resolve to a bound certificate bundle trusted beside the system roots"
-        );
     }
 
     /// Every command that compiles a kernel renders the same two things: the

@@ -541,6 +541,13 @@ pub async fn run_only(
 ) -> Result<(), ServeError> {
     let (loaded, payments, posture) =
         crate::serve::load_serve_configuration(runtime_path, Some(payments_path), declared)?;
+    crate::serve::StartupPosture::of(
+        &loaded,
+        runtime_path,
+        payments.as_ref(),
+        Some(payments_path),
+    )
+    .log();
     let runtime = loaded.config;
     let resolver = resolver(&runtime, loaded.development.as_ref())?;
     let prepared = PreparedPayments::prepare(
