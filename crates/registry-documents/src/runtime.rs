@@ -137,23 +137,71 @@ pub async fn run(
             // handler refuses startup.
             let shutdown =
                 registry_platform_httpsec::shutdown_signal().map_err(RuntimeError::Signal)?;
-            serve_from_path_until(path, declared, shutdown).await
+            StartupInputs::load(path, declared)?
+                .serve_until(shutdown)
+                .await
         }
         _ => Err(RuntimeError::Arguments),
     }
 }
 
-/// Prepare the deployment at `path` and serve it until `shutdown` resolves,
-/// as [`Prepared::serve_until`] does.
-pub async fn serve_from_path_until(
-    path: impl AsRef<Path>,
-    declared: DeclaredPosture,
-    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
-) -> Result<(), RuntimeError> {
-    prepare_with(path.as_ref(), None, declared)
-        .await?
-        .serve_until(shutdown)
-        .await
+/// The runtime configuration and package one start serves. They are read once,
+/// so what a caller inspected here is what [`Self::serve_until`] runs.
+pub struct StartupInputs {
+    config: RuntimeConfig,
+    posture: PostureReport,
+    package: LoadedPackage,
+}
+
+impl StartupInputs {
+    pub fn load(path: impl AsRef<Path>, declared: DeclaredPosture) -> Result<Self, RuntimeError> {
+        let path = path.as_ref();
+        let config = load_config(path, declared)?;
+        let posture = config
+            .posture
+            .clone()
+            .unwrap_or_else(|| PostureReport::new(declared));
+        // An unusable secret provider or call-context key set is reported before
+        // a refused package. A package that loads needs no secret here, so a
+        // caller can inspect a deployment without them.
+        let unusable_secrets = || -> Result<(), RuntimeError> {
+            config.call_context_verifier(&Arc::new(config.secret_resolver()?))?;
+            Ok(())
+        };
+        // The posture is reported once, also when the package is then refused.
+        let package = load_package(&config)
+            .map_err(RuntimeError::from)
+            .and_then(|package| {
+                check_against_project(path, &config, &package)?;
+                Ok(package)
+            })
+            .map_err(|refusal| unusable_secrets().err().unwrap_or(refusal))
+            .inspect_err(|_| posture.log_startup())?;
+        Ok(Self {
+            config,
+            posture,
+            package,
+        })
+    }
+
+    #[must_use]
+    pub fn config(&self) -> &RuntimeConfig {
+        &self.config
+    }
+
+    #[must_use]
+    pub fn package(&self) -> &LoadedPackage {
+        &self.package
+    }
+
+    /// Prepare the deployment and serve it until `shutdown` resolves, as
+    /// [`Prepared::serve_until`] does.
+    pub async fn serve_until(
+        self,
+        shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+    ) -> Result<(), RuntimeError> {
+        prepare_with(self, None).await?.serve_until(shutdown).await
+    }
 }
 
 /// The runtime document at `path`, or a refusal that reports every rule it
@@ -313,7 +361,7 @@ impl std::fmt::Debug for Prepared {
 /// schema, open the audit journal, activate content
 /// storage and the verifier, and bind the listener.
 pub async fn prepare(path: impl AsRef<Path>) -> Result<Prepared, RuntimeError> {
-    prepare_with(path.as_ref(), None, DEFAULT_POSTURE).await
+    prepare_with_posture(path, DEFAULT_POSTURE).await
 }
 
 /// Prepare a deployment under a posture already resolved by the caller.
@@ -321,7 +369,7 @@ pub async fn prepare_with_posture(
     path: impl AsRef<Path>,
     declared: DeclaredPosture,
 ) -> Result<Prepared, RuntimeError> {
-    prepare_with(path.as_ref(), None, declared).await
+    prepare_with(StartupInputs::load(path, declared)?, None).await
 }
 
 /// As [`prepare`], with the content verifier replaced by `verifier`, so a
@@ -332,24 +380,21 @@ pub async fn prepare_with_verifier(
     verifier: Arc<dyn VerdictSource>,
     declared: DeclaredPosture,
 ) -> Result<Prepared, RuntimeError> {
-    prepare_with(path.as_ref(), Some(verifier), declared).await
+    prepare_with(StartupInputs::load(path, declared)?, Some(verifier)).await
 }
 
 async fn prepare_with(
-    path: &Path,
+    inputs: StartupInputs,
     verifier: Option<Arc<dyn VerdictSource>>,
-    declared: DeclaredPosture,
 ) -> Result<Prepared, RuntimeError> {
-    let config = load_config(path, declared)?;
-    let posture = config
-        .posture
-        .clone()
-        .unwrap_or_else(|| PostureReport::new(declared));
+    let StartupInputs {
+        config,
+        posture,
+        package,
+    } = inputs;
     posture.log_startup();
     let secrets = Arc::new(config.secret_resolver()?);
     let call_context = config.call_context_verifier(&secrets)?;
-    let package = load_package(&config)?;
-    check_against_project(path, &config, &package)?;
     let mandate_checks =
         MandateCheckRegistry::activate(&config.mandate_checks, &secrets, config.peer_policy())?;
     let store = runtime_store(&config, &secrets)?;

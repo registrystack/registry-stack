@@ -13,7 +13,7 @@ mod support;
 use std::time::Duration;
 
 use registry_documents::activation::ActivationError;
-use registry_documents::runtime::{prepare_with_posture, serve_from_path_until, RuntimeError};
+use registry_documents::runtime::{prepare_with_posture, RuntimeError, StartupInputs};
 use registry_documents_client::{
     DocumentsClient, DocumentsClientConfig, DocumentsClientError, PeerPolicy, ProblemCode,
 };
@@ -220,13 +220,10 @@ async fn a_host_owned_shutdown_returns_cleanly_and_releases_the_listener() {
     )
     .unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let server = tokio::spawn(serve_from_path_until(
-        deployment.runtime.clone(),
-        support::TEST_POSTURE,
-        async {
-            stopped.await.ok();
-        },
-    ));
+    let inputs = StartupInputs::load(&deployment.runtime, support::TEST_POSTURE).unwrap();
+    let server = tokio::spawn(inputs.serve_until(async {
+        stopped.await.ok();
+    }));
     let http = registry_platform_httputil::reqwest_client();
     let answered = tokio::time::timeout(Duration::from_secs(30), async {
         loop {
