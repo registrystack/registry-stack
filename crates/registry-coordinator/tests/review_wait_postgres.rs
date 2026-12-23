@@ -2777,6 +2777,39 @@ async fn an_answer_that_this_version_does_not_know_holds_the_case_until_it_is_ca
 }
 
 #[tokio::test]
+async fn a_saved_answer_is_used_after_the_worker_stopped_at_the_choice() {
+    let h = own_question().await;
+    let fake = Fake::new(vec![CompletionObservation::Settled(result("approved"))]);
+    let worker = Worker::new(h.store.clone(), fake.clone());
+    let run = h.admit().await;
+    while h.store.status(run).await.unwrap().step != "decide" {
+        assert!(worker.tick().await.unwrap(), "the case reaches its choice");
+    }
+    h.sql("UPDATE {schema}.jobs SET state='leased',attempt=1,next_attempt_at=NULL,attempt_started_at=clock_timestamp()-interval '60 seconds',lease_expires_at=clock_timestamp()-interval '1 second',lease_token=gen_random_uuid() WHERE state='pending' AND step='decide'").await;
+    h.drain(&worker).await;
+    assert_eq!(
+        status(&h, run).await,
+        ("attention".into(), None, Some("lease-lapsed".into()))
+    );
+    let held = h.store.inspect(run, "binding-a").await.unwrap();
+    assert_eq!(held.run.step, "decide");
+    assert!(held.recovery.retry_allowed);
+
+    h.store.retry_same(run, "binding-a").await.unwrap();
+    h.drain(&worker).await;
+    assert_eq!(
+        status(&h, run).await,
+        ("finished".into(), Some("notice-sent".into()), None)
+    );
+    // The office was asked once, and its answer was read once.
+    assert_eq!(fake.reads(), 1);
+    assert_eq!(
+        fake.operations(),
+        [Operation::SubmitReviewRequest, Operation::SubmitMessage]
+    );
+}
+
+#[tokio::test]
 async fn a_cancelled_run_keeps_its_office_whatever_it_was_doing() {
     // Refused: the call had no effect, and the run could still be retried.
     let h = unrouted_wait().await;
