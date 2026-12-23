@@ -1052,6 +1052,16 @@ fn a_question_follows_a_reading_only_when_it_is_sure_of_the_record() {
         subject(&chosen),
         json!({"type":"step","step":"work-1","path":"/data/recordId"})
     );
+
+    // No step can pass for the start.
+    let mut posing = after_readings(&["events.other"]);
+    posing["placements"][0]["id"] = json!("start");
+    posing["placements"][1]["from"] = json!("start");
+    let report = plan(root, &posing, false);
+    assert_eq!(
+        report["diagnostics"][0]["path"], "/placements/0/id",
+        "{report}"
+    );
 }
 
 #[test]

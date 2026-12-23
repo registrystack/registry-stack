@@ -80,6 +80,18 @@ pub(super) fn services(
     if !started.is_some_and(|start| starts.contains_key(start)) {
         return Ok(Asked::new());
     }
+    // A question looks back over the steps before it, and tells them from the
+    // start by their identifiers.
+    let asks = choices.placements.iter().any(|p| p.ask.is_some());
+    let mut steps = choices.placements.iter();
+    let unnamed = steps.position(|p| !valid_id(&p.id, "work-"));
+    if let Some(index) = unnamed.filter(|_| asks) {
+        return Err(misplaced(
+            format!("/placements/{index}/id"),
+            "Each activity needs an identifier of its own.",
+            "Use work- and a number that no other activity has.",
+        ));
+    }
     let mut asked = BTreeMap::<&LocalId, BTreeMap<LocalId, Offer>>::new();
     for (index, placement) in choices.placements.iter().enumerate() {
         if placement.ask.is_none() {
@@ -123,13 +135,6 @@ fn question<'a>(
         .ask
         .as_ref()
         .ok_or_else(|| refusal("Write a question."))?;
-    if !valid_id(id, "work-") {
-        return Err(misplaced(
-            format!("{place}/id"),
-            "Each activity needs an identifier of its own.",
-            "Use work- and a number that no other activity has.",
-        ));
-    }
     let label: &DisplayText = placement.label.as_ref().ok_or_else(|| {
         misplaced(
             format!("{place}/label"),
@@ -296,8 +301,9 @@ fn about<'a>(
         // The owner can choose among several steps that supply this type, so
         // each of them has to hold the same record.
         let from = suppliers(placement, "", fact, &way, start, offers);
-        let replaces =
-            first.is_like(&record) && from.iter().all(|from| same.get(from) == Some(&record.id));
+        let replaces = first.is_like(&record)
+            && !from.is_empty()
+            && from.iter().all(|from| same.get(from) == Some(&record.id));
         replaces.then_some((fact, record))
     });
     let (fact, record) = read_again.unwrap_or((start, first));
