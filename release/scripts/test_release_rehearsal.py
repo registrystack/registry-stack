@@ -351,7 +351,7 @@ class ReleaseRehearsalTest(unittest.TestCase):
         job = document["jobs"]["rehearse"]
         self.assertEqual("${{ !inputs.advisory_evidence }}", job["if"])
         self.assertEqual("ubuntu-24.04", job["runs-on"])
-        self.assertEqual(job["timeout-minutes"], 25)
+        self.assertEqual(job["timeout-minutes"], 45)
         self.assertFalse(any("upload-artifact@" in str(step) for step in job["steps"]))
         rehearsal = job["steps"][-1]
         self.assertEqual("${{ inputs.version }}", rehearsal["env"]["REHEARSAL_VERSION"])
