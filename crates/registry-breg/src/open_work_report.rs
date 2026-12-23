@@ -45,9 +45,10 @@ pub struct OpenProposalImpact {
     pub oldest_blocked_at: Option<DateTime<Utc>>,
     /// The blocked submissions by detail code.
     pub blocked_by_detail: BTreeMap<String, u64>,
-    /// Submissions in neither count of blocks that change a Record of a type
-    /// a reviewed migration of the package rewrites. Activation blocks those
-    /// whose own Record the migration rewrote, which only running it tells.
+    /// Submissions `blocked` leaves out that change a Record of a type a
+    /// reviewed migration of the package rewrites. Activation blocks those
+    /// whose own Record the migration rewrote, which only running it tells, so
+    /// this is an upper bound.
     pub may_be_blocked: u64,
     /// Continuing submissions under an exact review pin the candidate
     /// replaces, whose review request may have been sent with no outcome known
@@ -79,7 +80,7 @@ pub struct DroppedTarget {
 pub struct OpenImportRunImpact {
     pub continues: u64,
     /// Runs whose Record type or access profile the activation changes a rule
-    /// of, or removes.
+    /// of, or removes, and every patch run.
     pub blocked: u64,
     /// When the oldest blocked run was opened.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -87,14 +88,19 @@ pub struct OpenImportRunImpact {
 }
 
 /// Open work an activation would block because of what the package changes,
-/// which is what `--accept-blocked` accepts.
+/// which is what `--accept-blocked` accepts. It counts every submission the
+/// package's own migration may block, so it is an upper bound.
 ///
-/// A submission whose target Record moved is left out. A plan reads no Record,
-/// so it cannot count one, and Apply refuses to write at a moved target with or
-/// without the block.
+/// A submission whose target Record was edited after Submit is left out. A
+/// plan reads no Record, so it cannot count one, and Apply refuses to write at
+/// a moved target with or without the block.
 #[must_use]
 pub fn blocked_open_work(proposals: &[OpenProposalImpact], runs: &OpenImportRunImpact) -> u64 {
-    blocked_by_reason(proposals).values().sum::<u64>() + runs.blocked
+    blocked_by_reason(proposals).values().sum::<u64>() + may_be_blocked(proposals) + runs.blocked
+}
+
+fn may_be_blocked(proposals: &[OpenProposalImpact]) -> u64 {
+    proposals.iter().map(|impact| impact.may_be_blocked).sum()
 }
 
 /// An activation refused because it would block more open work than the
@@ -105,6 +111,8 @@ pub struct OpenWorkBlocked {
     pub accepted: u64,
     /// The submissions the package blocks, by detail code.
     pub proposals: BTreeMap<String, u64>,
+    /// The submissions the package's own migration may block.
+    pub proposals_that_may_be_blocked: u64,
     /// The import runs the package blocks.
     pub import_runs: u64,
 }
@@ -120,13 +128,15 @@ impl OpenWorkBlocked {
         (blocked_open_work(proposals, runs) > accepted).then(|| Self {
             accepted,
             proposals: blocked_by_reason(proposals),
+            proposals_that_may_be_blocked: may_be_blocked(proposals),
             import_runs: runs.blocked,
         })
     }
 
+    /// The count to accept, as [`blocked_open_work`] answers it.
     #[must_use]
     pub fn blocked(&self) -> u64 {
-        self.proposals.values().sum::<u64>() + self.import_runs
+        self.proposals.values().sum::<u64>() + self.proposals_that_may_be_blocked + self.import_runs
     }
 }
 
@@ -140,9 +150,17 @@ impl std::fmt::Display for OpenWorkBlocked {
         if self.import_runs > 0 {
             items.push(format!("{} import run(s)", self.import_runs));
         }
+        let mut up_to = "";
+        if self.proposals_that_may_be_blocked > 0 {
+            up_to = "up to ";
+            items.push(format!(
+                "up to {} Proposal(s) whose Record a migration of this package rewrites",
+                self.proposals_that_may_be_blocked
+            ));
+        }
         write!(
             formatter,
-            "this package would block {} item(s) of open work ({}) and --accept-blocked accepts {}, so nothing was changed",
+            "this package would block {up_to}{} item(s) of open work ({}) and --accept-blocked accepts {}, so nothing was changed",
             self.blocked(),
             items.join(", "),
             self.accepted
@@ -150,7 +168,7 @@ impl std::fmt::Display for OpenWorkBlocked {
     }
 }
 
-/// The submissions [`blocked_open_work`] counts, by detail code.
+/// The submissions the package blocks for certain, by detail code.
 #[must_use]
 pub fn blocked_by_reason(proposals: &[OpenProposalImpact]) -> BTreeMap<String, u64> {
     let mut reasons = BTreeMap::new();
@@ -194,8 +212,9 @@ pub async fn open_proposal_impacts(
 
 /// See [`open_proposal_impacts`]. With [`RecordReads::Included`] the caller
 /// passes a transaction whose record tables the migration role can read, and
-/// a submission whose target moved before the reviewed migrations counts as
-/// blocked. `rewritten` names the Record types those migrations rewrite.
+/// a submission carried from another revision whose target moved before the
+/// reviewed migrations counts as blocked. `rewritten` names the Record types
+/// those migrations rewrite.
 pub(crate) async fn open_proposal_impacts_reading(
     client: &impl GenericClient,
     candidate: &CompiledRegistry,
@@ -288,8 +307,8 @@ struct SubmissionCounts {
 }
 
 /// The submissions of `action` frozen under another revision that continue,
-/// those a rewrite of the `rewritten` types can still block, and when the
-/// oldest submission the activation blocks was submitted.
+/// those under any revision a rewrite of the `rewritten` types can still
+/// block, and when the oldest submission the activation blocks was submitted.
 async fn count_submissions(
     client: &impl GenericClient,
     carries: &ActivationCarry<'_>,
@@ -454,6 +473,21 @@ mod tests {
         assert_eq!(
             refused.to_string(),
             "this package would block 7 item(s) of open work (1 Proposal(s) `evidence-changed`, 3 Proposal(s) `shape-changed`, 3 import run(s)) and --accept-blocked accepts 6, so nothing was changed"
+        );
+    }
+
+    #[test]
+    fn the_accepted_count_includes_what_a_migration_of_the_package_may_block() {
+        let mut proposals = [impact(&[("shape-changed", 1)]), impact(&[])];
+        proposals[1].may_be_blocked = 2;
+        let runs = OpenImportRunImpact::default();
+        assert_eq!(blocked_open_work(&proposals, &runs), 3);
+        assert_eq!(OpenWorkBlocked::check(3, &proposals, &runs), None);
+        let refused = OpenWorkBlocked::check(1, &proposals, &runs).expect("two more than accepted");
+        assert_eq!(refused.blocked(), 3);
+        assert_eq!(
+            refused.to_string(),
+            "this package would block up to 3 item(s) of open work (1 Proposal(s) `shape-changed`, up to 2 Proposal(s) whose Record a migration of this package rewrites) and --accept-blocked accepts 1, so nothing was changed"
         );
     }
 }

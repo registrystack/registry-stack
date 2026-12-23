@@ -289,7 +289,7 @@ always need a person).
 | `initial-activation`, `role-mode-change`, `interrupted-activation`, `package-not-servable` | First apply, role/grant change, interrupted maintenance, or catalog/maintenance fault |
 | `reviewed-migration`, `data-backfill-required`, `destructive-or-irreversible`, `unsupported-change` | Non-additive or reviewed migration |
 | `access-or-disclosure-change`, `derived-sql-changed`, `record-type-added` | Alters access, disclosure, derived SQL, or Record types |
-| `frozen-proposals-affected` | `openProposals` counts at least one open submitted Proposal that apply would block as `package-changed`, withdrawing its Review |
+| `frozen-proposals-affected` | `openProposals` counts at least one open submitted Proposal that apply would or may block as `package-changed`, withdrawing its Review |
 | `open-import-runs-affected` | `openImportRuns` counts at least one open import run that apply would block |
 | `lock-or-rewrite-risk`, `unrecognised-statement`, `engine-schema-change` | Table-locking constraint, index, or added or changed `requiredWhen`/`allowedWhen` rule, non-trivial DDL, or engine schema change |
 | `timezone-changed`, `timer-change`, `statistical-release-hidden`, `unclassified-change` | Timezone, timer, statistical dataset definition, or other model change, such as a removed `requiredWhen`/`allowedWhen` rule |
@@ -314,26 +314,28 @@ Neither count includes Proposals an earlier activation already blocked.
 `closedToNewWork` is `true` when no profile can Start the Action.
 Nobody can Rebase there, so a blocked Proposal can only be cancelled. To let its requester Rebase, grant Start again.
 `mayBeBlocked` counts more Proposals that change a Record of a type a reviewed migration of this package rewrites.
-You do not accept these: BReg blocks the ones whose Record the migration did rewrite.
+The count you accept includes them, so it is an upper bound: BReg blocks only the ones whose Record the migration did rewrite.
 
 `openImportRuns` gives the same counts for open import runs.
 To finish a blocked import, open a new authority and
 [import the remaining lines in a new run](../breg-data/#resume-and-recover-ingestion-runs).
 
 The Proposal counts are preliminary. BReg checks the targets of submitted Patches in stages.
-`--accept-blocked` never counts `target-changed`, because `plan` cannot see it. BReg never applies a
-Proposal to a Record that moved since Submit.
+`--accept-blocked` never counts an edit of the target since Submit, because `plan` cannot see it. BReg
+never applies a Proposal to a Record that moved since Submit.
 
 1. **When you run `plan`**, BReg does not read target Records.
    An edit since Submit does not affect the count.
 2. **When you run `apply`**, BReg reads the targets before running reviewed migrations.
    It can count a previously unseen change as `target-changed` and refuse a package that passed `plan`.
 3. **During activation**, BReg runs the reviewed migrations and checks the resulting Records.
-   If a migration rewrites the target, BReg can block a submission as `target-changed` even if both reports counted it as continuing.
+   If a migration rewrote the target, BReg blocks the submission as `target-changed`. `mayBeBlocked` counted it before.
    If activation blocks a submission, [help the requester recover the Proposal](#recover-a-blocked-proposal).
 
 For recovery grants and event destinations, both commands allow for a possible rewrite before it happens.
 On a changed Action, they treat every submitted Patch targeting a Record type a reviewed data step rewrites as potentially blocked.
+
+The audit entry of the activation records the count you accepted (`acceptedBlocks`) and what it blocked (`blockedOpenWork`, by reason).
 Without a recovery grant, both refuse with `apply.proposals.recovery-required`.
 
 Reactivating the same package for a role change blocks only Proposals this BReg release can no longer evaluate, and counts them the same way.

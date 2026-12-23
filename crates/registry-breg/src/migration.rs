@@ -2366,6 +2366,7 @@ async fn activate_inner(
             Some(current),
             &target,
             &ledger,
+            request.accepted_blocks,
         )
         .await
         {
@@ -2382,6 +2383,7 @@ async fn activate_inner(
         current,
         &target,
         &ledger,
+        request.accepted_blocks,
     )
     .await
     {
@@ -2510,7 +2512,7 @@ async fn activate_inner(
         // The runtime grants, the retirement of the role the activation
         // stops serving with, and the activation commit together, so a
         // refused activation leaves the serving runtime role its grants.
-        let import_work = match connection
+        let settled = match connection
             .activate_role_change(
                 request.package.registry(),
                 request.verified_predecessor_baseline(),
@@ -2527,13 +2529,13 @@ async fn activate_inner(
             )
             .await
         {
-            Ok(import_work) => import_work,
+            Ok(settled) => settled,
             Err(error) => {
                 return fail_with_error_and_release(connection, attempt, &target, &ledger, error)
                     .await;
             }
         };
-        return finish_activation(connection, audit, attempt, import_work, target)
+        return finish_activation(connection, audit, attempt, settled, target)
             .await
             .map(|identity| {
                 Activated::Applied(AppliedActivation {
@@ -2681,6 +2683,7 @@ async fn activate_inner(
                     request.package.reviewed_migration_plan(),
                     registry,
                 ),
+                &rewritten_record_types(request.package),
                 request.activation_events(),
                 current,
                 successor_history.and_then(|(_, descriptor)| descriptor),
@@ -2689,13 +2692,13 @@ async fn activate_inner(
             )
             .await
     };
-    let import_work = match activation_result {
-        Ok(import_work) => import_work,
+    let settled = match activation_result {
+        Ok(settled) => settled,
         Err(error) => {
             return fail_with_error_and_release(connection, attempt, &target, &ledger, error).await;
         }
     };
-    finish_activation(connection, audit, attempt, import_work, target)
+    finish_activation(connection, audit, attempt, settled, target)
         .await
         .map(|identity| {
             Activated::Applied(AppliedActivation {
@@ -2894,6 +2897,14 @@ async fn guard_open_proposals_reading_targets(
     guarded
 }
 
+/// The Record types the reviewed migration rewrites, none without one.
+pub(crate) fn rewritten_record_types(package: &VerifiedPackage) -> BTreeSet<String> {
+    package
+        .reviewed_migration_plan()
+        .map(ValidatedReviewedMigrationPlan::rewritten_record_types)
+        .unwrap_or_default()
+}
+
 /// The record tables the reviewed migration rewrites, by qualified name.
 fn rewritten_physical_tables(request: &ApplyVerifiedPackageRequest<'_>) -> BTreeSet<String> {
     let registry = request.package.registry();
@@ -2938,9 +2949,7 @@ async fn guard_open_proposals(
     let predecessor = request.verified_predecessor_baseline();
     let plan = request.package.reviewed_migration_plan();
     let statements = open_work_statements(plan, candidate);
-    let rewritten = plan
-        .map(crate::migration_plan::ValidatedReviewedMigrationPlan::rewritten_record_types)
-        .unwrap_or_default();
+    let rewritten = rewritten_record_types(request.package);
     if reads == RecordReads::Included {
         lift_target_row_security(client, candidate, predecessor, &statements).await?;
     }
@@ -3280,20 +3289,24 @@ async fn refuse_runtime_write_authority(
     }
 }
 
-/// Answer the activation's audit request with its applied outcome and append
-/// the entries of the import work it ended, then release the
-/// lock. The activation stands either way; a refused entry is reported so
+/// Answer the activation's audit request with its applied outcome and the
+/// open work it blocked, append the entries of the import work it ended, then
+/// release the lock. The activation stands either way; a refused entry is reported so
 /// the operator knows the audit trail is missing records, and the lock is
 /// still released.
 async fn finish_activation(
     connection: VerifiedPackageApplyConnection,
     audit: &RegistryAudit,
-    attempt: ActivationAttempt,
-    import_work: Vec<registry_platform_audit::AuditEntry>,
+    mut attempt: ActivationAttempt,
+    settled: crate::postgres::SettledOpenWork,
     target: ExpectedRegistryIdentity,
 ) -> Result<ExpectedRegistryIdentity> {
+    attempt.record["blockedOpenWork"] = json!({
+        "proposals": settled.blocked_proposals,
+        "importRuns": settled.blocked_import_runs,
+    });
     let answered = attempt.respond("applied").await;
-    let appended = audit.append_all(import_work).await;
+    let appended = audit.append_all(settled.import_entries).await;
     connection
         .release()
         .await
@@ -3321,16 +3334,22 @@ struct ActivationAttempt {
     record: Value,
 }
 
+/// The largest integer the canonical audit entry carries exactly. An operator
+/// may accept any `u64`, and a larger one would refuse the entry.
+const MAX_AUDIT_INTEGER: u64 = (1 << 53) - 1;
+
 impl ActivationAttempt {
-    /// Records identities, the plan shape, the role mode, and the keyed
-    /// operator reference; no package, catalog, or record value. Request
-    /// and response share the activation id as their correlation.
+    /// Records identities, the plan shape, the role mode, the keyed operator
+    /// reference, and how much open work it may block; no package, catalog, or
+    /// record value. Request and response share the activation id as their
+    /// correlation.
     async fn begin(
         audit: &RegistryAudit,
         deployment: ActivationDeployment<'_>,
         prior: Option<&ExpectedRegistryIdentity>,
         target: &ExpectedRegistryIdentity,
         ledger: &MigrationLedgerEntry,
+        accepted_blocks: u64,
     ) -> Result<Self> {
         let record = json!({
             "operationId": ACTIVATION_AUDIT_OPERATION_ID,
@@ -3346,6 +3365,7 @@ impl ActivationAttempt {
             "instanceId": deployment.instance_id(),
             "roleMode": ledger.role_mode.as_str(),
             "operatorReference": ledger.operator_reference_hash,
+            "acceptedBlocks": accepted_blocks.min(MAX_AUDIT_INTEGER),
         });
         let request = audit
             .begin(

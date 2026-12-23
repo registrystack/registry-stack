@@ -618,6 +618,7 @@ async fn reconcile_under_lock(
                         request.target_package.reviewed_migration_plan(),
                         request.target_package.registry(),
                     ),
+                    &crate::migration::rewritten_record_types(request.target_package),
                     request.events,
                     Some(request.current),
                     predecessor_history_descriptor.as_ref(),
@@ -631,7 +632,7 @@ async fn reconcile_under_lock(
                 )
                 .await;
             let import_work = match transition {
-                Ok(import_work) => import_work,
+                Ok(settled) => settled.import_entries,
                 Err(error) => {
                     let landed =
                         transition_landed(connection, |snapshot| snapshot.identity == *target)

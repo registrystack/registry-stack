@@ -287,10 +287,12 @@ pub(crate) struct SubmissionChecks {
     /// The tables, by Record type, of the types the candidate's Action may
     /// write and the predecessor already stored under the same table.
     stored_tables: BTreeMap<String, String>,
-    /// Record types a reviewed data step rewrites. A check that runs before
-    /// the migrations counts a frozen Patch target of one of them as moved;
-    /// activation, which reads the targets after the migrations, names none.
+    /// Record types a reviewed data step rewrites.
     rewritten_types: Vec<String>,
+    /// Whether those steps are still to run. A check before them counts a
+    /// frozen Patch target of a rewritten type as moved; activation reads the
+    /// target as they left it.
+    rewrites_pending: bool,
 }
 
 /// What one activation compares every Proposal Action against: the
@@ -674,51 +676,64 @@ pub(crate) const SUBMISSION_CHECK_PARAMETERS: usize = 14;
 /// current evaluation contract records `evidenceTimestampInputs`, so the
 /// `evidence-input-changed` check answers only for one frozen before that.
 ///
-/// A frozen Patch target of a type in `rewritten_types` counts as moved
-/// without a read.
+/// While `rewrites_pending`, a frozen Patch target of a type in
+/// `rewritten_types` counts as moved without a read. A submission already
+/// frozen under the candidate's revision is checked for a target of those
+/// types only: Apply answers for any other edit.
 fn submission_block_detail_sql(
     first: usize,
     stored_tables: &BTreeMap<String, String>,
     rewritten_types: &[String],
+    rewrites_pending: bool,
 ) -> String {
     let [block, resubmit, archived, replaced_digest, replaced_activation, shapes, ceiling, authorities, inputs, fields, review_pin, context, promotions, evidence]: [String; SUBMISSION_CHECK_PARAMETERS] =
         std::array::from_fn(|index| format!("${}", first + index));
     let ledger_row = crate::generated_ddl::ledger_row_sql("p", "s.action_revision");
-    let moved_targets = stored_tables
-        .iter()
-        .map(|(entity, table)| {
-            format!(
-                "EXISTS (
+    let moved = |(entity, table): (&String, &String)| {
+        format!(
+            "EXISTS (
               SELECT 1 FROM registry_internal.registry_proposal_targets t
               LEFT JOIN registry_data.{table} r ON r.record_id=t.target_record_id
                WHERE t.action_id=p.action_id AND t.proposal_id=p.proposal_id
                  AND t.submission_version=p.submission_version
                  AND t.target_entity_id={entity} AND t.operation='patch'
                  AND r.record_revision IS DISTINCT FROM t.expected_revision)",
-                table = crate::generated_ddl::quote_identifier(table),
-                entity = crate::generated_ddl::quote_literal(entity),
-            )
-        })
-        .chain((!rewritten_types.is_empty()).then(|| {
-            format!(
-                "EXISTS (
+            table = crate::generated_ddl::quote_identifier(table),
+            entity = crate::generated_ddl::quote_literal(entity),
+        )
+    };
+    let any = |conditions: Vec<String>| {
+        if conditions.is_empty() {
+            "FALSE".to_owned()
+        } else {
+            conditions.join(" OR ")
+        }
+    };
+    let rewritten_targets = if rewrites_pending && !rewritten_types.is_empty() {
+        format!(
+            "EXISTS (
               SELECT 1 FROM registry_internal.registry_proposal_targets t
                WHERE t.action_id=p.action_id AND t.proposal_id=p.proposal_id
                  AND t.submission_version=p.submission_version
                  AND t.target_entity_id IN ({}) AND t.operation='patch')",
-                rewritten_types
-                    .iter()
-                    .map(|entity| crate::generated_ddl::quote_literal(entity))
-                    .collect::<Vec<_>>()
-                    .join(",")
-            )
-        }))
-        .collect::<Vec<_>>();
-    let moved_targets = if moved_targets.is_empty() {
-        "FALSE".to_owned()
+            rewritten_types
+                .iter()
+                .map(|entity| crate::generated_ddl::quote_literal(entity))
+                .collect::<Vec<_>>()
+                .join(",")
+        )
     } else {
-        moved_targets.join(" OR ")
+        any(stored_tables
+            .iter()
+            .filter(|(entity, _)| rewritten_types.contains(entity))
+            .map(moved)
+            .collect())
     };
+    let moved_targets = any(stored_tables
+        .iter()
+        .map(moved)
+        .chain([rewritten_targets.clone()])
+        .collect());
     let review_pin_differs = review_pin_differs_sql(&review_pin);
     let review_context_differs = review_context_differs_sql(&context);
     let evaluation_retired = evaluation_retired_sql();
@@ -734,7 +749,9 @@ fn submission_block_detail_sql(
         "CASE
           WHEN s.action_revision=$2::text
             THEN CASE WHEN {evaluation_retired} THEN 'evaluation-contract-retired'
-                      WHEN {review_context_differs} THEN 'review-context-changed' END
+                      WHEN {review_context_differs} THEN 'review-context-changed'
+                      WHEN s.blocked_reason IS NULL AND ({rewritten_targets})
+                        THEN 'target-changed' END
           WHEN {block}::text IS NOT NULL THEN {block}::text
           WHEN s.action_revision=ANY({resubmit}::text[]) THEN 'statement-resubmit'
           WHEN p.erased_at IS NOT NULL OR NOT (s.action_revision={archived}::text OR EXISTS (
@@ -835,6 +852,12 @@ impl SubmissionChecks {
     /// moved, for a check that runs before the reviewed migrations rewrite
     /// those types.
     pub(crate) fn assuming_rewritten(mut self, types: &BTreeSet<String>) -> Self {
+        self.rewrites_pending = true;
+        self.rewritten_by(types)
+    }
+
+    /// The checks after the reviewed migrations, which rewrite `types`.
+    pub(crate) fn rewritten_by(mut self, types: &BTreeSet<String>) -> Self {
         self.rewritten_types = types.iter().cloned().collect();
         self
     }
@@ -848,7 +871,12 @@ impl SubmissionChecks {
     /// with frozen row `p`, or NULL when it carries; its parameters start
     /// at `first`.
     pub(crate) fn detail_sql(&self, first: usize) -> String {
-        submission_block_detail_sql(first, &self.stored_tables, &self.rewritten_types)
+        submission_block_detail_sql(
+            first,
+            &self.stored_tables,
+            &self.rewritten_types,
+            self.rewrites_pending,
+        )
     }
 
     /// The parameters of `detail_sql`, in order, with the replaced
