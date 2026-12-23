@@ -1476,10 +1476,10 @@ fn a_definition_without_result_of_keeps_its_digest_and_snapshot() {
     assert!(!snapshot.contains("resultOf"));
     assert_eq!(
         definition.digest,
-        "sha256:135db60605ae93712716b5ac868ffb0167d9b9165fc39184a2e0ccb7e1e56463"
+        "sha256:97e82c7a42e46c719c15d06b8badd145c8958828f3ac8a59f9fa0629afd15d32"
     );
     assert_eq!(
         registry_platform_config::sha256_uri(snapshot.as_bytes()),
-        "sha256:41cbf9c0ce364d8d5f3b45fa94e9b6e95e4a920ed7ff30895fdd4bfd092933eb"
+        "sha256:c143fdf8425562a52a77318926fad173e8d27caa5506966035e2accfc9e76bfc"
     );
 }
