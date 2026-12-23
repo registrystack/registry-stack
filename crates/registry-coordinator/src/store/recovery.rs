@@ -73,6 +73,56 @@ impl HeldRun {
     }
 }
 
+const LIVE_BINDING_ADVICE: &str = "a live run requires its original connections; restore those bindings before normal serving or apply, or start --recovery-only to investigate without admissions or dispatch";
+
+/// The most run IDs one live-binding refusal lists.
+const LISTED_CONFLICTS: usize = 20;
+
+/// Live runs whose original connections the runtime no longer matches.
+#[derive(Default)]
+struct BindingConflicts {
+    total: usize,
+    listed: Vec<Uuid>,
+    workflows: std::collections::BTreeMap<String, WorkflowConflicts>,
+}
+
+/// The conflicting runs of one workflow, and the connections it uses. A run
+/// keeps one digest over all of them, so which one changed is not known.
+#[derive(Default, Serialize)]
+struct WorkflowConflicts {
+    runs: usize,
+    connections: std::collections::BTreeSet<String>,
+}
+
+impl BindingConflicts {
+    fn add(&mut self, run: Uuid, workflow: &crate::definition::Workflow) {
+        let conflicts = self.workflows.entry(workflow.id.clone()).or_default();
+        conflicts.runs += 1;
+        conflicts
+            .connections
+            .extend(workflow.connections.keys().cloned());
+        self.total += 1;
+        if self.listed.len() < LISTED_CONFLICTS {
+            self.listed.push(run);
+        }
+    }
+
+    /// The run IDs are report members, not text: only the operator's command
+    /// line shows them. The service log and HTTP answers carry the text alone.
+    fn refuse_any(self) -> Result<()> {
+        if self.total == 0 {
+            return Ok(());
+        }
+        Err(
+            refused("live-binding-conflict", LIVE_BINDING_ADVICE).with_members(json!({
+                "conflictingRuns": {
+                    "total": self.total, "runIds": self.listed, "workflows": self.workflows
+                }
+            })),
+        )
+    }
+}
+
 /// BReg Proposal waits counted by the turn their last answered read showed,
 /// from stored rows only. `unobserved` waits have had no answered read yet.
 #[derive(Serialize)]
@@ -1288,8 +1338,9 @@ impl Store {
         Ok(())
     }
 
-    /// The same check for an operator's status report, which holds nothing:
-    /// runs in a `REPEATABLE READ READ ONLY` transaction without taking
+    /// The same check for an operator's status report, and for a plan that
+    /// changes a workflow. Neither holds anything. It runs in a
+    /// `REPEATABLE READ READ ONLY` transaction without taking
     /// `admission_lock`, so status checks neither stall behind nor block
     /// workflow admissions. Returns every live run whose retained definition
     /// this version refuses, held or not.
@@ -1311,11 +1362,11 @@ impl Store {
         Ok(refused)
     }
 
-    /// The same observation for `plan`, which a controller may call on every
-    /// reconcile. It waits at most `ADMISSION_LOCK_TIMEOUT` for the admission
-    /// lock and fails when another transaction holds it longer, so the plan
-    /// answers that it could not verify the deployment instead of queueing
-    /// behind an admission or an activation.
+    /// The same observation for a plan without changes, which a controller may
+    /// call on every reconcile. It waits at most `ADMISSION_LOCK_TIMEOUT` for
+    /// the admission lock and fails when another transaction holds it longer,
+    /// so the plan answers that it could not verify the deployment instead of
+    /// queueing behind an admission or an activation.
     pub(crate) async fn observe_runtime_bindings_for_plan(
         &self,
         runtime: &crate::runtime::RuntimeConfig,
@@ -1363,7 +1414,6 @@ impl Store {
         runtime: &crate::runtime::RuntimeConfig,
         known: Option<&Definition>,
     ) -> Result<()> {
-        const ADVICE: &str = "a live run requires its original connections; restore those bindings before normal serving or apply, or start --recovery-only to investigate without admissions or dispatch";
         self.lock_admissions(tx).await?;
         let pairs = tx
             .query(
@@ -1417,7 +1467,7 @@ impl Store {
                 continue;
             };
             if !fast_match(&definition, &mut expected_by_connections) {
-                return Err(refused("live-binding-conflict", ADVICE));
+                return Err(refused("live-binding-conflict", LIVE_BINDING_ADVICE));
             }
         }
         Ok(())
@@ -1429,7 +1479,6 @@ impl Store {
         definition_digest: &str,
         binding_digest: &str,
     ) -> Result<Option<Arc<Definition>>> {
-        const ADVICE: &str = "a live run requires its original connections; restore those bindings before normal serving or apply, or start --recovery-only to investigate without admissions or dispatch";
         let mut after = Uuid::nil();
         loop {
             let rows = tx
@@ -1453,7 +1502,7 @@ impl Store {
                     self.open_value(id, "snapshot", "", &row.get::<_, Value>(1))?;
                 if let Ok(definition) = self.definition(&snapshot) {
                     if definition.digest != definition_digest {
-                        return Err(refused("live-binding-conflict", ADVICE));
+                        return Err(refused("live-binding-conflict", LIVE_BINDING_ADVICE));
                     }
                     return Ok(Some(definition));
                 }
@@ -1478,7 +1527,8 @@ impl Store {
     /// restored ones against their original bindings. Return the runs whose
     /// definition this version refuses. Compiling a definition does no I/O,
     /// so a refusal is definite; a snapshot that cannot be read or opened, or
-    /// a store that cannot answer, fails the whole scan instead.
+    /// a store that cannot answer, fails the whole scan instead. Runs whose
+    /// original bindings no longer match refuse together, after the whole scan.
     async fn scan_live_definitions(
         &self,
         tx: &Transaction<'_>,
@@ -1486,6 +1536,7 @@ impl Store {
         include_held: bool,
     ) -> Result<Vec<HeldRun>> {
         let mut found = Vec::new();
+        let mut conflicts = BindingConflicts::default();
         let mut expected_by_definition: HashMap<
             (String, std::collections::BTreeMap<String, String>),
             std::result::Result<String, ()>,
@@ -1518,7 +1569,6 @@ impl Store {
                 }) {
                     crate::deployment::check_work_access(&definition, entry)?;
                 }
-                let advice = "a live run requires its original connections; restore those bindings before normal serving or apply, or start --recovery-only to investigate without admissions or dispatch";
                 let expected = expected_by_definition
                     .entry((
                         definition.digest.clone(),
@@ -1529,14 +1579,13 @@ impl Store {
                             .binding_digest_for(&definition.workflow)
                             .map_err(|_| ())
                     });
-                let Ok(digest) = expected.as_deref() else {
-                    return Err(refused("live-binding-conflict", advice));
-                };
-                if digest != row.get::<_, String>(2) {
-                    return Err(refused("live-binding-conflict", advice));
+                let original: String = row.get(2);
+                if expected.as_deref() != Ok(original.as_str()) {
+                    conflicts.add(id, &definition.workflow);
                 }
             }
         }
+        conflicts.refuse_any()?;
         Ok(found)
     }
 
@@ -2206,6 +2255,34 @@ mod tests {
     use crate::access::{tests::verified_page_caller, Caller};
     use registry_platform_audit::AuditPhase;
     use registry_platform_oidc::call_context::ActingForContext;
+
+    #[test]
+    fn a_live_binding_refusal_lists_at_most_twenty_runs_outside_its_text() {
+        assert!(BindingConflicts::default().refuse_any().is_ok());
+
+        let runs: Vec<_> = (1..=21).map(Uuid::from_u128).collect();
+        let definition = crate::definition::Definition::load(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../products/coordinator/examples/delayed-follow-up"),
+        )
+        .unwrap();
+        let mut conflicts = BindingConflicts::default();
+        for run in &runs {
+            conflicts.add(*run, &definition.workflow);
+        }
+        let refusal = conflicts.refuse_any().unwrap_err();
+        assert_eq!(refusal.code, "live-binding-conflict");
+        assert!(!refusal.to_string().contains(&runs[0].to_string()));
+        let connections: Vec<_> = definition.workflow.connections.keys().collect();
+        assert_eq!(
+            refusal.conflicting_runs(),
+            Some(&json!({
+                "total": 21,
+                "runIds": runs[..20],
+                "workflows": {"delayed-follow-up": {"runs": 21, "connections": connections}}
+            }))
+        );
+    }
 
     fn actor(subject: &str, operator: bool) -> Actor {
         Actor {

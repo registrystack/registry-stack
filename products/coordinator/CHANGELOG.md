@@ -77,6 +77,14 @@
   take longer than the case. Existing workflows with limits in seconds get both
   too, so a script that uses `--deny-warnings` can stop on them. `explain` shows
   the time zone.
+- When live runs need their original connections, `coordinatorctl plan`, `apply`
+  and `deployment-status` name them: `conflictingRuns` in the JSON report has
+  the `total`, at most 20 `runIds`, and the number of runs and the connection
+  names for each workflow. `plan` reports this before a restart, with the reason
+  `coordinator.unattended.live-binding-conflict`. A plan that changes a workflow
+  and cannot read the live runs says so with the reason
+  `coordinator.unattended.live-runs-unread`. The service log and HTTP answers
+  keep the code `live-binding-conflict` without run IDs.
 - A run whose time limit passes after `retry-same` and before the retry starts no
   longer stops the worker for every other run. It goes to `attention` with
   `deadline-reached`, keeps its unknown result, and the retry is not sent. The
