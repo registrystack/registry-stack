@@ -211,3 +211,138 @@ async fn a_restore_hold_over_many_runs_writes_one_line_with_the_number() {
         [json!({"message": MANY, "code": "restore-review-required", "runs": 50})]
     );
 }
+
+fn forbidden() -> CallOutcome {
+    CallOutcome::Refused {
+        code: "product-forbidden".into(),
+    }
+}
+
+async fn stopped_at(h: &Harness, run: Uuid) -> Option<chrono::DateTime<Utc>> {
+    h.store.status(run).await.unwrap().stopped_at
+}
+
+#[tokio::test]
+async fn a_run_that_fails_again_has_the_time_of_its_last_stop() {
+    let h = harness().await;
+    let run = h.admit().await;
+    let worker = Worker::new(h.store.clone(), Fake::new(vec![forbidden(), forbidden()]));
+    assert_eq!(stopped_at(&h, run).await, None, "a new run goes on");
+    while worker.tick().await.unwrap() {}
+    assert_eq!(h.store.status(run).await.unwrap().state, "failed");
+    let first = stopped_at(&h, run).await.expect("a failed run stopped");
+
+    h.store.retry_same(run, "binding-a").await.unwrap();
+    assert_eq!(h.store.status(run).await.unwrap().state, "running");
+    assert_eq!(stopped_at(&h, run).await, None, "a retried run goes on");
+    while worker.tick().await.unwrap() {}
+    assert_eq!(h.store.status(run).await.unwrap().state, "failed");
+    let second = stopped_at(&h, run).await.expect("it stopped again");
+    assert!(second > first, "{second} is not after {first}");
+
+    h.store.retry_same(run, "binding-a").await.unwrap();
+    while worker.tick().await.unwrap() {}
+    assert_eq!(h.store.status(run).await.unwrap().state, "finished");
+    assert!(stopped_at(&h, run).await.unwrap() > second);
+}
+
+#[tokio::test]
+async fn a_restore_hold_keeps_the_time_of_a_run_that_had_stopped() {
+    let h = harness().await;
+    let stopped = h.admit().await;
+    let worker = Worker::new(h.store.clone(), Fake::new(vec![forbidden()]));
+    while worker.tick().await.unwrap() {}
+    let before = stopped_at(&h, stopped).await.unwrap();
+    let running = h
+        .store
+        .admit(
+            &h.definition,
+            input(Utc::now() + Duration::hours(1)),
+            "synthetic-producer",
+            "second-start",
+            "binding-a",
+        )
+        .await
+        .unwrap();
+    let hold = |reference: &'static str| {
+        let store = h.store.clone();
+        async move {
+            store
+                .set_restore_hold(
+                    &actor("operator", true),
+                    &attested_reason(CoordinatorReasonCode::DatabaseRestore, reference),
+                )
+                .await
+                .unwrap();
+        }
+    };
+    hold("restored-backup").await;
+    for run in [stopped, running] {
+        assert_eq!(h.store.status(run).await.unwrap().state, "attention");
+    }
+    assert_eq!(stopped_at(&h, stopped).await, Some(before));
+    let held = stopped_at(&h, running).await.expect("the hold stopped it");
+    assert!(held > before);
+    hold("restored-again").await;
+    assert_eq!(stopped_at(&h, running).await, Some(held));
+}
+
+#[tokio::test]
+async fn a_repeated_cancel_of_a_run_in_attention_keeps_its_time() {
+    let h = harness().await;
+    let run = h.admit().await;
+    let worker = Worker::new(h.store.clone(), Fake::new(vec![uncertain()]));
+    while worker.tick().await.unwrap() {}
+    let before = stopped_at(&h, run).await.expect("the result is unknown");
+    for reference in ["first-cancel", "second-cancel"] {
+        h.store
+            .cancel_owned(
+                run,
+                &actor("operator", true),
+                &attested_reason(CoordinatorReasonCode::RequestWithdrawn, reference),
+            )
+            .await
+            .unwrap();
+        assert_eq!(h.store.status(run).await.unwrap().state, "attention");
+        assert_eq!(stopped_at(&h, run).await, Some(before));
+    }
+}
+
+#[tokio::test]
+async fn an_expired_and_a_cancelled_run_have_the_time_of_their_end() {
+    let late = harness().await;
+    let expired = late.admit().await;
+    late.sql("UPDATE {schema}.runs SET deadline_at=clock_timestamp()-interval '1 second'")
+        .await;
+    let before = late.retention_cutoff().await;
+    let worker = Worker::new(late.store.clone(), Fake::new(vec![]));
+    while worker.tick().await.unwrap() {}
+    assert_eq!(late.store.status(expired).await.unwrap().state, "expired");
+    let mut ends = vec![("expired", before, stopped_at(&late, expired).await)];
+
+    let withdrawn = harness().await;
+    let cancelled = withdrawn.admit().await;
+    let before = withdrawn.retention_cutoff().await;
+    let status = withdrawn
+        .store
+        .cancel_owned(
+            cancelled,
+            &actor("operator", true),
+            &attested_reason(CoordinatorReasonCode::RequestWithdrawn, "source-withdrawn"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(status.state, "cancelled");
+    ends.push(("cancelled", before, status.stopped_at));
+
+    let refused = harness().await;
+    let held = refused.admit().await;
+    refused.incompatible_snapshot(held).await;
+    let before = refused.retention_cutoff().await;
+    let worker = Worker::new(refused.store.clone(), Fake::new(vec![]));
+    while worker.tick().await.unwrap() {}
+    ends.push(("refused", before, stopped_at(&refused, held).await));
+
+    ends.retain(|(_, before, stopped)| stopped.is_none_or(|stopped| stopped < *before));
+    assert!(ends.is_empty(), "not the time of the end: {ends:?}");
+}

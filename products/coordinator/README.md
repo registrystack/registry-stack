@@ -13,8 +13,8 @@ workflow model, run API, and `coordinator` client namespace. Before 1.0, use one
 binaries, packages and configuration together.
 
 Start a new installation in an unused PostgreSQL namespace. The first `apply`
-creates protected state schema 10 and records the activation in one transaction.
-Coordinator refuses earlier layouts, including schema 8, and incomplete
+creates protected state schema 11 and records the activation in one transaction.
+Coordinator refuses earlier layouts, including schema 10 of v0.61.0, and incomplete
 activation history. There is no upgrade in place, so runs in an earlier database
 do not continue.
 For an existing installation, keep the database, keys and original bindings.

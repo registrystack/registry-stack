@@ -979,6 +979,7 @@ async fn outer_expiry_after_the_timeout_read_wins_before_the_finish() {
     h.drain(&worker).await;
     let inspection = h.store.inspect(run, "binding-a").await.unwrap();
     assert_eq!(inspection.run.state, "expired");
+    assert!(inspection.run.stopped_at > Some(inspection.run.admitted_at));
     assert_eq!(
         inspection.follow_up.unwrap().work,
         "Confirm any earlier effects"
@@ -2376,6 +2377,7 @@ async fn a_held_open_review_is_handed_over_only_once_the_run_deadline_passes() {
     assert_eq!(cancel_open_review(&h, run).await.unwrap(), "expired");
     assert!(h.wait_row(run).await.is_none());
     let expired = h.store.inspect(run, "binding-a").await.unwrap();
+    assert!(expired.run.stopped_at > Some(expired.run.admitted_at));
     assert_eq!(expired.follow_up.unwrap().office, "permits");
     assert_eq!(cancel_open_review(&h, run).await.unwrap(), "expired");
 }

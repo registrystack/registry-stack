@@ -1593,6 +1593,14 @@
               "null"
             ]
           },
+          "stoppedAt": {
+            "description": "When the run entered the stop that state shows: attention, failed or an end state. A run that stops again after a retry has the time of the last stop. A restore hold keeps the time of a run that had already stopped. Null while the run is running or cancel-requested.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "uncertain": {
             "type": "boolean"
           },

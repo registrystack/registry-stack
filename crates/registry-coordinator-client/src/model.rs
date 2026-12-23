@@ -152,6 +152,10 @@ pub struct RunStatus {
     /// Who closed this run's follow-up work, for operators only. It is absent
     /// while the work is open, when there is none, and after erasure.
     pub follow_up_resolved_by: Option<ResolvedBy>,
+    /// When the run entered the stop that `state` shows. A run that stops again
+    /// after a retry has the time of the last stop. It is absent while the run
+    /// goes on.
+    pub stopped_at: Option<DateTime<Utc>>,
 }
 
 // Admissions add a positive authored duration; retained status keeps that deadline.
@@ -188,6 +192,8 @@ struct RunStatusDocument {
     revision_finding: Option<String>,
     #[serde(default)]
     follow_up_resolved_by: Option<ResolvedBy>,
+    #[serde(default)]
+    stopped_at: Option<DateTime<Utc>>,
 }
 
 impl TryFrom<RunStatusDocument> for RunStatus {
@@ -228,6 +234,7 @@ impl TryFrom<RunStatusDocument> for RunStatus {
             office: document.office,
             revision_finding: document.revision_finding,
             follow_up_resolved_by: document.follow_up_resolved_by,
+            stopped_at: document.stopped_at,
         })
     }
 }
