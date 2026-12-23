@@ -11,7 +11,7 @@ pub mod postgres_tool;
 #[cfg(feature = "postgres-test")]
 pub mod scheduling;
 
-use std::{collections::BTreeMap, path::Path};
+use std::{collections::BTreeMap, net::SocketAddr, path::Path};
 
 use registry_coordinator::adapters::{AuthorizationConfig, ConnectionConfig, RuntimeConfig};
 use registry_coordinator::runtime::{BregConnectionConfig, MessagingConnectionConfig};
@@ -48,6 +48,21 @@ pub async fn issuer() -> TestAuthorizationServer {
         )
         .start()
         .await
+}
+
+/// A free loopback address for a service that a test starts, and the socket
+/// that reserves it. Keep the socket until the service answers. While it is
+/// bound, the system gives the port to nobody who asks for a free one, so an
+/// answer on this address comes from the started service and not from a service
+/// of another test. The socket never listens, so Linux still lets the service
+/// bind the address by name. Other systems refuse that, so there the
+/// reservation ends at once.
+pub fn reserve_loopback_port() -> (SocketAddr, Option<tokio::net::TcpSocket>) {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.set_reuseaddr(true).unwrap();
+    socket.bind(SocketAddr::from(([127, 0, 0, 1], 0))).unwrap();
+    let address = socket.local_addr().unwrap();
+    (address, cfg!(target_os = "linux").then_some(socket))
 }
 
 pub fn private_file(path: &Path, contents: &[u8]) {

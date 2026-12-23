@@ -376,9 +376,7 @@ async fn coordinator(
             )
         })
         .collect();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    drop(listener);
+    let (address, _reservation) = support::reserve_loopback_port();
     let origin = format!("http://{address}");
     let mut runtime = support::config(root, issuer, "http://127.0.0.1:1", &messaging.base_url)
         .document()
