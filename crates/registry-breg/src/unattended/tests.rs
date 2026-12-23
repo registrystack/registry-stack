@@ -229,7 +229,7 @@ fn a_successor_that_blocks_open_proposals_needs_a_person() {
         candidate.manifest().migration_plan.changes[0].code,
         CompiledRegistryChangeCode::FieldAddedOptional
     );
-    let reasons = |continues, blocked| {
+    let reasons = |continues, blocked, may_be_blocked| {
         let mut plan = plan(PlannedActivation::Successor);
         plan.open_proposals = vec![OpenProposalImpact {
             action_id: "register-contact".to_owned(),
@@ -239,15 +239,19 @@ fn a_successor_that_blocks_open_proposals_needs_a_person() {
             oldest_blocked_at: None,
             blocked_by_detail: [("shape-changed".to_owned(), blocked)].into(),
             review_requests_unsettled: 0,
-            may_be_blocked: 0,
+            may_be_blocked,
             additional_forms_changed: 0,
             dropped_recovery_targets: Vec::new(),
         }];
         unattended_reasons(&plan, &candidate, Some(&active))
     };
-    assert_eq!(reasons(0, 0), Vec::new(), "nothing is open");
-    assert_eq!(reasons(3, 0), Vec::new(), "every open submission continues");
-    let blocked = reasons(3, 2);
+    assert_eq!(reasons(0, 0, 0), Vec::new(), "nothing is open");
+    assert_eq!(
+        reasons(3, 0, 0),
+        Vec::new(),
+        "every open submission continues"
+    );
+    let blocked = reasons(3, 2, 0);
     assert_eq!(codes(&blocked), [FROZEN_PROPOSALS_AFFECTED], "{blocked:?}");
     assert_eq!(blocked[0].path, "openProposals");
     assert!(
@@ -255,6 +259,18 @@ fn a_successor_that_blocks_open_proposals_needs_a_person() {
             .message
             .contains("2 open submitted Proposal(s) of the Action `register-contact`"),
         "{blocked:?}"
+    );
+    let rewritten = reasons(3, 0, 2);
+    assert_eq!(
+        codes(&rewritten),
+        [FROZEN_PROPOSALS_AFFECTED],
+        "{rewritten:?}"
+    );
+    assert!(
+        rewritten[0]
+            .message
+            .contains("block up to 2 open submitted Proposal(s)"),
+        "{rewritten:?}"
     );
 }
 

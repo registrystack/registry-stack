@@ -243,17 +243,23 @@ fn registry_setting_reasons(
 }
 
 /// Apply blocks the submitted Proposals the plan counts as blocked and
-/// withdraws their Reviews, so a person checks first. The counts are the
-/// plan's live ones: a Proposal submitted after the plan is not in them, and
-/// neither is one activation blocks because its target record moved.
+/// withdraws their Reviews, so a person checks first. A Proposal the package's
+/// own migration may block counts too. The counts are the plan's live ones: a
+/// Proposal submitted after the plan is not in them, and neither is one
+/// activation blocks because its target record was edited.
 fn blocked_proposal_reasons(impacts: &[OpenProposalImpact], reasons: &mut Vec<UnattendedReason>) {
-    for impact in impacts.iter().filter(|impact| impact.blocked > 0) {
+    for impact in impacts {
+        let (up_to, blocked) = match (impact.blocked, impact.may_be_blocked) {
+            (0, 0) => continue,
+            (blocked, 0) => ("", blocked),
+            (blocked, may_be_blocked) => ("up to ", blocked + may_be_blocked),
+        };
         reasons.push(UnattendedReason::new(
             FROZEN_PROPOSALS_AFFECTED,
             "openProposals",
             format!(
-                "apply would block {} open submitted Proposal(s) of the Action `{}` and withdraw their Reviews; a person checks them first",
-                impact.blocked, impact.action_id
+                "apply would block {up_to}{blocked} open submitted Proposal(s) of the Action `{}` and withdraw their Reviews; a person checks them first",
+                impact.action_id
             ),
         ));
     }

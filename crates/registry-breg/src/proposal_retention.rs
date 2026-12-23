@@ -1158,8 +1158,8 @@ pub async fn guard_successor_activation(
 
 /// See [`guard_successor_activation`]. With [`RecordReads::Included`] the
 /// caller passes a transaction prepared by [`lift_target_row_security`]. A
-/// submission frozen under another Action revision with a Patch target of a
-/// type in `rewritten` counts as one activation blocks `target-changed`.
+/// submission with a Patch target of a type in `rewritten` counts as one
+/// activation blocks `target-changed`.
 pub(crate) async fn guard_open_work(
     client: &impl GenericClient,
     candidate: &CompiledRegistry,
@@ -1812,10 +1812,17 @@ pub(crate) async fn lift_target_row_security(
 /// Proposal blocked `package-changed` already keeps its revision and detail,
 /// and gets no event.
 ///
+/// A submission already frozen under the candidate's revision is blocked as
+/// well when the reviewed migration rewrote a Record it patches, which only a
+/// type in `rewritten` can be.
+///
+/// Answers how many Proposals it newly blocked, by detail code.
+///
 /// Activating the package that is active already, as a role change does,
 /// reads no target record, so a carried submission whose target was edited
 /// stays carried and Apply refuses it. It still blocks a submission this
 /// release cannot evaluate.
+#[allow(clippy::too_many_arguments)] // What the reviewed migration states and rewrites come beside both activations.
 pub(crate) async fn mark_incompatible_proposals(
     transaction: &tokio_postgres::Transaction<'_>,
     candidate: &CompiledRegistry,
@@ -1823,10 +1830,12 @@ pub(crate) async fn mark_incompatible_proposals(
     target: &ExpectedRegistryIdentity,
     predecessor: Option<&crate::package::CompiledRegistryMigrationBaseline>,
     statements: &OpenWorkStatements,
+    rewritten: &BTreeSet<String>,
     events: crate::proposal_events::ActivationEventCapture<'_>,
-) -> Result<()> {
+) -> Result<BTreeMap<String, u64>> {
+    let mut blocked = BTreeMap::new();
     if !proposal_tables_exist(transaction).await? {
-        return Ok(());
+        return Ok(blocked);
     }
     let candidate_digest = target.package_digest.as_str();
     let activation =
@@ -1846,7 +1855,10 @@ pub(crate) async fn mark_incompatible_proposals(
     } else {
         RecordReads::Included
     };
-    let checks = proposal_checks(candidate, &carries, statements, reads)?;
+    let checks = proposal_checks(candidate, &carries, statements, reads)?
+        .into_iter()
+        .map(|(action, checks)| (action, checks.rewritten_by(rewritten)))
+        .collect();
     // Record tables force row-level security on the migration role; lift it
     // for this transaction on the tables `target-changed` reads, as an
     // existing-data migration does, and restore it before commit.
@@ -1938,7 +1950,7 @@ pub(crate) async fn mark_incompatible_proposals(
                 (SELECT p.effect_digest FROM registry_internal.registry_proposal_submissions p
                   WHERE p.action_id=s.action_id
                     AND p.proposal_id=s.proposal_id AND p.submission_version=s.submission_version),
-                c.prior_reason", checks.detail_sql(5)),
+                c.prior_reason,s.blocked_detail", checks.detail_sql(5)),
             &[&action.id as &(dyn tokio_postgres::types::ToSql + Sync),&action.definition_revision,&candidate_digest,&activation]
                 .into_iter()
                 .chain(checks.params(&replaced_digest, &replaced_activation))
@@ -1982,6 +1994,7 @@ pub(crate) async fn mark_incompatible_proposals(
             .map_err(map_retention_error)?;
         }
         for row in rows.iter().filter(|row| row.get::<_, bool>(2)) {
+            *blocked.entry(row.get(9)).or_default() += 1;
             let proposal_id: Uuid = row.get(0);
             let state: String = row.get(3);
             let turn = crate::lifecycle::proposal_turn(
@@ -2024,7 +2037,8 @@ pub(crate) async fn mark_incompatible_proposals(
     }
     crate::postgres::set_force_row_security(transaction, &tables, true)
         .await
-        .map_err(|_| ProposalRetentionError::Unavailable)
+        .map_err(|_| ProposalRetentionError::Unavailable)?;
+    Ok(blocked)
 }
 
 /// Exercise activation bookkeeping inside a disposable test transaction,
@@ -2051,9 +2065,11 @@ pub async fn mark_incompatible_proposals_for_test(
         &target,
         None,
         &OpenWorkStatements::new(),
+        &BTreeSet::new(),
         crate::proposal_events::ActivationEventCapture::new("activation-test"),
     )
     .await
+    .map(|_| ())
 }
 
 /// Run activation bookkeeping against a verified `predecessor` with the
@@ -2082,9 +2098,11 @@ pub async fn classify_open_work_for_test(
         &target,
         Some(predecessor),
         statements,
+        &BTreeSet::new(),
         crate::proposal_events::ActivationEventCapture::new("activation-test"),
     )
     .await
+    .map(|_| ())
 }
 
 /// Erase payload detail for exactly one Proposal version while keeping

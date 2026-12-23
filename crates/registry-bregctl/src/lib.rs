@@ -7960,17 +7960,24 @@ fn push_planned_blocks(
         lines.blank();
         lines.prose(
             0,
-            "The blocked counts leave out Proposals whose target Record moved after Submit, which plan does not read, or moves in a migration of this package. BReg never applies those, so apply asks nobody to accept them.",
+            "The blocked counts leave out Proposals whose target Record was edited after Submit, which plan does not read. BReg never applies those, so apply asks nobody to accept them.",
         );
     }
     let Some(command) = apply_command else {
         return;
     };
     let blocks = |closed| {
-        proposals
-            .iter()
-            .any(|impact| impact.blocked > 0 && impact.closed_to_new_work == closed)
+        proposals.iter().any(|impact| {
+            impact.blocked + impact.may_be_blocked > 0 && impact.closed_to_new_work == closed
+        })
     };
+    if proposals.iter().any(|impact| impact.may_be_blocked > 0) {
+        lines.blank();
+        lines.prose(
+            0,
+            "The count to accept includes every Proposal that may be blocked, so it is an upper bound. Apply blocks only those whose Record the migration did rewrite.",
+        );
+    }
     if blocks(false) {
         lines.blank();
         lines.prose(
@@ -25600,13 +25607,25 @@ fn a_plan_that_blocks_open_work_prints_the_command_that_accepts_it() {
     );
     let unwrapped = text.split_whitespace().collect::<Vec<_>>().join(" ");
     for sentence in [
-        "The blocked counts leave out Proposals whose target Record moved after Submit",
+        "The blocked counts leave out Proposals whose target Record was edited after Submit",
         "takes a blocked Proposal further with Rebase and Submit",
         "`bregctl review-recovery cancel-proposal`",
         "`bregctl import-authority open`",
     ] {
         assert!(unwrapped.contains(sentence), "{text}");
     }
+
+    assert!(!unwrapped.contains("upper bound"), "{text}");
+    proposals[0].may_be_blocked = 1;
+    let mut lines = report::Lines::new();
+    push_planned_blocks(&proposals, &runs, Some(&command), &mut lines);
+    let text = lines.finish();
+    let unwrapped = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        unwrapped.contains("includes every Proposal that may be blocked, so it is an upper bound"),
+        "{text}"
+    );
+    proposals[0].may_be_blocked = 0;
 
     proposals[0].closed_to_new_work = true;
     let mut lines = report::Lines::new();
@@ -25630,6 +25649,7 @@ fn an_apply_over_the_accepted_count_names_what_it_found_and_the_command() {
     let refused = OpenWorkBlocked {
         accepted: 1,
         proposals: [("shape-changed".to_owned(), 2)].into(),
+        proposals_that_may_be_blocked: 0,
         import_runs: 1,
     };
     let report = open_work_refusal("apply", &refused, "bregctl apply --accept-blocked 3");
