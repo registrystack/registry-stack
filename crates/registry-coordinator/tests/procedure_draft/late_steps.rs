@@ -2,11 +2,11 @@
 //! What happens when an office does not answer an owner's question in time. The
 //! owner keeps the case open, and an office can be told, or the case closes.
 use super::{
-    cautions::{cautions, late, CLOSES_CASE},
+    cautions::cautions,
     officer_decision::read_yaml,
     owner_question::{
         activity, asked, decided, example, examples, install, installation, journey, place,
-        prepare, promote, try_example, two_offices,
+        prepare, promote, try_example, two_offices, CLOSES_CASE,
     },
     plan, run, save, words, workflow_file,
 };
@@ -35,7 +35,7 @@ pub(super) fn installed() -> tempfile::TempDir {
 }
 
 /// Leave the step open until the case ends, without the way for no answer.
-fn wait_on(choices: &mut Value, index: usize, days: u64) {
+pub(super) fn wait_on(choices: &mut Value, index: usize, days: u64) {
     let step = choices["placements"][index].as_object_mut().unwrap();
     step.remove("waitSeconds");
     step.insert("reminderAfterSeconds".into(), json!(days * DAY));
@@ -361,17 +361,19 @@ fn each_step_that_closes_the_case_is_pointed_out() {
     let temp = installed();
     let root = temp.path();
     let report = plan(root, &journey(), true);
-    let found = late(&report);
-    let paths = found.iter().map(|d| d["path"].as_str().unwrap());
-    assert_eq!(
-        paths.collect::<Vec<_>>(),
-        ["/placements/0/waitSeconds", "/placements/1/waitSeconds"]
-    );
-    for (warning, names) in found.iter().zip(["work-1", "work-2"]) {
-        let message = warning["message"].as_str().unwrap();
-        for part in [names, "10 days", CASE_CLOSED] {
-            assert!(message.contains(part), "{part}: {message}");
-        }
+    // The owner can choose about their own question, so only that one warns.
+    let found = cautions(&report);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0]["code"], CLOSES_CASE);
+    assert_eq!(found[0]["path"], "/placements/0/waitSeconds");
+    let message = found[0]["message"].as_str().unwrap();
+    for part in ["Check the place", "10 days", CASE_CLOSED] {
+        assert!(message.contains(part), "{part}: {message}");
+    }
+    // The report says the same about the decision of the service.
+    let closes = json!({"type":"close-case","text":CASE_CLOSED});
+    for step in ["work-1", "events.decision"] {
+        assert_eq!(activity(&report, step)["whenLate"], closes, "{step}");
     }
     save(root, &report);
     let silent = example("late", vec![place("pending-at-limit", None)], "end-6");
@@ -382,14 +384,12 @@ fn each_step_that_closes_the_case_is_pointed_out() {
         "closed-without-decision"
     );
     let promoted = promote(root, &examples(), true);
-    assert_eq!(late(&promoted).len(), 2, "{promoted}");
+    assert_eq!(cautions(&promoted).len(), 1, "{promoted}");
     let refused = run(root, "author", &["--promote", "--deny-warnings"], false);
     assert!(refused.to_string().contains(CLOSES_CASE), "{refused}");
 
     // A step that keeps waiting closes nothing by itself.
     let report = plan(root, &patient(10), true);
-    let paths = late(&report).iter().map(|d| d["path"].clone()).collect();
-    assert_eq!(Value::Array(paths), json!(["/placements/1/waitSeconds"]));
     assert!(cautions(&report).is_empty(), "{report}");
     let mut choices = patient(10);
     let step = choices["placements"][0].as_object_mut().unwrap();

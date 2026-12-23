@@ -20,7 +20,7 @@ use super::super::procedure::{seconds, Timeout};
 use super::{
     lines,
     packs::{Installation, Release},
-    question::{Own, OwnQuestion, Purpose, WhenLate, CHANGES_REQUESTED_EXIT},
+    question::{OwnQuestion, Purpose, WhenLate, CHANGES_REQUESTED_EXIT},
     record_read::NEXT_EXIT,
     suppliers::Facts,
     valid_line, Fact, InstalledOffer, Mode, Start, PENDING_EXIT,
@@ -2454,7 +2454,14 @@ pub(super) fn render(
                     }
                 }
             }
-            if let Some(late) = installed.work.own.as_ref().and_then(Own::late) {
+            let closes = installed.ask().is_some()
+                && installed.exits.iter().any(|exit| exit == PENDING_EXIT);
+            let late = match &installed.work.own {
+                Some(own) => own.late(),
+                // The work of a service always closes the case when it is late.
+                None => closes.then(|| WhenLate::CloseCase {}.describe()),
+            };
+            if let Some(late) = late {
                 entry["whenLate"] = late;
             }
             if let Some(table) = &installed.work.classification {

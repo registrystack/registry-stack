@@ -2,9 +2,8 @@
 //! An owner writes a question for an installed office. The installation says
 //! which offices answer questions, under which policy, and what they may see.
 use super::{
-    cautions::{cautions, late},
-    officer_decision::read_yaml,
-    plan, run, save, words, workflow_file,
+    cautions::cautions, late_steps::kept, officer_decision::read_yaml, plan, run, save, words,
+    workflow_file,
 };
 use registry_platform_config::sha256_uri;
 use serde_json::{json, Value};
@@ -374,11 +373,13 @@ pub(super) fn examples() -> Vec<Value> {
     ]
 }
 
-/// Both offices have a time after which the case closes, and nothing else is
-/// worth a warning.
-fn only_late(report: &Value) {
-    assert!(cautions(report).is_empty(), "{}", report["diagnostics"]);
-    assert_eq!(late(report).len(), 2, "{}", report["diagnostics"]);
+pub(super) const CLOSES_CASE: &str = "procedure.late.closes-case";
+
+/// So many questions of the owner have a time after which the case closes, and
+/// nothing else is worth a warning.
+fn only_late(report: &Value, questions: usize) {
+    let codes = cautions(report).into_iter().map(|found| &found["code"]);
+    assert_eq!(codes.collect::<Vec<_>>(), vec![CLOSES_CASE; questions]);
 }
 
 pub(super) fn try_example(root: &Path, input: &Value, success: bool) -> Value {
@@ -429,7 +430,7 @@ fn a_question_of_the_owner_runs_from_a_draft_to_a_reopened_version() {
     let temp = installation();
     let root = temp.path();
     let report = plan(root, &journey(), true);
-    only_late(&report);
+    only_late(&report, 1);
     assert_eq!(report["choices"]["placements"], journey()["placements"]);
     let step = activity(&report, "work-1");
     assert_eq!(step["label"], "Check the place");
@@ -609,7 +610,7 @@ fn a_later_office_reads_the_words_and_the_public_reason_of_an_earlier_one() {
     let temp = installation();
     let root = temp.path();
     let report = plan(root, &two_offices(), true);
-    only_late(&report);
+    only_late(&report, 2);
     save(root, &report);
     let shown = |reason: Option<&str>| {
         let mut query = json!({"place":"Harbour square","place-answer":"Yes, it is free"});

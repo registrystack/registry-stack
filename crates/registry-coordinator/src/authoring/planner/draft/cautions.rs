@@ -487,8 +487,10 @@ pub(super) fn check(
     found
 }
 
-/// Each request that can stay open while its case closes, and each step that
-/// waits for an office without telling anybody.
+/// Each question of the owner that can stay open while its case closes, and
+/// each one that waits for an office without telling anybody. The report says
+/// what a late office means for the work of a service, where the owner has no
+/// choice.
 fn late(choices: &Choices, offers: &Offers) -> Vec<Diagnostic> {
     let mut found = Vec::new();
     for (index, placement) in choices.placements.iter().enumerate() {
@@ -505,8 +507,8 @@ fn late(choices: &Choices, offers: &Offers) -> Vec<Diagnostic> {
             }
             continue;
         }
-        let asks = offered(id, choices, offers).is_some_and(|offer| offer.ask().is_some());
-        let Some(wait) = placement.wait_seconds.as_ref().filter(|_| asks) else {
+        let own = placement.ask.is_some();
+        let Some(wait) = placement.wait_seconds.as_ref().filter(|_| own) else {
             continue;
         };
         let leaves = |from: &str, exit: &str| from == id && exit == PENDING_EXIT;
@@ -525,7 +527,7 @@ fn late(choices: &Choices, offers: &Offers) -> Vec<Diagnostic> {
                     ending.id,
                     lines::CASE_CLOSED
                 ),
-                "Allow more time, or keep the case open if this is a question of your own. Keep it if it is intended.",
+                "Allow more time, or choose keep-waiting (keep the case open) in whenLate (what happens when this step is late). Keep it if it is intended.",
             ));
         }
     }
