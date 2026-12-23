@@ -1676,7 +1676,9 @@ pub struct ReviewTaskPage {
     /// Whether the page stopped early: `budget-exhausted` when the source-read
     /// budget, candidate scan, or page deadline ran out before the page
     /// filled, and `source-unavailable` when a bound source did not answer in
-    /// time. Either comes with a `nextCursor` to continue from.
+    /// time. Either comes with a `nextCursor` to continue from. The work list
+    /// uses `budget-exhausted` for both and leaves no gap: its cases run from
+    /// the start of the page to the point where `nextCursor` goes on.
     pub status: crate::PageStatus,
 }
 

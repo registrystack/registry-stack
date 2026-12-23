@@ -310,7 +310,9 @@ pub fn classify_casework_error(error: &CaseworkClientError) -> ClassifiedCasewor
                 | Code::ReviewResultExpired
                 | Code::SourceVersionMismatch
                 | Code::SourceVersionUnavailable => Class::ContextChanged,
-                Code::RuntimeFailure | Code::ServiceUnavailable => Class::Unavailable,
+                Code::RuntimeFailure | Code::ServiceUnavailable | Code::SourceUnavailable => {
+                    Class::Unavailable
+                }
                 Code::CursorInvalid
                 | Code::RequestBodyTooLarge
                 | Code::RequestInvalid
@@ -409,7 +411,7 @@ impl Provider for CaseworkProvider {
     ) -> Result<Vec<Tool>, ProviderFailure> {
         let uuid_schema = json!({"type":"string","format":"uuid","minLength":36,"maxLength":36});
         let definitions = [
-            (LIST_TASKS, "Read one bounded page of review tasks currently assigned to you. Casework authorizes every read.", json!({"type":"object","additionalProperties":false,"properties":{"cursor":uuid_schema.clone()}})),
+            (LIST_TASKS, "Read one bounded page of review tasks currently assigned to you. If the answer has a nextCursor, more tasks can follow, whatever its status is. Call again with that value as cursor until no nextCursor is returned. Casework authorizes every read.", json!({"type":"object","additionalProperties":false,"properties":{"cursor":uuid_schema.clone()}})),
             (TASK_CONTEXT, "Read the policy-bound context of one task under your configured review authority and, when required, source profile.", json!({"type":"object","additionalProperties":false,"properties":{"taskId":uuid_schema},"required":["taskId"]})),
         ];
         Ok(definitions

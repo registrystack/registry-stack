@@ -2837,7 +2837,7 @@
                 "const": "review.query-too-broad"
               },
               "detail": {
-                "const": "Narrow the queue or exact subject query to complete it within the configured read budget."
+                "const": "Casework cannot check every case this request needs within its limits. Choose a queue or an exact subject. To see all cases, list them by due date or subject and leave out the reference."
               },
               "status": {
                 "const": 422
@@ -3081,6 +3081,32 @@
               },
               "type": {
                 "const": "https://id.registrystack.org/problems/registry-casework/source-profile/required"
+              }
+            }
+          }
+        ]
+      },
+      "ProblemSourceUnavailable": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Problem"
+          },
+          {
+            "properties": {
+              "code": {
+                "const": "source.unavailable"
+              },
+              "detail": {
+                "const": "The source could not complete the checks for this request in time. Stored cases are not affected. Try again."
+              },
+              "status": {
+                "const": 503
+              },
+              "title": {
+                "const": "Source unavailable"
+              },
+              "type": {
+                "const": "https://id.registrystack.org/problems/registry-casework/source/unavailable"
               }
             }
           }
@@ -5829,7 +5855,7 @@
           },
           "status": {
             "$ref": "#/components/schemas/PageStatus",
-            "description": "Whether the page stopped early: `budget-exhausted` when the source-read\nbudget, candidate scan, or page deadline ran out before the page\nfilled, and `source-unavailable` when a bound source did not answer in\ntime. Either comes with a `nextCursor` to continue from."
+            "description": "Whether the page stopped early: `budget-exhausted` when the source-read\nbudget, candidate scan, or page deadline ran out before the page\nfilled, and `source-unavailable` when a bound source did not answer in\ntime. Either comes with a `nextCursor` to continue from. The work list\nuses `budget-exhausted` for both and leaves no gap: its cases run from\nthe start of the page to the point where `nextCursor` goes on."
           }
         },
         "required": [
@@ -7673,11 +7699,18 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceUnavailable"
+                    }
+                  ]
                 }
               }
             },
-            "description": "Problem: service.unavailable",
+            "description": "Problem: service.unavailable, source.unavailable",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -7991,11 +8024,18 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceUnavailable"
+                    }
+                  ]
                 }
               }
             },
-            "description": "Problem: service.unavailable",
+            "description": "Problem: service.unavailable, source.unavailable",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -8298,11 +8338,18 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceUnavailable"
+                    }
+                  ]
                 }
               }
             },
-            "description": "Problem: service.unavailable",
+            "description": "Problem: service.unavailable, source.unavailable",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -8600,11 +8647,18 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceUnavailable"
+                    }
+                  ]
                 }
               }
             },
-            "description": "Problem: service.unavailable",
+            "description": "Problem: service.unavailable, source.unavailable",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -8928,11 +8982,18 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceUnavailable"
+                    }
+                  ]
                 }
               }
             },
-            "description": "Problem: service.unavailable",
+            "description": "Problem: service.unavailable, source.unavailable",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -9342,11 +9403,18 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceUnavailable"
+                    }
+                  ]
                 }
               }
             },
-            "description": "Problem: service.unavailable",
+            "description": "Problem: service.unavailable, source.unavailable",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -9738,11 +9806,18 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceUnavailable"
+                    }
+                  ]
                 }
               }
             },
-            "description": "Problem: service.unavailable",
+            "description": "Problem: service.unavailable, source.unavailable",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -10162,11 +10237,18 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceUnavailable"
+                    }
+                  ]
                 }
               }
             },
-            "description": "Problem: service.unavailable",
+            "description": "Problem: service.unavailable, source.unavailable",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -10578,11 +10660,18 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceUnavailable"
+                    }
+                  ]
                 }
               }
             },
-            "description": "Problem: service.unavailable",
+            "description": "Problem: service.unavailable, source.unavailable",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -10996,11 +11085,18 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceUnavailable"
+                    }
+                  ]
                 }
               }
             },
-            "description": "Problem: service.unavailable",
+            "description": "Problem: service.unavailable, source.unavailable",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -11414,11 +11510,18 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceUnavailable"
+                    }
+                  ]
                 }
               }
             },
-            "description": "Problem: service.unavailable",
+            "description": "Problem: service.unavailable, source.unavailable",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -11832,11 +11935,18 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceUnavailable"
+                    }
+                  ]
                 }
               }
             },
-            "description": "Problem: service.unavailable",
+            "description": "Problem: service.unavailable, source.unavailable",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -12250,11 +12360,18 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceUnavailable"
+                    }
+                  ]
                 }
               }
             },
-            "description": "Problem: service.unavailable",
+            "description": "Problem: service.unavailable, source.unavailable",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -12656,11 +12773,18 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceUnavailable"
+                    }
+                  ]
                 }
               }
             },
-            "description": "Problem: service.unavailable",
+            "description": "Problem: service.unavailable, source.unavailable",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -12981,11 +13105,18 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceUnavailable"
+                    }
+                  ]
                 }
               }
             },
-            "description": "Problem: service.unavailable",
+            "description": "Problem: service.unavailable, source.unavailable",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -13354,11 +13485,18 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceUnavailable"
+                    }
+                  ]
                 }
               }
             },
-            "description": "Problem: service.unavailable",
+            "description": "Problem: service.unavailable, source.unavailable",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -13783,11 +13921,18 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceUnavailable"
+                    }
+                  ]
                 }
               }
             },
-            "description": "Problem: service.unavailable",
+            "description": "Problem: service.unavailable, source.unavailable",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -15436,11 +15581,18 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceUnavailable"
+                    }
+                  ]
                 }
               }
             },
-            "description": "Problem: service.unavailable",
+            "description": "Problem: service.unavailable, source.unavailable",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -15759,11 +15911,18 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceUnavailable"
+                    }
+                  ]
                 }
               }
             },
-            "description": "Problem: service.unavailable",
+            "description": "Problem: service.unavailable, source.unavailable",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -16061,11 +16220,18 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceUnavailable"
+                    }
+                  ]
                 }
               }
             },
-            "description": "Problem: service.unavailable",
+            "description": "Problem: service.unavailable, source.unavailable",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -16376,11 +16542,18 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceUnavailable"
+                    }
+                  ]
                 }
               }
             },
-            "description": "Problem: service.unavailable",
+            "description": "Problem: service.unavailable, source.unavailable",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -16828,11 +17001,18 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceUnavailable"
+                    }
+                  ]
                 }
               }
             },
-            "description": "Problem: service.unavailable",
+            "description": "Problem: service.unavailable, source.unavailable",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -17156,11 +17336,18 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceUnavailable"
+                    }
+                  ]
                 }
               }
             },
-            "description": "Problem: service.unavailable",
+            "description": "Problem: service.unavailable, source.unavailable",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -17479,11 +17666,18 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceUnavailable"
+                    }
+                  ]
                 }
               }
             },
-            "description": "Problem: service.unavailable",
+            "description": "Problem: service.unavailable, source.unavailable",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -18210,11 +18404,18 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceUnavailable"
+                    }
+                  ]
                 }
               }
             },
-            "description": "Problem: service.unavailable",
+            "description": "Problem: service.unavailable, source.unavailable",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -18547,11 +18748,18 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceUnavailable"
+                    }
+                  ]
                 }
               }
             },
-            "description": "Problem: service.unavailable",
+            "description": "Problem: service.unavailable, source.unavailable",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -18905,11 +19113,18 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceUnavailable"
+                    }
+                  ]
                 }
               }
             },
-            "description": "Problem: service.unavailable",
+            "description": "Problem: service.unavailable, source.unavailable",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -19346,11 +19561,18 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceUnavailable"
+                    }
+                  ]
                 }
               }
             },
-            "description": "Problem: service.unavailable",
+            "description": "Problem: service.unavailable, source.unavailable",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -19668,11 +19890,18 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceUnavailable"
+                    }
+                  ]
                 }
               }
             },
-            "description": "Problem: service.unavailable",
+            "description": "Problem: service.unavailable, source.unavailable",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -19991,11 +20220,18 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceUnavailable"
+                    }
+                  ]
                 }
               }
             },
-            "description": "Problem: service.unavailable",
+            "description": "Problem: service.unavailable, source.unavailable",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -20476,11 +20712,18 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceUnavailable"
+                    }
+                  ]
                 }
               }
             },
-            "description": "Problem: service.unavailable",
+            "description": "Problem: service.unavailable, source.unavailable",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -20961,11 +21204,18 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceUnavailable"
+                    }
+                  ]
                 }
               }
             },
-            "description": "Problem: service.unavailable",
+            "description": "Problem: service.unavailable, source.unavailable",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -21446,11 +21696,18 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceUnavailable"
+                    }
+                  ]
                 }
               }
             },
-            "description": "Problem: service.unavailable",
+            "description": "Problem: service.unavailable, source.unavailable",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -21807,11 +22064,18 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceUnavailable"
+                    }
+                  ]
                 }
               }
             },
-            "description": "Problem: service.unavailable",
+            "description": "Problem: service.unavailable, source.unavailable",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -22187,11 +22451,18 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceUnavailable"
+                    }
+                  ]
                 }
               }
             },
-            "description": "Problem: service.unavailable",
+            "description": "Problem: service.unavailable, source.unavailable",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -22524,11 +22795,18 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceUnavailable"
+                    }
+                  ]
                 }
               }
             },
-            "description": "Problem: service.unavailable",
+            "description": "Problem: service.unavailable, source.unavailable",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -22959,11 +23237,18 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceUnavailable"
+                    }
+                  ]
                 }
               }
             },
-            "description": "Problem: service.unavailable",
+            "description": "Problem: service.unavailable, source.unavailable",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -23410,11 +23695,18 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceUnavailable"
+                    }
+                  ]
                 }
               }
             },
-            "description": "Problem: service.unavailable",
+            "description": "Problem: service.unavailable, source.unavailable",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -23838,11 +24130,18 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceUnavailable"
+                    }
+                  ]
                 }
               }
             },
-            "description": "Problem: service.unavailable",
+            "description": "Problem: service.unavailable, source.unavailable",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -24175,11 +24474,18 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceUnavailable"
+                    }
+                  ]
                 }
               }
             },
-            "description": "Problem: service.unavailable",
+            "description": "Problem: service.unavailable, source.unavailable",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -24643,11 +24949,18 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceUnavailable"
+                    }
+                  ]
                 }
               }
             },
-            "description": "Problem: service.unavailable",
+            "description": "Problem: service.unavailable, source.unavailable",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -25094,11 +25407,18 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceUnavailable"
+                    }
+                  ]
                 }
               }
             },
-            "description": "Problem: service.unavailable",
+            "description": "Problem: service.unavailable, source.unavailable",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -25515,11 +25835,18 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceUnavailable"
+                    }
+                  ]
                 }
               }
             },
-            "description": "Problem: service.unavailable",
+            "description": "Problem: service.unavailable, source.unavailable",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -25851,11 +26178,18 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceUnavailable"
+                    }
+                  ]
                 }
               }
             },
-            "description": "Problem: service.unavailable",
+            "description": "Problem: service.unavailable, source.unavailable",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -26300,11 +26634,18 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceUnavailable"
+                    }
+                  ]
                 }
               }
             },
-            "description": "Problem: service.unavailable",
+            "description": "Problem: service.unavailable, source.unavailable",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -27005,11 +27346,18 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceUnavailable"
+                    }
+                  ]
                 }
               }
             },
-            "description": "Problem: service.unavailable",
+            "description": "Problem: service.unavailable, source.unavailable",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -27467,11 +27815,18 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceUnavailable"
+                    }
+                  ]
                 }
               }
             },
-            "description": "Problem: service.unavailable",
+            "description": "Problem: service.unavailable, source.unavailable",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -27857,11 +28212,18 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceUnavailable"
+                    }
+                  ]
                 }
               }
             },
-            "description": "Problem: service.unavailable",
+            "description": "Problem: service.unavailable, source.unavailable",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -28194,11 +28556,18 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceUnavailable"
+                    }
+                  ]
                 }
               }
             },
-            "description": "Problem: service.unavailable",
+            "description": "Problem: service.unavailable, source.unavailable",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -28555,11 +28924,18 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceUnavailable"
+                    }
+                  ]
                 }
               }
             },
-            "description": "Problem: service.unavailable",
+            "description": "Problem: service.unavailable, source.unavailable",
             "headers": {
               "Retry-After": {
                 "schema": {
@@ -28836,11 +29212,18 @@
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProblemServiceUnavailable"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ProblemSourceUnavailable"
+                    }
+                  ]
                 }
               }
             },
-            "description": "Problem: service.unavailable",
+            "description": "Problem: service.unavailable, source.unavailable",
             "headers": {
               "Retry-After": {
                 "schema": {

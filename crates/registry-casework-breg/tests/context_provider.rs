@@ -1013,6 +1013,69 @@ async fn batch_reuses_caller_metadata_but_rechecks_each_subject_and_each_invocat
 }
 
 #[tokio::test]
+async fn the_groups_of_one_page_share_its_metadata_and_never_its_caller() {
+    let server = MockServer::start().await;
+    let export = export();
+    let identities = (1..=4)
+        .map(|index| {
+            let mut identity = identity(&export);
+            identity.subject.id = format!("00000000-0000-4000-8000-00000000000{index}");
+            identity
+        })
+        .collect::<Vec<_>>();
+    let provider = Arc::new(provider(&server, export));
+    mocks(&server, "reviewer", "human-bearer", true, DIGEST).await;
+    for group in identities.chunks(2) {
+        let ids = group
+            .iter()
+            .map(|identity| identity.subject.id.as_str())
+            .collect::<Vec<_>>();
+        let items = ids
+            .iter()
+            .map(|id| json!({"id": id, "status": "concealed"}))
+            .collect::<Vec<_>>();
+        Mock::given(method("GET"))
+            .and(path("/v1/proposals/review-context"))
+            .and(query_param("ids", ids.join(",")))
+            .and(header("authorization", "Bearer human-bearer"))
+            .respond_with(response(json!({ "items": items })))
+            .mount(&server)
+            .await;
+    }
+    let count = |requests: &[wiremock::Request], path: &str| {
+        requests.iter().filter(|r| r.url.path() == path).count()
+    };
+    for pages in 1..=2 {
+        let page = Arc::clone(&provider).for_display_page().unwrap();
+        let read = |group| {
+            page.human_display_batch(group, "reviewer", EphemeralCredential::new("human-bearer"))
+        };
+        let (first, second) = tokio::join!(read(&identities[..2]), read(&identities[2..]));
+        for value in first.iter().chain(&second) {
+            assert_eq!(value, &Err(ReviewContextError::Concealed));
+        }
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(count(&requests, "/v1/registry"), pages);
+        assert_eq!(
+            count(&requests, "/v1/proposals/review-context"),
+            2 * pages,
+            "every group is read under current authority"
+        );
+        for (profile, bearer) in [("reviewer", "other-bearer"), ("other", "human-bearer")] {
+            let refused = page
+                .human_display_batch(&identities[..2], profile, EphemeralCredential::new(bearer))
+                .await;
+            assert_eq!(refused, vec![Err(ReviewContextError::Denied); 2]);
+        }
+        assert_eq!(
+            server.received_requests().await.unwrap().len(),
+            requests.len(),
+            "another caller reads nothing through this page"
+        );
+    }
+}
+
+#[tokio::test]
 async fn batch_refuses_substitution_and_preserves_per_item_concealment() {
     for case in [
         "concealed",

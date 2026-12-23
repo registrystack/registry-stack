@@ -31,6 +31,9 @@ runtime release by default. Follow any wider server compatibility range declared
 - **Pair Casework with BReg when it supplies review context.** The read-only provider checks the exact registry
   revision, context contract, and Proposal identity. If the contract changes, pair the services again. See
   [plan, apply, and serve](../../casework/#plan-apply-and-serve).
+- **Upgrade `registry-mcp` with Casework.** An earlier `registry-mcp` does not know the Casework code
+  `source.unavailable`. It reports a slow source as `casework-response-invalid` instead of asking the caller to
+  try again.
 - **Adopter tooling is checked.** `evidencectl` refuses an `evidence` or `bregctl` binary of
   another version.
 - **Client version pairing is a deployment decision.** Pre-1.0 client and wire contracts can
@@ -45,6 +48,7 @@ Keep the original database untouched when a fresh installation is required.
 
 {/* Evidence: Cargo.toml, [workspace.package] version (every crate uses version.workspace);
     crates/registry-casework-breg/src/lib.rs, BregContextProvider and ReviewContextError::ContractChanged;
+    crates/registry-mcp/src/casework.rs, casework_failure and CaseworkFailureClass;
     docs/site/src/content/docs/reference/api-stability.mdx, "Upgrades and state";
     docs/site/src/content/docs/operate/breg-changes.mdx, "Activate the successor";
     release/scripts/rehearse-upgrade.py, FORWARD_PATH_FLOOR (v0.60.0);

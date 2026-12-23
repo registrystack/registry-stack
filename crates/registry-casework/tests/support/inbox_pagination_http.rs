@@ -66,6 +66,62 @@ async fn ordinary_http_inbox_pages_a_queue_larger_than_its_scan_budget() {
 }
 
 #[tokio::test]
+async fn the_next_task_route_reads_no_case_after_the_one_it_shows() {
+    use tracing::instrument::WithSubscriber;
+    let idp = MockIdp::start().await;
+    let (app, _, _, _, _, _, database) = app_with_database(&idp).await;
+    for (minute, name) in ["next-visible", "concealed-next"].into_iter().enumerate() {
+        let body = review_request_for_subject(name, name, &idp.issuer());
+        let (_, task) = create_task(&app, &database, &idp, &body).await;
+        database
+            .execute(
+                "UPDATE casework_review_tasks SET deadline_at=TIMESTAMPTZ '2030-01-01 00:00:00Z'
+                 +($2::bigint * interval '1 minute') WHERE task_id=$1",
+                &[&task, &(minute as i64)],
+            )
+            .await
+            .unwrap();
+    }
+    // A read of a concealed case leaves a summary line in the log.
+    for (route, reads_the_second) in [
+        ("/v1/review-tasks/next", false),
+        ("/v1/review-tasks?limit=1", true),
+    ] {
+        let logs = InboxLogs::default();
+        let subscriber = tracing_subscriber::fmt()
+            .json()
+            .with_writer(logs.clone())
+            .finish();
+        let response = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(with_profile(route, "staff"))
+                    .header("authorization", format!("Bearer {}", reviewer_token(&idp)))
+                    .header(SOURCE_PROFILE_HEADER, "reviewer-source")
+                    .header(
+                        SOURCE_AUTHORIZATION_HEADER,
+                        format!("Bearer {}", source_token_value(&idp)),
+                    )
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .with_subscriber(subscriber)
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), 32768).await.unwrap();
+        assert!(String::from_utf8_lossy(&body).contains("next-visible"));
+        let concealed = logs
+            .entries()
+            .iter()
+            .any(|entry| entry["fields"]["source_concealed"] == true);
+        assert_eq!(concealed, reads_the_second, "{route}");
+    }
+    idp.stop().await;
+}
+
+#[tokio::test]
 async fn live_reference_http_queries_keep_the_complete_scan_refusal() {
     let idp = MockIdp::start().await;
     let mut policy = project(&idp.issuer());
@@ -321,7 +377,7 @@ async fn staffing_notice_excludes_absent_people_and_the_initiator() {
 }
 
 #[tokio::test]
-async fn mixed_http_inbox_advances_at_minimum_budgets_and_expires_concealed_anchor() {
+async fn mixed_http_inbox_advances_at_minimum_budgets_past_a_concealed_case() {
     let idp = MockIdp::start().await;
     let mut policy = project(&idp.issuer());
     policy.inbox.default_page_size = 1;
@@ -412,13 +468,14 @@ async fn mixed_http_inbox_advances_at_minimum_budgets_and_expires_concealed_anch
 
     revoked.store(true, Ordering::SeqCst);
     let response = fetch(first_cursor).await;
-    assert_eq!(response.status(), StatusCode::GONE);
+    assert_eq!(response.status(), StatusCode::OK);
     let bytes = to_bytes(response.into_body(), 32768).await.unwrap();
-    let problem: Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(problem["code"], "review.result-expired");
+    let page: ReviewTaskPage = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(page.items.len(), 1);
+    assert_eq!(page.items[0].subject.id, "mixed-submitted-1");
     assert!(!String::from_utf8(bytes.to_vec())
         .unwrap()
-        .contains("mixed-"));
+        .contains("mixed-current"));
     idp.stop().await;
 }
 

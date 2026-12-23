@@ -653,11 +653,22 @@ Configure `inbox` in `casework.yaml` to bound candidate scans and live source re
 | `maximumConcurrentSourceReads` | 1 to 32 | 4 |
 | `pageDeadlineMilliseconds` | 100 to 30,000 | 2000 |
 
-Ordinary list, next-task, and holdings reads reserve at least one source read for continuation
-anchor validation and refuse budget exhaustion with `review.query-too-broad` (no partial pages,
-live-reference filtering still runs a bounded global scan). [Reviews no list can show](../../operate/casework/) do not count
-toward `maximumCandidateScan`: their context provider changed or has no `contextProviders` entry, or this
-release cannot read their stored policy. The
+The work list, next-task, and holdings reads ask the source for five cases at a time, at most two
+groups at once, until the page is full. `maximumSourceReads` bounds each round of reads and
+`pageDeadlineMilliseconds` bounds the page, so a page that passes over cases the reviewer may not
+see can read more cases in total. A full page also looks for one more case that can be shown, to know
+whether a next page exists. If many hidden cases follow, that search can last until the deadline. The
+next-task read stops at the first case it can show. When the time runs out, the page holds the cases confirmed so far,
+from the top and without a gap, with `status: budget-exhausted` and a `nextCursor` to go on. When no
+case can be shown in time, the answer is `503` with `source.unavailable`. If this happens often,
+raise `pageDeadlineMilliseconds`.
+
+Filtering or sorting by reference reads every candidate first. It returns no partial page and refuses
+with `review.query-too-broad` when the candidates exceed `maximumCandidateScan` or
+`maximumSourceReads`. [Reviews no list can show](../../operate/casework/) cost no source read and do
+not count toward `maximumCandidateScan`: their context provider changed or has no `contextProviders`
+entry, or this release cannot read their stored policy. When passing over them takes the whole page
+time, every one of these reads answers `review.query-too-broad`. The
 [supervisory list](../../reference/apis/registry-casework/#filter-supervisory-tasks) can return a
 short `budget-exhausted` page: pass `state=open` and follow `nextCursor` unchanged.
 
@@ -667,7 +678,9 @@ combination (minimum 2, with `defaultPageSize <= maximumCandidateScan`) and repa
 
 {/* Evidence: crates/registry-casework-core/src/config.rs, InboxPolicy;
     crates/registry-caseworkctl/src/project.rs; crates/registry-casework/src/config.rs;
+    crates/registry-casework/src/review/work_list.rs, work_list_page;
     crates/registry-casework/src/review/staffing.rs; crates/registry-casework/src/problem.rs;
+    crates/registry-casework/tests/support/work_list_pages.rs;
     crates/registry-casework/tests/review_http.rs. */}
 
 ## Check a deployment before activation

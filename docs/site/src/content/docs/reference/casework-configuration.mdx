@@ -152,7 +152,7 @@ Choose human read authentication via `humanSourceReads.mode`: `pair` (default) o
 
 Set `humanSourceReads.mode: session` with `readUrl` pointing at the [Session private review door](../../configure/casework/#connect-a-provider-to-the-session-review-door) and `accessProfile` naming the BReg profile (`humanSourceAuthentication` and `Registry-Source-Authorization` are refused in session mode).
 Casework forwards the verified single-audience Casework bearer to `readUrl` and uses `baseUrl` for service-status and task-grant reads.
-Marked gateway `401` answers become `source-authorization.required`, and marked `403`/`503` answers become `service.unavailable`.
+Marked gateway `401` answers become `source-authorization.required`, and marked `403`/`503` answers become `source.unavailable`.
 
 {/* Evidence: crates/registry-casework/src/runtime.rs build_context_providers;
     crates/registry-casework-breg/src/config.rs, human_source_mode_is_explicit_and_validated_at_the_member;

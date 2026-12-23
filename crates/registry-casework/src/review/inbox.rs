@@ -3,14 +3,27 @@
 use super::*;
 use futures::{stream, FutureExt, StreamExt};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+/// How many cases one source call carries and how many calls run at once.
+#[derive(Clone, Copy)]
+pub(super) struct ReadGroups {
+    pub(super) cases: usize,
+    pub(super) at_once: usize,
+    pub(super) with_status: bool,
+}
 
 #[derive(Default)]
 pub(super) struct InboxObservations {
+    /// The provider of each source for this page and this caller only.
+    providers: BTreeMap<String, Arc<dyn ReviewContextProvider>>,
     human: BTreeMap<Uuid, Result<HumanDisplayObservation, ReviewContextError>>,
     status: BTreeMap<Uuid, Result<ServiceStatusObservation, ReviewContextError>>,
     /// Source-backed reviews whose source can no longer be read under the
     /// policy they were accepted with.
     unreadable: BTreeSet<Uuid>,
+    reads: usize,
+    asked_a_source: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -22,6 +35,14 @@ pub(super) struct InboxDisplayCredential<'a> {
 impl<'a> InboxDisplayCredential<'a> {
     pub(super) fn new(token: &'a str, delegated: Option<&'a DelegatedCredentialContext>) -> Self {
         Self { token, delegated }
+    }
+
+    pub(super) fn is_delegated(self) -> bool {
+        self.delegated.is_some()
+    }
+
+    pub(super) fn is_empty(self) -> bool {
+        self.token.trim().is_empty()
     }
 }
 
@@ -59,8 +80,15 @@ impl InboxRefusalSummary {
 }
 
 impl InboxObservations {
-    pub(super) fn source_reads(&self) -> usize {
-        self.human.len()
+    /// Start a round that may make the configured number of source reads.
+    /// Without rounds that number holds for the whole page.
+    pub(super) fn begin_round(&mut self) {
+        self.reads = 0;
+    }
+
+    /// Whether this page has asked a source for anything, answered or not.
+    pub(super) fn asked_a_source(&self) -> bool {
+        self.asked_a_source
     }
 
     pub(super) fn log_refusal_summary(&self, source_profile_required: bool) {
@@ -96,17 +124,36 @@ impl InboxObservations {
         }
     }
 
+    /// Whether the source has not said yet if it shows this request. A request
+    /// whose source can no longer be read gets no answer, so none is awaited.
+    pub(super) fn unanswered(&self, record: &ReviewRequestRecord) -> bool {
+        !record.submitted
+            && !self.unreadable.contains(&record.request_id)
+            && matches!(
+                self.human.get(&record.request_id),
+                None | Some(Err(ReviewContextError::Unavailable))
+            )
+    }
+
+    /// Read the requests of `order` that this page has not read yet, first
+    /// ones first. When the deadline ends the read, the groups before the
+    /// first unfinished one stay available.
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn prepare(
         &mut self,
         service: &CaseworkService,
         records: &BTreeMap<Uuid, ReviewRequestRecord>,
+        order: &[Uuid],
         profile: Option<&str>,
         credential: InboxDisplayCredential<'_>,
         deadline: tokio::time::Instant,
-        with_status: bool,
+        read_groups: ReadGroups,
     ) -> Result<(), ReviewRuntimeError> {
-        let mut groups: BTreeMap<String, Vec<(Uuid, ReviewContextIdentity)>> = BTreeMap::new();
-        for (id, record) in records {
+        // Groups keep the order of their first case. A provider fills its last
+        // group before it starts another.
+        let mut groups: Vec<(String, Vec<(Uuid, ReviewContextIdentity)>)> = Vec::new();
+        for id in order {
+            let record = records.get(id).ok_or(ReviewRuntimeError::Corrupt)?;
             if self.human.contains_key(id) {
                 continue;
             }
@@ -117,31 +164,40 @@ impl InboxObservations {
                 {
                     continue;
                 }
-                groups.entry(provider.to_owned()).or_default().push((
+                let entry = (
                     *id,
                     ReviewContextIdentity {
                         subject: record.subject.clone(),
                         contract: contract.clone(),
                     },
-                ));
+                );
+                match groups
+                    .iter_mut()
+                    .rev()
+                    .find(|(group_provider, _)| group_provider == provider)
+                {
+                    Some((_, entries)) if entries.len() < read_groups.cases => entries.push(entry),
+                    _ => groups.push((provider.to_owned(), vec![entry])),
+                }
             } else if !record.submitted {
                 self.unreadable.insert(*id);
             }
         }
-        let needed: usize = groups.values().map(Vec::len).sum();
+        let needed: usize = groups.iter().map(|(_, entries)| entries.len()).sum();
         if credential.delegated.is_none()
             && !service.source_admitted
             && credential.token.trim().is_empty()
             && groups
-                .keys()
-                .any(|provider| service.session_source_profile(provider).is_none())
+                .iter()
+                .any(|(provider, _)| service.session_source_profile(provider).is_none())
         {
             return Err(ReviewRuntimeError::SourceAuthorizationRequired);
         }
-        if self.human.len() + needed > service.project.inbox.maximum_source_reads {
+        self.reads += needed;
+        self.asked_a_source |= needed > 0;
+        if self.reads > service.project.inbox.maximum_source_reads {
             return Err(ReviewRuntimeError::QueryTooBroad);
         }
-        let concurrency = service.project.inbox.maximum_concurrent_source_reads;
         let mut batches = Vec::new();
         for (provider_id, entries) in groups {
             let session_profile = if credential.delegated.is_none() {
@@ -149,29 +205,32 @@ impl InboxObservations {
             } else {
                 None
             };
-            let provider = if session_profile.is_some() {
-                tokio::time::timeout_at(
-                    deadline,
-                    service.resolve_human_source_provider(&provider_id, credential.token),
-                )
-                .await
-                .map_err(|_| ReviewRuntimeError::SourceUnavailable)??
-            } else {
-                service
-                    .providers
-                    .get(&provider_id)
-                    .cloned()
-                    .ok_or(ReviewRuntimeError::SourceUnavailable)?
+            let provider = match self.providers.get(&provider_id) {
+                Some(provider) => Arc::clone(provider),
+                None => {
+                    let provider = if session_profile.is_some() {
+                        tokio::time::timeout_at(
+                            deadline,
+                            service.resolve_human_source_provider(&provider_id, credential.token),
+                        )
+                        .await
+                        .map_err(|_| ReviewRuntimeError::SourceUnavailable)??
+                    } else {
+                        service
+                            .providers
+                            .get(&provider_id)
+                            .cloned()
+                            .ok_or(ReviewRuntimeError::SourceUnavailable)?
+                    };
+                    let provider = Arc::clone(&provider).for_display_page().unwrap_or(provider);
+                    self.providers.insert(provider_id, Arc::clone(&provider));
+                    provider
+                }
             };
             let profile = session_profile
                 .or(profile)
                 .ok_or(ReviewRuntimeError::SourceProfileRequired)?;
-            // Legacy supervision feeds can return a partial deadline page.
-            // Keep completed request observations available independently there.
-            let chunk_size = if with_status { 1 } else { 100 };
-            for entries in entries.chunks(chunk_size) {
-                batches.push((provider.clone(), profile, entries.to_vec()));
-            }
+            batches.push((provider, profile, entries));
         }
         let mut jobs = Vec::new();
         for (provider, profile, entries) in batches {
@@ -211,7 +270,7 @@ impl InboxObservations {
                     }
                     let mut results = Vec::with_capacity(entries.len());
                     for ((id, identity), observation) in entries.into_iter().zip(observations) {
-                        let status = if with_status && observation.is_ok() {
+                        let status = if read_groups.with_status && observation.is_ok() {
                             Some(
                                 tokio::time::timeout_at(
                                     deadline,
@@ -230,7 +289,7 @@ impl InboxObservations {
                 .boxed(),
             );
         }
-        let mut pending = stream::iter(jobs).buffered(concurrency);
+        let mut pending = stream::iter(jobs).buffered(read_groups.at_once);
         while let Some(results) = pending.next().await {
             for (id, observation, status) in results? {
                 if let Some(status) = status {

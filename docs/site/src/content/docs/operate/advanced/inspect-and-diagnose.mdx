@@ -95,6 +95,7 @@ metadata. Deploy versions that share the review contract.
 `review.distinct-approver-required` requires another eligible reviewer.
 For `review.query-too-broad`, narrow the queue or exact subject and check the configured budgets;
 live-reference filtering and sorting require a complete bounded scan.
+For `source.unavailable`, check the source and its load: Casework storage is fine.
 Do not substitute the service status credential for the human display credential.
 
 Use `BREG_LOG` or `CASEWORK_LOG` at `info`, `warn` or `error`. Neither accepts a debug filter.

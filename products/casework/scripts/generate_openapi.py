@@ -21,6 +21,7 @@ SOURCE_READ_PROBLEMS = {
     "source-authorization.required",
     "source-profile.required",
     "source.bad-gateway",
+    "source.unavailable",
     "source.version-mismatch",
     "source.version-unavailable",
 }

@@ -2646,6 +2646,17 @@ async fn review_task_cursor_refusals_are_concealed_result_expired_problems_over_
         assert!(!body.to_string().contains("cursor-source-canary"));
         body
     };
+    let work_list_page = |response: axum::response::Response| async move {
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value = serde_json::from_slice(
+            &to_bytes(response.into_body(), 32 * 1024)
+                .await
+                .expect("bounded work list page"),
+        )
+        .expect("work list page JSON");
+        assert!(!body.to_string().contains("cursor-source-canary"));
+        body
+    };
     let mut issued_cursors = BTreeMap::new();
     for (path, principal, profile) in [
         ("/v1/review-tasks", "reviewer", "staff"),
@@ -2720,12 +2731,19 @@ async fn review_task_cursor_refusals_are_concealed_result_expired_problems_over_
             problem(list(cursor, source_profile, queue).await.unwrap()).await;
         }
         revoked.store(true, Ordering::SeqCst);
-        problem(
-            list(cursor, Some("reviewer-source"), "review")
-                .await
-                .unwrap(),
-        )
-        .await;
+        let response = list(cursor, Some("reviewer-source"), "review")
+            .await
+            .unwrap();
+        if path == "/v1/review-tasks" {
+            // The work list goes on from its place and shows what the source
+            // still confirms, which is nothing.
+            assert_eq!(
+                work_list_page(response).await,
+                json!({"items": [], "status": "complete"})
+            );
+        } else {
+            problem(response).await;
+        }
         revoked.store(false, Ordering::SeqCst);
     }
     service
@@ -2786,13 +2804,19 @@ async fn review_task_cursor_refusals_are_concealed_result_expired_problems_over_
             )
             .await
             .expect("expired cursor response");
-        problem(response).await;
+        if path == "/v1/review-tasks" {
+            let page = work_list_page(response).await;
+            assert_eq!(page["items"].as_array().unwrap().len(), 1);
+            assert_eq!(page["items"][0]["taskId"], following.to_string());
+        } else {
+            problem(response).await;
+        }
     }
     idp.stop().await;
 }
 
 #[tokio::test]
-async fn review_task_inbox_refuses_a_broad_live_query_and_accepts_exact_subject_narrowing() {
+async fn review_task_inbox_passes_concealed_cases_and_refuses_only_a_broad_reference_query() {
     let idp = MockIdp::start().await;
     let (app, service, _, _, _, _) = app(&idp).await;
     let producer = ActorContext {
@@ -2832,43 +2856,44 @@ async fn review_task_inbox_refuses_a_broad_live_query_and_accepts_exact_subject_
 
     let reviewer_token = reviewer_token(&idp);
     let source_auth = source_token_value(&idp);
-    let first = app
-        .clone()
-        .oneshot(
+    let list = |query: String| {
+        app.clone().oneshot(
             Request::builder()
-                .uri(with_profile("/v1/review-tasks?limit=1", "staff"))
+                .uri(with_profile(format!("/v1/review-tasks?{query}"), "staff"))
                 .header("authorization", format!("Bearer {reviewer_token}"))
                 .header(SOURCE_PROFILE_HEADER, "reviewer-source")
                 .header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source_auth}"))
                 .body(Body::empty())
-                .expect("first bounded task page"),
+                .expect("task page request"),
         )
+    };
+    let first = list("limit=1".to_owned())
         .await
-        .expect("first bounded task page response");
-    assert_eq!(first.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        .expect("first task page response");
+    assert_eq!(first.status(), StatusCode::OK);
+    let first = to_bytes(first.into_body(), 32768).await.unwrap();
+    assert!(!String::from_utf8_lossy(&first).contains("concealed"));
+    let first: ReviewTaskPage = serde_json::from_slice(&first).unwrap();
+    assert_eq!(first.items.len(), 1);
+    assert_eq!(first.items[0].request_id, visible.accepted.request_id);
+    assert!(first.next_cursor.is_none());
+    assert_eq!(first.status, PageStatus::Complete);
+
+    let broad = list("limit=1&sort=reference".to_owned())
+        .await
+        .expect("broad reference query response");
+    assert_eq!(broad.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let problem: Value =
-        serde_json::from_slice(&to_bytes(first.into_body(), 32768).await.unwrap()).unwrap();
+        serde_json::from_slice(&to_bytes(broad.into_body(), 32768).await.unwrap()).unwrap();
     assert_eq!(problem["code"], "review.query-too-broad");
-    assert!(!problem.to_string().contains("concealed-reference"));
+    assert!(!problem.to_string().contains("concealed"));
     let subject = &visible.accepted.subject;
     // This fixture's identifiers and digest contain only URI-safe ASCII.
     let query = format!(
         "subjectSource={}&subjectType={}&subjectId={}&subjectVersion={}&subjectDigest={}",
         subject.source, subject.subject_type, subject.id, subject.version, subject.digest
     );
-    let second = app
-        .oneshot(
-            Request::builder()
-                .uri(with_profile(
-                    format!("/v1/review-tasks?limit=1&{query}"),
-                    "staff",
-                ))
-                .header("authorization", format!("Bearer {reviewer_token}"))
-                .header(SOURCE_PROFILE_HEADER, "reviewer-source")
-                .header(SOURCE_AUTHORIZATION_HEADER, format!("Bearer {source_auth}"))
-                .body(Body::empty())
-                .unwrap(),
-        )
+    let second = list(format!("limit=1&sort=reference&{query}"))
         .await
         .unwrap();
     assert_eq!(second.status(), StatusCode::OK);
@@ -4326,13 +4351,13 @@ async fn reviewer_ownership_filters_precede_pagination_and_survive_state_changes
         cursor: Some(cursor),
         ..unclaimed.clone()
     };
-    assert_client_status(
-        client
-            .review_tasks(auth(), &continuation)
-            .await
-            .unwrap_err(),
-        410,
-    );
+    let continued = client
+        .review_tasks(auth(), &continuation)
+        .await
+        .expect("the list goes on past a case that moved on")
+        .value;
+    assert_eq!(continued.items.len(), 1);
+    assert_eq!(continued.items[0].task_id, later);
     let after_claim = client.review_tasks(auth(), &unclaimed).await.unwrap().value;
     assert_eq!(
         after_claim
@@ -4346,13 +4371,13 @@ async fn reviewer_ownership_filters_precede_pagination_and_survive_state_changes
         .decide_review_task(auth(), first, 2, "decide-cursor-anchor", &answer_decision())
         .await
         .expect("decide anchor");
-    assert_client_status(
-        client
-            .review_tasks(auth(), &continuation)
-            .await
-            .unwrap_err(),
-        410,
-    );
+    let continued = client
+        .review_tasks(auth(), &continuation)
+        .await
+        .expect("the list goes on past a case that moved on")
+        .value;
+    assert_eq!(continued.items.len(), 1);
+    assert_eq!(continued.items[0].task_id, later);
     let after_decision = client.review_tasks(auth(), &unclaimed).await.unwrap().value;
     assert_eq!(
         after_decision
@@ -4416,19 +4441,19 @@ async fn reviewer_ownership_filters_precede_pagination_and_survive_state_changes
         .release_review_task(colleague_auth(), held, 2, "release-held-anchor")
         .await
         .expect("release cursor anchor");
-    assert_client_status(
-        client
-            .review_tasks(
-                colleague_auth(),
-                &ReviewStaffingQuery {
-                    cursor: Some(held_cursor),
-                    ..assigned_query.clone()
-                },
-            )
-            .await
-            .unwrap_err(),
-        410,
-    );
+    let after_held = client
+        .review_tasks(
+            colleague_auth(),
+            &ReviewStaffingQuery {
+                cursor: Some(held_cursor),
+                ..assigned_query.clone()
+            },
+        )
+        .await
+        .expect("holdings go on past a released task")
+        .value;
+    assert_eq!(after_held.items.len(), 1);
+    assert_eq!(after_held.items[0].task_id, assigned);
     let after_release = client
         .review_tasks(colleague_auth(), &assigned_query)
         .await
@@ -4477,13 +4502,13 @@ async fn reviewer_ownership_filters_precede_pagination_and_survive_state_changes
         .value
         .items
         .is_empty());
-    assert_client_status(
-        client
-            .review_tasks(auth(), &continuation)
-            .await
-            .expect_err("revoked cursor"),
-        410,
-    );
+    let revoked = client
+        .review_tasks(auth(), &continuation)
+        .await
+        .expect("a cursor carries no authority of its own")
+        .value;
+    assert!(revoked.items.is_empty());
+    assert!(revoked.next_cursor.is_none());
     assert!(client
         .review_tasks(
             CaseworkAuth::new(&supervisor, "supervisor"),
@@ -10134,8 +10159,8 @@ async fn session_source_routes_return_marked_door_refusals_to_the_caller() {
             StatusCode::UNAUTHORIZED,
             "source-authorization.required",
         ),
-        (403, StatusCode::SERVICE_UNAVAILABLE, "service.unavailable"),
-        (503, StatusCode::SERVICE_UNAVAILABLE, "service.unavailable"),
+        (403, StatusCode::SERVICE_UNAVAILABLE, "source.unavailable"),
+        (503, StatusCode::SERVICE_UNAVAILABLE, "source.unavailable"),
     ] {
         door.reset().await;
         Mock::given(method("GET"))
