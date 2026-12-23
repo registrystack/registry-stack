@@ -6,4 +6,4 @@ id: district-journeys
 version: 1.0.0
 entry: service.yaml
 members:
-  service.yaml: sha256:8cfb56de796bebf9b4e53b382f81f580b29ddd18ea9953bef29f407d0039a9d7
+  service.yaml: sha256:d8c08dbcf65ead8391d44c4f40b142aef802d4501b43402cee29a40eaffa25e8
