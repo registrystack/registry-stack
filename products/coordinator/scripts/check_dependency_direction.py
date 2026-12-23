@@ -80,7 +80,7 @@ UNIFIED_CLIENT = "registry-stack-client"
 # Every crate outside the Coordinator that may depend on a Coordinator crate,
 # with the Coordinator crates it may reach.
 ALLOWED_DEPENDENTS = {
-    # Development-only comparison executable. No product depends on this package.
+    # Shared-process host over product runtimes. No product depends on it.
     "registry-compact": frozenset({COORDINATOR_RUNTIME}),
     # Production entry point selects one existing server at process startup.
     "registry-service-runtime": frozenset({COORDINATOR_RUNTIME}),

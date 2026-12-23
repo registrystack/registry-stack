@@ -13,7 +13,7 @@ use registry_platform_audit::AuditDestination;
 use registry_platform_config::{sha256_uri, DeclaredPosture};
 use rustix::fs::{open, openat, Mode, OFlags};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::File,
     io::Read,
     net::SocketAddr,
@@ -23,12 +23,33 @@ use std::{
 };
 use tracing_subscriber::filter::LevelFilter;
 
-// BReg and Evidence accept their verified values directly. A second load can
-// retain large temporary allocations and would reopen the reviewed package.
+// A product serves the values verified here. A second load can retain large
+// temporary allocations and would reopen the reviewed package.
 pub(super) enum Member {
     Register(Box<registry_breg::startup::StartupInputs>),
+    Casework(Box<registry_casework::StartupInputs>),
+    Coordinator(Box<registry_coordinator::service::StartupInputs>),
+    Messaging(Box<registry_messaging::runtime::StartupInputs>),
     Evidence(Box<registry_evidence::bundle::DeploymentInputs>),
-    FromPath(PathBuf),
+    Scheduling(Box<registry_scheduling::runtime::StartupInputs>),
+    Documents(Box<registry_documents::runtime::StartupInputs>),
+    Discovery(Box<registry_discovery::StartupInputs>),
+    Adapter(Box<registry_adapter::serve::StartupInputs>),
+}
+
+/// Where a product writes its audit entries.
+pub(super) enum Audit {
+    File(PathBuf),
+    Stdout,
+    /// Discovery serves public metadata and keeps no journal.
+    Absent,
+}
+
+/// The products' settings hold a path exactly when the destination is a file.
+impl From<Option<PathBuf>> for Audit {
+    fn from(path: Option<PathBuf>) -> Self {
+        path.map_or(Self::Stdout, Self::File)
+    }
 }
 
 /// What one product's own loader accepted. Placement reads the decoded
@@ -37,25 +58,55 @@ pub(super) struct Verified {
     pub package: String,
     /// The API listener, then the metrics listener if there is one.
     pub listeners: Vec<SocketAddr>,
-    /// The audit file, or none for standard output.
-    pub audit: Option<PathBuf>,
-    /// The longest the product takes to end after a stop request.
-    pub stop_within: Duration,
+    pub audit: Audit,
+    /// How long the host waits for the product after a stop request. Without a
+    /// limit it waits until the product has ended.
+    pub stop_within: Option<Duration>,
     /// The level the product's own server would log at.
     pub log_level: LevelFilter,
     pub member: Member,
 }
 
-/// The value of a product's log level variable, if it is set.
+/// The value of a product's log level variable, if it is set. One that is not
+/// Unicode is still set, and no product knows it as a level.
 fn log_variable(name: &str) -> Option<String> {
-    std::env::var(name).ok()
+    std::env::var_os(name).map(as_text)
 }
 
-/// The drain Casework grants its requests and workers.
+fn as_text(value: std::ffi::OsString) -> String {
+    value.to_string_lossy().into_owned()
+}
+
+/// Evidence's own server also takes filter directives.
+fn evidence_log_level(value: Option<&str>) -> Result<LevelFilter, String> {
+    match value {
+        None | Some("info") => Ok(LevelFilter::INFO),
+        Some("warn") => Ok(LevelFilter::WARN),
+        Some("error") => Ok(LevelFilter::ERROR),
+        _ => Err(
+            "EVIDENCE_LOG must be one of error, warn, info. This host refuses other levels and \
+             filter directives, because they can raise tracing until the log holds the contents \
+             of requests"
+                .to_owned(),
+        ),
+    }
+}
+
+/// Casework's own limit on its requests and workers.
 const CASEWORK_STOP: Duration = Duration::from_secs(30);
-/// Messaging finishes the sends in flight: at most sixty seconds for one
-/// attempt, then its overrun and the record of its outcome.
+/// This host's choice. Messaging limits one attempt to send to sixty seconds
+/// and an overrun of one, and the rest is for the record of its outcome. It sets
+/// no limit on its requests, its sweeps or the stop as a whole.
 const MESSAGING_STOP: Duration = Duration::from_secs(65);
+/// This host's choice. Scheduling lets a request in flight finish and sets no
+/// limit on it. The database ends one statement after thirty seconds, unless its
+/// runtime file says otherwise, but a request may need several.
+const SCHEDULING_STOP: Duration = Duration::from_secs(35);
+/// This host's choice. The Adapter does the same. It ends every exchange with
+/// its source at its own deadline, and five seconds are for it to journal and
+/// answer the request. Nothing in the Adapter limits those.
+const ADAPTER_STOP: Duration =
+    registry_adapter::engine::route::EXCHANGE_DEADLINE.saturating_add(Duration::from_secs(5));
 
 /// Load one product as its own server does, under the declared posture, and
 /// match its package to the project. A refusal is the product's own text.
@@ -82,10 +133,10 @@ pub(super) fn verify(
                     .chain(config.metrics_listener().map(|metrics| metrics.bind()))
                     .collect(),
                 audit: match config.audit().destination() {
-                    AuditDestination::File(file) => Some(file.path().to_owned()),
-                    AuditDestination::Stdout | AuditDestination::Stderr => None,
+                    AuditDestination::File(file) => Audit::File(file.path().to_owned()),
+                    AuditDestination::Stdout | AuditDestination::Stderr => Audit::Stdout,
                 },
-                stop_within: config.operational_timeouts().shutdown_grace,
+                stop_within: Some(config.operational_timeouts().shutdown_grace),
                 log_level: select_operational_log_level(
                     log_variable("BREG_LOG").as_deref(),
                     config.log_level().as_str(),
@@ -95,32 +146,16 @@ pub(super) fn verify(
             })
         }
         "casework" => {
-            use registry_casework::{startup_report, RuntimeConfigError, RuntimeError};
-            let refused = |error: RuntimeConfigError| {
-                refusal::casework(&match startup_report(runtime, &error, posture) {
-                    Some(report) => RuntimeError::ConfigurationRefused(report),
-                    None => RuntimeError::Config(error),
-                })
-            };
-            let config = registry_casework::RuntimeConfig::load(runtime, posture)
-                .map_err(refused)?
-                .config;
-            let package = config.load_package().map_err(refused)?;
+            let inputs = registry_casework::StartupInputs::load(runtime, posture)
+                .map_err(|error| refusal::casework(&error))?;
+            let (config, package) = (inputs.config(), inputs.package());
             let verified =
                 registry_casework::verify_casework_package(&config.package, package.project())
                     .map_err(|error| error.to_string())?;
             // The native loader closes the file set over policy, display schemas
             // and context exports. REVISION belongs to packaging, not authoring.
             if package.digest() != verified.digest()
-                || !verified
-                    .files()
-                    .filter(|path| !registry_platform_config::package::is_envelope_file(path))
-                    .all(|path| {
-                        let limit = registry_casework::package_limits().max_file_bytes;
-                        read_asset(project, path, limit).is_some_and(|bytes| {
-                            verified.file_digest(path) == Some(sha256_uri(&bytes))
-                        })
-                    })
+                || !files_match(project, &verified, &registry_casework::package_limits())
             {
                 return Err(differs());
             }
@@ -130,32 +165,24 @@ pub(super) fn verify(
                     .chain(
                         config
                             .metrics_listener
+                            .as_ref()
                             .map(|metrics| metrics.bind.socket_addr()),
                     )
                     .collect(),
-                audit: config.audit.path,
-                stop_within: CASEWORK_STOP,
+                audit: config.audit.path.clone().into(),
+                stop_within: Some(CASEWORK_STOP),
                 log_level: registry_casework::operational_log_level(
                     log_variable("CASEWORK_LOG").as_deref(),
                 )
                 .map_err(|error| refusal::casework(&error))?,
-                member: Member::FromPath(runtime.to_owned()),
+                member: Member::Casework(Box::new(inputs)),
             })
         }
         "messaging" => {
-            use registry_messaging::{
-                config::{startup_report, RuntimeConfig, RuntimeConfigError},
-                runtime::{operational_log_level, RuntimeError},
-            };
-            let refused = |error: RuntimeConfigError| {
-                refusal::messaging(match startup_report(runtime, &error, posture) {
-                    Some(report) => RuntimeError::ConfigurationRefused(report),
-                    None => RuntimeError::Config(error),
-                })
-            };
-            let config = RuntimeConfig::load(runtime, posture).map_err(refused)?;
-            let prepared = config.load_package().map_err(refused)?;
-            if !messaging_matches(project, &prepared) {
+            use registry_messaging::runtime::{operational_log_level, StartupInputs};
+            let inputs = StartupInputs::load(runtime, posture).map_err(refusal::messaging)?;
+            let (config, prepared) = (inputs.config(), inputs.package());
+            if !messaging_matches(project, prepared) {
                 return Err(differs());
             }
             Ok(Verified {
@@ -164,14 +191,15 @@ pub(super) fn verify(
                     .chain(
                         config
                             .metrics_listener
+                            .as_ref()
                             .map(|metrics| metrics.bind.socket_addr()),
                     )
                     .collect(),
-                audit: config.audit.path,
-                stop_within: MESSAGING_STOP,
+                audit: config.audit.path.clone().into(),
+                stop_within: Some(MESSAGING_STOP),
                 log_level: operational_log_level(log_variable("MESSAGING_LOG").as_deref())
                     .map_err(refusal::messaging)?,
-                member: Member::FromPath(runtime.to_owned()),
+                member: Member::Messaging(Box::new(inputs)),
             })
         }
         "evidence" => {
@@ -185,7 +213,7 @@ pub(super) fn verify(
                 return Err(refused.to_owned());
             }
             let inputs = registry_evidence::bundle::DeploymentInputs::load(runtime, posture)
-                .map_err(|error| error.to_string())?;
+                .map_err(refusal::evidence_inputs)?;
             let bundle = inputs.bundle();
             evidence_matches(project, bundle).ok_or_else(differs)?;
             let config = &inputs.runtime().config;
@@ -199,23 +227,254 @@ pub(super) fn verify(
                             .map(|metrics| metrics.bind.socket_addr()),
                     )
                     .collect(),
-                audit: config.audit.path.as_ref().map(PathBuf::from),
-                // A target for Evidence, which lets an admitted evaluation
-                // finish and be audited however long it takes.
-                stop_within: Duration::from_millis(
-                    config.listener.shutdown_grace_milliseconds.get(),
-                ),
-                log_level: match log_variable("EVIDENCE_LOG").as_deref() {
-                    None | Some("info") => LevelFilter::INFO,
-                    Some("warn") => LevelFilter::WARN,
-                    Some("error") => LevelFilter::ERROR,
-                    _ => return Err("EVIDENCE_LOG must be one of error, warn, info.".to_owned()),
-                },
+                audit: config.audit.path.as_ref().map(PathBuf::from).into(),
+                // Its grace is a target. It waits for the evaluations it
+                // admitted, to sign and audit them, and also for open
+                // connections and for its own initialization. The service
+                // manager's timeout is the final limit.
+                stop_within: None,
+                log_level: evidence_log_level(log_variable("EVIDENCE_LOG").as_deref())?,
                 member: Member::Evidence(Box::new(inputs)),
+            })
+        }
+        "scheduling" => {
+            use registry_scheduling::{
+                config::{package_limits, verify_scheduling_package},
+                runtime::StartupInputs,
+            };
+            let inputs = StartupInputs::load(runtime, posture)
+                .map_err(|error| refusal::scheduling(&error))?;
+            let config = inputs.config();
+            let verified = verify_scheduling_package(&config.package)
+                .map_err(|error| refusal::scheduling(&error.into()))?;
+            if inputs.package_digest() != verified.digest()
+                || !files_match(project, &verified, &package_limits())
+            {
+                return Err(differs());
+            }
+            Ok(Verified {
+                package: inputs.package_digest().to_owned(),
+                listeners: std::iter::once(config.listener.bind.socket_addr())
+                    .chain(
+                        config
+                            .metrics_listener
+                            .as_ref()
+                            .map(|metrics| metrics.bind.socket_addr()),
+                    )
+                    .collect(),
+                audit: config.audit.path.clone().into(),
+                stop_within: Some(SCHEDULING_STOP),
+                // Its own server reads RUST_LOG, which is not a product's own.
+                log_level: LevelFilter::INFO,
+                member: Member::Scheduling(Box::new(inputs)),
+            })
+        }
+        "documents" => {
+            use registry_documents::{
+                package::{package_limits, PACKAGE_COMMAND},
+                runtime::{operational_log_level, StartupInputs},
+                transfer::TransferDeadline,
+            };
+            let inputs =
+                StartupInputs::load(runtime, posture).map_err(|error| error.to_string())?;
+            let (config, loaded) = (inputs.config(), inputs.package());
+            let verified = config
+                .package
+                .verify_package(&package_limits(), PACKAGE_COMMAND)
+                .map_err(|error| error.naming_root_as("package.root").to_string())?;
+            if loaded.digest != verified.digest()
+                || !files_match(project, &verified, &package_limits())
+            {
+                return Err(differs());
+            }
+            Ok(Verified {
+                package: loaded.digest.clone(),
+                listeners: std::iter::once(config.listener.bind.socket_addr())
+                    .chain(
+                        config
+                            .metrics_listener
+                            .as_ref()
+                            .map(|metrics| metrics.bind.socket_addr()),
+                    )
+                    .collect(),
+                audit: config.audit.path.clone().into(),
+                // This host's choice: the product's own deadline for the
+                // transfer of the largest document the storage accepts. The
+                // product limits no other request or worker.
+                stop_within: Some(
+                    TransferDeadline::new(&config.transfers)
+                        .for_length(config.storage.maximum_document_bytes()),
+                ),
+                log_level: operational_log_level(log_variable("DOCUMENTS_LOG").as_deref())
+                    .map_err(|error| error.to_string())?,
+                member: Member::Documents(Box::new(inputs)),
+            })
+        }
+        "discovery" => {
+            use registry_discovery::{LogLevel, StartupInputs};
+            let inputs =
+                StartupInputs::load(runtime, posture).map_err(|error| error.to_string())?;
+            let config = inputs.config();
+            discovery_matches(project, inputs.index()).ok_or_else(differs)?;
+            Ok(Verified {
+                package: inputs.package_digest().to_owned(),
+                listeners: vec![config.listener.bind.socket_addr()],
+                audit: Audit::Absent,
+                stop_within: Some(config.limits.shutdown_grace()),
+                log_level: match config.log_level {
+                    LogLevel::Error => LevelFilter::ERROR,
+                    LogLevel::Warn => LevelFilter::WARN,
+                    LogLevel::Info => LevelFilter::INFO,
+                },
+                member: Member::Discovery(Box::new(inputs)),
+            })
+        }
+        // The Adapter has no package. It serves the declared project itself,
+        // with the profile and the pack that stand beside it.
+        "adapter" => {
+            use registry_adapter_core::{database_use, serves_write, DatabaseUse, StateNeeds};
+            let inputs =
+                registry_adapter::serve::StartupInputs::load(project, None, None, runtime, posture)
+                    .map_err(|error| error.to_string())?;
+            let loaded = inputs.loaded();
+            let served = loaded.served.iter().map(|served| served.operation.as_str());
+            let needs = StateNeeds {
+                serves_write: serves_write(&loaded.profile, served),
+                hosts_payments: false,
+            };
+            let config = &loaded.runtime;
+            if matches!(
+                database_use(config.database.as_ref(), needs),
+                Ok(DatabaseUse::DeclaredUnused)
+            ) {
+                return Err(PAYMENTS_ELSEWHERE.to_owned());
+            }
+            Ok(Verified {
+                package: loaded.deployment.clone(),
+                listeners: std::iter::once(config.listener.bind.socket_addr())
+                    .chain(
+                        config
+                            .metrics_listener
+                            .as_ref()
+                            .map(|metrics| metrics.bind.socket_addr()),
+                    )
+                    .collect(),
+                audit: config.audit.path.clone().into(),
+                stop_within: Some(ADAPTER_STOP),
+                log_level: LevelFilter::INFO,
+                member: Member::Adapter(Box::new(inputs)),
             })
         }
         _ => Err("unsupported product".to_owned()),
     }
+}
+
+/// A runtime file cannot name payments. A database that no served operation
+/// uses is how one shows that it was written for a payment host.
+const PAYMENTS_ELSEWHERE: &str = "its runtime.yaml declares a database that only payments would \
+     use, and this host serves no payments. Run `adapter serve --payments-config` as a process of \
+     its own, or remove the database block to serve the record facade here";
+
+/// Whether the package holds the project's own files, byte for byte. REVISION
+/// and the digest list belong to packaging, not authoring.
+fn files_match(
+    project: &Path,
+    verified: &registry_platform_config::package::VerifiedPackage,
+    limits: &registry_platform_config::package::PackageLimits,
+) -> bool {
+    verified
+        .files()
+        .filter(|path| !registry_platform_config::package::is_envelope_file(path))
+        .all(|path| {
+            read_asset(project, path, limits.max_file_bytes)
+                .is_some_and(|bytes| verified.file_digest(path) == Some(sha256_uri(&bytes)))
+        })
+}
+
+/// Whether the index was built from the project's enabled origins and all of
+/// its mappings. What the origins published when it was built is not in the
+/// project, so the package digest alone covers that.
+fn discovery_matches(project: &Path, index: &registry_discovery::DiscoveryIndex) -> Option<()> {
+    use registry_discovery::OriginKind;
+    use registry_platform_yaml::{Reader, MAXIMUM_DOCUMENT_BYTES};
+
+    let read = |path: &str| {
+        let bytes = read_asset(project, path, MAXIMUM_DOCUMENT_BYTES as u64)?;
+        Some(Reader::new(path).scan(&bytes).ok()??.to_json_value())
+    };
+    let mut origins = BTreeMap::new();
+    for (id, origin) in read("origins.yaml")?["origins"].as_object()? {
+        if origin["enabled"] == false {
+            continue;
+        }
+        let kind = match origin["profile"].as_str()? {
+            "registry-discovery-v1" => OriginKind::Evidence,
+            "dcat-jsonld" => OriginKind::Dcat,
+            "dsp-2025-1" => OriginKind::Dsp,
+            _ => return None,
+        };
+        origins.insert(
+            id.clone(),
+            (origin["catalogUrl"].as_str()?.to_owned(), kind),
+        );
+    }
+    let indexed = index
+        .origins
+        .iter()
+        .map(|origin| {
+            let from = (origin.catalog_url.clone(), origin.effective_kind());
+            (origin.origin_id.clone(), from)
+        })
+        .collect::<BTreeMap<_, _>>();
+    if origins != indexed {
+        return None;
+    }
+
+    let mut mappings = BTreeMap::new();
+    for entry in std::fs::read_dir(project.join("mappings")).ok()? {
+        let name = entry.ok()?.file_name().into_string().ok()?;
+        let mapping = read(&format!("mappings/{name}"))?;
+        let mut alternatives = BTreeMap::new();
+        for alternative in mapping["alternatives"].as_array()? {
+            let types = alternative["evidenceTypeIds"].as_array()?.iter();
+            alternatives.insert(
+                alternative["evidenceTypeListId"].as_str()?.to_owned(),
+                types
+                    .map(|id| id.as_str().map(str::to_owned))
+                    .collect::<Option<BTreeSet<_>>>()?,
+            );
+        }
+        let text = |key: &str| mapping[key].as_str().map(str::to_owned);
+        mappings.insert(
+            text("mappingId")?,
+            (
+                text("mappingAuthorityId")?,
+                text("requirementId")?,
+                text("jurisdiction"),
+                alternatives,
+            ),
+        );
+    }
+    let compiled = index
+        .mappings
+        .iter()
+        .map(|mapping| {
+            let alternatives = mapping.alternatives.iter().map(|alternative| {
+                let types = alternative.evidence_type_ids.iter().cloned().collect();
+                (alternative.evidence_type_list_id.clone(), types)
+            });
+            (
+                mapping.mapping_id.clone(),
+                (
+                    mapping.mapping_authority_id.clone(),
+                    mapping.requirement_id.clone(),
+                    mapping.jurisdiction.clone(),
+                    alternatives.collect(),
+                ),
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+    (mappings == compiled).then_some(())
 }
 
 fn messaging_matches(
@@ -446,5 +705,824 @@ mod tests {
             verify("unknown", Path::new("."), Path::new("."), posture).err(),
             Some("unsupported product".to_owned())
         );
+    }
+
+    /// One deployment prepared from files of the repository: the declared
+    /// project, and a runtime file beside the package its product serves.
+    struct Prepared {
+        _root: tempfile::TempDir,
+        project: PathBuf,
+        runtime: PathBuf,
+    }
+
+    fn copy(from: &Path, to: &Path) {
+        if from.is_dir() {
+            std::fs::create_dir_all(to).unwrap();
+            for entry in std::fs::read_dir(from).unwrap() {
+                let name = entry.unwrap().file_name();
+                copy(&from.join(&name), &to.join(&name));
+            }
+        } else {
+            std::fs::write(to, std::fs::read(from).unwrap()).unwrap();
+        }
+    }
+
+    fn product_file(path: &str) -> String {
+        let products = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../products");
+        std::fs::read_to_string(products.join(path)).unwrap()
+    }
+
+    /// The same runtime file with a database setting for development only.
+    fn plaintext_database(runtime: &str) -> String {
+        let changed = runtime
+            .replace("  caBundleRef: secret:file/postgres-root.pem\n", "")
+            .replace(
+                "\ndatabase:\n",
+                "\ndatabase:\n  transport: private-network-plaintext\n",
+            );
+        assert!(changed.contains("private-network-plaintext"));
+        changed
+    }
+
+    impl Prepared {
+        /// Copy `project` and the `runtime` template, with the package root
+        /// moved from `/srv` to a directory the test may write.
+        fn new(project: &str, runtime: &str) -> Self {
+            Self::with_runtime(project, &product_file(runtime))
+        }
+
+        fn with_runtime(project: &str, runtime: &str) -> Self {
+            use std::os::unix::fs::PermissionsExt;
+            let products = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../products");
+            let root = tempfile::tempdir().unwrap();
+            std::fs::set_permissions(root.path(), PermissionsExt::from_mode(0o700)).unwrap();
+            let directory = root.path().canonicalize().unwrap();
+            copy(&products.join(project), &directory.join("project"));
+            let package = format!("root: {}", directory.join("package").display());
+            let text = runtime
+                .lines()
+                .map(|line| match line.split_once("root: /srv/") {
+                    Some((indent, _)) => format!("{indent}{package}\n"),
+                    None => format!("{line}\n"),
+                })
+                .collect::<String>();
+            let path = directory.join("runtime.yaml");
+            std::fs::write(&path, text).unwrap();
+            std::fs::set_permissions(&path, PermissionsExt::from_mode(0o600)).unwrap();
+            Self {
+                project: directory.join("project"),
+                runtime: path,
+                _root: root,
+            }
+        }
+
+        fn package(&self, file: &str, limits: &registry_platform_config::package::PackageLimits) {
+            let bytes = std::fs::read(self.project.join(file)).unwrap();
+            registry_platform_config::package::write_package(
+                &self.runtime.with_file_name("package"),
+                &BTreeMap::from([(file.to_owned(), bytes)]),
+                None,
+                limits,
+                "test",
+            )
+            .unwrap();
+        }
+
+        fn verify(&self, product: &'static str) -> Result<Verified, String> {
+            self.verify_as(product, "development")
+        }
+
+        fn verify_as(&self, product: &'static str, posture: &str) -> Result<Verified, String> {
+            let posture = registry_platform_config::declared_from(Some(posture), None).unwrap();
+            if product == "coordinator" {
+                let workflows = std::slice::from_ref(&self.project);
+                return crate::verify_coordinator(&self.runtime, workflows, posture);
+            }
+            verify(product, &self.project, &self.runtime, posture)
+        }
+
+        fn placement(&self, product: &'static str) -> crate::Placement {
+            let project = BTreeMap::from([("one".to_owned(), self.project.clone())]);
+            crate::Placement {
+                runtimes: BTreeMap::from([(product, self.runtime.clone())]),
+                projects: BTreeMap::from([(product, project)]),
+                workflows: vec![self.project.clone()],
+                ..Default::default()
+            }
+        }
+
+        fn append_to_runtime(&self, more: &str) {
+            let text = std::fs::read_to_string(&self.runtime).unwrap();
+            std::fs::write(&self.runtime, text + more).unwrap();
+        }
+
+        fn edit_runtime(&self, from: &str, to: &str) {
+            let text = std::fs::read_to_string(&self.runtime).unwrap();
+            assert!(text.contains(from), "the runtime file has no {from}");
+            std::fs::write(&self.runtime, text.replace(from, to)).unwrap();
+        }
+
+        /// Move the secret files from `declared` to an empty directory.
+        fn create_secret_root(&self, declared: &str) {
+            use std::os::unix::fs::PermissionsExt;
+            let secrets = self.runtime.with_file_name("secrets");
+            std::fs::create_dir(&secrets).unwrap();
+            std::fs::set_permissions(&secrets, PermissionsExt::from_mode(0o700)).unwrap();
+            self.edit_runtime(declared, secrets.to_str().unwrap());
+        }
+
+        fn edit(&self, file: &str, from: &str, to: &str) {
+            let path = self.project.join(file);
+            let text = std::fs::read_to_string(&path).unwrap();
+            assert!(text.contains(from), "{file} has no {from}");
+            std::fs::write(path, text.replacen(from, to, 1)).unwrap();
+        }
+    }
+
+    const DIFFERS: &str = "package differs from service.yaml project";
+
+    fn ports(verified: &Verified) -> Vec<u16> {
+        verified.listeners.iter().map(SocketAddr::port).collect()
+    }
+
+    #[test]
+    fn scheduling_serves_only_the_declared_policy() {
+        let example = "scheduling/examples/standalone-exact-time";
+        let prepared = Prepared::new(example, &format!("{example}/runtime.example.yaml"));
+        prepared.package(
+            "scheduling.yaml",
+            &registry_scheduling::config::package_limits(),
+        );
+        let verified = prepared.verify("scheduling").unwrap();
+        assert_eq!(ports(&verified), [8105, 9105]);
+        assert!(matches!(&verified.audit, Audit::File(path)
+            if path == Path::new("/var/lib/registry-scheduling/audit.ndjson")));
+        assert_eq!(verified.stop_within, Some(Duration::from_secs(35)));
+        // A comment changes no meaning, and still was not reviewed.
+        prepared.edit("scheduling.yaml", "\n", "\n# changed\n");
+        assert_eq!(prepared.verify("scheduling").err().unwrap(), DIFFERS);
+    }
+
+    #[test]
+    fn documents_serves_only_the_declared_policies_and_waits_for_its_transfers() {
+        let example = "documents/examples/starter";
+        let prepared = Prepared::new(example, &format!("{example}/runtime.example.yaml"));
+        prepared.package(
+            "documents.yaml",
+            &registry_documents::package::package_limits(),
+        );
+        let verified = prepared.verify("documents").unwrap();
+        assert_eq!(ports(&verified), [8116, 9116]);
+        assert!(matches!(verified.audit, Audit::File(_)));
+        assert_eq!(verified.stop_within, Some(Duration::from_secs(60 + 16 * 8)));
+        prepared.edit("documents.yaml", "\n", "\n# changed\n");
+        assert_eq!(prepared.verify("documents").err().unwrap(), DIFFERS);
+    }
+
+    const DISCOVERY_MAPPING: &str = "mappingId: urn:example:mapping\n\
+         mappingAuthorityId: urn:example:authority\nrequirementId: urn:example:requirement\n\
+         jurisdiction: urn:example:jurisdiction\nalternatives:\n  \
+         - evidenceTypeListId: urn:example:list\n    \
+         evidenceTypeIds:\n      - urn:example:evidence-type\n";
+
+    fn discovery(bind: &str) -> Prepared {
+        let fixture = "discovery/fixtures/project";
+        let runtime =
+            product_file(&format!("{fixture}/runtime.yaml")).replace("127.0.0.1:8080", bind);
+        assert!(runtime.contains(bind));
+        let prepared = Prepared::with_runtime(fixture, &runtime);
+        prepared.package(
+            "discovery-index.json",
+            &registry_discovery::package_limits(),
+        );
+        // What the checked-in index was built from.
+        std::fs::write(
+            prepared.project.join("origins.yaml"),
+            "origins:\n  origin-a:\n    catalogUrl: https://provider.example/catalog.jsonld\n    \
+             profile: registry-discovery-v1\n  off:\n    catalogUrl: https://off.example/c\n    \
+             profile: dcat-jsonld\n    enabled: false\n",
+        )
+        .unwrap();
+        let mapping = "mappings/adult-status.yaml";
+        std::fs::write(prepared.project.join(mapping), DISCOVERY_MAPPING).unwrap();
+        prepared
+    }
+
+    #[test]
+    fn discovery_serves_only_an_index_of_the_declared_origins_and_mappings() {
+        let prepared = discovery("127.0.0.1:8080");
+        let mapping = "mappings/adult-status.yaml";
+        let verified = prepared.verify("discovery").unwrap();
+        assert_eq!(ports(&verified), [8080]);
+        assert!(matches!(verified.audit, Audit::Absent));
+        assert_eq!(verified.stop_within, Some(Duration::from_secs(10)));
+        for (file, from, to) in [
+            (
+                "origins.yaml",
+                "catalogUrl: https://",
+                "catalogUrl: https://other.",
+            ),
+            ("origins.yaml", "registry-discovery-v1", "dcat-jsonld"),
+            (mapping, "requirementId: ", "requirementId: urn:other:"),
+            (mapping, "      - ", "      - urn:other:"),
+        ] {
+            let original = std::fs::read(prepared.project.join(file)).unwrap();
+            prepared.edit(file, from, to);
+            let refusal = prepared.verify("discovery").err();
+            assert_eq!(refusal.as_deref(), Some(DIFFERS), "{to}");
+            std::fs::write(prepared.project.join(file), original).unwrap();
+        }
+        assert!(prepared.verify("discovery").is_ok());
+        std::fs::remove_file(prepared.project.join(mapping)).unwrap();
+        assert_eq!(prepared.verify("discovery").err().unwrap(), DIFFERS);
+    }
+
+    const UNUSED_DATABASE: &str = "database:\n  runtimeUrlRef: secret:file/runtime-url\n  \
+         migrationUrlRef: secret:file/migration-url\n";
+
+    fn adapter() -> Prepared {
+        let example = "adapter/examples/opencrvs-events";
+        let prepared = Prepared::new(example, &format!("{example}/runtime.example.yaml"));
+        let products = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../products/adapter");
+        copy(&products.join("packs/opencrvs-events"), &prepared.project);
+        copy(
+            &products.join("profiles/breg-records/profile.yaml"),
+            &prepared.project.join("profile.yaml"),
+        );
+        prepared
+    }
+
+    #[test]
+    fn adapter_serves_the_declared_project_and_notices_a_change() {
+        let prepared = adapter();
+        let verified = prepared.verify("adapter").unwrap();
+        assert_eq!(ports(&verified), [8080]);
+        assert!(matches!(verified.audit, Audit::File(_)));
+        assert_eq!(verified.stop_within, Some(Duration::from_secs(65)));
+        prepared.edit("project.yaml", "\n", "\n# changed\n");
+        let changed = prepared.verify("adapter").unwrap();
+        assert_ne!(changed.package, verified.package);
+    }
+
+    #[test]
+    fn a_runtime_prepared_for_payments_is_refused() {
+        let prepared = adapter();
+        prepared.append_to_runtime(UNUSED_DATABASE);
+        let refusal = prepared.verify("adapter").err().unwrap();
+        assert!(
+            refusal.contains("adapter serve --payments-config"),
+            "{refusal}"
+        );
+    }
+
+    /// The policy names one issuer of its own and no context provider.
+    fn casework() -> Prepared {
+        let runtime = product_file("casework/examples/canonical-review/runtime.example.yaml");
+        let (runtime, _) = runtime.split_once("contextProviders:").unwrap();
+        let runtime = runtime.replace(
+            "https://identity.example.test/realms/registry",
+            "https://identity.standalone.example.test",
+        );
+        Prepared::with_runtime(
+            "casework/examples/standalone-decision",
+            &format!("{runtime}contextProviders: {{}}\n"),
+        )
+    }
+
+    #[test]
+    fn casework_serves_only_the_declared_policy() {
+        let prepared = casework();
+        prepared.package("casework.yaml", &registry_casework::package_limits());
+        let verified = prepared.verify("casework").unwrap();
+        assert_eq!(ports(&verified), [8100]);
+        assert!(matches!(verified.member, Member::Casework(_)));
+        prepared.edit("casework.yaml", "\n", "\n# changed\n");
+        assert_eq!(prepared.verify("casework").err().unwrap(), DIFFERS);
+    }
+
+    #[test]
+    fn coordinator_serves_only_the_declared_workflow() {
+        let examples = "coordinator/examples";
+        let runtime = product_file(&format!("{examples}/single-flow-runtime.yaml"))
+            .replace("/opt/registry-coordinator/package", "/srv/package");
+        let prepared = Prepared::with_runtime(&format!("{examples}/delayed-follow-up"), &runtime);
+        let digest = registry_coordinator::deployment::package(
+            &prepared.project,
+            &prepared.runtime.with_file_name("package"),
+        )
+        .unwrap();
+        let unset = format!("sha256:{}", "0".repeat(64));
+        let text = std::fs::read_to_string(&prepared.runtime).unwrap();
+        assert!(text.contains(&unset));
+        std::fs::write(&prepared.runtime, text.replace(&unset, &digest)).unwrap();
+        let verified = prepared.verify("coordinator").unwrap();
+        assert_eq!(ports(&verified), [8108]);
+        assert!(matches!(verified.member, Member::Coordinator(_)));
+        prepared.edit(
+            "workflow.yaml",
+            "deadlineSeconds: 2592000",
+            "deadlineSeconds: 2591999",
+        );
+        assert_eq!(
+            prepared.verify("coordinator").err().unwrap(),
+            "workflows differ from service.yaml"
+        );
+        let twice = [prepared.project.clone(), prepared.project.clone()];
+        let posture = registry_platform_config::declared_from(Some("development"), None).unwrap();
+        assert_eq!(
+            crate::verify_coordinator(&prepared.runtime, &twice, posture)
+                .err()
+                .unwrap(),
+            "workflows differ from service.yaml"
+        );
+    }
+
+    /// The authored files of a register, and the package made of them.
+    fn breg_project() -> (
+        [(&'static str, Vec<u8>); 3],
+        registry_breg::package::PreparedPackage,
+    ) {
+        use registry_breg::{
+            compiler::module_digest,
+            contract::parse_module_yaml,
+            package::{
+                prepare_package, PackageBuildRequest, PackageMigrationPlanInput,
+                PackageModuleSource, PackageSourceFile,
+            },
+        };
+        let module = br#"{"apiVersion":"id.registrystack.org/formats/breg/module/v1","kind":"BRegModule","id":"core","version":"1","recordTypes":{"neutral-record":{"primaryDataset":"neutral-registry","route":"neutral-records","mutationMode":"create-only","fields":[{"id":"code","type":"string","maximumLength":8,"classification":"internal"}],"accessProfiles":{"reader":{"principalClaim":"principal","operations":["get","list"],"readableFields":["code"],"requiredScopes":"unrestricted","rowBoundaries":"unrestricted"}}}}}"#;
+        let digest = module_digest(&parse_module_yaml(module).unwrap());
+        let registry = format!(
+            r#"{{"datasets":{{"neutral-registry":{{}}}},"apiVersion":"id.registrystack.org/formats/breg/project/v1","kind":"BRegProject","project":{{"id":"neutral-registry","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://package.example.test"}},"package":{{"sourceRevision":"test"}},"manifestProjection":{{"accessProfile":"reader","classificationCeiling":"internal","catalog":{{"baseUrl":"https://package.example.test","title":"Neutral Registry Catalog","publisher":{{"id":"neutral-registry-authority","name":"Package Test Publisher"}}}},"authorities":[{{"id":"neutral-registry-authority","name":"Package Test Publisher"}}],"publicServices":[{{"id":"neutral-registry-service","title":"Neutral Registry Catalog","competentAuthority":"neutral-registry-authority"}}],"datasets":[{{"id":"neutral-registry","title":"Neutral Registry Dataset","owner":"Package Test Publisher","status":"active"}}],"dataServices":[{{"id":"neutral-registry-data-service","title":"Neutral Registry Catalog","endpointUrl":"https://package.example.test","servesDatasets":["neutral-registry"]}}]}},"modules":{{"core":{{"version":"1","digest":"{digest}"}}}}}}"#
+        );
+        let journeys = "apiVersion: id.registrystack.org/formats/breg/journeys/v1\n\
+             kind: BRegJourneys\njourneys:\n  - id: neutral-record-list\n    steps:\n      \
+             - id: list-neutral-records\n        entity: neutral-record\n        \
+             accessProfile: reader\n        claims: {principal: package-reader}\n        \
+             request: {type: list}\n        \
+             expect: {outcome: success, status: 200, count: 0}\n";
+        let files = [
+            ("registry.yaml", registry.into_bytes()),
+            ("modules/core/module.yaml", module.to_vec()),
+            ("tests/journeys.yaml", journeys.as_bytes().to_vec()),
+        ];
+        let source = |path: &str, bytes: &[u8]| PackageSourceFile {
+            path: path.to_owned(),
+            bytes: bytes.to_vec(),
+        };
+        let package = prepare_package(PackageBuildRequest {
+            from_package_digest: None,
+            compiler_source_revision: "test".to_owned(),
+            schema_fingerprint: format!("sha256:{}", "01".repeat(32)),
+            project: source("source/registry.yaml", &files[0].1),
+            modules: vec![PackageModuleSource {
+                id: "core".to_owned(),
+                path: "source/modules/core/module.yaml".to_owned(),
+                bytes: module.to_vec(),
+                assets: Vec::new(),
+            }],
+            fixture_journeys: source("tests/journeys.yaml", &files[2].1),
+            migration_plan: PackageMigrationPlanInput::InitialCompiledDdl,
+        })
+        .unwrap();
+        (files, package)
+    }
+
+    fn write_all(root: &Path, files: &[(&str, Vec<u8>)]) {
+        for (path, bytes) in files {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        }
+    }
+
+    #[test]
+    fn breg_requires_every_captured_input_of_the_declared_project() {
+        let (files, package) = breg_project();
+        let project = tempfile::tempdir().unwrap();
+        write_all(project.path(), &files);
+        assert!(breg_matches(project.path(), package.manifest()));
+        for (path, bytes) in &files {
+            let changed = [&bytes[..], b"\n"].concat();
+            std::fs::write(project.path().join(path), changed).unwrap();
+            assert!(!breg_matches(project.path(), package.manifest()), "{path}");
+            std::fs::write(project.path().join(path), bytes).unwrap();
+        }
+        assert!(breg_matches(project.path(), package.manifest()));
+    }
+
+    /// The loader takes only files that nobody can write.
+    fn set_modes(path: &Path, directory: u32, file: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = if path.is_dir() { directory } else { file };
+        std::fs::set_permissions(path, PermissionsExt::from_mode(mode | 0o700)).unwrap();
+        if path.is_dir() {
+            for entry in std::fs::read_dir(path).unwrap() {
+                set_modes(&entry.unwrap().path(), directory, file);
+            }
+        }
+        std::fs::set_permissions(path, PermissionsExt::from_mode(mode)).unwrap();
+    }
+
+    /// An authored project and the bundle that `evidencectl package` made of it.
+    fn evidence() -> Prepared {
+        let deployment =
+            "evidence/reference/request-adapter/deployment-projects/public-check-evidence";
+        let runtime = product_file(&format!("{deployment}/runtime.yaml"))
+            .replace("/etc/registry-evidence/bundle", "/srv/package");
+        let prepared = Prepared::with_runtime("evidence/examples/public-check", &runtime);
+        let products = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../products");
+        let package = prepared.runtime.with_file_name("package");
+        copy(&products.join(deployment).join("bundle"), &package);
+        set_modes(&package, 0o555, 0o444);
+        set_modes(&prepared.runtime, 0o555, 0o444);
+        prepared
+    }
+
+    #[test]
+    fn evidence_requires_the_declared_definitions_and_functions() {
+        let prepared = evidence();
+        let package = prepared.runtime.with_file_name("package");
+        let bundle = Bundle::load(&package).unwrap();
+        // So that the temporary directory can be removed.
+        set_modes(&package, 0o755, 0o644);
+        assert!(evidence_matches(&prepared.project, &bundle).is_some());
+        for (file, from, to) in [
+            (
+                "evidence.yaml",
+                "validitySeconds: 300",
+                "validitySeconds: 301",
+            ),
+            (
+                "functions/derive-certificate-check.rhai",
+                "fn derive(",
+                "// changed\nfn derive(",
+            ),
+            ("fixtures/certificate-status.yaml", "\n", "\n# changed\n"),
+        ] {
+            let original = std::fs::read(prepared.project.join(file)).unwrap();
+            prepared.edit(file, from, to);
+            assert!(
+                evidence_matches(&prepared.project, &bundle).is_none(),
+                "{file}"
+            );
+            std::fs::write(prepared.project.join(file), original).unwrap();
+        }
+    }
+
+    #[test]
+    fn production_refuses_a_development_setting_of_every_product() {
+        let database = "platform.posture.database-private-plaintext";
+        let example = |project: &str, runtime: &str| {
+            Prepared::with_runtime(project, &plaintext_database(&product_file(runtime)))
+        };
+        let with_adapter_database = adapter();
+        with_adapter_database
+            .append_to_runtime(&plaintext_database(&format!("\n{UNUSED_DATABASE}")));
+        let with_casework_database = casework();
+        let text = std::fs::read_to_string(&with_casework_database.runtime).unwrap();
+        std::fs::write(&with_casework_database.runtime, plaintext_database(&text)).unwrap();
+
+        let discovery = "discovery/fixtures/project";
+        let looped = Prepared::new(discovery, &format!("{discovery}/runtime.yaml"));
+        let path = looped.project.join("discovery-index.json");
+        let mut index = registry_discovery::load_index(&path).unwrap();
+        index.services[0].endpoint_url = "http://127.0.0.1/evidence".to_owned();
+        index.catalog_revision = registry_discovery::catalog_revision(&index.services).unwrap();
+        let bytes = registry_discovery::canonical_index_bytes(&index).unwrap();
+        std::fs::write(&path, bytes).unwrap();
+        looped.package(
+            "discovery-index.json",
+            &registry_discovery::package_limits(),
+        );
+        std::fs::write(
+            looped.project.join("origins.yaml"),
+            "origins:\n  origin-a:\n    catalogUrl: https://provider.example/catalog.jsonld\n    \
+             profile: registry-discovery-v1\n",
+        )
+        .unwrap();
+        std::fs::write(
+            looped.project.join("mappings/adult-status.yaml"),
+            DISCOVERY_MAPPING,
+        )
+        .unwrap();
+
+        let cases = [
+            (
+                "breg",
+                example(
+                    "breg/examples/minimal",
+                    "breg/examples/minimal/runtime.example.yaml",
+                ),
+                database,
+            ),
+            ("casework", with_casework_database, database),
+            (
+                "coordinator",
+                example(
+                    "coordinator/examples/delayed-follow-up",
+                    "coordinator/examples/single-flow-runtime.yaml",
+                ),
+                database,
+            ),
+            (
+                "messaging",
+                example(
+                    "messaging/examples/starter",
+                    "messaging/examples/starter/runtime.example.yaml",
+                ),
+                database,
+            ),
+            ("evidence", evidence(), "evidence.posture.local-assurance"),
+            (
+                "scheduling",
+                example(
+                    "scheduling/examples/standalone-exact-time",
+                    "scheduling/examples/standalone-exact-time/runtime.example.yaml",
+                ),
+                database,
+            ),
+            (
+                "documents",
+                example(
+                    "documents/examples/starter",
+                    "documents/examples/starter/runtime.example.yaml",
+                ),
+                database,
+            ),
+            (
+                "discovery",
+                looped,
+                "discovery.posture.loopback-catalog-url",
+            ),
+            ("adapter", with_adapter_database, database),
+        ];
+        assert_eq!(cases.len(), crate::PRODUCTS.len());
+        for (product, prepared, code) in cases {
+            let production = prepared.verify_as(product, "production").err().unwrap();
+            assert!(production.contains(code), "{product}: {production}");
+            // Development gets past the setting, most to a package that is
+            // not there.
+            let development = prepared.verify(product).err().unwrap_or_default();
+            assert!(!development.contains(code), "{product}: {development}");
+            if product == "evidence" {
+                set_modes(&prepared.runtime.with_file_name("package"), 0o755, 0o644);
+            }
+        }
+    }
+
+    #[test]
+    fn a_restart_takes_another_reviewed_package_and_no_other_runtime_file() {
+        let posture = registry_platform_config::declared_from(Some("development"), None).unwrap();
+        let example = "scheduling/examples/standalone-exact-time";
+        let prepared = Prepared::new(example, &format!("{example}/runtime.example.yaml"));
+        let limits = registry_scheduling::config::package_limits();
+        prepared.package("scheduling.yaml", &limits);
+        let placement = prepared.placement("scheduling");
+        let first = crate::check("scheduling", &placement, posture).unwrap();
+        let again = || {
+            let (runtime, package) = (&first.runtime_digest, &first.verified.package);
+            crate::check_again("scheduling", &placement, posture, runtime, package)
+        };
+        assert!(matches!(again(), Ok(Member::Scheduling(_))));
+
+        prepared.edit("scheduling.yaml", "\n", "\n# changed\n");
+        assert_eq!(again().err().unwrap(), DIFFERS);
+        std::fs::remove_dir_all(prepared.runtime.with_file_name("package")).unwrap();
+        prepared.package("scheduling.yaml", &limits);
+        let Ok(Member::Scheduling(inputs)) = again() else {
+            panic!("a package that matches its project was refused");
+        };
+        // It serves what was verified, not what the first start had.
+        assert_ne!(inputs.package_digest(), first.verified.package);
+
+        prepared.append_to_runtime("# changed\n");
+        let refusal = again().err().unwrap();
+        assert!(
+            refusal.contains("runtime.yaml changed after the host checked it"),
+            "{refusal}"
+        );
+    }
+
+    /// A register whose database secret is not there.
+    fn breg() -> Prepared {
+        let example = "breg/examples/minimal";
+        let runtime = product_file(&format!("{example}/runtime.example.yaml"))
+            .replace("/var/lib/breg/package", "/srv/package")
+            .replace(
+                "secretProviders:\n",
+                "secretProviders:\n  environment: {}\n",
+            )
+            .replace(
+                "secret:file/runtime-database-url",
+                "secret:env/REGISTRY_COMPACT_TEST_ABSENT",
+            );
+        assert!(runtime.contains("REGISTRY_COMPACT_TEST_ABSENT"));
+        let prepared = Prepared::with_runtime(example, &runtime);
+        prepared.create_secret_root("/var/lib/breg/secrets");
+        std::fs::remove_dir_all(&prepared.project).unwrap();
+        let (files, package) = breg_project();
+        write_all(&prepared.project, &files);
+        package
+            .publish_to_directory(&prepared.runtime.with_file_name("package"))
+            .unwrap();
+        prepared
+    }
+
+    /// Evidence whose authority is activated and whose audit key is not there.
+    async fn activated_evidence() -> Prepared {
+        use registry_evidence::{audit::EvidenceAuditLog, authority::AuthorityDocument};
+        let prepared = evidence();
+        let package = prepared.runtime.with_file_name("package");
+        let authority = prepared.runtime.with_file_name("authority");
+        // Its store refuses a directory that a group may write, whatever the
+        // umask of the test is.
+        std::fs::create_dir(&authority).unwrap();
+        set_modes(&authority, 0o700, 0o600);
+        set_modes(&prepared.runtime, 0o755, 0o644);
+        prepared.create_secret_root("/run/secrets/registry-evidence");
+        prepared.edit_runtime(
+            "/var/lib/registry-evidence/authority",
+            authority.to_str().unwrap(),
+        );
+        set_modes(&prepared.runtime, 0o555, 0o444);
+        let document = product_file(
+            "evidence/reference/request-adapter/deployment-projects/public-check-evidence/\
+             compiled-authority.yaml",
+        );
+        let document =
+            AuthorityDocument::parse("compiled-authority.yaml", document.as_bytes()).unwrap();
+        let journal = prepared.runtime.with_file_name("activation.jsonl");
+        let audit = EvidenceAuditLog::initialize(
+            AuditDestination::File(registry_platform_audit::FileDestination::new(journal).unwrap()),
+            vec![7; 32],
+            1,
+            registry_platform_config::Posture::Development,
+        )
+        .await
+        .unwrap();
+        Bundle::load(&package)
+            .unwrap()
+            .activate_target_authority(&authority, "public-check", &document, None, &audit)
+            .await
+            .unwrap();
+        prepared
+    }
+
+    /// A Coordinator that takes its issuer's keys from a secret that is not
+    /// there, so that it asks no issuer.
+    fn coordinator() -> Prepared {
+        let examples = "coordinator/examples";
+        let runtime = product_file(&format!("{examples}/single-flow-runtime.yaml"))
+            .replace("/opt/registry-coordinator/package", "/srv/package")
+            .replace(
+                "type: discovery",
+                "type: static\n          documentRef: secret:file/issuer-jwks.json",
+            );
+        assert!(runtime.contains("issuer-jwks.json"));
+        let prepared = Prepared::with_runtime(&format!("{examples}/delayed-follow-up"), &runtime);
+        let digest = registry_coordinator::deployment::package(
+            &prepared.project,
+            &prepared.runtime.with_file_name("package"),
+        )
+        .unwrap();
+        prepared.edit_runtime(&format!("sha256:{}", "0".repeat(64)), &digest);
+        prepared
+    }
+
+    /// Each of these fails on a secret that is not there, or on a port that is
+    /// taken, which comes after its runtime file and package. Both are gone by
+    /// then.
+    #[tokio::test]
+    async fn a_product_serves_what_was_verified_without_reading_it_again() {
+        let ephemeral = || {
+            let unused = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            unused.local_addr().unwrap()
+        };
+        let scheduling = {
+            let example = "scheduling/examples/standalone-exact-time";
+            let prepared = Prepared::new(example, &format!("{example}/runtime.example.yaml"));
+            let limits = registry_scheduling::config::package_limits();
+            prepared.package("scheduling.yaml", &limits);
+            prepared
+        };
+        let casework = casework();
+        casework.package("casework.yaml", &registry_casework::package_limits());
+        let messaging = {
+            let example = "messaging/examples/starter";
+            let runtime = product_file(&format!("{example}/runtime.example.yaml"))
+                .replace("127.0.0.1:8107", &ephemeral().to_string())
+                .replace("127.0.0.1:9107", &ephemeral().to_string());
+            let prepared = Prepared::with_runtime(example, &runtime);
+            let package = prepared.runtime.with_file_name("package");
+            std::fs::create_dir(&package).unwrap();
+            for part in ["messaging.yaml", "providers", "templates"] {
+                copy(&prepared.project.join(part), &package.join(part));
+            }
+            let limits = Default::default();
+            registry_platform_config::package::write_sum_file(&package, None, &limits, "test")
+                .unwrap();
+            prepared
+        };
+        let documents = {
+            let example = "documents/examples/starter";
+            let prepared = Prepared::new(example, &format!("{example}/runtime.example.yaml"));
+            let limits = registry_documents::package::package_limits();
+            prepared.package("documents.yaml", &limits);
+            prepared
+        };
+        // Discovery needs no secret.
+        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let discovery = discovery(&taken.local_addr().unwrap().to_string());
+        let posture = registry_platform_config::declared_from(Some("development"), None).unwrap();
+        for (product, prepared) in [
+            ("scheduling", scheduling),
+            ("casework", casework),
+            ("messaging", messaging),
+            ("documents", documents),
+            ("discovery", discovery),
+            ("adapter", adapter()),
+            ("breg", breg()),
+            ("evidence", activated_evidence().await),
+            ("coordinator", coordinator()),
+        ] {
+            let placement = std::sync::Arc::new(prepared.placement(product));
+            let mut checked = crate::check(product, &placement, posture).unwrap();
+            // Where the host looks for an answer. No product gets that far.
+            checked.verified.listeners = vec![ephemeral()];
+            // The Adapter serves its project and has no package.
+            let served = match product {
+                "adapter" => prepared.project.clone(),
+                _ => prepared.runtime.with_file_name("package"),
+            };
+            set_modes(&served, 0o755, 0o644);
+            std::fs::remove_dir_all(served).unwrap();
+            std::fs::remove_file(&prepared.runtime).unwrap();
+            let mut member = crate::member(product, checked, placement, posture, 1);
+            let (_stop, stopping) = tokio::sync::watch::channel(false);
+            let first = (member.start)(stopping.clone()).ended.await;
+            let first = first.result.unwrap_err();
+            // Evidence names its runtime file with every refusal, so there the
+            // cause has to be the missing key itself.
+            let expected = match product {
+                "evidence" => first.starts_with("runtime audit initialization failed"),
+                _ => !first.contains("package") && !first.contains("runtime.yaml"),
+            };
+            assert!(expected, "{product}: {first}");
+            // Only a restart verifies again, and finds nothing to verify.
+            let again = (member.start)(stopping).ended.await.result.unwrap_err();
+            assert!(again.contains("runtime.yaml"), "{product}: {again}");
+        }
+    }
+
+    #[test]
+    fn a_restart_refuses_an_adapter_project_that_changed() {
+        let posture = registry_platform_config::declared_from(Some("development"), None).unwrap();
+        let prepared = adapter();
+        let placement = prepared.placement("adapter");
+        let first = crate::check("adapter", &placement, posture).unwrap();
+        prepared.edit("project.yaml", "\n", "\n# changed\n");
+        let (runtime, package) = (&first.runtime_digest, &first.verified.package);
+        let again = crate::check_again("adapter", &placement, posture, runtime, package);
+        assert!(again.err().unwrap().contains("its project changed"));
+    }
+
+    #[test]
+    fn a_rewritten_runtime_file_is_told_apart_even_with_the_same_bytes() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("runtime.yaml");
+        std::fs::write(&path, "same").unwrap();
+        let before = crate::identity(&path).unwrap();
+        assert!(crate::identity(&path).unwrap() == before);
+        // Longer than the clock tick that stamps the file.
+        std::thread::sleep(Duration::from_millis(50));
+        std::fs::write(&path, "same").unwrap();
+        assert!(crate::identity(&path).unwrap() != before);
+    }
+
+    #[test]
+    fn evidence_directives_are_refused_with_the_reason() {
+        for (value, level) in [
+            (None, LevelFilter::INFO),
+            (Some("info"), LevelFilter::INFO),
+            (Some("warn"), LevelFilter::WARN),
+            (Some("error"), LevelFilter::ERROR),
+        ] {
+            assert_eq!(evidence_log_level(value), Ok(level));
+        }
+        for value in ["debug", "info,hyper=trace", ""] {
+            let refusal = evidence_log_level(Some(value)).unwrap_err();
+            assert!(refusal.contains("the contents of requests"), "{refusal}");
+            assert!(refusal.contains("one of error, warn, info"), "{refusal}");
+        }
+    }
+
+    #[test]
+    fn a_level_that_is_not_unicode_is_still_set() {
+        use std::os::unix::ffi::OsStringExt;
+        let level = Some(as_text(std::ffi::OsString::from_vec(b"warn\xff".to_vec())));
+        let refused =
+            registry_breg::startup::select_operational_log_level(level.as_deref(), "info");
+        assert!(refused.is_err());
     }
 }

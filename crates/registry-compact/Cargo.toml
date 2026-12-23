@@ -16,9 +16,13 @@ name = "registry-compact"
 path = "src/main.rs"
 
 [dependencies]
+registry-adapter.workspace = true
+registry-adapter-core.workspace = true
 registry-breg = { workspace = true, default-features = true, features = ["runtime"] }
 registry-casework.workspace = true
 registry-coordinator.workspace = true
+registry-discovery = { workspace = true, features = ["server"] }
+registry-documents.workspace = true
 registry-evidence.workspace = true
 registry-evidence-authoring.workspace = true
 registry-messaging.workspace = true
@@ -26,6 +30,7 @@ registry-platform-audit.workspace = true
 registry-platform-config.workspace = true
 registry-platform-httpsec = { workspace = true, features = ["server"] }
 registry-platform-yaml.workspace = true
+registry-scheduling.workspace = true
 rustix.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["io-util"] }
