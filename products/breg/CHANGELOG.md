@@ -126,9 +126,10 @@
   includes those, so it is an upper bound. `openImportRuns` is new.
   A plan that blocks an import run no longer applies unattended
   (`breg.unattended.open-import-runs-affected`). An edit of the target Record
-  since Submit is never part of the count. The audit entry of the activation
-  records the accepted count and what was blocked. `rstack dev start` accepts the blocks of your development data
-  and prints how many and why.
+  since Submit is never part of the count. The apply report adds
+  `blockedOpenWork`, what the activation did block by reason, and the audit
+  entry of the activation records it with the accepted count. `rstack dev start`
+  accepts the blocks of your development data and prints how many and why.
 - When no access profile can start an Action, a blocked Proposal on it no longer
   names Rebase. Its recovery is `cancel`, or `revise` where Revise still lifts
   the block. Update BReg clients before BReg: earlier clients refuse

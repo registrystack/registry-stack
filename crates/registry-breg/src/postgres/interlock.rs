@@ -36,6 +36,7 @@ use crate::model::{
     CompiledField, CompiledRegistry,
 };
 use crate::mutation::install_mutation_schema;
+use crate::open_work_report::BlockedOpenWork;
 use crate::package::{CompiledRegistryMigrationBaseline, MAX_MIGRATION_STATEMENTS};
 
 use super::{
@@ -2140,7 +2141,7 @@ impl DedicatedApplyConnection {
             &target.activation_id,
         )
         .await?;
-        settled.blocked_proposals = finish_proposal_activation_in(
+        settled.blocked.proposals = finish_proposal_activation_in(
             &transaction,
             registry,
             predecessor,
@@ -2456,7 +2457,7 @@ impl DedicatedApplyConnection {
             &target.activation_id,
         )
         .await?;
-        settled.blocked_proposals = finish_proposal_activation_in(
+        settled.blocked.proposals = finish_proposal_activation_in(
             &transaction,
             registry,
             predecessor,
@@ -3134,9 +3135,7 @@ pub(crate) struct SettledOpenWork {
     /// The entry of every import authority it superseded and every import run
     /// it blocked. The caller appends them once the activation has committed.
     pub(crate) import_entries: Vec<AuditEntry>,
-    /// The Proposals it newly blocked, by detail code.
-    pub(crate) blocked_proposals: BTreeMap<String, u64>,
-    pub(crate) blocked_import_runs: usize,
+    pub(crate) blocked: BlockedOpenWork,
 }
 
 /// Ends the import work the activated registry changed a rule of, in the
@@ -3162,12 +3161,14 @@ async fn settle_import_work_in(
         crate::ingestion_store::block_changed_runs(transaction, registry, &target.package_digest)
             .await
             .map_err(|_| PostgresKernelError::RegistryUnavailable)?;
-    let blocked_import_runs = blocked_runs.len();
+    let blocked = BlockedOpenWork {
+        import_runs: blocked_runs.len(),
+        ..BlockedOpenWork::default()
+    };
     entries.extend(blocked_runs);
     Ok(SettledOpenWork {
         import_entries: entries,
-        blocked_proposals: BTreeMap::new(),
-        blocked_import_runs,
+        blocked,
     })
 }
 

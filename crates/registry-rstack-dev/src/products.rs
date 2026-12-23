@@ -5176,20 +5176,20 @@ fn tool_document(output: &mut fs::File) -> Result<Value> {
 /// The open work one `bregctl apply` report says it blocked, by reason, or
 /// `None` when it blocked nothing.
 fn blocked_open_work(project: &str, applied: &Value) -> Result<Option<Value>> {
+    let settled = &applied["blockedOpenWork"];
     let mut reasons = BTreeMap::<String, u64>::new();
-    for (reason, count) in applied["openProposals"]
-        .as_array()
-        .context("bregctl apply reported no open Proposals")?
-        .iter()
-        .filter_map(|impact| impact["blockedByDetail"].as_object())
-        .flatten()
+    for (reason, count) in settled["proposals"]
+        .as_object()
+        .context("bregctl apply reported no blocked Proposals")?
     {
-        *reasons.entry(reason.clone()).or_default() +=
-            count.as_u64().context("invalid blocked Proposal count")?;
+        reasons.insert(
+            reason.clone(),
+            count.as_u64().context("invalid blocked Proposal count")?,
+        );
     }
-    let runs = applied["openImportRuns"]["blocked"]
+    let runs = settled["importRuns"]
         .as_u64()
-        .context("bregctl apply reported no open import runs")?;
+        .context("bregctl apply reported no blocked import runs")?;
     let blocked = reasons.values().sum::<u64>() + runs;
     Ok((blocked > 0).then(|| {
         json!({
@@ -15019,32 +15019,30 @@ printf '%s' '{"ok":true,"explanation":{"deliveries":[{"destinationId":"declared"
 
     #[test]
     fn a_retained_activation_reports_what_it_blocked_and_why() {
-        let applied = |blocked: Value, runs: u64| {
+        // The counts before the activation are an estimate and not what it blocked.
+        let applied = |proposals: Value, runs: u64| {
             json!({
                 "openProposals": [
-                    {"actionId": "a", "blockedByDetail": blocked},
-                    {"actionId": "b", "blockedByDetail": {"shape-changed": 1}}
+                    {"actionId": "a", "blocked": 0, "blockedByDetail": {}, "mayBeBlocked": 9}
                 ],
-                "openImportRuns": {"continues": 4, "blocked": runs}
+                "openImportRuns": {"continues": 4, "blocked": 0},
+                "blockedOpenWork": {"proposals": proposals, "importRuns": runs}
             })
         };
         assert_eq!(
             blocked_open_work(
                 "breg",
-                &applied(json!({"shape-changed": 2, "field-changed": 1}), 3)
+                &applied(json!({"shape-changed": 3, "target-changed": 1}), 3)
             )
             .unwrap(),
             Some(json!({
                 "project": "breg",
                 "blocked": 7,
-                "proposals": {"field-changed": 1, "shape-changed": 3},
+                "proposals": {"shape-changed": 3, "target-changed": 1},
                 "importRuns": 3
             }))
         );
-        let nothing = json!({
-            "openProposals": [{"actionId": "a", "blockedByDetail": {}}],
-            "openImportRuns": {"continues": 1, "blocked": 0}
-        });
+        let nothing = applied(json!({}), 0);
         assert_eq!(blocked_open_work("breg", &nothing).unwrap(), None);
         // A report without the counts is refused, never read as nothing blocked.
         assert!(blocked_open_work("breg", &json!({"ok": true})).is_err());

@@ -608,7 +608,7 @@ async fn reconcile_under_lock(
     };
     match report.outcome {
         ReconcileOutcome::Completable => {
-            let entry = audit_entry(request, target, ledger, "completed", &report)?;
+            let mut record = audit_record(request, target, ledger, "completed", &report)?;
             let mut attempt = begin_request(audit, request, target, ledger, "completed").await?;
             let transition = connection
                 .activate_verified_package(
@@ -632,7 +632,10 @@ async fn reconcile_under_lock(
                 )
                 .await;
             let import_work = match transition {
-                Ok(settled) => settled.import_entries,
+                Ok(settled) => {
+                    record["blockedOpenWork"] = json!(settled.blocked);
+                    settled.import_entries
+                }
                 Err(error) => {
                     let landed =
                         transition_landed(connection, |snapshot| snapshot.identity == *target)
@@ -650,15 +653,15 @@ async fn reconcile_under_lock(
                         return Err(error.into());
                     }
                     // The completion committed but its answer was lost, and
-                    // with it the records of the import work it ended. Their
-                    // rows still say so.
+                    // with it what it blocked and the records of the import
+                    // work it ended. Their rows still say so.
                     tracing::error!(
                         "the completed activation may have superseded open import authorities and blocked open import runs, and their audit records were lost; `bregctl import-authority list` and `bregctl data runs list` show them"
                     );
                     Vec::new()
                 }
             };
-            append_after_commit(audit, entry).await?;
+            append_after_commit(audit, audit_entry(target, record)).await?;
             audit
                 .append_all(import_work)
                 .await
@@ -666,7 +669,7 @@ async fn reconcile_under_lock(
             report.active_package_digest = Some(target.package_digest.clone());
         }
         ReconcileOutcome::Revertible => {
-            let entry = audit_entry(request, target, ledger, "reverted", &report)?;
+            let record = audit_record(request, target, ledger, "reverted", &report)?;
             let mut attempt = begin_request(audit, request, target, ledger, "reverted").await?;
             let transition = connection
                 .revert_failed_package(
@@ -690,7 +693,7 @@ async fn reconcile_under_lock(
                     return Err(error.into());
                 }
             }
-            append_after_commit(audit, entry).await?;
+            append_after_commit(audit, audit_entry(target, record)).await?;
         }
         ReconcileOutcome::Unresolvable => {
             return Err(ReconcileError::Unresolvable {
@@ -870,18 +873,15 @@ fn request_entry(
 /// Records identities, the plan shape, and counts. The operator's reference is
 /// a keyed hash, and no catalog, package, or record value is written. The
 /// entry is correlated by the target activation it resolves.
-fn audit_entry(
+fn audit_record(
     request: &ReconcileRequest<'_>,
     target: &ExpectedRegistryIdentity,
     ledger: &MigrationLedgerEntry,
     action: &'static str,
     report: &ReconcileReport,
-) -> Result<AuditEntry, ReconcileError> {
+) -> Result<Value, ReconcileError> {
     let operator_reference = operator_reference(request)?;
-    Ok(AuditEntry::response(
-        MIGRATION_RECONCILE_AUDIT_SCHEMA,
-        target.activation_id.clone(),
-        json!({
+    Ok(json!({
             "phase": "terminal",
             "outcome": "committed",
             "operationId": AUDIT_OPERATION_ID,
@@ -896,8 +896,15 @@ fn audit_entry(
             "durableStepProgress": report.durable_step_progress,
             "targetCatalogVerified": report.target_catalog_finding.is_none(),
             "activeCatalogVerified": report.active_catalog_finding.is_none(),
-        }),
-    ))
+    }))
+}
+
+fn audit_entry(target: &ExpectedRegistryIdentity, record: Value) -> AuditEntry {
+    AuditEntry::response(
+        MIGRATION_RECONCILE_AUDIT_SCHEMA,
+        target.activation_id.clone(),
+        record,
+    )
 }
 
 fn operator_reference(request: &ReconcileRequest<'_>) -> Result<String, ReconcileError> {

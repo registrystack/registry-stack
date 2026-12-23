@@ -1304,7 +1304,7 @@ async fn applied_outcomes() -> Outcomes {
 async fn reconcile_completes_an_activation_with_the_carry_rows_and_blocks_of_an_apply() {
     use registry_breg::migration_reconcile::{
         reconcile_failed_migration, ReconcileActiveCatalog, ReconcileAudit, ReconcileOutcome,
-        ReconcileRequest, ReconcileTimeouts,
+        ReconcileRequest, ReconcileTimeouts, MIGRATION_RECONCILE_AUDIT_SCHEMA,
     };
     let expected = applied_outcomes().await;
 
@@ -1428,6 +1428,19 @@ async fn reconcile_completes_an_activation_with_the_carry_rows_and_blocks_of_an_
     assert_eq!(
         reconciled, expected,
         "reconciliation leaves what an apply leaves"
+    );
+    let completed = fixture
+        .database
+        .activation_audit_entries()
+        .into_iter()
+        .filter(|entry| {
+            entry["schema"] == MIGRATION_RECONCILE_AUDIT_SCHEMA && entry["phase"] == "response"
+        })
+        .map(|entry| entry["record"]["blockedOpenWork"].clone())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        completed,
+        [json!({"proposals": {"statement-resubmit": 1}, "importRuns": 0})]
     );
     scenario.fixture.finish().await;
 }
@@ -3280,11 +3293,17 @@ async fn rewrite_blocks_once_accepted(source: &Value, candidate: &Value, continu
     assert_eq!(record_revision(&fixture, &record).await, revision);
     assert_eq!(block(&fixture, carried.id()).await, (None, None));
 
-    let active = registry_breg::migration::apply_verified_package(
+    let applied = registry_breg::migration::apply_verified_package_with_report(
         apply_request(&fixture, &package, &archive).with_accepted_blocks(1),
     )
     .await
     .expect("the accepted count applies");
+    let active = applied.identity;
+    assert_eq!(
+        json!(applied.blocked_open_work),
+        json!({"proposals": {"target-changed": 1}, "importRuns": 0}),
+        "the report says what was blocked, not what might be"
+    );
     assert_eq!(record_revision(&fixture, &record).await, revision + 1);
     assert_blocked(&fixture, carried.id(), "target-changed").await;
     let activation = fixture
