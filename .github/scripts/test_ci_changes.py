@@ -4235,6 +4235,38 @@ class CiChangesTest(unittest.TestCase):
             classify(self.workspace, (".github/workflows/ci.yml",))["typescript_clients"]
         )
 
+    def test_typescript_clients_run_the_whole_compact_launcher_suite(self) -> None:
+        for path in (
+            "prototypes/compact/functions_host.py",
+            "prototypes/compact/functions.test.mjs",
+            "prototypes/compact/uv.lock",
+            "crates/registry-compact-bench/host.rs",
+            "products/messaging/examples/starter/templates/appointment-reminder/1/template.yaml",
+            "products/platform/examples/service-previews/permit-review/service.yaml",
+            "clients/typescript/preview/host.mjs",
+            "deploy/examples/business-registration/host.mjs",
+            "scripts/cargo_runtime_library_path.py",
+        ):
+            with self.subTest(path=path):
+                self.assertTrue(classify(self.workspace, (path,))["typescript_clients"])
+        steps = self.workflow_jobs["typescript-clients"]["steps"]
+        names = [step.get("name") for step in steps]
+        compact = steps[names.index("Test the compact launcher")]
+        self.assertNotIn("if", compact)
+        # The Functions host needs the built client and the reference host dependencies.
+        for earlier in ("Build", "Test the reference host store against PostgreSQL", "Install uv for the compact launcher"):
+            self.assertLess(names.index(earlier), steps.index(compact))
+        logical_lines = compact["run"].splitlines()
+        self.assertEqual([words for line in logical_lines if (words := shlex.split(line, comments=True))], [
+            ["set", "-euo", "pipefail"],
+            ["export", "PATH=/usr/lib/postgresql/16/bin:$PATH"],
+            ["export", "TMPDIR=$RUNNER_TEMP/compact"],
+            ["install", "-d", "-m", "0700", "$TMPDIR"],
+            ["uv", "run", "--frozen", "--project", "prototypes/compact",
+             "python", "-m", "unittest", "discover", "-s", "prototypes/compact"],
+            ["node", "--test", "prototypes/compact/functions.test.mjs"],
+        ])
+
     def test_typescript_clients_run_the_reference_store_against_their_postgres(self) -> None:
         for path in (
             "deploy/examples/business-registration/store.mjs",

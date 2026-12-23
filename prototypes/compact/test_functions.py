@@ -4,18 +4,19 @@ from unittest.mock import patch
 from pathlib import Path
 import os
 
-from run_functions import startup, host_environment
+from functions_host import environment
+from run_functions import startup
 
 
 class FunctionTests(unittest.TestCase):
-    @patch("run_functions.shutil.which", return_value="/runtime/node")
-    def test_function_receives_no_product_or_loader_environment(self, _which):
+    @patch("functions_host.node_executable", return_value=Path("/runtime/node"))
+    def test_function_receives_no_product_or_loader_environment(self, _node):
         with patch.dict(
             os.environ,
             {"NODE_OPTIONS": "unused", "PGHOST": "unused", "RUST_LOG": "unused"},
         ):
             self.assertEqual(
-                host_environment(Path("/scratch")),
+                environment(Path("/scratch")),
                 {"HOME": "/scratch", "TMPDIR": "/scratch", "PATH": "/runtime"},
             )
 

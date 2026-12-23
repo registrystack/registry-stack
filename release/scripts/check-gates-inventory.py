@@ -97,6 +97,14 @@ REQUIRED_GATES: tuple[tuple[str, str], ...] = (
         "run: python3 -m unittest release/scripts/test_glibc_floor.py",
     ),
     (
+        "Compact launcher unit suite",
+        "uv run --frozen --project prototypes/compact python -m unittest discover -s prototypes/compact\n",
+    ),
+    (
+        "Compact Functions host tests",
+        "node --test prototypes/compact/functions.test.mjs",
+    ),
+    (
         "Advisory exposure policy tests",
         "run: python3 -m unittest release/scripts/test_check_advisory_baselines.py",
     ),

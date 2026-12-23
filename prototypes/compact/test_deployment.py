@@ -4,6 +4,7 @@
 import os
 from pathlib import Path
 import signal
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -20,6 +21,41 @@ class InstallationTests(unittest.TestCase):
             with deploy.children() as children:
                 children["casework"] = process
         process.terminate.assert_called_once_with()
+
+    def test_a_child_gets_longer_than_the_slowest_member_before_it_is_killed(self):
+        process = Mock()
+        process.poll.return_value = None
+        process.wait.side_effect = [subprocess.TimeoutExpired("compact", 0), -9]
+        with patch("deployment.time.monotonic", return_value=100.0):
+            with self.assertRaisesRegex(deploy.Refused, "unclean shutdown of breg"):
+                with deploy.children() as children:
+                    children["breg"] = process
+        bound = process.wait.call_args_list[0].kwargs["timeout"]
+        self.assertEqual(bound, deploy.STOP_SECONDS)
+        # The host adds its own margin to BReg's longest configurable grace.
+        self.assertGreater(bound, 300 + 30)
+        process.kill.assert_called_once_with()
+
+    def test_all_products_share_a_process_unless_another_layout_is_named(self):
+        required = ["deployment.py", "plan", "--development", "/service.yaml"]
+        required += ["--binaries", "/bin", "--runtime", "breg", "/breg.yaml"]
+        for named, layout in (([], "compact"), (["--layout", "isolated"], "isolated")):
+            with (
+                self.subTest(named=named),
+                patch("sys.argv", required + named),
+                patch("deployment.os.umask"),
+                patch("deployment.runtimes"),
+                patch("deployment.print", create=True),
+                patch("deployment.prepare", return_value=({}, {})) as prepare,
+            ):
+                deploy.main()
+                self.assertEqual(prepare.call_args.args[0].layout, layout)
+        products = ["breg", "casework", "coordinator", "messaging", "evidence"]
+        self.assertEqual(deploy.groups(products, "compact"), [tuple(sorted(products))])
+        self.assertEqual(
+            deploy.groups(products, "isolated"),
+            [("breg", "casework", "coordinator", "messaging"), ("evidence",)],
+        )
 
     def test_private_input_is_bounded_and_cancellable_without_eof(self):
         read, write = os.pipe()

@@ -9,8 +9,11 @@ For one production process per product, follow the
 ## Review one service before starting it
 
 Follow the [build and qualification instructions](README.md#build-and-check-the-example) to set `lab` and `bins` and try each layout on a temporary PostgreSQL cluster.
-The [launcher](deployment.py) needs Python 3.11 or later on Unix and the compact inspector, even for the default `standalone` layout.
+The [launcher](deployment.py) needs Python 3.11 or later on Unix and the compact inspector, whichever layout you choose.
+The default `compact` layout runs all the declared products, including Evidence, in one process.
+Name `--layout isolated` to keep Evidence in a process of its own.
 You can also run the individual servers directly. Only Functions need Node.
+A version manager's Node shim on your path works, and the plan records the digest of the Node executable behind it.
 
 For your own test service, prepare the native packages, apply migrations and activate the products first.
 Keep the checkout, binaries and inputs trusted and read-only throughout review and execution.
@@ -38,6 +41,7 @@ python3 "$lab/deployment.py" run --development "$service" --binaries "$bins" \
 A successful start prints `Ready on loopback` when each selected product answers `/ready`.
 Check an authenticated request before admitting callers.
 Stop the supervisor with Ctrl-C before replacing a layout.
+It gives its processes up to six minutes to drain, which covers the longest shutdown grace a BReg runtime can configure, then kills any that remain and reports an unclean shutdown.
 Re-run the previously reviewed command to return to that layout, using the same endpoints and durable state.
 A changed input or failed ownership check requires investigation before starting another copy.
 

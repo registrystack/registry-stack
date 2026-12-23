@@ -4,6 +4,7 @@
 from contextlib import contextmanager
 from hashlib import file_digest
 import json
+import os
 from pathlib import Path
 import re
 import select
@@ -16,13 +17,40 @@ SCRIPT = Path(__file__).resolve().with_name("functions.mjs")
 REPO = SCRIPT.parents[2]
 
 
-def environment(root, node):
-    if not node:
+def node_executable():
+    """Resolve the Node binary behind the caller's PATH entry.
+
+    That entry may be a version manager's shim, which works only with the
+    caller's HOME and would be hashed in place of Node.
+    """
+    found = shutil.which("node")
+    if not found:
         raise RuntimeError("Run with Node 24 on the path")
+    try:
+        resolved = subprocess.run(
+            [found, "-p", "process.execPath"],
+            # Loader options could run other code before the answer.
+            env={k: v for k, v in os.environ.items() if k != "NODE_OPTIONS"},
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            check=True,
+            text=True,
+            timeout=20,
+        )
+    except (OSError, ValueError, subprocess.SubprocessError):
+        raise RuntimeError("Cannot run the Node on the path, use Node 24") from None
+    node = Path(resolved.stdout.removesuffix("\n"))
+    if not node.is_absolute() or node.name != "node" or not node.is_file():
+        raise RuntimeError("Cannot find the Node executable behind the path")
+    return node
+
+
+def environment(root):
     return {
         "HOME": str(root),
         "TMPDIR": str(root),
-        "PATH": str(Path(node).absolute().parent),
+        "PATH": str(node_executable().parent),
     }
 
 
@@ -80,14 +108,14 @@ def build(root, service, port, env, *, expected=None):
 def review(service: Path, port: int) -> dict:
     with tempfile.TemporaryDirectory(prefix="functions-") as directory:
         root = Path(directory)
-        return build(root, service, port, environment(root, shutil.which("node")))
+        return build(root, service, port, environment(root))
 
 
 @contextmanager
 def start(service: Path, expected: dict, key: bytes):
     with tempfile.TemporaryDirectory(prefix="functions-") as directory:
         root = Path(directory)
-        env = environment(root, shutil.which("node"))
+        env = environment(root)
         plan = build(root, service, expected.get("port"), env, expected=expected)
         with serve(root, plan, key, env) as child:
             yield child
@@ -117,6 +145,7 @@ def serve(root, plan, key, env):
         )
     except OSError:
         raise RuntimeError("Cannot start the development Functions host") from None
+    finished = False
     try:
         with child.stdout:
             try:
@@ -133,14 +162,19 @@ def serve(root, plan, key, env):
         yield child
         if child.poll() is not None:
             raise RuntimeError("Functions host stopped unexpectedly")
+        finished = True
     finally:
         if child.poll() is None:
             child.terminate()
+            problem = None
             try:
-                code = child.wait(timeout=15)
+                if child.wait(timeout=15) != 0:
+                    problem = "Functions host did not stop cleanly"
             except subprocess.TimeoutExpired:
                 child.kill()
                 child.wait()
-                raise RuntimeError("Functions host did not drain") from None
-            if code != 0:
-                raise RuntimeError("Functions host did not stop cleanly")
+                problem = "Functions host did not drain"
+            # A child that failed to start can still be exiting here. Never let
+            # its stop replace the failure that is already on its way out.
+            if problem and finished:
+                raise RuntimeError(problem)
