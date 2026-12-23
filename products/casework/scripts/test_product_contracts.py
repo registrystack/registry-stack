@@ -243,6 +243,7 @@ class ProductContractTests(unittest.TestCase):
         self.assertIn("examples/canonical-review", checkpoint)
         self.assertIn("examples/standalone-decision", checkpoint)
         self.assertIn("examples/multi-stage-routing-clocks", checkpoint)
+        self.assertIn("examples/office-question", checkpoint)
         self.assertNotIn('" simulate "', checkpoint)
         self.assertNotIn("source add", checkpoint)
 

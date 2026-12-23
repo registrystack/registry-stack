@@ -231,6 +231,7 @@ fn every_maintained_project_declares_its_choice() {
         "products/casework/examples/laboratory-report",
         "products/casework/examples/laboratory-results",
         "products/casework/examples/multi-stage-routing-clocks",
+        "products/casework/examples/office-question",
         "products/casework/examples/stage-outcomes",
         "products/casework/examples/standalone-decision",
         "products/breg/acceptance/reviewed-evidence-journey/casework",

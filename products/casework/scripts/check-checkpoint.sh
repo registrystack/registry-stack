@@ -46,7 +46,8 @@ for project in \
   "$repo_root/products/casework/examples/multi-stage-routing-clocks" \
   "$repo_root/products/casework/examples/applicant-asks" \
   "$repo_root/products/casework/examples/laboratory-results" \
-  "$repo_root/products/casework/examples/laboratory-report"; do
+  "$repo_root/products/casework/examples/laboratory-report" \
+  "$repo_root/products/casework/examples/office-question"; do
   "$caseworkctl_bin" --format json check "$project" >"$work/check.json"
   "$caseworkctl_bin" --format json explain "$project" >"$work/explain.json"
   "$caseworkctl_bin" --format json test "$project" >"$work/test.json"

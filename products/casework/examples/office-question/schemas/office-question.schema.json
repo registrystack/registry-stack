@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "instructions": {
+      "type": "string",
+      "title": "Instructions",
+      "maxLength": 2000
+    },
+    "event-name": {
+      "type": "string",
+      "title": "Name of the event",
+      "maxLength": 200
+    },
+    "place": {
+      "type": "string",
+      "title": "Place",
+      "maxLength": 200
+    },
+    "day": {
+      "type": "string",
+      "title": "Day of the event",
+      "format": "date"
+    },
+    "visitors": {
+      "type": "integer",
+      "title": "Expected visitors",
+      "minimum": 0
+    }
+  }
+}

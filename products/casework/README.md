@@ -23,6 +23,8 @@ The [laboratory results example](examples/laboratory-results/README.md) returns
 findings, a measurement and a date with an answer.
 The [laboratory report example](examples/laboratory-report/README.md) also
 returns the report file, which needs a Document Store.
+The [office question example](examples/office-question/README.md) is one general
+policy for every question a procedure asks an office.
 
 ## Start a development run
 
