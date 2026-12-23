@@ -4,6 +4,8 @@
 mod ask_form_http;
 #[path = "support/ask_limit_http.rs"]
 mod ask_limit_http;
+#[path = "support/office_work_http.rs"]
+mod office_work_http;
 
 use registry_platform_config::{DeclaredPosture, Posture, PostureReport, PostureSource};
 use std::{
