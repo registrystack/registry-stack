@@ -19,8 +19,9 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use crate::{
     BearerToken, CoordinatorClientConfig, CoordinatorClientError as Error,
     CoordinatorProtocolFailure as Failure, CoordinatorReason, CoordinatorReasonCode, ExpectedRetry,
-    OperatorReference, ReminderState, RetryScheduled, RunInspection, RunList, RunListOrder,
-    RunListQuery, RunStatus, StartRunRequest, Uuid, WorkResolution, WorkflowContract,
+    OperatorReference, ReminderState, RetryScheduled, RunCountQuery, RunCounts, RunInspection,
+    RunList, RunListOrder, RunListQuery, RunStatus, StartRunRequest, Uuid, WorkResolution,
+    WorkflowContract,
 };
 
 const MAXIMUM_REQUEST_BYTES: usize = 65_536;
@@ -215,6 +216,50 @@ impl CoordinatorClient {
             .exchange(token, Method::GET, &format!("v1/runs/{run}"), None, None)
             .await?;
         if value.run_id != run {
+            return Err(protocol(200, Failure::Body));
+        }
+        Ok(CoordinatorComplete { value })
+    }
+
+    /// Count current runs, open office work and unconfirmed reminders in the
+    /// workflows that the caller may inspect.
+    pub async fn counts(
+        &self,
+        token: &BearerToken,
+        query: &RunCountQuery,
+    ) -> Result<CoordinatorComplete<RunCounts>, Error> {
+        if query
+            .workflow
+            .as_deref()
+            .is_some_and(|name| !valid_name(name))
+        {
+            return Err(Error::invalid_request("the run count query is invalid"));
+        }
+        let mut parameters: Vec<(&str, String)> = Vec::new();
+        if let Some(workflow) = &query.workflow {
+            parameters.push(("workflow", workflow.clone()));
+        }
+        for (name, time) in [
+            ("deadlineBefore", query.deadline_before),
+            ("waitEndsBefore", query.wait_ends_before),
+        ] {
+            if let Some(time) = time {
+                parameters.push((name, query_time(time)));
+            }
+        }
+        let mut request = self.prepare(token, Method::GET, "v1/run-counts", None, None)?;
+        if !parameters.is_empty() {
+            request = request.query(&parameters);
+        }
+        let value: RunCounts = self.answer(self.send(request).await?).await?;
+        let covered = |workflow: &String| value.scope.workflows.contains(workflow);
+        if query
+            .workflow
+            .as_ref()
+            .is_some_and(|asked| value.scope.workflows.iter().any(|found| found != asked))
+            || !value.groups.iter().all(|group| covered(&group.workflow))
+            || !value.office_work.iter().all(|work| covered(&work.workflow))
+        {
             return Err(protocol(200, Failure::Body));
         }
         Ok(CoordinatorComplete { value })

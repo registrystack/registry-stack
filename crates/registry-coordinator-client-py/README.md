@@ -85,6 +85,11 @@ unconfirmed reminder submission, including closed runs without a handover.
 Adding `office=` limits the results to runs with an open handover for that
 office. Inspect a run to read its optional `followUp` and `reminders`. An open
 handover has `resolvedAt=None`.
+`client.counts(operator_token)` counts current runs in groups, open office
+work and runs with an unconfirmed reminder, in the workflows that the caller
+may inspect. It takes `workflow=`, `deadline_before=` and `wait_ends_before=`.
+To open a group, call `list` with `current=True` and the values of the group,
+and use `failure_code="none"` when it is `None`.
 For a late decision, `followUp.get("continuation")` gives the linked run ID when
 available. The original run stays closed. If the linked run reports
 `recovery.get("nextAction") == "reconcile"`, check the original receipt with

@@ -15,7 +15,8 @@ use axum::{
 use registry_coordinator_client::{
     BearerToken, CoordinatorClient, CoordinatorClientConfig, CoordinatorClientError,
     CoordinatorReason, CoordinatorReasonCode, DateTime, ExpectedRetry, OperatorReference,
-    ProposalTurn, RunListOrder, RunListQuery, RunListState, StartRunRequest, Utc, Uuid,
+    ProposalTurn, RunCountQuery, RunListOrder, RunListQuery, RunListState, StartRunRequest, Utc,
+    Uuid,
 };
 use serde_json::{json, Value};
 use tokio::task::JoinHandle;
@@ -1887,6 +1888,102 @@ async fn a_list_page_carries_the_place_doubt_and_time_filters_and_must_satisfy_t
     assert_eq!(server.count(), before);
 }
 
+fn counts() -> Value {
+    json!({
+        "observedAt": "2026-10-10T12:00:00Z",
+        "scope": {"workflows": ["permit"]},
+        "truncated": false,
+        "deadlineBefore": "2026-10-11T12:00:00Z",
+        "waitEndsBefore": "2026-10-12T12:00:00Z",
+        "groups": [{
+            "workflow": "permit",
+            "workflowLabel": "Permit application",
+            "workflowRevision": format!("sha256:{}", "0a".repeat(32)),
+            "step": "await-review",
+            "stepLabel": null,
+            "state": "running",
+            "failureCode": null,
+            "uncertain": false,
+            "connection": "casework",
+            "count": 3,
+            "earliestAdmittedAt": "2026-10-01T12:00:00Z",
+            "latestAdmittedAt": "2026-10-09T12:00:00Z",
+            "earliestStoppedAt": null,
+            "latestStoppedAt": null,
+            "nearestDeadlineAt": "2026-10-11T09:00:00Z",
+            "deadlineSoon": 1,
+            "waiting": {"count": 3, "oldestStartedAt": "2026-10-01T12:01:00Z", "endingSoon": 2}
+        }],
+        "officeWork": [{
+            "workflow": "permit",
+            "office": "permits",
+            "officeLabel": "Permit office",
+            "count": 2,
+            "oldestRecordedAt": "2026-10-02T12:00:00Z"
+        }],
+        "runsWithUnconfirmedReminder": 1
+    })
+}
+
+#[tokio::test]
+async fn counts_send_their_query_and_stay_within_their_scope() {
+    let server = Server::new(counts()).await;
+    let client = server.client();
+    let read = client
+        .counts(&token(), &RunCountQuery::new())
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(serde_json::to_value(&read).unwrap(), counts());
+    let query = RunCountQuery::new()
+        .with_workflow("permit")
+        .with_deadline_before(read.deadline_before)
+        .with_wait_ends_before(read.wait_ends_before);
+    assert!(client.counts(&token(), &query).await.is_ok());
+    {
+        let seen = server.fixture.seen.lock().unwrap();
+        assert_eq!(seen[0].1, "/deployment/v1/run-counts");
+        let query = Url::parse(&format!("http://localhost{}", seen[1].1)).unwrap();
+        assert_eq!(
+            query.query_pairs().into_owned().collect::<Vec<_>>(),
+            [
+                ("workflow", "permit"),
+                ("deadlineBefore", "2026-10-11T12:00:00Z"),
+                ("waitEndsBefore", "2026-10-12T12:00:00Z"),
+            ]
+            .map(|(name, value)| (name.to_owned(), value.to_owned()))
+        );
+    }
+
+    let sent = server.count();
+    assert!(matches!(
+        client
+            .counts(&token(), &RunCountQuery::new().with_workflow("a.b"))
+            .await,
+        Err(CoordinatorClientError::InvalidRequest { .. })
+    ));
+    assert_eq!(server.count(), sent);
+
+    assert!(matches!(
+        client
+            .counts(&token(), &RunCountQuery::new().with_workflow("another"))
+            .await,
+        Err(CoordinatorClientError::Protocol { .. })
+    ));
+    for list in ["groups", "officeWork"] {
+        let mut outside = counts();
+        outside[list][0]["workflow"] = json!("another");
+        server.answer(200, "application/json", &outside.to_string());
+        assert!(
+            matches!(
+                client.counts(&token(), &RunCountQuery::new()).await,
+                Err(CoordinatorClientError::Protocol { .. })
+            ),
+            "{list} outside the scope is a protocol failure"
+        );
+    }
+}
+
 #[tokio::test]
 async fn pages_by_time_limit_must_strictly_ascend_by_limit_then_run_identity() {
     let server = Server::new(json!({"runs":[]})).await;
@@ -2865,6 +2962,16 @@ fn dto_contract_tracks_the_runtime_generated_schema() {
             json!({"runs":[status()],"nextCursor":"opaque-next"}),
         ),
         (&schemas["RetryScheduled"], retry_scheduled()),
+        (&schemas["RunCounts"], counts()),
+        (&schemas["RunGroup"], counts()["groups"][0].clone()),
+        (
+            &schemas["RunGroup"]["properties"]["waiting"],
+            counts()["groups"][0]["waiting"].clone(),
+        ),
+        (
+            &schemas["OfficeWorkCount"],
+            counts()["officeWork"][0].clone(),
+        ),
         (&schemas["Problem"], event_problem),
     ] {
         assert_eq!(properties(schema), fields(&value));

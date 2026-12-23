@@ -4885,6 +4885,29 @@ impl Harness {
             .get(0)
     }
 
+    /// The runs that need somebody, and those with an unconfirmed withdrawal.
+    async fn open_and_unconfirmed(&self) -> [Vec<Uuid>; 2] {
+        let current = RunListFilter {
+            current: true,
+            ..Default::default()
+        };
+        let code = RunListFilter {
+            failure_code: Some("withdrawal-unconfirmed".into()),
+            ..Default::default()
+        };
+        let flows = [self.definition.workflow.id.clone()];
+        let mut found = [vec![], vec![]];
+        for (runs, filter) in found.iter_mut().zip([current, code]) {
+            let page = self
+                .store
+                .list_owned_page(10, None, filter, &operator(), &flows)
+                .await
+                .unwrap();
+            runs.extend(page.runs.iter().map(|run| run.run_id));
+        }
+        found
+    }
+
     async fn unconfirmed(&self) -> i64 {
         self.store
             .run_holds(registry_platform_metrics::ScrapeDeadline::from(
@@ -5615,7 +5638,10 @@ async fn a_cancel_before_the_limit_does_not_block_the_one_after_it() {
     h.drain(&worker).await;
     assert_eq!(cancel_open_review(&h, run).await.unwrap(), "expired");
     assert_unconfirmed(&h, run).await;
+    // No office is told, so the lists keep the run until it is erased.
+    assert_eq!(h.open_and_unconfirmed().await, [[run], [run]]);
     assert_eq!(h.erase().await, 1);
+    assert!(h.open_and_unconfirmed().await[0].is_empty());
 }
 
 /// Casework repeats its stored reply, also after the result in it expired.

@@ -8,8 +8,8 @@ use std::time::Duration;
 use coordinator_client_sdk::{
     BearerToken, CoordinatorClient as RustClient, CoordinatorClientConfig,
     CoordinatorClientError as RustClientError, CoordinatorComplete, CoordinatorProtocolFailure,
-    CoordinatorReason, DateTime, ExpectedRetry, OperatorReference, ProposalTurn, RunListOrder,
-    RunListQuery, RunListState, StartRunRequest, Utc, Uuid,
+    CoordinatorReason, DateTime, ExpectedRetry, OperatorReference, ProposalTurn, RunCountQuery,
+    RunListOrder, RunListQuery, RunListState, StartRunRequest, Utc, Uuid,
 };
 use pyo3::{
     exceptions::{PyException, PyRuntimeError},
@@ -447,6 +447,31 @@ impl CoordinatorClient {
                 self.runtime
                     .block_on(self.inner.reconcile(&token, run, &reason))
             }),
+        )
+    }
+
+    #[pyo3(signature = (token, workflow=None, deadline_before=None, wait_ends_before=None))]
+    fn counts<'py>(
+        &self,
+        py: Python<'py>,
+        token: &str,
+        workflow: Option<&str>,
+        deadline_before: Option<&str>,
+        wait_ends_before: Option<&str>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let token = bearer(py, token)?;
+        let mut query = RunCountQuery::new();
+        // The client checks the name before sending.
+        query.workflow = workflow.map(str::to_owned);
+        query.deadline_before = deadline_before
+            .map(|value| rfc3339(py, value))
+            .transpose()?;
+        query.wait_ends_before = wait_ends_before
+            .map(|value| rfc3339(py, value))
+            .transpose()?;
+        complete(
+            py,
+            py.detach(|| self.runtime.block_on(self.inner.counts(&token, &query))),
         )
     }
 

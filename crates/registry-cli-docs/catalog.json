@@ -17313,6 +17313,104 @@
           "subcommands": []
         },
         {
+          "name": "counts",
+          "invocation": "coordinatorctl counts",
+          "about": "Count current runs by step and reason, open office work, and unconfirmed reminders. Requires workflow inspection access",
+          "long_about": null,
+          "usage": "coordinatorctl counts [OPTIONS]",
+          "arguments": [],
+          "options": [
+            {
+              "display": "--workflow <WORKFLOW>",
+              "description": "Count only this workflow",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--deadline-before <DEADLINE_BEFORE>",
+              "description": "Count time limits before this RFC 3339 timestamp as soon. 24 hours ahead by default",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--wait-ends-before <WAIT_ENDS_BEFORE>",
+              "description": "Count waits that end before this RFC 3339 timestamp as ending soon. Two days ahead by default",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--url <URL>",
+              "description": "Authenticated Coordinator service origin, HTTPS or explicit loopback HTTP",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--token-file <FILE>",
+              "description": "Regular file containing a current access token; symlinks and special files are refused. A relative path is read from the current directory. Token values are never printed",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--format <FORMAT>",
+              "description": "Output format for local reports and authenticated API responses: readable text, or one JSON report",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [
+                "human"
+              ],
+              "possible_values": [
+                "human",
+                "json"
+              ],
+              "environment": null
+            },
+            {
+              "display": "--runtime-config <FILE>",
+              "description": "Runtime configuration file",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--posture <POSTURE>",
+              "description": "Declared posture: development or production. Unset means production.",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "-h, --help",
+              "description": "Print help",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            }
+          ],
+          "constraints": [],
+          "subcommands": []
+        },
+        {
           "name": "doctor",
           "invocation": "coordinatorctl doctor",
           "about": "Bounded operator diagnostics through authenticated HTTP",

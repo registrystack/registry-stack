@@ -74,6 +74,13 @@ once a read has answered. A BReg Proposal wait or an active Casework review wait
 `requestLink` from its connection's template. Coordinator keeps original inputs, raw product
 responses and prepared requests in protected custody.
 
+`counts` reads one snapshot of the workflows that the caller may inspect:
+current runs in groups, open office work, and runs with an unconfirmed
+reminder. One run can be in each of them, so do not add them up. To open a
+group, list with `with_current` and the values of the group, and use
+`with_failure_code("none")` when it has no code. An answer with `truncated`
+leaves out the less urgent groups.
+
 With workflow inspection access, use `RunListQuery::new(20).with_unknown_reminders()`
 to find unconfirmed reminder submissions, including those on closed runs.
 Inspect each run for the step and visit. Keep the filter when using the next cursor.

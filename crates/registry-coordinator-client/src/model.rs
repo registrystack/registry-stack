@@ -987,6 +987,115 @@ pub struct RunList {
     pub next_cursor: Option<String>,
 }
 
+/// What the run counts look at. The default covers every workflow that the
+/// caller may inspect, limits in the next 24 hours, and waits that end in the
+/// next two days.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RunCountQuery {
+    pub workflow: Option<String>,
+    pub deadline_before: Option<DateTime<Utc>>,
+    pub wait_ends_before: Option<DateTime<Utc>>,
+}
+
+impl RunCountQuery {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+    #[must_use]
+    pub fn with_workflow(mut self, value: impl Into<String>) -> Self {
+        self.workflow = Some(value.into());
+        self
+    }
+    #[must_use]
+    pub fn with_deadline_before(mut self, value: DateTime<Utc>) -> Self {
+        self.deadline_before = Some(value);
+        self
+    }
+    #[must_use]
+    pub fn with_wait_ends_before(mut self, value: DateTime<Utc>) -> Self {
+        self.wait_ends_before = Some(value);
+        self
+    }
+}
+
+/// Current runs, office work and unconfirmed reminders. One run can be in each
+/// of these numbers, so do not add them up. Each opens its own runs through a
+/// [`RunListQuery`].
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RunCounts {
+    pub observed_at: DateTime<Utc>,
+    pub scope: CountScope,
+    /// More groups or offices exist than the answer holds. It keeps stopped
+    /// runs first and then the nearest time limit, and the oldest office work.
+    pub truncated: bool,
+    /// The time that `deadline_soon` used.
+    pub deadline_before: DateTime<Utc>,
+    /// The time that `ending_soon` used.
+    pub wait_ends_before: DateTime<Utc>,
+    pub groups: Vec<RunGroup>,
+    pub office_work: Vec<OfficeWorkCount>,
+    /// Runs, not reminders. `with_unknown_reminders` lists them.
+    pub runs_with_unconfirmed_reminder: u64,
+}
+
+/// The workflows that the counts cover: those that the caller may inspect.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CountScope {
+    pub workflows: Vec<String>,
+}
+
+/// Current runs with the same workflow, revision, step, state, failure code
+/// and doubt.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RunGroup {
+    pub workflow: String,
+    pub workflow_label: Option<String>,
+    pub workflow_revision: String,
+    pub step: String,
+    pub step_label: Option<String>,
+    pub state: String,
+    pub failure_code: Option<String>,
+    pub uncertain: bool,
+    /// The configured name of the connection that the step calls.
+    pub connection: Option<String>,
+    pub count: u64,
+    pub earliest_admitted_at: DateTime<Utc>,
+    pub latest_admitted_at: DateTime<Utc>,
+    pub earliest_stopped_at: Option<DateTime<Utc>>,
+    pub latest_stopped_at: Option<DateTime<Utc>>,
+    /// `None` for runs that have ended.
+    pub nearest_deadline_at: Option<DateTime<Utc>>,
+    /// Runs whose limit is before `RunCounts::deadline_before`.
+    pub deadline_soon: u64,
+    pub waiting: WaitingCount,
+}
+
+/// The runs of a group that wait now for an answer at their step.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WaitingCount {
+    pub count: u64,
+    pub oldest_started_at: Option<DateTime<Utc>>,
+    /// Waits that end before `RunCounts::wait_ends_before`.
+    pub ending_soon: u64,
+}
+
+/// The open handovers of one office in one workflow.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct OfficeWorkCount {
+    pub workflow: String,
+    /// `None` when the newest open work of the office cannot be read.
+    pub office: Option<String>,
+    pub office_label: Option<String>,
+    pub count: u64,
+    pub oldest_recorded_at: DateTime<Utc>,
+}
+
 /// The runtime accepted a same-command retry; the worker has not run it yet.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]

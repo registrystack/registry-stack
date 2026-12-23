@@ -82,6 +82,12 @@ requires inspection access. When you supply both filters, a run must match both.
 False, null or omission leaves the reminder filter off. Invalid cursors and
 filters fail before I/O.
 
+`counts(token, query?)` counts current runs in groups, open office work and
+runs with an unconfirmed reminder, in the workflows that the caller may
+inspect. `query` takes `workflow`, `deadlineBefore` and `waitEndsBefore`. To
+open a group, call `list` with `current: true` and the values of the group,
+and use `failureCode: 'none'` when it is null.
+
 Each office action sends a single request. Inspect the original run again if
 the response is lost. Use non-personal ticket references.
 

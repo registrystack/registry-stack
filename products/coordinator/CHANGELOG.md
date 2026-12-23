@@ -177,6 +177,14 @@
   and `openWork`. All filters apply before the page is cut.
   `order=deadline` puts the nearest time limit first. A cursor of an earlier
   release is refused, so start such a list again.
+- `coordinatorctl counts`, `GET /v1/run-counts` and `counts()` in the clients
+  count current runs by workflow, revision, step, state, failure code and
+  doubt, with the configured connection of the step, near time limits and
+  waits that end soon. They also count open office work and runs with an
+  unconfirmed reminder. Operators only, for their own workflows. Each number
+  opens its own runs with the filters of the list. A run that ended with
+  `withdrawal-unconfirmed` counts as current until its office closes the work,
+  or without an office until retention erases the run.
 
 ## 0.61.0
 

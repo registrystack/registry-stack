@@ -642,6 +642,45 @@ class NativeRequestTests(unittest.TestCase):
                 self.assertEqual(raised.exception.kind, "invalid-request")
         self.assertEqual(self.observed(), [])
 
+    def test_counts_reads_one_snapshot_and_forwards_its_query(self) -> None:
+        counts = {
+            "observedAt": "2026-10-10T12:00:00Z",
+            "scope": {"workflows": ["permit"]},
+            "truncated": False,
+            "deadlineBefore": "2026-10-11T12:00:00Z",
+            "waitEndsBefore": "2026-10-12T12:00:00Z",
+            "groups": [{
+                "workflow": "permit", "workflowLabel": None, "workflowRevision": "sha256:" + "0a" * 32,
+                "step": "await-review", "stepLabel": "Wait for the office", "state": "running",
+                "failureCode": None, "uncertain": False, "connection": "casework", "count": 3,
+                "earliestAdmittedAt": "2026-10-01T12:00:00Z", "latestAdmittedAt": "2026-10-09T12:00:00Z",
+                "earliestStoppedAt": None, "latestStoppedAt": None,
+                "nearestDeadlineAt": "2026-10-11T09:00:00Z", "deadlineSoon": 1,
+                "waiting": {"count": 3, "oldestStartedAt": "2026-10-01T12:01:00Z", "endingSoon": 2},
+            }],
+            "officeWork": [{
+                "workflow": "permit", "office": "permits", "officeLabel": "Permit office", "count": 2,
+                "oldestRecordedAt": "2026-10-02T12:00:00Z",
+            }],
+            "runsWithUnconfirmedReminder": 1,
+        }
+        self.service.script(ok(counts), ok(counts))
+        self.assertEqual(self.client.counts("token"), {"kind": "complete", "value": counts})
+        self.client.counts("token", workflow="permit", deadline_before="2026-10-11T14:00:00+02:00")
+        plain, filtered = self.observed()
+        self.assertEqual(plain["path"], "/deployment/v1/run-counts")
+        self.assertEqual(
+            dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(filtered["path"]).query)),
+            {"workflow": "permit", "deadlineBefore": "2026-10-11T12:00:00Z"},
+        )
+        self.service.script()
+        for query in ({"workflow": "a.b"}, {"deadline_before": "tomorrow"}):
+            with self.subTest(query=query):
+                with self.assertRaises(CoordinatorClientError) as raised:
+                    self.client.counts("token", **query)
+                self.assertEqual(raised.exception.kind, "invalid-request")
+        self.assertEqual(self.observed(), [])
+
     def test_list_refuses_received_runs_outside_intersected_state_and_attention_filters(self) -> None:
         for state_filter, attention, returned in (
             (None, True, 'attention'), (None, True, 'failed'), (None, False, 'running'),

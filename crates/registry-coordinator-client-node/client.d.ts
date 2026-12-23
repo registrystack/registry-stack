@@ -313,6 +313,63 @@ export interface RunListFilters {
 /** One stable page of runs the caller may read, in the requested order. */
 export interface RunList { runs: ReadonlyArray<RunStatus>; nextCursor?: string }
 
+/** What `counts` looks at. Without a value it covers every workflow that the caller may inspect, limits in the next 24 hours, and waits that end in the next two days. */
+export interface RunCountFilters {
+  workflow?: string | null
+  /** `deadlineSoon` counts limits before this RFC 3339 time. */
+  deadlineBefore?: string | null
+  /** `waiting.endingSoon` counts waits that end before this RFC 3339 time. */
+  waitEndsBefore?: string | null
+}
+
+/** Current runs with the same workflow, revision, step, state, failure code and doubt. `list` with `current: true` and these values returns them. */
+export interface RunGroup {
+  workflow: string
+  workflowLabel: string | null
+  workflowRevision: string
+  step: string
+  stepLabel: string | null
+  state: RunListState
+  /** Use `failureCode: 'none'` in `list` when this is null. */
+  failureCode: string | null
+  uncertain: boolean
+  /** The configured name of the connection that the step calls. */
+  connection: string | null
+  count: SafeInteger
+  earliestAdmittedAt: string
+  latestAdmittedAt: string
+  earliestStoppedAt: string | null
+  latestStoppedAt: string | null
+  /** Null for runs that have ended. */
+  nearestDeadlineAt: string | null
+  deadlineSoon: SafeInteger
+  waiting: { count: SafeInteger; oldestStartedAt: string | null; endingSoon: SafeInteger }
+}
+
+/** Open handovers of one office in one workflow. `list` with `workflow`, `office` and `openWork: true` returns their runs. */
+export interface OfficeWorkCount {
+  workflow: string
+  /** Null when the newest open work of the office cannot be read. */
+  office: string | null
+  officeLabel: string | null
+  count: SafeInteger
+  oldestRecordedAt: string
+}
+
+/** One run can be in `groups`, in `officeWork` and in `runsWithUnconfirmedReminder`, so do not add these numbers up. */
+export interface RunCounts {
+  observedAt: string
+  scope: { workflows: ReadonlyArray<string> }
+  /** More groups or offices exist than the answer holds. It keeps stopped runs first and then the nearest time limit, and the oldest office work. */
+  truncated: boolean
+  deadlineBefore: string
+  waitEndsBefore: string
+  groups: ReadonlyArray<RunGroup>
+  officeWork: ReadonlyArray<OfficeWorkCount>
+  /** Runs, not reminders. */
+  runsWithUnconfirmedReminder: SafeInteger
+}
+
 /** The runtime accepted a same-command retry; the worker has not run it yet. */
 export interface RetryScheduled { runId: RunId; status: 'retry-scheduled' }
 
@@ -371,6 +428,8 @@ export class CoordinatorClient {
   acceptLateDecision(token: string, runId: RunId, operatorReference: string): Promise<CoordinatorOutcome<RunStatus>>
   /** Record distinct external references for the late outcome and notice receipt. */
   resolveLateDecision(token: string, runId: RunId, outcomeReference: string, noticeReference: string): Promise<CoordinatorOutcome<RunInspection>>
+  /** Count the runs that need somebody, in the workflows that the caller operates. */
+  counts(token: string, query?: RunCountFilters | null): Promise<CoordinatorOutcome<RunCounts>>
   /**
    * Read one stable page of caller-visible runs. Pass `nextCursor` unchanged
    * with the same caller, filters and order. `attention: true` selects the effective states

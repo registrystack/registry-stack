@@ -46,12 +46,13 @@ pub use client::{CoordinatorClient, CoordinatorComplete};
 pub use config::CoordinatorClientConfig;
 pub use error::{CoordinatorClientError, CoordinatorProtocolFailure};
 pub use model::{
-    CoordinatorReason, CoordinatorReasonCode, EffectKind, EffectState, EffectStatus, ExpectedRetry,
-    FollowUpStatus, HoldDetail, KeyRequirement, LastObservation, OperationIdentity, ProposalTurn,
-    ReceiptCheck, ReceiptCheckResult, RecoveryAction, RecoverySemantics, RecoveryStatus,
-    ReminderState, ReminderStatus, ResolvedBy, RetryBlockReason, RetryScheduled, RunInspection,
-    RunList, RunListOrder, RunListQuery, RunListState, RunStatus, StartRunRequest, StepStatus,
-    WaitStatus, WorkResolution, WorkflowContract,
+    CoordinatorReason, CoordinatorReasonCode, CountScope, EffectKind, EffectState, EffectStatus,
+    ExpectedRetry, FollowUpStatus, HoldDetail, KeyRequirement, LastObservation, OfficeWorkCount,
+    OperationIdentity, ProposalTurn, ReceiptCheck, ReceiptCheckResult, RecoveryAction,
+    RecoverySemantics, RecoveryStatus, ReminderState, ReminderStatus, ResolvedBy, RetryBlockReason,
+    RetryScheduled, RunCountQuery, RunCounts, RunGroup, RunInspection, RunList, RunListOrder,
+    RunListQuery, RunListState, RunStatus, StartRunRequest, StepStatus, WaitStatus, WaitingCount,
+    WorkResolution, WorkflowContract,
 };
 pub use registry_platform_audit::operator_reason::{
     reason_code, InvalidOperatorReference, MissingOperatorReference, OperatorReason,
