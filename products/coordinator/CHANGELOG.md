@@ -51,6 +51,17 @@
   `months` and `years`. The last day counts in full, until midnight. The
   checker refuses a wait that could end on the same day as its case or later,
   and a calendar limit on a wait without `cutoff: completedAt`.
+- The owner of a drawn procedure can set a limit in calendar days, months or
+  years. IT adds `timezone` to `dependencies.yaml`. `choices.json` then takes
+  `limit` instead of `limitSeconds` for the whole procedure, and instead of
+  `waitSeconds` on a question or a decision. An example can say when it starts
+  with `startedAt`, and `author --example` and `test` show the last day of each
+  calendar limit in `lastDays`. Try it with the
+  [permit installation](starters/officer-decision/README.md). Report checks,
+  reminders and corrections still take seconds. Existing drafts, saved versions
+  and their digests stay as they are.
+- `author --plan` and `--draft` warn with `coordinator.case.long` when the whole
+  procedure can stay open for more than 90 days.
 - `workflow.deadlineSeconds` is no longer required in the project format: a
   workflow sets exactly one of `deadlineSeconds` and `limit`. Existing projects
   keep their digest and their behaviour. A Coordinator without this change
