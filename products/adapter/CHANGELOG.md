@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A disbursement request answers `adapter.payment.outcome-unknown` when the
+  provider accepted it and the acceptance cannot be saved, or when a repeated
+  request has found the recorded send and then cannot read or save its result.
+  Coordinator holds the call as uncertain. A repeated request that cannot look
+  up the attempt at all answers `adapter.payment.unavailable`. A repeated
+  request never sends the payment again.
+
 ## 0.61.0
 
 - BREAKING: `audit.retentionDays` (1 to 36500) is now required whenever

@@ -958,7 +958,7 @@ fn disbursement_accepted(attempt: &G2pAttempt) -> Result<DisbursementAccepted, E
         binding_revision: attempt.binding_revision.clone(),
         simulation: false,
     };
-    accepted.validate().map_err(|_| Error::Unavailable)?;
+    accepted.validate().map_err(|_| Error::OutcomeUnknown)?;
     Ok(accepted)
 }
 

@@ -176,6 +176,86 @@ async fn missing_retained_pack_holds_before_provider_preflight_or_dispatch() {
     assert_eq!(retained.state, G2pAttemptState::Bound);
     assert_eq!(retained.first_send_at_unix_seconds, None);
 }
+
+#[tokio::test]
+async fn an_accepted_send_that_cannot_be_saved_is_an_unknown_outcome_and_never_sent_again() {
+    let deployment = format!("g2p-test-{}", Uuid::new_v4());
+    let candidate = attempt(
+        Uuid::parse_str("00000000-0000-4000-8000-000000000164").unwrap(),
+        Uuid::parse_str("00000000-0000-4000-8000-000000000165").unwrap(),
+    );
+    let id = candidate.id;
+    let request = |pool: deadpool_postgres::Pool, provider: AcceptingProvider| {
+        let service = G2pService::new(
+            store_in(pool, &deployment),
+            Arc::new(UnusedRegistry),
+            Arc::new(provider),
+        )
+        .with_mapping(Arc::new(AvailableMapping));
+        let (instruction, binding) = (candidate.instruction.clone(), candidate.binding.clone());
+        async move {
+            service
+                .request_disbursement(
+                    "g2p",
+                    "coordinator",
+                    "request-command",
+                    instruction.record_id,
+                    instruction.instruction_version,
+                    binding,
+                    1_800_000_000,
+                )
+                .await
+        }
+    };
+    let sends = Arc::new(AtomicUsize::new(0));
+    let provider = |recovery| AcceptingProvider {
+        sends: sends.clone(),
+        recovery,
+    };
+
+    let first = pool().await;
+    let store = store_in(first.clone(), &deployment);
+    store
+        .reserve(&candidate, "initial-command", "initial-digest")
+        .await
+        .unwrap();
+    store.record_bound("g2p", "coordinator", id).await.unwrap();
+
+    // The provider accepts, and the database is gone before the save.
+    let answer = request(first.clone(), provider(Recovery::Database(first))).await;
+    assert_eq!(answer.err(), Some(G2pError::OutcomeUnknown));
+    assert_eq!(sends.load(Ordering::SeqCst), 1);
+
+    // A repeat finds the send started. Neither a provider read that fails nor
+    // a recovered acceptance that cannot be saved says that nothing happened.
+    let answer = request(pool().await, provider(Recovery::Unavailable)).await;
+    assert_eq!(answer.err(), Some(G2pError::OutcomeUnknown));
+    let lost = pool().await;
+    let answer = request(lost.clone(), provider(Recovery::Database(lost))).await;
+    assert_eq!(answer.err(), Some(G2pError::OutcomeUnknown));
+
+    // The send is known from the first read. The database is gone before the
+    // command key is claimed, or before the dispatch is checked.
+    for connections in [1, 2] {
+        let lost = pool_with_connections(connections);
+        let answer = request(lost, provider(Recovery::Absent)).await;
+        assert_eq!(
+            answer.err(),
+            Some(G2pError::OutcomeUnknown),
+            "{connections} connections"
+        );
+    }
+
+    // Without a recovered acceptance the attempt stays held.
+    let held = request(pool_with_connections(3), provider(Recovery::Absent))
+        .await
+        .unwrap();
+    assert_eq!(held.id, id);
+    assert_eq!(held.state, G2pAttemptState::DispatchStarted);
+    assert!(held.provider_acceptance.is_none());
+    assert_eq!(sends.load(Ordering::SeqCst), 1);
+}
+
 #[tokio::test]
 async fn source_instruction_identity_is_unique_across_distinct_record_ids() {
     let store = store().await;
@@ -384,22 +464,53 @@ async fn confirmation_key_is_bound_to_its_operation_scope_and_disbursement() {
 }
 
 async fn store() -> G2pStore {
+    store_in(pool().await, &format!("g2p-test-{}", Uuid::new_v4()))
+}
+
+fn store_in(pool: deadpool_postgres::Pool, deployment: &str) -> G2pStore {
+    G2pStore::new(
+        pool,
+        deployment.to_owned(),
+        registry_platform_config::Posture::Production,
+    )
+}
+
+fn pool_builder() -> deadpool_postgres::PoolBuilder {
     let url = std::env::var("ADAPTER_TEST_DATABASE_URL")
         .expect("postgres-test requires ADAPTER_TEST_DATABASE_URL");
     let config = url.parse().unwrap();
     let manager = deadpool_postgres::Manager::new(config, tokio_postgres::NoTls);
-    let pool = deadpool_postgres::Pool::builder(manager)
-        .max_size(8)
+    deadpool_postgres::Pool::builder(manager)
+}
+
+/// A migrated database that answers this many uses of the pool, and is gone
+/// from then on. Every use takes a connection of its own.
+fn pool_with_connections(available: usize) -> deadpool_postgres::Pool {
+    use deadpool_postgres::{Hook, HookError};
+
+    let opened = AtomicUsize::new(0);
+    pool_builder()
+        .max_size(1)
+        .pre_recycle(Hook::sync_fn(|_, _| {
+            Err(HookError::message("connections are used once"))
+        }))
+        .post_create(Hook::sync_fn(move |_, _| {
+            if opened.fetch_add(1, Ordering::SeqCst) < available {
+                Ok(())
+            } else {
+                Err(HookError::message("the database is gone"))
+            }
+        }))
         .build()
-        .unwrap();
+        .unwrap()
+}
+
+async fn pool() -> deadpool_postgres::Pool {
+    let pool = pool_builder().max_size(8).build().unwrap();
     let mut client = pool.get().await.unwrap();
     migrate_g2p(&mut client).await.unwrap();
     drop(client);
-    G2pStore::new(
-        pool,
-        format!("g2p-test-{}", Uuid::new_v4()),
-        registry_platform_config::Posture::Production,
-    )
+    pool
 }
 
 fn attempt(record_id: Uuid, instruction_id: Uuid) -> G2pAttempt {
@@ -543,6 +654,79 @@ impl G2pProviderPort for PreflightFailureProvider {
     }
 }
 
+/// What a provider read finds after a send, and whether the database is still
+/// there to save it.
+enum Recovery {
+    Absent,
+    Unavailable,
+    /// The provider answers with its acceptance, and this pool is closed first.
+    Database(deadpool_postgres::Pool),
+}
+
+/// Accepts every submission and counts them.
+struct AcceptingProvider {
+    sends: Arc<AtomicUsize>,
+    recovery: Recovery,
+}
+
+#[async_trait]
+impl G2pProviderPort for AcceptingProvider {
+    async fn preflight_submit(
+        &self,
+        _binding: &G2pProviderBinding,
+        _intent: &registry_adapter::payments::g2p_model::G2pProviderIntent,
+        _request: &PreparedProviderRequest,
+    ) -> Result<PreparedG2pSend, G2pProviderError> {
+        let sends = self.sends.clone();
+        let database = match &self.recovery {
+            Recovery::Database(pool) => Some(pool.clone()),
+            Recovery::Absent | Recovery::Unavailable => None,
+        };
+        Ok(PreparedG2pSend::new(async move {
+            sends.fetch_add(1, Ordering::SeqCst);
+            if let Some(pool) = database {
+                pool.close();
+            }
+            Ok(ProviderHttpResponse {
+                status: 202,
+                body: Vec::new(),
+            })
+        }))
+    }
+
+    async fn recover_acceptance(
+        &self,
+        _binding: &G2pProviderBinding,
+        intent: &registry_adapter::payments::g2p_model::G2pProviderIntent,
+        _request: &PreparedProviderRequest,
+    ) -> Result<Option<ProviderAcceptance>, G2pProviderError> {
+        match &self.recovery {
+            Recovery::Absent => Ok(None),
+            Recovery::Unavailable => Err(G2pProviderError::Unavailable),
+            Recovery::Database(pool) => {
+                pool.close();
+                Ok(Some(acceptance(&intent.correlation_id)))
+            }
+        }
+    }
+
+    async fn observe(
+        &self,
+        _binding: &G2pProviderBinding,
+        _intent: &registry_adapter::payments::g2p_model::G2pProviderIntent,
+        _request: &PreparedProviderRequest,
+    ) -> Result<ProviderHttpResponse, G2pProviderError> {
+        panic!("a disbursement request must not observe the provider")
+    }
+}
+
+fn acceptance(correlation_id: &str) -> ProviderAcceptance {
+    ProviderAcceptance {
+        correlation_id: correlation_id.to_owned(),
+        references: BTreeMap::from([("batchId".to_owned(), "batch-1".to_owned())]),
+    }
+}
+
 struct AvailableMapping;
 
 impl G2pMappingPort for AvailableMapping {
@@ -565,12 +749,14 @@ impl G2pMappingPort for AvailableMapping {
         &self,
         _pin: &ProviderPackPin,
         _role: PaymentEndpointRole,
-        _intent: &serde_json::Value,
+        intent: &serde_json::Value,
         _settings: &serde_json::Value,
         _acceptance: Option<&ProviderAcceptance>,
         _response: &ProviderHttpResponse,
     ) -> Result<MappedProviderResponse, PaymentMappingError> {
-        Err(PaymentMappingError::ArtifactUnavailable)
+        Ok(MappedProviderResponse::Acceptance(acceptance(
+            intent["correlationId"].as_str().unwrap(),
+        )))
     }
 }
 
