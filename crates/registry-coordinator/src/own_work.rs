@@ -21,11 +21,6 @@ pub(crate) const OFFICE_POLICY_CHANGED: &str = "office-policy-changed";
 /// earlier attempt without a reply left nothing open, and the step is no longer
 /// uncertain.
 pub(crate) const QUESTION_CHANGED: &str = "question-changed";
-/// Casework took this question about this version of the record before, and no
-/// longer repeats its reply. The office may have answered, or may still be
-/// working on it. If our service identity changed since an earlier attempt,
-/// that request can be ours, so it proves nothing about an open one.
-pub(crate) const ANSWER_EXPIRED: &str = "review-result-expired";
 /// This Casework does not know which piece of work a request is for. Upgrade
 /// it, then repeat the same request.
 pub(crate) const CASEWORK_TOO_OLD: &str = "casework-too-old";

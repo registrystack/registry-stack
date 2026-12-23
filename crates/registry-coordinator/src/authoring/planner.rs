@@ -1029,7 +1029,6 @@ fn checked_offers(
     Ok((starts, offers))
 }
 
-/// With `titled`, texts name steps by title and list the identifiers beside them.
 /// Describe what the general policies of the offices must say in Casework,
 /// and compare them with a Casework project when its directory is given.
 pub(crate) fn office_policies(
@@ -1047,6 +1046,7 @@ pub(crate) fn office_policies(
     Ok(report)
 }
 
+/// With `titled`, texts name steps by title and list the identifiers beside them.
 pub(crate) fn describe(
     root: &Path,
     start: Option<&str>,
