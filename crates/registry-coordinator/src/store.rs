@@ -894,6 +894,14 @@ fn refused(code: &'static str, message: &'static str) -> CoordinatorError {
     CoordinatorError::new(code, message)
 }
 
+/// Whether the run is held because an office gave an answer that this version
+/// does not know. Any other hold of the same step, such as a lapsed lease, says
+/// nothing about the answer and can be repeated.
+fn holds_unknown_answer(status: &RunStatus, definition: &Definition) -> bool {
+    status.failure_code.as_deref() == Some(crate::own_work::OFFICE_POLICY_CHANGED)
+        && definition.workflow.reads_own_answer(&status.step)
+}
+
 /// The refusal for `retry-same` on held work whose operation must never be
 /// sent again after an unknown outcome, or `None` when a retry is allowed.
 fn unknown_retry_refusal(operation: crate::protocol::Operation) -> Option<CoordinatorError> {
@@ -2784,7 +2792,7 @@ impl Store {
             Some(RetryBlockReason::NotRecoverable)
         } else if definition
             .as_ref()
-            .is_some_and(|definition| definition.workflow.reads_own_answer(&status.step))
+            .is_some_and(|definition| holds_unknown_answer(&status, definition))
         {
             // The office's answer is saved. Choosing again reads the same one.
             Some(RetryBlockReason::NotRecoverable)
@@ -2940,7 +2948,7 @@ impl Store {
         let definition = self
             .definition(&snapshot)
             .map_err(|finding| Definition::run_refused(&finding, run, &status.workflow))?;
-        if definition.workflow.reads_own_answer(&status.step) {
+        if holds_unknown_answer(&status, &definition) {
             return Err(refused(
                 "retry-refused",
                 "the office's answer is saved and this version does not know it; cancel the run and start it again on a version that does",
