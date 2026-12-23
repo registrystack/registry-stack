@@ -267,6 +267,7 @@ Then use the v0.61.0 tools for each service you run.
    BReg v0.61.0 blocks each one that is left (`evaluation-contract-retired`), whatever `openWork` says. Its owner can then rebase and submit it again, or cancel it.
    Finish or cancel work on Actions leaving Proposal mode or being removed, and drafts that reference a removed Record type.
    Settle reviews that need the old context. A v0.60.x submission has no stored context revision.
+   Have whoever started each open ingestion run finish or [cancel](../../breg-data/#resume-and-recover-ingestion-runs) it before you activate. A run opened under v0.60.x does not name the rules it was planned against, so BReg v0.61.0 blocks each one that is left. `bregctl plan` counts them.
 4. For existing and possible new blocks, grant Get on the Action and grant Cancel with Get or List.
    Cover stored input targets and bind destinations for `blocked` events.
    [Test on a disposable database](../../breg-changes/#test-and-package-the-successor).
@@ -331,6 +332,7 @@ If a client or test expects 400 `request.invalid` when a direct write needs a Pr
     crates/registry-breg/src/migration_plan/open_work.rs, crates/registry-breg/src/{open_work_report,proposal_retention}.rs,
     crates/registry-breg/src/proposal_retention.rs, ProposalRetentionListItem,
     crates/registry-breg/src/proposal_workflow.rs, evaluable,
+    crates/registry-breg/src/ingestion_store.rs, changed_run_ids,
     crates/registry-breg/src/postgres/prepared_indexes.rs, classify_successor_indexes,
     crates/registry-breg/src/proposal_retention/carry.rs, crates/registry-bregctl/src/apply_lifecycle.rs,
     crates/registry-review-protocol/src/lib.rs, ReviewCreateRequest, deny_unknown_fields,
