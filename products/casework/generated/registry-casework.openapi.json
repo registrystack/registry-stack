@@ -1516,6 +1516,38 @@
         ],
         "type": "string"
       },
+      "InputReviewWork": {
+        "additionalProperties": false,
+        "description": "The piece of a producer's work a request is for: one step of one procedure,\nasked in one round. Procedures that share a policy ask about the same\nsubject without replacing each other's requests. A provider compares the\nparts and gives them no other meaning.",
+        "properties": {
+          "procedure": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]+$",
+            "type": "string",
+            "x-maximum-utf8-bytes": 128
+          },
+          "round": {
+            "default": 1,
+            "description": "A request that leaves the round out means round 1, and has the same\nsubmission digest as one that names it.",
+            "format": "uint32",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "step": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]+$",
+            "type": "string",
+            "x-maximum-utf8-bytes": 128
+          }
+        },
+        "required": [
+          "procedure",
+          "step"
+        ],
+        "type": "object"
+      },
       "InputSourceContextBinding": {
         "additionalProperties": false,
         "properties": {
@@ -4513,6 +4545,10 @@
             "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]+$",
             "type": "string",
             "x-maximum-utf8-bytes": 1024
+          },
+          "work": {
+            "$ref": "#/components/schemas/InputReviewWork",
+            "description": "The piece of the producer's work this request is for. Requests that\nname different procedures or steps, and requests with and without this\nmember, never replace or resume each other."
           }
         },
         "required": [
