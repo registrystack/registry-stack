@@ -48,6 +48,9 @@ if [[ "${1:-}" == --reminder ]]; then
 	cargo test --locked -p registry-coordinator --features postgres-test \
 		--test messaging_integration authored_decision_reminder_sends_one_accepted_office_notice_through_restart_and_zero_when_settled_before_due \
 		-- --ignored --exact
+	cargo test --locked -p registry-coordinator --features postgres-test \
+		--test owner_question_native late_answers_count_and_one_notice_goes_to_the_named_office \
+		-- --ignored --exact
 	exit 0
 fi
 
@@ -71,6 +74,9 @@ cargo test --locked -p registry-coordinator --features postgres-test \
 	--test office_answer_native -- --nocapture
 cargo test --locked -p registry-coordinator --features postgres-test \
 	--test office_answer_native -- --ignored --nocapture
+cargo test --locked -p registry-coordinator --features postgres-test \
+	--test owner_question_native -- --ignored --nocapture \
+	--skip late_answers_count_and_one_notice_goes_to_the_named_office
 cargo test --locked -p registry-coordinator --features postgres-test \
 	--test repeated_checks_postgres -- --ignored
 cargo test --locked -p registry-coordinator --features postgres-test \

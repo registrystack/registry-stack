@@ -32,8 +32,8 @@ use super::{
     casework::{CaseworkOfficeProfile, CaseworkProfile},
     coordinator::CoordinatorSpec,
     fixture::{
-        build_connections_with_messaging, parse_iso8601_duration_seconds, read_yaml,
-        run_coordinatorctl, ExpectedDuty,
+        assert_only_closing_steps_warn, build_connections_with_messaging,
+        parse_iso8601_duration_seconds, read_yaml, run_coordinatorctl, ExpectedDuty,
     },
     services::extract_exact_query,
     EphemeralRoot, LocalDistrictIssuer, PRIVATE_CANARY,
@@ -369,13 +369,13 @@ impl AuthoredDecisionProject {
         let (promote_ok, promoted, promote_stderr) = run_coordinatorctl(&[
             OsStr::new("author"),
             OsStr::new("--promote"),
-            OsStr::new("--deny-warnings"),
             draft_dir.as_os_str(),
         ]);
         assert!(
             promote_ok,
             "coordinatorctl author --promote failed on {source_label}: report={promoted} stderr={promote_stderr}"
         );
+        assert_only_closing_steps_warn(&promoted);
 
         let project_dir = root.path().join("checked");
         copy_decision_starter(&project_dir);

@@ -108,6 +108,11 @@ path = "tests/withdrawal_native.rs"
 required-features = ["postgres-test"]
 
 [[test]]
+name = "owner_question_native"
+path = "tests/owner_question_native.rs"
+required-features = ["postgres-test"]
+
+[[test]]
 name = "breg_proposal_wait_postgres"
 path = "tests/breg_proposal_wait_postgres.rs"
 required-features = ["postgres-test"]
