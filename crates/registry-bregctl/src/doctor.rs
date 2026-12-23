@@ -62,6 +62,7 @@ pub(crate) fn run(
     let config = inputs.config();
     let registry = inputs.package().registry();
     let mut diagnostics = config.posture_report().diagnostics(runtime_config);
+    diagnostics.extend(config.hook_destination_diagnostics());
     let plan_diagnostics = config.external_refresh_diagnostics(registry);
     let external_refresh_timings = config.external_refresh_timings(registry);
     let runtime = tokio::runtime::Builder::new_current_thread()

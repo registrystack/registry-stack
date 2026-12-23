@@ -90,6 +90,8 @@ pub(crate) struct HookListItem {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dead_letter_reason: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_failure_reason: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub proposal_code: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub proposal_summary: Option<String>,
@@ -488,6 +490,7 @@ fn list_item(status: HookDeliveryStatus) -> HookListItem {
         binding_active: status.binding_active,
         blocked_reason: status.blocked_reason.map(|reason| reason.as_str()),
         dead_letter_reason: status.dead_letter_reason.map(|reason| reason.as_str()),
+        last_failure_reason: status.last_failure_reason.map(|reason| reason.as_str()),
         proposal_code: status.proposal_code,
         proposal_summary: status.proposal_summary.filter(|_| package_unavailable),
     }
@@ -1002,6 +1005,30 @@ mod tests {
         status.proposal_summary = Some("handler-authored-value-canary".to_owned());
         let encoded = serde_json::to_string(&list_item(status)).unwrap();
         assert!(!encoded.contains("handler-authored-value-canary"));
+    }
+
+    #[test]
+    fn operator_list_says_why_a_waiting_delivery_last_failed() {
+        let item = list_item(HookDeliveryStatus {
+            event_id: Uuid::parse_str(SAMPLE_EVENT_ID).unwrap(),
+            compiled_delivery_id: "record.created".to_owned(),
+            generation: 1,
+            state: HookDeliveryStatusKind::Pending,
+            attempt: 12,
+            payload_available: true,
+            payload_expires_at: "2026-01-02T00:00:00Z".to_owned(),
+            dead_letter_reason: None,
+            blocked_reason: None,
+            last_failure_reason: Some(HookDeliveryFailureReason::HttpNonSuccess),
+            binding_active: true,
+            discard_eligible: true,
+            replay_eligible: false,
+            proposal_code: None,
+            proposal_summary: None,
+        });
+        let encoded = serde_json::to_value(&item).unwrap();
+        assert_eq!(encoded["lastFailureReason"], "http-non-success");
+        assert!(encoded.get("deadLetterReason").is_none());
     }
 
     #[test]
