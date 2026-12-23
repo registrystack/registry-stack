@@ -9,8 +9,8 @@ use crate::{
     reason::{parse_wire_reason, CoordinatorReasonCode, OPERATOR_REFERENCE_PATTERN},
     runtime::RuntimeConfig,
     store::{
-        ExpectedRetry, ProposalTurn, RetryBlockReason, RunInspection, RunListFilter, RunListOrder,
-        RunListState, RunStatus, Store,
+        ExpectedRetry, ProposalTurn, RetryBlockReason, RunCountQuery, RunInspection, RunListFilter,
+        RunListOrder, RunListState, RunStatus, Store,
     },
     CoordinatorError, Result,
 };
@@ -225,6 +225,14 @@ where
         Err(serde::de::Error::custom("leave the filter out instead"))
     }
 }
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Counts {
+    #[serde(default, deserialize_with = "declared_name")]
+    workflow: Option<String>,
+    deadline_before: Option<chrono::DateTime<chrono::Utc>>,
+    wait_ends_before: Option<chrono::DateTime<chrono::Utc>>,
+}
 impl List {
     fn filter(self) -> RunListFilter {
         RunListFilter {
@@ -264,6 +272,7 @@ pub fn router(state: HttpState) -> Router {
         )
         .route("/v1/workflows/{workflow}", get(workflow_contract))
         .route("/v1/runs", post(start).get(list))
+        .route("/v1/run-counts", get(run_counts))
         .route("/v1/runs/{run}", get(status))
         .route(
             "/v1/runs/{run}/collection-checkout",
@@ -1882,6 +1891,47 @@ mod problem_tests {
     }
 
     #[test]
+    fn openapi_run_counts_documents_every_member_the_runtime_serializes() {
+        fn check(schemas: &Value, schema: &Value, answer: &Value) {
+            if let Some(name) = schema["$ref"].as_str() {
+                return check(schemas, &schemas[name.rsplit('/').next().unwrap()], answer);
+            }
+            if let Some(items) = answer.as_array() {
+                for item in items {
+                    check(schemas, &schema["items"], item);
+                }
+            }
+            if let Some(members) = answer.as_object() {
+                let documented = schema["properties"].as_object().unwrap();
+                let required: std::collections::BTreeSet<&str> = schema["required"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|name| name.as_str().unwrap())
+                    .collect();
+                assert_eq!(
+                    members.keys().collect::<Vec<_>>(),
+                    documented.keys().collect::<Vec<_>>()
+                );
+                assert!(members.keys().all(|name| required.contains(name.as_str())));
+                for (name, value) in members {
+                    check(schemas, &documented[name], value);
+                }
+            }
+        }
+        let document = openapi();
+        let schemas = &document["components"]["schemas"];
+        let answer = serde_json::to_value(crate::store::RunCounts::example()).unwrap();
+        assert_eq!(answer["groups"].as_array().unwrap().len(), 1);
+        assert_eq!(answer["officeWork"].as_array().unwrap().len(), 1);
+        check(schemas, &schemas["RunCounts"], &answer);
+        assert_eq!(
+            schemas["RunCounts"]["properties"]["groups"]["maxItems"],
+            1000
+        );
+    }
+
+    #[test]
     fn openapi_lists_every_receipt_check_answer_and_says_that_it_permits_nothing() {
         use crate::protocol::ReceiptCheckResult::{
             Confirmed, NotConfirmed, StillUnknown, Unavailable,
@@ -2257,6 +2307,23 @@ mod list_query_tests {
         ] {
             let filter = parse(&format!("/v1/runs?{refused}")).unwrap().0.filter();
             assert_eq!(filter.check().unwrap_err().code, "request.invalid");
+        }
+        let parse_counts = |uri: &str| {
+            let uri: axum::http::Uri = uri.parse().unwrap();
+            Query::<Counts>::try_from_uri(&uri).map(|query| query.0)
+        };
+        let counts = parse_counts(
+            "/v1/run-counts?workflow=permit&deadlineBefore=2026-10-10T12:00:00Z&waitEndsBefore=2026-10-11T12:00:00Z",
+        )
+        .unwrap();
+        assert_eq!(counts.workflow.as_deref(), Some("permit"));
+        assert!(counts.deadline_before < counts.wait_ends_before);
+        for refused in [
+            "/v1/run-counts?workflow=a.b",
+            "/v1/run-counts?deadlineBefore=tomorrow",
+            "/v1/run-counts?step=await-review",
+        ] {
+            assert!(parse_counts(refused).is_err(), "{refused}");
         }
         for refused in [
             "/v1/runs?workflow=",
@@ -2845,6 +2912,36 @@ async fn confirm_follow_up(
     )
 }
 
+async fn run_counts(
+    State(s): State<HttpState>,
+    headers: HeaderMap,
+    query: std::result::Result<Query<Counts>, QueryRejection>,
+) -> Response {
+    answer(
+        async {
+            let c = caller(&s, &headers).await?;
+            let workflows = c.authorized_workflows(Action::Inspect)?;
+            let Query(q) = query.map_err(|_| {
+                CoordinatorError::new("request.invalid", "supply the declared count query")
+            })?;
+            let query = RunCountQuery {
+                workflow: q.workflow,
+                deadline_before: q.deadline_before,
+                wait_ends_before: q.wait_ends_before,
+            };
+            let counts = s
+                .store
+                .count_owned(&query, &c.actor, workflows, |workflow| {
+                    s.workflows
+                        .get(workflow)
+                        .map(|package| &*package.definition)
+                })
+                .await?;
+            encode(counts)
+        }
+        .await,
+    )
+}
 async fn doctor(State(s): State<HttpState>, headers: HeaderMap) -> Response {
     answer(
         async {
@@ -3100,6 +3197,7 @@ fn summary(operation_id: &str) -> &'static str {
         "workflowContract" => "Discover the active workflow revision and typed contract",
         "startRun" => "Start a run of a served workflow",
         "listRuns" => "List a page of caller-visible runs",
+        "runCounts" => "Count current runs, office work and unconfirmed reminders",
         "runStatus" => "Read one run's status",
         "collectionCheckout" => "Open checkout for the owner's waiting payment collection",
         "inspectRun" => "Inspect a run's steps and recovery options",
@@ -3132,7 +3230,7 @@ pub fn openapi() -> Value {
     let run_state = json!({"type":"string","enum":["running","finished","failed","cancelled","cancelled-after-effect","expired","attention","cancel-requested"]});
     let run_param = json!({"name":"runId","in":"path","required":true,"schema":{"type":"string","format":"uuid"}});
     let mut paths = serde_json::Map::new();
-    let operations: [DocumentedOperation; 21] = [
+    let operations: [DocumentedOperation; 22] = [
         (
             "/v1/runs/{runId}/resolve-late-decision",
             "post",
@@ -3251,6 +3349,14 @@ pub fn openapi() -> Value {
             None,
             "RunList",
             vec![P::RequestInvalid, P::RequestLimitOutOfRange],
+        ),
+        (
+            "/v1/run-counts",
+            "get",
+            "runCounts",
+            None,
+            "RunCounts",
+            vec![P::RequestInvalid],
         ),
         (
             "/v1/runs",
@@ -3466,6 +3572,14 @@ pub fn openapi() -> Value {
         if path.contains("{workflowId}") {
             op["parameters"] = json!([{"name":"workflowId","in":"path","required":true,"schema":{"type":"string","minLength":1,"maxLength":64}}]);
         }
+        if id == "runCounts" {
+            op["description"] = json!("Requires inspection access, and covers only the workflows that the caller may inspect. Each number opens its own runs with listRuns. One run can be in a group, in officeWork and in runsWithUnconfirmedReminder, so do not add these numbers up. Answers 503 service.unavailable when counting takes longer than five seconds.");
+            op["parameters"] = json!([
+                {"name":"workflow","in":"query","description":"Counts only this workflow. A workflow that the caller may not inspect gives an empty scope, like one that does not exist.","schema":{"type":"string","pattern":"^[A-Za-z0-9_-]{1,64}$"}},
+                {"name":"deadlineBefore","in":"query","description":"deadlineSoon counts limits before this time. Without it, 24 hours after observedAt.","schema":{"type":"string","format":"date-time"}},
+                {"name":"waitEndsBefore","in":"query","description":"waiting.endingSoon counts waits that end before this time. Without it, two days after observedAt.","schema":{"type":"string","format":"date-time"}}
+            ]);
+        }
         if id == "listRuns" {
             op["parameters"] = json!([
                 {"name":"limit","in":"query","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},
@@ -3633,6 +3747,10 @@ pub fn openapi() -> Value {
     schemas["OperatorReference"] = json!({"type":"string","minLength":1,"maxLength":64,"pattern":OPERATOR_REFERENCE_PATTERN,"description":"The identifier of the operator's change or incident record in an external tracker: 1 to 64 ASCII letters, digits, and . _ : / # -, starting with a letter or a digit. Recorded in the audit journal in clear."});
     schemas["Reason"] = json!({"type":"object","additionalProperties":false,"required":["reasonCode"],"properties":{"reasonCode":{"$ref":"#/components/schemas/ReasonCode"},"operatorReference":{"$ref":"#/components/schemas/OperatorReference"}},"allOf":[{"if":{"required":["reasonCode"],"properties":{"reasonCode":{"const":"other"}}},"then":{"required":["operatorReference"]}}]});
     schemas["RetrySame"] = schemas["Reason"].clone();
+    let optional_date = json!({"type":["string","null"],"format":"date-time"});
+    schemas["RunCounts"] = json!({"type":"object","additionalProperties":false,"required":["observedAt","scope","truncated","deadlineBefore","waitEndsBefore","groups","officeWork","runsWithUnconfirmedReminder"],"properties":{"observedAt":date,"scope":{"type":"object","additionalProperties":false,"required":["workflows"],"description":"The workflows that these numbers cover: those that the caller may inspect.","properties":{"workflows":{"type":"array","maxItems":64,"items":{"type":"string"}}}},"truncated":{"type":"boolean","description":"More than 1000 groups or 1000 entries of office work exist. The answer keeps stopped runs first and then the nearest time limit, and the oldest office work."},"deadlineBefore":{"type":"string","format":"date-time","description":"The time that deadlineSoon used. Pass it to listRuns to open the same runs."},"waitEndsBefore":{"type":"string","format":"date-time","description":"The time that waiting.endingSoon used. Pass it to listRuns to open the same runs."},"groups":{"type":"array","maxItems":1000,"items":{"$ref":"#/components/schemas/RunGroup"}},"officeWork":{"type":"array","maxItems":1000,"items":{"$ref":"#/components/schemas/OfficeWorkCount"}},"runsWithUnconfirmedReminder":{"type":"integer","minimum":0,"description":"Runs, not reminders. listRuns with reminder=unknown returns them."}}});
+    schemas["RunGroup"] = json!({"type":"object","additionalProperties":false,"description":"Current runs with the same workflow, revision, step, state, failure code and doubt. listRuns with current=true and these values returns them. Use failureCode=none when it is null.","required":["workflow","workflowLabel","workflowRevision","step","stepLabel","state","failureCode","uncertain","connection","count","earliestAdmittedAt","latestAdmittedAt","earliestStoppedAt","latestStoppedAt","nearestDeadlineAt","deadlineSoon","waiting"],"properties":{"workflow":{"type":"string"},"workflowLabel":{"type":["string","null"],"description":"From the active package if it has this revision, and otherwise from the newest run of the group's revision."},"workflowRevision":{"type":"string"},"step":{"type":"string"},"stepLabel":{"type":["string","null"]},"state":run_state,"failureCode":{"type":["string","null"]},"uncertain":{"type":"boolean"},"connection":{"type":["string","null"],"description":"The configured name of the connection that the step calls. For a wait it is the connection of the step it observes. Null for a step that calls nothing, and when the stored definition cannot be opened."},"count":{"type":"integer","minimum":1},"earliestAdmittedAt":date,"latestAdmittedAt":date,"earliestStoppedAt":optional_date,"latestStoppedAt":optional_date,"nearestDeadlineAt":{"type":["string","null"],"format":"date-time","description":"Null for runs that have ended."},"deadlineSoon":{"type":"integer","minimum":0,"description":"Runs of the group whose limit is before deadlineBefore, including limits that have passed. Add deadlineBefore to the group's list to open them."},"waiting":{"type":"object","additionalProperties":false,"required":["count","oldestStartedAt","endingSoon"],"properties":{"count":{"type":"integer","minimum":0,"description":"Runs of the group that wait now for an answer. Add waiting=true to the group's list to open them."},"oldestStartedAt":optional_date,"endingSoon":{"type":"integer","minimum":0,"description":"Waits that end before waitEndsBefore. Add waitEndsBefore to the group's list to open them."}}}}});
+    schemas["OfficeWorkCount"] = json!({"type":"object","additionalProperties":false,"description":"Open handovers of one office in one workflow. listRuns with workflow, office and openWork=true returns their runs.","required":["workflow","office","officeLabel","count","oldestRecordedAt"],"properties":{"workflow":{"type":"string"},"office":{"type":["string","null"],"description":"Null when the newest open work of the office cannot be read. The count is still right, and the service log names a run."},"officeLabel":{"type":["string","null"]},"count":{"type":"integer","minimum":1},"oldestRecordedAt":date}});
     schemas["RetrySame"]["properties"]["expected"] = json!({
         "type":"object","additionalProperties":false,"required":["step","generation"],
         "description":"Confirm the current step and its generation from inspection. A mismatch refuses the retry with 409 retry.refused.",

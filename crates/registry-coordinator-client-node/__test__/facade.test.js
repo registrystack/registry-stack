@@ -842,6 +842,46 @@ test('list forwards the place, doubt and time filters and the order', async (con
   assert.equal(requests.length, 2);
 });
 
+const COUNTS = {
+  observedAt: '2026-10-10T12:00:00Z',
+  scope: { workflows: ['permit'] },
+  truncated: false,
+  deadlineBefore: '2026-10-11T12:00:00Z',
+  waitEndsBefore: '2026-10-12T12:00:00Z',
+  groups: [{
+    workflow: 'permit', workflowLabel: 'Permit application', workflowRevision: `sha256:${'0a'.repeat(32)}`,
+    step: 'await-review', stepLabel: null, state: 'running', failureCode: null, uncertain: false,
+    connection: 'casework', count: 3,
+    earliestAdmittedAt: '2026-10-01T12:00:00Z', latestAdmittedAt: '2026-10-09T12:00:00Z',
+    earliestStoppedAt: null, latestStoppedAt: null, nearestDeadlineAt: '2026-10-11T09:00:00Z', deadlineSoon: 1,
+    waiting: { count: 3, oldestStartedAt: '2026-10-01T12:01:00Z', endingSoon: 2 },
+  }],
+  officeWork: [{
+    workflow: 'permit', office: 'permits', officeLabel: 'Permit office', count: 2, oldestRecordedAt: '2026-10-02T12:00:00Z',
+  }],
+  runsWithUnconfirmedReminder: 1,
+};
+
+test('counts reads one snapshot and forwards its query', async (context) => {
+  const { baseUrl, requests } = await serve(context, () => ({ status: 200, document: COUNTS }));
+  const { CoordinatorClient } = require('../client');
+  const client = new CoordinatorClient({ baseUrl });
+
+  assert.deepEqual(await client.counts('token'), { kind: 'complete', value: COUNTS });
+  await client.counts('token', {
+    workflow: 'permit', deadlineBefore: '2026-10-11T14:00:00+02:00', waitEndsBefore: undefined,
+  });
+  assert.equal(requests[0].path, '/v1/run-counts');
+  assert.deepEqual(Object.fromEntries(new URL(requests[1].path, baseUrl).searchParams), {
+    workflow: 'permit', deadlineBefore: '2026-10-11T12:00:00Z',
+  });
+  for (const query of [{ workflow: 'a.b' }, { step: 'await-review' }, [], 'permit', { deadlineBefore: 'tomorrow' }]) {
+    await assert.rejects(async () => client.counts('token', query), error => error.kind === 'invalid-request');
+  }
+  await assert.rejects(async () => client.counts('token', null, 'permit'), error => error.kind === 'invalid-request');
+  assert.equal(requests.length, 2);
+});
+
 test('list rejects a misspelled or misplaced filter before it could return a broader page', async (context) => {
   const { baseUrl, requests } = await serve(context, () => ({ status: 200, document: { runs: [] } }));
   const { CoordinatorClient } = require('../client');

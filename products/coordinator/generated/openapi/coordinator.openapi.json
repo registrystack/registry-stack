@@ -619,6 +619,44 @@
         ],
         "type": "object"
       },
+      "OfficeWorkCount": {
+        "additionalProperties": false,
+        "description": "Open handovers of one office in one workflow. listRuns with workflow, office and openWork=true returns their runs.",
+        "properties": {
+          "count": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "office": {
+            "description": "Null when the newest open work of the office cannot be read. The count is still right, and the service log names a run.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "officeLabel": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "oldestRecordedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "workflow": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "workflow",
+          "office",
+          "officeLabel",
+          "count",
+          "oldestRecordedAt"
+        ],
+        "type": "object"
+      },
       "OperationIdentity": {
         "additionalProperties": false,
         "description": "Pinned public operation contract; does not establish current authority or receipt availability.",
@@ -1178,6 +1216,220 @@
           "completedAt"
         ],
         "title": "ReviewCompletion",
+        "type": "object"
+      },
+      "RunCounts": {
+        "additionalProperties": false,
+        "properties": {
+          "deadlineBefore": {
+            "description": "The time that deadlineSoon used. Pass it to listRuns to open the same runs.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/RunGroup"
+            },
+            "maxItems": 1000,
+            "type": "array"
+          },
+          "observedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "officeWork": {
+            "items": {
+              "$ref": "#/components/schemas/OfficeWorkCount"
+            },
+            "maxItems": 1000,
+            "type": "array"
+          },
+          "runsWithUnconfirmedReminder": {
+            "description": "Runs, not reminders. listRuns with reminder=unknown returns them.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "scope": {
+            "additionalProperties": false,
+            "description": "The workflows that these numbers cover: those that the caller may inspect.",
+            "properties": {
+              "workflows": {
+                "items": {
+                  "type": "string"
+                },
+                "maxItems": 64,
+                "type": "array"
+              }
+            },
+            "required": [
+              "workflows"
+            ],
+            "type": "object"
+          },
+          "truncated": {
+            "description": "More than 1000 groups or 1000 entries of office work exist. The answer keeps stopped runs first and then the nearest time limit, and the oldest office work.",
+            "type": "boolean"
+          },
+          "waitEndsBefore": {
+            "description": "The time that waiting.endingSoon used. Pass it to listRuns to open the same runs.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "observedAt",
+          "scope",
+          "truncated",
+          "deadlineBefore",
+          "waitEndsBefore",
+          "groups",
+          "officeWork",
+          "runsWithUnconfirmedReminder"
+        ],
+        "type": "object"
+      },
+      "RunGroup": {
+        "additionalProperties": false,
+        "description": "Current runs with the same workflow, revision, step, state, failure code and doubt. listRuns with current=true and these values returns them. Use failureCode=none when it is null.",
+        "properties": {
+          "connection": {
+            "description": "The configured name of the connection that the step calls. For a wait it is the connection of the step it observes. Null for a step that calls nothing, and when the stored definition cannot be opened.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "count": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "deadlineSoon": {
+            "description": "Runs of the group whose limit is before deadlineBefore, including limits that have passed. Add deadlineBefore to the group's list to open them.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "earliestAdmittedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "earliestStoppedAt": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "failureCode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "latestAdmittedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "latestStoppedAt": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "nearestDeadlineAt": {
+            "description": "Null for runs that have ended.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "enum": [
+              "running",
+              "finished",
+              "failed",
+              "cancelled",
+              "cancelled-after-effect",
+              "expired",
+              "attention",
+              "cancel-requested"
+            ],
+            "type": "string"
+          },
+          "step": {
+            "type": "string"
+          },
+          "stepLabel": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "uncertain": {
+            "type": "boolean"
+          },
+          "waiting": {
+            "additionalProperties": false,
+            "properties": {
+              "count": {
+                "description": "Runs of the group that wait now for an answer. Add waiting=true to the group's list to open them.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "endingSoon": {
+                "description": "Waits that end before waitEndsBefore. Add waitEndsBefore to the group's list to open them.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "oldestStartedAt": {
+                "format": "date-time",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "count",
+              "oldestStartedAt",
+              "endingSoon"
+            ],
+            "type": "object"
+          },
+          "workflow": {
+            "type": "string"
+          },
+          "workflowLabel": {
+            "description": "From the active package if it has this revision, and otherwise from the newest run of the group's revision.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "workflowRevision": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "workflow",
+          "workflowLabel",
+          "workflowRevision",
+          "step",
+          "stepLabel",
+          "state",
+          "failureCode",
+          "uncertain",
+          "connection",
+          "count",
+          "earliestAdmittedAt",
+          "latestAdmittedAt",
+          "earliestStoppedAt",
+          "latestStoppedAt",
+          "nearestDeadlineAt",
+          "deadlineSoon",
+          "waiting"
+        ],
         "type": "object"
       },
       "RunInspection": {
@@ -4036,6 +4288,218 @@
           }
         ],
         "summary": "Receive a Casework review completion event"
+      }
+    },
+    "/v1/run-counts": {
+      "get": {
+        "description": "Requires inspection access, and covers only the workflows that the caller may inspect. Each number opens its own runs with listRuns. One run can be in a group, in officeWork and in runsWithUnconfirmedReminder, so do not add these numbers up. Answers 503 service.unavailable when counting takes longer than five seconds.",
+        "operationId": "runCounts",
+        "parameters": [
+          {
+            "description": "Counts only this workflow. A workflow that the caller may not inspect gives an empty scope, like one that does not exist.",
+            "in": "query",
+            "name": "workflow",
+            "schema": {
+              "pattern": "^[A-Za-z0-9_-]{1,64}$",
+              "type": "string"
+            }
+          },
+          {
+            "description": "deadlineSoon counts limits before this time. Without it, 24 hours after observedAt.",
+            "in": "query",
+            "name": "deadlineBefore",
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          },
+          {
+            "description": "waiting.endingSoon counts waits that end before this time. Without it, two days after observedAt.",
+            "in": "query",
+            "name": "waitEndsBefore",
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunCounts"
+                }
+              }
+            },
+            "description": "Authorized result"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "call-context.invalid",
+                            "request.invalid"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: call-context.invalid, request.invalid."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "authentication.refused"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: authentication.refused.",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer authentication challenge for missing or refused credentials.",
+                "schema": {
+                  "const": "Bearer",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "acting-for.unsupported",
+                            "operation.not-authorized"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: acting-for.unsupported, operation.not-authorized."
+          },
+          "405": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "request.method-not-allowed"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: request.method-not-allowed."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "runtime.failure"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: runtime.failure."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "audit.response-unavailable",
+                            "service.unavailable"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: audit.response-unavailable, service.unavailable.",
+            "headers": {
+              "Retry-After": {
+                "description": "Whole seconds to wait before trying again.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Count current runs, office work and unconfirmed reminders"
       }
     },
     "/v1/runs": {

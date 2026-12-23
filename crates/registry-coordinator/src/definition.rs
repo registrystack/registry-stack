@@ -808,6 +808,8 @@ pub(crate) struct SnapshotSummary {
     pub office: Option<String>,
     /// Office names by identifier.
     pub offices: BTreeMap<String, String>,
+    /// The configured connection by step, for a step that has one.
+    pub connections: BTreeMap<String, String>,
 }
 
 /// The authored label of a step.
@@ -816,7 +818,7 @@ pub(crate) fn step_label(steps: &BTreeMap<String, Value>, step: &str) -> Option<
 }
 
 /// The authored labels of a sealed workflow snapshot for a run that continues
-/// `ending` if one is named. It reads only the presentation metadata and never
+/// `ending` if one is named, with the connection of each step. It never
 /// compiles the snapshot, so status stays readable for a run whose definition
 /// this version refuses.
 pub(crate) fn snapshot_summary(snapshot: &str, ending: Option<&str>) -> Result<SnapshotSummary> {
@@ -832,6 +834,21 @@ pub(crate) fn snapshot_summary(snapshot: &str, ending: Option<&str>) -> Result<S
         deadline_follow_up: Option<FrozenWork>,
         #[serde(default, rename = "followUp")]
         follow_up: BTreeMap<String, FrozenWork>,
+        #[serde(default)]
+        steps: BTreeMap<String, FrozenStep>,
+    }
+    #[derive(Deserialize)]
+    struct FrozenStep {
+        call: Option<FrozenCall>,
+        completion: Option<FrozenCompletion>,
+    }
+    #[derive(Deserialize)]
+    struct FrozenCall {
+        connection: String,
+    }
+    #[derive(Deserialize)]
+    struct FrozenCompletion {
+        step: String,
     }
     #[derive(Deserialize)]
     struct FrozenWork {
@@ -852,7 +869,20 @@ pub(crate) fn snapshot_summary(snapshot: &str, ending: Option<&str>) -> Result<S
         Some(ending) => frozen.workflow.follow_up.remove(ending),
         None => frozen.workflow.deadline_follow_up,
     };
+    // The same rule as `Workflow::connection_of`.
+    let steps = &frozen.workflow.steps;
+    let connections = steps
+        .iter()
+        .filter_map(|(name, step)| {
+            let caller = match &step.completion {
+                Some(completion) => steps.get(&completion.step)?,
+                None => step,
+            };
+            Some((name.clone(), caller.call.as_ref()?.connection.clone()))
+        })
+        .collect();
     Ok(SnapshotSummary {
+        connections,
         workflow_label: frozen.workflow.presentation.label,
         steps: frozen.workflow.presentation.steps,
         office: work.map(|work| work.office),

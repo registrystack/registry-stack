@@ -5666,6 +5666,28 @@ async fn two_flows_upgrade_roll_back_and_remove_without_touching_each_other() {
             "{workflow}"
         );
     }
+    let counts = |credential: &str, query: &str| {
+        let request = http
+            .get(format!("{origin}/v1/run-counts{query}"))
+            .bearer_auth(credential);
+        async move {
+            let response = request.send().await.unwrap();
+            assert_eq!(response.status(), 200);
+            response.json::<Value>().await.unwrap()
+        }
+    };
+    let own = counts(&operator_a, "").await;
+    assert_eq!(own["scope"], json!({"workflows": [DELAYED]}));
+    assert_eq!(own["runsWithUnconfirmedReminder"], 1);
+    let both = counts(&operator, "").await;
+    assert_eq!(both["scope"], json!({"workflows": [DELAYED, GOVERNED]}));
+    assert_eq!(both["runsWithUnconfirmedReminder"], 2);
+    for workflow in [GOVERNED, "absent"] {
+        let hidden = counts(&operator_a, &format!("?workflow={workflow}")).await;
+        assert_eq!(hidden["scope"], json!({"workflows": []}), "{workflow}");
+        assert_eq!(hidden["groups"], json!([]), "{workflow}");
+        assert_eq!(hidden["runsWithUnconfirmedReminder"], 0, "{workflow}");
+    }
 
     // Multiple visits occupy just one place on a page, within the operator's scope.
     for (credential, query, expected) in [
@@ -8202,6 +8224,7 @@ async fn access_profile_roles_and_workflow_grants_enforce_every_route_boundary()
             Some(json!({"reasonCode": "response-lost"})),
         ),
         ("GET", "/v1/doctor".to_owned(), None),
+        ("GET", "/v1/run-counts".to_owned(), None),
     ] {
         let mut req = http
             .request(method.parse().unwrap(), format!("{origin}{path}"))

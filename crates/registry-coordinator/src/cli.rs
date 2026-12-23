@@ -556,6 +556,20 @@ enum Command {
         #[command(flatten)]
         service: Service,
     },
+    /// Count current runs by step and reason, open office work, and unconfirmed reminders. Requires workflow inspection access.
+    Counts {
+        #[arg(long, value_parser = workflow_name)]
+        /// Count only this workflow.
+        workflow: Option<String>,
+        #[arg(long)]
+        /// Count time limits before this RFC 3339 timestamp as soon. 24 hours ahead by default.
+        deadline_before: Option<chrono::DateTime<chrono::Utc>>,
+        #[arg(long)]
+        /// Count waits that end before this RFC 3339 timestamp as ending soon. Two days ahead by default.
+        wait_ends_before: Option<chrono::DateTime<chrono::Utc>>,
+        #[command(flatten)]
+        service: Service,
+    },
     /// Bounded operator diagnostics through authenticated HTTP.
     Doctor {
         #[command(flatten)]
@@ -669,6 +683,7 @@ impl Command {
             Self::AcceptLateDecision { .. } => "accept-late-decision",
             Self::ResolveLateDecision { .. } => "resolve-late-decision",
             Self::CheckNow { .. } => "check-now",
+            Self::Counts { .. } => "counts",
             Self::Doctor { .. } => "doctor",
             Self::RestoreHold { .. } => "restore-hold",
             Self::ReleaseRestoreHold { .. } => "release-restore-hold",
@@ -1952,6 +1967,27 @@ async fn execute(
                 peer,
             )
             .await
+        }
+        Command::Counts {
+            workflow,
+            deadline_before,
+            wait_ends_before,
+            service,
+        } => {
+            let query: Vec<String> = [
+                ("workflow", workflow.clone()),
+                ("deadlineBefore", deadline_before.as_ref().map(query_time)),
+                ("waitEndsBefore", wait_ends_before.as_ref().map(query_time)),
+            ]
+            .into_iter()
+            .filter_map(|(name, value)| Some(format!("{name}={}", value?)))
+            .collect();
+            let path = if query.is_empty() {
+                "/v1/run-counts".to_owned()
+            } else {
+                format!("/v1/run-counts?{}", query.join("&"))
+            };
+            remote(service, reqwest::Method::GET, &path, None, None, peer).await
         }
         Command::Doctor { service } => {
             remote(

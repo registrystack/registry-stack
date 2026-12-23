@@ -8,6 +8,7 @@ import {
   type ReminderStatus,
   type RetryScheduled,
   type RunInspection,
+  type RunCounts,
   type RunList,
   type RunStatus,
   type RetryBlockReason,
@@ -66,6 +67,15 @@ const open: Promise<CoordinatorOutcome<RunList>> = client.list(
 )
 // @ts-expect-error an office filter is a single name
 client.list('token', 20, { office: ['permits'] })
+const late: Promise<CoordinatorOutcome<RunList>> = client.list(
+  'token', 20, { workflow: 'permit', step: 'await-review', current: true, order: 'deadline' },
+)
+// @ts-expect-error the order is a closed set
+client.list('token', 20, { order: 'newest' })
+const counted: Promise<CoordinatorOutcome<RunCounts>> = client.counts('token', { workflow: 'permit' })
+// @ts-expect-error counts take no step
+client.counts('token', { step: 'await-review' })
+void [late, counted]
 declare const inspection: RunInspection
 const handover: FollowUpStatus | undefined = inspection.followUp
 const resolution: WorkResolution | undefined = handover?.resolution

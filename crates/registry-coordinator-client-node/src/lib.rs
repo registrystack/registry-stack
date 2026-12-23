@@ -10,8 +10,8 @@ use napi_derive::napi;
 use registry_coordinator_client::{
     BearerToken, CoordinatorClient as CoreClient, CoordinatorClientConfig as CoreConfig,
     CoordinatorClientError, CoordinatorComplete, CoordinatorProtocolFailure, CoordinatorReason,
-    DateTime, ExpectedRetry, OperatorReference, ProposalTurn, RunListOrder, RunListQuery,
-    RunListState, StartRunRequest, Utc,
+    DateTime, ExpectedRetry, OperatorReference, ProposalTurn, RunCountQuery, RunListOrder,
+    RunListQuery, RunListState, StartRunRequest, Utc,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -260,6 +260,26 @@ impl CoordinatorClient {
                 .resolve_late_decision(&token, run, &decision, &notice)
                 .await,
         )
+    }
+
+    #[napi(
+        ts_args_type = "token: string, query?: import('./client').RunCountFilters | null",
+        ts_return_type = "Promise<import('./client').CoordinatorOutcome<import('./client').RunCounts>>"
+    )]
+    pub async fn counts(&self, token: String, query: Option<Value>) -> Result<CoordinatorOutcome> {
+        let token = bearer(token)?;
+        let mut counted = RunCountQuery::new();
+        if let Some(query) = query {
+            // An array or a misspelled filter must never widen what is counted.
+            if !query.is_object() {
+                return Err(invalid_argument());
+            }
+            let query: RunCountFilters = input(query)?;
+            counted.workflow = query.workflow;
+            counted.deadline_before = query.deadline_before;
+            counted.wait_ends_before = query.wait_ends_before;
+        }
+        outcome(self.inner.counts(&token, &counted).await)
     }
 
     #[napi(
@@ -547,6 +567,14 @@ fn request_u32(value: f64) -> Result<u32> {
     } else {
         Err(invalid_argument())
     }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct RunCountFilters {
+    workflow: Option<String>,
+    deadline_before: Option<DateTime<Utc>>,
+    wait_ends_before: Option<DateTime<Utc>>,
 }
 
 #[derive(Deserialize)]

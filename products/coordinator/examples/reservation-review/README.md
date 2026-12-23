@@ -58,6 +58,13 @@ If an original receipt is unavailable, operators leave the source operation
 unresolved and investigate. They do not infer absence from a missing receipt.
 Scheduling receipt retention must cover the longest expected review period.
 
+This workflow is inline, so it cannot name an office in `deadlineFollowUp`. If
+Casework has not confirmed a withdrawal by the deadline of the run, nobody is
+told. Look for these runs with
+`coordinatorctl list --failure-code withdrawal-unconfirmed` and check each
+request in Casework before the runs are erased. A workflow with a
+`procedure.bpmn` can give this work to an office.
+
 ## Files and checks
 
 `source-registry/registry.yaml` owns the source state machine. The generated

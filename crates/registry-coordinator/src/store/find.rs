@@ -1,10 +1,151 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Which runs a caller finds.
+//! Which runs a caller finds. The run list and the run counts take their
+//! conditions from here, so that a count and the list it opens are one set.
 use super::*;
+use crate::definition::SnapshotSummary;
 use tokio_postgres::types::ToSql;
 
+/// The most groups, and the most offices, that one answer counts.
+const COUNTS_LISTED: usize = 1000;
+/// The time that one read of the counts may take.
+const COUNT_LIMIT: Duration = Duration::from_secs(5);
+/// How far ahead a time limit, and the end of a wait, count as soon.
+const DEADLINE_SOON: chrono::Duration = chrono::Duration::hours(24);
+const WAIT_ENDS_SOON: chrono::Duration = chrono::Duration::days(2);
 /// The filter value for a run without a failure code.
 const NO_FAILURE_CODE: &str = "none";
+
+/// What the counts look at.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct RunCountQuery {
+    /// Count only this workflow.
+    pub workflow: Option<String>,
+    /// Limits before this time are soon. 24 hours ahead if absent.
+    pub deadline_before: Option<DateTime<Utc>>,
+    /// Waits that end before this time end soon. Two days ahead if absent.
+    pub wait_ends_before: Option<DateTime<Utc>>,
+}
+
+/// Current runs, office work and unconfirmed reminders. These are three
+/// separate numbers: one run can be in each of them.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunCounts {
+    pub observed_at: DateTime<Utc>,
+    pub scope: CountScope,
+    /// More groups or offices exist than the answer holds. It keeps the most
+    /// urgent ones.
+    pub truncated: bool,
+    pub deadline_before: DateTime<Utc>,
+    pub wait_ends_before: DateTime<Utc>,
+    pub groups: Vec<RunGroup>,
+    pub office_work: Vec<OfficeWorkCount>,
+    pub runs_with_unconfirmed_reminder: i64,
+}
+
+#[cfg(test)]
+impl RunCounts {
+    /// One entry of each kind, for the check of the documented answer.
+    pub(crate) fn example() -> Self {
+        let at = DateTime::<Utc>::UNIX_EPOCH;
+        Self {
+            observed_at: at,
+            scope: CountScope {
+                workflows: vec!["permit".into()],
+            },
+            truncated: false,
+            deadline_before: at,
+            wait_ends_before: at,
+            groups: vec![RunGroup {
+                workflow: "permit".into(),
+                workflow_label: None,
+                workflow_revision: "sha256:revision".into(),
+                step: "review".into(),
+                step_label: None,
+                state: "running".into(),
+                failure_code: None,
+                uncertain: false,
+                connection: None,
+                count: 1,
+                earliest_admitted_at: at,
+                latest_admitted_at: at,
+                earliest_stopped_at: None,
+                latest_stopped_at: None,
+                nearest_deadline_at: Some(at),
+                deadline_soon: 0,
+                waiting: WaitingCount {
+                    count: 0,
+                    oldest_started_at: None,
+                    ending_soon: 0,
+                },
+                newest_run: Uuid::nil(),
+            }],
+            office_work: vec![OfficeWorkCount {
+                workflow: "permit".into(),
+                office: Some("permits".into()),
+                office_label: None,
+                count: 1,
+                oldest_recorded_at: at,
+            }],
+            runs_with_unconfirmed_reminder: 0,
+        }
+    }
+}
+
+/// The caller's own workflows that the counts cover.
+#[derive(Clone, Debug, Serialize)]
+pub struct CountScope {
+    pub workflows: Vec<String>,
+}
+
+/// Current runs that stand at one step for one reason.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunGroup {
+    pub workflow: String,
+    pub workflow_label: Option<String>,
+    pub workflow_revision: String,
+    pub step: String,
+    pub step_label: Option<String>,
+    pub state: String,
+    pub failure_code: Option<String>,
+    pub uncertain: bool,
+    /// The configured name of the connection that the step calls. `None` for a
+    /// step that calls nothing, and when the stored definition cannot be opened.
+    pub connection: Option<String>,
+    pub count: i64,
+    pub earliest_admitted_at: DateTime<Utc>,
+    pub latest_admitted_at: DateTime<Utc>,
+    pub earliest_stopped_at: Option<DateTime<Utc>>,
+    pub latest_stopped_at: Option<DateTime<Utc>>,
+    /// `None` for runs that have ended.
+    pub nearest_deadline_at: Option<DateTime<Utc>>,
+    pub deadline_soon: i64,
+    pub waiting: WaitingCount,
+    #[serde(skip)]
+    newest_run: Uuid,
+}
+
+/// The runs of a group that wait now for an answer at their step.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WaitingCount {
+    pub count: i64,
+    pub oldest_started_at: Option<DateTime<Utc>>,
+    pub ending_soon: i64,
+}
+
+/// The open work of one office in one workflow.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OfficeWorkCount {
+    pub workflow: String,
+    /// `None` when the newest open work of the office cannot be read.
+    pub office: Option<String>,
+    pub office_label: Option<String>,
+    pub count: i64,
+    pub oldest_recorded_at: DateTime<Utc>,
+}
 
 /// The SQL conditions of one read, with the values they use. A filter that is
 /// not set adds no condition, because the planner cannot use an index for a
@@ -50,6 +191,10 @@ fn unended(alias: &str) -> String {
     format!("{alias}restore_review_required OR {alias}state NOT IN ({ENDED_STATES})")
 }
 
+/// The stored runs that ended while nobody knows whether their review request
+/// is closed.
+const UNCONFIRMED: &str = "failure_code='withdrawal-unconfirmed' AND payload_erased_at IS NULL";
+
 /// The indexes that find runs. Each starts with the workflow, so the time of an
 /// answer does not depend on workflows that its caller may not read. A requester
 /// has an index of their own runs.
@@ -59,6 +204,7 @@ pub(super) fn index_statements(ns: &str) -> String {
          CREATE INDEX runs_owner_idx ON {ns}.runs (workflow_id,owner_hash,admitted_at DESC,run_id DESC);
          CREATE INDEX runs_revision_idx ON {ns}.runs (workflow_id,definition_digest,admitted_at DESC,run_id DESC);
          CREATE INDEX runs_unended_idx ON {ns}.runs (workflow_id,deadline_at,run_id) WHERE {unended};
+         CREATE INDEX runs_unconfirmed_idx ON {ns}.runs (workflow_id,run_id) WHERE {UNCONFIRMED};
          CREATE INDEX jobs_uncertain_idx ON {ns}.jobs (workflow_id,run_id) WHERE uncertain",
         unended = unended("")
     )
@@ -115,14 +261,18 @@ fn covered_flows(flows: &[String], workflow: Option<&str>) -> Vec<String> {
 
 impl Store {
     /// Runs that can still need somebody: those that have not ended, and ended
-    /// ones with an unknown result or an unconfirmed reminder. `workflow` is
-    /// the comparison that limits a workflow column to the caller's workflows.
+    /// ones with an unknown result, an unconfirmed reminder or an unconfirmed
+    /// withdrawal. The last ones stay until their office closes its duty, or
+    /// without an office until the run is erased. `workflow` is the comparison
+    /// that limits a workflow column to the caller's workflows.
     fn current_runs(&self, workflow: &str) -> String {
         format!(
             "r.payload_erased_at IS NULL AND r.run_id IN (
                SELECT live.run_id FROM {ns}.runs live WHERE live.workflow_id{workflow} AND ({unended})
                UNION ALL SELECT doubt.run_id FROM {ns}.jobs doubt WHERE doubt.workflow_id{workflow} AND doubt.uncertain
-               UNION ALL SELECT sent.run_id FROM {ns}.run_work sent WHERE sent.workflow_id{workflow} AND sent.state='unknown')",
+               UNION ALL SELECT sent.run_id FROM {ns}.run_work sent WHERE sent.workflow_id{workflow} AND sent.state='unknown'
+               UNION ALL SELECT asked.run_id FROM {ns}.runs asked WHERE asked.workflow_id{workflow} AND {UNCONFIRMED}
+                 AND NOT EXISTS(SELECT 1 FROM {ns}.run_work duty WHERE duty.run_id=asked.run_id AND duty.visit=0 AND duty.state<>'open'))",
             ns = self.namespace,
             unended = unended("live."),
         )
@@ -173,17 +323,31 @@ impl Store {
         self.explain(&query, &found.values()).await
     }
 
+    /// The measured plan of a query with these values, then its plan for any
+    /// values, which PostgreSQL may use for a prepared statement.
     #[cfg(feature = "postgres-test")]
     async fn explain(&self, query: &str, values: &[&(dyn ToSql + Sync)]) -> Result<Value> {
         let client = self.client().await.map_err(unavailable)?;
-        Ok(client
+        let measured: Value = client
             .query_one(
                 &format!("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {query}"),
                 values,
             )
             .await
             .map_err(unavailable)?
-            .get(0))
+            .get(0);
+        let generic = client
+            .simple_query(&format!("EXPLAIN (GENERIC_PLAN, FORMAT JSON) {query}"))
+            .await
+            .map_err(unavailable)?
+            .into_iter()
+            .find_map(|message| match message {
+                tokio_postgres::SimpleQueryMessage::Row(row) => row.get(0).map(str::to_owned),
+                _ => None,
+            })
+            .expect("a plan is one row");
+        let generic: Value = serde_json::from_str(&generic).expect("a plan is JSON");
+        Ok(serde_json::json!([measured[0], generic[0]]))
     }
 
     /// The conditions of a run list, over `status_select`'s aliases and the
@@ -314,5 +478,322 @@ impl Store {
             found.require(format!("(r.{key},r.run_id){beyond}({at},{run})"));
         }
         Ok(())
+    }
+
+    /// Count the runs that an operator may inspect. Every number opens its own
+    /// runs in the run list. `active` returns the active definition of a
+    /// workflow, whose names come before those that a run was admitted with.
+    pub async fn count_owned<'a>(
+        &self,
+        query: &RunCountQuery,
+        actor: &Actor,
+        allowed_flows: &[String],
+        active: impl Fn(&str) -> Option<&'a Definition> + Send + Sync,
+    ) -> Result<RunCounts> {
+        self.audited("run-counts", actor, None, None, async {
+            Self::operator(actor)?;
+            let flows = Self::run_list_flows(allowed_flows)?;
+            let flows = covered_flows(&flows, query.workflow.as_deref());
+            // The server ends a statement that takes too long. This limit
+            // holds for all of them together, and for a slow connection.
+            tokio::time::timeout(COUNT_LIMIT, self.read_counts(query, flows, &active))
+                .await
+                .map_err(unavailable)?
+        })
+        .await
+    }
+
+    async fn read_counts<'a>(
+        &self,
+        query: &RunCountQuery,
+        flows: Vec<String>,
+        active: &(impl Fn(&str) -> Option<&'a Definition> + Send + Sync),
+    ) -> Result<RunCounts> {
+        let ns = &self.namespace;
+        let mut client = self.client().await.map_err(unavailable)?;
+        let tx = client
+            .build_transaction()
+            .isolation_level(tokio_postgres::IsolationLevel::RepeatableRead)
+            .read_only(true)
+            .start()
+            .await
+            .map_err(unavailable)?;
+        tx.batch_execute(&format!(
+            "SET LOCAL statement_timeout = {}",
+            COUNT_LIMIT.as_millis()
+        ))
+        .await
+        .map_err(unavailable)?;
+        self.verify_transaction(&tx).await.map_err(unavailable)?;
+        let observed_at: DateTime<Utc> = tx
+            .query_one("SELECT transaction_timestamp()", &[])
+            .await
+            .map_err(unavailable)?
+            .get(0);
+        let deadline_before = query.deadline_before.unwrap_or(observed_at + DEADLINE_SOON);
+        let wait_ends_before = query
+            .wait_ends_before
+            .unwrap_or(observed_at + WAIT_ENDS_SOON);
+        // One more than the answer holds shows that something is left out.
+        let most = COUNTS_LISTED as i64 + 1;
+        let rows = tx
+            .query(
+                &self.group_select(),
+                &[&flows, &deadline_before, &wait_ends_before, &most],
+            )
+            .await
+            .map_err(unavailable)?;
+        let mut groups: Vec<RunGroup> = rows.iter().map(group_from_row).collect();
+        let offices = tx
+            .query(
+                &format!(
+                    "SELECT w.workflow_id,count(*),min(w.recorded_at),(array_agg(w.run_id ORDER BY w.recorded_at DESC,w.run_id))[1]
+                     FROM {ns}.run_work w WHERE w.workflow_id=ANY($1) AND w.state='open'
+                     GROUP BY w.workflow_id,w.office_key ORDER BY min(w.recorded_at),w.workflow_id,w.office_key LIMIT $2"
+                ),
+                &[&flows, &most],
+            )
+            .await
+            .map_err(unavailable)?;
+        let truncated = groups.len() > COUNTS_LISTED || offices.len() > COUNTS_LISTED;
+        groups.truncate(COUNTS_LISTED);
+        let reminders: i64 = tx
+            .query_one(
+                &format!(
+                    "SELECT count(DISTINCT w.run_id) FROM {ns}.run_work w WHERE w.workflow_id=ANY($1) AND w.state='unknown'"
+                ),
+                &[&flows],
+            )
+            .await
+            .map_err(unavailable)?
+            .get(0);
+
+        // Names are not part of a revision. Without an active package of the
+        // revision they come from its newest current run.
+        let is_active = |group: &RunGroup| {
+            active(&group.workflow).filter(|active| active.digest == group.workflow_revision)
+        };
+        let mut newest = BTreeMap::<&str, (DateTime<Utc>, Uuid)>::new();
+        for group in groups.iter().filter(|group| is_active(group).is_none()) {
+            let run = (group.latest_admitted_at, group.newest_run);
+            newest
+                .entry(&group.workflow_revision)
+                .and_modify(|known| *known = run.max(*known))
+                .or_insert(run);
+        }
+        let newest: Vec<Uuid> = newest.into_values().map(|(_, run)| run).collect();
+        let retained = tx
+            .query(
+                &format!(
+                    "SELECT r.definition_digest,r.run_id,r.snapshot FROM {ns}.runs r WHERE r.run_id=ANY($1)"
+                ),
+                &[&newest],
+            )
+            .await
+            .map_err(unavailable)?;
+        let samples: Vec<Uuid> = offices
+            .iter()
+            .take(COUNTS_LISTED)
+            .map(|row| row.get(3))
+            .collect();
+        let handovers = tx
+            .query(
+                &format!(
+                    "SELECT w.run_id,w.step,w.body,r.snapshot FROM {ns}.run_work w JOIN {ns}.runs r ON r.run_id=w.run_id
+                     WHERE w.visit=0 AND w.run_id=ANY($1)"
+                ),
+                &[&samples],
+            )
+            .await
+            .map_err(unavailable)?;
+        tx.commit().await.map_err(unavailable)?;
+        drop(client);
+
+        // Read from the stored text. Compiling every retained revision could
+        // take longer than the limit, and would push the definitions of the
+        // worker out of their cache.
+        let retained: BTreeMap<String, SnapshotSummary> = retained
+            .iter()
+            .map(|row| {
+                let sealed: Option<Value> = row.get(2);
+                (row.get(0), self.snapshot_names(row.get(1), sealed.as_ref()))
+            })
+            .collect();
+        for group in &mut groups {
+            let (label, steps, connection) = if let Some(active) = is_active(group) {
+                let names = &active.workflow.presentation;
+                (
+                    names.label.as_ref(),
+                    &names.steps,
+                    active.workflow.connection_of(&group.step),
+                )
+            } else if let Some(names) = retained.get(&group.workflow_revision) {
+                (
+                    names.workflow_label.as_ref(),
+                    &names.steps,
+                    names.connections.get(&group.step).map(String::as_str),
+                )
+            } else {
+                continue;
+            };
+            let step_label = crate::definition::step_label(steps, &group.step);
+            let connection = connection.map(str::to_owned);
+            group.workflow_label = label.cloned();
+            group.step_label = step_label;
+            group.connection = connection;
+        }
+
+        let handovers: BTreeMap<Uuid, &Row> =
+            handovers.iter().map(|row| (row.get(0), row)).collect();
+        let office_work = offices
+            .iter()
+            .take(COUNTS_LISTED)
+            .map(|row| {
+                let (workflow, run): (String, Uuid) = (row.get(0), row.get(3));
+                let handover = handovers.get(&run);
+                // One record that cannot be read must not hide the other numbers.
+                let office = handover.and_then(|handover| {
+                    self.handover(run, handover.get(1), &handover.get::<_, Value>(2))
+                        .ok()
+                        .map(|(work, _, _)| work.office)
+                });
+                if office.is_none() {
+                    tracing::warn!(
+                        run = %run,
+                        workflow = %workflow,
+                        "the open office work of the run could not be read, so the counts name no office for it"
+                    );
+                }
+                let office_label = office.as_deref().and_then(|office| {
+                    active(&workflow)
+                        .and_then(|active| {
+                            active.workflow.presentation.offices.get(office).cloned()
+                        })
+                        .or_else(|| {
+                            let sealed: Option<Value> = handover?.get(3);
+                            self.snapshot_names(run, sealed.as_ref())
+                                .offices
+                                .remove(office)
+                        })
+                });
+                OfficeWorkCount {
+                    workflow,
+                    office,
+                    office_label,
+                    count: row.get(1),
+                    oldest_recorded_at: row.get(2),
+                }
+            })
+            .collect();
+        Ok(RunCounts {
+            observed_at,
+            scope: CountScope { workflows: flows },
+            truncated,
+            deadline_before,
+            wait_ends_before,
+            groups,
+            office_work,
+            runs_with_unconfirmed_reminder: reminders,
+        })
+    }
+
+    /// The measured plan of the counts, for the workload test.
+    #[cfg(feature = "postgres-test")]
+    pub async fn explain_run_counts(&self, flows: &[String]) -> Result<Value> {
+        let now = Utc::now();
+        self.explain(
+            &self.group_select(),
+            &[
+                &flows,
+                &(now + DEADLINE_SOON),
+                &(now + WAIT_ENDS_SOON),
+                &(COUNTS_LISTED as i64 + 1),
+            ],
+        )
+        .await
+    }
+
+    /// Current runs of the workflows `$1` in groups, the most urgent first:
+    /// stopped runs, then the nearest time limit.
+    fn group_select(&self) -> String {
+        format!(
+            "WITH found AS (
+               SELECT r.run_id,r.workflow_id,r.definition_digest,r.step,{shown} AS state,r.failure_code,j.uncertain,r.admitted_at,
+                 CASE WHEN {shown} IN ({STOP_STATES}) THEN r.state_since END AS stopped_at,
+                 CASE WHEN {shown} NOT IN ({ENDED_STATES}) THEN r.deadline_at END AS deadline_at,
+                 w.started_at,w.timeout_at
+               FROM {ns}.runs r JOIN {ns}.jobs j ON j.run_id=r.run_id AND j.step=r.step
+               LEFT JOIN {ns}.completion_waits w ON w.run_id=r.run_id AND w.step=r.step AND {shown}='running'
+               WHERE r.workflow_id=ANY($1) AND {current})
+             SELECT workflow_id,definition_digest,step,state,failure_code,uncertain,count(*),
+               min(admitted_at),max(admitted_at),min(stopped_at),max(stopped_at),
+               min(deadline_at),count(*) FILTER (WHERE deadline_at<$2),
+               count(started_at),min(started_at),count(*) FILTER (WHERE timeout_at<$3),
+               (array_agg(run_id ORDER BY admitted_at DESC,run_id DESC))[1]
+             FROM found GROUP BY workflow_id,definition_digest,step,state,failure_code,uncertain
+             ORDER BY state NOT IN ('attention','failed'),min(deadline_at) NULLS LAST,
+               workflow_id,definition_digest,step,state,failure_code,uncertain LIMIT $4",
+            shown = Self::status_state(),
+            current = self.current_runs("=ANY($1)"),
+            ns = self.namespace,
+        )
+    }
+}
+
+fn group_from_row(row: &Row) -> RunGroup {
+    RunGroup {
+        workflow: row.get(0),
+        workflow_label: None,
+        workflow_revision: row.get(1),
+        step: row.get(2),
+        step_label: None,
+        state: row.get(3),
+        failure_code: row.get(4),
+        uncertain: row.get(5),
+        connection: None,
+        count: row.get(6),
+        earliest_admitted_at: row.get(7),
+        latest_admitted_at: row.get(8),
+        earliest_stopped_at: row.get(9),
+        latest_stopped_at: row.get(10),
+        nearest_deadline_at: row.get(11),
+        deadline_soon: row.get(12),
+        waiting: WaitingCount {
+            count: row.get(13),
+            oldest_started_at: row.get(14),
+            ending_soon: row.get(15),
+        },
+        newest_run: row.get(16),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The counts read the connection from the stored text, and the inspection
+    /// from the compiled definition.
+    #[test]
+    fn the_stored_text_names_the_connection_of_the_compiled_definition() {
+        let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../products/coordinator/examples");
+        for name in ["revise-application", "standalone-review", "external-job"] {
+            let definition = Definition::load(&examples.join(name)).unwrap();
+            let workflow = &definition.workflow;
+            let stored =
+                crate::definition::snapshot_summary(&definition.snapshot().unwrap(), None).unwrap();
+            let compiled: BTreeMap<String, String> = workflow
+                .steps
+                .keys()
+                .filter_map(|step| Some((step.clone(), workflow.connection_of(step)?.to_owned())))
+                .collect();
+            assert_eq!(stored.connections, compiled, "{name}");
+            assert!(
+                workflow.steps.iter().any(|(name, step)| {
+                    matches!(step, Step::WaitFor { .. }) && compiled.contains_key(name)
+                }),
+                "{name} has a wait"
+            );
+        }
     }
 }

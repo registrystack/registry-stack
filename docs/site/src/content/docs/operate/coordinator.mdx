@@ -451,7 +451,7 @@ Pass only an incident or change ticket ID, never personal data, because `reasonC
 
 `list` and `GET /v1/runs` take filters. They apply together, and before the page is cut, so every run that matches appears on some page.
 
-- `coordinatorctl list --current` leaves out what is over. It shows runs that have not ended, runs under restore review, and ended runs with an unknown result or an unconfirmed reminder.
+- `coordinatorctl list --current` leaves out what is over. It shows runs that have not ended, runs under restore review, and ended runs with an unknown result, an unconfirmed reminder or an [unconfirmed withdrawal](#unconfirmed-withdrawals).
 - `--order deadline` puts the nearest time limit first. A limit that has passed comes before the others. The list then holds only runs that have not ended.
 - `--deadline-before` takes a time and shows the runs whose limit is before it.
 - `--waiting` shows the runs that wait for an answer now, and `--wait-ends-before` those whose wait ends before a time. A run at a timer step is not waiting in this sense.
@@ -470,6 +470,43 @@ Pass each `nextCursor` with the same filters and order. Any change is refused, a
 
 {/* Evidence: crates/registry-coordinator/src/store/find.rs run_list_query, run_list_conditions, current_runs;
     crates/registry-coordinator/tests/run_find_postgres.rs every_filter_selects_its_exact_runs_before_paging, a_workflow_outside_the_policy_looks_like_an_absent_one, a_requester_finds_own_runs_and_no_operator_facts, a_cursor_continues_only_the_list_that_gave_it. */}
+
+### Count the runs that need somebody
+
+After an outage, one read shows where cases stand:
+
+```sh
+coordinatorctl counts --url "$URL" --token-file "$TOKEN_FILE"
+```
+
+`GET /v1/run-counts` gives the same answer. It needs a profile in `operatorProfiles` and covers only the workflows of that profile, which `scope` names.
+Use `--workflow` for one of them.
+
+- `groups` holds the current runs, grouped by workflow, revision, step, state, failure code and doubt. `connection` names the service that the step depends on.
+- `deadlineSoon` counts the runs of a group whose time limit is near or has passed. The default is 24 hours ahead. `--deadline-before` sets another time.
+- `waiting` counts the runs of a group that wait for an answer. `endingSoon` are those whose wait ends in the next two days, or before `--wait-ends-before`.
+- `officeWork` counts the open handovers of each office. `office` is `null` when the newest of them cannot be read. The number is still right, and the service log names the run.
+- `runsWithUnconfirmedReminder` counts runs, not reminders.
+
+One run can be in a group, in `officeWork` and in `runsWithUnconfirmedReminder`. Do not add these numbers up.
+
+Each number opens its own runs in the list. For a group, take `current=true` and the values of the group, and write `failureCode=none` when it has no code. For the other numbers, add the filter:
+
+| Number | Filters in `GET /v1/runs` |
+|---|---|
+| `count` | those of the group |
+| `deadlineSoon` | those of the group, and `deadlineBefore` from the answer |
+| `waiting.count` | those of the group, and `waiting=true` |
+| `waiting.endingSoon` | those of the group, and `waitEndsBefore` from the answer |
+| `officeWork[].count` | `workflow`, `office` and `openWork=true` |
+| `runsWithUnconfirmedReminder` | `reminder=unknown` |
+
+A run can move between the two reads, so a list can differ a little from its number.
+An answer holds at most 1000 groups and 1000 entries of office work. `truncated: true` says that there are more. It then keeps stopped runs first and after them the nearest time limit, and the oldest office work.
+Counting stops after five seconds with `503 service.unavailable`. Narrow it with `--workflow`, and check the load of the database.
+
+{/* Evidence: crates/registry-coordinator/src/store/find.rs count_owned, group_select, COUNTS_LISTED, COUNT_LIMIT, DEADLINE_SOON, WAIT_ENDS_SOON;
+    crates/registry-coordinator/tests/run_find_postgres.rs every_count_opens_its_exact_runs, an_ended_run_stays_current_until_its_doubt_is_cleared, too_many_groups_are_cut_and_said_to_be, a_count_that_takes_too_long_is_unavailable, counts_of_a_workflow_outside_the_policy_look_like_an_absent_one. */}
 
 ## Check an office's work list
 
@@ -827,6 +864,9 @@ If Casework has not confirmed by the deadline, the run ends as `expired` with `f
 Nobody knows then whether the request is closed. The `deadlineFollowUp` office gets the duty, and `followUp.requestMayBeOpen` is `true` until someone closes it.
 Before the office closes the duty, it looks in Casework whether the request is still open, and closes it there if it is.
 
+Find these runs with `coordinatorctl list --failure-code withdrawal-unconfirmed`. They are also in `list --current` and in the `groups` of `counts`, until the office closes its duty.
+Without `deadlineFollowUp`, which an inline workflow cannot have, nobody else is told. The run then stays in both until retention erases it, so check the request in Casework before you [erase](#erase-ended-payloads).
+
 If the lost reply holds a request for changes, the applicant's time still counts from the officer's decision. After a long outage, little or none of it can be left.
 Coordinator then reads the register once more, so a correction submitted in time still counts. Without one, the case takes the route for an overdue correction.
 
@@ -869,7 +909,8 @@ An operator can also cancel before the run deadline, while the withdrawal repeat
     a_held_withdrawal_can_always_be_ended_closed_and_erased, a_cancel_before_the_limit_does_not_block_the_one_after_it,
     an_answer_that_expired_before_its_reply_arrived_is_held;
     crates/registry-coordinator/src/store/recovery.rs cancel_owned, expire_held;
-    crates/registry-coordinator/src/store/continuity.rs request_may_be_open. */}
+    crates/registry-coordinator/src/store/continuity.rs request_may_be_open;
+    crates/registry-coordinator/src/store/find.rs current_runs. */}
 
 ### External reads and commands
 

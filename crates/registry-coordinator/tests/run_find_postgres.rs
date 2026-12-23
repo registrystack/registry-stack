@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Which runs a caller finds, over several workflows and revisions at once.
-//! Every selection is compared with the exact runs that it must hold.
+//! Which runs a caller finds and counts, over several workflows and revisions
+//! at once. Every selection is compared with the exact runs that it must hold,
+//! and every count with the list that it opens.
 //! Isolated synthetic PostgreSQL proof. Missing database configuration fails.
 #![cfg(feature = "postgres-test")]
 use base64::{
@@ -10,7 +11,9 @@ use base64::{
 use chrono::{DateTime, Duration, Utc};
 use registry_coordinator::{
     definition::Definition,
-    store::{Actor, RunListFilter, RunListOrder, RunListState, Store},
+    store::{
+        Actor, RunCountQuery, RunCounts, RunGroup, RunListFilter, RunListOrder, RunListState, Store,
+    },
 };
 use registry_platform_crypto::sealed_value::{seal, Context};
 use serde_json::{json, Value};
@@ -26,6 +29,7 @@ const HIDDEN: &str = "hidden";
 const REFUSED: &str = "product-refused";
 const LOST: &str = "transport-uncertain";
 const LATE: &str = "deadline-reached";
+const UNPROVEN: &str = "withdrawal-unconfirmed";
 
 /// What happened to a run.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -43,6 +47,8 @@ enum Shape {
     Doubtful,
     /// Ended with two unconfirmed reminders.
     Unconfirmed,
+    /// Ended while nobody knows whether its review request is closed.
+    Unwithdrawn,
     /// Cancelled, and handed to the office.
     OfficeWork,
     Erased,
@@ -71,7 +77,11 @@ impl Placed {
         matches!(self.state, "running" | "attention" | "failed")
     }
     fn current(&self) -> bool {
-        self.unended() || matches!(self.shape, Shape::Doubtful | Shape::Unconfirmed)
+        self.unended()
+            || matches!(
+                self.shape,
+                Shape::Doubtful | Shape::Unconfirmed | Shape::Unwithdrawn
+            )
     }
 }
 
@@ -80,9 +90,21 @@ struct World {
     store: Store,
     client: tokio_postgres::Client,
     runs: Vec<Placed>,
+    /// The active package of the first workflow: its newest revision, with
+    /// other names than its runs were admitted with.
+    active: Option<Definition>,
 }
 
 fn definition(workflow: &str, duty: &str) -> Definition {
+    named(
+        workflow,
+        duty,
+        &format!("The {workflow} procedure"),
+        "Permit office",
+    )
+}
+
+fn named(workflow: &str, duty: &str, label: &str, office: &str) -> Definition {
     let project = tempfile::tempdir().unwrap();
     std::fs::write(
         project.path().join("workflow.yaml"),
@@ -100,9 +122,9 @@ fn definition(workflow: &str, duty: &str) -> Definition {
     flow["id"] = json!(workflow);
     flow["deadlineFollowUp"] = json!({"office": "permits", "work": duty});
     flow["presentation"] = json!({
-        "label": format!("The {workflow} procedure"),
+        "label": label,
         "steps": {WAIT: {"label": "Wait for the office"}},
-        "offices": {"permits": "Permit office"},
+        "offices": {"permits": office},
     });
     Definition::from_snapshot(&frozen.to_string()).expect("valid synthetic snapshot")
 }
@@ -141,6 +163,7 @@ impl World {
             store,
             client,
             runs: vec![],
+            active: None,
         }
     }
 
@@ -151,6 +174,14 @@ impl World {
         let old = definition(ALPHA, "Confirm any earlier effects");
         let new = definition(ALPHA, "Confirm every earlier effect");
         assert_ne!(old.digest, new.digest);
+        let active = named(
+            ALPHA,
+            "Confirm every earlier effect",
+            "Alpha today",
+            "Permit desk",
+        );
+        assert_eq!(active.digest, new.digest, "names are not in a revision");
+        world.active = Some(active);
         let beta = definition(BETA, "Confirm any earlier effects");
         let hidden = definition(HIDDEN, "Confirm any earlier effects");
         for definition in [&old, &hidden] {
@@ -161,6 +192,7 @@ impl World {
                 Shape::Finished,
                 Shape::Doubtful,
                 Shape::Unconfirmed,
+                Shape::Unwithdrawn,
                 Shape::OfficeWork,
                 Shape::OfficeWork,
                 Shape::Erased,
@@ -242,6 +274,12 @@ impl World {
                 "state='expired',state_since=clock_timestamp()",
                 format!("state='expired',expired_at=clock_timestamp(),{SETTLED}"),
             ),
+            Shape::Unwithdrawn => (
+                "expired",
+                Some(UNPROVEN),
+                "state='expired',state_since=clock_timestamp()",
+                format!("state='expired',expired_at=clock_timestamp(),{SETTLED}"),
+            ),
             Shape::OfficeWork => (
                 "cancelled",
                 None,
@@ -312,13 +350,7 @@ impl World {
                 }
             }
             Shape::OfficeWork => {
-                let body = self.sealed(
-                    run,
-                    "follow-up",
-                    CALL,
-                    &json!({"office": "permits", "work": "Check the request", "resolution": "recorded-reference"}),
-                );
-                self.work(run, 0, "open", &body).await;
+                self.duty(run).await;
             }
             _ => {}
         }
@@ -340,6 +372,36 @@ impl World {
         run
     }
 
+    /// Copy a run and its step this many times, without its sealed contents.
+    /// `changes` are further columns of the copies, as arguments of
+    /// `jsonb_build_object` over the number `n` of a copy.
+    async fn copy(&self, run: Uuid, times: i32, changes: &str) {
+        let ns = &self.namespace;
+        for (table, own) in [
+            (
+                "runs",
+                format!(
+                    ",'start_identity',o.run_id::text||'-'||n,'snapshot',NULL,'input',NULL,'outputs',NULL,{changes}"
+                ),
+            ),
+            ("jobs", String::new()),
+            ("completion_waits", String::new()),
+            ("run_work", String::new()),
+        ] {
+            self.client
+                .execute(
+                    &format!(
+                        "INSERT INTO {ns}.{table} SELECT c.* FROM {ns}.{table} o CROSS JOIN generate_series(1,$2::int) n
+                         CROSS JOIN LATERAL jsonb_populate_record(o,jsonb_build_object('run_id',md5(o.run_id::text||n)::uuid{own})) c
+                         WHERE o.run_id=$1"
+                    ),
+                    &[&run, &times],
+                )
+                .await
+                .unwrap();
+        }
+    }
+
     async fn work(&self, run: Uuid, visit: i32, state: &str, body: &Value) {
         let added = self
             .client
@@ -354,6 +416,17 @@ impl World {
             .await
             .unwrap();
         assert_eq!(added, 1);
+    }
+
+    /// Open work for the office of a run.
+    async fn duty(&self, run: Uuid) {
+        let body = self.sealed(
+            run,
+            "follow-up",
+            CALL,
+            &json!({"office": "permits", "work": "Check the request", "resolution": "recorded-reference"}),
+        );
+        self.work(run, 0, "open", &body).await;
     }
 
     fn sealed(&self, run: Uuid, purpose: &str, step: &str, value: &Value) -> Value {
@@ -380,6 +453,15 @@ impl World {
             RunListOrder::Deadline => runs.sort_by_key(|run| (run.deadline_at, run.run)),
         }
         runs.iter().map(|run| run.run).collect()
+    }
+
+    async fn counted(&self, query: &RunCountQuery, workflows: &[&str]) -> RunCounts {
+        self.store
+            .count_owned(query, &actor(true), &flows(workflows), |workflow| {
+                self.active.as_ref().filter(|_| workflow == ALPHA)
+            })
+            .await
+            .expect("counts")
     }
 
     /// Every run of a list, read in pages of this size.
@@ -591,6 +673,451 @@ async fn every_filter_selects_its_exact_runs_before_paging() {
     );
 }
 
+/// The list that a group opens.
+fn list_of(group: &RunGroup) -> RunListFilter {
+    let state = serde_json::from_value(json!(group.state)).expect("a state of the list");
+    RunListFilter {
+        workflow_revision: Some(group.workflow_revision.clone()),
+        step: Some(group.step.clone()),
+        state: Some(state),
+        failure_code: Some(group.failure_code.clone().unwrap_or_else(|| "none".into())),
+        uncertain: Some(group.uncertain),
+        current: true,
+        ..of(&group.workflow)
+    }
+}
+
+#[tokio::test]
+async fn every_count_opens_its_exact_runs() {
+    let world = World::populated().await;
+    for allowed in [&[ALPHA, BETA, HIDDEN][..], &[ALPHA, BETA], &[BETA], &[]] {
+        let counts = world.counted(&RunCountQuery::default(), allowed).await;
+        assert_eq!(counts.scope.workflows, flows(allowed));
+        assert!(!counts.truncated);
+        assert_eq!(
+            counts.deadline_before,
+            counts.observed_at + Duration::hours(24)
+        );
+        assert_eq!(
+            counts.wait_ends_before,
+            counts.observed_at + Duration::days(2)
+        );
+        let operator = actor(true);
+        let mut grouped = vec![];
+        for group in &counts.groups {
+            let list = list_of(group);
+            let same = |run: &Placed| {
+                run.current()
+                    && run.workflow == group.workflow
+                    && run.revision == group.workflow_revision
+                    && run.step == group.step
+                    && run.state == group.state
+                    && run.failure == group.failure_code.as_deref()
+                    && run.uncertain() == group.uncertain
+            };
+            let deadline_soon = |run: &Placed| {
+                same(run) && run.unended() && run.deadline_at < counts.deadline_before
+            };
+            let waiting = |run: &Placed| same(run) && run.wait_ends_at.is_some();
+            let ending_soon = |run: &Placed| {
+                same(run)
+                    && run
+                        .wait_ends_at
+                        .is_some_and(|ends| ends < counts.wait_ends_before)
+            };
+            for (count, filter, expected) in [
+                (
+                    group.count,
+                    list.clone(),
+                    world.expected(RunListOrder::Admitted, same),
+                ),
+                (
+                    group.deadline_soon,
+                    RunListFilter {
+                        deadline_before: Some(counts.deadline_before),
+                        ..list.clone()
+                    },
+                    world.expected(RunListOrder::Admitted, deadline_soon),
+                ),
+                (
+                    group.waiting.count,
+                    RunListFilter {
+                        waiting: true,
+                        ..list.clone()
+                    },
+                    world.expected(RunListOrder::Admitted, waiting),
+                ),
+                (
+                    group.waiting.ending_soon,
+                    RunListFilter {
+                        wait_ends_before: Some(counts.wait_ends_before),
+                        ..list.clone()
+                    },
+                    world.expected(RunListOrder::Admitted, ending_soon),
+                ),
+            ] {
+                let listed = world.listed(100, &filter, &operator, allowed).await;
+                assert_eq!(listed, expected, "{filter:?}");
+                assert_eq!(count, expected.len() as i64, "{filter:?}");
+            }
+            let members: Vec<&Placed> = world.runs.iter().filter(|run| same(run)).collect();
+            assert_eq!(
+                Some(group.earliest_admitted_at),
+                members.iter().map(|run| run.admitted_at).min()
+            );
+            assert_eq!(
+                Some(group.latest_admitted_at),
+                members.iter().map(|run| run.admitted_at).max()
+            );
+            assert_eq!(
+                group.nearest_deadline_at,
+                members
+                    .iter()
+                    .filter(|run| run.unended())
+                    .map(|run| run.deadline_at)
+                    .min()
+            );
+            assert_eq!(
+                group.earliest_stopped_at.is_some(),
+                group.state != "running"
+            );
+            assert_eq!(group.connection.as_deref(), Some("review"));
+            grouped.extend(world.expected(RunListOrder::Admitted, same));
+        }
+        let mut current = world.expected(RunListOrder::Admitted, |run| {
+            run.current() && allowed.contains(&run.workflow)
+        });
+        grouped.sort();
+        current.sort();
+        assert_eq!(grouped, current, "each current run is in one group");
+
+        let mut offices = vec![];
+        for work in &counts.office_work {
+            let filter = RunListFilter {
+                office: work.office.clone(),
+                open_work: true,
+                ..of(&work.workflow)
+            };
+            let expected = world.expected(RunListOrder::Admitted, |run| {
+                run.workflow == work.workflow && run.shape == Shape::OfficeWork
+            });
+            assert_eq!(
+                world.listed(100, &filter, &operator, allowed).await,
+                expected
+            );
+            assert_eq!(work.count, expected.len() as i64);
+            offices.push(work.workflow.as_str());
+        }
+        offices.sort_unstable();
+        assert_eq!(offices, allowed);
+
+        let reminders = RunListFilter {
+            unknown_reminders: true,
+            ..RunListFilter::default()
+        };
+        let expected = world.expected(RunListOrder::Admitted, |run| {
+            run.shape == Shape::Unconfirmed && allowed.contains(&run.workflow)
+        });
+        assert_eq!(
+            world.listed(100, &reminders, &operator, allowed).await,
+            expected
+        );
+        assert_eq!(
+            counts.runs_with_unconfirmed_reminder,
+            expected.len() as i64,
+            "two reminders of one run count once"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_ended_run_stays_current_until_its_doubt_is_cleared() {
+    let mut world = World::empty().await;
+    let alpha = definition(ALPHA, "Confirm any earlier effects");
+    let doubtful = world.place(&alpha, Shape::Doubtful, 30 * 24).await;
+    let unconfirmed = world.place(&alpha, Shape::Unconfirmed, 30 * 24).await;
+    world.place(&alpha, Shape::Finished, 30 * 24).await;
+    let current = RunListFilter {
+        current: true,
+        ..of(ALPHA)
+    };
+    for (settle, left) in [
+        ("SELECT 1", vec![unconfirmed, doubtful]),
+        (
+            "UPDATE {ns}.jobs SET uncertain=false WHERE uncertain",
+            vec![unconfirmed],
+        ),
+        (
+            "UPDATE {ns}.run_work SET state='rejected' WHERE state='unknown' AND visit=1",
+            vec![unconfirmed],
+        ),
+        (
+            "UPDATE {ns}.run_work SET state='rejected' WHERE state='unknown'",
+            vec![],
+        ),
+    ] {
+        world
+            .client
+            .batch_execute(&settle.replace("{ns}", &world.namespace))
+            .await
+            .unwrap();
+        assert_eq!(
+            world.listed(100, &current, &actor(true), &[ALPHA]).await,
+            left,
+            "{settle}"
+        );
+        let counts = world.counted(&RunCountQuery::default(), &[ALPHA]).await;
+        assert_eq!(
+            counts.groups.iter().map(|group| group.count).sum::<i64>(),
+            left.len() as i64,
+            "{settle}"
+        );
+    }
+}
+
+/// The office of the run closes its duty. Without an office, only the erasure
+/// of the run takes it out of the lists.
+#[tokio::test]
+async fn an_unconfirmed_withdrawal_stays_current_until_its_duty_is_closed() {
+    let mut world = World::empty().await;
+    let alpha = definition(ALPHA, "Confirm any earlier effects");
+    let alone = world.place(&alpha, Shape::Unwithdrawn, 30 * 24).await;
+    let owned = world.place(&alpha, Shape::Unwithdrawn, 30 * 24).await;
+    world.duty(owned).await;
+    let current = RunListFilter {
+        current: true,
+        ..of(ALPHA)
+    };
+    for (settle, left) in [
+        ("SELECT 1", vec![owned, alone]),
+        (
+            "UPDATE {ns}.run_work SET state='resolved',receipt='{}',resolved_at=clock_timestamp(),resolved_by='person'",
+            vec![alone],
+        ),
+        (
+            "UPDATE {ns}.runs SET snapshot=NULL,input=NULL,outputs=NULL,payload_erased_at=clock_timestamp()",
+            vec![],
+        ),
+    ] {
+        world
+            .client
+            .batch_execute(&settle.replace("{ns}", &world.namespace))
+            .await
+            .unwrap();
+        assert_eq!(
+            world.listed(100, &current, &actor(true), &[ALPHA]).await,
+            left,
+            "{settle}"
+        );
+        let counts = world.counted(&RunCountQuery::default(), &[ALPHA]).await;
+        let grouped: i64 = counts.groups.iter().map(|group| group.count).sum();
+        assert_eq!(grouped, left.len() as i64, "{settle}");
+    }
+}
+
+#[tokio::test]
+async fn counts_name_their_groups_and_put_the_most_urgent_first() {
+    let world = World::populated().await;
+    let served = [ALPHA, BETA];
+    let counts = world.counted(&RunCountQuery::default(), &served).await;
+    let active = world.active.as_ref().unwrap();
+    for group in &counts.groups {
+        let label = if group.workflow_revision == active.digest {
+            "Alpha today".to_owned()
+        } else {
+            format!("The {} procedure", group.workflow)
+        };
+        assert_eq!(group.workflow_label, Some(label));
+        assert_eq!(
+            group.step_label.as_deref(),
+            (group.step == WAIT).then_some("Wait for the office")
+        );
+    }
+    let offices: Vec<_> = counts
+        .office_work
+        .iter()
+        .map(|work| (work.workflow.as_str(), work.office_label.as_deref()))
+        .collect();
+    assert_eq!(
+        offices,
+        [(ALPHA, Some("Permit desk")), (BETA, Some("Permit office"))]
+    );
+    let urgency: Vec<_> = counts
+        .groups
+        .iter()
+        .map(|group| {
+            (
+                !matches!(group.state.as_str(), "attention" | "failed"),
+                group.nearest_deadline_at.is_none(),
+                group.nearest_deadline_at,
+            )
+        })
+        .collect();
+    assert!(urgency.is_sorted(), "{urgency:?}");
+
+    let times = RunCountQuery {
+        workflow: Some(ALPHA.into()),
+        deadline_before: Some(Utc::now()),
+        wait_ends_before: Some(Utc::now() + Duration::days(30)),
+    };
+    let narrowed = world.counted(&times, &served).await;
+    assert_eq!(narrowed.scope.workflows, [ALPHA]);
+    assert!(narrowed.groups.iter().all(|group| group.workflow == ALPHA));
+    assert_eq!(
+        narrowed
+            .groups
+            .iter()
+            .map(|group| group.deadline_soon)
+            .sum::<i64>(),
+        1
+    );
+    assert_eq!(
+        narrowed
+            .groups
+            .iter()
+            .map(|group| group.waiting.ending_soon)
+            .sum::<i64>(),
+        105
+    );
+}
+
+#[tokio::test]
+async fn counts_of_a_workflow_outside_the_policy_look_like_an_absent_one() {
+    let world = World::populated().await;
+    for name in [HIDDEN, "absent"] {
+        let query = RunCountQuery {
+            workflow: Some(name.into()),
+            ..RunCountQuery::default()
+        };
+        let counts = world.counted(&query, &[ALPHA, BETA]).await;
+        let mut answer = serde_json::to_value(counts).unwrap();
+        for time in ["observedAt", "deadlineBefore", "waitEndsBefore"] {
+            assert!(answer.as_object_mut().unwrap().remove(time).is_some());
+        }
+        assert_eq!(
+            answer,
+            json!({"scope": {"workflows": []}, "truncated": false, "groups": [],
+                "officeWork": [], "runsWithUnconfirmedReminder": 0}),
+            "{name}"
+        );
+    }
+    let refused = world
+        .store
+        .count_owned(
+            &RunCountQuery::default(),
+            &actor(false),
+            &flows(&[ALPHA]),
+            |_| None,
+        )
+        .await;
+    assert_eq!(refused.unwrap_err().code, "access.denied");
+}
+
+/// A revision that this version refuses still names the service of its step,
+/// and one record that cannot be read hides nothing but its own office.
+#[tokio::test]
+async fn counts_go_on_when_a_definition_or_an_office_record_cannot_be_used() {
+    let mut world = World::empty().await;
+    let (alpha, beta) = (
+        definition(ALPHA, "Confirm any earlier effects"),
+        definition(BETA, "Confirm any earlier effects"),
+    );
+    let refused = world.place(&alpha, Shape::Waiting(240), 30 * 24).await;
+    let mut snapshot: Value = serde_json::from_str(&alpha.snapshot().unwrap()).unwrap();
+    snapshot["interpreterAbi"] = json!("unsupported-interpreter-abi");
+    assert!(Definition::from_snapshot(&snapshot.to_string()).is_err());
+    let snapshot = world.sealed(refused, "snapshot", "", &json!(snapshot.to_string()));
+    let unreadable = world.place(&alpha, Shape::OfficeWork, 30 * 24).await;
+    world.place(&beta, Shape::OfficeWork, 30 * 24).await;
+    // Sealed for another purpose, so that opening it fails.
+    let work = world.sealed(unreadable, "resolution", CALL, &json!({}));
+    for (statement, run, value) in [
+        (
+            "UPDATE ns.runs SET snapshot=$2 WHERE run_id=$1",
+            refused,
+            &snapshot,
+        ),
+        (
+            "UPDATE ns.run_work SET body=$2 WHERE run_id=$1",
+            unreadable,
+            &work,
+        ),
+    ] {
+        let statement = statement.replace("ns.", &format!("{}.", world.namespace));
+        let changed = world.client.execute(&statement, &[&run, value]).await;
+        assert_eq!(changed.unwrap(), 1);
+    }
+
+    let counts = world
+        .counted(&RunCountQuery::default(), &[ALPHA, BETA])
+        .await;
+    assert_eq!(counts.groups.len(), 1, "{:?}", counts.groups);
+    assert_eq!(counts.groups[0].connection.as_deref(), Some("review"));
+    assert_eq!(
+        counts.groups[0].step_label.as_deref(),
+        Some("Wait for the office")
+    );
+    let offices: Vec<_> = counts
+        .office_work
+        .iter()
+        .map(|work| {
+            (
+                work.workflow.as_str(),
+                work.office.as_deref(),
+                work.office_label.as_deref(),
+                work.count,
+            )
+        })
+        .collect();
+    assert_eq!(
+        offices,
+        [
+            (ALPHA, None, None, 1),
+            (BETA, Some("permits"), Some("Permit office"), 1)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn too_many_groups_are_cut_and_said_to_be() {
+    let mut world = World::empty().await;
+    let alpha = definition(ALPHA, "Confirm any earlier effects");
+    let failed = world.place(&alpha, Shape::Failed, 30 * 24).await;
+    world.copy(failed, 1000, "'failure_code','code-'||n").await;
+    world.place(&alpha, Shape::Running, 1).await;
+    let counts = world.counted(&RunCountQuery::default(), &[ALPHA]).await;
+    assert!(counts.truncated);
+    assert_eq!(counts.groups.len(), 1000);
+    assert!(counts.groups.iter().all(|group| group.state == "failed"));
+}
+
+#[tokio::test]
+async fn a_count_that_takes_too_long_is_unavailable() {
+    let world = World::empty().await;
+    world
+        .client
+        .batch_execute(&format!(
+            "BEGIN; LOCK TABLE {}.runs IN ACCESS EXCLUSIVE MODE",
+            world.namespace
+        ))
+        .await
+        .unwrap();
+    let started = std::time::Instant::now();
+    let refused = world
+        .store
+        .count_owned(
+            &RunCountQuery::default(),
+            &actor(true),
+            &flows(&[ALPHA]),
+            |_| None,
+        )
+        .await;
+    assert_eq!(refused.unwrap_err().code, "store-unavailable");
+    assert!(started.elapsed() < std::time::Duration::from_secs(15));
+    world.client.batch_execute("ROLLBACK").await.unwrap();
+    world.counted(&RunCountQuery::default(), &[ALPHA]).await;
+}
+
 #[tokio::test]
 async fn a_workflow_outside_the_policy_looks_like_an_absent_one() {
     let world = World::populated().await;
@@ -756,6 +1283,208 @@ async fn a_cursor_continues_only_the_list_that_gave_it() {
         .map(|run| run.run_id)
         .collect();
     assert_eq!(seen.len(), 10);
+}
+
+/// The rows that a measured plan read from each large table, and whether it
+/// read one of them from start to end.
+fn reads(node: &Value, rows: &mut f64, scanned: &mut BTreeSet<String>) {
+    let number = |name: &str| node[name].as_f64().unwrap_or_default();
+    if let Some(table) = node["Relation Name"].as_str() {
+        *rows += number("Actual Loops")
+            * (number("Actual Rows")
+                + number("Rows Removed by Filter")
+                + number("Rows Removed by Index Recheck"));
+        if node["Node Type"] == "Seq Scan" {
+            scanned.insert(table.to_owned());
+        }
+    }
+    for child in node["Plans"].as_array().into_iter().flatten() {
+        reads(child, rows, scanned);
+    }
+}
+
+/// About 200,000 runs, most of them ended, to see which rows each read takes.
+/// It runs alone, with `--ignored --nocapture`. The rows are the proof. The
+/// times are only for reading.
+#[tokio::test]
+#[ignore = "workload of about 200,000 runs, run alone"]
+async fn reads_of_a_large_installation_follow_the_runs_that_they_need() {
+    let mut world = World::empty().await;
+    let rare = definition(ALPHA, "Confirm any earlier effects");
+    let busy = definition(ALPHA, "Confirm every earlier effect");
+    let small = definition(BETA, "Confirm any earlier effects");
+    let spread = "'admitted_at',o.admitted_at-n*interval '1 minute','deadline_at',o.deadline_at+n*interval '1 minute'";
+    for (definition, shape, times) in [
+        (&rare, Shape::Finished, 20),
+        (&rare, Shape::Waiting(240), 5),
+        (&busy, Shape::Finished, 184_000),
+        (&busy, Shape::Waiting(240), 15_000),
+        (&busy, Shape::Failed, 300),
+        (&busy, Shape::Unknown, 100),
+        (&busy, Shape::Doubtful, 50),
+        (&busy, Shape::OfficeWork, 400),
+        (&busy, Shape::Unconfirmed, 50),
+        (&busy, Shape::Unwithdrawn, 50),
+        (&small, Shape::Finished, 40),
+        (&small, Shape::Waiting(240), 10),
+    ] {
+        let run = world.place(definition, shape, 30 * 24).await;
+        world.copy(run, times, spread).await;
+    }
+    // One applicant with three cases among those of all others.
+    let applicant = world.place(&busy, Shape::Waiting(240), 30 * 24).await;
+    world.copy(applicant, 2, spread).await;
+    let ns = &world.namespace;
+    let own = format!(
+        "UPDATE {ns}.runs SET owner_hash='somebody else' WHERE owner_hash=(SELECT owner_hash FROM {ns}.runs WHERE run_id='{applicant}')
+           AND run_id<>ALL(ARRAY['{applicant}'::uuid,md5('{applicant}'||1)::uuid,md5('{applicant}'||2)::uuid])"
+    );
+    world.client.batch_execute(&own).await.unwrap();
+    for table in ["runs", "jobs", "completion_waits", "run_work"] {
+        world
+            .client
+            .batch_execute(&format!("VACUUM ANALYZE {}.{table}", world.namespace))
+            .await
+            .unwrap();
+    }
+    let current = 15_500.0;
+    let everything = flows(&[ALPHA, BETA]);
+    let narrow = flows(&[BETA]);
+    let mut plans = vec![];
+    // Each number is the most rows that the read may take. 500 is far above the
+    // rows of one page and far below the runs of the busy workflow, so a read
+    // that goes through that workflow fails. The larger number is about four
+    // rows for each current run. It shows a plan that got worse, and does not
+    // prove that the plan is good.
+    let operator = actor(true);
+    let requester = actor(false);
+    for (name, reader, filter, allowed, most) in [
+        (
+            "the runs of one applicant",
+            &requester,
+            RunListFilter::default(),
+            &everything,
+            500.0,
+        ),
+        (
+            "the nearest time limits of one applicant",
+            &requester,
+            RunListFilter {
+                order: RunListOrder::Deadline,
+                ..RunListFilter::default()
+            },
+            &everything,
+            500.0,
+        ),
+        (
+            "a filter of one applicant that matches nothing",
+            &requester,
+            RunListFilter {
+                failure_code: Some("no-such-code".into()),
+                ..RunListFilter::default()
+            },
+            &everything,
+            500.0,
+        ),
+        (
+            "an old revision with few runs",
+            &operator,
+            RunListFilter {
+                workflow_revision: Some(rare.digest.clone()),
+                ..of(ALPHA)
+            },
+            &everything,
+            500.0,
+        ),
+        (
+            "the current revision with most runs",
+            &operator,
+            RunListFilter {
+                workflow_revision: Some(busy.digest.clone()),
+                ..of(ALPHA)
+            },
+            &everything,
+            500.0,
+        ),
+        (
+            "current runs of a busy workflow",
+            &operator,
+            RunListFilter {
+                current: true,
+                ..of(ALPHA)
+            },
+            &everything,
+            4.0 * current,
+        ),
+        (
+            "the nearest time limits",
+            &operator,
+            RunListFilter {
+                order: RunListOrder::Deadline,
+                ..RunListFilter::default()
+            },
+            &everything,
+            500.0,
+        ),
+        (
+            "current runs of a small workflow",
+            &operator,
+            RunListFilter {
+                current: true,
+                ..RunListFilter::default()
+            },
+            &narrow,
+            500.0,
+        ),
+    ] {
+        let plan = world
+            .store
+            .explain_run_list(50, &filter, reader, allowed)
+            .await
+            .unwrap();
+        plans.push((name, plan, most));
+    }
+    for (name, allowed, most) in [
+        ("counts of everything", &everything, f64::INFINITY),
+        ("counts of a small workflow", &narrow, 500.0),
+    ] {
+        let plan = world.store.explain_run_counts(allowed).await.unwrap();
+        plans.push((name, plan, most));
+    }
+    let mut missed = vec![];
+    for (name, plan, most) in &plans {
+        let (mut rows, mut scanned) = (0.0, BTreeSet::new());
+        reads(&plan[0]["Plan"], &mut rows, &mut scanned);
+        println!(
+            "{name}: {rows} rows, at most {most} expected, {} ms, read whole: {scanned:?}",
+            plan[0]["Execution Time"]
+        );
+        // A prepared statement can get a plan that fits any values. It has no
+        // measured rows.
+        let mut generic = BTreeSet::new();
+        reads(&plan[1]["Plan"], &mut 0.0, &mut generic);
+        println!("{name}, for any values: read whole: {generic:?}");
+        scanned.append(&mut generic);
+        // The unconfirmed withdrawals are found by their own index.
+        if name.starts_with("current runs") || *name == "counts of a small workflow" {
+            for plan in plan.as_array().unwrap() {
+                assert!(
+                    plan.to_string().contains("runs_unconfirmed_idx"),
+                    "{name}: {plan:#}"
+                );
+            }
+        }
+        // Counting 15,000 current runs may rightly read whole tables, so that
+        // plan is only printed.
+        if *name != "counts of everything" && (rows > *most || scanned.contains("runs")) {
+            missed.push((name, plan));
+        }
+    }
+    assert!(
+        missed.is_empty(),
+        "{}",
+        serde_json::to_string_pretty(&missed).unwrap()
+    );
 }
 
 #[tokio::test]

@@ -126,6 +126,7 @@ for (const [method, jsonIndexes] of [
   ['confirmFollowUp', []],
   ['acceptLateDecision', []],
   ['resolveLateDecision', []],
+  ['counts', [1]],
   ['list', [2]],
   ['retrySame', [2]],
   ['retrySameIf', [2, 3]],
@@ -134,9 +135,10 @@ for (const [method, jsonIndexes] of [
   CoordinatorClient.prototype[method] = function (...args) {
     try {
       if (method === 'list' && args.length > 3) throw normalized({}, 'invalid-request');
+      if (method === 'counts' && args.length > 2) throw normalized({}, 'invalid-request');
       for (const index of jsonIndexes) {
         if (args[index] !== undefined && args[index] !== null) {
-          args[index] = sanitize(args[index], 'invalid-request', method === 'list');
+          args[index] = sanitize(args[index], 'invalid-request', method === 'list' || method === 'counts');
         }
       }
       return this.native[method](...args).catch((error) => { throw normalized(error, 'protocol'); });

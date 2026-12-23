@@ -45,6 +45,7 @@ mod check_now;
 mod confirmation;
 mod continuity;
 mod find;
+pub use find::{CountScope, OfficeWorkCount, RunCountQuery, RunCounts, RunGroup, WaitingCount};
 mod late;
 pub use continuity::{FollowUpStatus, ReminderStatus, ResolvedBy, RevisionStatus};
 mod readiness;
@@ -5405,7 +5406,7 @@ mod tests {
             (SCHEMA_VERSION, digest.as_str()),
             (
                 11,
-                "28744a7c7c14f8f0afe4222d55d316ff96893f4a670ec40211826a71c48b3d89"
+                "3f52e2332637d75aaeb111bb51e4facb25294e27c1f1b3ea1c3906ebba02bdf1"
             ),
             "{MIGRATION_PIN_RULE}"
         );

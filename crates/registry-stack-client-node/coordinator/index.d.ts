@@ -13,6 +13,7 @@ export declare class CoordinatorClient {
   confirmFollowUp(token: string, runId: import('./client').RunId, reasonCode: import('./client').SourceConfirmationReason): Promise<import('./client').CoordinatorOutcome<import('./client').RunInspection>>
   acceptLateDecision(token: string, runId: import('./client').RunId, operatorReference: string): Promise<import('./client').CoordinatorOutcome<import('./client').RunStatus>>
   resolveLateDecision(token: string, runId: import('./client').RunId, outcomeReference: string, noticeReference: string): Promise<import('./client').CoordinatorOutcome<import('./client').RunInspection>>
+  counts(token: string, query?: import('./client').RunCountFilters | null): Promise<import('./client').CoordinatorOutcome<import('./client').RunCounts>>
   list(token: string, limit: number, filters?: import('./client').RunListFilters | null): Promise<import('./client').CoordinatorOutcome<import('./client').RunList>>
   retrySame(token: string, runId: import('./client').RunId, reason: import('./client').OperatorReason): Promise<import('./client').CoordinatorOutcome<import('./client').RetryScheduled>>
   retrySameIf(token: string, runId: import('./client').RunId, reason: import('./client').OperatorReason, expected: import('./client').ExpectedRetry): Promise<import('./client').CoordinatorOutcome<import('./client').RetryScheduled>>

@@ -1535,6 +1535,45 @@ async fn list_forwards_the_place_doubt_and_time_filters_and_the_order() {
 }
 
 #[tokio::test]
+async fn counts_forward_their_workflow_and_times() {
+    let server = MockServer::start().await;
+    let root = tempfile::tempdir().unwrap();
+    Mock::given(method("GET"))
+        .and(path("/v1/run-counts"))
+        .and(header("authorization", format!("Bearer {TOKEN}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"groups":[]})))
+        .expect(2)
+        .mount(&server)
+        .await;
+    for (arguments, query) in [
+        (vec![], None),
+        (
+            vec![
+                "--workflow",
+                "permit",
+                "--deadline-before",
+                "2026-10-10T14:00:00+02:00",
+                "--wait-ends-before",
+                "2026-10-11T12:00:00Z",
+            ],
+            Some("workflow=permit&deadlineBefore=2026-10-10T12:00:00Z&waitEndsBefore=2026-10-11T12:00:00Z"),
+        ),
+    ] {
+        let output = remote_json(&server, root.path(), "counts", &arguments).await;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.last().unwrap().url.query(), query);
+    }
+    let output = remote_json(&server, root.path(), "counts", &["--workflow", "a.b"]).await;
+    assert_eq!(output.status.code(), Some(2));
+    server.verify().await;
+}
+
+#[tokio::test]
 async fn list_forwards_the_office_filter_beside_the_others_and_refuses_an_invalid_name() {
     let server = MockServer::start().await;
     let root = tempfile::tempdir().unwrap();
@@ -2103,8 +2142,9 @@ fn office_command_help_states_each_duty_and_its_arguments() {
 async fn typed_commands_refuse_a_development_peer_only_in_production() {
     let status_path = format!("/v1/runs/{RUN}");
     let cancel_path = format!("/v1/runs/{RUN}/cancel");
-    let cases: [(&[&str], &str, &str); 4] = [
+    let cases: [(&[&str], &str, &str); 5] = [
         (&["doctor"], "GET", "/v1/doctor"),
+        (&["counts"], "GET", "/v1/run-counts"),
         (&["status", "--run", RUN], "GET", status_path.as_str()),
         (&["list", "--limit", "1"], "GET", "/v1/runs"),
         (

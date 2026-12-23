@@ -280,9 +280,68 @@ class _RunListOptional(TypedDict, total=False):
     nextCursor: str
 
 class RunList(_RunListOptional):
-    """One stable page of runs the caller may read, newest admission first."""
+    """One stable page of runs the caller may read, in the requested order."""
 
     runs: list[RunStatus]
+
+class WaitingCount(TypedDict):
+    """The runs of a group that wait now for an answer at their step."""
+
+    count: int
+    oldestStartedAt: str | None
+    endingSoon: int
+
+class RunGroup(TypedDict):
+    """Current runs with the same workflow, revision, step, state, failure code and doubt."""
+
+    workflow: str
+    workflowLabel: str | None
+    workflowRevision: str
+    step: str
+    stepLabel: str | None
+    state: RunListState
+    # Use failure_code="none" in list when this is None.
+    failureCode: str | None
+    uncertain: bool
+    # The configured name of the connection that the step calls.
+    connection: str | None
+    count: int
+    earliestAdmittedAt: str
+    latestAdmittedAt: str
+    earliestStoppedAt: str | None
+    latestStoppedAt: str | None
+    # None for runs that have ended.
+    nearestDeadlineAt: str | None
+    deadlineSoon: int
+    waiting: WaitingCount
+
+class OfficeWorkCount(TypedDict):
+    """Open handovers of one office in one workflow."""
+
+    workflow: str
+    # None when the newest open work of the office cannot be read.
+    office: str | None
+    officeLabel: str | None
+    count: int
+    oldestRecordedAt: str
+
+class CountScope(TypedDict):
+    workflows: list[str]
+
+class RunCounts(TypedDict):
+    """One run can be in each of these numbers, so do not add them up."""
+
+    observedAt: str
+    scope: CountScope
+    # More groups or offices exist than the answer holds. It keeps stopped runs
+    # first and then the nearest time limit, and the oldest office work.
+    truncated: bool
+    deadlineBefore: str
+    waitEndsBefore: str
+    groups: list[RunGroup]
+    officeWork: list[OfficeWorkCount]
+    # Runs, not reminders.
+    runsWithUnconfirmedReminder: int
 
 class RetryScheduled(TypedDict):
     """The runtime accepted a same-command retry; the worker has not run it yet."""
@@ -372,6 +431,11 @@ class CoordinatorClient:
     # Record two distinct references on the original run: the office's outcome
     # and its notice receipt. The answer shows the handover resolved.
     def resolve_late_decision(self, token: str, run_id: RunId, outcome_reference: str, notice_reference: str) -> Complete[RunInspection]: ...
+    # Current runs, open office work and unconfirmed reminders in the workflows
+    # that the caller may inspect. deadline_before and wait_ends_before are
+    # RFC 3339 times, 24 hours and two days ahead if absent.
+    def counts(self, token: str, workflow: str | None = None, deadline_before: str | None = None, wait_ends_before: str | None = None) -> Complete[RunCounts]: ...
+
     # One stable page of caller-visible runs. Pass nextCursor unchanged with
     # the same caller, filters and order. All filters apply together.
     # attention=True selects the effective states attention and failed.
