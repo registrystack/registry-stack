@@ -319,7 +319,8 @@ def activate_breg(root, ctl, database_url, project, config, tokens, *, ca=None):
         },
     )
     runtime = ["--posture", posture, "--runtime-config", file]
-    admin = write(keys / "admin-database-url", database_url + query)
+    maintenance = database_url.rsplit("/", 1)[0] + "/postgres"
+    admin = write(keys / "admin-database-url", maintenance + query)
     provision = ["--posture", posture, "--admin-url-file", admin, "--runtime-config"]
     tool(ctl, "provision", project, *provision, rehearsal)
     report = tool(
