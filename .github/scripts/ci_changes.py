@@ -537,10 +537,28 @@ RELEASE_TOOL_ROSTER_INPUTS = (
     "crates/registry-rstack/",
 )
 
+# The compact launcher suite runs in the TypeScript client job, which has the
+# built client and the reference host dependencies its Functions host needs.
+# Its fixtures copy these example projects.
+COMPACT_LAUNCHER_INPUTS = (
+    "prototypes/compact/**",
+    "crates/registry-compact-bench/**",
+    "scripts/cargo_runtime_library_path.py",
+    "deploy/examples/business-registration/reviewed-notice/**",
+    "products/breg/examples/minimal/**",
+    "products/casework/examples/standalone-decision/**",
+    "products/coordinator/examples/record-lookup/**",
+    "products/coordinator/examples/reviewed-notice/**",
+    "products/coordinator/examples/reviewed-notice-service/**",
+    "products/coordinator/scripts/real_service_fixtures.py",
+    "products/coordinator/scripts/test-real-services.py",
+    "products/evidence/examples/standalone/**",
+    "products/messaging/examples/starter/**",
+)
 # The TypeScript clients generate from these OpenAPI documents, verify the
 # shared Standard Webhooks vectors, and check the documents against what the
 # clients assume.
-TYPESCRIPT_CLIENT_INPUTS = (
+TYPESCRIPT_CLIENT_INPUTS = COMPACT_LAUNCHER_INPUTS + (
     "crates/registry-stack-client-node/package.json",
     "crates/registry-discovery/openapi.json",
     "products/evidence/generated/registry-evidence-oid4vp.openapi.json",

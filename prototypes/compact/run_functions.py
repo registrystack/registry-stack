@@ -9,7 +9,6 @@ import os
 import sys
 from pathlib import Path
 import secrets
-import shutil
 import tempfile
 import time
 
@@ -27,10 +26,6 @@ from common import free_port
 import functions_host
 
 
-def host_environment(root):
-    return functions_host.environment(root, shutil.which("node"))
-
-
 def startup(port):
     with closing(HTTPConnection("127.0.0.1", port, timeout=2)) as conn:
         conn.request("POST", "/functions/digest-application", body=b"{}")
@@ -43,7 +38,7 @@ def startup(port):
 @contextmanager
 def host(root, service, port, key):
     # Each trial runs its freshly built sample once, without a separate review.
-    env = host_environment(root)
+    env = functions_host.environment(root)
     plan = functions_host.build(root, service, port, env)
     with functions_host.serve(root, plan, key.encode("ascii"), env) as child:
         startup(port)
