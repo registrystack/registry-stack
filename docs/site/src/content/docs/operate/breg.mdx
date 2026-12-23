@@ -281,9 +281,11 @@ schema-test database the same way.
 
 For projects with polygon fields or bbox queries, re-run `bregctl provision` as a superuser (or
 hand `--print-sql` to a superuser) passing `--package /var/lib/breg/build-1/package` (non-superusers
-stop at `extension.postgis` with `platform.provision.statement-needs-privilege`). Because `test`
-runs before a package exists, run this once as superuser on the schema-test database (omit the
-`__spatial_bbox` role if no bbox queries are granted):
+stop at `extension.postgis` with `platform.provision.statement-needs-privilege`). For the
+schema-test database, pass the project directory instead of `--package`. To install PostGIS by
+hand, run this once as superuser in each database (omit the `__spatial_bbox` role if no bbox
+queries are granted), then [provision the policy roles](#provision-policy-roles), which need `USAGE`
+on the same schema:
 
 ```sql
 CREATE ROLE registry_runtime__spatial_bbox NOLOGIN NOSUPERUSER NOCREATEDB
@@ -332,16 +334,33 @@ applied once to that shared login). When a non-superuser `CREATEROLE` administra
 `provision` on PostgreSQL 16 or newer with `createrole_self_grant = ''`, PostgreSQL records an
 `ADMIN`-only creator entry on each created role, which BReg accepts during verification.
 
+In a project that uses PostGIS, each policy role also needs `USAGE` on `registry_spatial_ext`.
+`provision` grants it in the step `role.policy-postgis`, which needs the owner of that schema,
+normally the superuser who installed PostGIS.
+
+Role names derive from the runtime login. If you change `database.roles.runtime`, run `provision`
+for the new login before you activate or start with it. The report lists the roles the package needs
+under `policyRoles`.
+
+If a role exists without its grant to the runtime login, run `provision` again and it issues the
+grant. `provision` does not alter a role with other attributes, a session default or another
+membership. It stops, and the message names what an administrator must correct.
+
 `bregctl provision` never drops retired policy roles automatically. When a successor removes a
-profile or operation kind, review the `DROP ROLE` statements that `provision` prints and run them
-only after the successor is active and no older package needs those roles.
+profile or operation kind, `provision` lists its roles under `retiredPolicyRoles` with the SQL that
+drops each one. Review it and run it in the registry database, only after the successor is active
+and no older package needs those roles. In a project that uses PostGIS, that SQL needs the same
+administrator as the grant.
 
 {/* Evidence: crates/registry-breg/src/generated_ddl.rs, PolicyRoleKind, PolicyRoleKey,
     policy_role_name_str, is_derived_policy_role_name_str;
     crates/registry-breg/src/postgres/roles.rs, policy_role_name, is_derived_policy_role_name;
     crates/registry-bregctl/src/provision.rs;
     crates/registry-bregctl/tests/provision_postgres.rs,
-    a_fresh_test_server_rehearses_a_successor_that_retires_a_profile. */}
+    a_fresh_test_server_rehearses_a_successor_that_retires_a_profile;
+    crates/registry-platform-provision/tests/postgres.rs,
+    policy_roles_provision_converge_and_refuse_inherit_as_non_superuser_owner,
+    a_spatial_policy_role_gets_postgis_usage_and_drops_with_the_reported_sql. */}
 
 {/* Evidence: crates/registry-bregctl/src/provision.rs;
     crates/registry-bregctl/tests/provision_cli.rs; crates/registry-platform-provision/src/plan.rs;

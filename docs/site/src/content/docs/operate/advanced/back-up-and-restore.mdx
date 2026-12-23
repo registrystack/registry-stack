@@ -185,6 +185,30 @@ GRANT CONNECT ON DATABASE registry_restored TO registry_migration, registry_runt
 pg_restore --exit-on-error --dbname=registry_restored /srv/backup/registry-before-build-2.dump
 ```
 
+**On a new server**, create the roles first. A dump holds no roles, but its row policies and grants
+name the login roles and the [policy roles](../../breg/#provision-policy-roles), so
+`pg_restore --exit-on-error` stops at the first one that is missing. Print the statements for the
+package that was active at the backup. They create the roles and the empty database, so they
+replace the SQL above:
+
+```sh
+bregctl provision --package /var/lib/breg/build-1/package \
+  --runtime-config /etc/breg/runtime.yaml --print-sql --format json > provision.json
+jq -r '.statements[] | select(.step | test("^(role|database)[.]"))
+  | select(.step != "role.policy-postgis") | .sql + ";"' provision.json > new-server.sql
+```
+
+Point the runtime file at the new server and database before you run this, because the statements
+use its database name. As the administrator, run
+`psql --dbname=postgres -v ON_ERROR_STOP=1 -f new-server.sql`, set the password of each login role
+with `\password`, then run `pg_restore`. Do not start with a full `bregctl provision`: it creates
+schemas that `pg_restore` then finds in its way.
+
+If the project uses PostGIS, restore as a superuser, then run
+`bregctl provision --package /var/lib/breg/build-1/package` with `--runtime-config` and
+`--admin-url-file` as a superuser. It adds the membership in the `bbox` role, which the dump does
+not hold either.
+
 Point the runtime file's database references at the restored database, then check it before
 anything serves from it:
 
@@ -209,7 +233,8 @@ the adopt, `bregctl import-authority list` shows every authority the backup held
 including one you closed after the backup point. Adopting supersedes every import authority the
 copy held open, so open again the ones you still need.
 
-{/* Evidence: products/breg/scripts/test-backup-restore.sh, checkpoints "refusing to serve the
+{/* Evidence: products/breg/scripts/test-backup-restore.sh, checkpoints "restoring the backup onto a
+    second, empty cluster" and "refusing to serve the
     restored copy before adoption" (startup.instance-claim.mismatch, the startup refusal, the
     reopened authority, instance-claim.acknowledgement.required), "adopting the restored copy"
     (supersededImportAuthorities), and "refusing a restored runtime file that renames the instance

@@ -311,6 +311,8 @@ Use the v0.61.0 `bregctl` and the runtime file of the database you provision.
    In v0.60.x, `provision` needed neither argument. Without one, v0.61.0 creates no policy roles.
 
 The administrator needs `CREATEROLE`, not superuser. The main login of a managed PostgreSQL service usually has it.
+If the project stores polygons or grants `bbox`, the new roles also need `USAGE` on the schema `registry_spatial_ext`.
+Only the owner of that schema can grant it, normally the superuser who installed PostGIS, so run `provision` as a superuser.
 
 **If `bregctl` may not create roles**, print the statements and give them to the database administrator.
 This command doesn't connect to the database:
@@ -318,11 +320,17 @@ This command doesn't connect to the database:
 ```sh
 bregctl provision --package SUCCESSOR_PACKAGE --runtime-config FILE \
   --print-sql --format json > provision.json
-jq -r '.statements[] | select(.step == "role.policy") | .sql + ";"' \
+jq -r '.statements[] | select(.step | startswith("role.policy")) | .sql + ";"' \
   provision.json > policy-roles.sql
 ```
 
-The administrator reviews `policy-roles.sql` and runs it with `psql -v ON_ERROR_STOP=1 -f policy-roles.sql`.
+The administrator reviews `policy-roles.sql` and runs it in the registry database:
+
+```sh
+psql --dbname=DATABASE -v ON_ERROR_STOP=1 -f policy-roles.sql
+```
+
+For a project that uses PostGIS, the last statements grant `USAGE` on `registry_spatial_ext` and need the owner of that schema.
 It holds no password and leaves your login roles as they are.
 `CREATE ROLE` stops if a role exists, so remove the statements for roles you already have.
 For the test server, use `PROJECT --baseline-package BASELINE` instead of `--package SUCCESSOR_PACKAGE`.
@@ -332,13 +340,15 @@ Put [`policy-roles.json`](https://github.com/registrystack/registry-stack/blob/m
 Without the file, the script stops before it changes anything and names the command that makes it.
 
 If you skip this step, `bregctl plan` and `bregctl apply` answer `apply.database.prerequisite-missing` with `required policy role is missing`.
-Nothing has changed. Create the roles and run the same command again.
+Without the PostGIS grant, they answer `required policy role lacks USAGE on schema registry_spatial_ext`. Both messages name the role.
+Nothing has changed. Correct it and run the same command again.
 
 {/* Evidence: crates/registry-bregctl/src/provision.rs, load_source;
     crates/registry-platform-provision/src/sql.rs, create_policy_role_sql;
     crates/registry-breg/src/postgres/roles.rs, verify_policy_roles;
     crates/registry-breg/src/migration.rs, prerequisite_refusal;
     crates/registry-breg/tests/postgres_migration.rs, an_apply_without_the_policy_roles_names_the_command_and_changes_nothing;
+    crates/registry-bregctl/tests/provision_postgres.rs, spatial_package_as_a_non_superuser_owner_names_the_postgis_statement;
     crates/registry-bregctl/src/lib.rs, apply.database.prerequisite-missing;
     release/scripts/rehearse-upgrade.py, rehearse_breg; deploy/prepare_local.py, policy_role_sql. */}
 

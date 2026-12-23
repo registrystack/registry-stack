@@ -12,7 +12,9 @@ set -euo pipefail
 # Once adopted it serves the committed state of the backup point, its import
 # authority is superseded, it re-sends only the delivery that was pending at
 # the backup point, under the same webhook id, its audit stream continues
-# in the same files, and it accepts a write.
+# in the same files, and it accepts a write. With a PostgreSQL container, the
+# dump is also restored into a second, empty cluster, which first needs the
+# roles a dump does not carry.
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 repository_root=$(cd -- "$script_dir/../../.." && pwd)
@@ -24,6 +26,7 @@ restore_admin_url=""
 restore_migration_role=""
 restore_runtime_role=""
 restore_databases=()
+second_cluster=""
 if [[ "$#" -ne 0 ]]; then
   printf '%s\n' 'usage: test-backup-restore.sh' >&2
   exit 2
@@ -53,6 +56,29 @@ stop_server() {
   breg_pid=""
 }
 
+# The second cluster runs in the PostgreSQL container on a Unix socket in its
+# own directory.
+in_second_cluster() {
+  docker exec -i --user postgres -e PGHOST="$second_cluster" -e PGUSER=postgres "$postgres_container_id" "$@"
+}
+
+start_second_cluster() {
+  second_cluster=$(docker exec --user postgres "$postgres_container_id" mktemp -d /tmp/breg-restore-cluster.XXXXXX)
+  in_second_cluster initdb --username postgres --auth trust --no-sync -D "$second_cluster/data" >/dev/null
+  in_second_cluster pg_ctl --silent -w -D "$second_cluster/data" -l "$second_cluster/server.log" \
+    -o "-c listen_addresses='' -c unix_socket_directories=$second_cluster" start >/dev/null
+}
+
+stop_second_cluster() {
+  case "$second_cluster" in
+    /tmp/breg-restore-cluster.*)
+      in_second_cluster pg_ctl --silent -m immediate -D "$second_cluster/data" stop >/dev/null 2>&1
+      in_second_cluster rm -r -- "$second_cluster"
+      ;;
+  esac
+  second_cluster=""
+}
+
 cleanup() {
   stop_server
   if [[ -n "$receiver_pid" ]]; then
@@ -63,6 +89,7 @@ cleanup() {
     printf '%s\n' "backup and restore workflow preserved temporary root and databases: $temporary_root" >&2
     return 0
   fi
+  stop_second_cluster || true
   local database
   for database in "${restore_databases[@]}"; do
     psql "$restore_admin_url" -v ON_ERROR_STOP=1 -q \
@@ -916,6 +943,44 @@ if ! diff <(sed 's/secret:file\/restored-/secret:file\/DATABASE-/' "$restored_co
 fi
 run_json "$temporary_root/verify-restored.json" verify --runtime-config "$restored_config"
 assert_json_ok "$temporary_root/verify-restored.json" verify
+
+if [[ -n "$postgres_container_id" ]]; then
+  checkpoint "restoring the backup onto a second, empty cluster"
+  # The selection back-up-and-restore.mdx "On a new server" documents.
+  "$bregctl" --format json provision --package "$package_root" --runtime-config "$restored_config" \
+    --print-sql >"$temporary_root/new-server-plan.json"
+  python3 - "$temporary_root/new-server-plan.json" "$temporary_root/new-server.sql" <<'PY'
+import json
+import sys
+statements = json.load(open(sys.argv[1], encoding="utf-8"))["statements"]
+selected = [
+    item["sql"] + ";\n" for item in statements
+    if item["step"].startswith(("role.", "database.")) and item["step"] != "role.policy-postgis"
+]
+open(sys.argv[2], "w", encoding="utf-8").write("".join(selected))
+PY
+  start_second_cluster
+  in_second_cluster createdb without_roles
+  if in_second_cluster pg_restore --exit-on-error --dbname without_roles \
+    <"$dump" 2>"$temporary_root/new-server-refused.log"; then
+    fail "the dump restored onto a cluster without its roles"
+  fi
+  grep -Eq 'role "[^"]+" does not exist' "$temporary_root/new-server-refused.log" ||
+    fail "the restore without roles failed for another reason"
+  in_second_cluster psql -v ON_ERROR_STOP=1 -q -d postgres <"$temporary_root/new-server.sql" >/dev/null
+  in_second_cluster pg_restore --exit-on-error --dbname "$restored_database" <"$dump"
+  policies_sql="SELECT schemaname, tablename, policyname, permissive, roles, cmd, qual, with_check FROM pg_catalog.pg_policies ORDER BY 1, 2, 3"
+  psql "$(derive_database_url "$restored_database")" -v ON_ERROR_STOP=1 -tAq \
+    -c "$policies_sql" >"$temporary_root/policies-restored.txt"
+  in_second_cluster psql -v ON_ERROR_STOP=1 -tAq -d "$restored_database" \
+    -c "$policies_sql" >"$temporary_root/policies-new-server.txt"
+  [[ -s "$temporary_root/policies-restored.txt" ]] || fail "the restored copy has no row policy"
+  diff "$temporary_root/policies-restored.txt" "$temporary_root/policies-new-server.txt" >/dev/null ||
+    fail "the row policies on the second cluster differ from the restored copy's"
+  stop_second_cluster
+else
+  checkpoint "not restoring onto a second cluster: BREG_TEST_TLS_POSTGRES_CONTAINER_ID is not set"
+fi
 
 checkpoint "refusing to serve the restored copy before adoption"
 run_json "$temporary_root/claim-restored-before.json" instance-claim status --runtime-config "$restored_config"
