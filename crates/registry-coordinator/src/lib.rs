@@ -20,6 +20,7 @@ mod functions;
 mod mapping_check;
 pub mod operations;
 mod outbound;
+mod own_work;
 pub mod problem;
 pub mod project;
 mod project_check;

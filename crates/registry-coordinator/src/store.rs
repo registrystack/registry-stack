@@ -2782,6 +2782,12 @@ impl Store {
         {
             // A review wait that ended cannot read again.
             Some(RetryBlockReason::NotRecoverable)
+        } else if definition
+            .as_ref()
+            .is_some_and(|definition| definition.workflow.reads_own_answer(&status.step))
+        {
+            // The office's answer is saved. Choosing again reads the same one.
+            Some(RetryBlockReason::NotRecoverable)
         } else if !matches!(
             row.get::<_, String>(1).as_str(),
             "unknown" | "dead-lettered"
@@ -2934,6 +2940,12 @@ impl Store {
         let definition = self
             .definition(&snapshot)
             .map_err(|finding| Definition::run_refused(&finding, run, &status.workflow))?;
+        if definition.workflow.reads_own_answer(&status.step) {
+            return Err(refused(
+                "retry-refused",
+                "the office's answer is saved and this version does not know it; cancel the run and start it again on a version that does",
+            ));
+        }
         if row.get::<_, bool>(3) {
             if let Some(Step::Call { call, .. }) = definition.workflow.steps.get(&status.step) {
                 if snapshot.receipt_only(call.operation) {

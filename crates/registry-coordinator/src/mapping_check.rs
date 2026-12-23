@@ -134,6 +134,10 @@ pub(crate) fn check_step(
         return Ok(());
     };
     let base = format!("steps.{name}.{}", step.role());
+    let input = match step {
+        Step::Call { call, .. } => Some(workflow.authored_input(call)?),
+        _ => None,
+    };
     let mut read = BTreeMap::new();
     for (member, reference) in mapping.references() {
         if let Some(schema) = source(workflow, available, reference, &format!("{base}{member}"))? {
@@ -170,9 +174,11 @@ pub(crate) fn check_step(
             schema: signature.output.clone(),
         };
         match step {
-            Step::Call { call, .. } => {
-                schema_fits(&workflow.operation(call).input, &result, &base)?
-            }
+            Step::Call { .. } => schema_fits(
+                input.as_deref().expect("a call has an input"),
+                &result,
+                &base,
+            )?,
             Step::Finish { finish, .. } => schema_fits(&workflow.outcomes[finish], &result, &base)?,
             Step::WaitUntil { .. } => {
                 instant_fits(&Reference::Input { path: None }, Some(&result), &base)?
@@ -187,8 +193,8 @@ pub(crate) fn check_step(
         }
     }
     match (step, mapping) {
-        (Step::Call { call, .. }, Mapping::Reference(reference)) => reference_fits(
-            &workflow.operation(call).input,
+        (Step::Call { .. }, Mapping::Reference(reference)) => reference_fits(
+            input.as_deref().expect("a call has an input"),
             reference,
             read.get(""),
             &base,
@@ -197,7 +203,7 @@ pub(crate) fn check_step(
             reference_fits(&workflow.outcomes[finish], reference, read.get(""), &base)?
         }
         (Step::Call { call, .. }, Mapping::Fields { fields }) => fields_fit(
-            &workflow.operation(call).input,
+            input.as_deref().expect("a call has an input"),
             &format!("the {} input", call.operation.as_str()),
             &base,
             fields,

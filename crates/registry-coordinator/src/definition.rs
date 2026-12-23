@@ -2,6 +2,7 @@
 //! Closed, finite workflow authoring and immutable execution snapshots.
 
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet, HashMap},
     io::Read as _,
     path::Path,
@@ -561,6 +562,11 @@ pub struct ResolvedOperation {
     /// runtime connection must bind the same function.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service_function: Option<String>,
+    /// The procedure's owner wrote this question. The engine fills in the
+    /// piece of work and the subject's digest before the request is sent.
+    /// Present only on `casework.submit-review-request/v1`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own_work: bool,
     /// Exact reviewed Evidence question, without personal bindings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evidence: Option<crate::evidence::Question>,
@@ -1869,6 +1875,9 @@ impl Definition {
                     )
                 })?
             }
+            Step::Call { call, .. } if self.workflow.operation(call).own_work => {
+                return crate::own_work::complete(value, &self.workflow.id, name);
+            }
             _ => {}
         }
         Ok(value)
@@ -2612,7 +2621,8 @@ impl Workflow {
     /// record. About anything else, the next visit would get the first request
     /// back. The review must also name a revision after the one it last named.
     /// No other step may ask under the same policy about the same version. It
-    /// would read the earlier answer, and nobody would be asked.
+    /// would read the earlier answer, and nobody would be asked. A question of
+    /// the procedure's owner names its own step, so it never repeats another.
     pub(crate) fn question_refusal(
         &self,
         step: &str,
@@ -2631,9 +2641,14 @@ impl Workflow {
                 .collect::<Vec<_>>()
         };
         let requested = binding(request);
-        if outputs.iter().any(|(other, accepted)| {
-            other != step && self.asks_review(other) && binding(accepted) == requested
-        }) {
+        if !self.asks_own_question(step)
+            && outputs.iter().any(|(other, accepted)| {
+                other != step
+                    && self.asks_review(other)
+                    && !self.asks_own_question(other)
+                    && binding(accepted) == requested
+            })
+        {
             return Some(&ALREADY_REQUESTED);
         }
         let [read, submit, ..] = self.correction_of(step)?;
@@ -2723,6 +2738,24 @@ impl Workflow {
             self.steps.get(step),
             Some(Step::Call { call, .. }) if call.operation == Operation::SubmitReviewRequest
         )
+    }
+
+    /// Whether the procedure's owner wrote the question this step asks.
+    pub(crate) fn asks_own_question(&self, step: &str) -> bool {
+        matches!(self.steps.get(step), Some(Step::Call { call, .. }) if self.operation(call).own_work)
+    }
+
+    /// Whether this choice reads the answer to a question of the owner.
+    pub(crate) fn reads_own_answer(&self, step: &str) -> bool {
+        let Some(Step::Choose { choose, .. }) = self.steps.get(step) else {
+            return false;
+        };
+        choose.references().iter().any(|(_, reference)| {
+            matches!(reference, Reference::Step { step, .. } if matches!(
+                self.steps.get(step),
+                Some(Step::WaitFor { wait_for, .. }) if self.asks_own_question(&wait_for.step)
+            ))
+        })
     }
 
     /// The correction route that runs this step again, if one does.
@@ -2857,6 +2890,17 @@ impl Workflow {
     pub fn operation(&self, call: &Call) -> &ResolvedOperation {
         &self.operations[&call.alias]
     }
+
+    /// The input an author writes for this call. For a question of the
+    /// procedure's owner it leaves out what the engine fills in.
+    pub(crate) fn authored_input(&self, call: &Call) -> Result<Cow<'_, Value>> {
+        let operation = self.operation(call);
+        if operation.own_work {
+            crate::own_work::authored_input(&operation.input).map(Cow::Owned)
+        } else {
+            Ok(Cow::Borrowed(&operation.input))
+        }
+    }
     pub fn completion(&self, reference: &CompletionReference) -> Option<&CompletionDefinition> {
         let Step::Call { call, .. } = self.steps.get(&reference.step)? else {
             return None;
@@ -2909,6 +2953,11 @@ fn seal_revisions(workflow: &mut Workflow, sources: &BTreeMap<String, String>) -
         }
         if let Some(function) = &operation.service_function {
             identity["serviceFunction"] = serde_json::json!(function);
+        }
+        // Only a marked request changes, so every other operation keeps its
+        // existing revision.
+        if operation.own_work {
+            identity["ownWork"] = serde_json::json!(true);
         }
         if let Some(question) = &operation.evidence {
             identity["evidence"] = serde_json::json!(question);
@@ -3397,6 +3446,14 @@ fn workflow_findings(flow: &Workflow, functions: Option<&Transforms>) -> Vec<Coo
         if !command_interpretation_valid(flow, operation) {
             findings.push(authored("definition.abi", &format!("/operations/{alias}/interpret"),
                 "the command interpretation does not match its host-enforced Operation contract", "Recompile the canonical project; local metadata cannot change how a provider response is interpreted."));
+        }
+        if operation.own_work && operation.uses != Operation::SubmitReviewRequest {
+            findings.push(authored(
+                "definition.abi",
+                &format!("/operations/{alias}/ownWork"),
+                "only a Casework review request can be a question of the procedure's owner",
+                "Remove ownWork, or use casework.submit-review-request/v1.",
+            ));
         }
         let names_function = operation
             .service_function
@@ -5402,6 +5459,71 @@ mod correction_tests {
         let routes = output_routes(&flow);
         assert!(!routes["check-site"].contains_key("await-review"));
         assert!(!routes["ask-site"].contains_key("request-review"));
+    }
+
+    /// The reviewed notice with its request marked as the owner's question.
+    fn asked_by_the_owner() -> Workflow {
+        let mut flow = Definition::load(
+            &Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../products/coordinator/examples/reviewed-notice"),
+        )
+        .unwrap()
+        .workflow;
+        let Step::Call { call, .. } = &flow.steps["submit-review"] else {
+            unreachable!()
+        };
+        let alias = call.alias.clone();
+        flow.operations.get_mut(&alias).unwrap().own_work = true;
+        flow
+    }
+
+    #[test]
+    fn an_owners_question_never_repeats_another_step() {
+        use serde_json::json;
+        let mut flow = asked_by_the_owner();
+        flow.correction_routes
+            .insert("decide".into(), "read-for-review".into());
+        flow.steps
+            .insert("ask-again".into(), flow.steps["submit-review"].clone());
+        let request =
+            json!({"policy":{"id":"p"},"subject":{"id":"r","version":"2","source":"s","type":"t"}});
+        let outputs = BTreeMap::from([
+            (
+                "read-for-review".to_owned(),
+                json!({"data":{"recordId":"r","revisionId":"2"}}),
+            ),
+            ("submit-review".to_owned(), request.clone()),
+        ]);
+        let code = |flow: &Workflow| {
+            flow.question_refusal("ask-again", &request, &outputs)
+                .map(|refusal| refusal.code)
+        };
+        // Two steps of one operation each name themselves to Casework.
+        assert_ne!(code(&flow), Some("review-already-requested"));
+        for operation in flow.operations.values_mut() {
+            operation.own_work = false;
+        }
+        assert_eq!(code(&flow), Some("review-already-requested"));
+    }
+
+    #[test]
+    fn only_a_review_request_can_be_the_owners_question() {
+        let mut flow = asked_by_the_owner();
+        for operation in flow.operations.values_mut() {
+            operation.own_work = true;
+        }
+        let findings = workflow_findings(&flow, None);
+        for (alias, operation) in &flow.operations {
+            let place = format!("/operations/{alias}/ownWork");
+            let refused = findings
+                .iter()
+                .any(|finding| finding.field.as_deref() == Some(place.as_str()));
+            assert_eq!(
+                refused,
+                operation.uses != Operation::SubmitReviewRequest,
+                "{alias}"
+            );
+        }
     }
 
     #[test]

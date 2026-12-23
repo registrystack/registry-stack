@@ -286,6 +286,109 @@ fn a_mapping_that_fits_every_schema_loads() {
     load(&project(), "").unwrap();
 }
 
+/// Two questions of the owner that share one operation, before the first step.
+fn asks_twice() -> Value {
+    let mut project = project();
+    project["operations"]["ask-office"] = json!({
+        "uses": "casework.submit-review-request/v1",
+        "connection": "review",
+        "ownWork": true
+    });
+    let steps = &mut project["workflow"]["steps"];
+    steps["due"]["next"] = json!("work-1");
+    for (step, next) in [("work-1", "work-2"), ("work-2", "read")] {
+        steps[step] = json!({
+            "type": "call",
+            "operation": "ask-office",
+            "input": {"type": "fields", "fields": {
+                "policy": {"type": "literal", "value": {"id": "public-places-answer"}},
+                "subject": {"type": "fields", "fields": {
+                    "source": {"type": "literal", "value": "events"},
+                    "type": {"type": "literal", "value": "event"},
+                    "id": {"type": "input", "path": "/applicationId"},
+                    "version": {"type": "literal", "value": "3"}
+                }},
+                "requesterReference": {"type": "input", "path": "/applicationId"},
+                "title": {"type": "literal", "value": "Is the place free on this day?"},
+                "context": {"type": "literal", "value": {"mode": "submitted", "snapshot": {}}}
+            }},
+            "next": next
+        });
+    }
+    project
+}
+
+#[test]
+fn each_question_of_the_owner_names_its_own_step() {
+    let definition = load(&asks_twice(), "").unwrap();
+    let input = json!({
+        "applicationId": "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d",
+        "sendAfter": "2026-12-23T00:00:00Z",
+        "route": "send",
+        "count": 1
+    });
+    let [first, second] = ["work-1", "work-2"]
+        .map(|step| definition.evaluate(step, &input, &BTreeMap::new()).unwrap());
+    assert_eq!(
+        first["work"],
+        json!({"procedure": "checked", "step": "work-1", "round": 1})
+    );
+    assert_eq!(
+        second["work"],
+        json!({"procedure": "checked", "step": "work-2", "round": 1})
+    );
+    assert_eq!(first["subject"], second["subject"]);
+    // The same step of another procedure about the same record.
+    let mut other = asks_twice();
+    other["project"]["id"] = json!("street-market");
+    let request = load(&other, "")
+        .unwrap()
+        .evaluate("work-1", &input, &BTreeMap::new())
+        .unwrap();
+    assert_eq!(request["work"]["procedure"], json!("street-market"));
+    assert_eq!(request["work"]["step"], first["work"]["step"]);
+    assert_eq!(request["subject"], first["subject"]);
+}
+
+#[test]
+fn a_question_of_the_owner_cannot_set_what_the_engine_fills_in() {
+    for (place, value) in [
+        (
+            "/workflow/steps/work-1/input/fields",
+            (
+                "work",
+                json!({"procedure": "checked", "step": "work-1", "round": 1}),
+            ),
+        ),
+        (
+            "/workflow/steps/work-1/input/fields/subject/fields",
+            ("digest", json!(format!("sha256:{}", "a".repeat(64)))),
+        ),
+    ] {
+        let mut project = asks_twice();
+        project.pointer_mut(place).unwrap()[value.0] = json!({"type": "literal", "value": value.1});
+        let error = refused(&project);
+        assert!(
+            error
+                .diagnostics
+                .iter()
+                .any(|finding| finding.path.contains("/steps/work-1/")
+                    && finding.path.ends_with(value.0)),
+            "{}: {:#?}",
+            value.0,
+            error.diagnostics
+        );
+    }
+    // The mark belongs to a review request and to nothing else.
+    let mut project = asks_twice();
+    project["operations"]["read-record"]["ownWork"] = json!(true);
+    let error = refused(&project);
+    assert!(error
+        .diagnostics
+        .iter()
+        .any(|finding| finding.path == "/operations/read-record/ownWork"));
+}
+
 #[test]
 fn open_members_accept_any_path_beneath_them() {
     let mut project = project();

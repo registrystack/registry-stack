@@ -121,6 +121,14 @@ fn deadline_route(target: &str) -> Detail {
     }
 }
 
+/// The reasons that hold a question of the procedure's owner for a person.
+fn own_work_hold(code: &str) -> Option<&'static str> {
+    use crate::own_work::{CASEWORK_TOO_OLD, OFFICE_POLICY_CHANGED, QUESTION_CHANGED};
+    [OFFICE_POLICY_CHANGED, QUESTION_CHANGED, CASEWORK_TOO_OLD]
+        .into_iter()
+        .find(|reason| *reason == code)
+}
+
 fn call_result(
     result: CallOutcome,
     next: &str,
@@ -209,6 +217,13 @@ fn call_result_with_failure(
         // so the run is held for a person to correct the register.
         CallOutcome::Refused { code } if code == crate::read_in_force::IN_FORCE_AMBIGUOUS => {
             held(crate::read_in_force::IN_FORCE_AMBIGUOUS)
+        }
+        // A person can put right why Casework refused this question. An earlier
+        // attempt may still have arrived, so an unknown effect stays unknown.
+        CallOutcome::Refused { code } if own_work_hold(&code).is_some() => {
+            let mut sent = failed(own_work_hold(&code).expect("checked above"), uncertain);
+            sent.detail.recovery_hold = true;
+            sent
         }
         CallOutcome::InForceAmbiguous(detail) => {
             let mut sent = held(crate::read_in_force::IN_FORCE_AMBIGUOUS);
@@ -918,6 +933,11 @@ impl Worker {
             Step::Choose { cases, .. } => {
                 let value = match evaluate() {
                     Ok(value) => value,
+                    // The office gave an answer this version does not know. It
+                    // is saved, so a repeat would read the same one again.
+                    Err(_) if definition.workflow.reads_own_answer(job.key.part()) => {
+                        return Ok(held(crate::own_work::OFFICE_POLICY_CHANGED))
+                    }
                     Err(error) => return Ok(failed(crate::compare::failure_code(&error), false)),
                 };
                 let Some(next) = value.as_str().and_then(|case| cases.get(case)) else {
@@ -2488,6 +2508,30 @@ mod tests {
         assert_eq!(held.detail.next, None);
         assert_eq!(held.detail.failure_code, Some("product-refused"));
         assert!(!held.detail.completed_without_effect);
+    }
+
+    #[test]
+    fn a_refused_question_of_the_owner_holds_the_run_and_keeps_what_is_unknown() {
+        for reason in [
+            "office-policy-changed",
+            "question-changed",
+            "casework-too-old",
+        ] {
+            for uncertain in [false, true] {
+                let sent = call_result(
+                    CallOutcome::Refused {
+                        code: reason.into(),
+                    },
+                    "success",
+                    None,
+                    uncertain,
+                );
+                assert_eq!(sent.detail.failure_code, Some(reason));
+                assert!(sent.detail.recovery_hold, "the run waits for a person");
+                assert_eq!(sent.detail.uncertain, uncertain, "{reason}");
+                assert_eq!(sent.detail.next, None);
+            }
+        }
     }
 
     #[test]
