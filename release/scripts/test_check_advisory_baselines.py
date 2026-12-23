@@ -34,6 +34,7 @@ LIVE_BASELINES = (
     ROOT / "release/security/evidence-oid4vp-advisory-baseline.json",
     ROOT / "release/security/documents-advisory-baseline.json",
     ROOT / "release/security/registry-service-runtime-advisory-baseline.json",
+    ROOT / "release/security/registry-compact-advisory-baseline.json",
 )
 LIVE_REFERENCE_IMAGE_DIGESTS = {
     "functions-host": "sha256:5672d3808c7fa0d9e01e5e7f769c85d47851cf4d61e240f12551c9b3ae57cec6",
@@ -52,14 +53,17 @@ LIVE_REFERENCE_IMAGE_DIGESTS = {
     "evidence-oid4vp": "sha256:64ee08131643990179246fc0a7430c3eb2575c1960f90ea89857865b7111cf84",
     "documents": "sha256:cda90fcd18d34d9c97737e5dbefcdc498da4141f11347e4da8210ee6d6e53af7",
     "registry-service-runtime": "sha256:f9b3de391717aeff9fa0b9a3b885335977d355455faddbeb42ff4f0a81c0b11f",
+    "registry-compact": "sha256:7dcaf79ef79c114a94008938b3e8e43c95f5d54905eaa2b9aa8cafdebfd33bf0",
 }
 LIVE_REFERENCE_SOURCE_REVISION = "9cd37457c882df871442dba51adb12f6af7459fd"
-LIVE_RENEWED_SOURCE_REVISIONS: dict[str, str] = {}
+LIVE_RENEWED_SOURCE_REVISIONS: dict[str, str] = {
+    "registry-compact": "3db27e65ed2158ac987224776ffeabfe111ab4ed",
+}
 # The date the live exceptions below were reviewed against, stated here rather
 # than derived from the baselines: deriving it from their own reviewed_at values
 # would make the checker's future-dated guard unreachable for the newest
 # exception. Move it forward by hand when the baselines are renewed.
-LIVE_REVIEW_EVALUATION_DATE = "2026-12-22"
+LIVE_REVIEW_EVALUATION_DATE = "2026-12-23"
 LIVE_REFERENCE_PROVENANCE = {
     "functions-host": "local_reproduction",
     "breg": "local_reproduction",
@@ -77,6 +81,7 @@ LIVE_REFERENCE_PROVENANCE = {
     "evidence-oid4vp": "local_reproduction",
     "documents": "local_reproduction",
     "registry-service-runtime": "local_reproduction",
+    "registry-compact": "local_reproduction",
 }
 LIVE_EXECUTABLES = {
     "breg": ("/usr/local/bin/breg",),
@@ -94,10 +99,11 @@ LIVE_EXECUTABLES = {
     "evidence-oid4vp": ("/usr/local/bin/evidence-oid4vp",),
     "documents": ("/usr/local/bin/documents", "/usr/local/bin/documentsctl"),
     "registry-service-runtime": ("/usr/local/bin/registry-service-runtime",),
+    "registry-compact": ("/usr/local/bin/registry-compact",),
 }
 LIVE_BASE_NOSSL_IMAGES = {
     "coordinator", "registry-session", "evidence-oid4vp", "documents",
-    "registry-service-runtime",
+    "registry-service-runtime", "registry-compact",
 }
 
 
