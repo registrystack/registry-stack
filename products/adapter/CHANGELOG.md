@@ -13,6 +13,9 @@
   `adapter.payment.conflict` although the first one had sent the payment. While
   the first one is still at work, the second one can answer
   `adapter.payment.outcome-unknown`.
+- When two status reads or two confirmations of one disbursement overlap, the
+  second one is answered from the saved attempt. Before, it could answer
+  `adapter.payment.conflict` although the first one had succeeded.
 
 ## 0.61.0
 

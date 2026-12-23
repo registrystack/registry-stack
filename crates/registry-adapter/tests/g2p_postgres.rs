@@ -9,7 +9,7 @@ use registry_adapter::payments::{
         G2pHttpAuth, G2pObservationState, G2pProviderBinding, G2pProviderObservation,
         G2pRegistryBinding, PreparedG2pRegistryAction,
     },
-    g2p_registry::{G2pInstructionState, G2pInstructionView, G2pRegistryPort},
+    g2p_registry::{confirmation_inputs, G2pInstructionState, G2pInstructionView, G2pRegistryPort},
     g2p_service::{G2pMappingPort, G2pProviderError, G2pProviderPort, G2pService, PreparedG2pSend},
     g2p_store::{migrate_g2p, DispatchAuthorization, G2pStore},
     pack::ProviderPackPin,
@@ -371,18 +371,7 @@ async fn second_request_is_answered_from_the_saved_attempt(read: bool) {
         assert_eq!(sends.load(Ordering::SeqCst), 1, "{reached:?}");
         let retained = store.get_scoped("g2p", "coordinator", id).await.unwrap();
         assert_eq!(retained.state, expected, "{reached:?}");
-        let bound: i64 = database
-            .get()
-            .await
-            .unwrap()
-            .query_one(
-                "SELECT count(*) FROM adapter_g2p_events
-                 WHERE attempt_id = $1 AND kind = 'g2p.instruction-bound'",
-                &[&id],
-            )
-            .await
-            .unwrap()
-            .get(0);
+        let bound = events(&database, id, "g2p.instruction-bound").await;
         assert_eq!(bound, 1, "{reached:?}");
     }
 }
@@ -504,6 +493,133 @@ async fn a_request_without_a_saved_attempt_is_refused_when_the_instruction_is_no
             .await
             .unwrap();
         assert!(saved.is_none(), "case {serial}");
+    }
+}
+
+/// Two status reads can overlap. The later one then saves what it read from the
+/// provider after the other one has taken the attempt further.
+#[tokio::test]
+async fn an_overtaken_status_read_is_answered_from_the_saved_attempt() {
+    use G2pAttemptState::*;
+
+    for (serial, reached) in (0..).zip([
+        ProviderPending,
+        ProviderConfirmed,
+        ProviderFailed,
+        ConfirmationPrepared,
+        ConfirmationRecorded,
+    ]) {
+        let store = store().await;
+        let candidate = attempt(
+            Uuid::from_u128(0x4000_8000_0000_0000_0380 + serial * 2),
+            Uuid::from_u128(0x4000_8000_0000_0000_0381 + serial * 2),
+        );
+        let id = candidate.id;
+        let accepted = acceptance(&candidate.provider_intent.correlation_id);
+        accept(&store, &candidate).await;
+        advance_accepted(&store, &candidate, reached).await;
+        let saved = store.get_scoped("g2p", "coordinator", id).await.unwrap();
+        assert_eq!(saved.state, reached);
+
+        let answer = store
+            .record_acceptance("g2p", "coordinator", id, accepted.clone())
+            .await
+            .unwrap();
+        assert_eq!(answer.state, reached);
+        let pending = observation(&candidate, G2pObservationState::Pending);
+        let answer = store
+            .record_observation("g2p", "coordinator", id, pending)
+            .await
+            .unwrap();
+        assert_eq!(answer.state, reached);
+
+        // Another acceptance or another final result stays a conflict.
+        let mut other = accepted;
+        other
+            .references
+            .insert("another-reference".to_owned(), "another-value".to_owned());
+        let answer = store
+            .record_acceptance("g2p", "coordinator", id, other)
+            .await;
+        assert_eq!(answer.err(), Some(G2pError::Conflict), "{reached:?}");
+        if reached != ProviderPending {
+            let opposite = if reached == ProviderFailed {
+                G2pObservationState::ProviderConfirmed
+            } else {
+                G2pObservationState::ProviderRejected
+            };
+            let answer = store
+                .record_observation("g2p", "coordinator", id, observation(&candidate, opposite))
+                .await;
+            assert_eq!(answer.err(), Some(G2pError::Conflict), "{reached:?}");
+        }
+        let retained = store.get_scoped("g2p", "coordinator", id).await.unwrap();
+        assert_eq!(retained.state, reached);
+        assert_eq!(retained.provider_observation, saved.provider_observation);
+        assert_eq!(retained.confirmation_action, saved.confirmation_action);
+    }
+}
+
+/// Another request prepares, or also records, the confirmation while this one
+/// prepares it.
+#[tokio::test]
+async fn an_overtaken_confirmation_is_answered_from_the_saved_attempt() {
+    use G2pAttemptState::*;
+
+    for (serial, reached) in (0..).zip([ConfirmationPrepared, ConfirmationRecorded]) {
+        let database = pool().await;
+        let store = store_in(database.clone(), &format!("g2p-test-{}", Uuid::new_v4()));
+        let candidate = attempt(
+            Uuid::from_u128(0x4000_8000_0000_0000_03a0 + serial * 2),
+            Uuid::from_u128(0x4000_8000_0000_0000_03a1 + serial * 2),
+        );
+        let id = candidate.id;
+        accept(&store, &candidate).await;
+        advance_accepted(&store, &candidate, ProviderConfirmed).await;
+        let observed = store.get_scoped("g2p", "coordinator", id).await.unwrap();
+
+        let mut register =
+            InstructionRegistry::new(&candidate, Ok(G2pInstructionState::ProviderConfirmed));
+        let view = register.view.as_mut().unwrap();
+        view.provider_status = Some("COMPLETED".to_owned());
+        view.provider_reference = Some("provider-reference".to_owned());
+        view.provider_result_digest = observed.provider_result_digest;
+        register.takes_confirmations = true;
+        let first = {
+            let (store, candidate) = (store.clone(), candidate.clone());
+            async move { advance_accepted(&store, &candidate, reached).await }
+        };
+        let service = G2pService::new(
+            store.clone(),
+            Arc::new(register.overtaken_by(first)),
+            Arc::new(AcceptingProvider {
+                sends: Arc::new(AtomicUsize::new(0)),
+                recovery: Recovery::Absent,
+            }),
+        );
+        let answer = service
+            .record_provider_confirmation("g2p", "coordinator", "second-command", id)
+            .await;
+        let answer = match answer {
+            Ok(answer) => answer,
+            Err(error) => panic!("{reached:?}: {error}"),
+        };
+
+        assert_eq!((answer.id, answer.state), (id, ConfirmationRecorded));
+        assert_eq!(answer.confirmation_action.unwrap().evidence, "prepared");
+        for kind in ["g2p.confirmation-prepared", "g2p.confirmation-recorded"] {
+            assert_eq!(events(&database, id, kind).await, 1, "{reached:?}, {kind}");
+        }
+        let another = PreparedG2pRegistryAction {
+            action: "record-provider-confirmation".to_owned(),
+            key: "another-key".to_owned(),
+            inputs: Map::new(),
+            evidence: "prepared".to_owned(),
+        };
+        let answer = store
+            .prepare_confirmation("g2p", "coordinator", id, another)
+            .await;
+        assert_eq!(answer.err(), Some(G2pError::Conflict), "{reached:?}");
     }
 }
 
@@ -736,6 +852,52 @@ async fn request_disbursement(
         .await
 }
 
+/// How many events of one kind the attempt has.
+async fn events(database: &deadpool_postgres::Pool, id: Uuid, kind: &str) -> i64 {
+    database
+        .get()
+        .await
+        .unwrap()
+        .query_one(
+            "SELECT count(*) FROM adapter_g2p_events WHERE attempt_id = $1 AND kind = $2",
+            &[&id, &kind],
+        )
+        .await
+        .unwrap()
+        .get(0)
+}
+
+/// Save the attempt and take it to an accepted send.
+async fn accept(store: &G2pStore, candidate: &G2pAttempt) {
+    let id = candidate.id;
+    store
+        .reserve(candidate, "initial-command", "initial-digest")
+        .await
+        .unwrap();
+    store.record_bound("g2p", "coordinator", id).await.unwrap();
+    store
+        .begin_dispatch("g2p", "coordinator", id, 1_800_000_000)
+        .await
+        .unwrap();
+    let accepted = acceptance(&candidate.provider_intent.correlation_id);
+    store
+        .record_acceptance("g2p", "coordinator", id, accepted)
+        .await
+        .unwrap();
+}
+
+fn observation(candidate: &G2pAttempt, state: G2pObservationState) -> G2pProviderObservation {
+    let intent = &candidate.provider_intent;
+    G2pProviderObservation {
+        correlation_id: intent.correlation_id.clone(),
+        provider_reference: Some("provider-reference".to_owned()),
+        state,
+        money: intent.money.clone(),
+        funding: intent.funding.clone(),
+        recipient: intent.recipient.clone(),
+    }
+}
+
 /// Take an accepted attempt to a later state, as its status reads and its
 /// confirmation do.
 async fn advance_accepted(store: &G2pStore, candidate: &G2pAttempt, state: G2pAttemptState) {
@@ -752,24 +914,16 @@ async fn advance_accepted(store: &G2pStore, candidate: &G2pAttempt, state: G2pAt
             panic!("{state:?} does not follow an acceptance")
         }
     };
-    let (id, intent) = (candidate.id, &candidate.provider_intent);
-    let observation = G2pProviderObservation {
-        correlation_id: intent.correlation_id.clone(),
-        provider_reference: Some("provider-reference".to_owned()),
-        state: observed,
-        money: intent.money.clone(),
-        funding: intent.funding.clone(),
-        recipient: intent.recipient.clone(),
-    };
-    store
-        .record_observation("g2p", "coordinator", id, observation)
+    let id = candidate.id;
+    let observed = store
+        .record_observation("g2p", "coordinator", id, observation(candidate, observed))
         .await
         .unwrap();
     if matches!(state, ConfirmationPrepared | ConfirmationRecorded) {
         let action = PreparedG2pRegistryAction {
             action: "record-provider-confirmation".to_owned(),
-            key: "g2p-confirm-test".to_owned(),
-            inputs: Map::new(),
+            key: format!("g2p-confirm-{id}"),
+            inputs: confirmation_inputs(&observed).unwrap(),
             evidence: "prepared".to_owned(),
         };
         store
@@ -1090,6 +1244,8 @@ struct InstructionRegistry {
     view: Result<G2pInstructionView, G2pError>,
     /// Another request, which runs to its end before the first answer.
     overtaken_by: Mutex<Option<BoxFuture<'static, ()>>>,
+    /// Only a confirmation may prepare and invoke the confirmation Action.
+    takes_confirmations: bool,
 }
 
 impl InstructionRegistry {
@@ -1108,6 +1264,7 @@ impl InstructionRegistry {
                 }
             }),
             overtaken_by: Mutex::default(),
+            takes_confirmations: false,
         }
     }
 
@@ -1158,18 +1315,33 @@ impl G2pRegistryPort for InstructionRegistry {
     async fn prepare_confirmation(
         &self,
         _binding: &G2pRegistryBinding,
-        _key: &str,
-        _inputs: Map<String, serde_json::Value>,
+        key: &str,
+        inputs: Map<String, serde_json::Value>,
     ) -> Result<PreparedG2pRegistryAction, G2pError> {
-        panic!("a disbursement request must not prepare a confirmation")
+        assert!(
+            self.takes_confirmations,
+            "a disbursement request must not prepare a confirmation"
+        );
+        self.let_the_other_request_finish().await;
+        Ok(PreparedG2pRegistryAction {
+            action: "record-provider-confirmation".to_owned(),
+            key: key.to_owned(),
+            inputs,
+            evidence: "prepared later".to_owned(),
+        })
     }
 
     async fn invoke_confirmation(
         &self,
         _binding: &G2pRegistryBinding,
-        _prepared: &PreparedG2pRegistryAction,
+        prepared: &PreparedG2pRegistryAction,
     ) -> Result<(), G2pError> {
-        panic!("a disbursement request must not invoke a confirmation")
+        assert!(
+            self.takes_confirmations,
+            "a disbursement request must not invoke a confirmation"
+        );
+        assert_eq!(prepared.evidence, "prepared", "only the saved action");
+        Ok(())
     }
 }
 
