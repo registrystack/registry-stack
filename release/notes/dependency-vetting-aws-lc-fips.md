@@ -7,8 +7,9 @@ Issue: [#1108](https://github.com/registrystack/registry-stack/issues/1108)
 Decision: accept the locked `aws-lc-rs` 1.18.2 release with the `fips`
 feature enabled on the workspace dependency, linking `aws-lc-fips-sys`
 0.14.2, subject to the controls and review triggers in this note. The FIPS
-backend is always on: no build of Registry Stack selects the non-FIPS
-module, and there is no runtime detection.
+backend is always on in every runtime, image and client package, and there is
+no runtime detection. One released program selects the non-FIPS module: the
+`registry-manifest` CLI, from v0.61.0 (see "The Manifest CLI").
 
 ## Scope and Need
 
@@ -36,6 +37,24 @@ The seal path uses `aead::RandomizedNonceKey`, the API the binding
 documents for FIPS operation; the open path supplies the envelope nonce
 explicitly because the nonce is a stored part of the envelope.
 
+### The Manifest CLI
+
+`registry-manifest` opens one kind of TLS connection, from its `xroad`
+commands to the admin API of an X-Road Security Server. It ships for macOS as
+one bare file, and macOS supports the FIPS module only as a separate library.
+The release therefore builds this program without `registry-platform-crypto`,
+and `aws-lc-rs` binds the statically linked non-FIPS `aws-lc-sys` there. Up to
+v0.60.0 the same connection used `ring`, so it never used the FIPS module.
+
+- It encrypts no registry data and signs nothing. The connection carries the
+  operator's Security Server API key.
+- It offers the same key exchange groups in the same order, cipher suites and
+  signature checks as the platform provider.
+- `crates/registry-manifest-cli/tests/single_file_release.rs` keeps the FIPS
+  module out of it, and the macOS release build refuses the program otherwise.
+- An advisory against `aws-lc-sys` that concerns TLS or X.509 applies to this
+  program.
+
 ## Package and Dependency Graph
 
 - Package: `aws-lc-rs` 1.18.2.
@@ -56,7 +75,7 @@ explicitly because the nonce is a stored part of the envelope.
     3.0.x and `fips-2024-09-27`; the first review of this note repeated that
     stale text, and the bundled source is the authority.
 - Non-FIPS module: `aws-lc-sys` 0.46.0, compiled but unreferenced (see
-  Scope and Need).
+  Scope and Need), except in the Manifest CLI.
   - Source: <https://crates.io/crates/aws-lc-sys/0.46.0>.
   - Cargo checksum:
     `f1622d8446a2d4b2ce0c7eefc73dd43a99779028d5ee5c2dd8073a658ba8a2bc`.
@@ -103,7 +122,7 @@ which carries `aws-lc-sys` 0.45.0 to 0.46.0:
   optional `bindgen` to 0.73, which no workspace feature activates, so it
   does not enter the lockfile.
 - Upstream AWS-LC 5.8.0 to 5.11.0 changes reach only the non-FIPS module,
-  which no runtime path references.
+  which no runtime path references. Only the Manifest CLI uses that module.
 - The resolved `aws-lc-rs` feature set (`alloc`, `aws-lc-sys`, `default`,
   `fips`, `ring-io`, `ring-sig-verify`) and the normal and build dependency
   tree below it are identical to the first review except for the two
@@ -182,8 +201,9 @@ notice.
 
 The residual risk is accepted under these controls:
 
-- keep the `fips` feature on the workspace-wide declaration so no consumer
-  can resolve the non-FIPS backend;
+- keep the `fips` feature on the workspace-wide declaration, so that every
+  program that reaches `registry-platform-crypto` resolves the FIPS backend.
+  The Manifest CLI is the one exception, and another one needs a new review;
 - use only the `aead`, `hkdf`, and `hmac` safe APIs, with
   `RandomizedNonceKey` on the seal path;
 - derive per-value keys with the HKDF domain-separation labels defined in

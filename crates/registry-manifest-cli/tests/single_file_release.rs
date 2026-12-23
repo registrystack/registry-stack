@@ -12,6 +12,7 @@ fn the_released_program_does_not_link_the_fips_module() {
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .args(["tree", "--locked", "-p", env!("CARGO_PKG_NAME")])
         .args(["-e", "normal", "--prefix", "none", "--format", "{p}"])
+        .args(["--target", "aarch64-apple-darwin"])
         .output()
         .unwrap();
     assert!(
@@ -28,6 +29,7 @@ fn the_released_program_does_not_link_the_fips_module() {
     assert!(
         !names.contains(&"aws-lc-fips-sys"),
         "registry-manifest links the AWS-LC FIPS module. Find the edge with: \
-         cargo tree -p registry-manifest-cli -e normal -i aws-lc-fips-sys"
+         cargo tree -p registry-manifest-cli -e normal --target aarch64-apple-darwin \
+         -i aws-lc-fips-sys"
     );
 }

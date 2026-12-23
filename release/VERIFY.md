@@ -164,9 +164,11 @@ copying only the executable breaks its authenticated runtime closure. On macOS
 arm64, `release/scripts/registry-release verify-public --tag "${tag}"` also
 extracts one maintained bundle through the closed-roster verifier and runs its
 version smoke with loader override variables removed. This proves the packaged
-layout starts on that host. Registry Stack uses the FIPS build of AWS-LC with
-no non-FIPS fallback, but this packaging and smoke test are not a certification
-claim about Registry Stack.
+layout starts on that host. The bundled programs use the FIPS build of AWS-LC
+with no non-FIPS fallback, but this packaging and smoke test are not a
+certification claim about Registry Stack. `registry-manifest` is not bundled:
+it ships as one file and links the non-FIPS build of AWS-LC for its
+connection to an X-Road Security Server.
 
 ## Authenticate the checksum provenance
 
