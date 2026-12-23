@@ -3,6 +3,7 @@
 //! regular fixtures. Only the native event mapper and simulator decide a path.
 mod asked;
 mod called;
+mod clock;
 mod disposed;
 mod recorded;
 mod restore;
@@ -22,6 +23,7 @@ use crate::{
     definition::{compile_schema, valid_field_name, RevisionStatuses},
     CoordinatorError, Result,
 };
+use clock::Clock;
 use registry_platform_yaml::{LocalId, Report};
 pub(super) use restore::restore;
 use serde::{Deserialize, Serialize};
@@ -41,6 +43,9 @@ pub(super) type Events = BTreeMap<String, Values>;
 #[serde(deny_unknown_fields)]
 pub(super) struct Example {
     pub(in crate::authoring::planner::draft) id: LocalId,
+    /// When this case starts, for a limit that ends with a calendar day.
+    #[serde(rename = "startedAt", skip_serializing_if = "Option::is_none")]
+    started_at: Option<String>,
     /// Independent raw event samples keyed by the selected installed start.
     pub(super) events: Events,
     /// The owner's prediction after the event has been mapped.
@@ -138,8 +143,11 @@ impl RevisionStatus {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Response {
     status: LocalId,
-    after_seconds: Timeout,
+    after_seconds: Elapsed,
 }
+
+/// A time after a request. The last day of a long calendar limit can be years away.
+type Elapsed = registry_platform_yaml::BoundedU32<1, { crate::scenarios::MAXIMUM_ELAPSED_SECONDS }>;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -1026,10 +1034,17 @@ impl Prediction {
     }
 
     /// Seconds that the owner's prediction puts between the start of this
-    /// activity and its result. The simulator checks the total.
-    fn elapsed(&self, placement: &Placement, installed: &InstalledOffer) -> Result<u64> {
+    /// activity, `opened` seconds after the start, and its result. The
+    /// simulator checks the total.
+    fn elapsed(
+        &self,
+        placement: &Placement,
+        installed: &InstalledOffer,
+        clock: &Clock,
+        opened: u64,
+    ) -> Result<u64> {
         let limit = if self.result.as_str() == PENDING_EXIT {
-            Some(placement.wait_seconds.as_ref().ok_or_else(invalid)?.get())
+            Some(clock.lasts(placement.wait().ok_or_else(invalid)?, opened)?)
         } else {
             None
         };
@@ -1519,8 +1534,11 @@ impl Example {
             format!("events has no sample for the selected start {selected}."),
             "Supply a sample event for the selected start. Samples from earlier starts are for comparison only.",
         ))?;
-        let at = super::super::event::SAMPLE_TIME;
+        let clock = Clock::new(self.started_at.as_deref(), choices)?;
+        let at = self.started_at.as_deref();
+        let at = at.unwrap_or(super::super::event::SAMPLE_TIME);
         let mut event = super::super::event::sample_envelope(start, &mapping)?;
+        event["time"] = json!(at);
         for (path, value) in sample {
             insert(&mut event, path, json!(value))?;
         }
@@ -1668,8 +1686,15 @@ impl Example {
             }
             if let Some(ask) = installed.ask() {
                 let sent = self.sent(index, choices, offers, bindings)?;
-                let (reply, answer) =
-                    prediction.answer(index, visit, placement, installed, &ask, &sent, elapsed)?;
+                let (reply, answer) = prediction.answer(
+                    index,
+                    visit,
+                    placement,
+                    installed,
+                    &ask,
+                    &sent,
+                    (&clock, elapsed),
+                )?;
                 push_reply(&mut replies, id, reply);
                 let wait = format!("wait-{id}");
                 if let Some(status) = prediction.reminder {
@@ -1692,7 +1717,7 @@ impl Example {
                             .as_ref()
                             .map_or(0, |r| r.after_seconds.get()),
                     );
-                elapsed += prediction.elapsed(placement, installed)?;
+                elapsed += prediction.elapsed(placement, installed, &clock, elapsed)?;
                 return Ok(());
             }
             if is_correction_read {
@@ -1701,8 +1726,12 @@ impl Example {
                 prediction.facts(index, installed, read)?;
                 let sent = self.sent(index, choices, offers, bindings)?;
                 prediction.requests(index, &sent)?;
-                let (reply, at_str) =
-                    prediction.revision_reply(installed, read, rev_sample, decision_elapsed)?;
+                let (reply, at_str) = prediction.revision_reply(
+                    installed,
+                    read,
+                    rev_sample,
+                    (&clock, decision_elapsed),
+                )?;
                 path.push(id.to_owned());
                 push_reply(
                     &mut replies,
@@ -1777,7 +1806,7 @@ impl Example {
                 prediction.settle(&mut reply, installed)?;
                 push_reply(&mut replies, id, json!({"type":"success","value":reply}));
             }
-            elapsed += prediction.elapsed(placement, installed)?;
+            elapsed += prediction.elapsed(placement, installed, &clock, elapsed)?;
             if result != PENDING_EXIT {
                 path.push(format!("result-{id}"))
             }
@@ -1839,8 +1868,8 @@ impl Example {
             None => {
                 // The procedure stops exactly at its own limit, whatever the
                 // sample times add up to.
-                let limit = choices.limit_seconds.as_ref().ok_or_else(invalid)?;
-                elapsed = limit.get().into();
+                let limit = choices.time_limit().ok_or_else(invalid)?;
+                elapsed = clock.lasts(limit, 0)?.into();
                 ("deadline-exceeded", json!({"type":"none"}))
             }
         };
@@ -2076,6 +2105,9 @@ pub(super) fn run(
     if !sent.is_empty() {
         case["status"] = json!("not-confirmed");
         case["sent"] = json!(sent);
+    }
+    if case.get("lastDays").is_some() {
+        case["lastDaysNote"] = json!("These are the last days of this example only. Another case starts on another day. Weekends and holidays count like every other day, and the law can say something else.");
     }
     Ok(json!({"capability":"procedure-example/v1","case":case}))
 }

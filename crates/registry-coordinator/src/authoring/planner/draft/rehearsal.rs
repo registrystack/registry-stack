@@ -9,7 +9,7 @@ use super::{
 };
 use crate::{
     authoring::{API_VERSION, KIND},
-    definition::{MAXIMUM_CASES, MAXIMUM_STEPS},
+    definition::{TimeLimit, MAXIMUM_CASES, MAXIMUM_STEPS},
     scenarios::MAX_FIXTURES_PER_PROJECT,
     CoordinatorError, Result,
 };
@@ -35,11 +35,20 @@ pub(super) enum Blocker {
     MissingInput(#[serde(skip)] Vec<Missing>),
 }
 
-/// The wait that ends too late, and its end in seconds after the start.
+/// The wait that can end too late, and its latest end in seconds after the start.
 #[derive(Debug)]
 pub(super) struct Late {
     member: &'static str,
     ends: u64,
+}
+
+/// A number of seconds as whole days, for a sentence.
+fn in_days(days: u64) -> String {
+    match days {
+        0 => "less than a day".into(),
+        1 => "1 day".into(),
+        days => format!("{days} days"),
+    }
 }
 
 /// An activity with input roles that have no source yet, or no chosen one.
@@ -181,17 +190,19 @@ pub(super) fn blockers<'a>(
             })
             .max()
             .unwrap_or_default();
-        // A route that is already late has its problem at an earlier wait.
+        // A route that is already late has its problem at an earlier wait. A
+        // calendar limit has no fixed length, so the longest that the waits
+        // can take must be less than the shortest of the whole procedure.
         let late = |ends: u64| {
-            let limit = choices.limit_seconds.as_ref();
-            limit.is_some_and(|limit| start < limit.get().into() && ends >= limit.get().into())
+            let limit = choices.time_limit().map(TimeLimit::least_seconds);
+            limit.is_some_and(|limit| start < limit.into() && ends >= limit.into())
         };
         let mut final_read = start;
-        if let (Some(wait), Some(_)) = (&placement.wait_seconds, offer.ask()) {
-            final_read += u64::from(wait.get());
+        if let (Some(wait), Some(_)) = (placement.wait(), offer.ask()) {
+            final_read += u64::from(wait.most_seconds());
             if let Some(after) = &placement.reminder_after_seconds {
                 let due = crate::scenarios::reminder_read(after.get());
-                let pending = (due < wait.get()).then_some(after.get());
+                let pending = (due < wait.most_seconds()).then_some(after.get());
                 final_read = final_read.max(start + crate::scenarios::next_review_read(pending));
             }
         }
@@ -218,7 +229,11 @@ pub(super) fn blockers<'a>(
         }
         if final_read > start && late(final_read) {
             found.push(here(Blocker::DeadlineConflict(Late {
-                member: "waitSeconds",
+                member: if placement.limit.is_some() {
+                    "limit"
+                } else {
+                    "waitSeconds"
+                },
                 ends: final_read,
             })));
         }
@@ -471,7 +486,7 @@ fn unfinished<'a>(choices: &'a Choices, offers: &'a Offers, preview: &Preview) -
             });
         }
     }
-    if choices.limit_seconds.is_none() {
+    if choices.time_limit().is_none() {
         found.push(Problem::new(
             "no-limit",
             None,
@@ -583,6 +598,26 @@ fn explain(
     let (message, action) = match reason {
         Blocker::MissingInput(missing) => {
             return explain_missing(missing, false, choices, offers);
+        }
+        Blocker::DeadlineConflict(Late { member, ends })
+            if index.is_some_and(|index| choices.placements[index].limit.is_some())
+                || choices.limit.is_some() =>
+        {
+            let least = choices.time_limit().map_or(0, TimeLimit::least_seconds);
+            let (latest, soonest) = (
+                in_days(ends.div_ceil(86_400)),
+                in_days(u64::from(least) / 86_400),
+            );
+            let longer = if choices.limit.is_some() {
+                "limit (the time for the whole procedure)"
+            } else {
+                "limitSeconds (the longest time for the whole procedure)"
+            };
+            return misplaced(
+                format!("{path}/{member}"),
+                format!("The wait of {who} can end up to {latest} after the start, and the whole procedure can already end after {soonest}. The length of a month and a change of the clock are counted in."),
+                format!("Raise {longer}, or shorten this wait or an earlier one on the same route."),
+            );
         }
         Blocker::DeadlineConflict(Late { member, ends }) => {
             return misplaced(

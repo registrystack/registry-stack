@@ -151,7 +151,7 @@ struct ComparisonRead {
 
 /// The most seconds a run can take: a limit of ten calendar years, with the
 /// days that a late start and a clock change can add.
-const MAXIMUM_ELAPSED_SECONDS: u32 = 315_792_000;
+pub(crate) const MAXIMUM_ELAPSED_SECONDS: u32 = 315_792_000;
 
 /// A status that an office records some time after the request.
 #[derive(Deserialize)]
@@ -694,6 +694,22 @@ pub struct ScenarioReport {
     pub reminders: Vec<ReminderReport>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub follow_up: Option<String>,
+    /// The last day of each calendar limit that this case started.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub last_days: Vec<LastDay>,
+}
+
+/// Where a limit in calendar dates ends in one case.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LastDay {
+    /// The wait with this limit. The limit of the whole case names none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step: Option<String>,
+    pub last_day: chrono::NaiveDate,
+    /// The first instant after the last day.
+    pub ends_at: String,
+    pub timezone: String,
 }
 
 /// One decoded fixture file with its source document for positioned diagnostics.
@@ -3092,7 +3108,9 @@ fn play(
         frozen_commands: 0,
         reminders: Vec::new(),
         follow_up: None,
+        last_days: Vec::new(),
     };
+    report.starts_limit(definition, None, scenario.admitted_at)?;
     'execution: for _ in 0..=64 {
         if now >= deadline {
             report.state = "deadline-exceeded".into();
@@ -3148,6 +3166,7 @@ fn play(
                 ..
             } => {
                 let step_timeout = definition.wait_ends_at(&step, now)?;
+                report.starts_limit(definition, Some(&step), now)?;
                 let service_timeout = service_deadline.filter(|at| *at <= step_timeout);
                 let timeout_at = service_timeout.unwrap_or(step_timeout).max(now);
                 let timeout_route = on_service_deadline
@@ -4217,6 +4236,35 @@ fn play(
 }
 
 impl ScenarioReport {
+    /// Keep the last day of a calendar limit that starts at `start`.
+    fn starts_limit(
+        &mut self,
+        definition: &Definition,
+        step: Option<&str>,
+        start: DateTime<Utc>,
+    ) -> Result<()> {
+        let workflow = &definition.workflow;
+        let limit = match step {
+            None => Some(workflow.run_limit()?),
+            Some(step) => workflow.steps.get(step).and_then(Step::wait_limit),
+        };
+        let (Some(limit), Some(timezone)) = (limit, &workflow.timezone) else {
+            return Ok(());
+        };
+        let end = limit.end(start, Some(timezone))?;
+        if let Some(last_day) = end.last_day {
+            self.last_days.push(LastDay {
+                step: step.map(str::to_owned),
+                last_day,
+                ends_at: end
+                    .ends_at
+                    .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                timezone: timezone.clone(),
+            });
+        }
+        Ok(())
+    }
+
     fn submit_reminder(
         &mut self,
         scenario: &Scenario,
@@ -5054,6 +5102,11 @@ pub(crate) fn run_fixtures(
                     }
                     if let Some(office) = report.follow_up {
                         case["followUp"] = json!(office);
+                    }
+                    // Only the times of the fixture and the declared limits
+                    // decide these dates.
+                    if !report.last_days.is_empty() {
+                        case["lastDays"] = json!(report.last_days);
                     }
                     (case, findings)
                 }

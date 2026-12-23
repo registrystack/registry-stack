@@ -11,6 +11,7 @@ use crate::{
         service_function::REFUSED_EXIT,
         valid_line,
     },
+    definition::TimeLimit,
     CoordinatorError, Result,
 };
 use registry_platform_yaml::{display_text_comparison_key, DisplayText};
@@ -41,9 +42,15 @@ fn duration(seconds: u32) -> String {
 }
 
 impl Diagram {
-    fn wait(&mut self, id: &str, completion: &str, label: &str, (x, y): Point, seconds: u32) {
+    fn wait(&mut self, id: &str, completion: &str, label: &str, (x, y): Point, limit: TimeLimit) {
         let wait = format!("wait-{id}");
-        let time = duration(seconds);
+        let timer = match limit {
+            TimeLimit::Seconds(seconds) => {
+                format!("<timeDuration>{}</timeDuration>", duration(seconds))
+            }
+            // The binding holds the length, so the drawing cannot show another.
+            TimeLimit::Calendar(_) => "<timeDate>limit</timeDate>".to_owned(),
+        };
         writeln!(self.messages, r#"  <message id="{id}.{completion}"/>"#).unwrap();
         writeln!(self.body, r#"    <subProcess id="{wait}" name="{label}">
       <startEvent id="listen-{id}"/>
@@ -53,7 +60,7 @@ impl Diagram {
       <sequenceFlow id="resume-{id}" sourceRef="observe-{id}" targetRef="received-{id}"/>
     </subProcess>
     <boundaryEvent id="limit-{id}" attachedToRef="{wait}" cancelActivity="true">
-      <timerEventDefinition><timeDuration>{time}</timeDuration></timerEventDefinition>
+      <timerEventDefinition>{timer}</timerEventDefinition>
     </boundaryEvent>"#).unwrap();
         self.shape(&wait, (x + 210, y - 40), (140, 80));
         self.shape(&format!("limit-{id}"), (x + 262, y + 22), (36, 36));
@@ -285,7 +292,7 @@ impl Leaves {
             Self::TaskWithRefusal
         } else if !installed.chooses() {
             Self::Task
-        } else if placement.wait_seconds.is_some() {
+        } else if placement.wait().is_some() {
             Self::TimedChoice
         } else {
             Self::Choice
@@ -449,7 +456,7 @@ pub(super) fn labels(choices: &Choices, offers: &Offers) -> BTreeMap<String, Str
         let unknown = format!("Activity {}", index + 1);
         let service = offer.map_or(unknown.as_str(), |offer| offer.work.label.as_str());
         assign(placement.id.clone(), service, placement.label.as_ref());
-        if placement.wait_seconds.is_some() {
+        if placement.wait().is_some() {
             let ask = offer.and_then(|offer| offer.ask());
             let label = match ask.map(|ask| ask.purpose) {
                 Some(Purpose::Answer) => "Wait for the answer",
@@ -531,15 +538,15 @@ pub(super) fn draw(
             continue;
         }
         writeln!(diagram.body, r#"    <exclusiveGateway id="{gateway}"/>"#).unwrap();
-        let offset = if let (Some(seconds), Some(completion)) =
-            (&p.wait_seconds, offers[&p.offer].completion())
+        let offset = if let (Some(limit), Some(completion)) =
+            (p.wait(), offers[&p.offer].completion())
         {
             diagram.wait(
                 id,
                 completion,
                 &escaped(&labels[&format!("wait-{id}")]),
                 (x, y),
-                seconds.get(),
+                limit,
             );
             if let Some(after) = &p.reminder_after_seconds {
                 diagram.reminder(

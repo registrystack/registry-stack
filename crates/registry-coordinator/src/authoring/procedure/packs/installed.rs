@@ -34,6 +34,10 @@ struct CoordinatorDependencies {
     #[serde(default, rename = "workLists")]
     #[cfg_attr(feature = "schema", schemars(schema_with = "work_lists_schema"))]
     work_lists: BTreeMap<LocalId, Office>,
+    /// IANA time zone of the institution, such as Africa/Dakar. A limit in
+    /// calendar days, months or years ends at midnight there.
+    #[serde(default)]
+    timezone: Option<String>,
 }
 
 /// A prepared office name confers no permission or resolution policy.
@@ -77,6 +81,8 @@ pub(in crate::authoring) struct Installation {
     pub activities: BTreeMap<String, InstalledActivity>,
     pub digest: String,
     pub work_lists: BTreeMap<LocalId, Office>,
+    /// The time zone of the institution, once IT has set one.
+    pub timezone: Option<String>,
 }
 
 pub(in crate::authoring) struct InstalledActivity {
@@ -221,7 +227,20 @@ pub(in crate::authoring) fn installed_services(
     let CoordinatorDependencies {
         releases,
         work_lists,
+        timezone,
     } = decoded.value;
+    if timezone
+        .as_deref()
+        .is_some_and(|name| !crate::definition::is_timezone(name))
+    {
+        return Err(refusal(
+            document,
+            "/timezone",
+            "coordinator.dependencies.timezone",
+            "The time zone is not an IANA time zone name.",
+            "Write a name such as Africa/Dakar, Asia/Colombo or UTC.",
+        ));
+    }
     if work_lists.len() > MAX_OFFICES {
         return Err(refusal(
             document,
@@ -269,6 +288,7 @@ pub(in crate::authoring) fn installed_services(
         activities: BTreeMap::new(),
         digest,
         work_lists,
+        timezone,
     };
     if releases.is_empty() {
         return Ok(installation);

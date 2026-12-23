@@ -146,6 +146,44 @@ recorded exactly at the deadline comes too late. If the times lead elsewhere,
 the example fails and names the decision. Such an example does not count as an
 example of any decision result or ending.
 
+## Give the office a month instead of a number of days
+
+"One month to decide" is a date, not a number of seconds. The files in
+[calendar](calendar) give the office one month and the whole procedure two:
+`limit` takes the place of `waitSeconds` and `limitSeconds`. A last day ends at
+midnight, so IT first names the time zone of the institution. Drafts keep the
+installation they were saved with, so do this before you save one.
+
+```sh
+mkdir month && cp -R dependencies.yaml packs calendar/*.json month/
+printf 'timezone: Europe/Paris\n' >> month/dependencies.yaml
+coordinatorctl --format json author month --plan > month/plan.json
+save month/plan.json month/draft
+jq '.examples[] | select(.id == "end-of-february")' month/examples.json > month/example.json
+coordinatorctl --format json author month --example | jq '.case | .lastDays, .lastDaysNote'
+```
+
+This example starts on 31 January 2027, in `startedAt`. February has no 31st,
+so the last day to decide is 28 February. The whole procedure ends with
+31 March. `lastDays` shows both dates before you save anything. They belong to
+this example only: another case starts on another day. Weekends and holidays
+count like every other day, and the law can say something else. Do not copy
+such a date into a letter.
+
+In `summer-time`, the month ends on 28 March 2027. The clocks change that
+night, so the day has 23 hours. The office approves at 23:59, and that is in
+time. Add 60 seconds to `afterSeconds` and it is still in time. Add 61 and the
+example fails, because the decision then comes after the wait has ended.
+
+```sh
+coordinatorctl --format json author month --promote > month/checked.json
+save month/checked.json month-checked
+cp -R month/dependencies.yaml month/packs month-checked/
+coordinatorctl test month-checked
+```
+
+Expect eight passing examples.
+
 ## Use your own policies
 
 Write one Casework policy per office with `purpose: approval`. Its display

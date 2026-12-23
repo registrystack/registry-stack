@@ -171,6 +171,10 @@
       },
       "type": "object"
     },
+    "timezone": {
+      "description": "IANA time zone of the institution, such as Africa/Dakar. A limit in\ncalendar days, months or years ends at midnight there.",
+      "type": "string"
+    },
     "workLists": {
       "additionalProperties": {
         "$ref": "#/$defs/Office"
