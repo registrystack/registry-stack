@@ -6372,9 +6372,13 @@ dependencies = [
 name = "registry-compact"
 version = "0.61.0"
 dependencies = [
+ "registry-adapter",
+ "registry-adapter-core",
  "registry-breg",
  "registry-casework",
  "registry-coordinator",
+ "registry-discovery",
+ "registry-documents",
  "registry-evidence",
  "registry-evidence-authoring",
  "registry-messaging",
@@ -6382,6 +6386,7 @@ dependencies = [
  "registry-platform-config",
  "registry-platform-httpsec",
  "registry-platform-yaml",
+ "registry-scheduling",
  "rustix 1.1.6",
  "serde_json",
  "tempfile",

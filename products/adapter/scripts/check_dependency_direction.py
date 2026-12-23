@@ -197,8 +197,11 @@ CLIENT_SUPPORT = {
 # Crates outside the Adapter that may depend on Adapter crates, with the
 # Adapter crates they may reach.
 ALLOWED_DEPENDENTS = {
-    # The development benchmark inherits the engine through BReg and Evidence.
-    "registry-compact": ENGINE_SURFACE,
+    # The shared-process host serves the record facade beside the products that
+    # embed the engine. It never reaches the job host, connectors or tooling.
+    # `registry-adapter` also links the optional payment module. The host never
+    # passes a payments file, so that module does not start there.
+    "registry-compact": ENGINE_SURFACE | {"registry-adapter"},
     # The single-product entry point reaches these through BReg and Evidence.
     "registry-service-runtime": ENGINE_SURFACE,
     # Builds the published CLI reference from every binary's command
