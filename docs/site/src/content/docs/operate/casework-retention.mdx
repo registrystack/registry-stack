@@ -75,19 +75,21 @@ If `accountabilityRetentionDays` is longer, these remain until it closes:
 
 1. the accountability record: who decided, the private reason, and the public reason flag;
 2. the scrubbed ReviewRequest: its producer, policy binding, lifecycle state, submission digest,
-   and timestamps;
+   timestamps, and the procedure, step and round if the producer named them in `work`;
 3. pseudonymous stand-ins for the producer and the initiating caller, so the initiator can still
    learn that its result expired;
 4. each idempotency record: the caller's issuer and subject, access profile, operation, resource,
    `Idempotency-Key`, and request hash, without the stored response, so a resend is refused with
    `idempotency.expired` instead of admitted again;
 5. the submission reservation, keyed by the digest: the same submission is answered
-   `review.result-expired`, and different content for the same producer, subject, version, and
-   policy is `review.submission-conflict`.
+   `review.result-expired`, and different content for the same producer, subject, version, policy,
+   and `work` is `review.submission-conflict`. It also keeps the procedure, step and round.
 
-Then all of it is deleted.
+Casework keeps the procedure and step as the producer sent them, so producers must not put personal
+data in these identifiers. Then all of it is deleted.
 
 {/* Evidence: crates/registry-casework/src/review/maintenance.rs, erase_expired_reviews_at();
+    crates/registry-casework/migrations/0208_review_work.sql, work_procedure;
     crates/registry-casework/src/review.rs, casework_review_submission_reservations lookups and
     the stored idempotency response lookup. */}
 
