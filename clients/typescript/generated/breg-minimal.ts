@@ -1,4 +1,4 @@
-// Generated for Stack version 0.61.0, client version 0.61.0.
+// Generated for Stack version 0.62.0, client version 0.62.0.
 // Source SHA-256 e7b3b53cf7ecfd3b0ec6d26a01166630c77c8732305ba6218b377d3151145e41
 // Unconstrained JSON /paths/~1v1~1records~1contacts~1{record_id}/patch/requestBody/content/application~1json-patch+json/schema/items/oneOf/0/properties/value
 // Unconstrained JSON /paths/~1v1~1records~1contacts~1{record_id}/patch/requestBody/content/application~1json-patch+json/schema/items/oneOf/1/properties/value
@@ -329,7 +329,7 @@ export class Client {
   static readonly registryMetadataProblems = Object.freeze({ ...routes.getRegistryMetadata?.problemValidators })
   readonly #transport: Pick<Transport, "call" | "profile">
   constructor(transport: Pick<Transport, "call" | "profile">) {
-    assertClientVersion("0.61.0")
+    assertClientVersion("0.62.0")
     this.#transport = transport
   }
   async call<K extends keyof Operations>(operation: K, ...args: Operations[K]["required"] extends true ? [Operations[K]["input"]] : [Operations[K]["input"]?]): Promise<Answer<Operations[K]["output"]>> {

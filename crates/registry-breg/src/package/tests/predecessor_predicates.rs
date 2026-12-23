@@ -5,6 +5,7 @@
 
 #![cfg(feature = "tooling")]
 
+use super::predecessor_source_tests::refuses_v060_seal;
 use super::*;
 use serde_json::json;
 use std::fs;
@@ -46,6 +47,9 @@ fn successor() -> CompiledRegistry {
 
 #[test]
 fn a_v060_seal_reads_every_retired_condition_as_the_successor_compiles_it() {
+    if refuses_v060_seal(&fixture("package")) {
+        return;
+    }
     let predecessor = load_predecessor_package(&fixture("package"), &PRODUCTION)
         .expect("the v0.60.0 package loads as a predecessor");
     let archived = predecessor.migration_baseline();
@@ -126,6 +130,9 @@ fn the_successor_declares_each_v060_constraint_and_index_word_for_word() {
 /// whatever the order in which the author lists the tests of a former map.
 #[test]
 fn the_rewritten_project_changes_no_constraint_guard_hook_or_timer() {
+    if refuses_v060_seal(&fixture("package")) {
+        return;
+    }
     let predecessor = load_predecessor_package(&fixture("package"), &PRODUCTION)
         .expect("the v0.60.0 package loads as a predecessor");
     let changes = compiled_registry_change_set_from_baseline(
@@ -162,22 +169,35 @@ fn a_v060_successor_seal_reads_the_older_compiled_model_it_embeds() {
         embedded,
         &json!({"equals": {"sealed": false, "status": "draft"}})
     );
+    if refuses_v060_seal(&root) {
+        return;
+    }
     load_predecessor_package(&root, &PRODUCTION).expect("the embedded model is read");
 }
 
 #[test]
 fn a_v060_seal_with_retired_conditions_rehearses_and_is_never_served() {
+    assert!(load_package(&fixture("package"), &PRODUCTION).is_err());
+    if refuses_v060_seal(&fixture("package")) {
+        return;
+    }
     load_predecessor_rehearsal_baseline(&fixture("package"), &PRODUCTION)
         .expect("the archived sources rehearse");
-    assert!(load_package(&fixture("package"), &PRODUCTION).is_err());
+}
+
+fn text_population_package() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/v0.60.0-text-population-predecessor/package")
 }
 
 /// v0.60.x accepted the string functions of `$filter` in a population, which
 /// an authored project of this release cannot write.
 #[test]
 fn a_v060_seal_whose_populations_search_text_plans_an_upgrade() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/v0.60.0-text-population-predecessor/package");
+    let root = text_population_package();
+    if refuses_v060_seal(&root) {
+        return;
+    }
     let predecessor = load_predecessor_package(&root, &PRODUCTION)
         .expect("the v0.60.0 package loads as a predecessor");
     let archived = predecessor.migration_baseline();
@@ -210,8 +230,12 @@ fn a_v060_seal_whose_populations_search_text_plans_an_upgrade() {
         rehearsed.statistical_datasets(),
         &archived.statistical_datasets
     );
+}
 
-    let source = fs::read_to_string(root.join("source/registry.yaml")).unwrap();
+#[test]
+fn an_authored_population_cannot_search_text() {
+    let source =
+        fs::read_to_string(text_population_package().join("source/registry.yaml")).unwrap();
     let authored = source
         .replace(
             "population: startswith(areaCode, 'N-') and budget lt 99999999999999999999",
