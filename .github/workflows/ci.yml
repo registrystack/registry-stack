@@ -4793,6 +4793,22 @@ jobs:
             fi
           done
 
+      - name: Install uv for the compact launcher
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.11.16"
+
+      # Uses the runner's own PostgreSQL tools for private loopback clusters,
+      # the built client and the reference host dependencies installed above.
+      - name: Test the compact launcher
+        run: |
+          set -euo pipefail
+          export PATH="/usr/lib/postgresql/16/bin:$PATH"
+          export TMPDIR="$RUNNER_TEMP/compact"
+          install -d -m 0700 "$TMPDIR"
+          uv run --frozen --project prototypes/compact python -m unittest discover -s prototypes/compact
+          node --test prototypes/compact/functions.test.mjs
+
       - name: Setup Deno
         uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
         with:

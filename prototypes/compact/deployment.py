@@ -20,6 +20,11 @@ import time
 
 import functions_host
 
+# How long a stopping child may drain before it is killed. A BReg runtime may
+# configure a grace of up to 300 seconds and the host waits longer than its
+# slowest member, so this leaves room above both.
+STOP_SECONDS = 360
+
 
 class Refused(RuntimeError):
     """A safe diagnostic that can be returned to the operator."""
@@ -245,7 +250,7 @@ def children():
         for process in running.values():
             if process.poll() is None:
                 process.terminate()
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + STOP_SECONDS
         failed = []
         for unit, process in running.items():
             try:
@@ -388,7 +393,7 @@ def main():
     parser.add_argument(
         "--layout",
         choices=("standalone", "split", "isolated", "compact"),
-        default="standalone",
+        default="compact",
     )
     inputs = parser.add_mutually_exclusive_group(required=True)
     inputs.add_argument(
