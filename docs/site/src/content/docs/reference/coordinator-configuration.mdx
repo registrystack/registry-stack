@@ -1226,7 +1226,9 @@ Say what happens when the office is late:
 | `whenLate` | What happens | Time |
 | --- | --- | --- |
 | `{"type": "keep-waiting"}` | The step stays open. A late answer counts if it arrives before the case reaches its limit. The case still ends at `limitSeconds`, with the work in `deadlineFollowUp` | `reminderAfterSeconds`, with `tell` |
-| `{"type": "close-case"}` | The case takes the route `pending-at-limit`. The office's task stays open, but an answer changes nothing | `waitSeconds` |
+| `{"type": "close-case"}` | The case takes the route `pending-at-limit`. The office's task stays open, but an answer changes nothing | `waitSeconds`, or [`limit`](#set-a-calendar-limit-in-a-drawn-procedure) in calendar days, months or years |
+
+A question that keeps waiting needs `limitSeconds` for the whole procedure. `author` refuses it in a procedure with a calendar limit, because an answer on the last days could be lost there. Choose `close-case` with a `limit` instead.
 
 Coordinator checks for an answer from time to time, so an answer in the last minutes before the limit can be missed.
 
@@ -1261,7 +1263,7 @@ The [event permission starter](https://github.com/registrystack/registry-stack/t
     crates/registry-coordinator/src/authoring/planner/draft/cautions.rs late, not_checked;
     crates/registry-coordinator/src/own_work.rs QUESTION_CHANGED;
     crates/registry-coordinator/tests/procedure_draft/owner_question.rs;
-    crates/registry-coordinator/tests/procedure_draft/late_steps.rs;
+    crates/registry-coordinator/tests/procedure_draft/late_steps.rs an_office_can_have_a_month_before_the_case_closes, a_question_that_keeps_waiting_needs_a_case_limit_in_seconds;
     crates/registry-coordinator/tests/procedure_draft/office_policies.rs;
     crates/registry-coordinator/tests/review_wait_postgres.rs an_answer_shortly_before_the_limit_of_the_case_counts_when_it_is_read_in_time;
     crates/registry-coordinator/tests/owner_question_native.rs a_corrected_question_needs_another_record_version_or_another_step,

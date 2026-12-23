@@ -12,6 +12,7 @@ use crate::{
         procedure::packs::{Part, QuestionOutcome, Questions, INSTRUCTIONS, MAXIMUM_INSTRUCTIONS},
         FieldName, Schema,
     },
+    definition::TimeLimit,
     CoordinatorError, Result,
 };
 use registry_platform_yaml::{
@@ -225,18 +226,18 @@ impl OwnQuestion {
 
     /// The installed work that this question stands for. `about` names the
     /// version of the record it is about. `shown` holds each chosen fact with its label.
-    /// `late` holds the owner's choice and the seconds after which the office
-    /// is late, if the owner set them.
+    /// `late` holds the owner's choice and the time after which the office is
+    /// late, if the owner set one.
     pub(in crate::authoring::planner) fn offer(
         &self,
         label: DisplayText,
         (office, questions): (&LocalId, &Questions),
         about: About,
         shown: Vec<(LocalId, DisplayText, (String, LocalId), FieldName)>,
-        late: (Option<WhenLate>, Option<u32>),
+        late: (Option<WhenLate>, Option<TimeLimit>),
     ) -> Result<Offer> {
-        let (when_late, seconds) = late;
-        let limit_line = seconds.map(lines::answer_within);
+        let (when_late, after) = late;
+        let limit_line = after.map(lines::answer_within);
         if let (Some(text), Some(line)) = (&self.instructions, &limit_line) {
             // The owner's text is never cut, and a space stands between them.
             let needs = line.chars().count() + 1;

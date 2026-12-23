@@ -2,6 +2,8 @@
 //! The sentences that the tool itself writes for staff and owners. They stand
 //! together, so that a translation finds all of them here.
 
+use crate::definition::TimeLimit;
+
 /// The result that every question of an owner has beside the owner's answers.
 pub(super) const COULD_NOT_DO: &str = "Could not do it";
 
@@ -32,15 +34,20 @@ pub(super) const NOTICE: &str = "The notice is a fixed text and cannot say which
 
 /// The last sentence of the task when its owner set a time. Coordinator counts
 /// from the day the request is made and not from the day somebody reads it.
-pub(super) fn answer_within(seconds: u32) -> String {
+pub(super) fn answer_within(limit: TimeLimit) -> String {
     format!(
         "Please answer within {} of the date of this request.",
-        elapsed(seconds)
+        elapsed(limit)
     )
 }
 
-/// A time in the largest unit that divides it.
-pub(super) fn elapsed(seconds: u32) -> String {
+/// A time in the largest unit that divides it, or in the calendar unit that
+/// its author wrote.
+pub(super) fn elapsed(limit: TimeLimit) -> String {
+    let seconds = match limit {
+        TimeLimit::Seconds(seconds) => seconds,
+        TimeLimit::Calendar(_) => return limit.to_string(),
+    };
     let units = [(86_400, "day"), (3_600, "hour"), (60, "minute")];
     let whole = |(unit, _): &(u32, &str)| seconds.is_multiple_of(*unit);
     let (unit, name) = units.into_iter().find(whole).unwrap_or((1, "second"));
@@ -66,11 +73,16 @@ mod tests {
             (61, "61 seconds"),
             (1, "1 second"),
         ] {
-            assert_eq!(elapsed(seconds), words);
+            assert_eq!(elapsed(TimeLimit::Seconds(seconds)), words);
         }
         assert_eq!(
-            answer_within(864_000),
+            answer_within(TimeLimit::Seconds(864_000)),
             "Please answer within 10 days of the date of this request."
+        );
+        let month = serde_json::from_value(serde_json::json!({"months": 1})).unwrap();
+        assert_eq!(
+            answer_within(TimeLimit::Calendar(month)),
+            "Please answer within 1 month of the date of this request."
         );
     }
 }
