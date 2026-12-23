@@ -34,9 +34,9 @@ pub(super) struct Instance {
 pub(super) struct Ended {
     /// The member's own account of a failure.
     pub result: Result<(), String>,
-    /// Whether nothing the instance started is still running. Another one is
-    /// never started beside the remains of the last, and a stop that left
-    /// some may have lost an audit entry.
+    /// Whether nothing the instance started is still running or was killed at
+    /// its bound. Another one is never started beside the remains of the last,
+    /// and a stop that cut some off may have lost an audit entry.
     pub clean: bool,
 }
 
@@ -46,14 +46,11 @@ pub(super) struct Ended {
 pub(super) struct Restarts {
     pub first_delay: Duration,
     pub longest_delay: Duration,
-    /// Consecutive failures above this are logged as errors.
+    /// Consecutive failures above this are logged as errors, also when each
+    /// instance had served.
     pub tolerated: u32,
     /// How long an instance must have served for its failure to count alone.
     pub stable: Duration,
-    /// How long the first instance must have served for the start to count.
-    /// One that ends sooner may only have seemed to serve, while another
-    /// program answered on its listener.
-    pub settled: Duration,
 }
 
 impl Restarts {
@@ -64,7 +61,6 @@ impl Restarts {
         longest_delay: Duration::from_secs(60),
         tolerated: 4,
         stable: Duration::from_secs(60),
-        settled: Duration::from_secs(10),
     };
 
     /// The pause after this many consecutive failures.
@@ -96,9 +92,9 @@ enum End {
     Fatal(String),
 }
 
-/// Run every member until `requested` resolves or none is left. A member whose
-/// first instance never settled, or that cannot be started again in this process,
-/// stops its peers and is the result, so whatever runs the host starts afresh.
+/// Run every member until `requested` resolves or none is left. A member that
+/// cannot be started again in this process stops its peers and is the result,
+/// so whatever runs the host starts afresh.
 pub(super) async fn supervise(
     members: Vec<Member>,
     restarts: Restarts,
@@ -188,7 +184,9 @@ impl Running {
     }
 }
 
-/// Run one member, starting it again whenever it ends without being asked.
+/// Run one member, starting it again whenever it ends without being asked. This
+/// holds for its first instance too: after a reboot, one dependency that is not
+/// up yet must not keep every peer down.
 async fn keep(mut member: Member, stop: Stop, restarts: Restarts) -> End {
     let product = member.name;
     let (mut failures, mut restarted) = (0u32, 0u64);
@@ -222,6 +220,11 @@ async fn keep(mut member: Member, stop: Stop, restarts: Restarts) -> End {
             const LEFT: &str =
                 "was cut off with work still running, so an audit entry may be missing";
             return End::Stopped(match ended.result {
+                // The request found it still starting, or failing to.
+                Err(reason) if ended.clean && serving_since.is_none() => {
+                    tracing::warn!(product, %reason, "stopped before it had served");
+                    Ok(())
+                }
                 result if ended.clean => result,
                 Ok(()) => Err(LEFT.to_owned()),
                 Err(reason) => Err(format!("{reason}; {LEFT}")),
@@ -231,14 +234,9 @@ async fn keep(mut member: Member, stop: Stop, restarts: Restarts) -> End {
             Ok(()) => "stopped without being asked to".to_owned(),
             Err(reason) => reason,
         };
-        let served_for = |least| serving_since.is_some_and(|since| since.elapsed() >= least);
-        if restarted == 0 && !served_for(restarts.settled) {
+        if !ended.clean {
             // Said now: the peers may take minutes to stop before the host
             // ends with this reason.
-            tracing::error!(product, %reason, "failed to start; stopping every product");
-            return End::Fatal(reason);
-        }
-        if !ended.clean {
             tracing::error!(
                 product,
                 %reason,
@@ -247,13 +245,14 @@ async fn keep(mut member: Member, stop: Stop, restarts: Restarts) -> End {
             );
             return End::Fatal(format!("{reason}; it cannot be restarted in this process"));
         }
-        if served_for(restarts.stable) {
+        if serving_since.is_some_and(|since| since.elapsed() >= restarts.stable) {
             failures = 0;
         }
         failures = failures.saturating_add(1);
         restarted += 1;
         let delay = restarts.delay(failures);
         let retry_in_ms = delay.as_millis() as u64;
+        // Operators raise alerts on the texts of both errors.
         if failures > restarts.tolerated {
             tracing::error!(
                 product,
@@ -261,7 +260,16 @@ async fn keep(mut member: Member, stop: Stop, restarts: Restarts) -> End {
                 consecutive_failures = failures,
                 restarts = restarted,
                 retry_in_ms,
-                "keeps failing and is not serving; restarting it, its peers keep serving"
+                "keeps failing and is not serving; restarting it, its peers are unaffected"
+            );
+        } else if serving_since.is_none() {
+            tracing::error!(
+                product,
+                %reason,
+                consecutive_failures = failures,
+                restarts = restarted,
+                retry_in_ms,
+                "failed to start and is not serving; trying again, its peers are unaffected"
             );
         } else {
             tracing::warn!(
@@ -270,7 +278,7 @@ async fn keep(mut member: Member, stop: Stop, restarts: Restarts) -> End {
                 consecutive_failures = failures,
                 restarts = restarted,
                 retry_in_ms,
-                "failed; restarting it, its peers keep serving"
+                "failed; restarting it, its peers are unaffected"
             );
         }
         if requested_within(delay, stop.clone()).await {
@@ -292,7 +300,7 @@ mod tests {
         collections::VecDeque,
         sync::{
             atomic::{AtomicU32, Ordering},
-            Arc,
+            Arc, Mutex,
         },
     };
 
@@ -308,6 +316,9 @@ mod tests {
         LeavesWork,
         /// Neither serves nor ends until asked to stop.
         Hangs,
+        /// Is still starting when asked to stop, and then fails.
+        FailsOnceAsked,
+        ServesAndFailsOnceAsked,
         /// Serves until asked to stop, then takes this long.
         Serves(Duration),
         /// Serves until asked to stop, and is then cut off.
@@ -327,7 +338,9 @@ mod tests {
                 lives.pop_front();
             }
             let served: Pending<()> = match life {
-                Life::FailsToStart | Life::Hangs => Box::pin(std::future::pending()),
+                Life::FailsToStart | Life::Hangs | Life::FailsOnceAsked => {
+                    Box::pin(std::future::pending())
+                }
                 _ => Box::pin(std::future::ready(())),
             };
             let ended = async move {
@@ -349,7 +362,7 @@ mod tests {
                         }
                     }
                     Life::LeavesWork => {
-                        tokio::time::sleep(SETTLED).await;
+                        tokio::time::sleep(SERVED).await;
                         failed("stuck", false)
                     }
                     Life::Hangs => {
@@ -358,6 +371,10 @@ mod tests {
                             result: Ok(()),
                             clean: true,
                         }
+                    }
+                    Life::FailsOnceAsked | Life::ServesAndFailsOnceAsked => {
+                        let _ = stop.wait_for(|stop| *stop).await;
+                        failed("no database", true)
                     }
                     Life::ServesAndIsCutOff => {
                         let _ = stop.wait_for(|stop| *stop).await;
@@ -391,52 +408,69 @@ mod tests {
 
     const HEALTHY: Life = Life::Serves(Duration::ZERO);
     const SECOND: Duration = Duration::from_secs(1);
-    const SETTLED: Duration = Restarts::HOST.settled;
+    /// How long a fake instance serves where only the failure matters.
+    const SERVED: Duration = Duration::from_secs(10);
 
     async fn run_and_stop_after(members: Vec<Member>, after: Duration) -> Result<(), String> {
         supervise(members, TEST, tokio::time::sleep(after)).await
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_member_that_never_served_fails_the_whole_start_with_its_cause() {
-        let (good, started) = member("breg", &[HEALTHY]);
-        let (bad, tried) = member("casework", &[Life::FailsToStart]);
-        let began = Instant::now();
-        assert_eq!(
-            supervise(vec![good, bad], TEST, std::future::pending()).await,
-            Err("casework: no database".to_owned())
-        );
-        // The peer was asked to stop instead of running into the drain bound.
-        assert!(began.elapsed() < DRAIN);
-        assert_eq!(started.load(Ordering::SeqCst), 1);
-        assert_eq!(tried.load(Ordering::SeqCst), 1);
+    async fn a_member_that_cannot_start_leaves_its_peers_alone_and_serves_once_its_cause_is_gone() {
+        let errors = Errors::default();
+        let _logs = errors.recorded();
+        let (good, peers) = member("breg", &[HEALTHY]);
+        let lives = [Life::FailsToStart, Life::FailsToStart, HEALTHY];
+        let (bad, tried) = member("casework", &lives);
+        let ending = run_and_stop_after(vec![good, bad], SERVED);
+        tokio::pin!(ending);
+        // Before the first retry.
+        let soon = tokio::time::timeout(SECOND / 2, &mut ending).await;
+        assert!(soon.is_err());
+        let first = errors.lines();
+        assert_eq!(first.len(), 1, "{first:?}");
+        for part in [
+            "product=\"casework\"",
+            "no database",
+            "failed to start and is not serving",
+        ] {
+            assert!(first[0].contains(part), "{first:?}");
+        }
+        assert_eq!(ending.await, Ok(()));
+        assert_eq!(peers.load(Ordering::SeqCst), 1);
+        assert_eq!(tried.load(Ordering::SeqCst), 3);
+        assert_eq!(errors.lines().len(), 2);
     }
 
     #[tokio::test(start_paused = true)]
-    async fn only_a_first_instance_has_to_settle() {
-        let moment = SETTLED - SECOND;
-        let (good, _) = member("breg", &[HEALTHY]);
-        let (bad, tried) = member("casework", &[Life::ServesThenFails(moment), HEALTHY]);
-        assert_eq!(
-            run_and_stop_after(vec![good, bad], SETTLED * 2).await,
-            Err("casework: worker stopped".to_owned())
-        );
-        assert_eq!(tried.load(Ordering::SeqCst), 1);
+    async fn a_first_instance_that_fails_early_is_retried_like_a_later_one() {
+        let (good, peers) = member("breg", &[HEALTHY]);
+        let (bad, tried) = member("casework", &[Life::ServesThenFails(SECOND), HEALTHY]);
+        assert_eq!(run_and_stop_after(vec![good, bad], SERVED).await, Ok(()));
+        assert_eq!(peers.load(Ordering::SeqCst), 1);
+        assert_eq!(tried.load(Ordering::SeqCst), 2);
+    }
 
-        let lives = [
-            Life::ServesThenFails(SETTLED),
-            Life::ServesThenFails(moment),
-            HEALTHY,
-        ];
-        let (bad, tried) = member("casework", &lives);
-        assert_eq!(run_and_stop_after(vec![bad], SETTLED * 9).await, Ok(()));
-        assert_eq!(tried.load(Ordering::SeqCst), 3);
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_while_a_member_never_served_is_a_normal_stop() {
+        for life in [Life::FailsToStart, Life::Hangs, Life::FailsOnceAsked] {
+            let (good, _) = member("breg", &[HEALTHY]);
+            let (bad, _) = member("casework", &[life]);
+            let stopped = run_and_stop_after(vec![good, bad], SERVED).await;
+            assert_eq!(stopped, Ok(()));
+        }
+        // What had served may have been cut short by such a failure.
+        let (bad, _) = member("casework", &[Life::ServesAndFailsOnceAsked]);
+        assert_eq!(
+            run_and_stop_after(vec![bad], SERVED).await,
+            Err("casework: no database".to_owned())
+        );
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_later_error_restarts_only_the_member_that_failed() {
         let (good, peers) = member("breg", &[HEALTHY]);
-        let (bad, tried) = member("casework", &[Life::ServesThenFails(SETTLED), HEALTHY]);
+        let (bad, tried) = member("casework", &[Life::ServesThenFails(SERVED), HEALTHY]);
         assert_eq!(
             run_and_stop_after(vec![good, bad], Duration::from_secs(600)).await,
             Ok(())
@@ -447,7 +481,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn returning_without_a_stop_request_is_a_failure_to_repair() {
-        let (bad, tried) = member("casework", &[Life::ServesThenReturns(SETTLED), HEALTHY]);
+        let (bad, tried) = member("casework", &[Life::ServesThenReturns(SERVED), HEALTHY]);
         assert_eq!(
             run_and_stop_after(vec![bad], Duration::from_secs(600)).await,
             Ok(())
@@ -458,8 +492,10 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_member_that_keeps_failing_is_retried_until_it_recovers() {
         const FAILED_STARTS: u32 = 50;
+        let errors = Errors::default();
+        let _logs = errors.recorded();
         let (good, peers) = member("breg", &[HEALTHY]);
-        let mut lives = vec![Life::ServesThenFails(SETTLED)];
+        let mut lives = vec![Life::ServesThenFails(SERVED)];
         lives.extend([Life::FailsToStart; FAILED_STARTS as usize]);
         lives.push(HEALTHY);
         let (bad, tried) = member("casework", &lives);
@@ -470,11 +506,21 @@ mod tests {
         assert!(began.elapsed() >= hour);
         assert_eq!(peers.load(Ordering::SeqCst), 1);
         assert_eq!(tried.load(Ordering::SeqCst), 1 + FAILED_STARTS + 1);
+        // Operators raise alerts on these texts. The first failure had served.
+        let lines = errors.lines();
+        assert_eq!(lines.len(), FAILED_STARTS as usize);
+        let (first, later) = lines.split_at(TEST.tolerated as usize - 1);
+        let all = |lines: &[String], text| lines.iter().all(|line| line.contains(text));
+        assert!(
+            all(first, "failed to start and is not serving"),
+            "{first:?}"
+        );
+        assert!(all(later, "keeps failing and is not serving"), "{later:?}");
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_stop_while_a_member_keeps_failing_is_a_normal_stop() {
-        let lives = [Life::ServesThenFails(SETTLED), Life::FailsToStart];
+        let lives = [Life::ServesThenFails(SERVED), Life::FailsToStart];
         let (bad, _) = member("casework", &lives);
         assert_eq!(
             run_and_stop_after(vec![bad], Duration::from_secs(600)).await,
@@ -502,13 +548,25 @@ mod tests {
             Err("casework: stuck; it cannot be restarted in this process".to_owned())
         );
         // The peer was given the time it needed to stop, and no more.
-        assert_eq!(began.elapsed(), SETTLED + drains);
+        assert_eq!(began.elapsed(), SERVED + drains);
         assert_eq!(peers.load(Ordering::SeqCst), 1);
         assert_eq!(tried.load(Ordering::SeqCst), 1);
     }
 
-    /// Counts the error events of this thread.
-    struct Errors(Arc<AtomicU32>);
+    /// The error events of this thread, each with its fields.
+    #[derive(Clone, Default)]
+    struct Errors(Arc<Mutex<Vec<String>>>);
+    impl Errors {
+        #[must_use]
+        fn recorded(&self) -> tracing::subscriber::DefaultGuard {
+            use tracing_subscriber::prelude::*;
+            tracing::subscriber::set_default(tracing_subscriber::registry().with(self.clone()))
+        }
+
+        fn lines(&self) -> Vec<String> {
+            self.0.lock().unwrap().clone()
+        }
+    }
     impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Errors {
         fn on_event(
             &self,
@@ -516,23 +574,30 @@ mod tests {
             _: tracing_subscriber::layer::Context<'_, S>,
         ) {
             if *event.metadata().level() == tracing::Level::ERROR {
-                self.0.fetch_add(1, Ordering::SeqCst);
+                let mut line = String::new();
+                event.record(
+                    &mut |field: &tracing::field::Field, value: &dyn std::fmt::Debug| {
+                        line += &format!("{field}={value:?} ");
+                    },
+                );
+                self.0.lock().unwrap().push(line);
             }
         }
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_restarted_instance_that_hangs_is_reported_and_left_alone() {
-        use tracing_subscriber::prelude::*;
-        let errors = Arc::new(AtomicU32::new(0));
-        let _logs = tracing::subscriber::set_default(
-            tracing_subscriber::registry().with(Errors(errors.clone())),
-        );
-        let (bad, tried) = member("casework", &[Life::ServesThenFails(SETTLED), Life::Hangs]);
+        let errors = Errors::default();
+        let _logs = errors.recorded();
+        let (bad, tried) = member("casework", &[Life::ServesThenFails(SERVED), Life::Hangs]);
         // The instance that hangs starts after the first has served and a pause.
-        let stop = SETTLED + SECOND + SILENT * 3 + SECOND;
+        let stop = SERVED + SECOND + SILENT * 3 + SECOND;
         assert_eq!(run_and_stop_after(vec![bad], stop).await, Ok(()));
-        assert_eq!(errors.load(Ordering::SeqCst), 3);
+        let lines = errors.lines();
+        assert_eq!(lines.len(), 3);
+        for line in lines {
+            assert!(line.contains("started but is not serving"), "{line}");
+        }
         assert_eq!(tried.load(Ordering::SeqCst), 2);
     }
 
@@ -549,11 +614,11 @@ mod tests {
             first_delay: Duration::from_secs(30),
             ..TEST
         };
-        let (bad, tried) = member("casework", &[Life::ServesThenFails(SETTLED)]);
+        let (bad, tried) = member("casework", &[Life::ServesThenFails(SERVED)]);
         let began = Instant::now();
-        let asked = tokio::time::sleep(SETTLED + Duration::from_secs(5));
+        let asked = tokio::time::sleep(SERVED + Duration::from_secs(5));
         assert_eq!(supervise(vec![bad], slow, asked).await, Ok(()));
-        assert!(began.elapsed() < SETTLED + Duration::from_secs(6));
+        assert!(began.elapsed() < SERVED + Duration::from_secs(6));
         assert_eq!(tried.load(Ordering::SeqCst), 1);
     }
 
@@ -628,21 +693,16 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_fatal_end_is_logged_before_the_peers_have_stopped() {
-        use tracing_subscriber::prelude::*;
-        for life in [Life::FailsToStart, Life::LeavesWork] {
-            let errors = Arc::new(AtomicU32::new(0));
-            let _logs = tracing::subscriber::set_default(
-                tracing_subscriber::registry().with(Errors(errors.clone())),
-            );
-            let (slow, _) = member("breg", &[Life::Serves(DRAIN - SECOND)]);
-            let (bad, _) = member("casework", &[life]);
-            let ending = supervise(vec![slow, bad], TEST, std::future::pending());
-            tokio::pin!(ending);
-            let failed = SETTLED + SECOND;
-            assert!(tokio::time::timeout(failed, &mut ending).await.is_err());
-            assert_eq!(errors.load(Ordering::SeqCst), 1);
-            assert!(ending.await.is_err());
-            assert_eq!(errors.load(Ordering::SeqCst), 1);
-        }
+        let errors = Errors::default();
+        let _logs = errors.recorded();
+        let (slow, _) = member("breg", &[Life::Serves(DRAIN - SECOND)]);
+        let (bad, _) = member("casework", &[Life::LeavesWork]);
+        let ending = supervise(vec![slow, bad], TEST, std::future::pending());
+        tokio::pin!(ending);
+        let failed = SERVED + SECOND;
+        assert!(tokio::time::timeout(failed, &mut ending).await.is_err());
+        assert_eq!(errors.lines().len(), 1);
+        assert!(ending.await.is_err());
+        assert_eq!(errors.lines().len(), 1);
     }
 }

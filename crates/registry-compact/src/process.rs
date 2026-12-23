@@ -416,7 +416,7 @@ impl Running {
         for relayed in self.relayed {
             let _ = tokio::time::timeout(Duration::from_secs(1), relayed).await;
         }
-        let clean = matches!(status, Some(Ok(_)));
+        let clean = matches!(status, Some(Ok(_))) && killed_after.is_none();
         let result = match (status, killed_after) {
             (None, _) => Err("was killed and has not ended".to_owned()),
             (Some(Err(error)), _) => Err(format!("the host lost track of it: {error}")),
