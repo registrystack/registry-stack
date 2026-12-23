@@ -28,7 +28,9 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 use uuid::Uuid;
 
-use super::binding::{blocked_deliveries_in_transaction, BlockedDeliveries, CapturedBinding};
+use super::binding::{
+    blocked_deliveries_in_transaction, passes_refused_bindings, BlockedDeliveries, CapturedBinding,
+};
 use super::seams::{
     DeliveryAuditDisposition, DeliveryAuditOutcome, DeliveryAuditPhase, DeliveryAuditRecord,
     DeliveryError, DeliveryOperationalEvent, DeliverySeams, DeliverySignatureFields,
@@ -61,6 +63,107 @@ impl From<tokio_postgres::Error> for DeliveryError {
 }
 
 const WORKER_POLL_INTERVAL: Duration = Duration::from_millis(100);
+
+/// The longest pause between two claims of an idle additional loop, so that
+/// many destinations do not keep the database busy with empty claims.
+pub const DESTINATION_IDLE_INTERVAL: Duration = Duration::from_secs(1);
+
+/// The part of the due work one service claims. Without one it claims all.
+enum ClaimScope {
+    /// Local work of one package revision.
+    LocalPackage(String),
+    /// Work of these compiled deliveries.
+    Deliveries(Vec<String>),
+    /// Everything except work of these compiled deliveries.
+    OtherThan(Vec<String>),
+}
+
+/// Joins a claim to the oldest due row among several queues, one queue for
+/// each compiled delivery. `$queues` selects the queues as rows of `id`.
+///
+/// Each queue is read from its own range of the index
+/// [`delivery_schema::queue_index_spec`] declares, so a claim never walks past
+/// the due rows of a receiver it does not serve. A row another worker holds
+/// is skipped here, where its queue still offers the next one. So is a row
+/// whose recipient this deployment does not have.
+///
+/// The two bounds select one compiled delivery, as an equality would. Only the
+/// queue index returns such a range in order. With an equality, PostgreSQL may
+/// take the index on `next_attempt_at` instead when one receiver fills the
+/// table, and then a claim reads every entry of that receiver.
+macro_rules! join_oldest_due {
+    ($queues:literal) => {
+        concat!(
+            "JOIN (SELECT head.event_id, head.compiled_delivery_id
+                     FROM (",
+            $queues,
+            ") AS queue
+                    CROSS JOIN LATERAL (
+                        SELECT queued.event_id, queued.compiled_delivery_id,
+                               queued.next_attempt_at
+                          FROM {schema}.registry_webhook_delivery_state AS queued
+                          JOIN {schema}.registry_webhook_deliveries AS queued_delivery
+                            ON queued_delivery.event_id = queued.event_id
+                           AND queued_delivery.compiled_delivery_id = queued.compiled_delivery_id
+                          JOIN {schema}.registry_outbox AS queued_outbox
+                            ON queued_outbox.event_id = queued.event_id
+                         WHERE queued.state = 'pending'
+                           AND queued.compiled_delivery_id >= queue.id
+                           AND (queued.compiled_delivery_id, queued.next_attempt_at)
+                               <= (queue.id, transaction_timestamp())
+                           AND queued.attempt < queued_delivery.deployed_maximum_attempts
+                           AND queued_outbox.payload IS NOT NULL
+                           AND queued_outbox.payload_expires_at > transaction_timestamp()
+                           AND ",
+            passes_refused_bindings!("queued_delivery"),
+            "
+                         ORDER BY queued.compiled_delivery_id, queued.next_attempt_at,
+                                  queued.event_id
+                         LIMIT 1
+                           FOR UPDATE OF queued SKIP LOCKED
+                    ) AS head
+                    ORDER BY head.next_attempt_at, head.event_id
+                    LIMIT 1) AS due
+               ON due.event_id = state.event_id
+              AND due.compiled_delivery_id = state.compiled_delivery_id
+             JOIN {schema}.registry_webhook_deliveries AS delivery
+               ON delivery.event_id = state.event_id
+              AND delivery.compiled_delivery_id = state.compiled_delivery_id
+             JOIN {schema}.registry_outbox AS outbox
+               ON outbox.event_id = delivery.event_id"
+        )
+    };
+}
+
+const JOIN_OWN_QUEUES: &str = join_oldest_due!(
+    "SELECT unnest(string_to_array(
+                current_setting('registry_hooks.deliveries', true), ',')) AS id"
+);
+
+// The recursion steps from one waiting compiled delivery to the next in the
+// index, so it reads a few entries for each and none of the rows between.
+const JOIN_OTHER_QUEUES: &str = join_oldest_due!(
+    "WITH RECURSIVE waiting(id) AS (
+         (SELECT first.compiled_delivery_id
+            FROM {schema}.registry_webhook_delivery_state AS first
+           WHERE first.state = 'pending'
+           ORDER BY first.compiled_delivery_id
+           LIMIT 1)
+         UNION ALL
+         SELECT (SELECT following.compiled_delivery_id
+                   FROM {schema}.registry_webhook_delivery_state AS following
+                  WHERE following.state = 'pending'
+                    AND following.compiled_delivery_id > waiting.id
+                  ORDER BY following.compiled_delivery_id
+                  LIMIT 1)
+           FROM waiting
+          WHERE waiting.id IS NOT NULL
+     )
+     SELECT waiting.id
+       FROM waiting
+      WHERE waiting.id <> ALL (string_to_array(
+                current_setting('registry_hooks.other_deliveries', true), ','))"
+);
 
 /// The columns one attempt reloads under its live lease: the stored
 /// envelope and the delivery row it must agree with.
@@ -155,6 +258,7 @@ impl From<tokio_postgres::Error> for RetainedBindingError {
 }
 
 /// The product-supplied constants the worker cannot derive.
+#[derive(Clone)]
 pub struct DeliveryConfig {
     /// The product schema that holds the delivery tables. The name is
     /// interpolated into SQL, so only a plain lowercase SQL identifier is
@@ -195,32 +299,39 @@ impl<S: DeliverySeams> DeliveryService<S> {
         Self::new_scoped(seams, config, None)
     }
 
-    fn new_scoped(
-        seams: S,
-        config: DeliveryConfig,
-        local_package_revision: Option<String>,
-    ) -> Self {
+    fn new_scoped(seams: S, config: DeliveryConfig, scope: Option<ClaimScope>) -> Self {
         let mut sql = DISPATCH_SQL;
-        if local_package_revision.is_some() {
-            sql.claim.predicate = "state.attempt < delivery.deployed_maximum_attempts
-                AND outbox.payload IS NOT NULL
-                AND outbox.payload_expires_at > transaction_timestamp()
-                AND delivery.handler_kind = 'rhai'
-                AND delivery.package_revision = current_setting('registry_hooks.local_package_revision', true)";
-            sql.lapsed.predicate = "delivery.handler_kind = 'rhai'
-                AND delivery.package_revision = current_setting('registry_hooks.local_package_revision', true)";
-            // A local drain attempts due work and recovers expired leases.
-            // Payload expiry and dead-letter recovery remain explicit duties
-            // of the ordinary worker and operator surfaces.
-            sql.expiry = None;
-        }
+        let claim_scope = scope.map(|scope| match scope {
+            ClaimScope::LocalPackage(revision) => {
+                sql.claim.predicate = "state.attempt < delivery.deployed_maximum_attempts
+                    AND outbox.payload IS NOT NULL
+                    AND outbox.payload_expires_at > transaction_timestamp()
+                    AND delivery.handler_kind = 'rhai'
+                    AND delivery.package_revision = current_setting('registry_hooks.local_package_revision', true)";
+                sql.lapsed.predicate = "delivery.handler_kind = 'rhai'
+                    AND delivery.package_revision = current_setting('registry_hooks.local_package_revision', true)";
+                // A local drain attempts due work and recovers expired leases.
+                // Payload expiry and dead-letter recovery remain explicit duties
+                // of the ordinary worker and operator surfaces.
+                sql.expiry = None;
+                ("registry_hooks.local_package_revision", revision)
+            }
+            ClaimScope::Deliveries(ids) => {
+                sql.claim.joins = JOIN_OWN_QUEUES;
+                ("registry_hooks.deliveries", ids.join(","))
+            }
+            ClaimScope::OtherThan(ids) => {
+                sql.claim.joins = JOIN_OTHER_QUEUES;
+                ("registry_hooks.other_deliveries", ids.join(","))
+            }
+        });
         let schema = delivery_schema::require_plain_identifier(&config.schema).to_owned();
         let table = JobTable::new(&schema, STATE_TABLE, ID_COLUMN, PART_COLUMN)
             .expect("the delivery state table is a plain identifier in a plain schema");
         let dispatcher = Dispatcher::new(
             HookStore {
                 seams,
-                local_package_revision,
+                claim_scope,
                 schema: schema.clone(),
                 dead_letter_reason_column: std::sync::atomic::AtomicU8::new(
                     DEAD_LETTER_REASON_UNKNOWN,
@@ -259,16 +370,23 @@ impl<S: DeliverySeams> DeliveryService<S> {
         if revision.is_empty() || revision.len() > 256 {
             return Err(DeliveryError::Unavailable);
         }
-        let mut local = Self::new_scoped(
+        let mut local = self.claiming(ClaimScope::LocalPackage(revision.to_owned()));
+        local.execution_deadline = Some(deadline);
+        Ok(local)
+    }
+
+    fn claiming(&self, scope: ClaimScope) -> Self
+    where
+        S: Clone,
+    {
+        Self::new_scoped(
             self.seams().clone(),
             DeliveryConfig {
                 schema: self.schema.clone(),
                 delivery_source: self.delivery_source.clone(),
             },
-            Some(revision.to_owned()),
-        );
-        local.execution_deadline = Some(deadline);
-        Ok(local)
+            Some(scope),
+        )
     }
 
     fn seams(&self) -> &S {
@@ -479,11 +597,18 @@ impl<S: DeliverySeams> DeliveryService<S> {
             let attempt = row.try_get::<_, i16>(4)?;
             let payload_available = row.try_get::<_, bool>(5)?;
             let payload_expires_at = row.try_get::<_, SystemTime>(6)?;
-            let dead_letter_reason = row
+            let stored_reason = row
                 .try_get::<_, Option<String>>(7)?
                 .map(|reason| DeliveryFailureReason::from_spelling(&reason))
-                .transpose()?
-                .filter(|_| stored_state == "dead-lettered");
+                .transpose()?;
+            let dead_letter_reason = stored_reason.filter(|_| stored_state == "dead-lettered");
+            // A replayed delivery still holds the reason of its earlier
+            // generation until its first new attempt ends.
+            let last_failure_reason = stored_reason.filter(|_| {
+                matches!(stored_state.as_str(), "pending" | "expired")
+                    && attempt > 0
+                    && self.seams().keeps_last_failure_reason()
+            });
             let mut discard_eligible = row.try_get::<_, bool>(8)? && payload_available;
             if discard_eligible {
                 discard_eligible = self
@@ -554,6 +679,7 @@ impl<S: DeliverySeams> DeliveryService<S> {
                     .map_err(|_| DeliveryError::Unavailable)?,
                 dead_letter_reason,
                 blocked_reason,
+                last_failure_reason,
                 binding_active,
                 discard_eligible,
                 replay_eligible,
@@ -1096,7 +1222,7 @@ impl<S: DeliverySeams> DeliveryService<S> {
             || binding.delivery_mode != "after-commit"
             || binding.dead_letter != "required"
             || !(100..=10_000).contains(&material.deployed_attempt_timeout_ms)
-            || !(1..=20).contains(&material.deployed_maximum_attempts)
+            || !DELIVERY_ATTEMPTS.contains(&material.deployed_maximum_attempts)
         {
             return Err(MaterialLoadError::BindingRefused);
         }
@@ -1128,8 +1254,12 @@ impl<S: DeliverySeams> DeliveryService<S> {
 /// Lapsed-lease recovery and payload-expiry sweeps run on the first tick and
 /// then at most once per maintenance interval (defaulting to
 /// [`DEFAULT_MAINTENANCE_INTERVAL`]).
+///
+/// One loop sends one delivery at a time. [`Self::with_destination_loops`]
+/// adds a loop for each destination.
 pub struct DeliveryWorker<S: DeliverySeams> {
     service: DeliveryService<S>,
+    additional_services: Vec<DeliveryService<S>>,
     maintenance_interval: Duration,
 }
 
@@ -1138,8 +1268,50 @@ impl<S: DeliverySeams> DeliveryWorker<S> {
     pub fn new(service: DeliveryService<S>) -> Self {
         Self {
             service,
+            additional_services: Vec::new(),
             maintenance_interval: DEFAULT_MAINTENANCE_INTERVAL,
         }
+    }
+
+    /// Send to each destination from a loop of its own, so one that never
+    /// answers delays only its own deliveries. `destinations` holds the
+    /// compiled deliveries of each.
+    ///
+    /// The first loop keeps all maintenance and the deliveries in `local`,
+    /// which run inside the product. Every delivery that is in neither list
+    /// gets one more loop, because its receiver may be one that never answers.
+    ///
+    /// The loops need the index [`delivery_schema::queue_index_spec`]
+    /// declares: without it, each claim walks past every waiting delivery.
+    ///
+    /// An idle additional loop slows down to one claim per
+    /// [`DESTINATION_IDLE_INTERVAL`], which bounds how long a new delivery
+    /// waits for it. The ids must not contain a comma.
+    #[must_use]
+    pub fn with_destination_loops(mut self, destinations: &[Vec<String>], local: &[String]) -> Self
+    where
+        S: Clone,
+    {
+        if destinations.is_empty() {
+            return self;
+        }
+        let named: Vec<String> = destinations
+            .iter()
+            .flatten()
+            .chain(local)
+            .cloned()
+            .collect();
+        debug_assert!(named.iter().all(|id| !id.contains(',')));
+        self.additional_services = destinations
+            .iter()
+            .map(|ids| ClaimScope::Deliveries(ids.clone()))
+            .chain([ClaimScope::OtherThan(named)])
+            .map(|scope| self.service.claiming(scope))
+            .collect();
+        self.service = self
+            .service
+            .claiming(ClaimScope::Deliveries(local.to_vec()));
+        self
     }
 
     /// Override the minimum interval between lapsed-lease recovery and
@@ -1159,26 +1331,50 @@ impl<S: DeliverySeams> DeliveryWorker<S> {
 
     /// Run until the shutdown watch closes or carries `true`.
     pub async fn run(self, shutdown: watch::Receiver<bool>) {
-        let service = self.service;
-        let maintenance = MaintenanceCadence::new(self.maintenance_interval);
-        run_poll_loop(
-            shutdown,
-            maintenance,
-            |mode| service.deliver_once_with_maintenance(mode),
-            || service.seams().iteration_succeeded(),
-            || {
-                service
-                    .seams()
-                    .operational_event(DeliveryOperationalEvent::IterationFailed);
-            },
-        )
-        .await;
+        let cadence = MaintenanceCadence::new(self.maintenance_interval);
+        // A panic in one loop ends them all with this task, so the product's
+        // supervisor sees it.
+        let additional = self
+            .additional_services
+            .iter()
+            .map(|service| run_service(service, shutdown.clone(), None, DESTINATION_IDLE_INTERVAL));
+        tokio::join!(
+            run_service(
+                &self.service,
+                shutdown.clone(),
+                Some(cadence),
+                WORKER_POLL_INTERVAL
+            ),
+            futures::future::join_all(additional),
+        );
     }
+}
+
+async fn run_service<S: DeliverySeams>(
+    service: &DeliveryService<S>,
+    shutdown: watch::Receiver<bool>,
+    maintenance: Option<MaintenanceCadence>,
+    longest_pause: Duration,
+) {
+    run_poll_loop(
+        shutdown,
+        maintenance,
+        longest_pause,
+        |mode| service.deliver_once_with_maintenance(mode),
+        || service.seams().iteration_succeeded(),
+        || {
+            service
+                .seams()
+                .operational_event(DeliveryOperationalEvent::IterationFailed);
+        },
+    )
+    .await;
 }
 
 async fn run_poll_loop<F, Fut>(
     mut shutdown: watch::Receiver<bool>,
-    maintenance: MaintenanceCadence,
+    maintenance: impl Into<Option<MaintenanceCadence>>,
+    longest_pause: Duration,
     mut deliver_once: F,
     mut on_success: impl FnMut(),
     mut on_failure: impl FnMut(),
@@ -1186,11 +1382,16 @@ async fn run_poll_loop<F, Fut>(
     F: FnMut(ClaimMaintenance) -> Fut,
     Fut: std::future::Future<Output = Result<DeliveryOutcome, DeliveryError>>,
 {
+    let maintenance = maintenance.into();
+    let mut pause = WORKER_POLL_INTERVAL;
     loop {
         if *shutdown.borrow() {
             return;
         }
-        let should_sleep = match deliver_once(maintenance.next_claim()).await {
+        let mode = maintenance
+            .as_ref()
+            .map_or(ClaimMaintenance::Skip, MaintenanceCadence::next_claim);
+        let should_sleep = match deliver_once(mode).await {
             Ok(outcome) => {
                 on_success();
                 outcome == DeliveryOutcome::Idle
@@ -1207,8 +1408,11 @@ async fn run_poll_loop<F, Fut>(
                         return;
                     }
                 }
-                () = tokio::time::sleep(WORKER_POLL_INTERVAL) => {}
+                () = tokio::time::sleep(pause) => {}
             }
+            pause = (pause * 2).min(longest_pause);
+        } else {
+            pause = WORKER_POLL_INTERVAL;
         }
     }
 }
@@ -1641,6 +1845,9 @@ pub struct DeliveryStatus {
     /// its attempts and continues once its captured recipient is active
     /// again; it still expires with its payload and can be discarded.
     pub blocked_reason: Option<DeliveryFailureReason>,
+    /// Why the last attempt of a delivery that waits for its next one failed,
+    /// when the product keeps it.
+    pub last_failure_reason: Option<DeliveryFailureReason>,
     pub binding_active: bool,
     pub discard_eligible: bool,
     /// The same captured permission, product policy, payload and binding
@@ -1982,6 +2189,9 @@ pub(super) fn bounded_text(
     Ok(value)
 }
 
+/// The attempt counts a captured delivery may carry.
+const DELIVERY_ATTEMPTS: std::ops::RangeInclusive<i16> = 1..=crate::MAX_DELIVERY_ATTEMPTS as i16;
+
 pub(super) fn validate_captured_policy(
     deployed_attempt_timeout_ms: i64,
     deployed_maximum_attempts: i16,
@@ -1990,7 +2200,7 @@ pub(super) fn validate_captured_policy(
     let expected_delays = usize::try_from(deployed_maximum_attempts.saturating_sub(1))
         .map_err(|_| DeliveryError::Unavailable)?;
     if !(100..=10_000).contains(&deployed_attempt_timeout_ms)
-        || !(1..=20).contains(&deployed_maximum_attempts)
+        || !DELIVERY_ATTEMPTS.contains(&deployed_maximum_attempts)
         || retry_delays_ms.len() < expected_delays
         || retry_delays_ms
             .iter()
@@ -2420,7 +2630,8 @@ pub(super) mod tests {
         assert!(validate_captured_policy(99, 1, &[]).is_err());
         assert!(validate_captured_policy(10_001, 1, &[]).is_err());
         assert!(validate_captured_policy(100, 0, &[]).is_err());
-        assert!(validate_captured_policy(100, 21, &[]).is_err());
+        assert!(validate_captured_policy(100, 100, &[3_600_000; 99]).is_ok());
+        assert!(validate_captured_policy(100, 101, &[3_600_000; 100]).is_err());
         assert!(
             validate_captured_policy(100, 2, &[99]).is_err(),
             "a delay below the floor is refused"
@@ -2555,6 +2766,7 @@ pub(super) mod tests {
         run_poll_loop(
             shutdown_rx,
             MaintenanceCadence::new(DEFAULT_MAINTENANCE_INTERVAL),
+            WORKER_POLL_INTERVAL,
             |_maintenance| {
                 let outcome = outcomes_ref
                     .lock()
@@ -2609,6 +2821,7 @@ pub(super) mod tests {
         run_poll_loop(
             shutdown_rx,
             MaintenanceCadence::new(maintenance_interval),
+            WORKER_POLL_INTERVAL,
             move |mode| {
                 recorded_ref.lock().expect("recorded lock").push(mode);
                 let mut queue = outcomes_ref.lock().expect("outcomes lock");
@@ -2697,6 +2910,7 @@ pub(super) mod tests {
             let handle = tokio::spawn(run_poll_loop(
                 shutdown_rx,
                 MaintenanceCadence::new(DEFAULT_MAINTENANCE_INTERVAL),
+                WORKER_POLL_INTERVAL,
                 move |_maintenance| {
                     let index = calls_ref.fetch_add(1, Ordering::SeqCst);
                     let second = Arc::clone(&second_ref);
@@ -2730,6 +2944,49 @@ pub(super) mod tests {
             handle.await.expect("worker loop joins");
         }
     }
+
+    #[tokio::test]
+    async fn an_idle_loop_slows_down_to_its_longest_pause_and_work_wakes_it_up() {
+        let outcomes = [
+            DeliveryOutcome::Idle,
+            DeliveryOutcome::Idle,
+            DeliveryOutcome::Idle,
+            DeliveryOutcome::Delivered,
+            DeliveryOutcome::Idle,
+            DeliveryOutcome::Idle,
+        ];
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let (stop, stopped) = watch::channel(false);
+        let seen = Arc::clone(&calls);
+        run_poll_loop(
+            stopped,
+            None,
+            WORKER_POLL_INTERVAL * 3,
+            move |mode| {
+                assert_eq!(mode, ClaimMaintenance::Skip);
+                let mut calls = seen.lock().expect("calls lock");
+                calls.push(Instant::now());
+                let outcome = outcomes[calls.len() - 1];
+                if calls.len() == outcomes.len() {
+                    stop.send(true).expect("the loop listens");
+                }
+                async move { Ok(outcome) }
+            },
+            || {},
+            || {},
+        )
+        .await;
+
+        let calls = calls.lock().expect("calls lock");
+        let pauses: Vec<Duration> = calls.windows(2).map(|pair| pair[1] - pair[0]).collect();
+        // Doubling, then the limit, then no pause after work, then the start
+        // again. A loaded host may only lengthen a pause.
+        for (pause, multiple) in pauses.iter().zip([1, 2, 3, 0, 1]) {
+            assert!(*pause >= WORKER_POLL_INTERVAL * multiple, "{pauses:?}");
+        }
+        assert!(pauses[3] < WORKER_POLL_INTERVAL, "{pauses:?}");
+    }
+
     #[test]
     fn default_proposal_replay_policy_preserves_existing_product_behavior() {
         let seams = RefusingSeams {
@@ -3476,6 +3733,127 @@ pub(super) mod tests {
         .expect("insert the delivery row");
         transaction.commit().await.expect("commit the delivery");
         client
+    }
+
+    /// A claim reads a few pages however many deliveries wait for others. The
+    /// pages do not depend on the load of the machine, as a time would. The
+    /// statistics know only the backlog, which is the hardest case for the plan.
+    #[tokio::test]
+    #[ignore = "requires a local PostgreSQL test database named by HOOKS_TEST_DATABASE_URL"]
+    async fn a_claim_reads_no_page_of_another_receivers_backlog() {
+        const SILENT_DELIVERY_ID: &str = "events.permit.silent.webhook";
+        const READER: &str = "hooks_claim_pages";
+        let url = std::env::var("HOOKS_TEST_DATABASE_URL")
+            .expect("HOOKS_TEST_DATABASE_URL is required for the real PostgreSQL test");
+        let schema = "hooks_delivery_claim_pages_test";
+        let client = stored_delivery(&url, schema).await;
+        client
+            .batch_execute(&delivery_schema::queue_index_spec(schema).statement)
+            .await
+            .expect("add the queue index");
+        client
+            .batch_execute(&delivery_schema::render(
+                schema,
+                &format!(
+                    "ALTER TABLE {{schema}}.registry_outbox SET (autovacuum_enabled = false);
+                     ALTER TABLE {{schema}}.registry_webhook_deliveries
+                       SET (autovacuum_enabled = false);
+                     ALTER TABLE {{schema}}.registry_webhook_delivery_state
+                       SET (autovacuum_enabled = false);
+                     CREATE TEMP TABLE copied AS
+                     SELECT number, gen_random_uuid() AS event_id
+                       FROM generate_series(1, 60000) AS number;
+                     INSERT INTO {{schema}}.registry_outbox
+                         (event_id, event_type, trigger, entity_id, record_reference,
+                          record_revision, package_revision, schema_fingerprint, payload,
+                          payload_expires_at, created_at)
+                     SELECT copied.event_id, event_type, trigger, entity_id, record_reference,
+                            record_revision, package_revision, schema_fingerprint, payload,
+                            payload_expires_at, created_at
+                       FROM {{schema}}.registry_outbox, copied;
+                     INSERT INTO {{schema}}.registry_webhook_deliveries
+                     SELECT (jsonb_populate_record(saved, jsonb_build_object(
+                                 'event_id', copied.event_id,
+                                 'compiled_delivery_id', '{SILENT_DELIVERY_ID}'))).*
+                       FROM {{schema}}.registry_webhook_deliveries AS saved, copied;
+                     INSERT INTO {{schema}}.registry_webhook_delivery_state
+                         (event_id, compiled_delivery_id, generation, state, attempt,
+                          next_attempt_at)
+                     SELECT event_id, '{SILENT_DELIVERY_ID}', 1, 'pending', 1,
+                            transaction_timestamp() - number * interval '1 millisecond'
+                       FROM copied;
+                     ANALYZE {{schema}}.registry_outbox;
+                     ANALYZE {{schema}}.registry_webhook_deliveries;
+                     ANALYZE {{schema}}.registry_webhook_delivery_state;"
+                ),
+            ))
+            .await
+            .expect("leave a backlog for the silent receiver");
+        let separator = if url.contains('?') { '&' } else { '?' };
+        let service = DeliveryService::new(
+            RealDbSeams {
+                budgets: Arc::default(),
+                url: format!("{url}{separator}application_name={READER}"),
+                handler_digest: STORED_HANDLER_DIGEST.to_owned(),
+                audit: Arc::new(Mutex::new(Vec::new())),
+                successes: Arc::default(),
+            },
+            DeliveryConfig {
+                schema: schema.to_owned(),
+                delivery_source: STORED_SOURCE.to_owned(),
+            },
+        );
+        let pages = || async {
+            // A session reports what it read when it ends.
+            while client
+                .query_one(
+                    "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE application_name = $1)",
+                    &[&READER],
+                )
+                .await
+                .expect("look for open sessions")
+                .get::<_, bool>(0)
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            client
+                .query_one(
+                    "SELECT sum(heap_blks_read + heap_blks_hit
+                                + coalesce(idx_blks_read + idx_blks_hit, 0))::bigint
+                       FROM pg_statio_user_tables WHERE schemaname = $1",
+                    &[&schema],
+                )
+                .await
+                .expect("read the page counts")
+                .get::<_, i64>(0)
+        };
+        // Report this session's own writes before the first count.
+        client
+            .batch_execute("SELECT pg_stat_force_next_flush()")
+            .await
+            .expect("flush the writes of the fixture");
+        for scope in [
+            ClaimScope::Deliveries(vec![STORED_DELIVERY_ID.to_owned()]),
+            ClaimScope::OtherThan(vec![
+                STORED_DELIVERY_ID.to_owned(),
+                SILENT_DELIVERY_ID.to_owned(),
+            ]),
+        ] {
+            let claiming = service.claiming(scope);
+            for _ in 0..3 {
+                let before = pages().await;
+                claiming
+                    .deliver_once_with_maintenance(ClaimMaintenance::Skip)
+                    .await
+                    .expect("the claim is answered");
+                let read = pages().await - before;
+                assert!(read < 300, "one claim read {read} pages");
+            }
+        }
+        client
+            .batch_execute(&format!("DROP SCHEMA {schema} CASCADE;"))
+            .await
+            .expect("drop the test schema");
     }
 
     #[tokio::test]

@@ -93,6 +93,13 @@ pub trait DeliverySeams: Send + Sync + 'static {
         true
     }
 
+    /// Whether a delivery that waits for its next attempt keeps the reason
+    /// its last one failed. A product with long retries turns this on, so an
+    /// operator learns the cause before the delivery is dead-lettered.
+    fn keeps_last_failure_reason(&self) -> bool {
+        false
+    }
+
     /// Apply one accepted proposal and report what became of it.
     ///
     /// This is the seam a proposal crosses from the library's delivery

@@ -2,6 +2,10 @@
 
 //! The bounded exponential retry schedule every product's delivery uses.
 
+/// The most attempts the delivery schema stores for one event. A product may
+/// allow fewer.
+pub const MAX_DELIVERY_ATTEMPTS: u8 = 100;
+
 /// The delays, in milliseconds, between consecutive attempts of one delivery:
 /// `initial_ms`, then each delay multiplied by `multiplier` and capped at
 /// `maximum_ms`. One delay sits between each pair of attempts, so the
