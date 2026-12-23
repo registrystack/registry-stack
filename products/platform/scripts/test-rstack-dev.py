@@ -202,7 +202,8 @@ def inventory(pg, env):
     roles = psql(
         pg,
         env,
-        "SELECT rolname FROM pg_roles WHERE rolname LIKE 'rstack%' OR rolname LIKE 'breg_bbox_%';",
+        """SELECT rolname FROM pg_roles WHERE rolname LIKE 'rstack%'
+        OR rolname LIKE 'breg_bbox_%' OR rolname LIKE 'breg_p_%';""",
     )
     return set(databases.splitlines()), set(roles.splitlines())
 
