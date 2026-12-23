@@ -691,9 +691,9 @@ jobs:
                 "${{ needs.validate.outputs.source_sha }}" \
                 "${{ needs.validate.outputs.version }}" \
                 "${metadata}"
-            if [[ "${name}" == registry-service-runtime ]]; then
-              binary_sha256="$(awk '$2 == "registry-service-runtime" {print $1}' dist/image-bin/SHA256SUMS)"
-              python3 release/scripts/verify-service-runtime-image.py \
+            if [[ "${name}" == registry-service-runtime || "${name}" == registry-compact ]]; then
+              binary_sha256="$(awk -v name="${name}" '$2 == name {print $1}' dist/image-bin/SHA256SUMS)"
+              python3 release/scripts/verify-service-runtime-image.py --name "${name}" \
                 --layout "${layout}" --metadata "${metadata}" \
                 --revision "${{ needs.validate.outputs.source_sha }}" \
                 --version "${{ needs.validate.outputs.version }}" \

@@ -663,8 +663,13 @@ class CandidateWorkflowStructureTest(unittest.TestCase):
             document, "build-canonical", "Build private candidate image layouts once"
         )
         self.assertIn("dist/image-bin/SHA256SUMS", build)
-        verify = build.split("release/scripts/verify-service-runtime-image.py", 1)[1]
+        guard, verify = build.split("release/scripts/verify-service-runtime-image.py", 1)
+        self.assertIn(
+            'if [[ "${name}" == registry-service-runtime || "${name}" == registry-compact ]]',
+            guard,
+        )
         for arg in (
+            '--name "${name}"',
             '--layout "${layout}"',
             '--metadata "${metadata}"',
             '--revision "${{ needs.validate.outputs.source_sha }}"',
