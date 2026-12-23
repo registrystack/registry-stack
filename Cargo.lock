@@ -6385,6 +6385,7 @@ dependencies = [
  "registry-evidence-authoring",
  "registry-messaging",
  "registry-platform-audit",
+ "registry-platform-buildinfo",
  "registry-platform-config",
  "registry-platform-httpsec",
  "registry-platform-yaml",

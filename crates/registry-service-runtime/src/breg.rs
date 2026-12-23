@@ -53,6 +53,9 @@ pub(super) async fn serve(path: &Path, declared: DeclaredPosture) -> Result<(), 
     for advisory in prepared.postgres_advisories() {
         OperationalEvent::PostgresBaselineAdvisory(advisory.clone()).emit();
     }
+    if !prepared.blocked_hook_deliveries().is_empty() {
+        OperationalEvent::HookDeliveriesBlocked.emit();
+    }
     startup::serve(prepared).await.map_err(stopped)
 }
 
