@@ -39,6 +39,7 @@ SERVICE_RUNTIME = RECIPE / "coordinator" / "compose.service-runtime.yaml"
 IMAGE_ID = "sha256:" + "d" * 64
 REVIEWED_NOTICE = RECIPE / "reviewed-notice" / "compose.yaml"
 NOTICE_RUNTIME = RECIPE / "reviewed-notice" / "compose.service-runtime.yaml"
+NOTICE_COMPACT = RECIPE / "reviewed-notice" / "compose.compact.yaml"
 NOTICE_PRODUCTS = ("breg", "casework", "coordinator", "messaging")
 REVIEWED_SOURCE = RECIPE / "reviewed-source" / "compose.yaml"
 BROWSER_EDGE = RECIPE / "tests" / "browser-edge.compose.yaml"
@@ -100,7 +101,7 @@ INBOUND = {"breg": BASE_INBOUND, "breg claim": BASE_INBOUND,
            "breg candidate": BASE_INBOUND, "casework candidate": CASEWORK_INBOUND,
            "coordinator candidate": BASE_INBOUND, "reviewed-notice": DESK_INBOUND,
            "reviewed-notice runtime": DESK_INBOUND, "reviewed-notice candidate": DESK_INBOUND,
-           "reviewed-source": DESK_INBOUND,
+           "reviewed-notice compact": DESK_INBOUND, "reviewed-source": DESK_INBOUND,
            "reviewed-source candidate": DESK_INBOUND}
 
 # The yaml package the recipe's Node scripts read. The reference-host CI job
@@ -167,6 +168,9 @@ COMPOSITIONS = {
     "reviewed-notice runtime": Composition(("run-reviewed-notice.sh", None, False),
                                            (BASE, LOCAL, CASEWORK, REVIEWED_NOTICE, NOTICE_RUNTIME),
                                            GENERATED_RELAY, {"desk": {DESK}}, GENERATED_UPSTREAMS, INTAKE_CLIENT),
+    "reviewed-notice compact": Composition(("run-reviewed-notice.sh", None, False),
+                                           (BASE, LOCAL, CASEWORK, REVIEWED_NOTICE, NOTICE_COMPACT),
+                                           GENERATED_RELAY, {"desk": {DESK}}, GENERATED_UPSTREAMS, INTAKE_CLIENT),
     "reviewed-notice candidate": Composition(("run-reviewed-notice.sh", None, True),
                                              (BASE, CANDIDATE_HOST, CASEWORK, CANDIDATE_CASEWORK, REVIEWED_NOTICE,
                                               CANDIDATE_WORKFLOW),
@@ -180,7 +184,7 @@ COMPOSITIONS = {
 }
 
 
-def runner_files(script, profile, candidate, claim, *, scratch="/scratch", config="/reference/config", runtime=False):
+def runner_files(script, profile, candidate, claim, *, scratch="/scratch", config="/reference/config", image=None):
     """The files a runner's own compose_files block lists, in its order.
 
     The block runs from the top-level statement that first sets compose_files
@@ -199,8 +203,8 @@ def runner_files(script, profile, candidate, claim, *, scratch="/scratch", confi
     env = {"PATH": "/nonexistent", "recipe": str(RECIPE), "repo": str(REPO), "profile": profile or "",
            "candidate": "true" if candidate else "false", "claim": "true" if claim else "false",
            "scratch": str(scratch), "REFERENCE_CONFIG": str(config)}
-    if runtime:
-        env["REFERENCE_SERVICE_RUNTIME_IMAGE"] = IMAGE_ID
+    if image:
+        env[image] = IMAGE_ID
     listed = subprocess.run([BASH, "-euo", "pipefail", "-c", program], env=env, capture_output=True,
                             text=True)
     if listed.returncode:
@@ -368,34 +372,55 @@ bash() { printf '%s\n' "$REFERENCE_SERVICE_RUNTIME_IMAGE" "$@" >"$RUNNER_TEMP/pr
 
     def test_workflow_rejects_mutable_or_unverified_images_and_candidate_overrides(self):
         runner = RECIPE / "tests/run-reviewed-notice.sh"
-        self.assertEqual(runner_files(runner.read_text(), None, False, False, runtime=True),
-                         COMPOSITIONS["reviewed-notice runtime"].files)
+        for variable, name, composition in (
+            ("REFERENCE_SERVICE_RUNTIME_IMAGE", "service runtime image", "reviewed-notice runtime"),
+            ("REFERENCE_COMPACT_IMAGE", "compact image", "reviewed-notice compact"),
+        ):
+            with self.subTest(variable=variable):
+                self.assertEqual(runner_files(runner.read_text(), None, False, False, image=variable),
+                                 COMPOSITIONS[composition].files)
+                self.assert_image_pins(runner, variable, name)
+
+    def test_workflow_refuses_both_shared_images_at_once(self):
         with tempfile.TemporaryDirectory() as stage:
-            for pin, reason in (("local:latest", "service runtime image"), ("", "service runtime image"),
-                                ("sha256:" + "f" * 64, "service runtime image"), (IMAGE_ID, "Missing executable"),
+            result = subprocess.run([BASH, str(RECIPE / "tests/run-reviewed-notice.sh"), stage, "/yaml", stage + "/receipt"],
+                                    env=dict(os.environ, REFERENCE_SERVICE_RUNTIME_IMAGE=IMAGE_ID,
+                                             REFERENCE_COMPACT_IMAGE=IMAGE_ID), capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("either", result.stderr)
+
+    def assert_image_pins(self, runner, variable, name):
+        with tempfile.TemporaryDirectory() as stage:
+            for pin, reason in (("local:latest", name), ("", name),
+                                ("sha256:" + "f" * 64, name), (IMAGE_ID, "Missing executable"),
                                 ("registry.invalid/runtime@" + IMAGE_ID, "Missing executable"),
                                 ("--candidate", "local")):
                 args = ["--candidate", stage] if pin == "--candidate" else [stage, "/yaml"]
                 result = subprocess.run([
                     BASH, "-c", 'docker() { printf "%s\\n" "$INSPECT"; }; source "$@"', "test",
                     str(runner), *args, stage + "/receipt",
-                ], env=dict(os.environ, REFERENCE_SERVICE_RUNTIME_IMAGE=pin, INSPECT=json.dumps([{
+                ], env=dict(os.environ, **{variable: pin}, INSPECT=json.dumps([{
                     "Id": IMAGE_ID, "RepoDigests": ["registry.invalid/runtime@" + IMAGE_ID], "Os": "linux",
                 }])), capture_output=True, text=True)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(reason, result.stderr)
 
     def test_workflow_rollback_requires_the_local_image_and_every_native_server(self):
+        for shared in ("SERVICE_RUNTIME", "COMPACT"):
+            with self.subTest(shared=shared):
+                self.assert_rollback_inputs(f"REFERENCE_{shared}_ROLLBACK", f"REFERENCE_{shared}_IMAGE")
+
+    def assert_rollback_inputs(self, rollback, variable):
         runner = (RECIPE / "tests/run-reviewed-notice.sh").read_text().split("recipe=$(", 1)[0]
         with tempfile.TemporaryDirectory() as stage:
             for name in ("rstack", "registry-session", *(name + "ctl" for name in NOTICE_PRODUCTS)):
                 (Path(stage) / name).touch(mode=0o700)
             def select(option, image=None, candidate=False):
-                env = dict(os.environ, REFERENCE_SERVICE_RUNTIME_ROLLBACK=option,
+                env = dict(os.environ, **{rollback: option},
                            INSPECT=json.dumps([{"Id": IMAGE_ID, "Os": "linux"}]))
-                env.pop("REFERENCE_SERVICE_RUNTIME_IMAGE", None)
+                env.pop(variable, None)
                 if image:
-                    env["REFERENCE_SERVICE_RUNTIME_IMAGE"] = image
+                    env[variable] = image
                 args = ["--candidate", stage] if candidate else [stage, "/yaml"]
                 return subprocess.run([BASH, "-c", 'docker() { echo "$INSPECT"; }\n' + runner, "test",
                                        *args, stage + "/receipt"], env=env, capture_output=True, text=True)
@@ -412,6 +437,12 @@ bash() { printf '%s\n' "$REFERENCE_SERVICE_RUNTIME_IMAGE" "$@" >"$RUNNER_TEMP/pr
             self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_workflow_checks_all_four_runtime_images_before_the_journey_and_after_restore(self):
+        self.assert_image_checks("REFERENCE_SERVICE_RUNTIME_IMAGE", NOTICE_PRODUCTS, "service_runtime")
+
+    def test_workflow_checks_the_compact_image_before_the_journey_and_after_restore(self):
+        self.assert_image_checks("REFERENCE_COMPACT_IMAGE", ("compact",), "compact")
+
+    def assert_image_checks(self, variable, containers, key):
         runner = (RECIPE / "tests/run-reviewed-notice.sh").read_text()
         start = runner.index("check_runtime_images() {")
         restored = runner.index("check_runtime_images\n", runner.index("backup-restore.sh"))
@@ -431,20 +462,21 @@ refuse() { printf '%s\n' "$1" >&2; exit 1; }
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch)
             (root / "journey.json").write_text('{"runId":"one"}')
-            for wrong in (*NOTICE_PRODUCTS, ""):
+            for wrong in (*containers, ""):
                 (root / "inspected").write_text("")
                 result = subprocess.run([BASH, "-c", prelude + tail], capture_output=True, text=True,
                                         env=dict(os.environ, scratch=scratch, wrong=wrong, runtime_id=IMAGE_ID,
-                                                 REFERENCE_SERVICE_RUNTIME_IMAGE=IMAGE_ID))
+                                                 **{variable: IMAGE_ID}))
                 if wrong:
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn(wrong, result.stderr)
                     self.assertFalse((root / "proof").exists())
                     continue
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual((root / "inspected").read_text().splitlines(), list(NOTICE_PRODUCTS) * 2)
+                self.assertEqual((root / "inspected").read_text().splitlines(), list(containers) * 2)
                 receipt = json.loads((root / "proof").read_text())
-                self.assertEqual(receipt["service_runtime"], {"image_id": IMAGE_ID, "products": list(NOTICE_PRODUCTS)})
+                self.assertEqual(receipt[key], {"image_id": IMAGE_ID, "products": list(NOTICE_PRODUCTS)})
+                self.assertEqual({"service_runtime", "compact"} & set(receipt), {key})
                 self.assertEqual(receipt["journey"], {"runId": "one"})
             # The native runner still produces the original receipt without inspecting runtime images.
             (root / "inspected").write_text("")
@@ -458,10 +490,11 @@ refuse() { printf '%s\n' "$1" >&2; exit 1; }
     def test_workflow_restore_keeps_operator_supplied_images(self):
         script = (RECIPE / "tests/backup-restore.sh").read_text()
         fragment = script[script.index("if [[ ${REFERENCE_SERVICE_RUNTIME_IMAGE+x}"):script.index('[[ -z "$(docker volume ls')]
-        result = subprocess.run([BASH, "-euc", 'compose=(echo)\n' + fragment], capture_output=True, text=True,
-                                env=dict(os.environ, REFERENCE_SERVICE_RUNTIME_IMAGE=IMAGE_ID))
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.strip(), "--profile setup down --volumes --remove-orphans")
+        for variable in ("REFERENCE_SERVICE_RUNTIME_IMAGE", "REFERENCE_COMPACT_IMAGE"):
+            result = subprocess.run([BASH, "-euc", 'compose=(echo)\n' + fragment], capture_output=True, text=True,
+                                    env=dict(os.environ, **{variable: IMAGE_ID}))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), "--profile setup down --volumes --remove-orphans")
 
     def test_receipt_requires_a_measured_functions_restart_and_unchanged_peers(self):
         script = (RECIPE / "tests/run-reference.sh").read_text()
@@ -574,6 +607,8 @@ class FunctionHostNetwork(unittest.TestCase):
         if SERVICE_RUNTIME in files or NOTICE_RUNTIME in files:
             env.update(REFERENCE_SERVICE_RUNTIME_IMAGE=IMAGE_ID, REGISTRY_FUNCTIONS_DECLARATION_SHA256="e" * 64,
                        REGISTRY_FUNCTIONS_MANIFEST_SHA256="f" * 64)
+        if NOTICE_COMPACT in files:
+            env["REFERENCE_COMPACT_IMAGE"] = IMAGE_ID
         env.update(settings or {})
         args = [arg for path in files for arg in ("-f", str(path))]
         rendered = subprocess.run(
@@ -747,8 +782,12 @@ class FunctionHostNetwork(unittest.TestCase):
             expected += (Path("/scratch/timed-session.compose.yaml"),)
             if not composition.claim:
                 expected += (Path("/reference/config/connections.compose.json"),)
-        runtime = SERVICE_RUNTIME in expected or NOTICE_RUNTIME in expected
-        self.assertEqual(runner_files(script, profile, candidate, composition.claim, runtime=runtime), expected)
+        image = None
+        if SERVICE_RUNTIME in expected or NOTICE_RUNTIME in expected:
+            image = "REFERENCE_SERVICE_RUNTIME_IMAGE"
+        elif NOTICE_COMPACT in expected:
+            image = "REFERENCE_COMPACT_IMAGE"
+        self.assertEqual(runner_files(script, profile, candidate, composition.claim, image=image), expected)
 
     def test_service_runtime_changes_only_the_two_servers_and_pins_the_independent_host(self):
         expected = copy.deepcopy(self.rendered["coordinator"])

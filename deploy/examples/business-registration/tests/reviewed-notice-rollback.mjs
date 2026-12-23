@@ -1,4 +1,4 @@
-// Local proof only. Change the four serving processes without replacing state or running administration.
+// Local proof only. Change the serving containers without replacing state or running administration.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { setTimeout as pause } from 'node:timers/promises'
@@ -7,7 +7,16 @@ import { referenceHost } from './reference-browser.mjs'
 import { holdsToken } from './tokens.mjs'
 
 const products = ['breg', 'casework', 'coordinator', 'messaging']
-const overlay = fileURLToPath(new URL('../reviewed-notice/compose.service-runtime.yaml', import.meta.url))
+const layouts = {
+  'service runtime': {
+    image: 'REFERENCE_SERVICE_RUNTIME_IMAGE', overlay: 'compose.service-runtime.yaml',
+    services: products, path: '/usr/local/bin/registry-service-runtime',
+  },
+  compact: {
+    image: 'REFERENCE_COMPACT_IMAGE', overlay: 'compose.compact.yaml',
+    services: ['compact'], path: '/usr/local/bin/registry-compact',
+  },
+}
 
 function inspect(id, field) {
   const result = spawnSync('docker', ['inspect', '--format', field, id], { encoding: 'utf8' })
@@ -31,38 +40,49 @@ function checkStoppedLogs(container, product) {
 }
 
 export function retainedReview({ config, appPort, issuerPort, composeArgs, compose, inProducts, checkGateway }) {
-  assert.ok(process.env.REFERENCE_SERVICE_RUNTIME_IMAGE, 'The rollback proof needs the local service runtime image.')
+  const layout = Object.values(layouts).find(item => process.env[item.image])
+  assert.ok(layout, 'The rollback proof needs a local shared image.')
+  const overlay = fileURLToPath(new URL('../reviewed-notice/' + layout.overlay, import.meta.url))
   assert.deepEqual(composeArgs.slice(-2), ['--file', overlay], 'The shared image overlay must be last.')
   const native = referenceHost({ config, appPort, issuerPort, composeArgs: composeArgs.slice(0, -2) }).compose
-  const id = service => {
-    const value = compose('ps', '-q', service).trim()
+  const id = (service, layer = compose) => {
+    const value = layer('ps', '-q', service).trim()
     assert.match(value, /^[a-f0-9]{12,64}$/, 'Expected one running ' + service + ' container.')
     return value
   }
   const peers = () => ['postgres', 'session', 'upstreams', 'mail-relay'].map(service =>
     inspect(id(service), '{{.Id}} {{.State.StartedAt}}'))
   const originalPeers = peers()
-  const originalImage = inspect(id('breg'), '{{.Image}}')
+  const originalImage = inspect(id(layout.services[0]), '{{.Image}}')
   assert.match(originalImage, /^sha256:[0-9a-f]{64}$/)
 
   return async direction => {
     const started = performance.now()
-    const previous = products.map(id)
-    compose('stop', '--timeout', '35', 'gateway')
-    compose('stop', '--timeout', '35', 'coordinator')
-    compose('stop', '--timeout', '35', 'breg', 'casework', 'messaging')
+    const [before, target, after] = direction === 'native'
+      ? [layout.services, native, products] : [products, compose, layout.services]
+    // Only the native layout names products the shared container replaced.
+    const source = before === layout.services ? compose : native
+    const previous = before.map(service => id(service, source))
+    source('stop', '--timeout', '35', 'gateway')
+    if (before.includes('compact')) {
+      // The overlay's own stop period covers the shared process's drain.
+      source('stop', 'compact')
+    } else {
+      source('stop', '--timeout', '35', 'coordinator')
+      source('stop', '--timeout', '35', 'breg', 'casework', 'messaging')
+    }
     for (const [index, container] of previous.entries()) {
       assert.equal(inspect(container, '{{.State.Status}} {{.State.ExitCode}}'), 'exited 0',
-        products[index] + ' did not drain cleanly.')
-      checkStoppedLogs(container, products[index])
+        before[index] + ' did not drain cleanly.')
+      checkStoppedLogs(container, before[index])
     }
-    const target = direction === 'native' ? native : compose
-    target('up', '--detach', '--no-deps', '--pull', 'never', '--wait', '--wait-timeout', '90', ...products)
-    for (const product of products) {
-      const container = id(product)
+    // Removing the services the target layout does not have leaves no second
+    // owner of a product's database and audit file to start later.
+    target('up', '--detach', '--no-deps', '--remove-orphans', '--pull', 'never', '--wait', '--wait-timeout', '90', ...after)
+    for (const product of after) {
+      const container = id(product, target)
       assert.ok(!previous.includes(container), product + ' was not replaced.')
-      assert.equal(inspect(container, '{{.Path}}'), direction === 'native'
-        ? '/opt/native/' + product : '/usr/local/bin/registry-service-runtime')
+      assert.equal(inspect(container, '{{.Path}}'), direction === 'native' ? '/opt/native/' + product : layout.path)
       assert.equal(inspect(container, '{{.Image}}') === originalImage, direction === 'common')
     }
     // The public gateway stays closed until all four private readiness probes pass.
