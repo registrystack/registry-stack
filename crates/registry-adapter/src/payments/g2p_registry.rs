@@ -103,6 +103,11 @@ impl G2pInstructionView {
             )
     }
 
+    /// Bound to this attempt, with no payment recorded for it yet.
+    pub fn awaits_first_send(&self, attempt: &G2pAttempt) -> bool {
+        self.state == G2pInstructionState::AttemptBound && self.matches_bound(attempt)
+    }
+
     pub fn matches_confirmation(&self, attempt: &G2pAttempt) -> bool {
         let Some(observation) = &attempt.provider_observation else {
             return false;
