@@ -2865,6 +2865,41 @@ async fn real_postgres_a_failed_role_change_activation_keeps_the_serving_runtime
         .collect::<Vec<_>>();
     assert_eq!(applied.len(), 1);
     assert_eq!(applied[0].5, runtime);
+
+    // Once what refused it is gone, the same command finishes the change.
+    let state = "SELECT maintenance_status, active_activation_id::text
+                   FROM registry_internal.registry_state WHERE singleton";
+    let stopped = database.admin.query_one(state, &[]).await.unwrap();
+    assert_eq!(stopped.get::<_, String>(0), "failed");
+    assert_eq!(stopped.get::<_, String>(1), initial.activation_id);
+    database
+        .admin
+        .batch_execute(&format!(
+            "DROP TRIGGER refuse_activation ON {table}; DROP FUNCTION public.refuse_activation()"
+        ))
+        .await
+        .expect("the administrator removes the foreign trigger");
+    let changed = apply_verified_package(ApplyVerifiedPackageRequest::new(
+        &database.migration_config,
+        &package,
+        deployment(),
+        ApplyPrecondition::RoleChange { current: &initial },
+        ApplyRoles::new(&database.migration_role, &database.migration_role),
+        timeouts(),
+        database.activation_audit(),
+    ))
+    .await
+    .expect("running apply again finishes the role change");
+    assert_eq!(changed.package_digest, initial.package_digest);
+    assert_ne!(changed.activation_id, initial.activation_id);
+    let finished = database.admin.query_one(state, &[]).await.unwrap();
+    assert_eq!(finished.get::<_, String>(0), "ready");
+    assert_eq!(finished.get::<_, String>(1), changed.activation_id);
+    assert_eq!(
+        retired_role_privileges(&database, runtime).await,
+        0,
+        "the runtime role it stops serving with holds no grant"
+    );
     database.cleanup().await;
 }
 

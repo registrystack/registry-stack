@@ -226,6 +226,9 @@ async fn build_app(
     (app, pool, compiled, identity, secret_dir)
 }
 
+/// Longer than a test holds a lock that others wait for.
+const LOCK_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// The Record routes of `compiled` as `identity` activated it.
 fn serve(
     database: &TestDatabase,
@@ -255,7 +258,7 @@ fn serve(
         identity.clone(),
         INSTANCE_ID,
         lock_key,
-        Duration::from_secs(2),
+        LOCK_TIMEOUT,
         audit,
     );
     let http_field_encryption = field_encryption.clone();
@@ -1489,6 +1492,131 @@ async fn action_input_today_rules_are_enforced_at_invoke() {
     database.cleanup().await;
 }
 
+/// Two copies of one request are in flight on either side of midnight, and
+/// the rule refuses the later one as a new request. Both reach the receipt
+/// before either has written: the earlier one writes once, and the later one
+/// answers the same or is refused, but never writes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_copies_of_an_action_in_flight_write_once_when_a_today_rule_turns() {
+    let database = TestDatabase::create(8).await;
+    let (app, pool, _, _, _) = build_app(
+        &database,
+        person_project_json(false),
+        "field-rules-pg",
+        false,
+    )
+    .await;
+    let first_day = time::macros::datetime!(2030-01-01 12:00 UTC);
+    let later_day = time::macros::datetime!(2030-02-01 12:00 UTC);
+    let (mut holder, holder_task) = database.connect_migration().await;
+    for round in 0..6 {
+        let key = format!("in-flight-{round}");
+        let held = holder.transaction().await.unwrap();
+        held.batch_execute(
+            "LOCK TABLE registry_internal.registry_idempotency IN ACCESS EXCLUSIVE MODE",
+        )
+        .await
+        .unwrap();
+        let release = async {
+            tokio::time::timeout(LOCK_TIMEOUT / 2, async {
+                loop {
+                    let waiting: i64 = database
+                        .admin
+                        .query_one(
+                            "SELECT count(*) FROM pg_catalog.pg_stat_activity
+                              WHERE datname=current_database() AND wait_event_type='Lock'",
+                            &[],
+                        )
+                        .await
+                        .unwrap()
+                        .get(0);
+                    if waiting >= 2 {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("both copies wait for the receipts");
+            held.commit().await.unwrap();
+        };
+        let (earlier, later) = (
+            schedule_review_on(&app, first_day, &key, "2030-01-15"),
+            schedule_review_on(&app, later_day, &key, "2030-01-15"),
+        );
+        // Each copy starts first in half of the rounds.
+        let (earlier, later) = if round % 2 == 0 {
+            let (earlier, later, ()) = tokio::join!(earlier, later, release);
+            (earlier, later)
+        } else {
+            let (later, earlier, ()) = tokio::join!(later, earlier, release);
+            (earlier, later)
+        };
+        assert_eq!(earlier.status, StatusCode::OK, "{}", earlier.body);
+        if later.status == StatusCode::OK {
+            assert_eq!(later.body, earlier.body);
+        } else {
+            assert_eq!(later.status, StatusCode::UNPROCESSABLE_ENTITY);
+            assert_eq!(later.body["code"], "field.rule-failed", "{}", later.body);
+        }
+        let retry = schedule_review_on(&app, later_day, &key, "2030-01-15").await;
+        assert_eq!(retry.status, StatusCode::OK, "{}", retry.body);
+        assert_eq!(retry.body, earlier.body);
+    }
+    drop(holder);
+    holder_task.abort();
+    assert_eq!(written_by_actions(&database).await, [6, 6, 6]);
+    database.assert_every_audit_request_answered_once();
+    drop(app);
+    drop(pool);
+    database.cleanup().await;
+}
+
+/// Invoke `schedule-review` as a request received at `now`.
+async fn schedule_review_on(
+    app: &axum::Router,
+    now: time::OffsetDateTime,
+    key: &str,
+    effective: &str,
+) -> Resp {
+    let mut request = Request::builder()
+        .method(Method::POST)
+        .uri("/v1/actions/schedule-review")
+        .header("content-type", "application/json")
+        .header("idempotency-key", key)
+        .body(Body::from(
+            serde_json::to_vec(
+                &json!({"input": {"jurisdiction": "zone-a", "effectiveDate": effective}}),
+            )
+            .unwrap(),
+        ))
+        .expect("request builds");
+    let correlation = RequestCorrelation::from_headers(request.headers());
+    request
+        .extensions_mut()
+        .insert(correlation.with_request_instant(now));
+    request
+        .extensions_mut()
+        .insert(claims_with_scopes("zone-a", &["records:write"]));
+    let mut app = app.clone();
+    read_resp(app.call(request).await.expect("router responds")).await
+}
+
+/// The Record revisions, receipts and immediate Action applications written.
+async fn written_by_actions(database: &TestDatabase) -> [i64; 3] {
+    let row = database
+        .admin
+        .query_one(
+            "SELECT (SELECT count(*) FROM registry_internal.registry_revisions),
+                    (SELECT count(*) FROM registry_internal.registry_idempotency),
+                    (SELECT count(*) FROM registry_internal.registry_immediate_action_applications)",
+            &[],
+        )
+        .await
+        .unwrap();
+    std::array::from_fn(|column| row.get(column))
+}
+
 /// The reply was lost and the caller asks again on a later day, when the rule
 /// would refuse the same input as a new request.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1503,29 +1631,7 @@ async fn an_action_that_took_effect_answers_its_retry_when_a_today_rule_has_turn
     .await;
     let first_day = time::macros::datetime!(2030-01-01 12:00 UTC);
     let later_day = time::macros::datetime!(2030-02-01 12:00 UTC);
-    let invoke = async |now: time::OffsetDateTime, key: &str, effective: &str| {
-        let mut request = Request::builder()
-            .method(Method::POST)
-            .uri("/v1/actions/schedule-review")
-            .header("content-type", "application/json")
-            .header("idempotency-key", key)
-            .body(Body::from(
-                serde_json::to_vec(
-                    &json!({"input": {"jurisdiction": "zone-a", "effectiveDate": effective}}),
-                )
-                .unwrap(),
-            ))
-            .expect("request builds");
-        let correlation = RequestCorrelation::from_headers(request.headers());
-        request
-            .extensions_mut()
-            .insert(correlation.with_request_instant(now));
-        request
-            .extensions_mut()
-            .insert(claims_with_scopes("zone-a", &["records:write"]));
-        let mut app = app.clone();
-        read_resp(app.call(request).await.expect("router responds")).await
-    };
+    let invoke = |now, key, effective| schedule_review_on(&app, now, key, effective);
 
     let first = invoke(first_day, "lost-reply", "2030-01-15").await;
     assert_eq!(first.status, StatusCode::OK, "{}", first.body);
@@ -1544,18 +1650,11 @@ async fn an_action_that_took_effect_answers_its_retry_when_a_today_rule_has_turn
     assert_eq!(new.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", new.body);
     assert_eq!(new.body["code"], "field.rule-failed", "{}", new.body);
 
-    let written = database
-        .admin
-        .query_one(
-            "SELECT (SELECT count(*) FROM registry_internal.registry_revisions),
-                    (SELECT count(*) FROM registry_internal.registry_idempotency),
-                    (SELECT count(*) FROM registry_internal.registry_immediate_action_applications)",
-            &[],
-        )
-        .await
-        .unwrap();
-    let written: [i64; 3] = std::array::from_fn(|column| written.get(column));
-    assert_eq!(written, [1, 1, 1], "only the first request wrote");
+    assert_eq!(
+        written_by_actions(&database).await,
+        [1, 1, 1],
+        "only the first request wrote"
+    );
     database.assert_every_audit_request_answered_once();
     drop(app);
     drop(pool);
