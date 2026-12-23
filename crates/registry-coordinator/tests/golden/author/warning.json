@@ -133,6 +133,10 @@
       "wait": {
         "minimumSeconds": 1,
         "pendingExit": "pending-at-limit"
+      },
+      "whenLate": {
+        "text": "The case is closed. Nobody is told. Your support can see what is left to do. The office's task stays open, but an answer no longer changes anything.",
+        "type": "close-case"
       }
     },
     {
@@ -178,6 +182,10 @@
   ],
   "apiVersion": "id.registrystack.org/formats/coordinator/ctl-report/v1alpha1",
   "capability": "procedure-draft/v1",
+  "caseLimit": {
+    "seconds": 2592000,
+    "text": "The case closes when it reaches this limit, also while a step keeps waiting for an office."
+  },
   "choices": {
     "deadlineFollowUp": {
       "office": "intake",

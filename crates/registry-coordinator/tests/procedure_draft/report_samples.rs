@@ -156,7 +156,7 @@ fn a_draft_with_activities_of_services_only_is_written_as_before() {
         (
             permits::installation(),
             permits::journey(),
-            "sha256:1b1b172dfb65a97c114993e9f7342b4bf3884f477fb2ab4f7c08b95f64134f68",
+            "sha256:ef79263c4c9cba674a759e928fd3e0e78ac2fab412c90e2e1ee4a74df982fce7",
         ),
         (
             copies::installation(),

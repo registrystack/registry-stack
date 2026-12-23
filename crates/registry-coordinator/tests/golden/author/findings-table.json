@@ -155,6 +155,10 @@
   ],
   "apiVersion": "id.registrystack.org/formats/coordinator/ctl-report/v1alpha1",
   "capability": "procedure-draft/v1",
+  "caseLimit": {
+    "seconds": 432000,
+    "text": "The case closes when it reaches this limit, also while a step keeps waiting for an office."
+  },
   "choices": {
     "deadlineFollowUp": {
       "office": "transport",
