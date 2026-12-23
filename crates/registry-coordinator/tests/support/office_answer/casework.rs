@@ -661,6 +661,9 @@ impl NativeCasework {
                         result_available_until=now()-interval '2 days',
                         accountability_retained_until=now()-interval '1 day'
                   WHERE lifecycle<>'reviewing';
+                 UPDATE {schema}.casework_review_results
+                    SET completed_at=now()-interval '3 days',
+                        available_until=now()-interval '2 days';
                  UPDATE {schema}.casework_review_submission_reservations
                     SET recovery_deadline=now()-interval '2 days',
                         retained_until=now()-interval '1 day'"
