@@ -867,7 +867,7 @@ mod tests {
     }
 
     fn describe(root: &Path, mode: planner::Mode) -> Result<Value> {
-        planner::describe(root, None, &[], false, mode, false)
+        planner::describe(root, None, &[], false, mode, planner::Identifiers::Beside)
     }
 
     fn draft(root: &Path, mode: planner::Mode) {

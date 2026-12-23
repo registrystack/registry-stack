@@ -130,11 +130,18 @@ fn explain_missing(
         )
         .suggest("For each input, set sources (the earlier activity that supplies it).");
     }
+    // What an office said earlier can only come from asking that office.
+    let mut roles = missing.iter().flat_map(|entry| &entry.roles);
+    let action = if roles.all(|role| role.starts_with('@')) {
+        "This step needs an answer that is not there on every way to it. Ask that office first, or take this fact out."
+    } else {
+        "This step needs information that is not there on every way to it. Put the step that supplies it before this one on every way, or move this step to a way that has it."
+    };
     CoordinatorError::new(
         "procedure.draft",
         format!("{steps}. Every route to an activity must supply its information from one chosen source."),
     )
-    .suggest("Choose a source, obtain the information earlier on each route, or move the activity to a route that has it.")
+    .suggest(action)
 }
 
 /// Every reason why no example can run, and the activity it is about.
@@ -506,11 +513,11 @@ fn unfinished<'a>(choices: &'a Choices, offers: &'a Offers, preview: &Preview) -
                 String::new()
             } else {
                 let missing = open.iter().map(|exit| worded(exit, offer));
-                format!(" for {}", listed(missing))
+                format!(" after {}", listed(missing))
             };
             let error = misplaced(
                 format!("/placements/{index}"),
-                format!("Before you can try a case, every result needs a destination. {} has none{}.", named(id, choices, offers), missing),
+                format!("Say what happens after each result. {} has no next step or ending{missing}.", named(id, choices, offers)),
                 "Give each result an activity or an ending. The result pending-at-limit (No answer in time) also needs waitSeconds (a time limit) on the activity.",
             );
             found.push(Problem {

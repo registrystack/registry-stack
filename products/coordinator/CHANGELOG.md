@@ -38,7 +38,13 @@
   office closes the case. `check` is unchanged.
 - `coordinatorctl author PROJECT --office-policies` writes the display schema
   that the general policy of each office needs in Casework, and `--casework DIR`
-  compares the policies with a Casework project.
+  compares the policies with a Casework project: purpose, outcomes, display
+  schema, the field for the answer, the required result and the required public
+  reason. Each difference is an error that says what to write.
+- The readable report of `author` names steps, results, offices and members by
+  title, with the identifier in brackets behind it. The JSON report still says
+  titles and lists the identifiers in `related`. Some sentences have simpler
+  words, so do not compare them as text.
 - `outputs.<name>.onExit` in `workflow.activities` also takes a list of cases.
 - A Casework that cannot read a review request or its cancellation
   (`422 request.unprocessable`) now holds the run with

@@ -127,7 +127,7 @@
         "pendingExit": "pending-at-limit"
       },
       "whenLate": {
-        "text": "The case is closed. Nobody is told. Your support can see what is left to do. The office's task stays open, but an answer no longer changes anything.",
+        "text": "The case closes. No notice is sent. Only an office that the ending names has work after that. The task of the office that was asked stays open, but an answer no longer changes anything.",
         "type": "close-case"
       }
     },
@@ -273,7 +273,7 @@
         "minimumSeconds": 1
       },
       "whenLate": {
-        "text": "The step stays open. A late answer counts if it arrives before the case reaches its limit. Coordinator checks from time to time, so an answer in the last minutes can be missed. The case still closes when it reaches its own limit, also while this step waits. Nobody is told when this is late.",
+        "text": "The step stays open. A late answer counts if it arrives before the case reaches its limit. The system looks for an answer from time to time. An answer in the last minutes can be missed. The case still closes when it reaches its own limit, also while this step waits. Nobody is told when this is late.",
         "type": "keep-waiting"
       }
     },
@@ -430,7 +430,7 @@
         "pendingExit": "pending-at-limit"
       },
       "whenLate": {
-        "text": "The case is closed. Nobody is told. Your support can see what is left to do. The office's task stays open, but an answer no longer changes anything.",
+        "text": "The case closes. No notice is sent. Permits office has this work left: Tell the applicant. The task of the office that was asked stays open, but an answer no longer changes anything.",
         "type": "close-case"
       }
     }
@@ -642,7 +642,7 @@
     },
     {
       "code": "procedure.late.closes-case",
-      "message": "If \"Check the exits\" gets no answer within 10 days, the case ends at \"No second answer\". The case is closed. Nobody is told. Your support can see what is left to do. The office's task stays open, but an answer no longer changes anything.",
+      "message": "If \"Check the exits\" gets no answer within 10 days, the case ends with \"No second answer\". The case closes. No notice is sent. Permits office has this work left: Tell the applicant. The task of the office that was asked stays open, but an answer no longer changes anything.",
       "path": "/placements/1/waitSeconds",
       "related": [
         {

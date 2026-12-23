@@ -15,11 +15,36 @@ pub(super) const TELL: &str = "Tell an office that an answer is late";
 
 pub(super) const NOBODY_TOLD: &str = "Nobody is told when this is late.";
 
+/// Who has work left after a case closed because an office was late.
+#[derive(Clone, Copy)]
+pub(super) enum WorkLeft<'a> {
+    /// The office and the work that the ending names.
+    With { office: &'a str, work: &'a str },
+    /// The ending names no office.
+    Nobody,
+    /// More than one ending can follow, or none was chosen yet.
+    Unknown,
+}
+
 /// What closing a case does while an office still has the task.
-pub(super) const CASE_CLOSED: &str = "The case is closed. Nobody is told. Your support can see what is left to do. The office's task stays open, but an answer no longer changes anything.";
+pub(super) fn case_closes(left: WorkLeft) -> String {
+    let left = match left {
+        WorkLeft::With { office, work } => {
+            let stop = if work.ends_with(['.', '!', '?']) {
+                ""
+            } else {
+                "."
+            };
+            format!("{office} has this work left: {work}{stop}")
+        }
+        WorkLeft::Nobody => "No office has the work after that.".to_owned(),
+        WorkLeft::Unknown => "Only an office that the ending names has work after that.".to_owned(),
+    };
+    format!("The case closes. No notice is sent. {left} The task of the office that was asked stays open, but an answer no longer changes anything.")
+}
 
 /// What keeping a case open does.
-pub(super) const KEEPS_WAITING: &str = "The step stays open. A late answer counts if it arrives before the case reaches its limit. Coordinator checks from time to time, so an answer in the last minutes can be missed. The case still closes when it reaches its own limit, also while this step waits.";
+pub(super) const KEEPS_WAITING: &str = "The step stays open. A late answer counts if it arrives before the case reaches its limit. The system looks for an answer from time to time. An answer in the last minutes can be missed. The case still closes when it reaches its own limit, also while this step waits.";
 
 /// What happens when only a read names the record that a question is about.
 pub(super) const SHARED_ANSWER: &str =
@@ -60,6 +85,25 @@ pub(super) fn elapsed(limit: TimeLimit) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_closed_case_says_who_has_work_left() {
+        let with = |work| {
+            case_closes(WorkLeft::With {
+                office: "Permits office",
+                work,
+            })
+        };
+        for work in ["Call the applicant", "Call the applicant."] {
+            let said = with(work);
+            let left = "Permits office has this work left: Call the applicant. The task";
+            assert!(said.contains(left), "{said}");
+        }
+        let nobody = case_closes(WorkLeft::Nobody);
+        assert!(nobody.contains("No office has the work after that."));
+        let unknown = case_closes(WorkLeft::Unknown);
+        assert!(unknown.contains("Only an office that the ending names"));
+    }
 
     #[test]
     fn a_time_is_written_in_its_largest_whole_unit() {

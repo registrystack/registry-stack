@@ -443,7 +443,7 @@ fn rehearsal_requires_a_saved_complete_direct_read_and_intact_bytes() {
             report["diagnostics"][0]["message"]
                 .as_str()
                 .unwrap()
-                .contains("Before you can try a case"),
+                .contains("Say what happens after each result"),
             "{report}"
         );
     }

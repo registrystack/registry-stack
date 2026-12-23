@@ -31,8 +31,12 @@ fn casework(root: &Path) -> tempfile::TempDir {
 fn change(root: &Path, edit: impl FnOnce(&mut Value)) {
     let policy = |office: &str| {
         json!({"version":"1","purpose":"answer","outcomes":{
-            "done":{"label":"Done","settlement":"answered"},
-            "could-not-do":{"label":"Could not do it","settlement":"answered"}},
+            "done":{"label":"Done","settlement":"answered","reasonRequired":false,
+                "publicReason":"optional","resultRequired":true},
+            "could-not-do":{"label":"Could not do it","settlement":"answered",
+                "reasonRequired":false,"publicReason":"required"}},
+            "resultSchema":{"type":"object","additionalProperties":false,"required":["result"],
+                "properties":{"result":{"type":"string","minLength":1,"maxLength":64}}},
             "displaySchema":{"$ref":format!("schemas/{office}.schema.json")}})
     };
     let mut project = json!({"apiVersion":"id.registrystack.org/formats/casework/project/v1",
@@ -142,9 +146,46 @@ fn a_policy_that_differs_from_the_office_entry_is_reported_in_the_casework_proje
             |policy| policy["displaySchema"] = json!({"$ref":"../schemas/other.json"}),
             "differs from the facts",
         ),
+        (
+            "/displaySchema/$ref",
+            |policy| policy["displaySchema"] = json!({"$ref":"schemas/broken.json"}),
+            "could not be read",
+        ),
+        (
+            "/outcomes/done/resultRequired",
+            |policy| policy["outcomes"]["done"]["resultRequired"] = json!(false),
+            "Write resultRequired: true",
+        ),
+        (
+            "/outcomes/could-not-do/publicReason",
+            |policy| policy["outcomes"]["could-not-do"]["publicReason"] = json!("optional"),
+            "Write publicReason: required",
+        ),
+        (
+            "/resultSchema",
+            |policy| {
+                policy["resultSchema"]["required"] = json!(["antwoord"]);
+                policy["resultSchema"]["properties"] =
+                    json!({"antwoord":{"type":"string","maxLength":128}});
+            },
+            "no text field result",
+        ),
+        (
+            "/resultSchema",
+            |policy| policy["resultSchema"]["properties"]["result"]["maxLength"] = json!(3),
+            "maxLength 64 or more",
+        ),
+        (
+            "/resultSchema",
+            |policy| {
+                policy.as_object_mut().unwrap().remove("resultSchema");
+            },
+            "no text field result",
+        ),
     ];
     let temp = installation();
     let casework = casework(temp.path());
+    fs::write(casework.path().join("schemas/broken.json"), "[".repeat(200)).unwrap();
     for (path, edit, says) in cases {
         change(casework.path(), |project| {
             edit(&mut project["reviewPolicies"]["office-question"]);

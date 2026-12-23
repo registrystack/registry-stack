@@ -83,7 +83,15 @@ fn a_draft_projects_only_the_chosen_visit_through_the_native_get_contract() {
                 "sources":[{"role":"journey-selection","from":source}]}
         ]});
         fs::write(root.join("choices.json"), edit.to_string()).unwrap();
-        let plan = planner::describe(root, None, &[], false, planner::Mode::Plan, true).unwrap();
+        let plan = planner::describe(
+            root,
+            None,
+            &[],
+            false,
+            planner::Mode::Plan,
+            planner::Identifiers::Beside,
+        )
+        .unwrap();
         let file = yaml(plan["files"]["workflow.yaml"].as_str().unwrap().as_bytes());
         let calls = &file["workflow"]["bindings"];
         let district = project(&calls["work-1"]["input"], &input, &BTreeMap::new()).unwrap();

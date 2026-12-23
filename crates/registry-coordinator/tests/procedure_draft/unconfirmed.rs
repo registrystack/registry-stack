@@ -158,7 +158,7 @@ fn a_case_that_ends_elsewhere_says_where_before_anything_is_confirmed() {
     assert_eq!(finding["path"], "/expect/outcome/value");
     assert_eq!(
         finding["message"],
-        "This example predicts \"Ready to issue\", but it ends at \"Refused\"."
+        "This example predicts \"Ready to issue\", but it ends with \"Refused\"."
     );
     assert_eq!(
         report["case"],

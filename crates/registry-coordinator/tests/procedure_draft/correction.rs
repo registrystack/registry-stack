@@ -1348,7 +1348,7 @@ fn a_saved_wait_after_a_read_of_another_pack_opens_with_its_repair() {
     );
     let repair = finding["suggestedAction"].as_str().unwrap();
     assert!(
-        repair.contains("obtain the information earlier on each route"),
+        repair.contains("Put the step that supplies it before this one on every way"),
         "{finding}"
     );
     // With the decision of the pack that read the record, the wait can run.

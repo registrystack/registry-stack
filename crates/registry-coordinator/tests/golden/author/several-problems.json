@@ -135,7 +135,7 @@
         "pendingExit": "pending-at-limit"
       },
       "whenLate": {
-        "text": "The case is closed. Nobody is told. Your support can see what is left to do. The office's task stays open, but an answer no longer changes anything.",
+        "text": "The case closes. No notice is sent. Coastal permits has this work left: Follow up the application. The task of the office that was asked stays open, but an answer no longer changes anything.",
         "type": "close-case"
       }
     },
@@ -571,7 +571,7 @@
       "suggestedAction": "Set the office that takes over and its work."
     },
     {
-      "message": "Before you can try a case, every result needs a destination. \"Request a decision on the application\" has none for \"Permit refused\".",
+      "message": "Say what happens after each result. \"Request a decision on the application\" has no next step or ending after \"Permit refused\".",
       "path": "/placements/0",
       "reason": "open-result",
       "related": [
@@ -603,7 +603,7 @@
       "suggestedAction": "Give each result an activity or an ending. The result \"No answer in time\" also needs a time limit on the activity."
     },
     {
-      "message": "Before you can try a case, every result needs a destination. \"Check whether the fee is paid\" has none for paid.",
+      "message": "Say what happens after each result. \"Check whether the fee is paid\" has no next step or ending after paid.",
       "path": "/placements/1",
       "reason": "open-result",
       "related": [

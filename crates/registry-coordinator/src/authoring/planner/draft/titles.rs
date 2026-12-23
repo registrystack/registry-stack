@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The planner names a step or an ending by its identifier in the choices.
 //! The owner of a procedure sees only the titles in the drawing. A JSON report
-//! says those, and lists the identifiers beside the text. The texts themselves
-//! keep the identifiers, because the terminal needs them and one place then
-//! covers every message.
+//! says those, and lists the identifiers beside the text. The terminal says the
+//! titles with each identifier in brackets behind its title, for someone who
+//! edits the choices file. The texts themselves keep the identifiers, and one
+//! place then covers every message.
 use super::{
     diagram,
     joins::name,
@@ -14,6 +15,15 @@ use crate::{definition::Meaning, CoordinatorError, Result};
 use registry_platform_yaml::Related;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
+
+/// Where an answer of `author` puts the identifier of a title.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Identifiers {
+    /// In `related`, for a program.
+    Beside,
+    /// In brackets behind the title, for a terminal.
+    Behind,
+}
 
 #[derive(Default)]
 pub(in super::super) struct Titles {
@@ -78,7 +88,7 @@ impl Titles {
     /// Replace each identifier, with the name that may follow it. An office,
     /// an example or a service whose own name looks like the identifier of a
     /// step is replaced too, and `related` then lists one step too many.
-    fn say(&self, mut rest: &str, named: &mut Vec<Related>) -> String {
+    fn say(&self, mut rest: &str, place: Identifiers, named: &mut Vec<Related>) -> String {
         let mut said = String::new();
         while !rest.is_empty() {
             let part = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
@@ -94,7 +104,9 @@ impl Titles {
             if let Some((title, after)) = self.title(word, rest) {
                 said.push_str(&title);
                 rest = after;
-                if named.iter().all(|place| place.message != word) {
+                if place == Identifiers::Behind {
+                    said.push_str(&format!(" ({word})"));
+                } else if named.iter().all(|place| place.message != word) {
                     named.push(Related {
                         file: super::located::CHOICES.into(),
                         line: None,
@@ -114,13 +126,13 @@ impl Titles {
     }
 
     /// Say the titles in what `author` answers, a report or a refusal.
-    pub fn apply(&self, answer: Result<Value>) -> Result<Value> {
+    pub fn apply(&self, answer: Result<Value>, place: Identifiers) -> Result<Value> {
         let mut report = answer.map_err(|mut error| {
             let mut report = error.report();
             for finding in report.diagnostics_mut() {
                 let named = &mut finding.related;
-                finding.message = self.say(&finding.message, named);
-                finding.suggested_action = self.say(&finding.suggested_action, named);
+                finding.message = self.say(&finding.message, place, named);
+                finding.suggested_action = self.say(&finding.suggested_action, place, named);
             }
             let mut said = CoordinatorError::from_report(report).with_exit(error.exit_code);
             said.refusal_detail = error.refusal_detail.take();
@@ -135,7 +147,7 @@ impl Titles {
                     .map_err(|_| super::refusal("The report could not name its steps."))?;
                 for member in ["message", "suggestedAction"] {
                     let text = entry[member].as_str().unwrap_or_default();
-                    entry[member] = json!(self.say(text, &mut named));
+                    entry[member] = json!(self.say(text, place, &mut named));
                 }
                 if !named.is_empty() {
                     entry["related"] = json!(named);
