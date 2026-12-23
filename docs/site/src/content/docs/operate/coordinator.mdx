@@ -761,6 +761,7 @@ Some replies are not repeated. They hold the run in `attention` or `failed`, and
 | `product-not-found` | Casework does not know the request | Check the connection, and whether Casework was restored from a backup |
 | `receipt-expired` | Casework no longer keeps its first reply to this key | Look in Casework how the request stands |
 | `invalid-response` | The reply is not a valid answer to this request | Check the connection, then use `retry-same` |
+| `casework-contract-differs` | Casework is another version and cannot read the withdrawal | Bring both products to versions that fit together, then use `retry-same` |
 | `review-result-expired` | The request had ended, and Casework no longer keeps its result | Ask the office how it ended. A retry gets the same reply |
 
 Use `retry-same` only if [inspection allows it](#recover-a-run).

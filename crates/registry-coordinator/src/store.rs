@@ -4079,8 +4079,15 @@ const WITHDRAWAL_LAST_ATTEMPT_SECONDS: i32 = 30;
 /// limit before Casework confirmed: whether the request is closed is unknown.
 pub(crate) const WITHDRAWAL_UNCONFIRMED: &str = "withdrawal-unconfirmed";
 
-/// The failure code of a step whose review request has ended, with a result
-/// that Casework no longer keeps: only how it ended is unknown.
+/// The failure code of a step after Casework says that it no longer keeps the
+/// result. For a wait or a withdrawal, the review request of this run has
+/// ended, and only how it ended is unknown.
+///
+/// For a question of the procedure's owner, Casework took the question about
+/// this version of the record before, and no longer repeats its reply. The
+/// office may have answered, or may still be working on it. If our service
+/// identity changed since an earlier attempt, that request can be ours, so this
+/// proves nothing about an open one.
 pub(crate) const RESULT_EXPIRED: &str = "review-result-expired";
 
 /// A withdrawal is sent again for as long as the run may last. Casework

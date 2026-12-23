@@ -124,13 +124,12 @@ fn deadline_route(target: &str) -> Detail {
 /// The reasons that hold a review request until a person puts them right.
 fn review_hold(code: &str) -> Option<&'static str> {
     use crate::own_work::{
-        ANSWER_EXPIRED, CASEWORK_CONTRACT_DIFFERS, CASEWORK_TOO_OLD, OFFICE_POLICY_CHANGED,
-        QUESTION_CHANGED,
+        CASEWORK_CONTRACT_DIFFERS, CASEWORK_TOO_OLD, OFFICE_POLICY_CHANGED, QUESTION_CHANGED,
     };
     [
         OFFICE_POLICY_CHANGED,
         QUESTION_CHANGED,
-        ANSWER_EXPIRED,
+        RESULT_EXPIRED,
         CASEWORK_TOO_OLD,
         CASEWORK_CONTRACT_DIFFERS,
     ]
@@ -224,9 +223,6 @@ fn call_result_with_failure(
         CallOutcome::Refused { code } if code == "evidence-unavailable" => {
             held("evidence-unavailable")
         }
-        // Casework no longer keeps the result of a request that has ended.
-        // Only a person can find out how it ended.
-        CallOutcome::Refused { code } if code == RESULT_EXPIRED => held(RESULT_EXPIRED),
         // Two records in force on one date is a fault in the register, not in
         // the run. Retrying cannot clear it and failing the run would hide it,
         // so the run is held for a person to correct the register.
@@ -235,7 +231,8 @@ fn call_result_with_failure(
         }
         // A person can put right why Casework refused this request. An earlier
         // attempt may still have arrived, so an unknown effect stays unknown,
-        // unless the reason proves that this run has no open request.
+        // unless the reason proves that this run has no open request. After an
+        // expired result, only a person can find out how the request ended.
         CallOutcome::Refused { code } if review_hold(&code).is_some() => {
             let reason = review_hold(&code).expect("checked above");
             let mut sent = failed(reason, uncertain && !nothing_open(reason));
@@ -1681,7 +1678,7 @@ mod tests {
     use super::{
         accepted, advance, attempt_class, call_result, call_result_with_failure, failed, held,
         keep_uncertain, preparation_failure, read_proposal_blocked_hold, recheck_revision,
-        retry_fits, safe_code, wait_result,
+        retry_fits, safe_code, wait_result, RESULT_EXPIRED,
     };
     use crate::{
         contracts::CompletionContract,
@@ -1897,12 +1894,11 @@ mod tests {
     #[test]
     fn only_a_changed_question_proves_that_no_request_is_open() {
         use crate::own_work::{
-            ANSWER_EXPIRED, CASEWORK_CONTRACT_DIFFERS, CASEWORK_TOO_OLD, OFFICE_POLICY_CHANGED,
-            QUESTION_CHANGED,
+            CASEWORK_CONTRACT_DIFFERS, CASEWORK_TOO_OLD, OFFICE_POLICY_CHANGED, QUESTION_CHANGED,
         };
         for (code, uncertain) in [
             (QUESTION_CHANGED, false),
-            (ANSWER_EXPIRED, true),
+            (RESULT_EXPIRED, true),
             (OFFICE_POLICY_CHANGED, true),
             (CASEWORK_TOO_OLD, true),
             (CASEWORK_CONTRACT_DIFFERS, true),
@@ -2556,6 +2552,7 @@ mod tests {
         for reason in [
             "office-policy-changed",
             "question-changed",
+            "review-result-expired",
             "casework-too-old",
             "casework-contract-differs",
         ] {
@@ -2570,7 +2567,9 @@ mod tests {
                 );
                 assert_eq!(sent.detail.failure_code, Some(reason));
                 assert!(sent.detail.recovery_hold, "the run waits for a person");
-                assert_eq!(sent.detail.uncertain, uncertain, "{reason}");
+                // A changed question proves that this run has no open request.
+                let unknown = uncertain && reason != "question-changed";
+                assert_eq!(sent.detail.uncertain, unknown, "{reason}");
                 assert_eq!(sent.detail.next, None);
             }
         }
