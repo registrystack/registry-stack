@@ -2,7 +2,7 @@
 //! A correction repeats the report and the question that come before the
 //! review. Real PostgreSQL checkpoints with synthetic products. As Casework
 //! does, the review stand-in recognises a repeated idempotency key and keeps
-//! one request for each policy and version of a subject.
+//! one request for each policy, version of a subject and piece of work.
 #![cfg(feature = "postgres-test")]
 #[allow(dead_code)]
 #[path = "support/office_answer/mod.rs"]
@@ -348,7 +348,7 @@ impl AdapterSet for Products {
                     ["source", "type", "id", "version"]
                         .map(|field| subject[field].clone())
                         .into_iter()
-                        .chain([input["policy"]["id"].clone()])
+                        .chain([input["policy"]["id"].clone(), input["work"].clone()])
                         .collect::<Vec<_>>()
                 };
                 let earlier = world
@@ -857,6 +857,48 @@ async fn an_overdue_question_under_the_same_policy_stops_before_it_is_sent() {
     assert!(!stopped.uncertain);
     assert_eq!(stopped.office.as_deref(), Some("permits"));
     assert_eq!(h.products.submissions(REVIEW).len(), 1);
+}
+
+/// A question of the procedure's owner names its own step, so the same policy
+/// and version ask somebody, also in a workflow with a correction.
+#[tokio::test]
+async fn an_owners_question_under_the_same_policy_is_asked() {
+    let h = Journey::start_with(&[
+        (
+            "functions.rhai",
+            r#"        policy: #{id: "overdue-correction"},
+        subject: args.result.subject,"#,
+            r#"        policy: #{id: "permit-review"},
+        subject: #{
+            source: args.result.subject.source, type: args.result.subject.type,
+            id: args.result.subject.id, version: args.result.subject.version
+        },"#,
+        ),
+        (
+            "workflow.yaml",
+            "    connection: review\nworkflow:\n",
+            "    connection: review\n  ask-owner-question:\n    uses: casework.submit-review-request/v1\n    connection: review\n    ownWork: true\nworkflow:\n",
+        ),
+        (
+            "workflow.yaml",
+            "      report: {completionOutput: {operation: site-report, name: report}}\n    output: {operationInput: submit-review}\noperations:\n",
+            "      report: {completionOutput: {operation: site-report, name: report}}\n    output: {operationInput: ask-owner-question}\noperations:\n",
+        ),
+        (
+            "workflow.yaml",
+            "      operation: submit-review\n      input:\n        type: transform\n        transform: overdue-question\n",
+            "      operation: ask-owner-question\n      input:\n        type: transform\n        transform: overdue-question\n",
+        ),
+    ])
+    .await;
+    h.request_changes().await;
+    h.open_wait_times_out().await;
+    h.assert_at("await-office").await;
+    let asked = h.products.submissions(REVIEW);
+    assert_eq!(asked.len(), 2);
+    assert_eq!(asked[0].input.get("work"), None);
+    assert_eq!(asked[1].input["work"]["step"], "ask-office");
+    assert_eq!(h.products.opened(REVIEW), 2);
 }
 
 #[tokio::test]
