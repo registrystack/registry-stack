@@ -20,7 +20,9 @@
 - `coordinatorctl test` now holds every reply to a review withdrawal to the
   request that the step withdraws, as a run does. An example fails if the
   reply names another request, subject, policy or submission digest, or if
-  `outcome: cancelled` has a result with another status. This also applies to
+  `outcome: cancelled` has a result with another status. It also fails if the
+  result breaks a rule of the review protocol, for example an empty `resultId`
+  or an `availableUntil` that is not after `completedAt`. This also applies to
   existing examples: copy those members from the accepted request.
 - A lost reply to a review withdrawal no longer holds the run. This also
   applies to existing workflows. Coordinator sends the same withdrawal again
