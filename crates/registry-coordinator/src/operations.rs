@@ -191,6 +191,8 @@ impl OperationDescriptor {
                 "maximumCallAttempts":MAXIMUM_ATTEMPTS,
                 "maximumCallRetryDelaySeconds":RETRY_MAXIMUM_DELAY_SECONDS,
                 "maximumConcurrentAttemptsPerRun":1,
+                // Part of the revision of every stored operation, so it stays
+                // as it is. A case with a calendar limit can last longer.
                 "maximumRunDurationSeconds":crate::definition::MAXIMUM_WAIT_SECONDS,
                 "http":http
             },
