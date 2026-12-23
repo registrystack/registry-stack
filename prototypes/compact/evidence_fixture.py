@@ -51,7 +51,7 @@ def _decode(encoded):
     )
 
 
-def _check_reply(raw, nonce):
+def _check_reply(raw, nonce, profile="local"):
     """Check the disclosure shape on every call. Native verification runs separately."""
     try:
         reply = json.loads(raw)
@@ -79,7 +79,7 @@ def _check_reply(raw, nonce):
             == {
                 "schema": "registry.assertion-evidence/v1",
                 "type": "Evidence",
-                "assuranceProfile": "local",
+                "assuranceProfile": profile,
                 "subjectBinding": "audience-scoped",
                 "channel": "source",
                 "purpose": "age-check",

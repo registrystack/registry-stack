@@ -16,9 +16,9 @@ This harness prepares synthetic data and passes `--development`, except in the [
 Sharing a process trades isolation for fewer processes.
 Every product in a process can potentially access that process's memory and credentials, including Evidence signing authority.
 A crash of the process ends all of them.
-When one product fails after it has served for 10 seconds, the host restarts that product alone while the others keep serving.
+When one product cannot start or fails later, the host starts that product again while the others serve.
 It keeps trying without an attempt limit and waits longer after each failure, up to 60 seconds.
-A product that fails sooner on its first start stops the whole host, so a wrong configuration is visible at startup.
+A refused file, setting or package stops the whole host before any product starts.
 On SIGTERM or Ctrl-C each product drains within its own limit.
 Repeating the signal does not shorten the drain.
 Startup is concurrent and can have effects before the last service is ready.
@@ -149,12 +149,14 @@ python "$lab/production_compact.py" --bin-dir "$bins" --work-root "$TMPDIR" \
 
 The check requires
 
-- a refusal that names the product for a development-only setting in each of the five runtime files
+- a refusal that names the product for a development-only setting in each of the four PostgreSQL runtime files and for an Evidence package with local assurance
 - a signed answer that the native verifier accepts, with its access and release records
 - HTTP 401 from every product for a call without a token, and no sibling routes on the Evidence listener
 - a Coordinator read through BReg, a Casework task and a Messaging receipt
 - one audit journal per product without tokens or source values.
 
+The compact check starts the host without the signing service.
+The other four must become ready and work, the log must say that Evidence cannot sign, and Evidence must sign in the same process once the service is there.
 It then stops the signing service.
 Evidence must answer 503 without content while the other four stay ready and keep working in the same process.
 After the signing service returns, Evidence must sign again without a restart.
@@ -247,6 +249,10 @@ uv run --frozen --project "$lab" python "$lab/bench.py" --binaries "$bins" \
 uv run --frozen --project "$lab" python "$lab/summary.py" < "$TMPDIR/compact-results.jsonl"
 ```
 
+This runs in development posture.
+[production_bench.py](production_bench.py) takes the same options and measures production posture, with verified TLS to PostgreSQL, an HTTPS register and the test Transit service.
+Run it in the container of the [production check](#check-the-products-in-production-posture) and add `--isolated-source-ip`.
+
 Each block runs every selected layout once, rotating and reversing order.
 By default each trial seeds fresh stores with the selected layout and then restarts the servers.
 One cycle reads a record, an open task, a pending workflow and a receipt and requests a new signed Evidence answer.
@@ -272,6 +278,7 @@ Each measured operation covers just one part of an application journey.
 
 The summary gives medians and the minimum, median and maximum percentage changes within paired blocks.
 A negative change means a lower value in `compact`.
+The first line of the summary gives the range of the machine's load average.
 Compare platforms separately.
 The harness sums proportional set size on Linux and physical footprint on macOS.
 On Linux it also sums private memory, the pages no other process maps.
