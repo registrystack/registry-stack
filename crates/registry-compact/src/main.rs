@@ -44,6 +44,36 @@ const PRODUCTS: [&str; 9] = [
 ];
 type Status = Result<(), &'static str>;
 
+const USAGE: &str = "\
+Usage: registry-compact [--inspect] [--posture production|development] SERVICE_YAML [OPTIONS]
+Serve the products that service.yaml declares from one process.
+
+  --inspect                      Check the inputs, print a JSON report and exit
+  --posture POSTURE              production (default) or development
+  --development                  The same as --posture development
+  --workspace-root DIR           Common directory of projects outside the service directory
+  --only PRODUCT                 Serve only this product, repeat for more
+  --runtime PRODUCT FILE         Absolute runtime file of a product, instead of the one in its project
+  --process SERVICE BINARY FILE  Run a supporting service beside the products, with absolute paths
+  --external-functions           Confirm that the declared Functions host runs elsewhere
+  --version                      Print the version
+  --help                         Print this text
+
+Exit status: 0 after a requested stop, 1 after a refusal or failure, 2 for invalid arguments.";
+
+/// Why the host ends with an error.
+enum Failure {
+    /// The arguments are wrong, whatever the files hold.
+    Usage(String),
+    Stopped(String),
+}
+
+impl<T: Into<String>> From<T> for Failure {
+    fn from(reason: T) -> Self {
+        Self::Stopped(reason.into())
+    }
+}
+
 #[derive(Default)]
 struct Resources {
     sockets: BTreeSet<SocketAddr>,
@@ -104,11 +134,17 @@ struct Placement {
     processes: BTreeMap<&'static str, process::Placed>,
 }
 
-fn assignments(
-    mut args: impl Iterator<Item = String>,
-    inspecting: bool,
-) -> Result<Placement, &'static str> {
-    use registry_platform_config::service_compiler::{plan, Options};
+/// What the arguments say, before any file is read.
+struct Arguments {
+    file: PathBuf,
+    only: BTreeSet<String>,
+    overrides: BTreeMap<String, PathBuf>,
+    processes: BTreeMap<&'static str, process::Placed>,
+    external_functions: bool,
+    workspace: Option<PathBuf>,
+}
+
+fn arguments(mut args: impl Iterator<Item = String>) -> Result<Arguments, &'static str> {
     let file = PathBuf::from(args.next().ok_or("expected service.yaml")?);
     if !file.ends_with("service.yaml") {
         return Err("expected service.yaml");
@@ -154,6 +190,26 @@ fn assignments(
             _ => return Err("unknown or repeated placement option"),
         }
     }
+    Ok(Arguments {
+        file,
+        only,
+        overrides,
+        processes,
+        external_functions,
+        workspace,
+    })
+}
+
+fn assignments(arguments: Arguments, inspecting: bool) -> Result<Placement, &'static str> {
+    use registry_platform_config::service_compiler::{plan, Options};
+    let Arguments {
+        file,
+        only,
+        overrides,
+        processes,
+        external_functions,
+        workspace,
+    } = arguments;
     let service = plan(
         &file,
         Options {
@@ -534,6 +590,9 @@ async fn run_register(
     for advisory in prepared.postgres_advisories() {
         OperationalEvent::PostgresBaselineAdvisory(advisory.clone()).emit();
     }
+    if !prepared.blocked_hook_deliveries().is_empty() {
+        OperationalEvent::HookDeliveriesBlocked.emit();
+    }
     serve_until_shutdown(prepared, async move {
         stopped(stop).await;
         Ok(())
@@ -666,10 +725,10 @@ type Verification = oneshot::Receiver<Result<(Placement, Inspected), String>>;
 
 /// Verify the products on a thread of their own, so that a stop request is
 /// answered meanwhile.
-fn verify_aside(args: Vec<String>, posture: DeclaredPosture) -> Result<Verification, String> {
+fn verify_aside(arguments: Arguments, posture: DeclaredPosture) -> Result<Verification, String> {
     let (report, verified) = oneshot::channel();
     let verify = move || -> Result<(Placement, Inspected), String> {
-        let placement = assignments(args.into_iter(), false)?;
+        let placement = assignments(arguments, false)?;
         let inspected = inspect(&placement, posture)?;
         Ok((placement, inspected))
     };
@@ -757,20 +816,24 @@ fn refuse_core_dumps() -> Status {
     setrlimit(Resource::Core, none).map_err(|_| "could not turn off core dumps")
 }
 
-async fn start() -> Result<(), String> {
-    let (flag, args) = take_posture(std::env::args().skip(1))?;
+async fn start() -> Result<(), Failure> {
+    // Before any input is read, because a check reads secrets too.
+    refuse_core_dumps()?;
+    let usage = |reason: &str| Failure::Usage(reason.to_owned());
+    let (flag, args) = take_posture(std::env::args().skip(1)).map_err(usage)?;
     let mut args = args.into_iter().peekable();
     let inspect_only = args.next_if(|flag| flag == "--inspect").is_some();
     let posture = registry_platform_config::declared(flag.as_deref()).map_err(|error| {
-        format!(
+        Failure::Usage(format!(
             "{}: {} {}",
             error.code(),
             error.message(),
             error.suggested_action()
-        )
+        ))
     })?;
+    let arguments = arguments(args).map_err(usage)?;
     if inspect_only {
-        let (report, ..) = inspect(&assignments(args, true)?, posture)?;
+        let (report, ..) = inspect(&assignments(arguments, true)?, posture)?;
         println!("{report}");
         return Ok(());
     }
@@ -781,7 +844,7 @@ async fn start() -> Result<(), String> {
         registry_platform_httpsec::shutdown_signal()
             .map_err(|_| "stop signal handlers are unavailable")?,
     );
-    let verified = verify_aside(args.collect(), posture)?;
+    let verified = verify_aside(arguments, posture)?;
     let (placement, (_, checked, services)) = tokio::select! {
         biased;
         () = &mut requested => {
@@ -804,7 +867,6 @@ async fn start() -> Result<(), String> {
         instance::unused(listeners).map_err(|reason| format!("{name}: {reason}"))?;
     }
     let placement = Arc::new(placement);
-    refuse_core_dumps()?;
     let levels = checked
         .iter()
         .map(|(name, checked)| (*name, checked.verified.log_level))
@@ -839,7 +901,9 @@ async fn start() -> Result<(), String> {
             start: Box::new(move |stop| process::start(&service, posture, stop)),
         }))
         .collect();
-    supervise(members, Restarts::HOST, requested).await
+    supervise(members, Restarts::HOST, requested)
+        .await
+        .map_err(Failure::Stopped)
 }
 
 // This runtime only supervises. Each product brings its own. It polls every
@@ -847,9 +911,21 @@ async fn start() -> Result<(), String> {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
-    if args.next().is_some_and(|first| first == process::LAUNCH) {
+    let first = args.next();
+    if first.as_ref().is_some_and(|first| first == process::LAUNCH) {
         eprintln!("{}", process::become_service(args));
         return ExitCode::FAILURE;
+    }
+    if let (Some(flag), None) = (first, args.next()) {
+        if flag == "--version" {
+            let version = registry_platform_buildinfo::DISPLAY_VERSION;
+            println!("registry-compact {version}");
+            return ExitCode::SUCCESS;
+        }
+        if flag == "--help" {
+            println!("{USAGE}");
+            return ExitCode::SUCCESS;
+        }
     }
     if let Err(error) = log::start() {
         eprintln!("registry-compact stopped: could not start a thread for its log: {error}");
@@ -857,7 +933,11 @@ async fn main() -> ExitCode {
     }
     let code = match start().await {
         Ok(()) => ExitCode::SUCCESS,
-        Err(reason) => {
+        Err(Failure::Usage(reason)) => {
+            log::line(&format!("registry-compact stopped: {reason} (see --help)"));
+            ExitCode::from(2)
+        }
+        Err(Failure::Stopped(reason)) => {
             log::line(&format!("registry-compact stopped: {reason}"));
             ExitCode::FAILURE
         }
@@ -869,6 +949,13 @@ async fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn assignments(
+        args: impl Iterator<Item = String>,
+        inspecting: bool,
+    ) -> Result<Placement, &'static str> {
+        super::assignments(arguments(args)?, inspecting)
+    }
 
     #[test]
     fn the_development_host_requires_a_direct_key_for_its_coordinator_binding() {
