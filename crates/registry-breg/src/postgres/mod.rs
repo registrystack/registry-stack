@@ -331,12 +331,12 @@ pub fn strong_record_etag_for_test(
 }
 
 pub use roles::{
-    is_derived_policy_role_name, list_derived_policy_roles, policy_role_name,
-    provision_managed_schemas, provision_policy_roles, provision_postgis_prerequisites,
-    provision_spatial_bbox_role, required_policy_roles, revoke_retired_policy_roles,
-    spatial_bbox_role, verify_btree_gist, verify_migration_role, verify_policy_roles,
-    verify_postgis, PolicyRoleKey, PolicyRoleKind, RuntimeWriteAuthority, SqlIdentifier,
-    MIN_POSTGIS_MAJOR, MIN_POSTGIS_MINOR,
+    grant_policy_roles_postgis_usage, is_derived_policy_role_name, list_derived_policy_roles,
+    policy_role_name, provision_managed_schemas, provision_policy_roles,
+    provision_postgis_prerequisites, provision_spatial_bbox_role, required_policy_roles,
+    revoke_retired_policy_roles, spatial_bbox_role, verify_btree_gist, verify_migration_role,
+    verify_policy_roles, verify_postgis, PolicyRoleKey, PolicyRoleKind, RuntimeWriteAuthority,
+    SqlIdentifier, MIN_POSTGIS_MAJOR, MIN_POSTGIS_MINOR,
 };
 pub use schema::install_compiled_schema;
 #[cfg(feature = "postgres-test")]
@@ -553,6 +553,13 @@ pub enum PostgresKernelError {
     PoolBuild,
     #[error("PostgreSQL role invariant failed: {0}")]
     RoleInvariant(&'static str),
+    /// A derived policy role the package needs does not have the shape
+    /// provisioning gives it.
+    #[error("PostgreSQL role invariant failed: {fault} (role `{role}`)")]
+    PolicyRole {
+        role: String,
+        fault: PolicyRoleFault,
+    },
     #[error("PostgreSQL catalog invariant failed: {0}")]
     CatalogInvariant(&'static str),
     /// An index in a managed schema is not valid, ready, and live.
@@ -602,6 +609,40 @@ pub enum PostgresKernelError {
     /// object names the server reported are retained.
     #[error("PostgreSQL refused a migration statement: {0}")]
     Statement(PostgresFailure),
+}
+
+/// What is wrong with a derived policy role.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PolicyRoleFault {
+    Missing,
+    Attributes,
+    SessionSetting,
+    Membership,
+    NotGranted,
+    PostgisUsage,
+}
+
+impl PolicyRoleFault {
+    /// The cause and who corrects it: provisioning creates a role and issues
+    /// its grants, and an administrator takes back what provisioning never
+    /// gives. The text carries no role name.
+    #[must_use]
+    pub const fn reason(self) -> &'static str {
+        match self {
+            Self::Missing => "required policy role is missing; run bregctl provision with --package naming this package, or with the project directory before bregctl test",
+            Self::Attributes => "required policy role has other attributes than provisioning gives it; as an administrator, run ALTER ROLE on it with NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS",
+            Self::SessionSetting => "required policy role has a default for role, search_path or session_authorization; as an administrator, remove it with ALTER ROLE ... RESET",
+            Self::Membership => "required policy role has a membership provisioning does not grant; as an administrator, revoke it, with GRANTED BY when another role granted it, then run bregctl provision as for a missing role",
+            Self::NotGranted => "required policy role is not granted to the runtime login; run bregctl provision as for a missing role",
+            Self::PostgisUsage => "required policy role lacks USAGE on schema registry_spatial_ext; run bregctl provision as the owner of that schema, or run GRANT USAGE ON SCHEMA registry_spatial_ext to the role",
+        }
+    }
+}
+
+impl std::fmt::Display for PolicyRoleFault {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.reason())
+    }
 }
 
 impl PostgresKernelError {

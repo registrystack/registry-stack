@@ -9402,6 +9402,20 @@ fn lifecycle_failure(command: &'static str, error: ApplyLifecycleError) -> Failu
                     SuggestedAction::VerifyMigrationAuthority,
                 );
             }
+            registry_breg::migration::MigrationError::PolicyRoleRefused { role, fault } => {
+                return source_failure(
+                    command,
+                    diagnostic(
+                        "apply.database.prerequisite-missing",
+                        "database",
+                        &format!(
+                            "{fault} (role `{role}`). Nothing was changed. Run the same command again once it is corrected"
+                        ),
+                    ),
+                    DiagnosticArtifact::DatabaseMigration,
+                    SuggestedAction::VerifyMigrationAuthority,
+                );
+            }
             registry_breg::migration::MigrationError::CatalogRefused(reason) => {
                 return source_failure(
                     command,
@@ -23415,6 +23429,17 @@ fn apply_names_each_refusal_before_maintenance() {
             DiagnosticArtifact::DatabaseMigration,
             SuggestedAction::VerifyMigrationAuthority,
             "administrator-installed btree_gist is required",
+        ),
+        (
+            MigrationError::PolicyRoleRefused {
+                role: "registry_runtime__p_0123456789abcdef".to_owned(),
+                fault: registry_breg::postgres::PolicyRoleFault::PostgisUsage,
+            },
+            "apply.database.prerequisite-missing",
+            "database",
+            DiagnosticArtifact::DatabaseMigration,
+            SuggestedAction::VerifyMigrationAuthority,
+            "to the role (role `registry_runtime__p_0123456789abcdef`). Nothing was changed.",
         ),
         (
             MigrationError::CatalogRefused(

@@ -21,9 +21,9 @@
      active package. Start only this release afterwards.
   3. Verify. Point the runtime file at the successor, run `bregctl verify`,
      start `breg`, then check `GET /ready`, `bregctl status`, a Record read and
-     the open Proposals before reopening traffic. Review and run the
-     `DROP ROLE` statements `provision` prints for retired profiles only after
-     that.
+     the open Proposals before reopening traffic. Review the SQL `provision`
+     prints to drop the roles of retired profiles, and run it in the registry
+     database only after that.
   4. Roll back only by restoring the backup from step 2 with the previous
      release's binary and package. Never start v0.60.x or earlier against the
      activated database: it does not read the recorded `policy_layout`.
@@ -34,8 +34,17 @@
 - BREAKING: where `bregctl` may not create roles, such as a managed database
   under another team, a database administrator must create the policy roles
   before `bregctl plan`. Print their statements with `bregctl provision
-  --package PACKAGE --print-sql --format json` and select the `role.policy`
-  steps.
+  --package PACKAGE --print-sql --format json`, select the steps whose name
+  starts with `role.policy`, and run them in the registry database.
+- BREAKING: in a project that stores polygons or grants `bbox`, each policy
+  role needs `USAGE` on the schema `registry_spatial_ext`. The
+  `role.policy-postgis` step grants it and needs the owner of that schema,
+  normally the superuser who installed PostGIS. `bregctl plan`,
+  `bregctl apply` and `breg` refuse a role without the grant.
+- `bregctl plan` and `bregctl apply` name the policy role they refuse and what
+  is wrong with it: missing, not granted to the runtime login, another
+  membership, other attributes, a session default, or no `USAGE` on
+  `registry_spatial_ext`.
 - BREAKING: `deploy/prepare_local.py`, the reference single-server setup, now
   requires `policy-roles.json` beside the package, for an install, an upgrade
   and a restore. [`deploy/README.md`](../../deploy/README.md#prepare-and-start-breg)

@@ -222,6 +222,14 @@ pub enum MigrationError {
     /// missing or does not match. Nothing was changed.
     #[error("a database prerequisite is missing: {0}")]
     PrerequisiteMissing(&'static str),
+    /// Refused before maintenance began: a derived policy role the package
+    /// requires is missing or does not have the shape and the grants
+    /// provisioning gives it. Nothing was changed.
+    #[error("a database prerequisite is missing: {fault} (role `{role}`)")]
+    PolicyRoleRefused {
+        role: String,
+        fault: crate::postgres::PolicyRoleFault,
+    },
     /// Refused before maintenance began: the managed catalog or registry state
     /// does not admit the activation. Only the kernel's fixed reason crosses
     /// this boundary. Nothing was changed.
@@ -1031,6 +1039,9 @@ fn named_refusal(error: crate::postgres::PostgresKernelError) -> Option<Migratio
         }
         crate::postgres::PostgresKernelError::Configuration(reason) => {
             Some(MigrationError::DatabaseConfigurationRefused(reason))
+        }
+        crate::postgres::PostgresKernelError::PolicyRole { role, fault } => {
+            Some(MigrationError::PolicyRoleRefused { role, fault })
         }
         crate::postgres::PostgresKernelError::CatalogInvariant(reason) => {
             Some(MigrationError::CatalogRefused(reason))

@@ -1403,13 +1403,14 @@ impl Batches {
                 }
             })
             .collect::<Vec<_>>();
-        let postgis = printable(&|step, _| step == "extension.postgis");
+        // The grant for the policy roles names the schema the extension
+        // statements create, so both run as the one PostGIS batch.
+        let is_postgis = |step: &str| matches!(step, "extension.postgis" | "role.policy-postgis");
+        let postgis = printable(&|step, _| is_postgis(step));
         let retained_setup = plan
             .statements()
             .iter()
-            .filter(|statement| {
-                statement.scope == Scope::Database && statement.step != "extension.postgis"
-            })
+            .filter(|statement| statement.scope == Scope::Database && !is_postgis(statement.step))
             .map(|statement| match &statement.probe {
                 Some(Probe::Extension { name, .. }) => {
                     format!("CREATE EXTENSION IF NOT EXISTS {}", quote_identifier(name))
@@ -1427,12 +1428,10 @@ impl Batches {
                 step.starts_with("database.") && step != "database.create"
             })
             .join("; "),
-            setup: printable(&|step, scope| {
-                scope == Scope::Database && step != "extension.postgis"
-            })
-            .join("; "),
+            setup: printable(&|step, scope| scope == Scope::Database && !is_postgis(step))
+                .join("; "),
             retained_setup,
-            postgis: postgis.into_iter().next(),
+            postgis: (!postgis.is_empty()).then(|| postgis.join("\n")),
         })
     }
 }
@@ -2618,6 +2617,41 @@ mod tests {
             .expect("long runtime role must produce a valid derived prefix plan");
         assert_eq!(policy.derived_prefixes, vec!["breg_p_".to_owned()]);
         assert!(planned.statements().iter().any(|s| s.step == "role.policy"));
+    }
+
+    /// The grant names the schema the PostGIS statements create, so it runs
+    /// after them, on a fresh database and on a retained one.
+    #[test]
+    fn spatial_policy_roles_get_postgis_usage_after_the_extension() {
+        let names = Names::new(RUN_ID, "breg");
+        let role = policy_role_name_for(&names.runtime_role, "record", "reader");
+        let policy = PolicyRolePlan {
+            roles: vec![DerivedPolicyRole {
+                kind: "record".to_owned(),
+                profile_id: "reader".to_owned(),
+                role_name: role.clone(),
+            }],
+            derived_prefixes: derived_policy_role_prefixes(&names.runtime_role),
+        };
+        let target = ProvisionTarget {
+            database: names.database.clone(),
+            migration: RoleCredential::new(&names.migration_role, "secret"),
+            runtime: RoleCredential::new(&names.runtime_role, "secret"),
+        };
+        let planned = plan_with_policy_roles(
+            &product_database(&names, "breg", true, true),
+            &target,
+            Some(&policy),
+        )
+        .unwrap();
+        let batches = Batches::from_plan(&planned).unwrap();
+        let grant = format!(
+            "GRANT USAGE ON SCHEMA registry_spatial_ext TO {}",
+            quote_identifier(&role)
+        );
+        assert!(batches.postgis.unwrap().ends_with(&grant));
+        assert!(!batches.setup.contains("registry_spatial_ext"));
+        assert!(!batches.retained_setup.contains("registry_spatial_ext"));
     }
 
     #[test]

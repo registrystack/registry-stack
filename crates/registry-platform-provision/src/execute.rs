@@ -20,6 +20,7 @@ pub use functions::{
 use crate::{
     admin::{bounded_call, AdminConfig, CallFailure, ConnectFailure, Session},
     plan::{verify_server_version, Needs, Plan, Probe, ProvisionTarget, Scope, Statement},
+    sql,
 };
 
 /// How [`execute`] treats objects that already exist.
@@ -216,6 +217,8 @@ fn statement_kind(step: &str) -> &str {
         "role.migration" | "role.runtime" | "role.spatial-bbox" | "role.policy"
         | "role.function" => "CREATE ROLE",
         "role.password" => "ALTER ROLE",
+        "role.policy-grant" => "GRANT of a policy role",
+        "role.policy-postgis" => "GRANT USAGE on the PostGIS schema",
         "database.mark" => "COMMENT ON DATABASE",
         "database.create" => "CREATE DATABASE",
         "database.revoke-public" => "REVOKE on the database",
@@ -266,6 +269,13 @@ impl fmt::Display for ProvisionError {
             }
             Self::UnsupportedPostgres => fmt::Display::fmt(&crate::plan::UnsupportedPostgres, f),
             Self::StatementNeedsPrivilege {
+                step: "role.policy-grant",
+                ..
+            } => f.write_str(
+                "the administrator role cannot grant an existing policy role to the runtime \
+                 login; it needs ADMIN OPTION on the role, which its creator holds, or a superuser",
+            ),
+            Self::StatementNeedsPrivilege {
                 step,
                 needs,
                 scope,
@@ -282,6 +292,31 @@ impl fmt::Display for ProvisionError {
                     needed(*needs)
                 )
             }
+            Self::RoleAttributesDiffer {
+                role,
+                step: "role.policy",
+            } => write!(
+                f,
+                "the policy role \"{role}\" exists with attributes other than provisioning \
+                 creates it with. It is not altered: reset the attributes as an administrator"
+            ),
+            Self::RoleSettingsDiffer {
+                role,
+                step: "role.policy",
+            } => write!(
+                f,
+                "the policy role \"{role}\" has a default for role, search_path or \
+                 session_authorization. It is not altered: reset the setting as an administrator"
+            ),
+            Self::RoleMembershipDiffers {
+                role,
+                step: "role.policy",
+            } => write!(
+                f,
+                "the policy role \"{role}\" is a member of another role, or a role other than \
+                 the runtime login can use it, or the runtime login holds it with other options \
+                 than SET. It is not altered: revoke that membership as an administrator"
+            ),
             Self::RoleAttributesDiffer { role, .. } => write!(
                 f,
                 "the role \"{role}\" already exists with attributes other than provisioning \
@@ -510,17 +545,31 @@ async fn run_statement(
     statement: &Statement,
     mode: Mode,
 ) -> Result<StatementOutcome, ProvisionError> {
-    let present = match (&statement.probe, mode) {
+    let found = match (&statement.probe, mode) {
         (Some(probe), Mode::Converge | Mode::ReconcileAccess) => {
-            probe_is_satisfied(session, plan, statement, probe, mode).await?
+            probe_object(session, plan, statement, probe, mode).await?
         }
-        _ => false,
+        _ => Found::Absent,
     };
-    if present {
-        if let (Mode::ReconcileAccess, Some((step, sql))) = (mode, &statement.present_access) {
-            apply(session, plan.database(), statement, step, sql).await?;
+    match found {
+        Found::Absent => {}
+        Found::Present => {
+            if let (Mode::ReconcileAccess, Some((step, sql))) = (mode, &statement.present_access) {
+                apply(session, plan.database(), statement, step, sql).await?;
+            }
+            return Ok(StatementOutcome::Present);
         }
-        return Ok(StatementOutcome::Present);
+        Found::WithoutGrant { sql } => {
+            apply(
+                session,
+                plan.database(),
+                statement,
+                "role.policy-grant",
+                &sql,
+            )
+            .await?;
+            return Ok(StatementOutcome::Applied);
+        }
     }
     apply(
         session,
@@ -530,6 +579,16 @@ async fn run_statement(
         statement.executable(),
     )
     .await?;
+    // PostgreSQL only warns when an administrator that holds USAGE itself, but
+    // may not pass it on, grants it. Look again instead of reporting it.
+    if let Some(probe @ Probe::SchemaUsage { .. }) = &statement.probe {
+        if !matches!(
+            probe_object(session, plan, statement, probe, mode).await?,
+            Found::Present
+        ) {
+            return Err(needs_privilege(plan.database(), statement, statement.step));
+        }
+    }
     Ok(if statement.probe.is_some() {
         StatementOutcome::Created
     } else {
@@ -548,16 +607,41 @@ async fn apply(
         .await
         .map_err(|failure| {
             if failure.lacks_privilege() {
-                ProvisionError::StatementNeedsPrivilege {
-                    step,
-                    needs: statement.needs,
-                    scope: statement.scope,
-                    database: database.to_owned(),
-                }
+                needs_privilege(database, statement, step)
             } else {
                 call_error(step, failure)
             }
         })
+}
+
+fn needs_privilege(database: &str, statement: &Statement, step: &'static str) -> ProvisionError {
+    ProvisionError::StatementNeedsPrivilege {
+        step,
+        needs: statement.needs,
+        scope: statement.scope,
+        database: database.to_owned(),
+    }
+}
+
+/// What a probe found. An object that exists in another shape is an error.
+enum Found {
+    Absent,
+    Present,
+    /// A derived policy role with the right shape, which its login was never
+    /// granted or lost. `sql` issues that one grant.
+    WithoutGrant {
+        sql: String,
+    },
+}
+
+impl Found {
+    fn present(present: bool) -> Self {
+        if present {
+            Self::Present
+        } else {
+            Self::Absent
+        }
+    }
 }
 
 struct RoleInspection {
@@ -566,6 +650,8 @@ struct RoleInspection {
     inherits: bool,
     redirected: bool,
     other_membership: bool,
+    /// A derived policy role its login does not hold.
+    without_grant: bool,
     #[allow(dead_code)]
     marked: bool,
 }
@@ -655,6 +741,7 @@ async fn inspect_role(
             inherits: flag(2)?,
             redirected: flag(3)?,
             other_membership: flag(4)?,
+            without_grant: false,
             marked: flag(5)?,
         })
     })
@@ -669,9 +756,10 @@ async fn inspect_policy_role(
     database: &str,
 ) -> Result<Option<RoleInspection>, ProvisionError> {
     // A derived policy role must hold no privilege bits, no session redirect,
-    // no outgoing memberships, exact `(inherit=false, set=true, admin=false)`
-    // membership for `set_grantee`, only creator ADMIN-only entries for any
-    // other grantee, and no INHERIT path from `set_grantee`.
+    // no outgoing memberships, no membership for `set_grantee` other than
+    // `(inherit=false, set=true, admin=false)`, only creator ADMIN-only
+    // entries for any other grantee, and no INHERIT path from `set_grantee`.
+    // The absence of the membership for `set_grantee` is reported apart.
     let row = bounded_call(session.query_opt(
         "SELECT r.rolcanlogin, \
                 r.rolsuper OR r.rolcreatedb OR r.rolcreaterole \
@@ -688,13 +776,6 @@ async fn inspect_policy_role(
                                IN ('role', 'search_path', 'session_authorization')), \
                 EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m \
                          WHERE m.member = r.oid) \
-                OR NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m \
-                                 JOIN pg_catalog.pg_roles grantee ON grantee.oid = m.member \
-                                WHERE m.roleid = r.oid \
-                                  AND grantee.rolname = $2::text \
-                                  AND NOT m.inherit_option \
-                                  AND m.set_option \
-                                  AND NOT m.admin_option) \
                 OR EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m \
                              JOIN pg_catalog.pg_roles grantee ON grantee.oid = m.member \
                             WHERE m.roleid = r.oid \
@@ -709,7 +790,10 @@ async fn inspect_policy_role(
                 OR (EXISTS (SELECT 1 FROM pg_catalog.pg_roles grantee \
                              WHERE grantee.rolname = $2::text) \
                     AND pg_catalog.pg_has_role($2::text, r.oid, 'USAGE')), \
-                false \
+                NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m \
+                              JOIN pg_catalog.pg_roles grantee ON grantee.oid = m.member \
+                             WHERE m.roleid = r.oid \
+                               AND grantee.rolname = $2::text) \
            FROM pg_catalog.pg_roles r WHERE r.rolname = $1",
         &[&name, &set_grantee, &database],
     ))
@@ -723,27 +807,45 @@ async fn inspect_policy_role(
             inherits: flag(2)?,
             redirected: flag(3)?,
             other_membership: flag(4)?,
-            marked: flag(5)?,
+            without_grant: flag(5)?,
+            marked: false,
         })
     })
     .transpose()
 }
 
+/// A derived policy role the provisioned package does not use.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RetiredRole {
+    pub name: String,
+    /// The schemas of the product database the role still holds `USAGE` on
+    /// and the migration role does not own, so that no activation revokes it.
+    pub granted_schemas: Vec<String>,
+}
+
 /// Lists derived policy roles granted to `runtime_role` matching any prefix in
 /// `derived_prefixes` (followed by 16 lowercase hex digits) that are not in
-/// `keep`. Never drops any role.
+/// `keep`, with what they still hold in the product database of `target`.
+/// Never drops any role.
 pub async fn list_retired_policy_roles(
     admin: &AdminConfig,
-    runtime_role: &str,
+    target: &ProvisionTarget,
     derived_prefixes: &[String],
     keep: &BTreeSet<String>,
-) -> Result<Vec<String>, ProvisionError> {
+) -> Result<Vec<RetiredRole>, ProvisionError> {
     if derived_prefixes.is_empty() {
         return Ok(Vec::new());
     }
-    let session = admin.connect(None).await.map_err(connect_failed)?;
+    let session = connect_database(admin, &target.database).await?;
     let rows = bounded_call(session.client.query(
-        "SELECT DISTINCT g.rolname::text \
+        "SELECT DISTINCT g.rolname::text, \
+                ARRAY(SELECT n.nspname::text \
+                        FROM pg_catalog.pg_namespace n \
+                       CROSS JOIN LATERAL pg_catalog.aclexplode(n.nspacl) x \
+                       WHERE x.grantee = g.oid \
+                         AND x.privilege_type = 'USAGE' \
+                         AND pg_catalog.pg_get_userbyid(n.nspowner) <> $3::text::name \
+                       ORDER BY 1) \
            FROM pg_catalog.pg_auth_members m \
            JOIN pg_catalog.pg_roles member ON member.oid = m.member \
            JOIN pg_catalog.pg_roles g ON g.oid = m.roleid \
@@ -754,7 +856,11 @@ pub async fn list_retired_policy_roles(
                    AND pg_catalog.substr(g.rolname, pg_catalog.length(pfx) + 1) ~ '^[0-9a-f]{16}$' \
             ) \
           ORDER BY g.rolname::text",
-        &[&runtime_role, &derived_prefixes],
+        &[
+            &target.runtime.name,
+            &derived_prefixes,
+            &target.migration.name,
+        ],
     ))
     .await
     .map_err(|failure| call_error("role.policy.retired", failure))?;
@@ -764,7 +870,12 @@ pub async fn list_retired_policy_roles(
             .try_get(0)
             .map_err(|_| unreadable("role.policy.retired"))?;
         if !keep.contains(&name) {
-            retired.push(name);
+            retired.push(RetiredRole {
+                name,
+                granted_schemas: row
+                    .try_get(1)
+                    .map_err(|_| unreadable("role.policy.retired"))?,
+            });
         }
     }
     Ok(retired)
@@ -827,14 +938,13 @@ async fn inspect_database(
 }
 
 /// Whether the probed object already exists in the shape the plan creates.
-/// An object that exists in another shape is an error, not `false`.
-async fn probe_is_satisfied(
+async fn probe_object(
     session: &Client,
     plan: &Plan,
     statement: &Statement,
     probe: &Probe,
     mode: Mode,
-) -> Result<bool, ProvisionError> {
+) -> Result<Found, ProvisionError> {
     let step = statement.step;
     match probe {
         Probe::Role {
@@ -869,17 +979,22 @@ async fn probe_is_satisfied(
                 }
             };
             let Some(role) = inspected else {
-                return Ok(false);
+                return Ok(Found::Absent);
             };
             role.check(step, name, *login, false)?;
-            Ok(true)
+            Ok(match policy_role {
+                Some(constraint) if role.without_grant => Found::WithoutGrant {
+                    sql: sql::grant_policy_role_sql(name, &constraint.set_grantee),
+                },
+                _ => Found::Present,
+            })
         }
         Probe::Database { name } => {
             let Some(database) = inspect_database(session, name, None).await? else {
-                return Ok(false);
+                return Ok(Found::Absent);
             };
             database.check(name)?;
-            Ok(true)
+            Ok(Found::Present)
         }
         Probe::Extension {
             name,
@@ -893,7 +1008,7 @@ async fn probe_is_satisfied(
             .await
             .map_err(|failure| call_error(step, failure))?;
             let Some(row) = row else {
-                return Ok(false);
+                return Ok(Found::Absent);
             };
             let installed: String = row.try_get(0).map_err(|_| unreadable(step))?;
             if let Some(minimum) = minimum_version {
@@ -924,21 +1039,20 @@ async fn probe_is_satisfied(
                         extension: name.clone(),
                     });
                 }
-                if !setup.policy_roles.is_empty() && mode != Mode::ReconcileAccess {
-                    let row = bounded_call(session.query_one(
-                        "SELECT COALESCE(bool_and(pg_catalog.has_schema_privilege(r, $1::text, 'USAGE')), true) \
-                           FROM unnest($2::text[]) AS r",
-                        &[&setup.schema, &setup.policy_roles],
-                    ))
-                    .await
-                    .map_err(|failure| call_error(step, failure))?;
-                    let all_have_usage: bool = row.try_get(0).map_err(|_| unreadable(step))?;
-                    if !all_have_usage {
-                        return Ok(false);
-                    }
-                }
             }
-            Ok(true)
+            Ok(Found::Present)
+        }
+        Probe::SchemaUsage { schema, roles } => {
+            let row = bounded_call(session.query_one(
+                "SELECT COALESCE(bool_and(pg_catalog.has_schema_privilege(r, $1::text, 'USAGE')), true) \
+                   FROM unnest($2::text[]) AS r",
+                &[schema, roles],
+            ))
+            .await
+            .map_err(|failure| call_error(step, failure))?;
+            Ok(Found::present(
+                row.try_get(0).map_err(|_| unreadable(step))?,
+            ))
         }
         Probe::Schema { name, owner } => {
             let row = bounded_call(session.query_opt(
@@ -949,11 +1063,11 @@ async fn probe_is_satisfied(
             .await
             .map_err(|failure| call_error(step, failure))?;
             match row {
-                None => Ok(false),
+                None => Ok(Found::Absent),
                 Some(row) => {
                     let actual: String = row.try_get(0).map_err(|_| unreadable(step))?;
                     if actual == *owner {
-                        Ok(true)
+                        Ok(Found::Present)
                     } else {
                         Err(ProvisionError::SchemaOwnerDiffers {
                             step,
@@ -1041,6 +1155,7 @@ mod tests {
             inherits: true,
             redirected: false,
             other_membership: false,
+            without_grant: false,
             marked: true,
         };
         assert!(role.check("role.function", "role", true, true).is_ok());

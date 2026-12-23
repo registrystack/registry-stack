@@ -12,8 +12,9 @@ use postgres_harness::TestDatabase;
 use registry_breg::compiler::{compile_project, module_digest, CompileProfile};
 use registry_breg::contract::{parse_module_yaml, parse_project_yaml};
 use registry_breg::migration::{
-    apply_verified_package, ActivationDeployment, ApplyPrecondition, ApplyRoles, ApplyTimeouts,
-    ApplyVerifiedPackageRequest, DestructiveBackupEvidence, MigrationError,
+    apply_verified_package, plan_verified_package, ActivationDeployment, ApplyPrecondition,
+    ApplyRoles, ApplyTimeouts, ApplyVerifiedPackageRequest, DestructiveBackupEvidence,
+    MigrationError,
 };
 use registry_breg::migration_plan::{
     AffectedRowBounds, ArtifactDigestBinding, ExternalBackupBinding, MigrationRehearsalReceipt,
@@ -31,7 +32,8 @@ use registry_breg::postgres::{
     begin_record_transaction, install_compiled_schema, managed_schema_fingerprint,
     provision_postgis_prerequisites, provision_spatial_bbox_role,
     verify_catalog_identity_for_catalog, verify_postgis, ClaimContext, ExpectedManagedCatalog,
-    ExpectedRegistryIdentity, PostgresFailure, PostgresKernelError, RegistryLockKey, SqlIdentifier,
+    ExpectedRegistryIdentity, PolicyRoleFault, PostgresFailure, PostgresKernelError,
+    RegistryLockKey, SqlIdentifier,
 };
 use registry_breg::startup::{prepare_startup, StartupError};
 use registry_breg::CompiledRegistry;
@@ -185,6 +187,40 @@ async fn enabling_bbox_on_existing_point_registry_preserves_data_and_recovers_sa
     )
     .await
     .expect("administrator restores bbox membership");
+    // Provisioning made the policy roles of the non-GIS package. The same
+    // roles serve bbox requests, which run PostGIS functions as the role.
+    let policy_roles =
+        registry_breg::postgres::required_policy_roles(&spatial, &database.runtime_role);
+    let ungranted = policy_roles.values().next().expect("a policy role");
+    let without_usage = || MigrationError::PolicyRoleRefused {
+        role: ungranted.as_str().to_owned(),
+        fault: PolicyRoleFault::PostgisUsage,
+    };
+    let planned = plan_verified_package(ApplyVerifiedPackageRequest::plan(
+        &database.migration_config,
+        &spatial_package.verified,
+        ActivationDeployment::new("local", INSTANCE, DATABASE),
+        ApplyPrecondition::Successor { current: &active },
+        ApplyRoles::new(&database.migration_role, &database.runtime_role),
+        ApplyTimeouts::new(Duration::from_secs(1), Duration::from_secs(5))
+            .expect("test timeouts are bounded"),
+    ))
+    .await;
+    assert_eq!(planned.err(), Some(without_usage()));
+    let applied = apply(
+        &database,
+        &spatial_package.verified,
+        ApplyPrecondition::Successor { current: &active },
+    )
+    .await;
+    assert_eq!(applied.err(), Some(without_usage()));
+    assert!(without_usage()
+        .to_string()
+        .contains("GRANT USAGE ON SCHEMA registry_spatial_ext"));
+    assert_ready_target(&database, &active).await;
+    assert_eq!(site_rows(&database, &base).await, prior_rows);
+    assert_eq!(revision_snapshots(&database).await, prior_history);
+    database.provision_policy_roles(&spatial).await;
     let spatial_active = apply(
         &database,
         &spatial_package.verified,
@@ -197,6 +233,16 @@ async fn enabling_bbox_on_existing_point_registry_preserves_data_and_recovers_sa
     assert_eq!(revision_snapshots(&database).await, prior_history);
     assert_spatial_projection_and_index(&database, &spatial, SpatialProjection::Point).await;
     assert_spatial_candidate_view_owner(&database, &spatial, &bbox_role).await;
+    for role in policy_roles.values() {
+        change_postgis_usage(&database, "REVOKE", "FROM", role).await;
+        assert_eq!(
+            spatial_startup(&database, &spatial_package).await.err(),
+            Some(StartupError::PolicyRole(PolicyRoleFault::PostgisUsage)),
+            "{}",
+            role.as_str()
+        );
+        change_postgis_usage(&database, "GRANT", "TO", role).await;
+    }
     assert_spatial_startup_accepts_exact_identity(&database, &spatial_package, &spatial_active)
         .await;
     assert_startup_refuses_bbox_bypassrls_drift(
@@ -674,6 +720,15 @@ async fn a_role_change_moves_spatial_candidate_views_to_the_serving_bbox_role() 
     )
     .await
     .expect("administrator provisions derived policy roles for the single-role runtime");
+    registry_breg::postgres::grant_policy_roles_postgis_usage(
+        &database.admin,
+        &registry_breg::postgres::required_policy_roles(
+            package.verified.registry(),
+            &database.migration_role,
+        ),
+    )
+    .await
+    .expect("administrator grants the policy roles USAGE on the PostGIS schema");
     let single = apply_verified_package(ApplyVerifiedPackageRequest::new(
         &database.migration_config,
         &package.verified,
@@ -783,6 +838,9 @@ async fn assert_role_change_retires_the_former_role(former_login: FormerLogin) {
     )
     .await
     .expect("administrator provisions the next runtime role's policy roles");
+    registry_breg::postgres::grant_policy_roles_postgis_usage(&database.admin, &next_policy_roles)
+        .await
+        .expect("administrator grants the policy roles USAGE on the PostGIS schema");
     let former_policy_roles = registry_breg::postgres::required_policy_roles(
         package.verified.registry(),
         &database.runtime_role,
@@ -971,6 +1029,12 @@ async fn assert_successor_narrows_profile(
     )
     .await
     .expect("administrator provisions the prior package's policy roles");
+    registry_breg::postgres::grant_policy_roles_postgis_usage(
+        &database.admin,
+        &registry_breg::postgres::required_policy_roles(&prior_registry, runtime_role),
+    )
+    .await
+    .expect("administrator grants the policy roles USAGE on the PostGIS schema");
     let activate = |package, precondition| {
         apply_verified_package(ApplyVerifiedPackageRequest::new(
             &database.migration_config,
@@ -2367,17 +2431,32 @@ async fn assert_spatial_candidate_view_owner(
     assert!(!row.get::<_, Vec<String>>(3).is_empty());
 }
 
-async fn assert_spatial_startup_accepts_exact_identity(
+async fn change_postgis_usage(
+    database: &TestDatabase,
+    change: &str,
+    preposition: &str,
+    role: &SqlIdentifier,
+) {
+    database
+        .admin
+        .batch_execute(&format!(
+            "{change} USAGE ON SCHEMA registry_spatial_ext {preposition} {}",
+            quote(role.as_str())
+        ))
+        .await
+        .expect("administrator changes the grant on the PostGIS schema");
+}
+
+async fn spatial_startup(
     database: &TestDatabase,
     package: &PublishedPackage,
-    active: &ExpectedRegistryIdentity,
-) {
+) -> Result<(), StartupError> {
     let pool = database
         .runtime_config
         .build_pool()
         .expect("runtime pool builds");
     let mut runtime = pool.get_for_test().await.expect("runtime connects");
-    let startup = prepare_startup(
+    prepare_startup(
         &package.root,
         &local_context(),
         DATABASE,
@@ -2385,8 +2464,16 @@ async fn assert_spatial_startup_accepts_exact_identity(
         &database.migration_role,
         &database.runtime_role,
     )
-    .await;
-    if let Err(error) = startup {
+    .await
+    .map(|_| ())
+}
+
+async fn assert_spatial_startup_accepts_exact_identity(
+    database: &TestDatabase,
+    package: &PublishedPackage,
+    active: &ExpectedRegistryIdentity,
+) {
+    if let Err(error) = spatial_startup(database, package).await {
         let diagnostic = startup_diagnostic(database, package, active).await;
         panic!(
             "startup accepts the exact spatial package and database identity: {error:?}; {diagnostic}"

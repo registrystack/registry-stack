@@ -32,7 +32,8 @@ use crate::{
     admin_config_with_transport, execute_recording, list_retired_policy_roles,
     plan_with_policy_roles, render_script, sql, verify_logins, AdminConfig, AdminConfigError,
     Failure, Mode, Needs, Outcome, Plan, PlanError, PolicyRolePlan, ProductDatabase,
-    ProvisionError, ProvisionTarget, RoleCredential, Scope, Statement, StatementOutcome,
+    ProvisionError, ProvisionTarget, RetiredRole, RoleCredential, Scope, Statement,
+    StatementOutcome,
 };
 
 pub const REPORT_API_VERSION: &str =
@@ -197,8 +198,9 @@ pub struct ReportPolicyRole {
     pub role_name: String,
 }
 
-/// One retired derived policy role still granted to the runtime role, with a
-/// ready-to-review `DROP ROLE` statement. Provision never drops roles.
+/// One retired derived policy role still granted to the runtime role, with
+/// ready-to-review SQL that drops it, run in the product database. Provision
+/// never drops roles.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
@@ -557,6 +559,44 @@ fn execution_refusal(
                     .to_owned()
             },
         ),
+        E::RoleAttributesDiffer {
+            step: "role.policy",
+            ..
+        } => (
+            ReportStatus::DomainRefusal,
+            "As an administrator, run ALTER ROLE on the policy role with NOLOGIN NOSUPERUSER \
+             NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS, then run provision \
+             again."
+                .to_owned(),
+        ),
+        E::RoleSettingsDiffer {
+            step: "role.policy",
+            ..
+        } => (
+            ReportStatus::DomainRefusal,
+            "As an administrator, reset the policy role's role, search_path and \
+             session_authorization defaults, then run provision again."
+                .to_owned(),
+        ),
+        E::RoleMembershipDiffers {
+            step: "role.policy",
+            ..
+        } => (
+            ReportStatus::DomainRefusal,
+            "As an administrator, revoke the memberships of the policy role and in it, except \
+             its creator's ADMIN-only entry, then run provision again. REVOKE takes back only \
+             your own grants unless it names the grantor with GRANTED BY. Provision issues the \
+             grant to the runtime login."
+                .to_owned(),
+        ),
+        E::StatementNeedsPrivilege {
+            step: "role.policy-grant",
+            ..
+        } => (
+            ReportStatus::DomainRefusal,
+            "Run provision again as the role that created the policy role, or as a superuser."
+                .to_owned(),
+        ),
         E::RoleAttributesDiffer { .. } => (
             ReportStatus::DomainRefusal,
             "Use another role name in the product URLs, or correct the role as an administrator, \
@@ -805,10 +845,10 @@ impl Output<'_> {
 
 type RetiredLookup<'a> = &'a dyn Fn(
     &AdminConfig,
-    &str,
+    &ProvisionTarget,
     &[String],
     &BTreeSet<String>,
-) -> Result<Vec<String>, ProvisionError>;
+) -> Result<Vec<RetiredRole>, ProvisionError>;
 
 // The runner's inputs are independent (identity, arguments, format, loader,
 // backend, two streams) and each is a test seam, so they stay positional.
@@ -1046,21 +1086,16 @@ fn run_with_policy_roles(
                 if let Some(policy) = &policy_plan {
                     let keep: BTreeSet<String> =
                         policy.roles.iter().map(|r| r.role_name.clone()).collect();
-                    match retired_lookup(
-                        &admin,
-                        &target.runtime.name,
-                        &policy.derived_prefixes,
-                        &keep,
-                    ) {
+                    match retired_lookup(&admin, &target, &policy.derived_prefixes, &keep) {
                         Ok(retired) => {
                             report.retired_policy_roles = retired
                                 .into_iter()
-                                .map(|role_name| RetiredPolicyRole {
-                                    drop_sql: format!(
-                                        "DROP ROLE {};",
-                                        sql::quote_identifier(&role_name)
+                                .map(|role| RetiredPolicyRole {
+                                    drop_sql: sql::drop_policy_role_sql(
+                                        &role.name,
+                                        &role.granted_schemas,
                                     ),
-                                    role_name,
+                                    role_name: role.name,
                                 })
                                 .collect();
                         }
@@ -1132,7 +1167,8 @@ fn write_summary(
     }
     if !report.retired_policy_roles.is_empty() {
         text.push_str(
-            "retired policy roles (review before dropping; provision never drops roles):\n",
+            "retired policy roles (review, then run in this database once no active package needs \
+             the role; provision never drops roles):\n",
         );
         for role in &report.retired_policy_roles {
             text.push_str(&format!("  {}\n", role.drop_sql));
@@ -1298,15 +1334,12 @@ pub fn run_provision_with_policy_roles(
             return ExitCode::from(3);
         }
     };
-    let retired_lookup =
-        |admin: &AdminConfig, runtime_role: &str, prefixes: &[String], keep: &BTreeSet<String>| {
-            runtime.block_on(list_retired_policy_roles(
-                admin,
-                runtime_role,
-                prefixes,
-                keep,
-            ))
-        };
+    let retired_lookup = |admin: &AdminConfig,
+                          target: &ProvisionTarget,
+                          prefixes: &[String],
+                          keep: &BTreeSet<String>| {
+        runtime.block_on(list_retired_policy_roles(admin, target, prefixes, keep))
+    };
     let exit = run_with_policy_roles(
         tool,
         "database",
@@ -3254,10 +3287,20 @@ mod tests {
         ])
         .unwrap();
         let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
-        let retired = |_: &AdminConfig, _: &str, _: &[String], keep: &BTreeSet<String>| {
-            assert!(keep.contains("app_runtime__p_0123456789abcdef"));
-            Ok(vec!["app_runtime__p_fedcba9876543210".to_owned()])
-        };
+        let retired =
+            |_: &AdminConfig, _: &ProvisionTarget, _: &[String], keep: &BTreeSet<String>| {
+                assert!(keep.contains("app_runtime__p_0123456789abcdef"));
+                Ok(vec![
+                    RetiredRole {
+                        name: "app_runtime__p_fedcba9876543210".to_owned(),
+                        granted_schemas: Vec::new(),
+                    },
+                    RetiredRole {
+                        name: "app_runtime__p_aaaaaaaaaaaaaaaa".to_owned(),
+                        granted_schemas: vec!["registry_spatial_ext".to_owned()],
+                    },
+                ])
+            };
         let exit = run_with_policy_roles(
             "bregctl",
             "database",
@@ -3286,6 +3329,9 @@ mod tests {
             serde_json::json!([{
                 "roleName": "app_runtime__p_fedcba9876543210",
                 "dropSql": "DROP ROLE \"app_runtime__p_fedcba9876543210\";"
+            }, {
+                "roleName": "app_runtime__p_aaaaaaaaaaaaaaaa",
+                "dropSql": "BEGIN; REVOKE USAGE ON SCHEMA \"registry_spatial_ext\" FROM \"app_runtime__p_aaaaaaaaaaaaaaaa\"; DROP ROLE \"app_runtime__p_aaaaaaaaaaaaaaaa\"; COMMIT;"
             }])
         );
 

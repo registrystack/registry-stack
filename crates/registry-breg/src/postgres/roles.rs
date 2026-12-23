@@ -12,7 +12,7 @@ use crate::physical_names::hex_prefix;
 
 use super::catalog::MANAGED_SCHEMAS;
 use super::schema::verify_postgres_version;
-use super::{PostgresKernelError, Result};
+use super::{PolicyRoleFault, PostgresKernelError, Result};
 
 /// The major version of the oldest PostGIS the runtime accepts.
 pub const MIN_POSTGIS_MAJOR: u32 = 3;
@@ -189,11 +189,17 @@ fn required_policy_roles_from_ddl(
 /// session redirect settings, no outgoing memberships, exact `SET`-only
 /// membership for `runtime_role`, only creator `ADMIN`-only entries for other
 /// roles, and no `INHERIT` path from `runtime_role`.
+///
+/// With `requires_postgis`, each role also holds `USAGE` on the PostGIS
+/// schema: a request runs its bbox helper and its generated geometry columns
+/// as its policy role. A PostGIS schema that does not exist is left to
+/// `verify_postgis_prerequisites`, which every caller runs beside this check.
 pub async fn verify_policy_roles(
     client: &impl GenericClient,
     migration_role: &SqlIdentifier,
     runtime_role: &SqlIdentifier,
     required: &BTreeMap<PolicyRoleKey, SqlIdentifier>,
+    requires_postgis: bool,
 ) -> Result<()> {
     if required.is_empty() {
         return Ok(());
@@ -262,36 +268,47 @@ pub async fn verify_policy_roles(
                                AND m.inherit_option
                         ),
                         (EXISTS (SELECT 1 FROM pg_catalog.pg_roles grantee WHERE grantee.rolname = $2::text)
-                         AND pg_catalog.pg_has_role($2::text, r.oid, 'USAGE'))
+                         AND pg_catalog.pg_has_role($2::text, r.oid, 'USAGE')),
+                        NOT $3::boolean
+                            OR pg_catalog.to_regnamespace($4::text) IS NULL
+                            OR pg_catalog.has_schema_privilege(
+                                r.oid, pg_catalog.to_regnamespace($4::text)::oid, 'USAGE')
                    FROM pg_catalog.pg_roles r
                   WHERE r.rolname = $1",
-                &[&role.as_str(), &runtime_role.as_str()],
+                &[
+                    &role.as_str(),
+                    &runtime_role.as_str(),
+                    &requires_postgis,
+                    &POSTGIS_EXTENSION_SCHEMA,
+                ],
             )
             .await?;
-        let Some(row) = row else {
-            return Err(PostgresKernelError::RoleInvariant(
-                "required policy role is missing; run bregctl provision with --package naming this package, or with the project directory before bregctl test",
-            ));
+        let refused = |fault| PostgresKernelError::PolicyRole {
+            role: role.as_str().to_owned(),
+            fault,
         };
-        if (0..=6).any(|index| row.get::<_, bool>(index)) {
-            return Err(PostgresKernelError::RoleInvariant(
-                "required policy role attributes are invalid; run bregctl provision",
-            ));
+        let Some(row) = row else {
+            return Err(refused(PolicyRoleFault::Missing));
+        };
+        let any = |mut indexes: std::ops::RangeInclusive<usize>| {
+            indexes.any(|index| row.get::<_, bool>(index))
+        };
+        if any(0..=6) {
+            return Err(refused(PolicyRoleFault::Attributes));
         }
-        if row.get::<_, bool>(7) {
-            return Err(PostgresKernelError::RoleInvariant(
-                "required policy role has a session redirect setting; run bregctl provision",
-            ));
+        if any(7..=7) {
+            return Err(refused(PolicyRoleFault::SessionSetting));
         }
-        if row.get::<_, bool>(8) || !row.get::<_, bool>(9) || row.get::<_, bool>(10) {
-            return Err(PostgresKernelError::RoleInvariant(
-                "required policy role membership is invalid; run bregctl provision",
-            ));
+        // A membership that is too wide comes before a grant that is missing:
+        // provisioning issues the second and refuses the first.
+        if any(8..=8) || any(10..=12) {
+            return Err(refused(PolicyRoleFault::Membership));
         }
-        if row.get::<_, bool>(11) || row.get::<_, bool>(12) {
-            return Err(PostgresKernelError::RoleInvariant(
-                "required policy role is inheritable by the runtime role; run bregctl provision",
-            ));
+        if !row.get::<_, bool>(9) {
+            return Err(refused(PolicyRoleFault::NotGranted));
+        }
+        if !row.get::<_, bool>(13) {
+            return Err(refused(PolicyRoleFault::PostgisUsage));
         }
     }
     Ok(())
@@ -299,7 +316,8 @@ pub async fn verify_policy_roles(
 
 /// Provision missing derived policy roles for test harnesses and `rstack dev`,
 /// temporarily clearing `createrole_self_grant` and restoring its previous
-/// value on both success and failure.
+/// value on both success and failure. A package that needs PostGIS also needs
+/// [`grant_policy_roles_postgis_usage`].
 pub async fn provision_policy_roles(
     admin: &impl GenericClient,
     runtime_role: &SqlIdentifier,
@@ -323,13 +341,6 @@ pub async fn provision_policy_roles(
         .await
         .map_err(|error| PostgresKernelError::from_statement_error(&error))?;
     let result = async {
-        let has_postgis_schema: bool = admin
-            .query_one(
-                "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = $1)",
-                &[&POSTGIS_EXTENSION_SCHEMA],
-            )
-            .await?
-            .get(0);
         for role in required.values() {
             let exists: bool = admin
                 .query_one(
@@ -355,15 +366,6 @@ pub async fn provision_policy_roles(
                 ))
                 .await
                 .map_err(|error| PostgresKernelError::from_statement_error(&error))?;
-            if has_postgis_schema {
-                admin
-                    .batch_execute(&format!(
-                        "GRANT USAGE ON SCHEMA {POSTGIS_EXTENSION_SCHEMA} TO {};",
-                        role.quoted()
-                    ))
-                    .await
-                    .map_err(|error| PostgresKernelError::from_statement_error(&error))?;
-            }
         }
         Ok::<(), PostgresKernelError>(())
     }
@@ -380,6 +382,25 @@ pub async fn provision_policy_roles(
         (Ok(()), Err(error)) => Err(error),
         (Ok(()), Ok(_)) => Ok(()),
     }
+}
+
+/// Grant the policy roles of a package that needs PostGIS `USAGE` on its
+/// schema, as the `role.policy-postgis` step of `bregctl provision` does. The
+/// administrator owns that schema.
+pub async fn grant_policy_roles_postgis_usage(
+    admin: &impl GenericClient,
+    required: &BTreeMap<PolicyRoleKey, SqlIdentifier>,
+) -> Result<()> {
+    for role in required.values() {
+        admin
+            .batch_execute(&format!(
+                "GRANT USAGE ON SCHEMA {POSTGIS_EXTENSION_SCHEMA} TO {}",
+                role.quoted()
+            ))
+            .await
+            .map_err(|error| PostgresKernelError::from_statement_error(&error))?;
+    }
+    Ok(())
 }
 
 /// List all derived policy roles currently granted to `runtime_role`.
@@ -578,23 +599,7 @@ pub async fn provision_postgis_prerequisites(
         ))
         .await
         .map_err(|error| PostgresKernelError::from_statement_error(&error))?;
-    let bbox_role = provision_spatial_bbox_role(admin, migration_role, runtime_role).await?;
-    let derived_roles = list_derived_policy_roles(admin, runtime_role).await?;
-    if !derived_roles.is_empty() {
-        let mut grants = String::new();
-        for name in derived_roles {
-            let role = SqlIdentifier::parse(&name)?;
-            grants.push_str(&format!(
-                "GRANT USAGE ON SCHEMA {POSTGIS_EXTENSION_SCHEMA} TO {};\n",
-                role.quoted()
-            ));
-        }
-        admin
-            .batch_execute(&grants)
-            .await
-            .map_err(|error| PostgresKernelError::from_statement_error(&error))?;
-    }
-    Ok(bbox_role)
+    provision_spatial_bbox_role(admin, migration_role, runtime_role).await
 }
 
 /// Admin-only provisioning of the no-login bbox role that owns spatial

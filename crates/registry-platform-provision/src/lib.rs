@@ -36,7 +36,8 @@ pub use admin::{
 pub use execute::{
     execute, execute_functions, execute_recording, execute_recording_on, list_retired_policy_roles,
     verify_logins, ConnectionOutcome, Failure, FunctionDiagnostic, FunctionFailure,
-    FunctionOutcome, Mode, Outcome, ProvisionError, RetainedDatabase, StatementOutcome,
+    FunctionOutcome, Mode, Outcome, ProvisionError, RetainedDatabase, RetiredRole,
+    StatementOutcome,
 };
 pub use functions::{render_function_script, FunctionPlan};
 

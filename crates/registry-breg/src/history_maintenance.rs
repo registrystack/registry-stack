@@ -60,7 +60,9 @@ pub enum HistoryMaintenanceError {
 impl From<PostgresKernelError> for HistoryMaintenanceError {
     fn from(error: PostgresKernelError) -> Self {
         match error {
-            PostgresKernelError::RoleInvariant(_) => Self::MigrationAuthority,
+            PostgresKernelError::RoleInvariant(_) | PostgresKernelError::PolicyRole { .. } => {
+                Self::MigrationAuthority
+            }
             PostgresKernelError::Configuration(_)
             | PostgresKernelError::DatabaseTransport(_)
             | PostgresKernelError::FieldPatternSyntax { .. }

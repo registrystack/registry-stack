@@ -614,7 +614,7 @@ invariants:
     state: enforced
     targetWave: W5
     threat: Derived policy roles carry excess privileges, inherit rights into the runtime login, or allow unauthorized role grantees to assume profile authority.
-    enforcementPoint: Provisioning creates derived policy roles with NOLOGIN, NOSUPERUSER, NOCREATEDB, NOCREATEROLE, NOINHERIT, and NOBYPASSRLS, grants membership to the runtime login with `INHERIT FALSE, SET TRUE, ADMIN FALSE` (once in single-role mode), and startup, readiness and apply verify attributes and exact membership grants while accepting the non-superuser creator's ADMIN-only entry.
+    enforcementPoint: Provisioning creates derived policy roles with NOLOGIN, NOSUPERUSER, NOCREATEDB, NOCREATEROLE, NOINHERIT, and NOBYPASSRLS, grants membership to the runtime login with `INHERIT FALSE, SET TRUE, ADMIN FALSE` (once in single-role mode), and startup, readiness and apply verify attributes, exact membership grants and, for a package that needs PostGIS, USAGE on its schema, while accepting the non-superuser creator's ADMIN-only entry. Provisioning issues a missing expected grant and refuses any other difference.
     refusal: Refuse provisioning drift, unexpected role attributes, missing or extra direct SET grantees, or inherited membership on any derived policy role before activation or serving.
     negativeId: BREG-NEG-337
     negativeTest: {path: crates/registry-bregctl/tests/provision_postgres.rs, name: provision_project_and_package_manage_policy_roles_and_report_retired_roles}

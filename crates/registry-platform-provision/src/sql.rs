@@ -83,15 +83,53 @@ pub fn create_policy_role_sql(
     set_grantee: &str,
 ) -> String {
     let role_quoted = quote_identifier(role);
-    let grantee_quoted = quote_identifier(set_grantee);
     format!(
         "-- policy role: {kind}:{profile_id} -> {role}\n\
          SET createrole_self_grant = '';\n\
          CREATE ROLE {role_quoted} NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;\n\
          SET createrole_self_grant = {};\n\
-         GRANT {role_quoted} TO {grantee_quoted} WITH INHERIT FALSE, SET TRUE, ADMIN FALSE",
+         {}",
         quote_literal(CREATEROLE_SELF_GRANT),
+        grant_policy_role_sql(role, set_grantee),
     )
+}
+
+/// `SET`-only membership of a derived policy role for `set_grantee`.
+pub(crate) fn grant_policy_role_sql(role: &str, set_grantee: &str) -> String {
+    format!(
+        "GRANT {} TO {} WITH INHERIT FALSE, SET TRUE, ADMIN FALSE",
+        quote_identifier(role),
+        quote_identifier(set_grantee)
+    )
+}
+
+/// `USAGE` for the derived policy roles on the schema PostGIS lives in. A
+/// request runs PostGIS functions as its policy role. The caller has checked
+/// that `schema` is a plain lower-case identifier.
+pub(crate) fn policy_roles_postgis_sql(schema: &str, policy_roles: &[String]) -> String {
+    let roles = policy_roles
+        .iter()
+        .map(|role| quote_identifier(role))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("GRANT USAGE ON SCHEMA {schema} TO {roles}")
+}
+
+/// Drops a retired policy role after taking back its `USAGE` on `schemas`,
+/// which their owner granted and no activation can revoke. In one transaction,
+/// because `DROP ROLE` refuses a role the active package still uses, and that
+/// role must then keep its `USAGE`.
+pub fn drop_policy_role_sql(role: &str, schemas: &[String]) -> String {
+    let role = quote_identifier(role);
+    if schemas.is_empty() {
+        return format!("DROP ROLE {role};");
+    }
+    let schemas = schemas
+        .iter()
+        .map(|schema| quote_identifier(schema))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("BEGIN; REVOKE USAGE ON SCHEMA {schemas} FROM {role}; DROP ROLE {role}; COMMIT;")
 }
 
 pub fn create_database_sql(database: &str) -> String {
@@ -224,10 +262,9 @@ pub fn postgis_prerequisites_sql(
     migration: &str,
     runtime: &str,
     bbox_role: &str,
-    policy_roles: &[&str],
 ) -> String {
     let revoke = revoke_schema_public_sql(schema);
-    let grants = postgis_grants_sql(schema, migration, runtime, bbox_role, policy_roles);
+    let grants = postgis_grants_sql(schema, migration, runtime, bbox_role);
     format!(
         "CREATE SCHEMA IF NOT EXISTS {schema};\n\
          {revoke};\n\
@@ -243,7 +280,6 @@ pub(crate) fn postgis_grants_sql(
     migration: &str,
     runtime: &str,
     bbox_role: &str,
-    policy_roles: &[&str],
 ) -> String {
     let roles = distinct_roles(migration, runtime)
         .iter()
@@ -252,22 +288,11 @@ pub(crate) fn postgis_grants_sql(
         .join(", ");
     let migration = quote_identifier(migration);
     let bbox = quote_identifier(bbox_role);
-    let mut sql = format!(
+    format!(
         "GRANT USAGE ON SCHEMA {schema} TO {roles};\n\
          GRANT {bbox} TO {migration} WITH INHERIT FALSE, SET TRUE, ADMIN FALSE;\n\
          GRANT USAGE ON SCHEMA {schema} TO {bbox};"
-    );
-    if !policy_roles.is_empty() {
-        let quoted_policy_roles = policy_roles
-            .iter()
-            .map(|role| quote_identifier(role))
-            .collect::<Vec<_>>()
-            .join(", ");
-        sql.push_str(&format!(
-            "\nGRANT USAGE ON SCHEMA {schema} TO {quoted_policy_roles};"
-        ));
-    }
-    sql
+    )
 }
 
 /// Single-role mode names one role once.

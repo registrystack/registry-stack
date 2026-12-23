@@ -3275,7 +3275,7 @@ async fn retire_runtime_role_in(
                 retired,
                 super::catalog::MANAGED_SCHEMAS,
             )
-                .await?;
+            .await?;
         }
     }
     retire_spatial_bbox_role(transaction, retired, super::catalog::MANAGED_SCHEMAS).await?;
@@ -4032,8 +4032,14 @@ async fn verify_compiled_prerequisites_for_client(
     runtime_role: &SqlIdentifier,
 ) -> Result<()> {
     let required_policy_roles = super::roles::required_policy_roles(registry, runtime_role);
-    super::roles::verify_policy_roles(client, migration_role, runtime_role, &required_policy_roles)
-        .await?;
+    super::roles::verify_policy_roles(
+        client,
+        migration_role,
+        runtime_role,
+        &required_policy_roles,
+        registry.ddl().requires_postgis,
+    )
+    .await?;
     if registry.ddl().requires_btree_gist {
         verify_btree_gist(client).await?;
     }
