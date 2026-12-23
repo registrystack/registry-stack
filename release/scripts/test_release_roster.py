@@ -266,6 +266,29 @@ class ReleaseRosterTest(TestCase):
         with mock.patch.object(release_roster, "SERVICE_RUNTIME_IMAGE_FIRST_RELEASE", None):
             self.assertFalse(release_roster.service_runtime_image_in_release((1, 0, 0)))
 
+    def test_compact_binary_has_a_numbered_selector(self) -> None:
+        self.assertEqual((0, 61, 0), release_roster.COMPACT_FIRST_RELEASE)
+        for version, expected in (("0.60.99", False), ("v0.61.0", True), ("1.0.0", True)):
+            with self.subTest(version=version):
+                self.assertEqual(
+                    expected,
+                    release_roster.compact_in_release(release_roster.parse_version(version)),
+                )
+                stdout = io.StringIO()
+                with redirect_stdout(stdout):
+                    self.assertEqual(0, release_roster.main(["compact-in-release", version]))
+                self.assertEqual(f"{str(expected).lower()}\n", stdout.getvalue())
+        with mock.patch.object(release_roster, "COMPACT_FIRST_RELEASE", None):
+            self.assertFalse(release_roster.compact_in_release((1, 0, 0)))
+
+    def test_compact_is_not_built_for_platforms_without_proof(self) -> None:
+        for nightly in (False, True):
+            self.assertNotIn(
+                "registry-compact",
+                {crate for crate, _ in release_roster.additional_platform_builds((0, 61, 0), nightly=nightly)},
+            )
+        self.assertNotIn("registry-compact", release_roster.additional_installers((0, 61, 0)))
+
     def test_coordinator_binary_release_does_not_release_its_image(self):
         self.assertFalse(release_roster.coordinator_binaries_in_release((0, 43, 99)))
         self.assertTrue(release_roster.coordinator_binaries_in_release((0, 44, 0)))

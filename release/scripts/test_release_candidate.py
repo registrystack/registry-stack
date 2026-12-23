@@ -2224,6 +2224,20 @@ class ReleaseCandidateTest(TestCase):
             ):
                 self.module.check_image_onboarding(root, "0.61.0", allow_missing_baseline=True)
 
+    def test_compact_adds_one_linux_amd64_binary(self) -> None:
+        def payloads(version: str, *, nightly: bool = False) -> dict[str, str]:
+            return {
+                item: kind
+                for item, kind in self.module._release_payload_inventory(
+                    version, nightly=nightly
+                ).items()
+                if item.startswith("registry-compact")
+            }
+
+        self.assertEqual({}, payloads("0.60.99"))
+        self.assertEqual({}, payloads("0.61.0", nightly=True))
+        self.assertEqual({"registry-compact-v0.61.0-linux-amd64": "binary"}, payloads("0.61.0"))
+
     def test_functions_host_is_selected_from_v0561(self) -> None:
         for version in ("0.55.9", "0.56.0"):
             with self.subTest(version=version):

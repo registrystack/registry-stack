@@ -98,6 +98,48 @@ class ComponentManifestTests(unittest.TestCase):
             rstack_components.DISTRIBUTION_ONLY_BINARIES,
         )
 
+    def test_compact_is_installable_on_linux_amd64_from_its_first_release(self) -> None:
+        before = rstack_components.build_component_manifest("0.60.0", payloads("0.60.0"))
+        self.assertNotIn("compact", before["components"])
+        document = rstack_components.build_component_manifest("0.61.0", payloads("0.61.0"))
+        self.assertEqual(set(before["components"]) | {"compact"}, set(document["components"]))
+        compact = document["components"]["compact"]
+        self.assertEqual("registry-compact", compact["entrypoint"])
+        self.assertEqual({"linux-amd64"}, set(compact["platforms"]))
+        supported = compact["platforms"]["linux-amd64"]
+        self.assertEqual(
+            ["registry-compact-v0.61.0-linux-amd64"],
+            [asset["name"] for asset in supported["assets"]],
+        )
+        self.assertEqual({"tooling": True, "runtime": True}, supported["capabilities"])
+
+    def test_the_previous_rstack_accepts_every_binary_of_this_release(self) -> None:
+        # An installed rstack refuses the whole manifest over one binary that no
+        # component covers, and then cannot update. It accepts a component name
+        # it does not know. A name may join this set only once a release whose
+        # rstack exempts it is out. rstack v0.60.0 exempts this one.
+        exempt_in_the_previous_release = {"registry-language-server"}
+        version = tomllib.loads(
+            (Path(__file__).resolve().parents[2] / "Cargo.toml").read_text(encoding="utf-8")
+        )["workspace"]["package"]["version"]
+        current = payloads(version)
+        document = rstack_components.build_component_manifest(version, current)
+        covered = {asset["name"] for asset in document["launcher"].values()} | {
+            asset["name"]
+            for component in document["components"].values()
+            for platform in component["platforms"].values()
+            for asset in platform["assets"]
+        }
+        refused = {
+            payload["name"]
+            for payload in current
+            if payload["kind"] == "binary"
+            and payload["name"] not in covered
+            and rstack_components._binary_name(payload["name"], f"v{version}")[0]
+            not in exempt_in_the_previous_release
+        }
+        self.assertEqual(set(), refused)
+
     def test_session_is_a_distribution_only_binary_when_it_joins_the_release(self) -> None:
         with mock.patch.object(release_candidate.release_roster, "SESSION_FIRST_RELEASE", (0, 51, 0)):
             current = payloads("0.51.0")
@@ -255,7 +297,7 @@ class ComponentManifestTests(unittest.TestCase):
         )
         self.assertIsNotNone(declaration, "rstack declares no product list")
         self.assertEqual(
-            set(rstack_components.PRODUCTS) - {"session"},
+            set(rstack_components.PRODUCTS) - {"session", "compact"},
             set(re.findall(r'"([^"]+)"', declaration.group(1))),
         )
 

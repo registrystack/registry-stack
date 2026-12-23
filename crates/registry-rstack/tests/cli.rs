@@ -386,6 +386,7 @@ fn piped_output_keeps_the_human_default() {
     assert!(output.contains("coordinator: availability unknown, version unavailable, path none"));
     assert!(output.contains("adapter: availability unknown, version unavailable, path none"));
     assert!(output.contains("session: availability unknown, version unavailable, path none"));
+    assert!(output.contains("compact: availability unknown, version unavailable, path none"));
     assert!(output.contains("documents: availability unknown, version unavailable, path none"));
 }
 
@@ -403,7 +404,7 @@ fn unselected_component_inventory_has_stable_detail_fields() {
     assert!(output.status.success(), "{output:?}");
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     let components = report["components"].as_array().unwrap();
-    assert_eq!(components.len(), 12);
+    assert_eq!(components.len(), 13);
     assert!(components
         .iter()
         .any(|component| component["name"] == "session"));

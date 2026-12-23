@@ -180,7 +180,9 @@ links another product's runtime or tooling crates. The serving hosts
 `registry-service-runtime` (one product per process) and `registry-compact`
 (several products in one process) are the exception: they link product runtimes
 only to start them, add no product semantics, and no product crate depends on
-them. Adopter tooling may drive
+them. Numbered releases ship the `registry-compact` binary for Linux amd64
+from v0.61.0, as `COMPACT_FIRST_RELEASE` sets, and `rstack install compact`
+adds it. Adopter tooling may drive
 the other product's public CLI (`caseworkctl source add` drives the `bregctl`
 of the same version on `PATH`), never a crate dependency. No product inherits
 another product's authorization, and no product writes to another product's

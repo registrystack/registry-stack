@@ -94,6 +94,12 @@ PRODUCTS = {
         "optional": (),
         "runtime": "registry-session",
     },
+    "compact": {
+        "entrypoint": "registry-compact",
+        "baseline": ("registry-compact",),
+        "optional": (),
+        "runtime": "registry-compact",
+    },
 }
 
 # These release binaries are consumed directly and are deliberately not

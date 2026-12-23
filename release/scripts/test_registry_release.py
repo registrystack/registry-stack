@@ -4050,6 +4050,8 @@ class RegistryReleaseTest(TestCase):
                 inventory["registry-session"] = version
             if module.release_roster.evidence_oid4vp_in_release(version_tuple):
                 inventory["evidence-oid4vp"] = version
+            if module.release_roster.compact_in_release(version_tuple):
+                inventory["registry-compact"] = version
             if module.release_roster.scheduling_installer_in_release(version_tuple):
                 inventory["scheduling-installer"] = version
             if version_tuple >= (0, 39, 0):
@@ -4209,6 +4211,8 @@ class RegistryReleaseTest(TestCase):
                 inventory["registry-session"] = version
             if roster.evidence_oid4vp_in_release(version_tuple):
                 inventory["evidence-oid4vp"] = version
+            if roster.compact_in_release(version_tuple):
+                inventory["registry-compact"] = version
             if roster.scheduling_installer_in_release(version_tuple):
                 inventory["scheduling-installer"] = version
             inventory.update({f"{name}-installer": version for name in module.release_roster.additional_installers(version_tuple)})
@@ -4248,6 +4252,16 @@ class RegistryReleaseTest(TestCase):
         self.assertEqual([], module.artifact_inventory_errors("0.51.0", at_session))
         without_session = {name: value for name, value in at_session.items() if name != session}
         self.assertTrue(module.artifact_inventory_errors("0.51.0", without_session))
+
+        before_compact = released("0.60.0")
+        at_compact = released("0.61.0")
+        compact = "registry-compact"
+        self.assertNotIn(compact, before_compact)
+        self.assertEqual([], module.artifact_inventory_errors("0.60.0", before_compact))
+        self.assertTrue(module.artifact_inventory_errors("0.60.0", before_compact | {compact: "0.60.0"}))
+        self.assertEqual([], module.artifact_inventory_errors("0.61.0", at_compact))
+        without_compact = {name: value for name, value in at_compact.items() if name != compact}
+        self.assertTrue(module.artifact_inventory_errors("0.61.0", without_compact))
 
         # Holding the image does not hold the independently released binaries.
         with mock.patch.object(
@@ -4397,6 +4411,8 @@ class RegistryReleaseTest(TestCase):
                         current["registry-session"] = version
                     if module.release_roster.evidence_oid4vp_in_release(version_tuple):
                         current["evidence-oid4vp"] = version
+                    if module.release_roster.compact_in_release(version_tuple):
+                        current["registry-compact"] = version
                     if module.release_roster.scheduling_installer_in_release(version_tuple):
                         current["scheduling-installer"] = version
                     current.update({f"{name}-installer": version for name in module.release_roster.additional_installers(version_tuple)})
@@ -6996,6 +7012,8 @@ def write_manifest(
         artifacts["registry-session"] = version
     if load_release_roster().evidence_oid4vp_in_release(version_tuple):
         artifacts["evidence-oid4vp"] = version
+    if load_release_roster().compact_in_release(version_tuple):
+        artifacts["registry-compact"] = version
     if load_release_roster().scheduling_installer_in_release(version_tuple):
         artifacts["scheduling-installer"] = version
     if version_tuple >= (0, 39, 0):
