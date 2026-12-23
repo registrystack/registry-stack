@@ -12,6 +12,9 @@ import {
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import test from 'node:test';
+import { gzipSync } from 'node:zlib';
+
+import * as tar from 'tar';
 
 import {
   ARCHIVE_BUNDLE_DIGEST_MISMATCH,
@@ -25,6 +28,7 @@ import {
   inspectArchiveBundle,
   releaseRootOutputDirectory,
   restoreArchiveBundle,
+  sha256,
   treeDigest,
 } from './archive-bundle.mjs';
 
@@ -120,6 +124,35 @@ test('rejects oversized bundles before reading or extracting them', async (t) =>
     }),
     /no larger than/,
   );
+});
+
+// A header that declares a size without its content is enough: the limit is
+// checked before an entry is written.
+async function inspectDeclaredSize(root, size) {
+  const header = new tar.Header({ path: 'metadata.json', type: 'File', mode: 0o644, size });
+  const block = Buffer.alloc(512);
+  header.encode(block);
+  const contents = gzipSync(block);
+  const bundlePath = resolve(root, `declared-${size}.tar.gz`);
+  await writeFile(bundlePath, contents);
+  return inspectArchiveBundle({
+    bundlePath,
+    docset,
+    expectedBundleSha256: sha256(contents),
+    expectedRootTreeSha256: null,
+    expectedVersionTreeSha256: null,
+  });
+}
+
+test('bounds the extracted size and leaves room for a full release docset', async (t) => {
+  const { root } = await fixture(t);
+  const gibibyte = 1024 ** 3;
+
+  await assert.rejects(inspectDeclaredSize(root, 2 * gibibyte + 1), /exceeds 2147483648 extracted bytes/);
+  await assert.rejects(inspectDeclaredSize(root, 1.5 * gibibyte), (error) => {
+    assert.doesNotMatch(error.message, /exceeds/);
+    return true;
+  });
 });
 
 test('rejects symlinks in immutable archive trees', async (t) => {
