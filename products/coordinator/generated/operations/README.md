@@ -1110,6 +1110,7 @@ Input ([`casework.submit-review-request.v1.input.schema.json`](casework.submit-r
 | `changedInputs` | array | no |
 | `comparedSubmissionDigest` | `ContentDigest` | no |
 | `context` | `ReviewContext` | yes |
+| `firstSubmittedAt` | string or null (date-time) | no |
 | `initiator` | `HumanIdentity` or null | no |
 | `policy` | `PolicySelection` | yes |
 | `requesterReference` | string | yes |
