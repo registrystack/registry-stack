@@ -26,6 +26,8 @@ mod installation_check;
 mod lost_reply;
 #[path = "procedure_draft/observations.rs"]
 mod observations;
+#[path = "procedure_draft/office_policies.rs"]
+mod office_policies;
 #[path = "procedure_draft/officer_answer.rs"]
 mod officer_answer;
 #[path = "procedure_draft/officer_decision.rs"]

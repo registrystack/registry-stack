@@ -12,6 +12,8 @@ use std::collections::BTreeMap;
 
 /// Name of the fixed display value that holds the owner's instructions.
 pub(in crate::authoring) const INSTRUCTIONS: &str = "instructions";
+/// Characters that this display value holds.
+pub(in crate::authoring) const MAXIMUM_INSTRUCTIONS: usize = 2000;
 const MAX_FACTS: usize = 63;
 
 /// One fact that an office may see with a question.
@@ -88,6 +90,15 @@ pub(in crate::authoring) enum QuestionOutcome {
     Done,
     /// The office could not answer and said why.
     CouldNotDo,
+}
+
+impl QuestionOutcome {
+    pub(in crate::authoring) const fn id(self) -> &'static str {
+        match self {
+            Self::Done => "done",
+            Self::CouldNotDo => "could-not-do",
+        }
+    }
 }
 
 impl Office {

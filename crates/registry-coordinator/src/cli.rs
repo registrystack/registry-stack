@@ -202,6 +202,12 @@ enum Command {
         /// Preview a local copy of the installed activity selected in place.json.
         #[arg(long, conflicts_with_all = ["start", "draft", "plan", "rehearse", "example", "promote", "export_activity"])]
         place_activity: bool,
+        /// Preview the display schema that the general policy of each office needs in Casework.
+        #[arg(long, conflicts_with_all = ["start", "draft", "plan", "rehearse", "example", "promote", "export_activity", "place_activity"])]
+        office_policies: bool,
+        /// Compare the general policies with the Casework project in DIR. Only their purposes, outcomes and display schemas are read.
+        #[arg(long, value_name = "DIR", requires = "office_policies")]
+        casework: Option<PathBuf>,
         /// Refuse warnings in the installed contracts and any rehearsal.
         #[arg(long)]
         deny_warnings: bool,
@@ -1409,6 +1415,8 @@ async fn execute(
             promote,
             export_activity,
             place_activity,
+            office_policies,
+            casework,
             deny_warnings,
             output,
         } => {
@@ -1420,6 +1428,11 @@ async fn execute(
                 )
                 .suggest("Omit --runtime-config.")
                 .with_exit(2));
+            }
+            if *office_policies {
+                return output.save(project, false, || {
+                    planner::office_policies(project, casework.as_deref(), *deny_warnings)
+                });
             }
             let mode = if *export_activity {
                 Mode::ExportActivity
@@ -2453,6 +2466,9 @@ fn render_human(cli: &Cli, value: &Value) -> String {
             if value["capability"] == "procedure-checked/v1" {
                 return author_output::version(value);
             }
+            if value["capability"] == "office-policies/v1" {
+                return author_output::policies(value);
+            }
             if let Some(case) = value.get("case") {
                 let mut out = format!(
                     "Offline example {} {}.\nSimulated state {}.\n{}\n",
@@ -2493,7 +2509,7 @@ fn render_human(cli: &Cli, value: &Value) -> String {
                         "  {} via {} → {} ({})\n",
                         text(&p["from"]),
                         text(&p["exit"]),
-                        text(&p["offer"]),
+                        text(p.get("offer").unwrap_or(&p["ask"]["question"])),
                         text(&p["id"])
                     ));
                 }
