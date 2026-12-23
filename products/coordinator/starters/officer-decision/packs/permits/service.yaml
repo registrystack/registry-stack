@@ -94,9 +94,9 @@ offers:
         changes-requested: {label: Corrections requested}
       offices:
         central:
-          policy: {id: central-permit-decision, version: "1", digest: sha256:6f69cd555304acb8c59a59c21e9f17d930dc8f5436b19e49b393afb6437e9178}
+          policy: {id: central-permit-decision, version: "1", digest: sha256:e9afa24f68084936e78a4974d9ef04ff8eb64af3657381bf302b454f7a508a79}
         coastal:
-          policy: {id: coastal-permit-decision, version: "1", digest: sha256:27c207da15ddf71d546e6f75953ac840540691d20915483dda94265218b5475f}
+          policy: {id: coastal-permit-decision, version: "1", digest: sha256:ff419d89191078832f230bbc7c9534c0db6f393b8abb53a66fdabc890cce5e9d}
   fee:
     label: Check whether the fee is paid
     kind: action

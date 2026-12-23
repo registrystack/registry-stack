@@ -28,14 +28,14 @@ use super::{
 const SAMPLE_PLAN_DIGEST: &str =
     "sha256:0000000000000000000000000000000000000000000000000000000000000001";
 const ACCESSIBILITY_POLICY_DIGEST: &str =
-    "sha256:a5fc0b3508884fc3c714045da0200db8360f3da63ff9c139e0a63ea58c19badf";
+    "sha256:8acda4f8e389f6ca2ea56f581a8410d4d4729f48f868a8a7e0c37b4877b99e76";
 const REGIONAL_ACCESS_POLICY_DIGEST: &str =
-    "sha256:72d6cef9b5e42d89e8470059a701fae085e8f553a9c612d2c8b12b2018ac7587";
+    "sha256:533345f3e02523dd9e093663b6f8ee62d551a92ece9b7e9c409122c6c7d1fbca";
 
 /// Expected SHA-256 digest of the maintained one-install district service
 /// definition in `products/coordinator/starters/officer-answer/packs/district/service.yaml`.
 pub const EXPECTED_ONE_INSTALL_SERVICE_SHA256: &str =
-    "8cfb56de796bebf9b4e53b382f81f580b29ddd18ea9953bef29f407d0039a9d7";
+    "d8c08dbcf65ead8391d44c4f40b142aef802d4501b43402cee29a40eaffa25e8";
 
 pub const EXPECTED_QUESTION_TITLE: &str = "Which arrangement does the pupil need at this stop?";
 

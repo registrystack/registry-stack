@@ -6,4 +6,4 @@ id: permit-decisions
 version: 1.0.0
 entry: service.yaml
 members:
-  service.yaml: sha256:43c568e9ac01a9b1a0a0b847b1f41878f3b7075536d21eed79f38c82f6377c14
+  service.yaml: sha256:840474d9961daf7fa3ee015bdaa2fab7b0d19a4e53340f8f8a0469bfe34b5c3f

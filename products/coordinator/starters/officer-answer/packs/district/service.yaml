@@ -218,9 +218,9 @@ offers:
         not-suitable: {label: Not suitable}
       offices:
         accessibility:
-          policy: {id: accessibility-opinion, version: "1", digest: sha256:a5fc0b3508884fc3c714045da0200db8360f3da63ff9c139e0a63ea58c19badf}
+          policy: {id: accessibility-opinion, version: "1", digest: sha256:8acda4f8e389f6ca2ea56f581a8410d4d4729f48f868a8a7e0c37b4877b99e76}
         regional-access:
-          policy: {id: regional-access-opinion, version: "1", digest: sha256:72d6cef9b5e42d89e8470059a701fae085e8f553a9c612d2c8b12b2018ac7587}
+          policy: {id: regional-access-opinion, version: "1", digest: sha256:533345f3e02523dd9e093663b6f8ee62d551a92ece9b7e9c409122c6c7d1fbca}
     expose:
       onExit: approved
       path: /result

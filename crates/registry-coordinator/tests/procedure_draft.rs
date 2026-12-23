@@ -52,6 +52,8 @@ mod required_cases;
 mod saving;
 #[path = "procedure_draft/service_function.rs"]
 mod service_function;
+#[path = "procedure_draft/starter_policies.rs"]
+mod starter_policies;
 #[path = "procedure_draft/suppliers.rs"]
 mod suppliers;
 #[path = "procedure_draft/timed_decision.rs"]

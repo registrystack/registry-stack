@@ -52,16 +52,16 @@ pub const COASTAL_QUEUE: &str = "coastal";
 pub const CENTRAL_POLICY_ID: &str = "central-permit-decision";
 pub const CENTRAL_POLICY_VERSION: &str = "1";
 pub const CENTRAL_POLICY_DIGEST: &str =
-    "sha256:6f69cd555304acb8c59a59c21e9f17d930dc8f5436b19e49b393afb6437e9178";
+    "sha256:e9afa24f68084936e78a4974d9ef04ff8eb64af3657381bf302b454f7a508a79";
 pub const COASTAL_POLICY_ID: &str = "coastal-permit-decision";
 pub const COASTAL_POLICY_VERSION: &str = "1";
 pub const COASTAL_POLICY_DIGEST: &str =
-    "sha256:27c207da15ddf71d546e6f75953ac840540691d20915483dda94265218b5475f";
+    "sha256:ff419d89191078832f230bbc7c9534c0db6f393b8abb53a66fdabc890cce5e9d";
 
 /// Expected SHA-256 digest of the maintained starter service contract in
 /// `products/coordinator/starters/officer-decision/packs/permits/service.yaml`.
 pub const EXPECTED_DECISION_SERVICE_SHA256: &str =
-    "43c568e9ac01a9b1a0a0b847b1f41878f3b7075536d21eed79f38c82f6377c14";
+    "840474d9961daf7fa3ee015bdaa2fab7b0d19a4e53340f8f8a0469bfe34b5c3f";
 
 pub const EXPECTED_DECISION_TITLE: &str = "Should this permit be granted?";
 
