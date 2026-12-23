@@ -1873,8 +1873,9 @@ pub struct CompiledTimer {
     pub effect_input_fields: BTreeSet<String>,
     pub action_revision: String,
     pub system_grant: CompiledSystemApplyGrant,
-    /// Compiled delivery identifiers whose definitions are covered by this
-    /// timer revision because the invoked Action may produce their trigger.
+    /// Compiled delivery identifiers whose definitions, all but their retry
+    /// schedule, are covered by this timer revision because the invoked Action
+    /// may produce their trigger.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub event_deliveries: Vec<String>,
     pub definition_revision: String,

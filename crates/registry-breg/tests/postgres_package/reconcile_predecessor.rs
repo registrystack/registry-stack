@@ -12,10 +12,14 @@ use registry_breg::migration_reconcile::{
     UNRESOLVABLE_IDENTITY_DIFFERS, UNRESOLVABLE_LEDGER_DIFFERS,
 };
 use registry_breg::mutation::install_mutation_schema;
-use registry_breg::package::{PreparedPackage, VerifiedPackage, VerifiedPredecessorPackage};
+use registry_breg::package::{
+    compiled_registry_change_set_from_baseline, PreparedPackage, VerifiedPackage,
+    VerifiedPredecessorPackage,
+};
 use registry_breg::postgres::{
     initialize_compiled_registry_state_for_test, RegistryStateTestIdentity,
 };
+use registry_platform_hooks::delivery_schema;
 use tokio_postgres::{error::SqlState, Client};
 
 const HOOK_RETENTION_FUNCTION: &str =
@@ -25,6 +29,8 @@ const HOOK_DELIVERY_TABLES: [&str; 3] = [
     "registry_internal.registry_webhook_deliveries",
     "registry_internal.registry_webhook_delivery_state",
 ];
+const PREPARED_INDEXES_TABLE: &str = "registry_internal.registry_prepared_indexes";
+const QUEUE_INDEX: &str = "registry_internal.registry_webhook_delivery_state_queue_idx";
 
 #[test]
 fn v051_proposal_ownership_comparison_preserves_the_full_governed_model() {
@@ -812,7 +818,9 @@ async fn v059_predecessor_plans_and_applies_to_narrowed_hook_retention() {
         .expect("S0 applies successor cleanly to S3");
     assert_eq!(activated.package_digest, fixture.target.package_digest());
     assert_eq!(activated.schema_fingerprint, fixture.target_fingerprint);
-    fixture.assert_s3_runtime_ready(&activated).await;
+    fixture
+        .assert_s3_runtime_ready(&activated, "metadata-only")
+        .await;
     fixture.finish().await;
 }
 
@@ -1028,7 +1036,9 @@ async fn v059_predecessor_reconciles_applying_s2_to_s3() {
         ..fixture.current.clone()
     };
     fixture.assert_reconcile_audit(&activation_id, "completed", operator_reference, true, false);
-    let ready = fixture.assert_s3_runtime_ready(&expected_identity).await;
+    let ready = fixture
+        .assert_s3_runtime_ready(&expected_identity, "metadata-only")
+        .await;
     fixture.assert_completable_s2_report(&completed, &ready, true);
     assert_eq!(
         fixture
@@ -1303,6 +1313,210 @@ async fn v059_predecessor_compiled_ddl_apply_rolls_back_hook_privileges_and_func
     fixture.finish().await;
 }
 
+/// A reviewed plan without steps closes and commits nothing of the target, so
+/// a failure of the transaction that installs the target catalog leaves the
+/// active package's catalog and the way back to it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn v059_predecessor_reviewed_plan_without_steps_fails_and_goes_back() {
+    let fixture = V059PredecessorFixture::install_reviewed(PlanChoice::Schema).await;
+    assert!(fixture
+        .target
+        .manifest()
+        .migration_plan
+        .statements
+        .is_empty());
+    let before = fixture.assert_s0_ready().await;
+    fixture.install_hook_retention_rollback_fault(None).await;
+    fixture
+        .assert_clean_s0_plan(
+            &before,
+            "planning S0 must succeed without tripping the fault",
+        )
+        .await;
+
+    fixture
+        .assert_apply_fails_catalog_mismatch(
+            "the closed plan must fail in the transaction that installs the target catalog",
+        )
+        .await;
+    fixture
+        .assert_rolled_back_apply_state(
+            "reviewed",
+            "v059-reviewed-without-steps-assess",
+            "reconcile_exact_target_catalog",
+        )
+        .await;
+    assert_eq!(
+        delivery_table_changes(&fixture.database).await,
+        (0, false),
+        "a closed plan without a committed step leaves the delivery tables alone"
+    );
+
+    let reverted = fixture
+        .reconcile_execute("v059-reviewed-without-steps-revert")
+        .await
+        .expect("a reviewed plan without a committed step can go back");
+    let ready = fixture.status().await;
+    fixture.assert_revertible_s0_report(&reverted, &ready, true);
+    assert_eq!(reverted.plan_kind, "reviewed");
+    assert_eq!(reverted.reviewed_plan_closed, Some(true));
+    assert_eq!(reverted.durable_step_progress, Some(false));
+    assert_eq!(ready.identity, fixture.current);
+    assert_eq!(ready.maintenance_status, "ready");
+    assert!(ready.maintenance_target_package_digest.is_none());
+    assert_eq!(ready.ledger.len(), 2);
+    let abandoned = ready
+        .ledger
+        .iter()
+        .find(|entry| entry.package_digest == fixture.target.package_digest())
+        .expect("the abandoned activation stays in the ledger");
+    assert_eq!(abandoned.outcome, "reverted");
+    let replanned = fixture
+        .plan()
+        .await
+        .expect("the active package plans the successor again");
+    assert!(replanned.resumes_activation_id.is_none());
+    fixture.finish().await;
+}
+
+/// A committed compiler statement leaves no way back, and reconciliation never
+/// installs engine tables. A closed plan whose last transaction failed on the
+/// engine tables of an earlier release therefore ends only through the same
+/// apply.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn v059_predecessor_closed_reviewed_plan_finishes_through_the_same_apply() {
+    let fixture = V059PredecessorFixture::install_reviewed(PlanChoice::SecondTable).await;
+    assert!(!fixture
+        .target
+        .manifest()
+        .migration_plan
+        .statements
+        .is_empty());
+    let second_table = format!(
+        "registry_data.{}",
+        quote_identifier(&fixture.target.registry().entities()["second-record"].physical_table),
+    );
+    fixture.assert_s0_ready().await;
+    fixture
+        .install_hook_retention_rollback_fault(Some(&second_table))
+        .await;
+    fixture
+        .assert_apply_fails_catalog_mismatch(
+            "the closed plan must fail in the transaction that installs the target catalog",
+        )
+        .await;
+    assert!(fixture.hook_retention_fault_triggered().await);
+    let (failed, activation_id) = fixture
+        .assert_unactivated_successor_status("failed", "reviewed")
+        .await;
+
+    // The committed steps and the delivery tables closed with them stay. The
+    // other engine tables of this release are still missing.
+    assert!(regclass_name(&fixture.database, &second_table)
+        .await
+        .is_some());
+    assert_eq!(delivery_table_changes(&fixture.database).await, (2, true));
+    assert_eq!(
+        regclass_name(&fixture.database, PREPARED_INDEXES_TABLE).await,
+        None
+    );
+    assert_eq!(
+        hook_retention_privileges(&fixture.database).await,
+        HookRetentionPrivileges::S0,
+    );
+
+    let ownership = Some("managed object ownership differs from the closed catalog");
+    let assessed = fixture
+        .reconcile_assess("v059-closed-plan-assess")
+        .await
+        .unwrap();
+    assert_reconcile_report_identity(&assessed, &failed, fixture.target.package_digest());
+    assert_eq!(assessed.outcome, ReconcileOutcome::Unresolvable);
+    assert_eq!(
+        assessed.unresolvable_reason,
+        Some(UNRESOLVABLE_CATALOG_UNMATCHED)
+    );
+    assert_eq!(assessed.target_catalog_finding, ownership);
+    assert_eq!(assessed.active_catalog_finding, ownership);
+    assert_eq!(assessed.reviewed_plan_closed, Some(true));
+    assert_eq!(assessed.durable_step_progress, Some(true));
+    assert_eq!(
+        fixture.reconcile_execute("v059-closed-plan-execute").await,
+        Err(ReconcileError::Unresolvable {
+            reason: UNRESOLVABLE_CATALOG_UNMATCHED,
+            target_catalog_finding: ownership,
+            active_catalog_finding: ownership,
+        }),
+    );
+    assert_eq!(fixture.status().await, failed);
+
+    fixture.remove_hook_retention_rollback_fault().await;
+    let activated = fixture
+        .apply()
+        .await
+        .expect("the same apply finishes the closed plan");
+    assert_eq!(activated.activation_id, activation_id);
+    fixture
+        .assert_s3_runtime_ready(&activated, "reviewed")
+        .await;
+    assert_eq!(delivery_table_changes(&fixture.database).await, (2, true));
+    fixture.finish().await;
+}
+
+/// A database without the ledger of prepared indexes cannot rebuild an index
+/// before the activation, so an unusable index under the name of the queue
+/// index is refused by name before maintenance begins.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn v059_predecessor_refuses_an_invalid_queue_index_before_maintenance() {
+    let fixture = V059PredecessorFixture::install().await;
+    let before = fixture.assert_s0_ready().await;
+    fixture
+        .migration
+        .batch_execute(&delivery_schema::queue_index_spec("registry_internal").statement)
+        .await
+        .expect("an index takes the name of the queue index");
+    fixture
+        .database
+        .admin
+        .batch_execute(&format!(
+            "SET allow_system_table_mods = on;
+             UPDATE pg_catalog.pg_index SET indisvalid = false
+             WHERE indexrelid = '{QUEUE_INDEX}'::regclass;"
+        ))
+        .await
+        .expect("the index becomes invalid, as a cancelled build leaves it");
+
+    for refusal in [fixture.plan().await.err(), fixture.apply().await.err()] {
+        assert!(
+            matches!(
+                &refusal,
+                Some(MigrationError::IndexInvalid { index, .. }) if index == QUEUE_INDEX
+            ),
+            "{refusal:?}"
+        );
+    }
+    assert_eq!(fixture.status().await, before);
+    assert_eq!(
+        hook_retention_privileges(&fixture.database).await,
+        HookRetentionPrivileges::S0,
+    );
+
+    fixture
+        .migration
+        .batch_execute(&format!("DROP INDEX {QUEUE_INDEX}"))
+        .await
+        .expect("the migration role removes the unusable index");
+    let activated = fixture
+        .apply()
+        .await
+        .expect("the activation builds the queue index itself");
+    fixture
+        .assert_s3_runtime_ready(&activated, "metadata-only")
+        .await;
+    assert_eq!(delivery_table_changes(&fixture.database).await, (2, true));
+    fixture.finish().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reproduced_seal_plans_and_applies_a_distinct_successor() {
     let fixture = V059PredecessorFixture::install_reproduced().await;
@@ -1550,6 +1764,19 @@ impl V059PredecessorFixture {
         Self::install_sealed_by("0.59.0", PlanChoice::SecondTable).await
     }
 
+    /// The same predecessor under a target that also changes what a profile
+    /// may filter by, so its plan is a reviewed one.
+    async fn install_reviewed(target_plan: PlanChoice) -> Self {
+        let mut fixture = Self::install_sealed_by("0.59.0", target_plan).await;
+        (fixture.target_archive, fixture.target) =
+            reviewed_access_successor(&fixture.predecessor, target_plan).await;
+        fixture.registry = fixture.target.registry().clone();
+        fixture
+            .target_fingerprint
+            .clone_from(&fixture.target.manifest().schema_fingerprint);
+        fixture
+    }
+
     /// `release` is 0.59.0 or 0.60.0, the last two whose row policies name one
     /// runtime role.
     async fn install_sealed_by(release: &str, target_plan: PlanChoice) -> Self {
@@ -1603,6 +1830,7 @@ impl V059PredecessorFixture {
             &database.runtime_role,
         )
         .await;
+        database.reinstall_earlier_delivery_tables().await;
         assert!(matches!(
             managed_schema_fingerprint(
                 &migration,
@@ -1768,6 +1996,18 @@ impl V059PredecessorFixture {
             .expect("administrator installs the live-apply hook-retention fault trigger");
     }
 
+    async fn remove_hook_retention_rollback_fault(&self) {
+        self.database
+            .admin
+            .batch_execute(
+                "DROP EVENT TRIGGER fixture_fault_after_hook_retention_function;
+                 DROP FUNCTION public.fixture_fault_after_hook_retention_function();
+                 DROP SEQUENCE public.fixture_hook_function_creations;",
+            )
+            .await
+            .expect("administrator removes the live-apply fault trigger");
+    }
+
     async fn hook_retention_fault_triggered(&self) -> bool {
         self.database
             .admin
@@ -1855,11 +2095,14 @@ impl V059PredecessorFixture {
         let (after, failed_activation_id) = self
             .assert_unactivated_successor_status("failed", expected_migration_kind)
             .await;
-        assert!(
+        // A reviewed plan retains the target descriptor together with its
+        // preconditions. Every other plan retains it with the activation.
+        assert_eq!(
             retained_history_descriptor(&self.database, &failed_activation_id)
                 .await
-                .is_none(),
-            "failed catalog reconciliation must not commit a target history descriptor"
+                .is_some(),
+            expected_migration_kind == "reviewed",
+            "failed catalog reconciliation must not itself commit a target history descriptor"
         );
 
         let audit_before_assess = self.database.activation_audit_entries();
@@ -2096,6 +2339,13 @@ impl V059PredecessorFixture {
         )
         .await
         .unwrap();
+        delivery_schema::widen_attempt_limits(&transaction, "registry_internal")
+            .await
+            .unwrap();
+        transaction
+            .batch_execute(&delivery_schema::queue_index_spec("registry_internal").statement)
+            .await
+            .unwrap();
         transaction.commit().await.unwrap();
         self.assert_target_catalog_and_privileges(
             "committed target catalog must revoke runtime DELETE and grant EXECUTE on the hook function",
@@ -2163,6 +2413,7 @@ impl V059PredecessorFixture {
     async fn assert_s3_runtime_ready(
         &self,
         expected: &ExpectedRegistryIdentity,
+        expected_migration_kind: &str,
     ) -> ActivationStatus {
         let ready = self.status().await;
         assert_eq!(&ready.identity, expected);
@@ -2171,7 +2422,7 @@ impl V059PredecessorFixture {
         assert_eq!(ready.ledger.len(), 2);
         let applied = ready.active_entry().unwrap();
         assert_eq!(applied.activation_id, expected.activation_id);
-        assert_eq!(applied.migration_kind, "metadata-only");
+        assert_eq!(applied.migration_kind, expected_migration_kind);
         assert_eq!(applied.outcome, "applied");
         assert!(applied.applied_at.is_some());
         assert_eq!(
@@ -2544,6 +2795,26 @@ async fn regclass_name(database: &TestDatabase, qualified_table: &str) -> Option
         .get(0)
 }
 
+/// How many of the two attempt limits this release raised, and whether the
+/// queue index stands.
+async fn delivery_table_changes(database: &TestDatabase) -> (i64, bool) {
+    let raised_limits = database
+        .admin
+        .query_one(
+            "SELECT count(*) FROM pg_catalog.pg_constraint
+             WHERE conname IN ('registry_webhook_deliveries_maximum_attempts_bounded_v2',
+                               'registry_webhook_delivery_state_attempt_bounded_v2')",
+            &[],
+        )
+        .await
+        .expect("delivery constraints read")
+        .get(0);
+    (
+        raised_limits,
+        regclass_name(database, QUEUE_INDEX).await.is_some(),
+    )
+}
+
 async fn hook_retention_privileges(database: &TestDatabase) -> HookRetentionPrivileges {
     let row = database
         .admin
@@ -2710,6 +2981,65 @@ fn compiled_additive_successor(
     (archive, target)
 }
 
+async fn reviewed_access_successor(
+    predecessor: &VerifiedPredecessorPackage,
+    plan: PlanChoice,
+) -> (PackageFixture, VerifiedPackage) {
+    let reader = r#""operations":["get","list"],"readableFields":["code"]"#;
+    let module_text = String::from_utf8(module_bytes(plan)).unwrap();
+    assert_eq!(module_text.matches(reader).count(), 1);
+    let module_bytes = module_text
+        .replace(reader, &format!(r#"{reader},"filterableFields":["code"]"#))
+        .into_bytes();
+    let module = parse_module_yaml(&module_bytes).unwrap();
+    let project_bytes = serde_json::to_vec(&proposal_store_project(&module_bytes)).unwrap();
+    let registry = compile_project(
+        &parse_project_yaml(&project_bytes).unwrap(),
+        &[module],
+        CompileProfile::Production,
+    )
+    .unwrap();
+    let fresh = TestDatabase::create(1).await;
+    let schema_fingerprint = measure_fresh_compiled_schema(&fresh, &registry).await;
+    fresh.cleanup().await;
+
+    let baseline = predecessor.migration_baseline();
+    let change_set = compiled_registry_change_set_from_baseline(
+        baseline,
+        &registry,
+        predecessor.package_digest(),
+    );
+    let review = metadata_only_review_source(
+        &change_set.changes,
+        predecessor.package_digest(),
+        predecessor.schema_fingerprint(),
+        &schema_fingerprint,
+    );
+    let archive = PackageFixture {
+        root: TempRoot::create(),
+    };
+    prepare_package(build_request(BuildRequestParts {
+        prior_revision: Some(predecessor.package_digest()),
+        schema_fingerprint,
+        project_bytes,
+        module_bytes,
+        migration_plan: PackageMigrationPlanInput::ReviewedSuccessorFromBaseline {
+            prior_baseline: Box::new(baseline.clone()),
+            prior_schema_fingerprint: predecessor.schema_fingerprint().to_owned(),
+            migrations: vec![review],
+        },
+    }))
+    .unwrap()
+    .publish_to_directory(archive.root.path())
+    .unwrap();
+    let target = load_package(archive.root.path(), &archive.context()).unwrap();
+    assert_eq!(
+        target.manifest().migration_plan.reviewed_descriptors.len(),
+        1
+    );
+    (archive, target)
+}
+
 fn metadata_only_successor(
     predecessor: &VerifiedPredecessorPackage,
     schema_fingerprint: String,
@@ -2758,7 +3088,25 @@ fn prepare_proposal_store_package_for_plan(
     edit_project: impl FnOnce(&mut Value),
 ) -> PreparedPackage {
     let module_bytes = module_bytes(plan);
-    let module = parse_module_yaml(&module_bytes).unwrap();
+    let mut project = proposal_store_project(&module_bytes);
+    edit_project(&mut project);
+    prepare_package(build_request(BuildRequestParts {
+        prior_revision: predecessor.map(VerifiedPredecessorPackage::package_digest),
+        schema_fingerprint,
+        project_bytes: serde_json::to_vec(&project).unwrap(),
+        module_bytes,
+        migration_plan: predecessor.map_or(
+            PackageMigrationPlanInput::InitialCompiledDdl,
+            |prior| PackageMigrationPlanInput::SuccessorFromBaseline {
+                prior_baseline: Box::new(prior.migration_baseline().clone()),
+            },
+        ),
+    }))
+    .unwrap()
+}
+
+fn proposal_store_project(module_bytes: &[u8]) -> Value {
+    let module = parse_module_yaml(module_bytes).unwrap();
     let mut project: Value =
         serde_json::from_slice(&project_bytes(&module_digest(&module))).unwrap();
     project["actions"] = json!({"correction": {
@@ -2783,20 +3131,7 @@ fn prepare_proposal_store_package_for_plan(
             "permissions": {"proposals": [{"action": "correction", "operations": ["list"],
                 "targets": targets}]}}
     });
-    edit_project(&mut project);
-    prepare_package(build_request(BuildRequestParts {
-        prior_revision: predecessor.map(VerifiedPredecessorPackage::package_digest),
-        schema_fingerprint,
-        project_bytes: serde_json::to_vec(&project).unwrap(),
-        module_bytes,
-        migration_plan: predecessor.map_or(
-            PackageMigrationPlanInput::InitialCompiledDdl,
-            |prior| PackageMigrationPlanInput::SuccessorFromBaseline {
-                prior_baseline: Box::new(prior.migration_baseline().clone()),
-            },
-        ),
-    }))
-    .unwrap()
+    project
 }
 
 fn archived_proposal_package(schema_fingerprint: String) -> PackageFixture {

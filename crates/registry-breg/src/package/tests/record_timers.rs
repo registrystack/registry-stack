@@ -88,6 +88,236 @@ fn serialized_timer_change_uses_the_closed_timer_vocabulary() {
     );
 }
 
+/// The revision v0.60.0 seals for the `activate` timer of the maintained
+/// `future-activation` project without its two conditions, whose stored form
+/// v0.61.0 changed.
+const V060_REVISION_WITHOUT_CONDITIONS: &str =
+    "sha256:3f56b3df5948b4b21e8cb1c0979446653b033672e3682867446691c1a0f9753d";
+
+/// The revision of the same timer as the project states it.
+const REVISION_WITH_CONDITIONS: &str =
+    "sha256:4505aabda8f0a86a3fc364050ce1cc3aa0ef3b82c8a7f5c4ec34972d38a8a9e0";
+
+fn future_activation(conditions: bool) -> CompiledRegistry {
+    let mut project = crate::parse_project_yaml(include_bytes!(
+        "../../../../../products/breg/examples/future-activation/registry.yaml"
+    ))
+    .expect("the maintained project parses");
+    if !conditions {
+        let service = project
+            .entities
+            .iter_mut()
+            .find(|entity| entity.id == "service")
+            .expect("the project declares services");
+        assert!(service.timers[0].when.take().is_some());
+        assert!(service.hooks[0].when.take().is_some());
+    }
+    compile_project(&project, &[], CompileProfile::Authoring).expect("the project compiles")
+}
+
+/// A revision that moves makes an unchanged timer a reviewed change of every
+/// register that has one, so a release may move these values only when it
+/// changes what a timer does.
+#[test]
+fn a_longer_retry_schedule_keeps_the_revision_of_a_timer() {
+    for (conditions, revision) in [
+        (false, V060_REVISION_WITHOUT_CONDITIONS),
+        (true, REVISION_WITH_CONDITIONS),
+    ] {
+        let registry = future_activation(conditions);
+        let timer = &registry.entities()["service"].timers["activate"];
+        assert_eq!(
+            timer.definition_revision, revision,
+            "conditions {conditions}"
+        );
+        assert_eq!(timer.event_deliveries.len(), 1, "a hook hears the timer");
+    }
+}
+
+/// How often a captured delivery is sent changes nothing about the timer that
+/// causes it, so a register sealed with another schedule upgrades without a
+/// review.
+#[test]
+fn another_delivery_schedule_does_not_change_the_timer_that_causes_the_event() {
+    let candidate = future_activation(false);
+    let mut model = serde_json::to_value(&candidate).expect("the compiled model serializes");
+    let delivery = &mut model["eventDeliveryInventory"]["deliveries"][0];
+    assert_ne!(delivery["maximumAttempts"], json!(5));
+    delivery["maximumAttempts"] = json!(5);
+    delivery["maximumBackoffMs"] = json!(8_000);
+    delivery["retryDelaysMs"] = json!([1_000, 2_000, 4_000, 8_000]);
+    model["entities"]["service"]["timers"]["activate"]["definitionRevision"] =
+        json!(V060_REVISION_WITHOUT_CONDITIONS);
+    let previous: CompiledRegistry =
+        serde_json::from_value(model).expect("the earlier model is read");
+    let changes = compiled_registry_change_set(&previous, &candidate, PRIOR_PACKAGE);
+    assert!(changes.changes.is_empty(), "{:#?}", changes.changes);
+}
+
+/// The maintained `future-activation` project without a condition, whose timer
+/// gives its Action an input with a pattern.
+#[cfg(feature = "tooling")]
+fn patterned_project() -> String {
+    edited(
+        include_str!("../../../../../products/breg/examples/future-activation/registry.yaml"),
+        &[
+            (
+                "        when:
+          allOf:
+            - field: status
+              equals: scheduled
+            - field: paused
+              equals: false
+",
+                "",
+            ),
+            ("        when:\n          changed: [status]\n", ""),
+            (
+                "            fromTimer: occurrence-id\n",
+                "            fromTimer: occurrence-id
+          area:
+            fromField: jurisdiction
+",
+            ),
+            (
+                "    plan:\n      type: fixed\n",
+                "      - id: area
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 40
+        pattern: \"^[a-z0-9-]+$\"
+        classification: internal
+    plan:
+      type: fixed
+",
+            ),
+        ],
+    )
+}
+
+#[cfg(feature = "tooling")]
+fn edited(project: &str, edits: &[(&str, &str)]) -> String {
+    edits
+        .iter()
+        .fold(project.to_owned(), |project, (written, edit)| {
+            assert_eq!(project.matches(written).count(), 1, "{written}");
+            project.replace(written, edit)
+        })
+}
+
+/// The codes of a plan from the patterned project, sealed by `release` with
+/// the revisions v0.60.0 seals for it, to `candidate`.
+#[cfg(feature = "tooling")]
+fn changes_from_unsealed_pattern(release: &str, candidate: &str) -> Vec<String> {
+    // Read from the package the released v0.60.0 `bregctl` seals. Its Action
+    // revision, which the other two cover, leaves out the pattern.
+    const ACTION: &str = "sha256:f5fa2ca1e0537b9c9c5f4f93c8e54b1fc9cba59d3e9172755089992b04ea91b8";
+    const GRANT: &str = "sha256:3c16a0bfeefaa60f82c9e843eec5b6739ba13026d38ab20ab2723b2d68567f8c";
+    const TIMER: &str = "sha256:db7dbc9474c5354d29e7db79447ed823898b676644fd0349b3d2f630d0719885";
+
+    let parent = tempfile::tempdir().expect("temporary directory creates");
+    let project = patterned_project();
+    let root = super::predecessor_source_tests::project_sealed_by(
+        parent.path(),
+        release,
+        project.as_bytes(),
+        |prepared| {
+            let timer = prepared.registry.entities()["service"].timers["activate"].clone();
+            let revisions = [
+                (timer.action_revision, ACTION),
+                (timer.system_grant.revision, GRANT),
+                (timer.definition_revision, TIMER),
+            ];
+            for entry in &mut prepared.manifest.files {
+                let mut text = String::from_utf8(prepared.files[&entry.path].clone())
+                    .expect("a packaged file is text");
+                for (current, sealed) in &revisions {
+                    assert_ne!(current, sealed, "this release covers the pattern");
+                    text = text.replace(current.as_str(), sealed);
+                }
+                *entry = file_entry(&entry.path, entry.role, text.as_bytes()).unwrap();
+                prepared.files.insert(entry.path.clone(), text.into_bytes());
+            }
+        },
+    );
+    let context = PackageLoadContext {
+        posture: registry_platform_config::Posture::Production,
+    };
+    let predecessor = load_predecessor_package(&root, &context).expect("the predecessor loads");
+    let timer = &predecessor.migration_baseline().entities["service"].timers["activate"];
+    assert_eq!(timer.definition_revision, TIMER);
+
+    let candidate = crate::parse_project_yaml(candidate.as_bytes()).expect("the project parses");
+    let candidate =
+        compile_project(&candidate, &[], CompileProfile::Production).expect("the project compiles");
+    let mut codes = compiled_registry_change_set_from_baseline(
+        predecessor.migration_baseline(),
+        &candidate,
+        predecessor.package_digest(),
+    )
+    .changes
+    .iter()
+    .map(|change| {
+        let code = serde_json::to_value(change.code).expect("a change code serializes");
+        code.as_str().expect("a change code is text").to_owned()
+    })
+    .collect::<Vec<_>>();
+    codes.sort();
+    codes
+}
+
+/// v0.61.0 counts the pattern of an Action input in the revision of the Action.
+/// An upgrade may look past that difference and past nothing an author wrote.
+#[cfg(feature = "tooling")]
+#[test]
+fn an_upgrade_from_v060_reports_a_timer_with_a_patterned_input_only_when_it_changed() {
+    let project = patterned_project();
+    let none: [&str; 0] = [];
+    assert_eq!(changes_from_unsealed_pattern("0.60.0", &project), none);
+
+    for (written, edit, expected) in [
+        (
+            "^[a-z0-9-]+$",
+            "^[a-z]+$",
+            &["action-changed", "timer-changed"][..],
+        ),
+        (
+            "        required: true\n        minimumLength: 1\n        maximumLength: 40\n        pattern",
+            "        required: false\n        minimumLength: 1\n        maximumLength: 40\n        pattern",
+            &["action-changed", "timer-changed"][..],
+        ),
+        (
+            "            fromField: activates-at",
+            "            fromField: activation-not-after",
+            &["timer-changed"][..],
+        ),
+        (
+            "        projection: [status, activates-at]",
+            "        projection: [status]",
+            &["event-changed"][..],
+        ),
+    ] {
+        let candidate = edited(&project, &[(written, edit)]);
+        assert_eq!(
+            changes_from_unsealed_pattern("0.60.0", &candidate),
+            expected,
+            "{edit}"
+        );
+    }
+}
+
+/// A release that counts the pattern seals revisions that are compared as they
+/// are.
+#[cfg(feature = "tooling")]
+#[test]
+fn a_plan_from_this_release_compares_the_sealed_revisions_of_a_timer() {
+    assert_eq!(
+        changes_from_unsealed_pattern(env!("CARGO_PKG_VERSION"), &patterned_project()),
+        ["timer-changed"]
+    );
+}
+
 fn assert_timer_change(changes: &CompiledRegistryChangeSet, code: CompiledRegistryChangeCode) {
     let timer = changes
         .changes

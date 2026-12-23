@@ -60,8 +60,8 @@ use crate::audit::{
     PreIoAuditKind, RegistryAudit, RegistryAuditError, TerminalAudit, TerminalAuditOutcome,
 };
 use crate::compiler::{
-    event_classification_ceiling, HOOK_ATTEMPT_TIMEOUT_MS, HOOK_BACKOFF_MULTIPLIER,
-    HOOK_INITIAL_BACKOFF_MS, HOOK_MAXIMUM_ATTEMPTS, HOOK_MAXIMUM_BACKOFF_MS,
+    event_classification_ceiling, HookRetrySchedule, HOOK_ATTEMPT_TIMEOUT_MS,
+    HOOK_BACKOFF_MULTIPLIER, HOOK_INITIAL_BACKOFF_MS,
 };
 use crate::contract::{
     AccessProfileSource, EventTrigger, FieldTypeSource, MutationMode, Operation,
@@ -670,6 +670,7 @@ pub(crate) fn exact_entity_event_deliveries(
             None => return Err(MutationError::Unavailable),
         };
         let expected_projection = event.projection.iter().cloned().collect::<Vec<_>>();
+        let retries = HookRetrySchedule::for_handler(expected_handler_kind);
         let classification_ceiling =
             event_classification_ceiling(entity, event).ok_or(MutationError::Unavailable)?;
         let data_schema = event_data_schema_binding(registry.registry_id(), entity, event)
@@ -697,15 +698,10 @@ pub(crate) fn exact_entity_event_deliveries(
             || delivery.retry_profile != CompiledHookRetryProfile::RegistryV1
             || delivery.attempt_timeout_ms != HOOK_ATTEMPT_TIMEOUT_MS
             || delivery.initial_backoff_ms != HOOK_INITIAL_BACKOFF_MS
-            || delivery.maximum_backoff_ms != HOOK_MAXIMUM_BACKOFF_MS
+            || delivery.maximum_backoff_ms != retries.maximum_backoff_ms
             || delivery.exponential_backoff_multiplier != HOOK_BACKOFF_MULTIPLIER
-            || delivery.maximum_attempts != HOOK_MAXIMUM_ATTEMPTS
-            || delivery.retry_delays_ms
-                != expected_retry_delays(
-                    HOOK_INITIAL_BACKOFF_MS,
-                    HOOK_MAXIMUM_BACKOFF_MS,
-                    HOOK_MAXIMUM_ATTEMPTS,
-                )
+            || delivery.maximum_attempts != retries.maximum_attempts
+            || delivery.retry_delays_ms != retries.delays_ms()
             || delivery.dead_letter != crate::contract::HookDeadLetterMode::Required
             || !delivery.operator_replay
             || Some(delivery.maximum_payload_bytes)
@@ -730,17 +726,6 @@ fn expected_maximum_event_payload_bytes(
     event: &crate::contract::HookSource,
 ) -> Option<u32> {
     crate::compiler::maximum_compiled_event_payload_bytes(registry_id, entity, event)
-}
-
-fn expected_retry_delays(initial_ms: u32, maximum_ms: u32, maximum_attempts: u8) -> Vec<u32> {
-    let mut delay = initial_ms;
-    (1..maximum_attempts)
-        .map(|_| {
-            let current = delay;
-            delay = delay.saturating_mul(2).min(maximum_ms);
-            current
-        })
-        .collect()
 }
 
 pub struct MutationRequest<'a> {

@@ -33,7 +33,8 @@ use registry_breg::contract::{parse_project_json, ModuleAssetSource};
 use registry_breg::event_destination::ActivatedEventDestinationRegistry;
 use registry_breg::field_encryption::{FieldEncryptionProvider, FieldEncryptionService};
 use registry_breg::hooks::{
-    HookDeliveryError, HookDeliveryService, HookRetainedBindingError, HookWorkOutcome,
+    HookDeliveryError, HookDeliveryService, HookDeliveryStatusKind, HookRetainedBindingError,
+    HookWorkOutcome,
 };
 use registry_breg::model::CompiledRegistry;
 use registry_breg::mutation::{MutationBody, MutationPlan, MutationRequest, MutationTransaction};
@@ -693,11 +694,19 @@ impl Setup {
             .deliveries
             .iter()
             .any(|delivery| delivery.destination_id.is_some());
-        let destinations = Arc::new(if sends {
+        let destinations = if sends {
             self.fixture.activate(&self.compiled)
         } else {
             self.fixture.activate_without_destinations(&self.compiled)
-        });
+        };
+        self.service_with_destinations(identity, destinations)
+    }
+
+    fn service_with_destinations(
+        &self,
+        identity: ExpectedRegistryIdentity,
+        destinations: ActivatedEventDestinationRegistry,
+    ) -> HookDeliveryService {
         let audit_profile = AuditProfile::production_from_secret_bytes(vec![0x5a; 32].into())
             .expect("test owns a keyed audit profile");
         let lock_key = RegistryLockKey::derive("hook-proposal-registry")
@@ -705,7 +714,7 @@ impl Setup {
             .for_posture(registry_platform_config::Posture::Development);
         HookDeliveryService::new(
             self.pool.clone(),
-            destinations,
+            Arc::new(destinations),
             hook_handlers(&self.compiled, &identity.activation_id),
             Arc::new(self.compiled.clone()),
             identity,
@@ -1643,6 +1652,86 @@ async fn real_postgres_a_changed_answer_cannot_reapply_one_delivery() {
 
     setup.teardown().await;
     receiver.stop().await;
+}
+
+/// A pool of two or three connections leaves the delivery loops one. A hook
+/// inside the registry that changes a Record gets it for its claim, its change
+/// and its result, while another loop waits for a receiver that never answers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn real_postgres_one_worker_connection_applies_changes_beside_a_silent_receiver() {
+    for pool_size in [2, 3] {
+        let receiver = HttpsReceiver::start().await;
+        let registry = compile_proposal_registry(
+            &format!(
+                "[{},{}]",
+                hook_json("case-created", true, PROPOSING_RHAI_HANDLER),
+                hook_json(
+                    "case-observer",
+                    false,
+                    r#"{"type":"url","destinationId":"case-operations"}"#,
+                )
+            ),
+            "[]",
+            &[rhai_asset("hooks/propose.rhai", PROPOSAL_HOOK_SCRIPT)],
+        );
+        let setup = setup_with_pool_size(registry, &receiver, true, pool_size).await;
+        let mut waiting = Vec::new();
+        let mut unanswered = Vec::new();
+        for _ in 0..20 {
+            let (request_seen, seen) = oneshot::channel();
+            let (answer, release) = oneshot::channel();
+            receiver
+                .enqueue(ResponsePlan::GatedAnswer {
+                    body: Vec::new(),
+                    request_seen,
+                    release,
+                })
+                .await;
+            waiting.push(seen);
+            unanswered.push(answer);
+        }
+        let save = async |label: &str| {
+            let mut client = setup
+                .pool
+                .get_for_test()
+                .await
+                .expect("a request gets a connection");
+            create_case(&setup, &mut client, label).await;
+        };
+
+        save("first").await;
+        let (stop, stopped) = tokio::sync::watch::channel(false);
+        let worker = tokio::spawn(
+            registry_breg::hooks::HookWorker::new(
+                setup.service_for_identity(setup.identity.clone()),
+            )
+            .run(stopped),
+        );
+        tokio::time::timeout(Duration::from_secs(10), waiting.remove(0))
+            .await
+            .expect("the silent receiver gets a request")
+            .expect("the receiver holds that request");
+        for label in ["second", "third", "fourth"] {
+            save(label).await;
+        }
+        // Shorter than the five seconds the held attempt may take.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
+        while record_count(&setup, "followup").await != 4 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "a pool of {pool_size} applies every change beside the silent receiver"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        stop.send(true).expect("the worker still runs");
+        tokio::time::timeout(Duration::from_secs(10), worker)
+            .await
+            .expect("every delivery loop observes the stop signal")
+            .expect("no delivery loop panicked");
+        drop(unanswered);
+        receiver.stop().await;
+        setup.teardown().await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -2981,11 +3070,22 @@ impl DestinationFixture {
         &self,
         compiled: &registry_breg::CompiledRegistry,
     ) -> ActivatedEventDestinationRegistry {
-        parse_runtime_config(
-            &self.runtime_config(&format!(
-                r#"destinations:
+        self.activate_destination(compiled, DESTINATION_ID)
+    }
+
+    fn activate_destination(
+        &self,
+        compiled: &registry_breg::CompiledRegistry,
+        destination_id: &str,
+    ) -> ActivatedEventDestinationRegistry {
+        self.activate_text(compiled, &self.destination_text(destination_id))
+    }
+
+    fn destination_text(&self, destination_id: &str) -> String {
+        format!(
+            r#"destinations:
   hooks:
-    {DESTINATION_ID}:
+    {destination_id}:
       origin: https://localhost:{}/
       path: {DELIVERY_PATH}
       networkProfile: pinned-loopback-https-test
@@ -2999,8 +3099,17 @@ impl DestinationFixture {
         attemptTimeoutMilliseconds: 5000
         maximumAttempts: 2
 "#,
-                self.receiver_port,
-            )),
+            self.receiver_port,
+        )
+    }
+
+    fn activate_text(
+        &self,
+        compiled: &registry_breg::CompiledRegistry,
+        destinations: &str,
+    ) -> ActivatedEventDestinationRegistry {
+        parse_runtime_config(
+            &self.runtime_config(destinations),
             registry_platform_config::DeclaredPosture {
                 posture: registry_platform_config::Posture::Development,
                 source: registry_platform_config::PostureSource::Flag,

@@ -3,7 +3,7 @@
 use super::*;
 use registry_breg::migration::{
     apply_verified_package, plan_verified_package, ActivationDeployment, ApplyPrecondition,
-    ApplyRoles, ApplyTimeouts, ApplyVerifiedPackageRequest,
+    ApplyRoles, ApplyTimeouts, ApplyVerifiedPackageRequest, MigrationError,
 };
 use registry_breg::migration_plan::{
     rehearsed_plan_digest, MigrationRehearsalReceipt, ReviewedChangeCover,
@@ -16,7 +16,9 @@ use registry_breg::package::{
     CompiledRegistryMigrationBaseline, PackageBuildRequest, PackageLoadContext,
     PackageMigrationPlanInput, PackageSourceFile, VerifiedPackage, VerifiedPredecessorPackage,
 };
-use registry_breg::postgres::{managed_schema_fingerprint, ExpectedManagedCatalog};
+use registry_breg::postgres::{
+    managed_schema_fingerprint, ExpectedManagedCatalog, RetainedHookDestinations,
+};
 
 fn project(local: bool) -> (Value, Vec<ModuleAssetSource>) {
     let handler = if local {
@@ -1659,6 +1661,219 @@ async fn retained_hook_refusal_audit_failures_preserve_ready_state() {
         refused,
         registry_breg::migration::MigrationError::ActivationRefusalAuditIncomplete
     );
+    setup.teardown().await;
+    receiver.stop().await;
+}
+
+/// The refusal of an activation that would strand one event of the fixture's
+/// destination.
+fn one_event_holds_the_destination() -> MigrationError {
+    MigrationError::RetainedHookBindings(RetainedHookDestinations {
+        retained_deliveries: 1,
+        logical_destination_ids: vec![DESTINATION_ID.to_owned()],
+    })
+}
+
+/// The only hook of a destination moves away, so the runtime file can no longer
+/// name that destination. Activation waits for the events saved for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn moving_the_last_hook_of_a_destination_waits_for_its_events() {
+    let receiver = HttpsReceiver::start().await;
+    let (mut project, assets) = project(false);
+    let initial = package(&project, &assets, None).await;
+    let setup = activated_setup(&initial, &receiver, false).await;
+    let mut client = setup.pool.get_for_test().await.unwrap();
+    create_case(&setup, &mut client, "saved-before-the-move").await;
+    drop(client);
+    project["recordTypes"]["case"]["hooks"][0]["handler"]["destinationId"] =
+        json!("moved-operations");
+    let target = successor(&setup, &mut project, &assets).await;
+    setup
+        .database
+        .provision_policy_roles(target.registry())
+        .await;
+    let inventory = setup
+        .fixture
+        .activate_destination(target.registry(), "moved-operations")
+        .compatibility_inventory();
+    let apply = || {
+        apply_verified_package(
+            request(
+                &setup.database,
+                &target,
+                ApplyPrecondition::Successor {
+                    current: &setup.identity,
+                },
+                false,
+            )
+            .with_event_destination_compatibility_inventory(&inventory),
+        )
+    };
+    assert_eq!(
+        apply().await.unwrap_err(),
+        one_event_holds_the_destination()
+    );
+
+    assert_eq!(
+        setup.service.deliver_once().await,
+        Ok(HookWorkOutcome::Delivered)
+    );
+    apply()
+        .await
+        .expect("the same package activates once the event is delivered");
+    setup.teardown().await;
+    receiver.stop().await;
+}
+
+/// One edit of the runtime file names the new package and changes the attempt
+/// budget while an event waits. The event is still sent to the receiver it was
+/// saved for, with the budget it was saved with, also after a replay.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_waiting_event_outlives_a_new_attempt_budget_but_no_other_change() {
+    let receiver = HttpsReceiver::start().await;
+    let (mut project, assets) = project(false);
+    let initial = package(&project, &assets, None).await;
+    let mut setup = activated_setup(&initial, &receiver, false).await;
+    let mut client = setup.pool.get_for_test().await.unwrap();
+    let event = create_case(&setup, &mut client, "saved-under-the-old-budget").await;
+    drop(client);
+    let delivery_id = single_delivery(&event).to_owned();
+    let target = successor(&setup, &mut project, &assets).await;
+    setup
+        .database
+        .provision_policy_roles(target.registry())
+        .await;
+    for (copy, original) in [("other-key", KEY_REF_CANARY), ("other-ca", CA_REF_CANARY)] {
+        let secrets = &setup.fixture.secret_root;
+        write_secret(
+            &secrets.join(copy),
+            &fs::read(secrets.join(original)).unwrap(),
+        );
+    }
+
+    let stated = setup.fixture.destination_text(DESTINATION_ID);
+    let port = format!("localhost:{}/", receiver.address.port());
+    let key = format!("secret:file/{KEY_REF_CANARY}");
+    let ca = format!("secret:file/{CA_REF_CANARY}");
+    let path = format!("path: {DELIVERY_PATH}");
+    let budget = "attemptTimeoutMilliseconds: 5000\n        maximumAttempts: 2\n";
+    for (from, to, accepted) in [
+        (port.as_str(), "localhost:1/", false),
+        (path.as_str(), "path: /other", false),
+        ("ipv4-only", "dual-stack-strict", false),
+        ("Cidrs: []", "Cidrs: [10.42.0.0/24]", false),
+        (key.as_str(), "secret:file/other-key", false),
+        (ca.as_str(), "secret:file/other-ca", false),
+        ("Ceiling: restricted", "Ceiling: internal", false),
+        ("        maximumAttempts: 2\n", "", true),
+        ("Milliseconds: 5000", "Milliseconds: 1500", true),
+        (budget, "attemptTimeoutMilliseconds: 1500\n", true),
+    ] {
+        let text = stated.replacen(from, to, 1);
+        assert_ne!(text, stated, "{from}");
+        let start = setup
+            .service_with_destinations(
+                setup.identity.clone(),
+                setup.fixture.activate_text(&setup.compiled, &text),
+            )
+            .verify_retained_bindings()
+            .await;
+        let inventory = setup
+            .fixture
+            .activate_text(target.registry(), &text)
+            .compatibility_inventory();
+        let planned = plan_verified_package(
+            request(
+                &setup.database,
+                &target,
+                ApplyPrecondition::Successor {
+                    current: &setup.identity,
+                },
+                true,
+            )
+            .with_event_destination_compatibility_inventory(&inventory),
+        )
+        .await;
+        if accepted {
+            assert_eq!(start.unwrap(), [], "{to}");
+            planned.unwrap_or_else(|error| panic!("{to}: {error:?}"));
+        } else {
+            // The deployment starts, holds the event and names its destination.
+            let [held] = &start.unwrap()[..] else {
+                panic!("{to}: one held destination")
+            };
+            assert_eq!(held.logical_destination_id.as_deref(), Some(DESTINATION_ID));
+            assert_eq!((held.unfinished, held.dead_lettered), (1, 0), "{to}");
+            assert_eq!(
+                planned.err(),
+                Some(one_event_holds_the_destination()),
+                "{to}"
+            );
+        }
+        assert_ready(&setup).await;
+    }
+
+    let text = stated.replacen(budget, "attemptTimeoutMilliseconds: 1500\n", 1);
+    let inventory = setup
+        .fixture
+        .activate_text(target.registry(), &text)
+        .compatibility_inventory();
+    let active = apply_verified_package(
+        request(
+            &setup.database,
+            &target,
+            ApplyPrecondition::Successor {
+                current: &setup.identity,
+            },
+            false,
+        )
+        .with_event_destination_compatibility_inventory(&inventory),
+    )
+    .await
+    .expect("a new attempt budget does not strand the waiting event");
+    setup.compiled = target.registry().clone();
+    let service = setup
+        .service_with_destinations(active, setup.fixture.activate_text(&setup.compiled, &text));
+    let listed = |state: HookDeliveryStatusKind| {
+        let (service, delivery_id) = (&service, &delivery_id);
+        async move {
+            let [listed] = &service.list(10).await.unwrap()[..] else {
+                panic!("one retained delivery")
+            };
+            assert_eq!(&listed.compiled_delivery_id, delivery_id);
+            assert_eq!(listed.state, state);
+            assert!(listed.binding_active);
+            assert_eq!(listed.blocked_reason, None);
+            listed.clone()
+        }
+    };
+    listed(HookDeliveryStatusKind::Pending).await;
+
+    // Both generations stop at the two attempts the event was saved with.
+    for generation in [1_i64, 2] {
+        for outcome in [
+            HookWorkOutcome::RetryScheduled,
+            HookWorkOutcome::DeadLettered,
+        ] {
+            wait_until_delivery_is_due(&setup, &event, &delivery_id).await;
+            receiver.enqueue(ResponsePlan::NonSuccess).await;
+            assert_eq!(service.deliver_once().await, Ok(outcome));
+        }
+        let letter = listed(HookDeliveryStatusKind::DeadLettered).await;
+        assert_eq!(letter.attempt, 2);
+        assert!(letter.replay_eligible);
+        assert_eq!(
+            service
+                .replay(event.event_id, &delivery_id, generation)
+                .await,
+            Ok(generation + 1)
+        );
+    }
+    receiver
+        .enqueue(ResponsePlan::Answer { body: Vec::new() })
+        .await;
+    assert_eq!(service.deliver_once().await, Ok(HookWorkOutcome::Delivered));
+    drop(service);
     setup.teardown().await;
     receiver.stop().await;
 }

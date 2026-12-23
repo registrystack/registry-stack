@@ -1181,8 +1181,113 @@ async fn recorded_state_with(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_postgres_reconciliation_completes_reverts_or_refuses_a_pinned_target() {
     reconciliation_completes_a_target_the_catalog_already_reached().await;
-    reconciliation_reverts_a_target_that_reached_no_durable_step().await;
+    reconciliation_reverts_a_target_that_reached_no_durable_step(false).await;
     reconciliation_assessment_writes_nothing().await;
+}
+
+/// The first activation after an upgrade also changes the delivery tables an
+/// earlier release installed. When it fails, that change must not stand
+/// between the operator and either way out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_postgres_reconciliation_reverts_a_failed_first_activation_after_an_upgrade() {
+    reconciliation_reverts_a_target_that_reached_no_durable_step(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_postgres_reconciliation_completes_a_closed_first_activation_after_an_upgrade() {
+    reconcile_completable_target(false, false, true).await;
+}
+
+/// A reviewed package states short limits for its own statements. The delivery
+/// tables an upgrade changes are not its own, so they wait for a lock as long
+/// as the operator allows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_postgres_reviewed_upgrade_waits_for_the_delivery_tables_as_long_as_the_operator_allows(
+) {
+    // What `backfill_source` declares.
+    const PACKAGE_LOCK_LIMIT: Duration = Duration::from_millis(50);
+    let database = TestDatabase::create(1).await;
+    database
+        .admin
+        .batch_execute("CREATE EXTENSION btree_gist")
+        .await
+        .expect("administrator installs extension");
+    let base = compile_variant(Variant::Base);
+    let fingerprint = initial_fingerprint(&database, &base).await;
+    let initial = prepare_and_load_initial(&base, &fingerprint);
+    let mut active = apply(&database, &initial, ApplyPrecondition::InitialActivation)
+        .await
+        .expect("initial package activates");
+    seed_backfill_rows(&database, &base, 5).await;
+    let required = compile_variant(Variant::RankRequired);
+    let target_fingerprint = required_target_fingerprint(&database, &required).await;
+    return_to_earlier_delivery_tables(&database, &base, &mut active).await;
+    let source = backfill_source(BackfillSourceRequest {
+        id: "short-package-limits",
+        current: &active,
+        prior: &base,
+        candidate: &required,
+        final_fingerprint: &target_fingerprint,
+        pre: AssertionMode::True,
+        post: AssertionMode::True,
+        rehearsed_rows: 5,
+    });
+    let package = prepare_and_load_reviewed(
+        &active,
+        &base,
+        Variant::RankRequired,
+        &target_fingerprint,
+        source,
+    );
+
+    // A backup reads the table until the activation has waited for it longer
+    // than the package's limit.
+    database
+        .admin
+        .batch_execute(
+            "BEGIN; LOCK TABLE registry_internal.registry_webhook_delivery_state
+               IN ACCESS SHARE MODE",
+        )
+        .await
+        .expect("a reader holds the delivery table");
+    let reader = async {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        while tokio::time::Instant::now() < deadline
+            && !database
+                .admin
+                .query_one(
+                    "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted AND relation =
+                       'registry_internal.registry_webhook_delivery_state'::regclass)",
+                    &[],
+                )
+                .await
+                .expect("the reader sees who waits")
+                .get::<_, bool>(0)
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        tokio::time::sleep(PACKAGE_LOCK_LIMIT * 10).await;
+        database
+            .admin
+            .batch_execute("COMMIT")
+            .await
+            .expect("the reader ends");
+    };
+    let operator_limits =
+        ApplyTimeouts::new(Duration::from_secs(30), APPLY_STATEMENT_TIMEOUT).unwrap();
+    let activation = apply_verified_package(ApplyVerifiedPackageRequest::new(
+        &database.migration_config,
+        &package,
+        deployment(),
+        ApplyPrecondition::Successor { current: &active },
+        ApplyRoles::new(&database.migration_role, &database.runtime_role),
+        operator_limits,
+        database.activation_audit(),
+    ));
+    let (activated, ()) = tokio::join!(activation, reader);
+    let activated = activated.expect("the activation outlasts the reader");
+    assert_ready_target(&database, &activated).await;
+    database.cleanup().await;
 }
 
 /// Reconciliation executes a maintenance transition, so its request entry must
@@ -1444,10 +1549,10 @@ async fn reviewed_fingerprint_mismatch_keeps_checkpoints_and_reconcile_finding()
 /// the reconciliation is unresolvable and refuses to execute; once it is gone
 /// the same reconciliation completes the activation exactly as an apply would.
 async fn reconciliation_completes_a_target_the_catalog_already_reached() {
-    reconcile_completable_target(false, false).await;
+    reconcile_completable_target(false, false, false).await;
 }
 
-async fn reconcile_completable_target(check_mismatch: bool, legacy: bool) {
+async fn reconcile_completable_target(check_mismatch: bool, legacy: bool, earlier_tables: bool) {
     use registry_platform_config::Posture::{Development, Production};
     let posture = if legacy { Production } else { Development };
     let database = TestDatabase::create(1).await;
@@ -1468,12 +1573,15 @@ async fn reconcile_completable_target(check_mismatch: bool, legacy: bool) {
         .unwrap(),
         PackageLoadContext { posture },
     );
-    let active = apply(&database, &initial, ApplyPrecondition::InitialActivation)
+    let mut active = apply(&database, &initial, ApplyPrecondition::InitialActivation)
         .await
         .expect("reconciliation scenario initial package activates");
     seed_backfill_rows(&database, &base, 5).await;
     let required = compile_variant(Variant::RankRequired);
     let target_fingerprint = required_target_fingerprint(&database, &required).await;
+    if earlier_tables {
+        return_to_earlier_delivery_tables(&database, &base, &mut active).await;
+    }
     let source = backfill_source(BackfillSourceRequest {
         id: "reconcile-completable",
         current: &active,
@@ -1676,7 +1784,7 @@ async fn reconcile_completable_target(check_mismatch: bool, legacy: bool) {
 /// A reviewed apply refused by its own pre-assertion changes nothing durable.
 /// Reconciliation must abandon that target so a different successor can be
 /// applied, without moving the active identity.
-async fn reconciliation_reverts_a_target_that_reached_no_durable_step() {
+async fn reconciliation_reverts_a_target_that_reached_no_durable_step(earlier_tables: bool) {
     let database = TestDatabase::create(1).await;
     database
         .admin
@@ -1686,12 +1794,15 @@ async fn reconciliation_reverts_a_target_that_reached_no_durable_step() {
     let base = compile_variant(Variant::Base);
     let fingerprint = initial_fingerprint(&database, &base).await;
     let initial = prepare_and_load_initial(&base, &fingerprint);
-    let active = apply(&database, &initial, ApplyPrecondition::InitialActivation)
+    let mut active = apply(&database, &initial, ApplyPrecondition::InitialActivation)
         .await
         .expect("revert scenario initial package activates");
     seed_backfill_rows(&database, &base, 5).await;
     let required = compile_variant(Variant::RankRequired);
     let target_fingerprint = required_target_fingerprint(&database, &required).await;
+    if earlier_tables {
+        return_to_earlier_delivery_tables(&database, &base, &mut active).await;
+    }
     let abandoned = prepare_and_load_reviewed(
         &active,
         &base,
@@ -2134,12 +2245,12 @@ async fn real_postgres_activation_refuses_posture_changes_and_upgrades_legacy_co
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_postgres_reconcile_refuses_a_different_posture() {
-    reconcile_completable_target(true, false).await;
+    reconcile_completable_target(true, false, false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_postgres_reconcile_upgrades_legacy_posture_columns() {
-    reconcile_completable_target(false, true).await;
+    reconcile_completable_target(false, true, false).await;
 }
 
 async fn assert_activation_posture(database: &TestDatabase, expected: &str) {
@@ -8361,6 +8472,35 @@ async fn initial_fingerprint(database: &TestDatabase, registry: &CompiledRegistr
         .expect("initial rehearsal rolls back");
     task.abort();
     fingerprint
+}
+
+/// Leaves the active registry as an earlier release activated it: its delivery
+/// tables, and an active schema fingerprint measured with them.
+async fn return_to_earlier_delivery_tables(
+    database: &TestDatabase,
+    registry: &CompiledRegistry,
+    active: &mut ExpectedRegistryIdentity,
+) {
+    database.reinstall_earlier_delivery_tables().await;
+    let (migration, task) = database.connect_migration().await;
+    let fingerprint = managed_schema_fingerprint(
+        &migration,
+        &database.runtime_role,
+        &ExpectedManagedCatalog::compiled(registry),
+    )
+    .await
+    .expect("the earlier catalog fingerprints");
+    task.abort();
+    assert_ne!(fingerprint, active.schema_fingerprint);
+    database
+        .admin
+        .execute(
+            "UPDATE registry_internal.registry_state SET schema_fingerprint = $1 WHERE singleton",
+            &[&fingerprint],
+        )
+        .await
+        .expect("fixture records the earlier active fingerprint");
+    active.schema_fingerprint = fingerprint;
 }
 
 async fn required_target_fingerprint(

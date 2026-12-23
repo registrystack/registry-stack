@@ -91,8 +91,14 @@ pub const INGESTION_CHUNK_REQUEST_CEILING: u32 = MAX_BATCH_BYTES + 1024;
 pub const MIN_HOOK_ATTEMPT_TIMEOUT_MS: u32 = 100;
 pub const HOOK_ATTEMPT_TIMEOUT_MS: u32 = 5_000;
 pub const HOOK_INITIAL_BACKOFF_MS: u32 = 1_000;
-pub const HOOK_MAXIMUM_BACKOFF_MS: u32 = 8_000;
-pub const HOOK_MAXIMUM_ATTEMPTS: u8 = 5;
+/// A delivery to an address is attempted for 88 hours, so its receiver may be
+/// away for a long weekend.
+pub const HOOK_MAXIMUM_BACKOFF_MS: u32 = 3_600_000;
+pub const HOOK_MAXIMUM_ATTEMPTS: u8 = 100;
+/// A local handler has no receiver to wait for, and its waiting deliveries
+/// block every package change, so it stops within 15 seconds.
+pub const LOCAL_HOOK_MAXIMUM_BACKOFF_MS: u32 = 8_000;
+pub const LOCAL_HOOK_MAXIMUM_ATTEMPTS: u8 = 5;
 pub const MAX_HOOK_ATTEMPT_TIMEOUT_MS: u32 = HOOK_ATTEMPT_TIMEOUT_MS;
 pub const MAX_HOOK_ATTEMPTS: u8 = HOOK_MAXIMUM_ATTEMPTS;
 pub const MAX_EVENT_PACKAGE_REVISION_BYTES: u32 = 256;
@@ -1023,7 +1029,11 @@ fn compile_timers(
                 "invoke":action.id,
                 "actionRevision":action.definition_revision,
                 "systemGrant":system_grant,
-                "eventDeliveries":relevant_deliveries,
+                "eventDeliveries":relevant_deliveries
+                    .iter()
+                    .copied()
+                    .map(timer_revision_delivery)
+                    .collect::<Vec<_>>(),
             });
             let definition_revision = format!(
                 "sha256:{}",
@@ -8181,6 +8191,7 @@ fn compile_event_delivery_inventory(
             })
         })
         .map(|(entity, event, handler)| {
+            let retries = HookRetrySchedule::for_handler(handler.kind());
             let (destination_id, handler) =
                 compile_hook_handler(entity, event, handler, hook_origins, assets)?;
             let binding = event_data_schema_binding(registry_id, entity, event)?;
@@ -8207,14 +8218,10 @@ fn compile_event_delivery_inventory(
                 retry_profile: CompiledHookRetryProfile::RegistryV1,
                 attempt_timeout_ms: HOOK_ATTEMPT_TIMEOUT_MS,
                 initial_backoff_ms: HOOK_INITIAL_BACKOFF_MS,
-                maximum_backoff_ms: HOOK_MAXIMUM_BACKOFF_MS,
+                maximum_backoff_ms: retries.maximum_backoff_ms,
                 exponential_backoff_multiplier: HOOK_BACKOFF_MULTIPLIER,
-                maximum_attempts: HOOK_MAXIMUM_ATTEMPTS,
-                retry_delays_ms: hook_retry_delays(
-                    HOOK_INITIAL_BACKOFF_MS,
-                    HOOK_MAXIMUM_BACKOFF_MS,
-                    HOOK_MAXIMUM_ATTEMPTS,
-                ),
+                maximum_attempts: retries.maximum_attempts,
+                retry_delays_ms: retries.delays_ms(),
                 maximum_payload_bytes: maximum_compiled_event_payload_bytes(
                     registry_id,
                     entity,
@@ -8412,17 +8419,55 @@ fn valid_relative_asset_path(path: &str) -> bool {
             .all(|part| !part.is_empty() && part != "." && part != "..")
 }
 
-pub(crate) fn hook_retry_delays(
-    initial_ms: u32,
-    maximum_ms: u32,
-    maximum_attempts: u8,
-) -> Vec<u32> {
-    registry_platform_hooks::exponential_retry_delays_ms(
-        initial_ms,
-        maximum_ms,
-        u32::from(HOOK_BACKOFF_MULTIPLIER),
-        maximum_attempts,
-    )
+/// How often one delivery is attempted, and how far apart.
+#[derive(Clone, Copy)]
+pub(crate) struct HookRetrySchedule {
+    pub(crate) maximum_backoff_ms: u32,
+    pub(crate) maximum_attempts: u8,
+}
+
+impl HookRetrySchedule {
+    pub(crate) const fn for_handler(kind: registry_platform_hooks::HookHandlerKind) -> Self {
+        match kind {
+            registry_platform_hooks::HookHandlerKind::Url => Self {
+                maximum_backoff_ms: HOOK_MAXIMUM_BACKOFF_MS,
+                maximum_attempts: HOOK_MAXIMUM_ATTEMPTS,
+            },
+            registry_platform_hooks::HookHandlerKind::Rhai => Self {
+                maximum_backoff_ms: LOCAL_HOOK_MAXIMUM_BACKOFF_MS,
+                maximum_attempts: LOCAL_HOOK_MAXIMUM_ATTEMPTS,
+            },
+        }
+    }
+
+    pub(crate) fn delays_ms(self) -> Vec<u32> {
+        registry_platform_hooks::exponential_retry_delays_ms(
+            HOOK_INITIAL_BACKOFF_MS,
+            self.maximum_backoff_ms,
+            u32::from(HOOK_BACKOFF_MULTIPLIER),
+            self.maximum_attempts,
+        )
+    }
+}
+
+/// The retry schedule every delivery has in a timer revision. How often a
+/// captured delivery is sent changes nothing about what a timer does, so the
+/// revision holds this fixed schedule and not the delivery's own. Packages of
+/// earlier releases are sealed with it. Another value would make each
+/// unchanged timer that causes an event a change its operator must review.
+const TIMER_REVISION_SCHEDULE: HookRetrySchedule = HookRetrySchedule {
+    maximum_backoff_ms: 8_000,
+    maximum_attempts: 5,
+};
+
+/// A delivery as a timer revision covers it.
+fn timer_revision_delivery(delivery: &CompiledEventDelivery) -> CompiledEventDelivery {
+    CompiledEventDelivery {
+        maximum_backoff_ms: TIMER_REVISION_SCHEDULE.maximum_backoff_ms,
+        maximum_attempts: TIMER_REVISION_SCHEDULE.maximum_attempts,
+        retry_delays_ms: TIMER_REVISION_SCHEDULE.delays_ms(),
+        ..delivery.clone()
+    }
 }
 
 /// Projects one entity's slice out of a whole-project `(entity_id, item_id) ->

@@ -4127,7 +4127,7 @@ pub(crate) mod tests {
             actions: CompiledActionInventory::default(),
             recipients: Default::default(),
             generated_ddl_sha256: None,
-            translated_conditions: false,
+            outdated_revisions: false,
         }
     }
 

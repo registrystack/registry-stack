@@ -16,6 +16,7 @@ use crate::generated_ddl::{
 #[cfg(any(feature = "tooling", feature = "postgres-test"))]
 use crate::history_commit::install_empty_history_baseline;
 use crate::history_store::install_history_schema_store;
+use crate::hooks::prepare_delivery_tables;
 use crate::model::CompiledRegistry;
 use crate::mutation::{install_mutation_schema, reconcile_action_result_target_index};
 
@@ -72,6 +73,7 @@ pub async fn install_compiled_schema(
     install_mutation_schema(migration, runtime_role)
         .await
         .map_err(|_| PostgresKernelError::Connection)?;
+    prepare_delivery_tables(migration).await?;
     if crate::generated_identifiers::registry_uses_generated_identifiers(registry) {
         crate::generated_identifiers::install(migration, runtime_role)
             .await

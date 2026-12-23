@@ -1849,6 +1849,7 @@ async fn reviewed_metadata_only_query_access_change(exact_target: bool) {
             )
             .await
             .expect("test restores v0.51 Proposal storage");
+        database.reinstall_earlier_delivery_tables().await;
         let catalog = v051_predecessor_catalog_for_test(verified_first.registry());
         active_first.schema_fingerprint =
             managed_schema_fingerprint(&migration, &database.runtime_role, &catalog)
