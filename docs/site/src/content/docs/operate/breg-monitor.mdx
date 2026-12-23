@@ -138,6 +138,19 @@ After a reply, the worker tries to borrow a connection even if the lease has exp
 If the pool is full, it retries while the lease lasts.
 Within the submission's recovery window, the next worker can recover the acceptance with the same idempotency key while the authority retains the receipt.
 
+When Casework is older than BReg, it refuses a review request that has a member it does not know.
+BReg then logs the warning `BReg review handoff recorded remote-outdated`, with the authority and the attempt but no value from the application.
+It sends the same request again every 5 seconds, and `handoff.state` stays `pending`.
+Upgrade Casework: the review then goes through, and nobody submits again.
+If Casework is not upgraded within the authority's `recoveryDays`, counted from Submit, the handoff ends as `submission-recovery-expired`.
+After the upgrade, an operator can send it again with [`bregctl review-recovery resubmit`](../breg-changes/#resubmit-or-close-a-review-the-authority-lost).
+
+{/* Evidence: crates/registry-breg/src/review_store.rs, outdated_authority_error, run_one_submission, run_one_review;
+    crates/registry-breg/tests/support/review_outdated_authority.rs,
+    a_hand_off_waits_for_the_upgrade_of_an_authority_that_does_not_know_a_member,
+    a_hand_off_to_an_outdated_authority_ends_at_the_recovery_deadline;
+    crates/registry-breg/src/review_recovery.rs, RESUBMITTABLE_FAILURE_CODES. */}
+
 Alert signals:
 
 - Growing `breg_worker_last_success_age_seconds` (minutes for 1-second workers, well past 5s for

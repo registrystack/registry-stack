@@ -18,8 +18,8 @@ use registry_platform_httputil::client::TokenProvider;
 use registry_review_client::{
     submission_digest, BearerToken, ReviewAuth, ReviewClient, ReviewClientError, ReviewCompletion,
     ReviewCompletionType, ReviewCreateRequest, ReviewRequestAccepted, ReviewResult,
-    ReviewResultResponse, ReviewResultsQuery, SourceContextBinding, SubjectBinding,
-    SubmissionDigest,
+    ReviewResultResponse, ReviewResultsQuery, ReviewValidationReason, SourceContextBinding,
+    SubjectBinding, SubmissionDigest,
 };
 use registry_review_protocol::{
     canonical_bytes, ProtocolError, SubmissionIdentity, MAXIMUM_CANONICAL_CREATE_BYTES,
@@ -1184,9 +1184,35 @@ impl ReviewAuthorityRegistry {
 fn terminal_submission_error(error: &ReviewClientError) -> bool {
     match error {
         ReviewClientError::Configuration { .. } | ReviewClientError::InvalidRequest { .. } => true,
-        ReviewClientError::Problem { status, .. } => terminal_submission_problem_status(*status),
+        ReviewClientError::Problem { status, .. } => {
+            terminal_submission_problem_status(*status) && !outdated_authority_error(error)
+        }
         _ => false,
     }
+}
+
+/// Whether the authority could not read a member of the request, as an
+/// earlier release answers to a member it does not know. It stored nothing,
+/// and the same request is accepted once the authority is upgraded.
+fn outdated_authority_error(error: &ReviewClientError) -> bool {
+    match error {
+        ReviewClientError::Problem { status, problem } => outdated_authority_refusal(
+            *status,
+            problem.code.as_str(),
+            problem.validation.as_ref().map(|refused| refused.reason),
+        ),
+        _ => false,
+    }
+}
+
+fn outdated_authority_refusal(
+    status: u16,
+    code: &str,
+    reason: Option<ReviewValidationReason>,
+) -> bool {
+    status == 422
+        && code == "request.unprocessable"
+        && reason == Some(ReviewValidationReason::SchemaMismatch)
 }
 
 /// The authority refusal codes a Proposal names as its hand-off refusal.
@@ -3212,11 +3238,17 @@ pub async fn run_one_submission(
                 );
             }
         }
-        Err(_) => {
+        Err(error) => {
+            let outdated = outdated_authority_error(&error);
+            let code = if outdated {
+                "remote-outdated"
+            } else {
+                "remote-uncertain"
+            };
             let updated = client
                 .execute(
                     "UPDATE registry_internal.registry_proposal_review_submissions
-                        SET state='uncertain',lease_until=NULL,last_error_code='remote-uncertain',
+                        SET state='uncertain',lease_until=NULL,last_error_code=$5,
                             next_attempt_at=transaction_timestamp()+interval '5 seconds',
                             updated_at=transaction_timestamp()
                       WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3
@@ -3226,16 +3258,26 @@ pub async fn run_one_submission(
                         &job.proposal_id,
                         &job.submission_version,
                         &job.lease_until,
+                        &code,
                     ],
                 )
                 .await
                 .map_err(|_| MutationError::Unavailable)?;
-            if updated == 1 {
+            if updated == 1 && outdated {
                 tracing::warn!(
                     authority,
                     proposal_reference = %proposal_reference,
                     attempt = job.attempt_count,
-                    answer = "remote-uncertain",
+                    answer = code,
+                    "BReg review handoff recorded remote-outdated: the review authority does not know a member of the request; \
+                     upgrade the review authority; BReg sends the same submission again until its recovery deadline"
+                );
+            } else if updated == 1 {
+                tracing::warn!(
+                    authority,
+                    proposal_reference = %proposal_reference,
+                    attempt = job.attempt_count,
+                    answer = code,
                     "BReg review handoff recorded remote-uncertain; retry the same submission to recover its acceptance"
                 );
             }
@@ -4354,6 +4396,34 @@ mod tests {
         assert!(!terminal_submission_error(&ReviewClientError::Transport {
             kind: registry_platform_httputil::client::TransportKind::Timeout,
         }));
+    }
+
+    #[test]
+    fn only_a_member_the_authority_does_not_know_reads_as_an_outdated_authority() {
+        let mismatch = Some(ReviewValidationReason::SchemaMismatch);
+        assert!(outdated_authority_refusal(
+            422,
+            "request.unprocessable",
+            mismatch
+        ));
+        for (status, code, reason) in [
+            (422, "request.unprocessable", None),
+            (
+                422,
+                "request.unprocessable",
+                Some(ReviewValidationReason::ConstraintViolated),
+            ),
+            (422, "request.invalid", mismatch),
+            (400, "request.unprocessable", mismatch),
+            (400, "request.invalid", mismatch),
+            (409, "review.submission-conflict", None),
+        ] {
+            assert!(
+                !outdated_authority_refusal(status, code, reason),
+                "{status} {code} {reason:?}"
+            );
+            assert!(terminal_submission_problem_status(status));
+        }
     }
 
     #[test]

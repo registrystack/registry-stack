@@ -1,0 +1,17 @@
+{
+  "status": 422,
+  "headers": {
+    "content-type": "application/problem+json",
+    "traceparent": "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+    "registry-review-validation-path": "$.firstSubmittedAt",
+    "registry-review-validation-reason": "schema-mismatch"
+  },
+  "body": {
+    "type": "https://id.registrystack.org/problems/registry-casework/request/unprocessable",
+    "title": "Request could not be processed",
+    "status": 422,
+    "detail": "The request body does not match the Casework contract.",
+    "code": "request.unprocessable",
+    "traceId": "0123456789abcdef0123456789abcdef"
+  }
+}

@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- A review request that Casework refuses because it does not know one of its
+  members, as an earlier Casework does, no longer ends the review. BReg
+  records `remote-outdated`, logs a warning that tells the operator to upgrade
+  Casework, and sends the same request again every 5 seconds. The review goes
+  through once Casework is upgraded, and nobody submits again. Waiting ends as
+  before with `submission-recovery-expired`, when the `recoveryDays` of the
+  review authority are over. Which other refusals end the review does not
+  change.
 - `POST /v1/actions/{action}/availability` and `GET
   /v1/records/{type}/{id}?include=actions` answer again for an access profile
   whose Action has other target `rowBoundaries` than its own Record read. They
