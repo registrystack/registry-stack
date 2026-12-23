@@ -1153,6 +1153,11 @@ impl Store {
             // A pending step is cancelled by Dispatch below, which counts it
             // and records its handover.
             if let Some(outcome)=cancelled { self.metrics.record_run_finished(outcome); }
+            // The step is still running, or nobody knows how it ended. A run
+            // that was in attention before has its line already.
+            if next=="attention" && run_state!="attention" && !row.get::<_,bool>(4) {
+                self.stops.write(&StoppedRun{run,workflow:row.get(8),step:step.clone(),state:next,code:"cancel-requested".to_owned()});
+            }
             if state=="pending" && !row.get::<_,bool>(4) { let _outcome=self.dispatcher()?.cancel(&JobKey::new(run,step).map_err(unavailable)?).await.map_err(unavailable)?; }
             self.status(run).await
         }).await
@@ -1254,9 +1259,11 @@ impl Store {
                 if mapping_failed || Self::no_external_calls_after(&definition,next) {
                     tx.execute(&format!("UPDATE {}.runs SET restore_review_required=false WHERE run_id=$1",self.namespace),&[&run]).await.map_err(unavailable)?;
                 }
+                let stopped=self.stopped_run(&tx,run,written).await.map_err(unavailable)?;
                 tx.commit().await.map_err(unavailable)?;
                 drop(client);
                 if let Some(outcome)=RunOutcome::from_state(written) { self.metrics.record_run_finished(outcome); }
+                if let Some(stopped)=&stopped { self.stops.write(stopped); }
             }
             // Missing, expired or unavailable receipts never prove no effect.
             self.inspect(run,binding).await
@@ -1602,7 +1609,7 @@ impl Store {
         // A closed run may retain a handover or unknown reminder. Doctor
         // reports it and recovery rechecks its definition. It has no pending
         // dispatch to hold, so preserve its original terminal status and code.
-        let Some(row) = tx.query_opt(&format!("SELECT r.step FROM {}.runs r WHERE r.run_id=$1 AND r.payload_erased_at IS NULL AND r.failure_code IS DISTINCT FROM '{DEFINITION_REFUSED}' AND r.state NOT IN ('finished','expired','cancelled','cancelled-after-effect') AND NOT ({}) FOR UPDATE OF r",self.namespace,self.terminal_retention_predicate()),&[&run]).await.map_err(unavailable)? else {
+        let Some(row) = tx.query_opt(&format!("SELECT r.step,r.workflow_id FROM {}.runs r WHERE r.run_id=$1 AND r.payload_erased_at IS NULL AND r.failure_code IS DISTINCT FROM '{DEFINITION_REFUSED}' AND r.state NOT IN ('finished','expired','cancelled','cancelled-after-effect') AND NOT ({}) FOR UPDATE OF r",self.namespace,self.terminal_retention_predicate()),&[&run]).await.map_err(unavailable)? else {
             return Ok(());
         };
         let step: String = row.get(0);
@@ -1622,6 +1629,15 @@ impl Store {
             tx.commit().await.map_err(unavailable)
         }
         .await;
+        if held.is_ok() {
+            self.stops.write(&StoppedRun {
+                run,
+                workflow: row.get(1),
+                step,
+                state: "attention",
+                code: DEFINITION_REFUSED.to_owned(),
+            });
+        }
         request.finish(json!({"action":DEFINITION_REFUSED,"outcome":if held.is_ok(){"held"}else{"unknown"}})).await.map_err(|_|refused("audit-response-unavailable","the hold may have committed; check deployment status before continuing"))?;
         held
     }
@@ -1732,8 +1748,10 @@ impl Store {
             )
             .await
             .map_err(unavailable)?;
-            tx.execute(&format!("UPDATE {}.runs SET restore_review_required=true WHERE state NOT IN ('finished','cancelled','cancelled-after-effect') OR EXISTS(SELECT 1 FROM {}.jobs j WHERE j.run_id=runs.run_id AND (j.uncertain OR j.state IN ('pending','leased','unknown')))",self.namespace,self.namespace),&[]).await.map_err(unavailable)?;
-            tx.commit().await.map_err(unavailable)
+            let held = tx.execute(&format!("UPDATE {}.runs SET restore_review_required=true WHERE NOT restore_review_required AND (state NOT IN ('finished','cancelled','cancelled-after-effect') OR EXISTS(SELECT 1 FROM {}.jobs j WHERE j.run_id=runs.run_id AND (j.uncertain OR j.state IN ('pending','leased','unknown'))))",self.namespace,self.namespace),&[]).await.map_err(unavailable)?;
+            tx.commit().await.map_err(unavailable)?;
+            StopLog::write_many("restore-review-required", held);
+            Ok(())
         })
         .await
     }
@@ -1786,7 +1804,12 @@ impl Store {
             // subsequent recovery decision before execution can reopen.
             tx.execute(&format!("UPDATE {0}.runs r SET restore_review_required=false WHERE restore_review_required AND NOT EXISTS(SELECT 1 FROM {0}.jobs j WHERE j.run_id=r.run_id AND (j.uncertain OR j.state IN ('leased','unknown')))",self.namespace),&[]).await.map_err(unavailable)?;
             tx.commit().await.map_err(unavailable)?;
-            for outcome in held { self.metrics.record_run_finished(outcome); }
+            let mut failed=BTreeMap::<_,u64>::new();
+            for (outcome,code) in held {
+                self.metrics.record_run_finished(outcome);
+                if outcome==RunOutcome::Failed { *failed.entry(code).or_default()+=1; }
+            }
+            for (code,runs) in failed { StopLog::write_many(code,runs); }
             Ok(())
         }).await
     }
@@ -1892,9 +1915,12 @@ impl Store {
     // dead-lettered for the existing explicit same-command retry gate. Restored
     // pre-command Pending steps and prepared mutation retries also need that
     // explicit decision. Prepared safe-read retries retain their ordinary policy.
-    // It returns the terminal state each held run was moved to, for the caller
-    // to count once its transaction commits.
-    async fn hold_attested_recovery_work(&self, tx: &Transaction<'_>) -> Result<Vec<RunOutcome>> {
+    // It returns the terminal state and code each held run was moved to, for
+    // the caller to count and log once its transaction commits.
+    async fn hold_attested_recovery_work(
+        &self,
+        tx: &Transaction<'_>,
+    ) -> Result<Vec<(RunOutcome, &'static str)>> {
         let invalid = || {
             refused(
                 "restore-lease-incompatible",
@@ -2006,7 +2032,7 @@ impl Store {
                 self.end_waits(tx, run, &step, false)
                     .await
                     .map_err(unavailable)?;
-                held.push(state);
+                held.push((state, failure_code));
             }
         }
         Ok(held)
@@ -2407,6 +2433,7 @@ mod tests {
             flows_digest: None,
             definitions: Arc::new(DefinitionCache::new(DEFINITION_CACHE_LIMIT)),
             metrics: Arc::default(),
+            stops: Arc::default(),
             settling: Arc::default(),
         };
         (store, journal)

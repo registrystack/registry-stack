@@ -143,6 +143,11 @@
   `deadline-reached`, keeps its unknown result, and the retry is not sent. The
   step shows `expired`, and `uncertain: true` still means that the first call may
   have taken effect.
+- The service writes a `WARN` line to its log when a run enters `attention` or
+  `failed`, with the run, workflow, step, state and code, and no personal data.
+  Each code writes at most five lines in a minute and then one with the number
+  of the others. Before, only the audit journal, the metric and `doctor` showed
+  such a run.
 
 ## 0.61.0
 
