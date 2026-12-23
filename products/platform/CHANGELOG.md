@@ -10,6 +10,8 @@
   compared is the warning `rstack.service.action-contracts-not-compared`, which
   `--deny-warnings` refuses. The JSON reports list the equal contracts under
   `actionContracts`.
+- `registry-compact` names the first file that differs when a package does not
+  match the project in `service.yaml`, and the workflow for Coordinator.
 - `registry-platform-dispatch` no longer fails its expiry sweep on a requeued
   job that expires before its first attempt. It expired nothing and claimed
   nothing while such a job was there. The job now becomes `expired`.
