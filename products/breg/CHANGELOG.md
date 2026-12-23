@@ -54,9 +54,10 @@
   before anything changes, for every object an activation drops. Drop them,
   apply, then create them again. BReg never drops them. A registry that an
   earlier apply left in maintenance stays there until an apply succeeds.
-- Changed: BReg checks row boundaries again before a stored write answer is
-  returned, for a direct Record write and for `:batch`. It answers
-  `412 precondition.failed` for a Record that is no longer inside them, as it
+- Changed: BReg checks row boundaries and `withhold: record` disclosure
+  conditions again before a stored write answer is returned, for a direct
+  Record write and for `:batch`. It answers `412 precondition.failed` for a
+  Record that is no longer inside them or that a condition now hides, as it
   already did for a membership that ended.
 - Changed: `breg` and `bregctl doctor` name the PostGIS or `bbox` role
   prerequisite that keeps a registry from starting. They answered only that

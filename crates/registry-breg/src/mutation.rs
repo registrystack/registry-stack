@@ -2923,6 +2923,10 @@ pub enum MutationError {
     PreconditionFailed,
     #[error("mutation precondition failed")]
     MembershipPreconditionFailed,
+    /// A written record left the caller's row boundary, or a disclosure
+    /// condition hides it, before the caller repeated the write.
+    #[error("mutation precondition failed")]
+    ReplayOutsideBoundary,
     #[error("a target key changed before the mutation locked the target")]
     MembershipKeyDrift,
     /// An admitted frozen application found a changed target. It keeps the
@@ -3130,6 +3134,7 @@ impl MutationError {
             | Self::ProposalRequired { .. }
             | Self::PreconditionFailed
             | Self::MembershipPreconditionFailed
+            | Self::ReplayOutsideBoundary
             | Self::MembershipKeyDrift
             | Self::ProposalTargetChanged
             | Self::ProposalReviewResultMismatch

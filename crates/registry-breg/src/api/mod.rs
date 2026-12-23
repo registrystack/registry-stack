@@ -7439,7 +7439,13 @@ fn attachment_slot_problem(problem: ProblemCode, slot: &str) -> Response {
 }
 
 fn membership_precondition_problem(correlation: &RequestCorrelation) -> Response {
-    crate::correlation::record_refusal_check(FailedCheck::Membership, correlation);
+    precondition_problem_for(FailedCheck::Membership, correlation)
+}
+
+/// The precondition answer for a refusal whose check only the operator's log
+/// may name.
+fn precondition_problem_for(check: FailedCheck, correlation: &RequestCorrelation) -> Response {
+    crate::correlation::record_refusal_check(check, correlation);
     precondition_failed()
 }
 
@@ -7465,6 +7471,7 @@ fn mutation_problem_response(error: MutationError) -> Response {
         MutationError::AuthorizationRefused(_)
         | MutationError::PreconditionFailed
         | MutationError::MembershipPreconditionFailed
+        | MutationError::ReplayOutsideBoundary
         | MutationError::ProposalTargetChanged
         | MutationError::FieldGuardFailed { .. }
         | MutationError::ProposalGuardFailed(_)
@@ -7614,6 +7621,9 @@ fn mutation_problem_for_fields(
 ) -> Response {
     match error {
         MutationError::MembershipPreconditionFailed => membership_precondition_problem(correlation),
+        MutationError::ReplayOutsideBoundary => {
+            precondition_problem_for(FailedCheck::RowBoundary, correlation)
+        }
         MutationError::InvalidTimerWindow {
             at_field,
             not_after_field,

@@ -1241,6 +1241,115 @@ async fn a_bound_immediate_action_cannot_set_a_record_mark() {
     history.fixture.finish().await;
 }
 
+/// The residence fixture, with creates and batches of residences for every
+/// profile.
+fn residence_writer_source() -> Value {
+    let mut source = residence_source();
+    source["recordTypes"]["residence"]["batch"] = json!({"maximumItems": 4, "maximumBytes": 8192});
+    for profile in source["accessProfiles"]
+        .as_object_mut()
+        .unwrap()
+        .values_mut()
+    {
+        let residence = &mut profile["permissions"]["records"][1];
+        assert_eq!(residence["recordType"], "residence");
+        let operations = residence["operations"].as_array_mut().unwrap();
+        for operation in ["create", "batch"] {
+            if !operations.iter().any(|held| held == operation) {
+                operations.push(json!(operation));
+            }
+        }
+        residence["writableFields"] = json!(["person-id", "protection-level", "address"]);
+    }
+    source
+}
+
+/// A repeated write returns its stored answer only while the profile may see
+/// each written record. Once a `record` condition hides one, the repeat is
+/// refused for a profile the condition binds, on a single write and on a
+/// batch. An exempt profile, and a record the condition does not match, still
+/// get the stored answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stored_write_of_a_residence_a_condition_hides_since_is_not_replayed() {
+    let history = start_with(residence_writer_source()).await;
+    let resident = history
+        .create(
+            "people",
+            json!({"familyName": "Resident", "protectionLevel": "none"}),
+        )
+        .await;
+    let data = json!({"personId": resident, "protectionLevel": "none",
+        "address": RESIDENCE_ADDRESS});
+    let single = ("/v1/records/residences", json!({ "data": data }));
+    let batch = (
+        "/v1/records/residences:batch",
+        json!({"items": [{"operation": "create", "data": data}]}),
+    );
+    // The writes of a profile, and whether each written residence is marked.
+    let writes = [
+        (REGISTRAR, &single, true, "bound-single"),
+        (REGISTRAR, &batch, true, "bound-batch"),
+        (REGISTRAR, &single, false, "bound-single-open"),
+        (REGISTRAR, &batch, false, "bound-batch-open"),
+        (PROTECTION_OFFICER, &single, true, "exempt-single"),
+        (PROTECTION_OFFICER, &batch, true, "exempt-batch"),
+    ];
+    let send = |profile: &'static str, write: &(&'static str, Value), key: &'static str| {
+        let (path, body) = (write.0, serde_json::to_vec(&write.1).unwrap());
+        let history = &history;
+        async move {
+            history
+                .send(
+                    Method::POST,
+                    path,
+                    profile,
+                    &[("idempotency-key", key)],
+                    Some(("application/json", body)),
+                )
+                .await
+        }
+    };
+    let mut stored = Vec::new();
+    for (profile, write, marked, key) in writes {
+        let first = send(profile, write, key).await;
+        assert!(matches!(first.status, 200 | 201), "{key}: {}", first.text());
+        let repeated = send(profile, write, key).await;
+        assert_eq!(repeated.status, first.status, "{key}");
+        assert_eq!(repeated.body, first.body, "{key}");
+        let id = first
+            .body
+            .pointer("/data/recordId")
+            .or_else(|| first.body.pointer("/results/0/data/recordId"))
+            .or_else(|| first.body.pointer("/results/0/record/recordId"))
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| panic!("{key} names its record: {}", first.text()))
+            .to_owned();
+        if marked {
+            let marking = patch_at(
+                &history,
+                WRITER,
+                &residence(&id),
+                replace("protectionLevel", json!("protected")),
+            )
+            .await;
+            assert_eq!(marking.status, 200, "{key}: {}", marking.text());
+        }
+        stored.push(first);
+    }
+    for ((profile, write, marked, key), first) in writes.into_iter().zip(&stored) {
+        let repeated = send(profile, write, key).await;
+        if marked && profile == REGISTRAR {
+            assert_eq!(repeated.status, 412, "{key}: {}", repeated.text());
+            assert_eq!(repeated.body["code"], "precondition.failed", "{key}");
+            assert!(!repeated.text().contains(RESIDENCE_ADDRESS), "{key}");
+        } else {
+            assert_eq!(repeated.status, first.status, "{key}");
+            assert_eq!(repeated.body, first.body, "{key}");
+        }
+    }
+    history.fixture.finish().await;
+}
+
 /// A Proposal applied by hand is checked against the applying profile, so a
 /// bound profile's apply that would set a `record` mark is refused as its
 /// Patch is. An exempt profile's apply sets it.
