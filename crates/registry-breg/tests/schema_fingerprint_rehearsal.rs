@@ -66,7 +66,10 @@ const SOURCE_REVISION: &str = "rehearsal-source-revision";
 // `evaluation-contract-retired`, and the `review-ended` blocked reason. The
 // blocked-detail constraint admits identifier-allocation-changed
 // even in registries that do not generate identifiers.
-// The Proposal state row carries the time of its first submission.
+// The Proposal state row carries the time of its first submission and the
+// submission version it waits with when Evidence moved to another revision,
+// which is no blocked reason. Import runs and import authorities carry the
+// contract they were opened under.
 // Even without configured hooks, the fingerprint includes the definition of
 // prune_terminal_hook_deliveries and its owner's EXECUTE privilege.
 // The statistical release header carries the code lists column and its
@@ -74,7 +77,7 @@ const SOURCE_REVISION: &str = "rehearsal-source-revision";
 // The fingerprint also includes the ledger of indexes prepared before an
 // activation.
 const PORTABLE_SCHEMA_FINGERPRINT: &str =
-    "sha256:327a2ec2438b0f6f2d3fc8abd2a304e79651138eef6f7ff9cfcf238fc46aa0dd";
+    "sha256:82cb403a42e32295e6feffd9f4aa74d96229d45b37ea3aae84bcee17c70f6417";
 const FIXTURE_JOURNEYS: &[u8] = br#"apiVersion: id.registrystack.org/formats/breg/journeys/v1
 kind: BRegJourneys
 journeys: []
