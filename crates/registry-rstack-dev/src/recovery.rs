@@ -56,6 +56,10 @@ fn wait_for_guards_until(root: &Path, deadline: Instant) -> Result<()> {
 mod tests {
     use super::*;
 
+    /// A child that another test starts holds a copy of every open file until
+    /// its exec, and with it a lock this process has just released.
+    const RELEASED_LOCK_WAIT: Duration = Duration::from_secs(5);
+
     #[test]
     fn a_held_guard_lock_prevents_recovery() {
         let root = tempfile::tempdir().unwrap();
@@ -68,7 +72,7 @@ mod tests {
         let error = wait_for_guards_until(root.path(), Instant::now()).unwrap_err();
         assert!(error.to_string().contains("process guard"), "{error:#}");
         drop(lock);
-        wait_for_guards_until(root.path(), Instant::now()).unwrap();
+        wait_for_guards_until(root.path(), Instant::now() + RELEASED_LOCK_WAIT).unwrap();
     }
 
     #[test]
@@ -86,7 +90,7 @@ mod tests {
             "{error:#}"
         );
         std::fs::write(receipt, "complete\n").unwrap();
-        wait_for_guards_until(root.path(), Instant::now()).unwrap();
+        wait_for_guards_until(root.path(), Instant::now() + RELEASED_LOCK_WAIT).unwrap();
     }
 
     #[test]
