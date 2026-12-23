@@ -1141,7 +1141,9 @@ impl PostgresRecordMutationService {
         let authority = input.authority;
         let correlation = input.correlation;
         let method = crate::mutation::proposal_http_method(&input);
-        let result = self.proposal_mutation_after_attempt(input, deadline).await;
+        // Boxed here and below, so that no caller holds the whole operation on
+        // its own stack.
+        let result = Box::pin(self.proposal_mutation_after_attempt(input, deadline)).await;
         if let Err(error) = &result {
             self.coordinator
                 .record_proposal_mutation_refusal(authority, method, correlation, Some(error))
@@ -1285,7 +1287,7 @@ impl PostgresRecordMutationService {
         }
         match tokio::time::timeout_at(
             deadline,
-            self.coordinator.execute_proposal(
+            Box::pin(self.coordinator.execute_proposal(
                 guard.client(),
                 &self.registry,
                 input,
@@ -1294,7 +1296,7 @@ impl PostgresRecordMutationService {
                 evidence_failure,
                 checked_task_authority.as_ref(),
                 deadline,
-            ),
+            )),
         )
         .await
         {
