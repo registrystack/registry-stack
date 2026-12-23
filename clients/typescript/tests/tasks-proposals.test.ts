@@ -2,9 +2,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { RegistryError, Transport, clientFallbackSentence, clientSentences, describeError } from '../core.ts'
-import { Client as Facility } from '../generated/breg-facility.ts'
+import { Client as Facility, type Operations as FacilityOperations } from '../generated/breg-facility.ts'
 import { Client as Minimal } from '../generated/breg-minimal.ts'
-import { availabilityMessages, proposalCommands, proposalFromServed, proposalStatus, type JsonObject, type Proposal, type ProposalCallValues, type ServedProposal } from '../tasks/proposals.ts'
+import { availabilityMessages, proposalCommands, proposalFromServed, proposalStatus, type JsonObject, type Proposal, type ProposalCallValues, type ServedApplicationStatus, type ServedProposal } from '../tasks/proposals.ts'
 
 const baseUrl = 'https://registry.example.org'
 const accessProfile = 'facility-correction-author'
@@ -1324,6 +1324,20 @@ test('a Proposal carries the served action revision, digest, handoff refusal, ap
   assert.deepEqual(JSON.parse(JSON.stringify(p)), p)
   const plain = await register({ [`GET ${P}`]: () => ok(fixture('proposal-draft')) }).commands.get(proposalId)
   for (const member of ['effectDigest', 'handoffRefusal', 'application', 'applicationStatus', 'blockedReason']) assert.equal(member in plain, false, member)
+})
+
+test('every reason a register publishes for a blocked application has a place in the served type', async () => {
+  type Published = NonNullable<NonNullable<FacilityOperations['proposals.get']['output']['applicationStatus']>['reason']>
+  // The type check fails here when a register publishes a reason that ServedApplicationStatus lacks.
+  const carried: Record<Published, NonNullable<ServedApplicationStatus['reason']>> = {
+    'package-changed': 'package-changed', 'dependency-outage': 'dependency-outage', 'evidence-not-accepted': 'evidence-not-accepted',
+    'lease-expired': 'lease-expired', 'application-refused': 'application-refused', 'target-outside-party': 'target-outside-party',
+    'transfer-refused': 'transfer-refused', 'attempts-exhausted': 'attempts-exhausted',
+  }
+  for (const reason of Object.values(carried)) {
+    const p = proposalFromServed({ ...fixture('proposal-package-changed'), applicationStatus: { mode: 'automatic', state: 'blocked', reason, recovery: 'cancel' } })
+    assert.equal(p.applicationStatus?.reason, reason)
+  }
 })
 
 test('the attachments view says whether a slot can be uploaded to and downloaded from', async () => {

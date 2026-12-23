@@ -25,7 +25,7 @@ Two products publish machine-readable operation catalogues: Registry Coordinator
 | Kind of logic | Holder and mechanism | Declared interface | Machine-readable catalogue |
 | --- | --- | --- | --- |
 | Field validation and patterns | BReg Record type fields (type, bounds, vocabulary, required, PostgreSQL regex `pattern`, plus Action input `pattern`) | Field declaration in `registry.yaml` | `registry-project.schema.json`, `bregctl explain model` (`pattern` is enforced in DB and omitted from generated JSON Schema/OpenAPI) |
-| Preconditions on current data | BReg Action `commitGuards` (`targets` and `evidence`), checked at commit | Guard entries on the Action | `bregctl explain actions` |
+| Preconditions on current data | BReg Action `commitGuards` (`targets` and `evidence`), checked at commit | Guard entries on the Action | `bregctl explain actions` for `targets` only; `commitEvidence` in the package file `inventories/actions.json` for `evidence` |
 | Derived values | BReg generated identifiers (`generate`) and live derived fields (reviewed SQL read-only views) | `generate` or Record type `derived` block | `registry-project.schema.json` |
 | Time-varying rates and thresholds | BReg `temporal` Record type with `temporal-non-overlap` (workflows read via `breg.read-in-force/v1` and pass values as Action inputs) | Record type and changing Action | `registry-project.schema.json`, `generated/operations/catalog.json` |
 | Action calculation and branching | BReg Action `plan`: `fixed` or `scripted` (Rhai) | Typed `inputs`, `writes`, refusal codes, ABI `registry.action-plan/v1` | `bregctl generate actions` (`action-contracts/v1`) |
@@ -43,6 +43,7 @@ Two products publish machine-readable operation catalogues: Registry Coordinator
 A [service function](../../reference/glossary/#service-function) can compose product APIs within one request while each product checks authority independently.
 
 {/* Evidence: crates/registry-breg/tests/native_patterns.rs; crates/registry-breg/src/immediate_actions.rs;
+    crates/registry-breg/src/artifacts.rs inspect_action;
     crates/registry-breg/src/generated_identifiers.rs; crates/registry-breg/src/derived_sql.rs;
     crates/registry-breg/src/postgres/history_read.rs; crates/registry-coordinator/src/read_in_force.rs;
     crates/registry-breg/src/tests/rhai_planner_sandbox_tests.rs;

@@ -1064,6 +1064,9 @@
   The lookup cannot perform the Action. A missing or expired receipt leaves
   the outcome unconfirmed. The generated request schema for immediate Actions
   changes, so check the compiled revision when rebuilding a registry.
+- The TypeScript type `ServedApplicationStatus` names two more reasons why an
+  application is blocked: `target-outside-party` and `transfer-refused`. The
+  registry already sent both.
 
 ## 0.60.0
 
