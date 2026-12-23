@@ -22,10 +22,11 @@ import functions_host
 
 # How long a stopping child may drain before it is killed. A BReg runtime may
 # configure a grace of up to 300 seconds and the host waits longer than its
-# slowest member, so this leaves room above both.
+# slowest member, so this leaves room above both. Evidence has no limit of its
+# own, so a longer evaluation ends here.
 STOP_SECONDS = 360
-# How long the children keep after a second stop request, which the host takes
-# as an order to stop waiting for its products.
+# How long the children keep after a second stop request. They ignore a
+# repeated signal, so only this development launcher can cut them short.
 HURRIED_STOP_SECONDS = 10
 
 

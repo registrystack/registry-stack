@@ -20,7 +20,7 @@ When one product fails after it has served for 10 seconds, the host restarts tha
 It keeps trying without an attempt limit and waits longer after each failure, up to 60 seconds.
 A product that fails sooner on its first start stops the whole host, so a wrong configuration is visible at startup.
 On SIGTERM or Ctrl-C each product drains within its own limit.
-A second signal ends the drain.
+Repeating the signal does not shorten the drain.
 Startup is concurrent and can have effects before the last service is ready.
 The harness waits for every service before sending the workload.
 It cannot detect every hang, fence duplicate owners or make a cutover atomic.
@@ -72,6 +72,7 @@ The following options let the same declaration support several process layouts.
 Keep the prepared inputs fixed while the service runs.
 Use `--inspect` before the path, and before `--development` if you pass it, to check the project inputs against each native package and print a JSON inventory without opening the listeners.
 The report gives the posture and `stopSeconds`, the longest time the host needs to stop.
+It is `null` when a product named in `stopsWithoutLimit` runs, because Evidence finishes an answer however long that takes.
 Give the container or service manager at least that long before it kills the process.
 The inspector compares the packaged inputs for BReg and Casework, the declared Messaging templates and providers, the compiled Evidence definitions and the complete workflow snapshots.
 The host requires distinct loopback addresses and separate writable audit files.
