@@ -16,7 +16,6 @@ import time
 from contextlib import ExitStack, closing, contextmanager
 from http.client import HTTPConnection
 from pathlib import Path
-from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 import yaml
@@ -25,6 +24,7 @@ import production_probe as evidence
 from bench import PreparedService, check, launches, probe
 from casework_fixture import casework_fixture
 from database import cluster
+from evidence_fixture import _check_reply, evidence_fixture
 from inventory import prepare_service
 from messaging_fixture import messaging_fixture
 from production_breg import check_runtime_tls
@@ -39,40 +39,52 @@ PROTECTED = {
     "messaging": ("POST", "/v1/messages/receipt"),
     "evidence": ("GET", evidence.DEFINITIONS),
 }
-# A setting that production refuses, by product.
-PLAINTEXT = ("platform.posture.database-private-plaintext", "database", "transport")
-DEVELOPMENT_ONLY = {
-    "breg": (*PLAINTEXT, "private-network-plaintext"),
-    "casework": (*PLAINTEXT, "private-network-plaintext"),
-    "coordinator": (*PLAINTEXT, "private-network-plaintext"),
-    "messaging": (*PLAINTEXT, "private-network-plaintext"),
-    "evidence": (
-        "platform.posture.generated-audit-key",
-        "audit",
-        "hashKeyCustody",
-        "development-generated",
-    ),
-}
+# Production refuses this in the runtime file of each PostgreSQL product.
+PLAINTEXT = "platform.posture.database-private-plaintext"
+# Evidence takes its development-only settings from the package instead.
+LOCAL_PACKAGE = "evidence.posture.local-assurance"
 
 
-def commands(binaries, fixtures, layout):
-    """The benchmark's commands without their development posture."""
-    result = []
-    for command in launches(binaries, fixtures, layout):
-        if "--posture" in command:
-            at = command.index("--posture")
-            del command[at : at + 2]
-        else:
-            command.remove("--development")
-        result.append(command)
-    return result
+class Assertions:
+    """Ask Evidence for the same signed answer as the development benchmark."""
+
+    def __init__(self, work, binaries, config, address, issuer, source):
+        self.config = config
+        self.url = f"http://{address}"
+        self.ready = self.url + "/ready"
+        self._inputs = work, binaries, source, address
+        self._issuer = issuer
+        self._renew_at = 0
+
+    def _token(self):
+        if time.time() >= self._renew_at:
+            claims = evidence.caller_claims()
+            self._renew_at = claims["exp"] - 40
+            self._current = self._issuer.token(
+                evidence.RESOURCE, "synthetic-service", **claims
+            )
+        return self._current
+
+    def request(self):
+        body = evidence._request_body()
+        address = self._inputs[-1]
+        raw = evidence.request_answer(address, self._token(), body, 200)
+        _check_reply(raw, body["requestNonce"], "production")
+
+    def verify(self):
+        token = self._token()
+        address = self._inputs[-1]
+        revision = evidence.check_definitions(
+            evidence.get(address, evidence.DEFINITIONS, 200, token)
+        )
+        evidence.verify_answer(*self._inputs, token, revision, [])
 
 
 @contextmanager
-def fixtures(work, binaries, config, address):
+def fixtures(work, binaries, config, address, issuer, source):
     """Prepare the other four products beside an activated Evidence package."""
     with ExitStack() as stack:
-        databases, _ = stack.enter_context(cluster(work, verified_tls=True))
+        databases, pid = stack.enter_context(cluster(work, verified_tls=True))
         ca = work / "db/ca.pem"
         roots = {}
         for name in databases:
@@ -107,12 +119,14 @@ def fixtures(work, binaries, config, address):
             ca=ca,
         )
         shutil.copytree(evidence.PROJECT, work / "project")
-        url = f"http://{address}"
-        prepared["evidence"] = SimpleNamespace(
-            config=config, url=url, ready=url + "/ready"
+        prepared["evidence"] = Assertions(
+            work, binaries, config, address, issuer, source
         )
         service = prepare_service(work, prepared, peer=True)
-        yield PreparedService(service, prepared), databases["breg"], ca
+        prepared = PreparedService(
+            service, prepared, posture="production", database_ca=ca
+        )
+        yield prepared, (databases, pid)
 
 
 def check_refusal(result, product, code):
@@ -126,28 +140,36 @@ def check_refusal(result, product, code):
         raise RuntimeError(f"Expected the host to refuse {product} for {code}")
 
 
-def refuse_development_settings(command, prepared):
-    for product, (code, *path, value) in DEVELOPMENT_ONLY.items():
-        config = prepared[product].config
+def start_refused(command, prepared, product, code):
+    check_refusal(
+        subprocess.run(command, capture_output=True, text=True, timeout=40),
+        product,
+        code,
+    )
+    closed(prepared)
+
+
+def refuse_development_settings(command, prepared, work, binaries):
+    for product, fixture in prepared.items():
+        if product == "evidence":
+            continue
+        config = fixture.config
         original = config.read_bytes()
-        mode = config.stat().st_mode & 0o777
         changed = yaml.safe_load(original)
-        block = changed
-        for key in path[:-1]:
-            block = block[key]
-        block[path[-1]] = value
-        config.chmod(0o600)
+        changed["database"]["transport"] = "private-network-plaintext"
         config.write_text(yaml.safe_dump(changed))
         try:
-            check_refusal(
-                subprocess.run(command, capture_output=True, text=True, timeout=40),
-                product,
-                code,
-            )
+            start_refused(command, prepared, product, PLAINTEXT)
         finally:
             config.write_bytes(original)
-            config.chmod(mode)
-        closed(prepared)
+    with evidence_fixture(work, binaries) as local:
+        activated = prepared["evidence"].config
+        start_refused(
+            [local.config if part == activated else part for part in command],
+            prepared,
+            "evidence",
+            LOCAL_PACKAGE,
+        )
 
 
 def anonymous(prepared):
@@ -230,13 +252,46 @@ def recovered(address, token, revision, seconds=60):
     return time.monotonic() - start
 
 
-def wait_ready(children, prepared):
-    deadline = time.monotonic() + 45
+def wait_ready(children, prepared, seconds=45):
+    deadline = time.monotonic() + seconds
     while not all(probe(fixture.ready) for fixture in prepared.values()):
         check(children)
         if time.monotonic() > deadline:
             raise RuntimeError("The products did not become ready")
         time.sleep(0.05)
+
+
+def check_reported(log):
+    """The host's log says which product cannot start, and why."""
+    for line in log.splitlines():
+        # A refusal of the whole host is plain text.
+        record = json.loads(line) if line.startswith("{") else {}
+        fields = record.get("fields", {})
+        if (
+            record.get("level") in ("WARN", "ERROR")
+            and fields.get("product") == "evidence"
+            and "signing" in fields.get("reason", "")
+        ):
+            return
+    raise RuntimeError("The log does not say that Evidence cannot sign")
+
+
+def start_without_signer(children, prepared, log):
+    """An absent signer at the start keeps only Evidence from serving."""
+    peers = {name: f for name, f in prepared.items() if name != "evidence"}
+    wait_ready(children, peers)
+    check_peers(prepared)
+    prepared["coordinator"].handoff()
+    try:
+        prepared["evidence"].request()
+    except (OSError, RuntimeError):
+        pass
+    else:
+        raise RuntimeError("Evidence answered without a signer")
+    if probe(prepared["evidence"].ready):
+        raise RuntimeError("Evidence claims to be ready without a signer")
+    check_reported(log.read_text())
+    check(children)
 
 
 def stop(children, seconds):
@@ -257,10 +312,13 @@ def stop(children, seconds):
 
 
 def serve(layout, work, binaries, config, address, issuer, source):
-    with fixtures(work, binaries, config, address) as (prepared, database, ca):
+    with fixtures(work, binaries, config, address, issuer, source) as (
+        prepared,
+        (databases, _),
+    ):
         seconds = 75
         if layout == "compact":
-            (command,) = commands(binaries, prepared, layout)
+            (command,) = launches(binaries, prepared, layout)
             report = subprocess.run(
                 [command[0], "--inspect", *command[1:]],
                 capture_output=True,
@@ -274,17 +332,18 @@ def serve(layout, work, binaries, config, address, issuer, source):
                 raise RuntimeError("Expected production without a posture flag")
             # Evidence finishes an evaluation however long it takes, so the
             # host names no limit. The register here answers at once.
-            if (
-                report["stopSeconds"] is not None
-                or report["stopsWithoutLimit"] != ["evidence"]
-            ):
+            if report["stopSeconds"] is not None or report["stopsWithoutLimit"] != [
+                "evidence"
+            ]:
                 raise RuntimeError("Expected Evidence to stop without a limit")
-            refuse_development_settings(command, prepared)
+            refuse_development_settings(command, prepared, work, binaries)
         signer = ExitStack()
-        signer.enter_context(evidence.transit(work))
+        if layout == "standalone":
+            # A native Evidence server exits when its signer is absent.
+            signer.enter_context(evidence.transit(work))
         children = []
         try:
-            for command in commands(binaries, prepared, layout):
+            for command in launches(binaries, prepared, layout):
                 children.append(
                     subprocess.Popen(
                         command,
@@ -292,14 +351,18 @@ def serve(layout, work, binaries, config, address, issuer, source):
                         stderr=(work / f"log-{len(children)}").open("wb"),
                     )
                 )
-            wait_ready(children, prepared)
+            if layout == "compact":
+                start_without_signer(children, prepared, work / "log-0")
+                signer.enter_context(evidence.transit(work))
+            # The host may pause up to 60 seconds before it tries again.
+            wait_ready(children, prepared, 90)
             protected, answers = evidence.exercise(
                 children[-1], address, issuer, work, binaries, source
             )
             journals = audit_files(prepared)
             evidence.check_audit(journals["evidence"].read_text(), protected, answers)
             check_peers(prepared)
-            check_runtime_tls(database, ca)
+            check_runtime_tls(databases["breg"], prepared.database_ca)
             prepared["coordinator"].handoff()
             wrong_caller(prepared["breg"], prepared["coordinator"])
             anonymous(prepared)
