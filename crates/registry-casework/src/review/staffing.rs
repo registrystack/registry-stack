@@ -302,9 +302,9 @@ impl CaseworkService {
                 .inbox_current_tasks(actor, &ids, true, false)
                 .await?;
             if tokio::time::Instant::now() >= until {
-                // Without one source read the time went to reviews no list can
-                // show, which a narrower query leaves out.
-                return Err(if observations.source_reads() == 0 {
+                // Without one source read the time went to the reviews passed
+                // over, which a narrower query leaves out.
+                return Err(if read_ahead && observations.source_reads() == 0 {
                     ReviewRuntimeError::QueryTooBroad
                 } else {
                     ReviewRuntimeError::SourceUnavailable
