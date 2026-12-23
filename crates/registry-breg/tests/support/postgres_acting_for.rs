@@ -2643,23 +2643,31 @@ async fn real_postgres_acting_for_proposal_oracle_messages_attachments_submissio
     );
     assert_eq!(avail_wrong["code"], "resource.not-found");
 
-    // An Action that opens a Proposal checks the party under its Proposal role.
+    // An Action that opens a Proposal is answered beside the Record. It checks
+    // the party under its Proposal role.
     for (party, status) in [(&org1, StatusCode::OK), (&org3, StatusCode::FORBIDDEN)] {
         let (s, _, answer) = fixture
             .send(
-                Method::POST,
-                "/v1/actions/propose-move/availability?accessProfile=member",
+                Method::GET,
+                &format!("/v1/records/facilities/{fac1_id}?accessProfile=member&include=actions"),
                 &member,
                 &[("registry-acting-for", party)],
-                Some(json!({
-                    "targetInput": "facility",
-                    "input": {"facility": fac1_id, "organization": org1}
-                })),
+                None,
             )
             .await;
         assert_eq!(s, status, "{answer}");
         if status == StatusCode::OK {
-            assert_eq!(answer["availability"]["available"], true, "{answer}");
+            let proposal = answer
+                .pointer("/actions")
+                .or_else(|| answer.pointer("/data/actions"))
+                .and_then(Value::as_array)
+                .and_then(|actions| {
+                    actions
+                        .iter()
+                        .find(|action| action["action"] == "propose-move")
+                })
+                .unwrap_or_else(|| panic!("{answer}"));
+            assert_eq!(proposal["availability"]["available"], true, "{answer}");
         } else {
             assert_eq!(answer["code"], "acting-for.not-held");
         }

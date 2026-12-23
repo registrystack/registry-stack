@@ -25,6 +25,7 @@ use registry_breg::audit::RegistryAudit;
 use registry_breg::compiler::{compile_project, CompileProfile};
 use registry_breg::contract::parse_project_json;
 use registry_breg::cursor::CursorCodec;
+use registry_breg::generated_ddl::SOURCE_VIEW_REVISION_COLUMN;
 use registry_breg::mutation::install_mutation_schema;
 use registry_breg::postgres::{
     begin_record_transaction_as_role_for_test, initialize_compiled_registry_state_for_test,
@@ -2922,10 +2923,17 @@ async fn computation_statement_obeys_the_request_deadline_and_persists_nothing()
         .expect("previous month exists");
     seed_records(&pool, lock_key, &identity, &compiled, today, prior).await;
     let entity = &compiled.entities()["record"];
-    let source_columns = std::iter::once(format!(
-        "record_id AS {}",
-        quote_identifier(&entity.canonical_id.sql_name)
-    ))
+    let source_columns = [
+        format!(
+            "record_id AS {}",
+            quote_identifier(&entity.canonical_id.sql_name)
+        ),
+        format!(
+            "record_revision AS {}",
+            quote_identifier(SOURCE_VIEW_REVISION_COLUMN)
+        ),
+    ]
+    .into_iter()
     .chain(entity.stored_fields.iter().map(|field| {
         format!(
             "{} AS {}",

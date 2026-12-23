@@ -1450,7 +1450,22 @@ async fn assert_source_hidden_from_target_profile(
     )
     .await
     .expect("target caller starts a guarded transaction");
-    let visible: i64 = transaction
+    let own: i64 = transaction
+        .transaction_for_test()
+        .query_one(
+            &format!(
+                "SELECT count(*) FROM registry_data.{}",
+                q(&fixture.registry.entities()["target"].physical_table)
+            ),
+            &[],
+        )
+        .await
+        .expect("the target caller reads the target table")
+        .get(0);
+    assert!(own > 0, "the same role reads the rows its profile may see");
+    // The profile holds no grant on the source, so its policy role may not
+    // even query the table.
+    let refused = transaction
         .transaction_for_test()
         .query_one(
             &format!(
@@ -1460,11 +1475,10 @@ async fn assert_source_hidden_from_target_profile(
             &[&Uuid::parse_str(source_id).expect("source id is a UUID")],
         )
         .await
-        .expect("RLS-safe visibility probe succeeds")
-        .get(0);
+        .expect_err("the target caller cannot observe the source row");
     assert_eq!(
-        visible, 0,
-        "the target caller cannot observe the source row"
+        refused.code(),
+        Some(&tokio_postgres::error::SqlState::INSUFFICIENT_PRIVILEGE)
     );
     transaction
         .rollback()

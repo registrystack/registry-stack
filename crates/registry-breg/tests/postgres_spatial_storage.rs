@@ -434,13 +434,19 @@ mod live_postgres {
     async fn real_postgres_postgis_prerequisites_are_role_bound_and_shadow_resistant() {
         let registry = compiled_spatial_registry();
         let database = TestDatabase::create(2).await;
+        // The roles exist and PostGIS does not, so the refusal names PostGIS.
         database.provision_policy_roles(&registry).await;
         let (migration, migration_task) = database.connect_migration().await;
+        let refused = install_compiled_schema(&migration, &registry, &database.runtime_role)
+            .await
+            .expect_err(
+                "spatial schema refuses before the administrator provisions PostGIS and bbox role",
+            );
         assert!(
-            install_compiled_schema(&migration, &registry, &database.runtime_role)
-                .await
-                .is_err(),
-            "spatial schema refuses before the administrator provisions PostGIS and bbox role"
+            refused
+                .to_string()
+                .contains("administrator-installed PostGIS is required"),
+            "{refused}"
         );
 
         database
@@ -458,6 +464,7 @@ mod live_postgres {
         )
         .await
         .expect("administrator provisions governed PostGIS prerequisites");
+        database.provision_policy_roles(&registry).await;
         migration
             .batch_execute("SET search_path = registry_shadow, public")
             .await

@@ -4843,20 +4843,48 @@ async fn every_membership_helper_restores_the_probe_marker_beside_the_steward_po
         .iter()
         .find(|helper| helper.starts_with("membership_lock_"))
         .expect("the steward's Actions lock their source");
+    let locker: String = fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT role::text FROM unnest($1::text[]) AS role
+              WHERE pg_catalog.has_function_privilege(
+                        role, (SELECT oid FROM pg_catalog.pg_proc WHERE proname = $2), 'EXECUTE')
+              LIMIT 1",
+            &[
+                &registry_breg::postgres::list_derived_policy_roles(
+                    &fixture.database.admin,
+                    &fixture.database.runtime_role,
+                )
+                .await
+                .unwrap(),
+                lock,
+            ],
+        )
+        .await
+        .expect("one policy role may call the locking helper")
+        .get(0);
     let tx = client.transaction().await.unwrap();
-    tx.batch_execute(
+    tx.batch_execute(&format!(
         "SET TRANSACTION READ ONLY;
+         SET LOCAL ROLE \"{locker}\";
          SELECT set_config('registry.membership_probe', 'prior-marker', true);
          SAVEPOINT probe",
-    )
+    ))
     .await
     .unwrap();
-    tx.query_one(
-        &format!("SELECT registry_context.\"{lock}\"($1)"),
-        &[&allowed],
-    )
-    .await
-    .expect_err("a locking helper cannot run read-only");
+    let refused = tx
+        .query_one(
+            &format!("SELECT registry_context.\"{lock}\"($1)"),
+            &[&allowed],
+        )
+        .await
+        .expect_err("a locking helper cannot run read-only");
+    assert_eq!(
+        refused.code(),
+        Some(&tokio_postgres::error::SqlState::READ_ONLY_SQL_TRANSACTION),
+        "{refused}"
+    );
     tx.batch_execute("ROLLBACK TO SAVEPOINT probe")
         .await
         .unwrap();
@@ -4897,7 +4925,21 @@ async fn every_membership_helper_restores_the_probe_marker_beside_the_steward_po
     ))
     .await
     .unwrap();
-    for helper in &helpers {
+    // The steward's role may call its own helpers only.
+    let callable: Vec<String> = tx
+        .query(
+            "SELECT proname::text FROM pg_catalog.pg_proc
+              WHERE proname = ANY($1::text[])
+                AND pg_catalog.has_function_privilege(current_user, oid, 'EXECUTE')",
+            &[&helpers],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert!(!callable.is_empty(), "the steward's role calls no helper");
+    for helper in &callable {
         let answer: bool = if helper.starts_with("membership_parties_") {
             !tx.query(
                 &format!("SELECT party FROM registry_context.\"{helper}\"()"),
@@ -5678,18 +5720,29 @@ async fn a_reference_grant_names_records_in_reach_and_reads_none() {
     .await
     .unwrap();
     let table = &fixture.registry.entities()["organization"].physical_table;
-    let visible: i64 = transaction
+    let row = transaction
         .transaction_for_test()
         .query_one(
-            &format!("SELECT count(*) FROM registry_data.\"{table}\""),
+            &format!("SELECT count(*), current_user::text FROM registry_data.\"{table}\""),
             &[],
         )
         .await
-        .unwrap()
-        .get(0);
+        .unwrap();
     assert_eq!(
-        visible, 0,
+        row.get::<_, i64>(0),
+        0,
         "ordinary queries must have no reference-only reach"
+    );
+    // The writes below succeed under this profile, so its reach is not empty.
+    assert_eq!(
+        row.get::<_, String>(1),
+        registry_breg::postgres::policy_role_name(
+            &fixture.database.runtime_role,
+            registry_breg::generated_ddl::PolicyRoleKind::Record,
+            MEMBER,
+        )
+        .as_str(),
+        "the read ran under the profile's own policy role"
     );
     transaction.commit().await.unwrap();
     drop(client);

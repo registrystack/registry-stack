@@ -96,31 +96,60 @@ async fn compiled_postgres_schema_enforces_context_rls_and_exact_catalog() {
             .get(0);
         assert!(usage, "runtime has only USAGE on {schema}");
     }
-    let missing: i64 = runtime
-        .query_one(&format!("SELECT count(*) FROM registry_data.{table}"), &[])
+    // Neither the login nor the writer's own policy role reaches a row
+    // without the claims of a request. The writes and reads below succeed
+    // under the same role with them.
+    let writer = database.set_policy_role(PolicyRoleKind::Record, "writer");
+    for role in ["SELECT 1", writer.as_str()] {
+        runtime
+            .batch_execute(&format!("BEGIN; {role}"))
+            .await
+            .expect("the runtime login may switch to its policy role");
+        let missing: i64 = runtime
+            .query_one(&format!("SELECT count(*) FROM registry_data.{table}"), &[])
+            .await
+            .expect("missing context is an empty RLS view")
+            .get(0);
+        assert_eq!(missing, 0, "{role}");
+        assert!(
+            runtime
+                .execute(
+                    &format!(
+                        "INSERT INTO registry_data.{table} (record_id, {tenant}, {region}, {label})
+                         VALUES ($1::text::uuid, $2, $3, $4)"
+                    ),
+                    &[&RECORD_ALPHA, &"tenant-a", &"north", &"forbidden"],
+                )
+                .await
+                .is_err(),
+            "{role}"
+        );
+        runtime
+            .batch_execute("ROLLBACK")
+            .await
+            .expect("the refused transaction rolls back");
+    }
+    runtime
+        .batch_execute(&format!("BEGIN; {writer}"))
         .await
-        .expect("missing context is an empty RLS view")
-        .get(0);
-    assert_eq!(missing, 0);
-    assert!(runtime
-        .execute(
-            &format!(
-                "INSERT INTO registry_data.{table} (record_id, {tenant}, {region}, {label})
-                 VALUES ($1::text::uuid, $2, $3, $4)"
-            ),
-            &[&RECORD_ALPHA, &"tenant-a", &"north", &"forbidden"],
-        )
-        .await
-        .is_err());
-    let update_allowed: bool = runtime
+        .expect("the runtime login may switch to its policy role");
+    let privileges = runtime
         .query_one(
-            "SELECT has_table_privilege(current_user, $1, 'UPDATE')",
+            "SELECT has_table_privilege(current_user, $1, 'INSERT'),
+                    has_table_privilege(current_user, $1, 'UPDATE')",
             &[&format!("registry_data.{event_table}")],
         )
         .await
-        .expect("create-only privilege probe succeeds")
-        .get(0);
-    assert!(!update_allowed, "create-only tables omit UPDATE privilege");
+        .expect("create-only privilege probe succeeds");
+    assert!(privileges.get::<_, bool>(0), "the writer creates events");
+    assert!(
+        !privileges.get::<_, bool>(1),
+        "create-only tables omit UPDATE privilege"
+    );
+    runtime
+        .batch_execute("ROLLBACK")
+        .await
+        .expect("the privilege probe rolls back");
     drop(runtime);
 
     let lock_key = RegistryLockKey::derive("compiled-schema-test").expect("lock key is bounded");
