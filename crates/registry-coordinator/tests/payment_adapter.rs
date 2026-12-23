@@ -418,29 +418,37 @@ async fn disbursement_request_and_recovery_use_the_exact_original_command() {
 
 #[tokio::test]
 async fn uncertain_disbursement_submission_never_becomes_a_fresh_send() {
-    let fixture = fixture().await;
-    let command = disbursement_request(Uuid::new_v4());
-    Mock::given(method("POST"))
-        .and(path("/v1/payments/service-fees/disbursements"))
-        .respond_with(problem(PaymentProblemCode::ProviderProtocol))
-        .expect(1)
-        .mount(&fixture.payment)
-        .await;
-    Mock::given(method("POST"))
-        .and(path("/v1/payments/service-fees/disbursements/receipt"))
-        .respond_with(problem(PaymentProblemCode::ReceiptUnresolved))
-        .expect(1)
-        .mount(&fixture.payment)
-        .await;
+    for (answer, held) in [
+        (
+            PaymentProblemCode::ProviderProtocol,
+            "payment-invalid-response",
+        ),
+        (PaymentProblemCode::OutcomeUnknown, "payment-unknown"),
+    ] {
+        let fixture = fixture().await;
+        let command = disbursement_request(Uuid::new_v4());
+        Mock::given(method("POST"))
+            .and(path("/v1/payments/service-fees/disbursements"))
+            .respond_with(problem(answer))
+            .expect(1)
+            .mount(&fixture.payment)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/v1/payments/service-fees/disbursements/receipt"))
+            .respond_with(problem(PaymentProblemCode::ReceiptUnresolved))
+            .expect(1)
+            .mount(&fixture.payment)
+            .await;
 
-    assert!(matches!(
-        fixture.adapters.call(&command).await,
-        CallOutcome::Uncertain { code } if code == "payment-invalid-response"
-    ));
-    assert!(matches!(
-        fixture.adapters.reconcile(&command, None).await,
-        ReconciliationOutcome::Unresolved { code } if code == "receipt-unresolved"
-    ));
+        assert!(matches!(
+            fixture.adapters.call(&command).await,
+            CallOutcome::Uncertain { code } if code == held
+        ));
+        assert!(matches!(
+            fixture.adapters.reconcile(&command, None).await,
+            ReconciliationOutcome::Unresolved { code } if code == "receipt-unresolved"
+        ));
+    }
     assert!(!Operation::RequestDisbursement.can_retry_after_unknown());
 }
 
