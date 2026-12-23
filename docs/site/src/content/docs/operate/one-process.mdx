@@ -330,11 +330,11 @@ Evidence also waits for callers that are still reading an answer, so the stop ti
 All nine products served together in one process in production posture.
 Each accepted an authenticated call, except Discovery, which is public and answered an anonymous read.
 BReg, Scheduling and the Document Store each lost their database connection and recovered while the others served.
-Beside the nine products, `breg-review`, `breg-mcp`, `registry-mcp`, `evidence-oid4vci` and `evidence-oid4vp` started with `--process`, answered a health check and stopped cleanly.
+Beside the nine products, Render, Session, `breg-review`, `breg-mcp`, `registry-mcp`, `evidence-oid4vci` and `evidence-oid4vp` started with `--process`.
+Each answered a health or readiness check and stopped cleanly.
 Those tests used test data, a test issuer with its keys read from a file, and a test signing service on Linux amd64.
 The following was not tested in production posture:
 
-- Session and Render started with `--process`
 - an upgrade from one release of `registry-compact` to the next, or the way back
 - requests to the services started with `--process`
 - heavy or long-lasting load, and large amounts of data
