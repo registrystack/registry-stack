@@ -435,7 +435,7 @@ bindings:
 
 Every `expected*` field must match `casework.yaml` exactly, and `check` refuses mismatches at the `dev.yaml` pointer without provisioning.
 Because rebinding changes the compiled policy digest, select the policy by ID rather than version-and-digest pin when using `runIssuerBinding`.
-Similarly, `bindings.coordinatorReviewProducer` binds a Coordinator `casework-review-producer` connection and Casework completion destination with a shared per-run key (let waiting Coordinator runs finish before restarting, or discard retained data with `--clean`), and `bindings.coordinatorBregClient` binds a dedicated machine identity to one Coordinator `breg` connection.
+Similarly, `bindings.coordinatorReviewProducer` binds a Coordinator `casework-review-producer` connection and Casework completion destination with a shared per-run key, and `bindings.coordinatorBregClient` binds a dedicated machine identity to one Coordinator `breg` connection.
 
 {/* Evidence: crates/registry-rstack-dev/src/bindings.rs runIssuerBinding, run-test-people, coordinatorReviewProducer, coordinatorBregClient;
     crates/registry-rstack-dev/src/products.rs bind_casework_run_issuer, checked_coordinator_review_producer, checked_coordinator_breg_client. */}

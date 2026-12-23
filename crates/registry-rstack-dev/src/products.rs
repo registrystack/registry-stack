@@ -20,7 +20,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::OsString,
     fs,
-    io::{Read, Seek, SeekFrom},
+    io::{Read, Seek, SeekFrom, Write},
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener},
     os::fd::OwnedFd,
     os::unix::{
@@ -3563,13 +3563,21 @@ impl<'a> ProductRunner<'a> {
 
     /// A loopback listener for each product in the plan, in plan order.
     fn reserve_product_listeners(&self) -> Result<Vec<TcpListener>> {
+        let state = self.input.workflow_state(self.root);
         self.input
             .plan
             .products
             .iter()
-            .map(|_| TcpListener::bind((Ipv4Addr::LOCALHOST, 0)))
-            .collect::<std::io::Result<_>>()
-            .context("reserve loopback listeners")
+            .map(|entry| {
+                let name = entry.resource_name();
+                retained_loopback_listener(
+                    state.as_deref(),
+                    &format!("{name}-listener-port"),
+                    &format!("the {name} listener"),
+                    "for resumable workflow connections",
+                )
+            })
+            .collect::<Result<_>>()
             .map_err(operational)
     }
 
@@ -4486,14 +4494,7 @@ impl<'a> ProductRunner<'a> {
         if !needed || self.function_host.is_some() {
             return Ok(());
         }
-        let state = self
-            .input
-            .plan
-            .products
-            .iter()
-            .any(|entry| entry.product == Product::Coordinator)
-            .then(|| self.product_state("coordinator"))
-            .flatten();
+        let state = self.input.workflow_state(self.root);
         let listener = retained_loopback_listener(
             state.as_deref(),
             "preview-function-host-port",
@@ -5090,7 +5091,7 @@ pub(super) const FUNCTION_HOST_KEY: &str = "preview-function-host-key";
 
 /// A loopback listener whose port is kept in the project state, so a resumed
 /// run binds the same address its retained state names.
-fn retained_loopback_listener(
+pub(super) fn retained_loopback_listener(
     state: Option<&Path>,
     name: &str,
     what: &str,
@@ -5100,14 +5101,63 @@ fn retained_loopback_listener(
         return Ok(TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?);
     };
     let file = state.join(name);
-    let port = super::retained_loopback_port(&file, what)?.unwrap_or_default();
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).with_context(|| {
-        format!("cannot bind {what} on loopback port {port}, which is kept {kept_for}. Free the port and start again. {CLEAN_START_HINT}")
-    })?;
-    if port == 0 {
-        write_private(&file, listener.local_addr()?.port().to_string().as_bytes())?;
+    if let Some(port) = super::retained_loopback_port(&file, what)? {
+        return TcpListener::bind((Ipv4Addr::LOCALHOST, port)).with_context(|| {
+            format!("cannot bind {what} on loopback port {port}, which is kept {kept_for}. Free the port and start again. {CLEAN_START_HINT}")
+        });
     }
+    let listener = unkept_listener(&kept_loopback_ports(state)?, || {
+        TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+    })?;
+    write_private(&file, listener.local_addr()?.port().to_string().as_bytes())?;
     Ok(listener)
+}
+
+/// Every port that this project state keeps, also for a listener that starts
+/// later in this run. A file without a valid port is refused where its own
+/// listener reads it.
+fn kept_loopback_ports(state: &Path) -> Result<BTreeSet<u16>> {
+    let mut ports = BTreeSet::new();
+    for entry in fs::read_dir(state).context("cannot read the project state")? {
+        let entry = entry?;
+        if entry.file_name().to_string_lossy().ends_with("-port") {
+            let saved = fs::read_to_string(entry.path())
+                .context("cannot read a kept port of the project state")?;
+            ports.extend(saved.parse::<u16>().ok());
+        }
+    }
+    Ok(ports)
+}
+
+/// A listener on a port outside `kept`. A refused listener stays open until
+/// the choice is made, so the system offers another port the next time.
+fn unkept_listener(
+    kept: &BTreeSet<u16>,
+    mut bind: impl FnMut() -> std::io::Result<TcpListener>,
+) -> Result<TcpListener> {
+    let mut refused = Vec::new();
+    loop {
+        let listener = bind()?;
+        if !kept.contains(&listener.local_addr()?.port()) {
+            return Ok(listener);
+        }
+        refused.push(listener);
+    }
+}
+
+/// Bind a closed listener's port again, retrying for a short, fixed time. A
+/// process that a parallel test starts can hold a copy of the closed listener
+/// until its exec.
+#[cfg(test)]
+pub(super) fn rebind<T>(mut bind: impl FnMut() -> Result<T>) -> T {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match bind() {
+            Ok(bound) => return bound,
+            Err(error) if Instant::now() >= deadline => panic!("{error:#}"),
+            Err(_) => thread::sleep(Duration::from_millis(20)),
+        }
+    }
 }
 
 fn log_path(root: &Path, name: &str) -> PathBuf {
@@ -5347,6 +5397,8 @@ fn retain_tool_receipt(
 pub(super) struct LoggedToolFailure {
     message: String,
     codes: BTreeSet<String>,
+    /// The live runs a Coordinator refusal counts, and those it names.
+    conflicting_runs: (u64, Vec<String>),
     status: ExitStatus,
 }
 
@@ -5406,12 +5458,27 @@ fn retained_breg_refusal(
 }
 
 /// `coordinatorctl apply` has no upgrade for a database of another version, and
-/// the run names the namespace, so only a clean start gets past its refusal.
+/// the run names the namespace, so only a clean start gets past its refusal. A
+/// live run continues only with its original connections.
 fn retained_coordinator_refusal(error: anyhow::Error) -> anyhow::Error {
-    let refused = error
-        .downcast_ref::<LoggedToolFailure>()
-        .is_some_and(|failure| failure.codes.contains("deployment.refused"));
-    if refused {
+    const NAMED_RUNS: usize = 5;
+    let Some(failure) = error.downcast_ref::<LoggedToolFailure>() else {
+        return error;
+    };
+    if failure
+        .codes
+        .contains("coordinator.command.live-binding-conflict")
+    {
+        let (total, runs) = &failure.conflicting_runs;
+        let shown = runs.len().min(NAMED_RUNS);
+        let more = total.saturating_sub(shown as u64);
+        let named = match (shown, more) {
+            (0, _) => String::new(),
+            (_, 0) => format!(" ({})", runs[..shown].join(", ")),
+            _ => format!(" ({} and {more} more)", runs[..shown].join(", ")),
+        };
+        error.context(format!("Coordinator keeps live workflow runs{named} that are bound to other connections than this start gives them: an address, a client, an issuer or scopes changed. If you changed a connection of the workflow, change it back and start again. The runs then continue, and you can finish them before you make the change. Runs from an rstack dev version that did not keep its addresses cannot continue. {CLEAN_START_HINT}"))
+    } else if failure.codes.contains("deployment.refused") {
         error.context(format!("Coordinator refused its deployment. If an earlier version last ran this project, this version cannot use the Coordinator data it kept, and there is no upgrade in place. A clean start deletes the kept data of every product in this development project. {CLEAN_START_HINT}"))
     } else {
         error
@@ -5441,6 +5508,9 @@ fn logged_tool_result(
         );
         write_private(&root.join("logs/breg-test-report.json"), &bytes)?;
     }
+    let detail = failure_detail(&log_path(root, &format!("{product}-{stage}")));
+    // The report holds the findings, and stderr is often empty beside it.
+    open_log(root, &format!("{product}-{stage}"))?.write_all(&bytes)?;
     let shown = report_codes(bytes.as_slice())?;
     let codes = report
         .as_ref()
@@ -5450,13 +5520,23 @@ fn logged_tool_result(
         .filter(|item| item["severity"] == "error")
         .filter_map(|item| item["code"].as_str().map(str::to_owned))
         .collect();
+    let conflict = report.as_ref().map(|report| &report["conflictingRuns"]);
+    let conflicting_runs = (
+        conflict
+            .and_then(|conflict| conflict["total"].as_u64())
+            .unwrap_or_default(),
+        conflict
+            .and_then(|conflict| conflict["runIds"].as_array())
+            .into_iter()
+            .flatten()
+            .filter_map(|run| run.as_str().map(str::to_owned))
+            .collect(),
+    );
     Err(LoggedToolFailure {
-        message: format!(
-            "{product} {stage} failed{shown}{}",
-            failure_detail(&log_path(root, &format!("{product}-{stage}")))
-        ),
+        message: format!("{product} {stage} failed{shown}{detail}"),
         status,
         codes,
+        conflicting_runs,
     }
     .into())
 }
@@ -10976,6 +11056,34 @@ printf '%s\n' "$@" > "$0.args"
     }
 
     #[test]
+    fn a_failed_tool_leaves_its_report_in_the_owner_only_log() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path();
+        let report = r#"{"ok":false,"diagnostics":[{"severity":"error","code":"casework.project.refused","message":"the tool's own words"}]}"#;
+        let error = run_logged_tool_direct(
+            Path::new("/bin/sh"),
+            &[
+                "-c".as_ref(),
+                r#"echo boom >&2; printf '%s' "$1"; exit 1"#.as_ref(),
+                "sh".as_ref(),
+                report.as_ref(),
+            ],
+            root,
+            ("casework", "check"),
+        )
+        .unwrap_err()
+        .to_string();
+        let log = root.join("logs/casework-check.log");
+        assert_eq!(fs::read_to_string(&log).unwrap(), format!("boom\n{report}"));
+        assert_eq!(
+            fs::metadata(&log).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert!(error.contains("casework.project.refused"), "{error}");
+        assert!(error.ends_with("last lines:\nboom"), "{error}");
+    }
+
+    #[test]
     fn a_successful_tool_leaves_no_failure_text() {
         let scratch = tempfile::tempdir().unwrap();
         run_logged_tool_direct(
@@ -11809,6 +11917,89 @@ exit 1
         drop(listener);
         let restarted = coordinator_issuer_listener(Some(state.path())).unwrap();
         assert_eq!(restarted.local_addr().unwrap(), address);
+    }
+
+    /// A live run is bound to the product addresses, so a project with a
+    /// Coordinator keeps them for as long as it keeps its data.
+    #[test]
+    fn a_project_with_a_coordinator_keeps_its_product_addresses() {
+        let scratch = tempfile::tempdir().unwrap();
+        let terminate = AtomicBool::new(false);
+        let project = |key: &str, mut input: RunInput| {
+            input.project_key = Some(key.to_owned());
+            let state = scratch.path().join(format!("development-project-{key}"));
+            if !state.exists() {
+                super::super::private_directory(&state).unwrap();
+            }
+            (Arc::new(input), state)
+        };
+        let reserve = |input: &Arc<RunInput>| {
+            let root = scratch.path().join(&input.run_id);
+            let runner = ProductRunner::new(input.clone(), &root, &terminate).unwrap();
+            runner.reserve_product_listeners()
+        };
+        let addresses = |listeners: &[TcpListener]| {
+            listeners
+                .iter()
+                .map(|listener| listener.local_addr().unwrap())
+                .collect::<Vec<_>>()
+        };
+
+        let (input, _) = project("a", function_runner_input(None));
+        let first = reserve(&input).unwrap();
+        let kept = addresses(&first);
+        assert!(kept.iter().all(|address| address.ip().is_loopback()));
+
+        // The port is in use: the start refuses at once and says what to do.
+        let refused = reserve(&input).unwrap_err();
+        assert!(crate::is_operational(&refused));
+        let text = format!("{refused:#}");
+        for part in [
+            "breg",
+            &kept[0].port().to_string(),
+            "Free the port",
+            CLEAN_START_HINT,
+        ] {
+            assert!(text.contains(part), "{text}");
+        }
+
+        // A copy of the project has its own state and runs beside it.
+        let (copy, copy_state) = project("b", function_runner_input(None));
+        let beside = reserve(&copy).unwrap();
+        assert!(addresses(&beside)
+            .iter()
+            .all(|address| !kept.contains(address)));
+        assert!(copy_state.join("coordinator-listener-port").exists());
+
+        drop(first);
+        let resumed = rebind(|| reserve(&input));
+        assert_eq!(addresses(&resumed), kept);
+
+        // Nothing resumes without a Coordinator, so no port is kept.
+        let (alone, alone_state) = project("c", breg_input(false));
+        reserve(&alone).unwrap();
+        assert_eq!(fs::read_dir(alone_state).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_port_chosen_for_the_first_time_is_none_that_the_project_keeps() {
+        let state = tempfile::tempdir().unwrap();
+        let free = || TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = |listener: &TcpListener| listener.local_addr().unwrap().port();
+        let (kept, other) = (free(), free());
+        let expected = port(&other);
+        // The port of a listener that a run starts later, or not at all yet.
+        write_private(
+            &state.path().join("client-credentials-port"),
+            port(&kept).to_string().as_bytes(),
+        )
+        .unwrap();
+        let ports = kept_loopback_ports(state.path()).unwrap();
+        assert_eq!(ports, BTreeSet::from([port(&kept)]));
+
+        let mut offered = [kept, other].into_iter();
+        let chosen = unkept_listener(&ports, || Ok(offered.next().unwrap())).unwrap();
+        assert_eq!(port(&chosen), expected);
     }
 
     /// A Coordinator project whose runtime declares one service function
@@ -15026,6 +15217,50 @@ printf '%s' '{"ok":true,"explanation":{"deliveries":[{"destinationId":"declared"
             }
             assert!(text.contains(code), "{text}");
             assert!(refusal.downcast_ref::<LoggedToolFailure>().is_some());
+        }
+    }
+
+    #[test]
+    fn a_live_run_bound_to_other_connections_is_named_with_both_ways_out() {
+        use std::os::unix::process::ExitStatusExt as _;
+
+        let root = tempfile::tempdir().unwrap();
+        for count in [1_usize, 6] {
+            let runs: Vec<_> = (0..count)
+                .map(|run| format!("00000000-0000-7000-8000-00000000000{run}"))
+                .collect();
+            let mut output = tempfile::tempfile_in(root.path()).unwrap();
+            serde_json::to_writer(
+                &mut output,
+                &json!({
+                    "diagnostics": [{
+                        "code": "coordinator.command.live-binding-conflict",
+                        "severity": "error",
+                    }],
+                    "conflictingRuns": {"total": count, "runIds": runs},
+                }),
+            )
+            .unwrap();
+            let refusal = retained_coordinator_refusal(
+                logged_tool_result(
+                    ExitStatus::from_raw(1 << 8),
+                    &mut output,
+                    root.path(),
+                    ("coordinator", "apply"),
+                )
+                .unwrap_err(),
+            );
+            let text = format!("{refusal:#}");
+            for run in runs.iter().take(5) {
+                assert!(text.contains(run), "{text}");
+            }
+            assert_eq!(text.contains("and 1 more"), count > 5, "{text}");
+            assert_eq!(text.contains(&runs[count - 1]), count <= 5, "{text}");
+            for part in ["change it back", CLEAN_START_HINT, "coordinator-apply.log"] {
+                assert!(text.contains(part), "{text}");
+            }
+            let log = fs::read_to_string(root.path().join("logs/coordinator-apply.log")).unwrap();
+            assert!(log.contains(&runs[count - 1]), "{log}");
         }
     }
 

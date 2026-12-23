@@ -2338,6 +2338,7 @@ pub async fn run() -> std::process::ExitCode {
                         }
                     }
                     eprint!("{}", report.render_human());
+                    eprint!("{}", conflicting_runs(&e));
                     print_explicit_settings(explicit_settings.as_deref().unwrap_or_default());
                     Ok(())
                 }
@@ -2941,6 +2942,41 @@ fn text(value: &Value) -> String {
         .as_str()
         .map(str::to_owned)
         .unwrap_or_else(|| value.to_string())
+}
+
+/// The runs a live-binding refusal names, one on each line.
+fn conflicting_runs(error: &CoordinatorError) -> String {
+    let Some(conflict) = error.conflicting_runs() else {
+        return String::new();
+    };
+    let runs: Vec<_> = conflict["runIds"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let mut text: String = runs
+        .iter()
+        .map(|run| format!("  conflicting run: {run}\n"))
+        .collect();
+    let more = conflict["total"].as_u64().unwrap_or_default() as usize - runs.len();
+    if more > 0 {
+        text.push_str(&format!("  and {more} more\n"));
+    }
+    for (workflow, conflicts) in conflict["workflows"].as_object().into_iter().flatten() {
+        let connections: Vec<_> = conflicts["connections"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        text.push_str(&format!(
+            "  workflow {workflow}: {} runs, connections {}\n",
+            conflicts["runs"],
+            connections.join(", ")
+        ));
+    }
+    text
 }
 
 fn failure_value(error: &CoordinatorError, exit: u8) -> Value {

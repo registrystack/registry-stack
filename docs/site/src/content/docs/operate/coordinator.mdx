@@ -256,6 +256,17 @@ coordinator --runtime-config /etc/registry-coordinator/runtime.yaml
 
 Startup verifies package closure, pins, ABI, schema, runtime role, custody and retained live-run bindings before serving.
 If a runtime edit alters a live run's endpoint, `clientAssertionAudience`, identity, scopes or task authority, startup refuses with `live-binding-conflict`.
+To find this out before you restart, run `coordinatorctl --runtime-config FILE plan` with the changed file. `plan`, `deployment-status` and `apply` name the live runs that would be refused.
+With `--format json`, `conflictingRuns` has their `total`, at most 20 `runIds`, and the number of runs and the connection names for each workflow.
+Coordinator can't tell which of these connections changed.
+While `schema.pending` isn't empty, `plan` doesn't look for live runs. If it can't read them, `unattendedReasons` has `coordinator.unattended.live-runs-unread` or `coordinator.unattended.deployment-unverified`. In these cases, a plan without `conflictingRuns` doesn't mean that there is no conflict.
+The service log and HTTP answers never contain the run IDs.
+
+To avoid the refusal:
+
+- Use a stable host name in `baseUrl` and `tokenEndpoint`. You can then move a service behind that name without a change in `runtime.yaml`.
+- For another client, profile or set of scopes, add a second connection. Let the next workflow version use it, and remove the first one when its last run has ended.
+
 Restore the original binding or inspect with `coordinator --runtime-config FILE --recovery-only`, which admits and dispatches nothing.
 
 From a second terminal, probe health and run `doctor`.

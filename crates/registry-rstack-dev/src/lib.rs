@@ -278,6 +278,18 @@ impl RunInput {
             .map(|key| root.with_file_name(format!("development-project-{key}")))
     }
 
+    /// The project state that keeps the addresses a workflow is bound to, or
+    /// `None` when nothing resumes: a Coordinator refuses to continue a live
+    /// run at other product or token endpoint addresses.
+    fn workflow_state(&self, root: &Path) -> Option<PathBuf> {
+        self.project_state(root).filter(|_| {
+            self.plan
+                .products
+                .iter()
+                .any(|entry| entry.product == Product::Coordinator)
+        })
+    }
+
     /// Whether any product in the plan keeps its data in PostgreSQL. Evidence
     /// holds no database, so a plan of Evidence alone needs neither a server
     /// nor Docker.

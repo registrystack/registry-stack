@@ -130,6 +130,14 @@ impl CoordinatorError {
         self
     }
 
+    /// The live runs a `live-binding-conflict` names for an operator report.
+    pub(crate) fn conflicting_runs(&self) -> Option<&serde_json::Value> {
+        match self.refusal_detail.as_deref() {
+            Some(RefusalDetail::Members(members)) => members.get("conflictingRuns"),
+            _ => None,
+        }
+    }
+
     pub(crate) fn with_exit(mut self, exit_code: u8) -> Self {
         self.exit_code = exit_code;
         self
