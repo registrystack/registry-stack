@@ -32,7 +32,8 @@ test('reviewed-source inputs send human BReg reads only through the review door'
   const yaml = path => parse(read(path))
 
   for (const path of ['breg/admin/secrets/producer-jwk', 'casework/admin/secrets/context-client-key',
-    'session/secrets/staff-client', 'thunderid/secrets/REVIEWER_PASSWORD', 'breg/admin/secrets/runtime-database-url']) {
+    'session/secrets/staff-client', 'thunderid/secrets/REVIEWER_PASSWORD', 'breg/admin/secrets/runtime-database-url',
+    'identity/identity-deployment.yaml', 'session.yaml']) {
     assert.equal(statSync(join(root, path)).mode & 0o777, 0o600, path)
   }
   assert.deepEqual(sessionStoreFindings(root), [])

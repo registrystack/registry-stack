@@ -28,10 +28,10 @@ if [[ "$product" == --workspace ]]; then
       exit 1
     fi
   done
+  # `mkdir -p` follows the umask. GNU `install -d` ignores it.
   umask 077
   for entry in "$@"; do
     target="$workspace/${entry%%=*}"
-    # Not `install -d`: GNU ignores the umask and leaves directories readable.
     mkdir -p -- "$(dirname -- "$target")"
     cp -R -- "${entry#*=}" "$target"
   done
@@ -44,7 +44,7 @@ if [[ -e "$runtime/runtime.yaml" || -e "$runtime/package" || -e "$runtime/secret
   exit 1
 fi
 umask 077
-install -d "$runtime/secrets"
+mkdir -p -- "$runtime/secrets"
 cp -R "$admin/package" "$runtime/package"
 install -m 0600 "$admin/runtime.yaml" "$runtime/"
 for name in runtime-database-url database-ca audit-key "$@"; do

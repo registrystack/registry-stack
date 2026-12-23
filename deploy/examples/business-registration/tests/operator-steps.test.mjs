@@ -201,6 +201,9 @@ test('staging a serving copy takes the runtime, the package and only the serving
   const runtime = join(root, 'breg/runtime')
   assert.equal(readFileSync(join(runtime, 'package/manifest.json'), 'utf8'), '{}\n')
   assert.equal(statSync(join(runtime, 'runtime.yaml')).mode & 0o777, 0o600)
+  for (const dir of [runtime, join(runtime, 'secrets'), join(runtime, 'package')]) {
+    assert.equal(statSync(dir).mode & 0o777, 0o700, dir)
+  }
   for (const name of ['runtime-database-url', 'database-ca', 'audit-key', 'cursor-key']) {
     assert.equal(statSync(join(runtime, 'secrets', name)).mode & 0o777, 0o600, name)
   }
