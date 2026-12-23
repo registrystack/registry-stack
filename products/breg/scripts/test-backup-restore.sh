@@ -14,7 +14,10 @@ set -euo pipefail
 # the backup point, under the same webhook id, its audit stream continues
 # in the same files, and it accepts a write. With a PostgreSQL container, the
 # dump is also restored into a second, empty cluster, which first needs the
-# roles a dump does not carry.
+# roles a dump does not carry. An administrator with CREATEROLE and CREATEDB
+# restores it there. A second registry that answers bbox queries is restored
+# into another empty cluster by a superuser, and serves once `bregctl
+# provision` has added the bbox membership.
 
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 repository_root=$(cd -- "$script_dir/../../.." && pwd)
@@ -27,6 +30,8 @@ restore_migration_role=""
 restore_runtime_role=""
 restore_databases=()
 second_cluster=""
+second_cluster_relay_pid=""
+second_cluster_endpoint=""
 if [[ "$#" -ne 0 ]]; then
   printf '%s\n' 'usage: test-backup-restore.sh' >&2
   exit 2
@@ -56,24 +61,65 @@ stop_server() {
   breg_pid=""
 }
 
-# The second cluster runs in the PostgreSQL container on a Unix socket in its
-# own directory.
+# The second cluster runs in the PostgreSQL container in its own directory. Its
+# own tools reach it on a Unix socket there. `bregctl` and `breg` reach it over
+# TLS, through a relay on this host to the container's address, so the
+# container must be reachable from this host.
 in_second_cluster() {
-  docker exec -i --user postgres -e PGHOST="$second_cluster" -e PGUSER=postgres "$postgres_container_id" "$@"
+  local login=$1
+  shift
+  docker exec -i --user postgres -e PGHOST="$second_cluster" -e PGPORT=5433 -e PGUSER="$login" \
+    "$postgres_container_id" "$@"
 }
 
 start_second_cluster() {
+  local address
   second_cluster=$(docker exec --user postgres "$postgres_container_id" mktemp -d /tmp/breg-restore-cluster.XXXXXX)
-  in_second_cluster initdb --username postgres --auth trust --no-sync -D "$second_cluster/data" >/dev/null
-  in_second_cluster pg_ctl --silent -w -D "$second_cluster/data" -l "$second_cluster/server.log" \
-    -o "-c listen_addresses='' -c unix_socket_directories=$second_cluster" start >/dev/null
+  in_second_cluster postgres initdb --username postgres --auth-local trust --auth-host scram-sha-256 \
+    --pwfile=/dev/stdin --no-sync -D "$second_cluster/data" <<<"$restore_password" >/dev/null
+  # The certificate the first server presents names the host this script uses.
+  psql "$restore_admin_url" -v ON_ERROR_STOP=1 -tAq -F ' ' -c "
+    SELECT CASE WHEN file LIKE '/%' THEN file ELSE current_setting('data_directory') || '/' || file END
+      FROM unnest(ARRAY[current_setting('ssl_cert_file'), current_setting('ssl_key_file')]) AS file" \
+    >"$temporary_root/server-certificate-paths"
+  # shellcheck disable=SC2016 # The shell in the container expands these.
+  in_second_cluster postgres sh -eu -c '
+    umask 077
+    cp "$1" "$3/server.crt"
+    cp "$2" "$3/server.key"
+    printf "hostssl all all all scram-sha-256\n" >>"$3/pg_hba.conf"
+  ' sh "$(sed -n 1p "$temporary_root/server-certificate-paths")" \
+    "$(sed -n 2p "$temporary_root/server-certificate-paths")" "$second_cluster/data"
+  in_second_cluster postgres pg_ctl --silent -w -D "$second_cluster/data" -l "$second_cluster/server.log" \
+    -o "-c port=5433 -c listen_addresses='*' -c ssl=on -c unix_socket_directories=$second_cluster" start >/dev/null
+  address=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{println .IPAddress}}{{end}}' \
+    "$postgres_container_id" | sed -n 1p)
+  [[ -n "$address" ]] || fail "the PostgreSQL container has no address"
+  : >"$temporary_root/relay-address"
+  python3 "$temporary_root/relay.py" "$address" 5433 "$temporary_root/relay-address" &
+  second_cluster_relay_pid=$!
+  for _ in $(seq 1 40); do
+    [[ -s "$temporary_root/relay-address" ]] && break
+    sleep 0.25
+  done
+  second_cluster_endpoint=$(<"$temporary_root/relay-address")
+  [[ -n "$second_cluster_endpoint" ]] || fail "the relay to the second cluster did not start"
+}
+
+second_cluster_url() {
+  printf 'postgresql://%s:%s@%s/%s?sslmode=require' "$2" "$restore_password" "$second_cluster_endpoint" "$1"
 }
 
 stop_second_cluster() {
+  if [[ -n "$second_cluster_relay_pid" ]]; then
+    kill "$second_cluster_relay_pid" >/dev/null 2>&1 || true
+    wait "$second_cluster_relay_pid" >/dev/null 2>&1 || true
+  fi
+  second_cluster_relay_pid=""
   case "$second_cluster" in
     /tmp/breg-restore-cluster.*)
-      in_second_cluster pg_ctl --silent -m immediate -D "$second_cluster/data" stop >/dev/null 2>&1
-      in_second_cluster rm -r -- "$second_cluster"
+      in_second_cluster postgres pg_ctl --silent -m immediate -D "$second_cluster/data" stop >/dev/null 2>&1
+      in_second_cluster postgres rm -r -- "$second_cluster"
       ;;
   esac
   second_cluster=""
@@ -104,7 +150,7 @@ cleanup() {
         -c "DROP ROLE IF EXISTS \"$derived_role\";" >/dev/null 2>&1 || true
     done <<<"$derived_roles"
     psql "$restore_admin_url" -v ON_ERROR_STOP=1 -q \
-      -c "DROP ROLE IF EXISTS \"$restore_runtime_role\"; DROP ROLE IF EXISTS \"$restore_migration_role\";" >/dev/null 2>&1 || true
+      -c "DROP ROLE IF EXISTS \"${restore_runtime_role}__spatial_bbox\"; DROP ROLE IF EXISTS \"$restore_runtime_role\"; DROP ROLE IF EXISTS \"$restore_migration_role\";" >/dev/null 2>&1 || true
   fi
   case "$temporary_root" in
     "$repository_root"/.breg-restore.*)
@@ -362,6 +408,7 @@ apiVersion: id.registrystack.org/formats/breg/runtime/v1
 kind: BRegRuntimeConfig
 listener:
   bind: $listener
+  publicOrigin: https://generic-registry.example.test
 identity:
   environment: production
   instanceId: $instance_id
@@ -531,7 +578,8 @@ start_server() {
       return 0
     fi
     if ! kill -0 "$breg_pid" >/dev/null 2>&1; then
-      fail "breg exited before it was ready; see $(basename -- "$log")"
+      tail -n 5 "$log" >&2
+      fail "breg exited before it was ready"
     fi
     sleep 0.5
   done
@@ -711,6 +759,44 @@ class Receiver(http.server.BaseHTTPRequestHandler):
 server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Receiver)
 address_file.write_text(f"127.0.0.1:{server.server_address[1]}", encoding="ascii")
 server.serve_forever()
+PY
+# Relays TCP connections from this host's loopback address to a server in the
+# PostgreSQL container.
+cat >"$temporary_root/relay.py" <<'PY'
+import socket
+import sys
+import threading
+from pathlib import Path
+
+target, address_file = (sys.argv[1], int(sys.argv[2])), Path(sys.argv[3])
+
+
+def copy(source, sink):
+    try:
+        while data := source.recv(65536):
+            sink.sendall(data)
+    except OSError:
+        pass
+    for end in (source, sink):
+        try:
+            end.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+
+def relay(client):
+    with client, socket.create_connection(target, timeout=10) as server:
+        server.settimeout(None)
+        back = threading.Thread(target=copy, args=(server, client), daemon=True)
+        back.start()
+        copy(client, server)
+        back.join()
+
+
+listener = socket.create_server(("127.0.0.1", 0))
+address_file.write_text(f"localhost:{listener.getsockname()[1]}", encoding="ascii")
+while True:
+    threading.Thread(target=relay, args=(listener.accept()[0],), daemon=True).start()
 PY
 printf '200' >"$temporary_root/receiver-answer"
 python3 "$temporary_root/receiver.py" "$temporary_root/receiver-address" \
@@ -944,12 +1030,14 @@ fi
 run_json "$temporary_root/verify-restored.json" verify --runtime-config "$restored_config"
 assert_json_ok "$temporary_root/verify-restored.json" verify
 
-if [[ -n "$postgres_container_id" ]]; then
-  checkpoint "restoring the backup onto a second, empty cluster"
-  # The selection back-up-and-restore.mdx "On a new server" documents.
-  "$bregctl" --format json provision --package "$package_root" --runtime-config "$restored_config" \
-    --print-sql >"$temporary_root/new-server-plan.json"
-  python3 - "$temporary_root/new-server-plan.json" "$temporary_root/new-server.sql" <<'PY'
+# Prints the statements back-up-and-restore.mdx "On a new server" selects.
+write_new_server_sql() {
+  local package=$1
+  local runtime_config=$2
+  local output=$3
+  "$bregctl" --format json provision --package "$package" --runtime-config "$runtime_config" \
+    --print-sql >"$output.json"
+  python3 - "$output.json" "$output" <<'PY'
 import json
 import sys
 statements = json.load(open(sys.argv[1], encoding="utf-8"))["statements"]
@@ -957,26 +1045,50 @@ selected = [
     item["sql"] + ";\n" for item in statements
     if item["step"].startswith(("role.", "database.")) and item["step"] != "role.policy-postgis"
 ]
-open(sys.argv[2], "w", encoding="utf-8").write("".join(selected))
+open(sys.argv[2], "w", encoding="utf-8").write(
+    "SET createrole_self_grant = 'set,inherit';\n" + "".join(selected))
 PY
+}
+
+# What `\password` does for each login role after new-server.sql.
+set_login_passwords() {
+  in_second_cluster "$1" psql -v ON_ERROR_STOP=1 -q -d postgres >/dev/null <<SQL
+ALTER ROLE "$restore_migration_role" PASSWORD '$restore_password';
+ALTER ROLE "$restore_runtime_role" PASSWORD '$restore_password';
+SQL
+}
+
+policies_sql="SELECT schemaname, tablename, policyname, permissive, roles, cmd, qual, with_check FROM pg_catalog.pg_policies ORDER BY 1, 2, 3"
+
+if [[ -n "$postgres_container_id" ]]; then
+  checkpoint "restoring the backup onto a second, empty cluster without a superuser"
+  write_new_server_sql "$package_root" "$restored_config" "$temporary_root/new-server.sql"
   start_second_cluster
-  in_second_cluster createdb without_roles
-  if in_second_cluster pg_restore --exit-on-error --dbname without_roles \
+  in_second_cluster postgres createdb without_roles
+  if in_second_cluster postgres pg_restore --exit-on-error --dbname without_roles \
     <"$dump" 2>"$temporary_root/new-server-refused.log"; then
     fail "the dump restored onto a cluster without its roles"
   fi
   grep -Eq 'role "[^"]+" does not exist' "$temporary_root/new-server-refused.log" ||
     fail "the restore without roles failed for another reason"
-  in_second_cluster psql -v ON_ERROR_STOP=1 -q -d postgres <"$temporary_root/new-server.sql" >/dev/null
-  in_second_cluster pg_restore --exit-on-error --dbname "$restored_database" <"$dump"
-  policies_sql="SELECT schemaname, tablename, policyname, permissive, roles, cmd, qual, with_check FROM pg_catalog.pg_policies ORDER BY 1, 2, 3"
+  in_second_cluster postgres psql -v ON_ERROR_STOP=1 -q -d postgres \
+    -c "CREATE ROLE restore_administrator LOGIN NOSUPERUSER CREATEROLE CREATEDB"
+  in_second_cluster restore_administrator psql -v ON_ERROR_STOP=1 -q -d postgres \
+    <"$temporary_root/new-server.sql" >/dev/null
+  set_login_passwords restore_administrator
+  in_second_cluster restore_administrator pg_restore --exit-on-error --dbname "$restored_database" <"$dump"
   psql "$(derive_database_url "$restored_database")" -v ON_ERROR_STOP=1 -tAq \
     -c "$policies_sql" >"$temporary_root/policies-restored.txt"
-  in_second_cluster psql -v ON_ERROR_STOP=1 -tAq -d "$restored_database" \
+  in_second_cluster postgres psql -v ON_ERROR_STOP=1 -tAq -d "$restored_database" \
     -c "$policies_sql" >"$temporary_root/policies-new-server.txt"
   [[ -s "$temporary_root/policies-restored.txt" ]] || fail "the restored copy has no row policy"
   diff "$temporary_root/policies-restored.txt" "$temporary_root/policies-new-server.txt" >/dev/null ||
     fail "the row policies on the second cluster differ from the restored copy's"
+  second_cluster_url "$restored_database" "$restore_migration_role" >"$temporary_root/secrets/new-server-migration-url"
+  second_cluster_url "$restored_database" "$restore_runtime_role" >"$temporary_root/secrets/new-server-runtime-url"
+  render_runtime_config "$temporary_root/runtime-new-server.yaml" new-server "$instance_id"
+  run_json "$temporary_root/verify-new-server.json" verify --runtime-config "$temporary_root/runtime-new-server.yaml"
+  assert_json_ok "$temporary_root/verify-new-server.json" verify
   stop_second_cluster
 else
   checkpoint "not restoring onto a second cluster: BREG_TEST_TLS_POSTGRES_CONTAINER_ID is not set"
@@ -1189,6 +1301,142 @@ if [(record.get("event"), record.get("outcome"), record.get("supersededImportAut
         != [("adopted", "committed", [authority_id])]:
     raise SystemExit(f"the companion audit does not record one committed adoption: {adoptions}")
 PY
+
+if [[ -n "$postgres_container_id" ]]; then
+  checkpoint "applying a registry that answers bbox queries"
+  spatial_project="$temporary_root/spatial-project"
+  cp -R "$project" "$spatial_project"
+  python3 - "$spatial_project/registry.yaml" <<'PY'
+import sys
+from pathlib import Path
+path = Path(sys.argv[1])
+source = path.read_text(encoding="utf-8")
+
+
+def insert_after(needle, addition):
+    global source
+    if source.count(needle) != 1:
+        raise SystemExit(f"insertion point was not found exactly once: {needle.strip()}")
+    source = source.replace(needle, needle + addition, 1)
+
+
+insert_after("      - id: status\n"
+             "        type: vocabulary-code\n"
+             "        vocabulary: record-status\n"
+             "        classification: internal\n",
+             "      - id: location\n"
+             "        type: crs84-point\n"
+             "        precision: 9\n"
+             "        bbox: {west: \"100.4\", south: \"13.6\", east: \"100.7\", north: \"13.9\"}\n"
+             "        classification: internal\n"
+             "    geojson:\n"
+             "      geometryField: location\n")
+insert_after("          operations: [create, get, list, patch, revisions]\n",
+             "          spatialQueries:\n"
+             "            bbox: {maximumLongitudeSpanDegrees: 0.25, maximumLatitudeSpanDegrees: 0.2}\n")
+operator_fields = ("          readableFields: [code, label, group, status]\n"
+                   "          writableFields: [code, label, group, status]\n")
+if source.count(operator_fields) != 1:
+    raise SystemExit("the operator record fields were not found exactly once")
+source = source.replace(operator_fields, operator_fields.replace("status]", "status, location]"), 1)
+path.write_text(source, encoding="utf-8")
+PY
+  spatial_test_database="breg_restore_spatial_test_${restore_suffix}"
+  spatial_database="breg_restore_spatial_${restore_suffix}"
+  listener=127.0.0.1:0
+  package_root="$temporary_root/empty-package"
+  audit_path="$temporary_root/audit-test/spatial.jsonl"
+  write_database_secrets "$spatial_test_database" spatial-test
+  write_database_secrets "$spatial_database" spatial
+  render_runtime_config "$temporary_root/runtime-spatial-test.yaml" spatial-test generic-registry-test
+  derive_database_url postgres >"$temporary_root/secrets/admin-url"
+  restore_databases+=("$spatial_test_database" "$spatial_database")
+  run_json "$temporary_root/spatial-test-provision.json" provision "$spatial_project" \
+    --runtime-config "$temporary_root/runtime-spatial-test.yaml" --admin-url-file "$temporary_root/secrets/admin-url"
+  run_json "$temporary_root/spatial-test.json" test "$spatial_project" \
+    --runtime-config "$temporary_root/runtime-spatial-test.yaml" --credentials "$temporary_root/credentials.yaml" \
+    --output "$temporary_root/spatial-test-receipt.json"
+  assert_json_ok "$temporary_root/spatial-test.json" test
+  run_json "$temporary_root/spatial-package.json" package "$spatial_project" \
+    --test-receipt "$temporary_root/spatial-test-receipt.json" --output "$temporary_root/spatial-build"
+  assert_json_ok "$temporary_root/spatial-package.json" package
+  package_root="$temporary_root/spatial-build/package"
+  listener=$(select_free_listener)
+  base_url="http://$listener/"
+  audit_path="$temporary_root/audit-spatial/breg.jsonl"
+  mkdir -m 700 "$temporary_root/audit-spatial"
+  spatial_config="$temporary_root/runtime-spatial.yaml"
+  render_runtime_config "$spatial_config" spatial generic-registry-spatial
+  run_json "$temporary_root/spatial-provision.json" provision --package "$package_root" \
+    --runtime-config "$spatial_config" --admin-url-file "$temporary_root/secrets/admin-url"
+  run_json "$temporary_root/spatial-apply.json" apply --runtime-config "$spatial_config" \
+    --package "$package_root" --initial
+  assert_json_ok "$temporary_root/spatial-apply.json" apply
+  start_server "$spatial_config" "$temporary_root/server-spatial.log"
+  printf '%s\n' '{"data":{"code":"placed","label":"Placed record","location":{"type":"Point","coordinates":[100.55,13.75]}}}' \
+    >"$temporary_root/placed-request.json"
+  http_json POST "${base_url}v1/records/records?accessProfile=operator" \
+    "$temporary_root/placed-request.json" "$temporary_root/placed.json"
+  assert_status "$temporary_root/placed.json" 201
+  placed_record=$(json_field "$temporary_root/placed.json" data.recordId)
+  stop_server
+  dump_database "$spatial_database" "$temporary_root/backup/spatial.dump"
+
+  checkpoint "restoring the bbox registry onto a second, empty cluster as a superuser"
+  write_new_server_sql "$package_root" "$spatial_config" "$temporary_root/spatial-new-server.sql"
+  start_second_cluster
+  # The dump names the superuser who installed PostGIS.
+  spatial_administrator=$(in_second_cluster postgres pg_restore --list <"$temporary_root/backup/spatial.dump" |
+    awk '/ SCHEMA - registry_spatial_ext / { print $NF }')
+  [[ -n "$spatial_administrator" ]] || fail "the dump names no owner of registry_spatial_ext"
+  if [[ "$spatial_administrator" != postgres ]]; then
+    in_second_cluster postgres createuser --superuser "$spatial_administrator"
+  fi
+  in_second_cluster "$spatial_administrator" psql -v ON_ERROR_STOP=1 -q -d postgres \
+    <"$temporary_root/spatial-new-server.sql" >/dev/null
+  set_login_passwords "$spatial_administrator"
+  in_second_cluster "$spatial_administrator" pg_restore --exit-on-error --dbname "$spatial_database" \
+    <"$temporary_root/backup/spatial.dump"
+  second_cluster_url "$spatial_database" "$restore_migration_role" >"$temporary_root/secrets/spatial-new-server-migration-url"
+  second_cluster_url "$spatial_database" "$restore_runtime_role" >"$temporary_root/secrets/spatial-new-server-runtime-url"
+  second_cluster_url postgres postgres >"$temporary_root/secrets/new-server-admin-url"
+  spatial_restored_config="$temporary_root/runtime-spatial-new-server.yaml"
+  render_runtime_config "$spatial_restored_config" spatial-new-server generic-registry-spatial
+  expect_startup_refusal "$spatial_restored_config" "$temporary_root/server-spatial-refused.log" \
+    'spatial bbox role membership is incomplete or invalid'
+  for attempt in first second; do
+    run_json "$temporary_root/spatial-new-server-$attempt.json" provision --package "$package_root" \
+      --runtime-config "$spatial_restored_config" --admin-url-file "$temporary_root/secrets/new-server-admin-url"
+  done
+  python3 - "$temporary_root/spatial-new-server-first.json" "$temporary_root/spatial-new-server-second.json" <<'PY'
+import json
+import sys
+applied = [
+    [item["step"] for item in json.load(open(path, encoding="utf-8"))["statements"] if item["outcome"] == "applied"]
+    for path in sys.argv[1:]
+]
+if "extension.postgis" not in applied[0]:
+    raise SystemExit(f"provision did not add the bbox membership: {applied[0]}")
+if "extension.postgis" in applied[1]:
+    raise SystemExit("provision added the bbox membership twice")
+PY
+  run_json "$temporary_root/spatial-adopt.json" instance-claim adopt --runtime-config "$spatial_restored_config" \
+    --acknowledge-original-retired
+  assert_json_ok "$temporary_root/spatial-adopt.json" "instance-claim adopt"
+  start_server "$spatial_restored_config" "$temporary_root/server-spatial-new-server.log"
+  for box in 100.5,13.7,100.6,13.8:found 100.61,13.7,100.69,13.8:empty; do
+    http_json GET "${base_url}v1/records/records?accessProfile=operator&bbox=${box%:*}" "" \
+      "$temporary_root/placed-${box#*:}.json"
+    assert_status "$temporary_root/placed-${box#*:}.json" 200
+  done
+  grep -q -- "$placed_record" "$temporary_root/placed-found.json" ||
+    fail "the restored registry did not find the placed Record in its bbox"
+  if grep -q -- "$placed_record" "$temporary_root/placed-empty.json"; then
+    fail "the restored registry found the placed Record outside its bbox"
+  fi
+  stop_server
+  stop_second_cluster
+fi
 
 checkpoint "all backup and restore checkpoints passed"
 printf '%s\n' 'Base Registry Engine backup and restore workflow passed'
