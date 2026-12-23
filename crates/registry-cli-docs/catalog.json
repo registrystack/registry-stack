@@ -14267,6 +14267,24 @@
               "environment": null
             },
             {
+              "display": "--office-policies",
+              "description": "Preview the display schema that the general policy of each office needs in Casework",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--casework <DIR>",
+              "description": "Compare the general policies with the Casework project in DIR. Only their purposes, outcomes and display schemas are read",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
               "display": "--deny-warnings",
               "description": "Refuse warnings in the installed contracts and any rehearsal",
               "always_required": false,
@@ -14354,9 +14372,16 @@
             },
             {
               "kind": "requires-all",
+              "when": "--casework <DIR>",
+              "arguments": [
+                "--office-policies"
+              ]
+            },
+            {
+              "kind": "requires-all",
               "when": "--output <DIR>",
               "arguments": [
-                "<--draft|--plan|--promote|--export-activity|--place-activity>"
+                "<--draft|--plan|--promote|--export-activity|--place-activity|--office-policies>"
               ]
             },
             {
@@ -14364,7 +14389,7 @@
               "when": "--force",
               "arguments": [
                 "--output <DIR>",
-                "<--draft|--plan|--promote|--export-activity|--place-activity>"
+                "<--draft|--plan|--promote|--export-activity|--place-activity|--office-policies>"
               ]
             },
             {
@@ -14372,7 +14397,7 @@
               "when": "--reviewed <VALUE>",
               "arguments": [
                 "--output <DIR>",
-                "<--draft|--plan|--promote|--export-activity|--place-activity>"
+                "<--draft|--plan|--promote|--export-activity|--place-activity|--office-policies>"
               ]
             },
             {
@@ -14396,6 +14421,14 @@
               "when": null,
               "arguments": [
                 "--draft",
+                "--office-policies"
+              ]
+            },
+            {
+              "kind": "mutually-exclusive",
+              "when": null,
+              "arguments": [
+                "--draft",
                 "--place-activity"
               ]
             },
@@ -14444,6 +14477,14 @@
               "when": null,
               "arguments": [
                 "--example",
+                "--office-policies"
+              ]
+            },
+            {
+              "kind": "mutually-exclusive",
+              "when": null,
+              "arguments": [
+                "--example",
                 "--place-activity"
               ]
             },
@@ -14477,6 +14518,14 @@
               "arguments": [
                 "--example",
                 "--start <ALIAS.START>"
+              ]
+            },
+            {
+              "kind": "mutually-exclusive",
+              "when": null,
+              "arguments": [
+                "--export-activity",
+                "--office-policies"
               ]
             },
             {
@@ -14525,6 +14574,46 @@
               "arguments": [
                 "--force",
                 "--reviewed <VALUE>"
+              ]
+            },
+            {
+              "kind": "mutually-exclusive",
+              "when": null,
+              "arguments": [
+                "--office-policies",
+                "--place-activity"
+              ]
+            },
+            {
+              "kind": "mutually-exclusive",
+              "when": null,
+              "arguments": [
+                "--office-policies",
+                "--plan"
+              ]
+            },
+            {
+              "kind": "mutually-exclusive",
+              "when": null,
+              "arguments": [
+                "--office-policies",
+                "--promote"
+              ]
+            },
+            {
+              "kind": "mutually-exclusive",
+              "when": null,
+              "arguments": [
+                "--office-policies",
+                "--rehearse"
+              ]
+            },
+            {
+              "kind": "mutually-exclusive",
+              "when": null,
+              "arguments": [
+                "--office-policies",
+                "--start <ALIAS.START>"
               ]
             },
             {
