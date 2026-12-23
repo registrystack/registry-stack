@@ -4,6 +4,8 @@ use std::{fs, path::Path, process::Command};
 
 #[path = "procedure_draft/archives.rs"]
 mod archives;
+#[path = "procedure_draft/calendar.rs"]
+mod calendar;
 #[path = "procedure_draft/cautions.rs"]
 mod cautions;
 #[path = "procedure_draft/correction.rs"]
