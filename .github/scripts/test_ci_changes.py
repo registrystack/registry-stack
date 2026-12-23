@@ -406,6 +406,94 @@ class PlatformRetirementTest(unittest.TestCase):
         )
 
 
+def postgres_gated_tests(root: Path) -> set[str]:
+    """Name the modules and tests of one target that need `postgres-test`.
+
+    Follows `mod` declarations and `#[path]`, because a file name is not its
+    module path. A single test is named by its function alone, because Cargo
+    matches a filter anywhere in the test path.
+    """
+    found: set[str] = set()
+
+    def visit(source: Path, module: tuple[str, ...], children: Path) -> None:
+        attributes: list[str] = []
+        for line in source.read_text().splitlines():
+            text = line.strip()
+            if text.startswith("#["):
+                attributes.append(text)
+                continue
+            if not text or text.startswith("//"):
+                continue
+            gated = any(re.match(r'#\[cfg\(.*feature = "postgres-test"', item) for item in attributes)
+            if declared := re.match(r"(?:pub(?:\([^)]*\))? )?mod (\w+)\s*([;{])", text):
+                path = (*module, declared[1])
+                if gated:
+                    found.add("::".join(path) + "::")
+                elif declared[2] == ";":
+                    explicit = next((m[1] for item in attributes if (m := re.match(r'#\[path = "([^"]+)"', item))), None)
+                    if explicit is not None:
+                        # A file loaded by path looks for its own modules beside it.
+                        file = source.parent / explicit
+                        visit(file, path, file.parent)
+                    else:
+                        file = children / f"{declared[1]}.rs"
+                        if not file.is_file():
+                            file = children / declared[1] / "mod.rs"
+                        visit(file, path, children / declared[1])
+            elif gated and (function := re.match(r"(?:async )?fn (\w+)", text)):
+                if any(re.match(r"#\[(tokio::)?test\b", item) for item in attributes):
+                    found.add(function[1])
+            attributes = []
+
+    visit(root, (), root.parent)
+    return found
+
+
+class FeatureGatedTestTargetsTest(unittest.TestCase):
+    """A gated integration test names its features, so Cargo can skip it."""
+
+    GATE = re.compile(r"^#!\[cfg\((.*?)\)\]\s*$", re.MULTILINE | re.DOTALL)
+    FEATURE = re.compile(r'feature\s*=\s*"([^"]+)"')
+
+    def undeclared(self, root: Path) -> list[str]:
+        # Without required-features Cargo builds and links an empty program,
+        # and naming the target without its feature passes with zero tests.
+        failures = []
+        for manifest in sorted(root.glob("crates/*/Cargo.toml")):
+            document = tomllib.loads(manifest.read_text())
+            declared = {
+                target.get("name"): set(target.get("required-features", ()))
+                for target in document.get("test", ())
+            }
+            for source in sorted((manifest.parent / "tests").glob("*.rs")):
+                gate = self.GATE.search(source.read_text())
+                if gate is None or re.search(r"\b(any|not)\(", gate[1]):
+                    continue
+                missing = set(self.FEATURE.findall(gate[1])) - declared.get(source.stem, set())
+                if missing:
+                    failures.append(f"{source.relative_to(root)}: {', '.join(sorted(missing))}")
+        return failures
+
+    def test_every_gated_integration_test_declares_its_features(self) -> None:
+        self.assertEqual([], self.undeclared(Path(".")))
+
+    def test_an_undeclared_gate_is_reported(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            crate = Path(directory) / "crates/example"
+            (crate / "tests").mkdir(parents=True)
+            (crate / "tests/ledger.rs").write_text('#![cfg(all(unix, feature = "postgres-test"))]\n')
+            manifest = crate / "Cargo.toml"
+            manifest.write_text('[package]\nname = "example"\n')
+            self.assertEqual(
+                ["crates/example/tests/ledger.rs: postgres-test"], self.undeclared(Path(directory))
+            )
+            manifest.write_text(
+                '[package]\nname = "example"\n[[test]]\nname = "ledger"\n'
+                'required-features = ["postgres-test"]\n'
+            )
+            self.assertEqual([], self.undeclared(Path(directory)))
+
+
 class RustGateInventoryTest(unittest.TestCase):
     PACKAGE_RUNNER = ["python3", ".github/scripts/run_cargo_packages.py"]
 
@@ -801,6 +889,7 @@ class CiChangesTest(unittest.TestCase):
             "documents-postgres": (
                 "needs.changes.outputs.documents_postgres == 'true'"
             ),
+            "config-schemas": "needs.changes.outputs.config_conformance == 'true'",
             "adapter-live-postgres": (
                 "needs.changes.outputs.adapter_contracts == 'true'"
             ),
@@ -916,6 +1005,64 @@ class CiChangesTest(unittest.TestCase):
         messaging = {step["name"]: step for step in self.workflow_jobs["messaging-contracts"]["steps"]}
         self.assertNotIn("if", messaging["Enforce Messaging vendor neutrality"])
 
+    def test_configuration_checks_are_split_and_each_half_is_required(self) -> None:
+        verdict = self.workflow_jobs["ci-result"]["steps"][0]["run"]
+        for name in ("config-conformance", "config-schemas"):
+            self.assertIn(f'"{name}": "config_conformance"', verdict)
+            self.assertIn("needs.changes.outputs.config_conformance == 'true'", self.workflow_jobs[name]["if"])
+        # The conventions lint compares its register with the event baseline.
+        checkout = self.workflow_jobs["config-schemas"]["steps"][0]
+        self.assertEqual(0, checkout["with"]["fetch-depth"])
+
+    def test_breg_shards_skip_server_targets_only_beside_the_breg_test_job(self) -> None:
+        lane = next(
+            step for step in self.workflow_jobs["breg-contracts"]["steps"]
+            if step.get("name") == "Base Registry Engine PostgreSQL journeys"
+        )
+        self.assertEqual(
+            "${{ contains(fromJSON(needs.changes.outputs.rust_packages), 'registry-breg') }}",
+            lane["env"]["BREG_RUNTIME_TARGETS_RUN_SEPARATELY"],
+        )
+        self.assertIn("registry-breg", SHARDS["breg"])
+        # That job builds the server targets with the same features, which the
+        # default features of bregctl request.
+        bregctl = tomllib.loads(Path("crates/registry-bregctl/Cargo.toml").read_text())
+        self.assertIn("registry-bregctl", SHARDS["breg"])
+        self.assertLessEqual(
+            {"runtime", "tooling"}, set(bregctl["dependencies"]["registry-breg"]["features"])
+        )
+
+    def test_coordinator_database_filters_name_every_gated_test(self) -> None:
+        """The database job runs only the gated tests of two shared targets."""
+        script = Path("products/coordinator/scripts/test-postgres.sh").read_text().replace("\\\n", " ")
+        commands = [shlex.split(line) for line in script.splitlines() if line.startswith("cargo test ")]
+        crate = Path("crates/registry-coordinator")
+        for flag, root in ((["--lib"], "src/lib.rs"), (["--test", "procedure_draft"], "tests/procedure_draft.rs")):
+            with self.subTest(target=flag[-1]):
+                [command] = [c for c in commands if "--" in c and c[c.index("--") - len(flag):c.index("--")] == flag]
+                self.assertIn("postgres-test", command)
+                filters = {word for word in command[command.index("--") + 1:] if not word.startswith("-")}
+                gated = postgres_gated_tests(crate / root)
+                self.assertTrue(gated)
+                self.assertEqual(gated, filters)
+
+    def test_gated_test_names_follow_module_paths_not_file_names(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "lib.rs").write_text("mod event;\npub(crate) mod store;\n")
+            (root / "event.rs").write_text('#[cfg(test)]\n#[path = "event_tests.rs"]\nmod tests;\n')
+            (root / "event_tests.rs").write_text('#[cfg(feature = "postgres-test")]\nmod postgres {\n}\n')
+            (root / "store").mkdir()
+            (root / "store.rs").write_text("mod recovery;\n")
+            (root / "store/recovery.rs").write_text(
+                '#[cfg(feature = "postgres-test")]\n#[tokio::test]\nasync fn erased_once() {}\n'
+                '#[cfg(feature = "postgres-test")]\nfn helper() {}\n'
+            )
+            self.assertEqual(
+                {"event::tests::postgres::", "erased_once"},
+                postgres_gated_tests(root / "lib.rs"),
+            )
+
     def test_long_contract_checks_run_beside_their_postgres_suites(self) -> None:
         for product in ("scheduling", "messaging"):
             with self.subTest(product=product):
@@ -1024,6 +1171,7 @@ class CiChangesTest(unittest.TestCase):
             "breg-postgres-18",
             "identifiers",
             "config-conformance",
+            "config-schemas",
             "rust-result",
             "casework-postgres",
             "scheduling-contracts",
@@ -1101,6 +1249,7 @@ class CiChangesTest(unittest.TestCase):
                 "coordinator-postgres",
                 "session-gateway",
                 "config-conformance",
+                "config-schemas",
             ),
             "release-tool-required": ("changes", "release-tool"),
             "release-source-proof-required": ("changes", "release-source-proof"),
@@ -1140,6 +1289,7 @@ class CiChangesTest(unittest.TestCase):
                 "coordinator-postgres",
                 "session-gateway",
                 "config-conformance",
+                "config-schemas",
                 "release-tool",
                 "release-source-proof",
                 "evidence-tutorials",
@@ -2338,7 +2488,7 @@ class CiChangesTest(unittest.TestCase):
         ):
             with self.subTest(path=path):
                 self.assertTrue(classify(self.workspace, (path,))["config_conformance"])
-        steps = self.workflow_jobs["config-conformance"]["steps"]
+        steps = self.workflow_jobs["config-schemas"]["steps"]
         self.assertTrue(any(step.get("run") == "products/coordinator/scripts/check-schemas.sh" for step in steps))
         self.assertIn("registry-coordinator", CONFIG_CHECK_PACKAGES)
 
@@ -5134,7 +5284,8 @@ on:
                             for run in steps))
         self.assertIn("needs.changes.outputs.reference_host_smoke", job["if"])
         self.assertEqual(job["strategy"]["matrix"]["profile"],
-                         ["breg", "casework", "coordinator", "workflow", "source"])
+                         ["breg", "breg-ledger", "casework", "coordinator", "workflow", "workflow-image",
+                          "workflow-process", "source"])
         self.assertIn("reference-host-smoke", self.workflow_jobs["ci-result"]["needs"])
         # Both profiles run the shared CI-profile binaries; neither compiles.
         self.assertIn("reference_host_smoke", CI_BINARY_CONSUMERS)
@@ -5162,7 +5313,7 @@ on:
             browser["if"],
         )
         chromium = next(step for step in job["steps"] if "install-chromium.sh" in step.get("run", ""))
-        self.assertEqual(browser["if"], chromium["if"])
+        self.assertEqual(browser["if"] + " || matrix.profile == 'breg-ledger'", chromium["if"])
         self.assertLess(job["steps"].index(chromium), job["steps"].index(browser))
         build = next(step for step in job["steps"] if 'npm --prefix "$client" run build' in step.get("run", ""))
         self.assertNotIn("if", build)
@@ -5201,14 +5352,27 @@ on:
                 "$client/node_modules/playwright-core/index.mjs", "$client/node_modules/yaml/dist/index.js",
                 "$RUNNER_TEMP/reference-host-receipt.json",
             ],
-            ["if", "[[", "$REFERENCE_PROFILE", "==", "breg", "]];", "then"],
-            [
-                "bash", "$recipe/tests/run-reference.sh", "$REFERENCE_PROFILE", "$RUNNER_TEMP/ci-binaries",
-                "$client/node_modules/playwright-core/index.mjs", "$client/node_modules/yaml/dist/index.js",
-                "$RUNNER_TEMP/reference-host-ledger-receipt.json",
-            ],
-            ["fi"],
         ])
+        ledger = next(
+            step for step in job["steps"]
+            if step.get("name") == "Run the BReg reference host without a claim"
+        )
+        self.assertEqual("matrix.profile == 'breg-ledger'", ledger["if"])
+        self.assertEqual([shlex.split(line) for line in ledger["run"].replace("\\\n", "").splitlines()], [
+            ["set", "-euo", "pipefail"],
+            ["recipe=$GITHUB_WORKSPACE/deploy/examples/business-registration"],
+            ["client=$GITHUB_WORKSPACE/clients/typescript"],
+            [
+                "bash", "$recipe/tests/run-reference.sh", "breg", "$RUNNER_TEMP/ci-binaries",
+                "$client/node_modules/playwright-core/index.mjs", "$client/node_modules/yaml/dist/index.js",
+                "$RUNNER_TEMP/reference-host-receipt.json",
+            ],
+        ])
+        # Each profile that writes the browser receipt uploads it.
+        checked = next(step for step in job["steps"] if step.get("name") == "Upload the checked browser receipt")
+        self.assertEqual(
+            "matrix.profile != 'workflow-image' && matrix.profile != 'workflow-process'", checked["if"]
+        )
         claim = next(
             step for step in job["steps"]
             if step.get("name") == "Verify BReg claim configuration and PostgreSQL state"
@@ -5265,7 +5429,7 @@ on:
             step for step in job["steps"]
             if step.get("name") == "Repeat the journey with one shared process"
         )
-        self.assertEqual("matrix.profile == 'workflow'", compact["if"])
+        self.assertEqual("matrix.profile == 'workflow-process'", compact["if"])
         # One run covers the overlay and the change to native containers and back.
         for line in (
             '"$RUNNER_TEMP/ci-binaries/registry-compact"',
@@ -5546,7 +5710,7 @@ on:
         ):
             with self.subTest(path=path):
                 self.assertTrue(classify(self.workspace, (path,))["config_conformance"])
-        steps = self.workflow_jobs["config-conformance"]["steps"]
+        steps = self.workflow_jobs["config-schemas"]["steps"]
         self.assertTrue(
             any(
                 step.get("run") == "products/platform/scripts/check-dev-schemas.sh"

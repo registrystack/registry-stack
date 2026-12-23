@@ -11,6 +11,6 @@ python3 -m unittest products/breg/scripts/test_check_client_capabilities.py
 cargo test --locked -p registry-record
 cargo test --locked -p registry-breg-client
 cargo test --locked -p registry-stack-client
-cargo test --locked -p registry-breg --test problem_code_catalogues
+cargo test --locked -p registry-breg --features runtime,tooling,schema --test problem_code_catalogues
 
 echo "BReg client contract passed"

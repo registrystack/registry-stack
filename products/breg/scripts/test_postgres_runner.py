@@ -29,7 +29,7 @@ ACTION_EXAMPLES_RUNNER = SCRIPT_DIR / "test-immediate-action-examples.sh"
 
 
 class PostgresRunnerTests(unittest.TestCase):
-    def run_lane(self, *arguments: str, database: bool = True, fail: bool = False, fail_build: bool = False, fail_on: str | None = None, preexisting_python: bool = False, cargo_target_dir: bool = True, runner: Path = RUNNER, shell: Path | None = None):
+    def run_lane(self, *arguments: str, database: bool = True, fail: bool = False, fail_build: bool = False, fail_on: str | None = None, preexisting_python: bool = False, cargo_target_dir: bool = True, runtime_separate: str | None = None, runner: Path = RUNNER, shell: Path | None = None):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
             log = root / "cargo.jsonl"
@@ -126,6 +126,9 @@ class PostgresRunnerTests(unittest.TestCase):
             )
             if not cargo_target_dir:
                 environment.pop("CARGO_TARGET_DIR")
+            environment.pop("BREG_RUNTIME_TARGETS_RUN_SEPARATELY", None)
+            if runtime_separate is not None:
+                environment["BREG_RUNTIME_TARGETS_RUN_SEPARATELY"] = runtime_separate
             environment.pop("BREG_TEST_DATABASE_URL", None)
             environment.pop("BREG_TEST_BREGCTL_BINARY", None)
             if database:
@@ -387,8 +390,10 @@ class PostgresRunnerTests(unittest.TestCase):
                 command for command in inventory
                 if "postgres_action_evidence" in command and command not in VALIDATOR.POSTGRES_FILTERED_COMMANDS
             )
+            # Shard three shares its library build with the posture tests.
             for command in VALIDATOR.POSTGRES_FILTERED_COMMANDS:
-                self.assertEqual(int(lane == shard_lanes[0]), inventory[command])
+                owner = shard_lanes[2 if command.endswith("--lib postgres_posture_") else 0]
+                self.assertEqual(int(lane == owner), inventory[command], command)
             if lane == shard_lanes[0]:
                 self.assertEqual(2, len(builds))
                 self.assertEqual(3, sum(evidence.values()))
@@ -403,6 +408,17 @@ class PostgresRunnerTests(unittest.TestCase):
         for index, inventory in enumerate(inventories):
             for other in inventories[index + 1:]:
                 self.assertFalse(inventory & other)
+
+    def test_server_targets_run_here_unless_the_breg_test_job_owns_them(self):
+        default_result, default = self.run_lane("--lane", "postgres:2/4")
+        self.assertEqual(0, default_result.returncode, default_result.stderr)
+        server = [call for call in default if "runtime,tooling" in call]
+        self.assertEqual(1, len(server))
+        for value, expected in (("false", default), ("", default), ("true", [c for c in default if c not in server])):
+            with self.subTest(value=value):
+                result, calls = self.run_lane("--lane", "postgres:2/4", runtime_separate=value)
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual(expected, calls)
 
     def test_ci_feature_gate_models_the_real_postgres_shards(self):
         with patch.object(sys, "path", [str(SCRIPT_DIR.parents[2] / ".github/scripts"), *sys.path]):

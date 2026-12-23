@@ -61,5 +61,6 @@ export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
 # recovery run separately in test-postgres.sh with loopback S3.
 export OBJECTSTORE_TEST_S3_URL="$BREG_TEST_S3_ENDPOINT"
 cargo test --locked -p registry-platform-objectstore --lib s3 -- --include-ignored
-cargo test --locked -p registry-breg --features runtime,tooling,schema --lib \
+# These features match the PostgreSQL lane that runs this script.
+cargo test --locked -p registry-breg --features postgres-test,tooling,schema --lib \
   attachment_storage -- --include-ignored

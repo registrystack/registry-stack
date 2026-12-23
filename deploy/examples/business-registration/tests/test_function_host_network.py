@@ -308,7 +308,7 @@ class ServiceRuntimeImage(unittest.TestCase):
         [workflow] = parse_yaml([REPO / ".github/workflows/ci.yml"])
         steps = workflow["jobs"]["reference-host-smoke"]["steps"]
         [proof] = [step for step in steps if "REFERENCE_SERVICE_RUNTIME_IMAGE" in step.get("run", "")]
-        self.assertEqual(proof["if"], "matrix.profile == 'coordinator' || matrix.profile == 'workflow'")
+        self.assertEqual(proof["if"], "matrix.profile == 'coordinator' || matrix.profile == 'workflow-image'")
         self.assertEqual(proof["env"]["REFERENCE_PROFILE"], "${{ matrix.profile }}")
         [upload] = [step for step in steps if "service-runtime-receipt" in step.get("with", {}).get("name", "")]
         self.assertEqual(upload["if"], proof["if"])
@@ -363,7 +363,7 @@ bash() { printf '%s\n' "$REFERENCE_SERVICE_RUNTIME_IMAGE" "$@" >"$RUNNER_TEMP/pr
             result = subprocess.run([BASH, "-c", prelude + proof["run"]], cwd=REPO, capture_output=True, text=True,
                                     env=dict(os.environ, RUNNER_TEMP=scratch, GITHUB_WORKSPACE=str(REPO),
                                              TEST_IMAGE=IMAGE_ID, GITHUB_RUN_ID="123", GITHUB_RUN_ATTEMPT="2",
-                                             REFERENCE_PROFILE="workflow"))
+                                             REFERENCE_PROFILE="workflow-image"))
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual((root / "proof").read_text().splitlines(), [
                 IMAGE_ID, str(RECIPE / "tests/run-reviewed-notice.sh"), str(binary.parent),
