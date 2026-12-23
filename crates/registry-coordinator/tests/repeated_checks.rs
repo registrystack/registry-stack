@@ -588,16 +588,12 @@ fn taking_back() -> [String; 2] {
 /// Send the flow `id` from `source` to another step.
 fn send(xml: &str, id: &str, source: &str, [from, to]: [&str; 2]) -> String {
     let incoming = format!("<incoming>{id}</incoming>");
-    let mut xml = replace(
-        xml,
-        &[
-            (&incoming, ""),
-            (
-                &format!(r#"id="{id}" sourceRef="{source}" targetRef="{from}""#),
-                &format!(r#"id="{id}" sourceRef="{source}" targetRef="{to}""#),
-            ),
-        ],
-    );
+    let mut xml = replace(xml, &[(&incoming, "")]);
+    let flow = xml.find(&format!(r#"<sequenceFlow id="{id}" "#)).unwrap();
+    let end = flow + xml[flow..].find('>').unwrap();
+    let ends = |target: &str| format!(r#"sourceRef="{source}" targetRef="{target}""#);
+    let sent = replace(&xml[flow..end], &[(&ends(from), &ends(to))]);
+    xml.replace_range(flow..end, &sent);
     let node = ["serviceTask", "exclusiveGateway", "subProcess", "endEvent"]
         .iter()
         .find_map(|kind| xml.find(&format!(r#"<{kind} id="{to}""#)))
@@ -616,7 +612,8 @@ fn refused(
 ) -> registry_coordinator::CoordinatorError {
     let error = load(yaml, xml).err().expect("this shape is refused");
     assert_eq!(error.code, format!("coordinator.{code}"), "{error}");
-    assert!(error.message.contains(words), "{error}");
+    // It may name more than one problem.
+    assert!(error.to_string().contains(words), "{error}");
     error
 }
 
@@ -938,6 +935,20 @@ fn an_example_gives_one_reply_for_each_time_a_withdrawal_runs() {
         );
         assert!(error.message.contains("no reply for this visit"), "{error}");
     }
+}
+
+/// Only an answer can start a correction. A withdrawal that came first is none.
+#[test]
+fn an_example_does_not_return_after_a_withdrawal_that_came_first() {
+    let [yaml, xml] = taking_back();
+    let definition = load(&yaml, &xml).unwrap();
+    let mut withdrawn = taken_back_twice();
+    let first = withdrawn["replies"]["take-back-question"][0].clone();
+    for step in ["take-back-question", "take-back-review"] {
+        withdrawn["replies"][step] = json!([first, first]);
+    }
+    let error = rehearse_in(&definition, &withdrawn).unwrap_err();
+    assert_eq!(error.code, "config.duplicate-item", "{error}");
 }
 
 /// The offline examples hold a repeated withdrawal to the request of its own
