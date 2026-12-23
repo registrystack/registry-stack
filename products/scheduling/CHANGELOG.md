@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- `scheduling serve` now stops cleanly on SIGTERM or Ctrl-C: it accepts no new
+  request, finishes the ones it is answering, and exits `0`. A stop now takes as
+  long as those requests, up to 30 seconds. After that it exits `1` with
+  requests unanswered, so give a container or service manager a stop timeout
+  above 30 seconds. Before, the signal cut off a native process's requests, and
+  the container image ignored it, so only SIGKILL ended the container.
+- Background workers now start only after the API and metrics listeners are
+  bound. Before, a start refused because a port was busy could expire holds or
+  send reminders for a moment.
 - BREAKING: a changed hook destination no longer refuses `schedulingctl apply`
   or startup, so a pipeline that relied on that refusal now continues. Before
   `apply`, check that `blockedHookDeliveries` in `schedulingctl plan` is
