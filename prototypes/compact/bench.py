@@ -59,12 +59,15 @@ def sample(pid):
     sizes = {
         parts[0]: 1024 * int(parts[1])
         for line in (proc / "smaps_rollup").read_text().splitlines()
-        if (parts := line.split())[0] in ("Pss:", "Rss:")
+        if (parts := line.split())[0]
+        in ("Pss:", "Rss:", "Private_Clean:", "Private_Dirty:")
     }
     fields = (proc / "stat").read_text().rsplit(")", 1)[1].split()
     return {
         "memory": sizes["Pss:"],
         "rss": sizes["Rss:"],
+        # Pages no other process maps, which ending this process would free.
+        "private": sizes["Private_Clean:"] + sizes["Private_Dirty:"],
         "cpu": (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK"),
         "threads": int(fields[17]),
     }

@@ -46,11 +46,10 @@ def cluster(root, *, verified_tls=False):
     options = f"-h 127.0.0.1 -p {port} -c unix_socket_directories='' -c log_min_error_statement=panic"
     databases = ("breg", "casework", "coordinator", "messaging")
     if verified_tls:
-        # The production handoff needs only BReg. No other clients can use
-        # the temporary cluster without TLS and a matching SCRAM credential.
+        # No client can use the temporary cluster without TLS and a matching
+        # SCRAM credential.
         from production_probe import test_tls
 
-        databases = ("breg",)
         test_tls(data, "127.0.0.1")
         options += " -c ssl=on -c ssl_cert_file=test-identity.pem -c ssl_key_file=test-identity.pem"
         (data / "pg_hba.conf").write_text(

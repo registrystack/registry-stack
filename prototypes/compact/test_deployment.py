@@ -18,23 +18,72 @@ class InstallationTests(unittest.TestCase):
         process.poll.return_value = None
         process.wait.return_value = -signal.SIGTERM
         with self.assertRaisesRegex(deploy.Refused, "unclean shutdown of casework"):
-            with deploy.children() as children:
+            with deploy.children([]) as children:
                 children["casework"] = process
         process.terminate.assert_called_once_with()
 
     def test_a_child_gets_longer_than_the_slowest_member_before_it_is_killed(self):
+        process, clock = self.never_stops()
+        with patch("deployment.time.monotonic", side_effect=lambda: clock[0]):
+            with self.assertRaisesRegex(deploy.Refused, "unclean shutdown of breg"):
+                with deploy.children([]) as children:
+                    children["breg"] = process
+        # The host adds its own margin to BReg's longest configurable grace.
+        self.assertGreater(deploy.STOP_SECONDS, 300 + 30)
+        self.assertAlmostEqual(clock[0], deploy.STOP_SECONDS, delta=1)
+        process.terminate.assert_called_once_with()
+        process.kill.assert_called_once_with()
+
+    def never_stops(self):
+        clock = [0.0]
+
+        def wait(timeout=None):
+            if timeout is None:
+                return -signal.SIGKILL
+            clock[0] += timeout
+            raise subprocess.TimeoutExpired("compact", timeout)
+
         process = Mock()
         process.poll.return_value = None
-        process.wait.side_effect = [subprocess.TimeoutExpired("compact", 0), -9]
-        with patch("deployment.time.monotonic", return_value=100.0):
-            with self.assertRaisesRegex(deploy.Refused, "unclean shutdown of breg"):
-                with deploy.children() as children:
-                    children["breg"] = process
-        bound = process.wait.call_args_list[0].kwargs["timeout"]
-        self.assertEqual(bound, deploy.STOP_SECONDS)
-        # The host adds its own margin to BReg's longest configurable grace.
-        self.assertGreater(bound, 300 + 30)
-        process.kill.assert_called_once_with()
+        process.wait.side_effect = wait
+        return process, clock
+
+    def test_a_second_stop_request_reaches_the_children_and_ends_the_wait(self):
+        for before, during in ((1, 2), (0, 1)):
+            # A drain that a failed child began needs only one request.
+            with self.subTest(before=before):
+                process, clock = self.never_stops()
+                stops = [None] * before
+                wait = process.wait.side_effect
+
+                def interrupted(timeout=None):
+                    if clock[0] > 5 and len(stops) < during:
+                        stops.append(None)
+                    return wait(timeout)
+
+                process.wait.side_effect = interrupted
+                with patch("deployment.time.monotonic", side_effect=lambda: clock[0]):
+                    with self.assertRaisesRegex(deploy.Refused, "unclean shutdown"):
+                        with deploy.children(stops) as children:
+                            children["breg"] = process
+                self.assertEqual(process.terminate.call_count, 2)
+                self.assertLess(clock[0], 5 + deploy.HURRIED_STOP_SECONDS + 1)
+                process.kill.assert_called_once_with()
+
+    def test_the_host_reports_every_line_of_its_refusal(self):
+        with tempfile.TemporaryDirectory() as folder:
+            host = Path(folder) / "registry-compact"
+            for lines, expected in (
+                (
+                    "registry-compact stopped: casework: refused\n  next: caf\u00e9\n",
+                    "^casework: refused\n  next: caf\u00e9$",
+                ),
+                ("thread main panicked at private.rs\n", "^runtime inspection failed$"),
+            ):
+                host.write_text(f"#!/bin/sh\ncat >&2 <<'END'\n{lines}END\nexit 1\n")
+                host.chmod(0o700)
+                with self.assertRaisesRegex(deploy.Refused, expected):
+                    deploy.inspect(Path(folder), Path("/service.yaml"), {})
 
     def test_all_products_share_a_process_unless_another_layout_is_named(self):
         required = ["deployment.py", "plan", "--development", "/service.yaml"]

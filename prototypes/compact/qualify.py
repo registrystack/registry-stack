@@ -23,7 +23,7 @@ def expect_refusal(command, reason, **extra_env):
     )
     if (
         result.returncode != 1
-        or f"compact benchmark stopped: {reason}".encode() not in result.stderr
+        or f"registry-compact stopped: {reason}".encode() not in result.stderr
     ):
         raise RuntimeError("missing expected refusal: " + reason)
 
@@ -57,7 +57,7 @@ class ExpectedExit(Exception):
 
 def qualify(bins):
     application = bins / "registry-compact"
-    expect_refusal([application], "benchmark requires explicit --development")
+    expect_refusal([application], "expected service.yaml")
     expect_refusal([application, "--development"], "expected service.yaml")
     expect_refusal([application, "--development", "dev.yaml"], "expected service.yaml")
     expect_refusal(
@@ -76,7 +76,7 @@ def qualify(bins):
     )
     expect_refusal(
         [application, "--development", "service.yaml"],
-        "posture conflict",
+        "platform.posture.conflict: ",
         REGISTRY_STACK_POSTURE="production",
     )
     print("Explicit assignment and posture checks passed", flush=True)
@@ -112,7 +112,7 @@ def qualify(bins):
             try:
                 service.write_text(yaml.safe_dump(trimmed))
                 expect_refusal(
-                    full[0], "Coordinator workflows differ from service.yaml"
+                    full[0], "coordinator: workflows differ from service.yaml"
                 )
             finally:
                 service.write_bytes(original)
@@ -123,7 +123,7 @@ def qualify(bins):
             try:
                 workflow.write_text(yaml.safe_dump(revised))
                 expect_refusal(
-                    full[0], "Coordinator workflows differ from service.yaml"
+                    full[0], "coordinator: workflows differ from service.yaml"
                 )
             finally:
                 workflow.write_bytes(contents)
@@ -131,10 +131,10 @@ def qualify(bins):
                 "Stale Coordinator membership and definition refused before bind",
                 flush=True,
             )
-            expect_refusal(full[0], "casework")
+            expect_refusal(full[0], "casework: could not bind")
         closed(fixtures)
         print(
-            "Bind conflict ended the entire group before benchmark admission",
+            "Bind conflict stopped the host before any product started",
             flush=True,
         )
         register = fixtures["breg"]
