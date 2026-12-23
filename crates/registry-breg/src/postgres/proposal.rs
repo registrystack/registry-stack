@@ -1450,6 +1450,7 @@ impl PostgresRecordMutationService {
                     &document,
                     Some(claims),
                     authority,
+                    correlation.request_instant(),
                 )
                 .await?;
             let etag = self.coordinator.proposal_etag(&document, authority)?;
@@ -1956,7 +1957,14 @@ impl PostgresRecordMutationService {
         let mut guard = QueryCancellationGuard::new(self.pool.clone(), client);
         let result = match tokio::time::timeout_at(
             deadline,
-            self.list_proposals_in(guard.client(), authorities, query, claims, deadline),
+            self.list_proposals_in(
+                guard.client(),
+                authorities,
+                query,
+                claims,
+                correlation.request_instant(),
+                deadline,
+            ),
         )
         .await
         {
@@ -2018,6 +2026,7 @@ impl PostgresRecordMutationService {
         authorities: &[ProposalAuthority],
         query: &ProposalListQuery,
         claims: &VerifiedRequestClaims,
+        now: time::OffsetDateTime,
         deadline: tokio::time::Instant,
     ) -> Result<Value, MutationError> {
         // A caller-visible input can approach the Action's 2 MiB snapshot
@@ -2217,6 +2226,7 @@ impl PostgresRecordMutationService {
                             &document,
                             Some(claims),
                             authority,
+                            now,
                         )
                         .await?;
                     // The turn is derived from the projection, so the filter

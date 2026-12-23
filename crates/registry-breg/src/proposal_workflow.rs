@@ -591,6 +591,10 @@ pub struct AttachmentManifestEntry {
     pub sha256: String,
     pub content_type: String,
     pub byte_size: u64,
+    /// The document the applicant stated this file is. Absent members keep the
+    /// digest of every submission without document types.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document_type: Option<String>,
 }
 
 fn validate_attachment_manifest(
@@ -612,6 +616,10 @@ fn validate_attachment_manifest(
             || entry.content_type.len() > 255
             || entry.content_type.chars().any(char::is_control)
             || entry.byte_size > u64::from(crate::contract::MAX_ATTACHMENT_BYTES)
+            || entry
+                .document_type
+                .as_deref()
+                .is_some_and(|id| registry_platform_yaml::LocalId::new(id).is_err())
             || entry.verification_policy.as_ref().is_some_and(|policy| {
                 policy.is_empty()
                     || policy == "disabled"
@@ -3901,8 +3909,17 @@ mod source_owned_review_tests {
                 sha256: "a".repeat(64),
                 content_type: "application/pdf".to_owned(),
                 byte_size: 10,
+                document_type: None,
             },
         )]);
+        // A file without a stated type freezes the members it always froze, so
+        // submissions made before document types existed keep their digest.
+        assert_eq!(
+            serde_json::to_value(&manifest).expect("manifest serializes"),
+            serde_json::json!({"evidence": {
+                "sha256": "a".repeat(64), "contentType": "application/pdf", "byteSize": 10,
+            }})
+        );
         let prepared = proposal(required_review());
         let frozen = workflow()
             .submit(
@@ -3920,7 +3937,7 @@ mod source_owned_review_tests {
             .expect("digest verifies");
         assert_eq!(snapshot.attachments(), &manifest);
         let original = snapshot.effect_digest().clone();
-        for mutation in 0..5 {
+        for mutation in 0..6 {
             let mut changed = manifest.clone();
             match mutation {
                 0 => changed.get_mut("evidence").expect("slot").sha256 = "b".repeat(64),
@@ -3934,6 +3951,10 @@ mod source_owned_review_tests {
                         .get_mut("evidence")
                         .expect("slot")
                         .verification_policy = Some("policy-a".to_owned());
+                }
+                4 => {
+                    changed.get_mut("evidence").expect("slot").document_type =
+                        Some("passport".to_owned());
                 }
                 _ => {
                     let entry = changed.remove("evidence").expect("slot");

@@ -183,10 +183,14 @@ pub(super) async fn fields(
                     let path = format!("/v1/proposals/{}/attachments/{}?submissionVersion={}&reviewContextField={}&effectDigest={}&contextSchemaDigest={}",
                         document.proposal_id, slot, frozen.version().get(), field,
                         frozen.effect_digest().as_str().replace(':', "%3A"), schema.digest.replace(':', "%3A"));
-                    json!({"type":"document","slotId":slot,"sha256":manifest.sha256,
+                    let mut value = json!({"type":"document","slotId":slot,"sha256":manifest.sha256,
                         "contentType":manifest.content_type,"byteSize":manifest.byte_size,
                         "download":{"method":"GET","operation":"get-review-context",
-                            "accessProfile":authority.common.access_profile(),"path":path}})
+                            "accessProfile":authority.common.access_profile(),"path":path}});
+                    if let Some(document_type) = &manifest.document_type {
+                        value["documentType"] = json!(document_type);
+                    }
+                    value
                 } else if !definition.required {
                     Value::Null
                 } else {

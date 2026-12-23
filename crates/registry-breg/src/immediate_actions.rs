@@ -3626,6 +3626,12 @@ fn compile_execution(
         &format!("actions[id={}].execution.proposal.attachments", action.id),
         errors,
     );
+    crate::compiler::attachments::validate_slot_rules(
+        &proposal.attachments,
+        &action.inputs,
+        &format!("actions[id={}].execution.proposal.attachments", action.id),
+        errors,
+    );
     let attachments = crate::compiler::attachments::compile_slots(&proposal.attachments);
     if let Some(slot) = &proposal.additions {
         if matches!(proposal.review, ProposalReviewSource::None {}) {
@@ -4431,6 +4437,14 @@ pub fn migration_review_revision(action: &CompiledAction) -> String {
         for hook in &mut proposal.hooks {
             hook.display = Default::default();
         }
+        for slot in proposal.attachments.values_mut() {
+            slot.label = None;
+            slot.description = None;
+            slot.document_types.sort_by(|a, b| a.id.cmp(&b.id));
+            for document_type in &mut slot.document_types {
+                document_type.label.clear();
+            }
+        }
         if let Some(guards) = &mut proposal.submit_guards {
             for guard in &mut guards.identity {
                 guard.label.clear();
@@ -4671,6 +4685,39 @@ fn compiled_system_grant(
     }
 }
 
+/// The slots as part of the Action's identity. Labels and descriptions are
+/// presentation copy, so new wording is not a new Action. A slot without
+/// conditions or document types hashes as it did before they existed.
+fn attachment_slot_contracts(
+    slots: &BTreeMap<String, crate::model::CompiledAttachmentSlot>,
+) -> BTreeMap<&str, serde_json::Value> {
+    slots
+        .iter()
+        .map(|(id, slot)| {
+            let mut contract = json!({
+                "id":slot.id,"required":slot.required,"maximumBytes":slot.maximum_bytes,
+                "contentTypes":slot.content_types,"classification":slot.classification,
+            });
+            for (kind, expr) in slot.rules() {
+                let key = if kind == "required-when" {
+                    "requiredWhen"
+                } else {
+                    "allowedWhen"
+                };
+                contract[key] = crate::predicate::site::canonical_predicate_value(expr);
+            }
+            if !slot.document_types.is_empty() {
+                contract["documentTypes"] = json!(slot
+                    .document_types
+                    .iter()
+                    .map(|document_type| document_type.id.as_str())
+                    .collect::<BTreeSet<_>>());
+            }
+            (id.as_str(), contract)
+        })
+        .collect()
+}
+
 pub(crate) fn definition_revision(
     action: &CompiledAction,
     entities: &BTreeMap<String, CompiledEntity>,
@@ -4715,7 +4762,7 @@ pub(crate) fn definition_revision(
             policy
         }
         crate::model::CompiledActionExecution::Proposal { proposal } => {
-            let mut policy = json!({"mode":"proposal","review":proposal.review,"application":proposal.application,"retention":proposal.retention,"reviewContext":proposal.review_context,"attachments":proposal.attachments});
+            let mut policy = json!({"mode":"proposal","review":proposal.review,"application":proposal.application,"retention":proposal.retention,"reviewContext":proposal.review_context,"attachments":attachment_slot_contracts(&proposal.attachments)});
             // The target closure already binds every create's generator and scope.
             // Keep the original revision for Submit, including explicit Submit.
             if !proposal.allocate_identifiers.is_submit() {

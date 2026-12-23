@@ -78,7 +78,7 @@ pub fn compile_schema_from_parts(
                     .as_ref()
                     .filter(|declared| &declared.id == slot)
                     .ok_or_else(&invalid)?;
-                let mut item = document_schema(slot, true);
+                let mut item = document_schema(slot, true, false);
                 item["properties"]["download"]["properties"]["path"]["pattern"] = json!(
                     r"^/v1/proposals/[0-9a-f-]{36}/additions/[0-9a-f-]{36}\?submissionVersion=[1-9][0-9]{0,9}&reviewContextField=[a-z][a-zA-Z0-9]{0,63}&effectDigest=sha256%3A[0-9a-f]{64}&contextSchemaDigest=sha256%3A[0-9a-f]{64}$"
                 );
@@ -93,7 +93,7 @@ pub fn compile_schema_from_parts(
             ProposalContextValueSource::Document { slot } => {
                 let declared = proposal.attachments.get(slot).ok_or_else(&invalid)?;
                 (
-                    document_schema(slot, declared.required),
+                    document_schema(slot, declared.required, !declared.document_types.is_empty()),
                     declared.classification,
                     json!({"kind":"frozen-document","slot":slot,"required":declared.required,
                         "classification":declared.classification,"contentTypes":declared.content_types,
@@ -216,8 +216,8 @@ fn digest(bytes: &[u8]) -> String {
     )
 }
 
-fn document_schema(slot: &str, required: bool) -> Value {
-    let value = json!({"type":"object","additionalProperties":false,
+fn document_schema(slot: &str, required: bool, typed: bool) -> Value {
+    let mut value = json!({"type":"object","additionalProperties":false,
     "required":["type","slotId","sha256","contentType","byteSize","download"],
     "properties":{
         "type":{"const":"document"},"slotId":{"const":slot},
@@ -232,6 +232,14 @@ fn document_schema(slot: &str, required: bool) -> Value {
                     "pattern":"^/v1/proposals/[0-9a-f-]{36}/attachments/[a-z][a-z0-9_-]{0,63}\\?submissionVersion=[1-9][0-9]{0,9}&reviewContextField=[a-z][a-zA-Z0-9]{0,63}&effectDigest=sha256%3A[0-9a-f]{64}&contextSchemaDigest=sha256%3A[0-9a-f]{64}$"}
             }}
     }});
+    // Only a slot that declares types gains the member, so every other review
+    // context keeps the schema its open reviews were accepted under. The
+    // declared types are not listed: a new one must not change this schema.
+    if typed {
+        value["properties"]["documentType"] = json!({"type":"string","minLength":1,"maxLength":64,
+            "pattern":"^[a-z][a-z0-9_-]{0,63}$",
+            "description":"The document the applicant stated this file is. The reviewer confirms it."});
+    }
     if required {
         value
     } else {

@@ -289,7 +289,8 @@ Refetch the Proposal after every transition and follow only promoted links.
 ### Proposal attachments
 
 - **Draft slots (`GET`, `PATCH`, `DELETE /v1/proposals/{proposal_id}/attachments/{slot_id}`):** require `If-Match` and `Idempotency-Key` on mutations. Submission binds exact digests so modified bytes require a new submission and review.
-  Missing required slots block Submit (`422 attachment.required` at `/attachments/<slotId>`), pending verification answers `409 attachment.verification-pending`, rejected optional files answer `422 attachment.verification-rejected`, oversized files answer `413 attachment.too-large`, and bad media types answer `415 attachment.content-type`.
+  When the slot lists `documentTypes`, `PATCH` also needs the header `Registry-Document-Type` with one of their ids. A missing or undeclared type, or any type sent to a slot that lists none, answers `422 attachment.document-type`. To change only the type, upload the file again. The stored type is `value.documentType`.
+  Missing required slots block Submit (`422 attachment.required` at `/attachments/<slotId>`), files the answers do not call for answer `422 attachment.not-allowed`, pending verification answers `409 attachment.verification-pending`, rejected optional files answer `422 attachment.verification-rejected`, oversized files answer `413 attachment.too-large`, and bad media types answer `415 attachment.content-type`.
 - **Proposal additions (`POST /v1/proposals/{proposal_id}/additions/{slot_id}` and `GET .../additions/{addition_id}`):** upload supporting files during an open review without changing `submissionVersion` or `effectDigest`. Requires `If-Match` and `Idempotency-Key`. Full slots answer `409 attachment.limit-reached`.
 
 ### Additional forms
@@ -315,7 +316,7 @@ Reviewers with `get-review-context` can request `include=messages`.
     crates/registry-breg/src/api/attachments.rs, upload(), remove(), download(), mutate();
     crates/registry-breg/src/api/proposals/forms.rs; crates/registry-breg/src/api/proposals/messages.rs;
     crates/registry-breg/src/proposal_messages.rs mark_read();
-    crates/registry-breg/src/problem.rs AttachmentRequired, AttachmentVerificationPending, AttachmentVerificationRejected;
+    crates/registry-breg/src/problem.rs AttachmentRequired, AttachmentNotAllowed, AttachmentDocumentType, AttachmentVerificationPending, AttachmentVerificationRejected;
     crates/registry-breg/tests/proposal_status_contract.rs every_proposal_error_response_declares_its_problem_body;
     crates/registry-breg/tests/postgres_proposal_security.rs, proposal_target_refusals_are_identical_across_routes_and_postures;
     crates/registry-breg/tests/postgres_proposal_messages.rs; crates/registry-breg/tests/proposal_asks.rs. */}
@@ -373,6 +374,7 @@ Each Action descriptor fixes `mode` (`immediate` or `proposal`), compiled input 
 An optional `continuesFrom` lists earlier register revisions, newest first, each with the `registryRevision` and the `revision` the Action had there. A call prepared under one of them, with that Action revision and the selected profile, means the same under the current register. A client that finds its saved revisions in neither place should hold the call.
 Proposal Actions also carry `execution.review` (`none` or `required`) and `execution.application` (`manual` or `automatic`), and `proposals.actions` lists every visible Proposal grant per `(actionId, accessProfile, party)` with `operations`, `readableInputs`, and `writableInputs` (profiles are never unioned).
 Treat absent or unknown `review`/`application` strings as unknown rather than guessing defaults.
+A Proposal Action also carries `submissionSchema`, a JSON Schema over `{input: {...}, attachments: {<slotId>: {documentType}}}`. It states what Submit requires of a complete submission: the required inputs and slots, and the input and slot rules as `if`/`then`. A file in a slot without document types is `{}`. The draft input schema stays partial. A rule a client cannot evaluate faithfully, such as one on today's date, is named in `x-registry-serverChecked` instead.
 
 For build-time form generation without caller grants, `bregctl generate actions PROJECT --output DIR` emits `action-contracts/v1` (including `subject` and `submitGuards`) and its JSON Schema.
 Always check runtime metadata and promoted Proposal links for live permissions.

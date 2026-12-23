@@ -160,6 +160,7 @@ impl MutationTransaction {
                         document,
                         input.claims,
                         input.authority,
+                        input.correlation.request_instant(),
                     )
                     .await?,
                 ),

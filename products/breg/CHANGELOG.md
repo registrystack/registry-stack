@@ -26,6 +26,29 @@
   and names `bregctl instance-claim adopt`, and so do `plan` and `apply`.
   Before, `doctor` reported `startup.database.unready` without a next step.
   After an apply that did not finish, that code now names the next step.
+- A Proposal attachment slot can now depend on the answers. `requiredWhen` and
+  `allowedWhen` take the same conditions as an Action input, and `field` may
+  name an input or another slot of the same Proposal. `documentTypes` lists the
+  documents a slot accepts, such as a passport or a national ID card. A slot
+  also takes a `label` and a `description`, and `required` may be left out for
+  an optional slot. BReg checks the conditions at Submit. A missing file answers
+  `attachment.required` as before, and a file the answers do not call for
+  answers the new `attachment.not-allowed`. The Submit link reports the same
+  through `attachment-not-allowed`. An Action that uses none of these keys keeps
+  its revision, and its open work carries as before.
+- An upload to a slot with `documentTypes` states one of them in the
+  `Registry-Document-Type` header. BReg refuses any other upload to that slot
+  with `attachment.document-type`, stores the type with the file, shows it to
+  the reviewer as the applicant's statement and freezes it in the submission.
+  The Rust, Node.js, Python and TypeScript clients send and read the type.
+  Upgrade the BReg clients before a project declares `documentTypes`: an
+  earlier client cannot state one, or open a file that carries one from a review.
+- A Proposal Action's metadata now serves `submissionSchema`, a JSON Schema of
+  what Submit requires of a complete submission. `bregctl explain` reports the
+  served schema for a Record type (`inputSchema`), an immediate Action
+  (`inputSchema`) and a Proposal Action (`submissionSchema`), with the authored
+  conditions. Its text form now prints the conditions of fields, inputs and
+  slots in words, where it printed none before.
 - BREAKING: `bregctl apply` with the package that is already active now exits
   `0` when the database is at the target. Releases before v0.63.0 exited `1`
   with `apply.package.already-active`. A pipeline that read that exit code as

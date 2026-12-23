@@ -3,6 +3,7 @@
 //! Engine-owned Proposal slots. Get and Edit have explicit, separate byte grants.
 use super::proposals::ReviewDocumentSource;
 use super::*;
+use crate::attachment::DOCUMENT_TYPE_HEADER;
 use crate::model::{CompiledAction, CompiledActionExecution, HttpMethod, ProposalOperation};
 use crate::postgres::{ProposalAuthority, ProposalAuthorityOperation};
 
@@ -225,6 +226,17 @@ pub(super) async fn visibility_refusal(
     }
 }
 
+/// The document type an upload states, or an error when the header is repeated
+/// or is not text.
+fn stated_document_type(headers: &HeaderMap) -> Result<Option<&str>, ()> {
+    if !headers.contains_key(DOCUMENT_TYPE_HEADER) {
+        return Ok(None);
+    }
+    single_header(headers, DOCUMENT_TYPE_HEADER)
+        .map(Some)
+        .ok_or(())
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn mutate(
     service: Arc<HttpService>,
@@ -398,6 +410,31 @@ async fn mutate(
         };
         (Some(content_type.to_owned()), Some(bytes))
     };
+    let document_type = match stated_document_type(&headers) {
+        Ok(document_type)
+            if removal && document_type.is_none()
+                || !removal
+                    && proposal
+                        .attachments
+                        .get(&slot)
+                        .filter(|_| !addition)
+                        .map_or(document_type.is_none(), |definition| {
+                            definition.accepts_document_type(document_type)
+                        }) =>
+        {
+            document_type.map(str::to_owned)
+        }
+        _ => {
+            return super::proposals::admitted_http_refusal(
+                mutations,
+                &authority,
+                mutation_method(removal, addition),
+                &correlation,
+                attachment_slot_problem(ProblemCode::AttachmentDocumentType, &slot),
+            )
+            .await;
+        }
+    };
     let input = super::proposals::ProposalMutationInput {
         action_id: &action.id,
         proposal_id: Some(id),
@@ -421,6 +458,7 @@ async fn mutate(
         attachment: Some(crate::attachment::AttachmentMutation {
             slot_id: slot,
             content_type,
+            document_type,
             bytes,
         }),
         correlation: &correlation,

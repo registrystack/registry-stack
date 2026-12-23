@@ -165,6 +165,11 @@
               "x-registry-passthrough": "Normalized compiled logical field metadata; its field type and schema are owned by the engine."
             }
           },
+          "submissionSchema": {
+            "type": "object",
+            "description": "What Submit requires of a Proposal: its inputs, attachment slots and stated document types, with their rules.",
+            "x-registry-foreign": "json-schema-2020-12"
+          },
           "plan": {
             "oneOf": [
               {

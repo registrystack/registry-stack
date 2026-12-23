@@ -182,30 +182,34 @@ pub(crate) fn append_proposal_openapi(
                     submit_problems.insert(ProblemCode::FieldRuleFailed);
                 }
                 for (slot, definition) in &proposal.attachments {
-                    submit_attachment_examples
-                        .entry(ProblemCode::AttachmentVerificationPending)
-                        .or_insert_with(|| slot.clone());
-                    let code = if definition.required {
-                        ProblemCode::AttachmentRequired
-                    } else {
-                        ProblemCode::AttachmentVerificationRejected
-                    };
-                    submit_attachment_examples
-                        .entry(code)
-                        .or_insert_with(|| slot.clone());
+                    for (code, applies) in [
+                        (ProblemCode::AttachmentVerificationPending, true),
+                        // A draft can hold a file from before a package added
+                        // or retired document types.
+                        (ProblemCode::AttachmentDocumentType, true),
+                        (
+                            ProblemCode::AttachmentRequired,
+                            definition.required || definition.required_when.is_some(),
+                        ),
+                        (
+                            ProblemCode::AttachmentVerificationRejected,
+                            !definition.required,
+                        ),
+                        (
+                            ProblemCode::AttachmentNotAllowed,
+                            definition.allowed_when.is_some(),
+                        ),
+                    ] {
+                        if applies {
+                            submit_problems.insert(code);
+                            submit_attachment_examples
+                                .entry(code)
+                                .or_insert_with(|| slot.clone());
+                        }
+                    }
                 }
                 if field_guard {
                     submit_problems.insert(ProblemCode::ActionGuardFailed);
-                }
-                if !proposal.attachments.is_empty() {
-                    submit_problems.insert(ProblemCode::AttachmentVerificationPending);
-                }
-                if proposal.attachments.values().any(|slot| !slot.required) {
-                    submit_problems.insert(ProblemCode::AttachmentVerificationRejected);
-                }
-
-                if proposal.attachments.values().any(|slot| slot.required) {
-                    submit_problems.insert(ProblemCode::AttachmentRequired);
                 }
                 if let Some(handler) = &action.handler {
                     submit_problems.insert(ProblemCode::ActionHandlerFailed);
@@ -295,6 +299,12 @@ pub(crate) fn append_proposal_openapi(
                     } else if method == "patch" {
                         let content=slot.content_types.iter().map(|mime|(mime.clone(),json!({"schema":{"type":"string","format":"binary","maxLength":slot.maximum_bytes}}))).collect::<Map<_,_>>();
                         operation["requestBody"] = json!({"required":true,"content":content});
+                        if !slot.document_types.is_empty() {
+                            operation["parameters"].as_array_mut().unwrap().push(json!({
+                                "name":"Registry-Document-Type","in":"header","required":true,
+                                "schema":{"type":"string","enum":slot.document_types.iter().map(|item| &item.id).collect::<Vec<_>>()},
+                                "description":"The document the applicant states this file is. BReg stores the statement and does not check it."}));
+                        }
                     }
                     merge_operation(paths, path.clone(), method, operation)?;
                     record_grant(path.clone(), method, usable_party);
@@ -1079,6 +1089,8 @@ fn append_problem_codes(operation: &mut Value, codes: &[ProblemCode]) {
         if matches!(
             code,
             ProblemCode::AttachmentRequired
+                | ProblemCode::AttachmentNotAllowed
+                | ProblemCode::AttachmentDocumentType
                 | ProblemCode::AttachmentVerificationPending
                 | ProblemCode::AttachmentVerificationRejected
         ) {
@@ -1176,6 +1188,9 @@ pub(super) fn append_operation_problems(operation: &mut Value, method: &str) {
             ]);
         } else if method != "delete" {
             codes.push(ProblemCode::UnsupportedMediaType);
+        }
+        if upload {
+            codes.push(ProblemCode::AttachmentDocumentType);
         }
         if addition {
             codes.push(ProblemCode::AttachmentLimitReached);

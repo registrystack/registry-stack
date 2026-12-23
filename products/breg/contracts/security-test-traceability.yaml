@@ -425,3 +425,6 @@ traceability:
   # Open activation proof: crates/registry-breg/tests/postgres_migration.rs::real_postgres_a_repeated_apply_finishes_the_open_activation_of_the_active_package
   - {id: BREG-SEC-344, state: enforced, negativeId: BREG-NEG-344, negativeTest: {path: crates/registry-breg/tests/postgres_migration.rs, name: real_postgres_a_repeated_apply_is_unchanged_only_over_a_database_this_release_serves}}
   - {id: BREG-SEC-345, state: enforced, negativeId: BREG-NEG-345, negativeTest: {path: crates/registry-breg/tests/postgres_restored_definitions.rs, name: adoption_refuses_what_a_restore_does_not_change}}
+  - {id: BREG-SEC-346, state: enforced, negativeId: BREG-NEG-346, negativeTest: {path: crates/registry-breg/tests/support/proposal_conditional_documents.rs, name: submit_refuses_a_document_the_answers_no_longer_call_for_and_keeps_it}}
+  - {id: BREG-SEC-347, state: enforced, negativeId: BREG-NEG-347, negativeTest: {path: crates/registry-breg/tests/support/proposal_conditional_documents.rs, name: an_upload_states_exactly_one_type_its_slot_declares}}
+  - {id: BREG-SEC-348, state: enforced, negativeId: BREG-NEG-348, negativeTest: {path: crates/registry-breg/tests/support/proposal_conditional_documents.rs, name: apply_refuses_a_file_whose_stored_type_is_not_the_submitted_one}}

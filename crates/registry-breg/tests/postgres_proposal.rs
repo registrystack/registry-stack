@@ -23,6 +23,9 @@ mod proposal_walk;
 #[path = "support/proposal_required_attachment.rs"]
 mod proposal_required_attachment;
 
+#[path = "support/proposal_conditional_documents.rs"]
+mod proposal_conditional_documents;
+
 #[path = "support/proposal_final.rs"]
 mod proposal_final;
 

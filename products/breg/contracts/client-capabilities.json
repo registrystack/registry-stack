@@ -408,7 +408,7 @@
     },
     {
       "id": "attachments",
-      "rust": ["upload_proposal_attachment", "download_proposal_attachment", "delete_proposal_attachment", "download_record_attachment"],
+      "rust": ["upload_proposal_attachment", "upload_typed_proposal_attachment", "download_proposal_attachment", "delete_proposal_attachment", "download_record_attachment"],
       "node": ["uploadProposalAttachment", "downloadProposalAttachment", "deleteProposalAttachment", "downloadRecordAttachment"],
       "python": ["upload_proposal_attachment", "download_proposal_attachment", "delete_proposal_attachment", "download_record_attachment"]
     },

@@ -123,6 +123,9 @@ pub(crate) async fn install(
         ALTER TABLE registry_internal.registry_proposal_attachments
             ADD COLUMN IF NOT EXISTS uploaded_by_stated_actor text
             CHECK (uploaded_by_stated_actor IS NULL OR uploaded_by IS NOT NULL);
+        ALTER TABLE registry_internal.registry_proposal_attachments
+            ADD COLUMN IF NOT EXISTS document_type text
+            CHECK (document_type IS NULL OR (document_type <> '' AND sha256 IS NOT NULL));
         CREATE TABLE IF NOT EXISTS registry_internal.registry_proposal_additions (
             action_id text NOT NULL,
             proposal_id uuid NOT NULL,
@@ -231,6 +234,9 @@ pub(crate) struct AttachmentMetadata {
     pub uploaded_at: String,
     pub uploaded_by: String,
     pub verification_status: AttachmentVerificationStatus,
+    /// The document the applicant stated this file is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub document_type: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -258,7 +264,7 @@ impl AttachmentVerificationStatus {
 const METADATA_SELECT:&str = "SELECT a.slot_id,a.content_type,a.byte_size,a.sha256,
     to_char(a.uploaded_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),a.uploaded_by,
     CASE WHEN COALESCE(p.verification_policy,'disabled')='disabled' THEN 'notRequired'
-         ELSE COALESCE(v.verdict,'pending') END
+         ELSE COALESCE(v.verdict,'pending') END,a.document_type
     FROM registry_internal.registry_proposal_attachments a
     LEFT JOIN registry_internal.registry_attachment_storage_binding p ON p.singleton
     LEFT JOIN registry_internal.registry_attachment_verification v
@@ -272,6 +278,7 @@ fn metadata_row(row: tokio_postgres::Row) -> Result<AttachmentMetadata, Mutation
         uploaded_at: row.get(4),
         uploaded_by: row.get(5),
         verification_status: AttachmentVerificationStatus::from_storage(&row.get::<_, String>(6))?,
+        document_type: row.get(7),
     })
 }
 
@@ -393,6 +400,7 @@ pub(crate) async fn put(
     version: i64,
     slot: &str,
     content_type: &str,
+    document_type: Option<&str>,
     bytes: &[u8],
     actor: &str,
     stated_actor: Option<&str>,
@@ -436,12 +444,12 @@ pub(crate) async fn put(
     .await?;
     let size = bytes.len() as i64;
     let row=client.query_one("INSERT INTO registry_internal.registry_proposal_attachments
-             (action_id,proposal_id,submission_version,slot_id,sha256,content_type,byte_size,uploaded_at,uploaded_by,uploaded_by_stated_actor)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,transaction_timestamp(),$8,$9) ON CONFLICT
+             (action_id,proposal_id,submission_version,slot_id,sha256,content_type,byte_size,uploaded_at,uploaded_by,uploaded_by_stated_actor,document_type)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,transaction_timestamp(),$8,$9,$10) ON CONFLICT
              (action_id,proposal_id,submission_version,slot_id) DO UPDATE SET
-             sha256=EXCLUDED.sha256,content_type=EXCLUDED.content_type,byte_size=EXCLUDED.byte_size,uploaded_at=EXCLUDED.uploaded_at,uploaded_by=EXCLUDED.uploaded_by,uploaded_by_stated_actor=EXCLUDED.uploaded_by_stated_actor
+             sha256=EXCLUDED.sha256,content_type=EXCLUDED.content_type,byte_size=EXCLUDED.byte_size,uploaded_at=EXCLUDED.uploaded_at,uploaded_by=EXCLUDED.uploaded_by,uploaded_by_stated_actor=EXCLUDED.uploaded_by_stated_actor,document_type=EXCLUDED.document_type
              WHERE registry_proposal_attachments.erased_at IS NULL RETURNING to_char(uploaded_at AT TIME
-             ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')", &[&entity,&id,&version,&slot,&hash,&content_type,&size,&actor,&stated_actor]).await.map_err(unavailable)?;
+             ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')", &[&entity,&id,&version,&slot,&hash,&content_type,&size,&actor,&stated_actor,&document_type]).await.map_err(unavailable)?;
     if let Some(old) = old {
         retire_unreferenced(client, &old).await?;
     }
@@ -454,6 +462,7 @@ pub(crate) async fn put(
         sha256: hash,
         uploaded_at: row.get(0),
         uploaded_by: actor.to_owned(),
+        document_type: document_type.map(str::to_owned),
     })
 }
 
@@ -741,6 +750,7 @@ pub(crate) async fn require_frozen_reference(
     if live.sha256 != frozen.sha256
         || live.content_type != frozen.content_type
         || live.byte_size != frozen.byte_size
+        || live.document_type != frozen.document_type
         || (policy != "disabled").then_some(policy) != frozen.verification_policy
     {
         return Err(MutationError::PreconditionFailed);
@@ -748,18 +758,42 @@ pub(crate) async fn require_frozen_reference(
     Ok(())
 }
 
+/// What Submit's file decision reads beside the stored files.
+#[derive(Clone, Copy)]
+pub(crate) struct SubmissionFacts<'a> {
+    pub registry: &'a crate::model::CompiledRegistry,
+    pub action: &'a crate::model::CompiledAction,
+    pub inputs: &'a serde_json::Map<String, serde_json::Value>,
+    /// The request's own clock, which `{today}` conditions read.
+    pub now: time::OffsetDateTime,
+}
+
 /// Submit and its link use this same stored-file decision, before any plan
-/// evaluation. Rejected required files count as empty, then other files must
-/// finish verification before their descriptors can enter the frozen manifest.
+/// evaluation. A file must state a document type its slot still declares.
+/// Rejected required files count as empty, then other files must finish
+/// verification, and only then do the slots' conditions decide. A rejected or
+/// retired file therefore never asks the applicant to remove another one.
 pub(crate) async fn submission_manifest(
     client: &impl GenericClient,
-    action: &str,
     id: Uuid,
     version: i64,
-    slots: &BTreeMap<String, crate::model::CompiledAttachmentSlot>,
+    facts: SubmissionFacts<'_>,
 ) -> Result<BTreeMap<String, AttachmentManifestEntry>, MutationError> {
+    let crate::model::CompiledActionExecution::Proposal { proposal } = &facts.action.execution
+    else {
+        return Err(MutationError::InvalidRequest);
+    };
+    let slots = &proposal.attachments;
     let policy = persisted_verification_policy(client).await?;
-    let files = metadata(client, action, id, version).await?;
+    let files = metadata(client, &facts.action.id, id, version).await?;
+    for (slot, file) in &files {
+        if slots
+            .get(slot)
+            .is_some_and(|slot| !slot.accepts_document_type(file.document_type.as_deref()))
+        {
+            return Err(MutationError::AttachmentDocumentType { slot: slot.clone() });
+        }
+    }
     for (slot, definition) in slots {
         if definition.required
             && files.get(slot).is_none_or(|file| {
@@ -783,6 +817,7 @@ pub(crate) async fn submission_manifest(
             AttachmentVerificationStatus::NotRequired | AttachmentVerificationStatus::Approved => {}
         }
     }
+    check_slot_rules(slots, &files, facts)?;
     Ok(files
         .into_iter()
         .map(|(slot, file)| {
@@ -792,11 +827,61 @@ pub(crate) async fn submission_manifest(
                     sha256: file.sha256,
                     content_type: file.content_type,
                     byte_size: file.byte_size,
+                    document_type: file.document_type,
                     verification_policy: (policy != "disabled").then(|| policy.clone()),
                 },
             )
         })
         .collect())
+}
+
+/// Judge each slot's conditions over the draft inputs and the Proposal's
+/// files. A slot reads as its stated document type, as present when it
+/// declares no types, and as null when it is empty.
+fn check_slot_rules(
+    slots: &BTreeMap<String, crate::model::CompiledAttachmentSlot>,
+    files: &BTreeMap<String, AttachmentMetadata>,
+    facts: SubmissionFacts<'_>,
+) -> Result<(), MutationError> {
+    use registry_platform_predicate::{evaluate_expr, EvalContext};
+    use serde_json::Value;
+
+    if slots.values().all(|slot| slot.rules().next().is_none()) {
+        return Ok(());
+    }
+    let context = if slots
+        .values()
+        .flat_map(crate::model::CompiledAttachmentSlot::rules)
+        .any(|(_, expr)| expr.uses_today())
+    {
+        EvalContext::with_today(
+            crate::predicate::registry_local_date(facts.registry, facts.now)
+                .ok_or(MutationError::Unavailable)?,
+        )
+    } else {
+        EvalContext::empty()
+    };
+    let subject_types = crate::predicate::site::submission_subject_types(facts.action, slots);
+    let mut subjects = facts.inputs.clone();
+    for (slot, file) in files {
+        subjects.insert(
+            slot.clone(),
+            file.document_type
+                .as_ref()
+                .map_or(Value::Bool(true), |id| Value::String(id.clone())),
+        );
+    }
+    let holds = |expr| evaluate_expr(expr, &subject_types, &subjects, &context);
+    for (id, slot) in slots {
+        let present = files.contains_key(id);
+        if !present && slot.required_when.as_ref().is_some_and(holds) {
+            return Err(MutationError::AttachmentRequired { slot: id.clone() });
+        }
+        if present && !slot.allowed_when.as_ref().is_none_or(holds) {
+            return Err(MutationError::AttachmentNotAllowed { slot: id.clone() });
+        }
+    }
+    Ok(())
 }
 
 pub(crate) async fn manifest(
@@ -819,6 +904,7 @@ pub(crate) async fn manifest(
                     sha256: metadata.sha256,
                     content_type: metadata.content_type,
                     byte_size: metadata.byte_size,
+                    document_type: metadata.document_type,
                     verification_policy: (policy != "disabled").then(|| policy.clone()),
                 },
             ))
@@ -847,9 +933,9 @@ pub(crate) async fn carry_forward(
         lock_hash(client, &row.get::<_, String>(0)).await?;
     }
     client.execute("INSERT INTO registry_internal.registry_proposal_attachments
-             (action_id,proposal_id,submission_version,slot_id,sha256,content_type,byte_size,uploaded_at,uploaded_by,uploaded_by_stated_actor)
+             (action_id,proposal_id,submission_version,slot_id,sha256,content_type,byte_size,uploaded_at,uploaded_by,uploaded_by_stated_actor,document_type)
              SELECT
-             action_id,proposal_id,$4,slot_id,sha256,content_type,byte_size,uploaded_at,uploaded_by,uploaded_by_stated_actor
+             action_id,proposal_id,$4,slot_id,sha256,content_type,byte_size,uploaded_at,uploaded_by,uploaded_by_stated_actor,document_type
              FROM registry_internal.registry_proposal_attachments WHERE action_id=$1 AND
              proposal_id=$2 AND submission_version=$3 AND erased_at IS NULL", &[&entity,&id,&from,&to]).await.map_err(unavailable)?;
     Ok(())
@@ -914,7 +1000,7 @@ pub(crate) async fn erase(
     let count = client
         .execute(
             "UPDATE registry_internal.registry_proposal_attachments SET
-             sha256=NULL,content_type=NULL,byte_size=NULL,
+             sha256=NULL,content_type=NULL,byte_size=NULL,document_type=NULL,
              uploaded_by=NULL,uploaded_by_stated_actor=NULL,uploaded_at=NULL,erased_at=transaction_timestamp() WHERE
              action_id=$1 AND proposal_id=$2 AND submission_version=$3 AND erased_at IS NULL",
             &[&entity, &id, &version],
@@ -1399,6 +1485,7 @@ pub mod test_support {
             1,
             "evidence",
             "application/pdf",
+            None,
             b"abc",
             "uploader",
             None,
@@ -1419,7 +1506,7 @@ pub mod test_support {
         policy: &str,
     ) -> Result<(), MutationError> {
         super::put(
-            client, entity, id, 1, slot, mime, bytes, "uploader", None, "database", policy,
+            client, entity, id, 1, slot, mime, None, bytes, "uploader", None, "database", policy,
         )
         .await
         .map(|_| ())

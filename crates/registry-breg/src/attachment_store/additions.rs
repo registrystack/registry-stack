@@ -132,6 +132,7 @@ pub(crate) async fn metadata(
                     sha256: row.get(5),
                     uploaded_at: row.get(6),
                     uploaded_by: row.get(7),
+                    document_type: None,
                     verification_status: AttachmentVerificationStatus::from_storage(
                         &row.get::<_, String>(8),
                     )?,

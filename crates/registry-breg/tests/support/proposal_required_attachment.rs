@@ -104,7 +104,10 @@ async fn submit_checks_required_attachments_the_writer_cannot_read() {
     required_slot(false).await;
 }
 
-async fn verified_slot(required: bool, verdict: &str, readable: bool) {
+/// A verification that accepts files and never answers, so a test sets each
+/// verdict itself.
+pub(super) fn silent_verification() -> registry_breg::attachment_verification::AttachmentVerification
+{
     use registry_breg::attachment_verification::AttachmentVerification;
     use registry_platform_config::{AttachmentVerifierConfig, SecretProvider, SecretResolver};
     use registry_platform_objectstore::{HttpVerifierSettings, VerifierNamespace};
@@ -122,7 +125,7 @@ async fn verified_slot(required: bool, verdict: &str, readable: bool) {
         "authorizationRef":"secret:file/verifier","attemptTimeoutMilliseconds":2000
     }))
     .unwrap();
-    let verification = AttachmentVerification::Http(std::sync::Arc::new(
+    AttachmentVerification::Http(std::sync::Arc::new(
         HttpVerifierSettings::from_config_without_peer_policy(&config)
             .unwrap()
             .activate(
@@ -133,7 +136,11 @@ async fn verified_slot(required: bool, verdict: &str, readable: bool) {
                 &resolver,
             )
             .unwrap(),
-    ));
+    ))
+}
+
+async fn verified_slot(required: bool, verdict: &str, readable: bool) {
+    let verification = silent_verification();
     let policy = verification.binding_digest();
     let mut source = registry_source(false);
     source["actions"]["correct-name"]["execution"]["proposal"]["attachments"][0]["required"] =

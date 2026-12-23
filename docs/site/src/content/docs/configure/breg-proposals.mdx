@@ -160,6 +160,55 @@ Run `bregctl check` and `bregctl explain actions` to verify coverage, and rebase
     crates/registry-breg/tests/proposal_submit_guards.rs only_bounded_human_or_service_profiles_without_task_grants_attest;
     crates/registry-breg/tests/postgres_proposal_subject.rs attesting_human_and_service_grants_freeze_their_own_labels. */}
 
+## Ask for documents that depend on the answers
+
+Declare the files an applicant sends under `execution.proposal.attachments`.
+Give each slot a `label` and a short `description`, which forms show beside the upload.
+
+```yaml
+attachments:
+  - id: proof-of-identity
+    label: Proof of identity
+    description: A clear scan of one document.
+    required: true
+    documentTypes:
+      - id: passport
+        label: Passport
+      - id: national-id
+        label: National ID card
+    maximumBytes: 5242880
+    contentTypes: [application/pdf, image/jpeg]
+    classification: restricted
+  - id: birth-certificate
+    label: Birth certificate
+    requiredWhen:
+      field: proof-of-identity
+      equals: national-id
+    allowedWhen:
+      field: proof-of-identity
+      equals: national-id
+    maximumBytes: 5242880
+    contentTypes: [application/pdf, image/jpeg]
+    classification: restricted
+```
+
+- `required: true` always needs a file. Leave it out for an optional slot. It cannot be combined with a condition (`breg.field-rule.required-conflict`).
+- `requiredWhen` and `allowedWhen` use the [unified predicates](../../reference/breg-configuration/#unified-predicates). `field` names an input of the same Action or another slot of the same Proposal. An input's own condition cannot name a slot.
+- A slot reads as its document type, or as null when it is empty. A slot without `documentTypes` can only be tested with `isNull`.
+- `documentTypes` lists 1 to 16 documents the slot accepts. The upload states one of them. This is what the applicant says, so the reviewer confirms it.
+
+BReg checks the conditions at Submit, not at upload, so an applicant can add files before finishing the answers.
+A file the answers no longer call for stops Submit until the applicant removes it. BReg never removes it for them.
+New label or description wording is not a new Action revision. A changed condition or document type is.
+
+Read the rules in plain words with `bregctl explain proposals`.
+The [conditional documents example](https://github.com/registrystack/registry-stack/tree/main/products/breg/examples/conditional-documents) is a complete project.
+
+{/* Evidence: crates/registry-breg/src/compiler/attachments.rs validate_slot_rules;
+    crates/registry-breg/src/attachment_store.rs submission_manifest, check_slot_rules;
+    crates/registry-breg/tests/proposal_slot_rules.rs;
+    crates/registry-breg/tests/support/proposal_conditional_documents.rs. */}
+
 ## Read review status
 
 Every non-draft Proposal offers a `reviewStatus` link until its submission detail is erased.
@@ -192,7 +241,7 @@ At runtime, follow promoted links and refetch after every transition:
 
 - Derived `turn` (`party`, `official`, `nobody`) and `status` (`draft`, `awaiting-party`, `in-review`, `approved`, `processing`, `applied`, `rejected`, `cancelled`) come from one pure rule and never grant operations by themselves. List by turn with `GET /v1/proposals?turn=party` (`pendingManualApplication=true` lists manual work ready to apply, `id=...` looks up a maximum of 100 UUIDs with `notFound`, `include=targets` adds readable target titles).
 - `firstSubmittedAt` is when the Proposal was first submitted. Revise and Rebase keep it, and each review request carries it, so a corrected application keeps its place in the review queue.
-- Required attachment slots block Submit (`attachment-required` / `422 attachment.required` with `fieldPath`) while empty or rejected, and `attachment-pending` / `409 attachment.verification-pending` while verification runs.
+- Required attachment slots block Submit (`attachment-required` / `422 attachment.required` with `fieldPath`) while empty or rejected, including a slot whose `requiredWhen` holds. A file in a slot whose `allowedWhen` does not hold blocks it with `attachment-not-allowed` / `422 attachment.not-allowed`, a file without a declared document type with `attachment-document-type` / `422 attachment.document-type`, and `attachment-pending` / `409 attachment.verification-pending` while verification runs.
 - `decision` (`approved`, `rejected`, `changes-requested`, or `answered`, plus optional `publicReason`) appears on Get, List, per-version submission reads, and command responses for Get holders. Reviewer notes and identity stay in Casework.
 - `rejected` is terminal (`409 proposal.rejected` on every mutation): start a new Proposal. `changes-requested` returns the turn to `party` for Revise and fresh Submit.
 - An automatic Apply refused for a stale target, a failed guard, a unique conflict, an unsatisfied Evidence rule or its party scope blocks the Proposal as a manual refusal does, with no lifecycle event. An outage, an expired lease or an Evidence answer BReg does not accept is retryable.
@@ -378,6 +427,7 @@ For Casework task-grant context, grant a separate service profile `get-task-gran
 ## Show a supporting document
 
 Project a declared attachment slot into `reviewContext` with `type: document` and `slot: <slot-id>` and include the field in the reviewer's `readableContextFields`.
+When the slot declares `documentTypes`, the document carries the `documentType` the applicant stated. Show it as their statement.
 Use the maintained client (`selectProposalReviewContext`, `readProposalReviewById`, `downloadProposalReviewDocument`) to verify the frozen binding and download bytes.
 Every download rechecks current authority, complete context disclosure, and byte verification.
 Because a document projection cannot infer subjects inside an opaque file, pair it with a `record` or `changes` projection whenever consent governs review.

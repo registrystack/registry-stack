@@ -666,97 +666,126 @@ fn apply_portable_pattern(
     }
 }
 
+/// Map a predicate's connectives to JSON Schema. `test` maps one test, so a
+/// Record, an Action input and a Proposal submission share these semantics and
+/// differ only in where a subject sits.
 fn predicate_to_json_schema(
     expr: &registry_platform_predicate::PredicateExpr,
-    subject_types: &BTreeMap<String, registry_platform_predicate::NeutralType>,
-    api_names: &BTreeMap<String, String>,
+    test: &impl Fn(&registry_platform_predicate::FieldTest) -> Option<Value>,
 ) -> Option<Value> {
-    use registry_platform_predicate::{
-        FieldOperator, NeutralType, Operand, PredicateExpr, ScalarValue,
-    };
-    const JS_SAFE_INT_MAX: u64 = 9_007_199_254_740_991;
+    use registry_platform_predicate::PredicateExpr;
 
     match expr {
         PredicateExpr::AllOf(items) => {
             let mut mapped = Vec::with_capacity(items.len());
             for item in items {
-                mapped.push(predicate_to_json_schema(item, subject_types, api_names)?);
+                mapped.push(predicate_to_json_schema(item, test)?);
             }
             Some(json!({ "allOf": mapped }))
         }
         PredicateExpr::AnyOf(items) => {
             let mut mapped = Vec::with_capacity(items.len());
             for item in items {
-                mapped.push(predicate_to_json_schema(item, subject_types, api_names)?);
+                mapped.push(predicate_to_json_schema(item, test)?);
             }
             Some(json!({ "anyOf": mapped }))
         }
         PredicateExpr::Not(inner) => {
-            let mapped = predicate_to_json_schema(inner, subject_types, api_names)?;
+            let mapped = predicate_to_json_schema(inner, test)?;
             Some(json!({ "not": mapped }))
         }
-        PredicateExpr::Test(test) => {
-            let api_name = api_names.get(&test.subject)?;
-            let ty = *subject_types.get(&test.subject)?;
-            match &test.operator {
-                FieldOperator::IsNull(true) => Some(json!({
-                    "anyOf": [
-                        { "not": { "required": [api_name] } },
-                        { "properties": { (api_name.clone()): { "type": "null" } } }
-                    ]
-                })),
-                FieldOperator::IsNull(false) => Some(json!({
-                    "required": [api_name],
-                    "properties": { (api_name.clone()): { "not": { "type": "null" } } }
-                })),
-                FieldOperator::Equals(Operand::Literal(scalar)) => Some(json!({
-                    "required": [api_name],
-                    "properties": { (api_name.clone()): { "const": scalar.to_json() } }
-                })),
-                FieldOperator::In(values) => Some(json!({
-                    "required": [api_name],
-                    "properties": {
-                        (api_name.clone()): {
-                            "enum": values.iter().map(ScalarValue::to_json).collect::<Vec<_>>()
-                        }
-                    }
-                })),
-                FieldOperator::AtLeast(Operand::Literal(ScalarValue::Integer(n)))
-                    if ty == NeutralType::Int64 && n.unsigned_abs() <= JS_SAFE_INT_MAX =>
-                {
-                    Some(json!({
-                        "required": [api_name],
-                        "properties": { (api_name.clone()): { "type": "integer", "minimum": n } }
-                    }))
-                }
-                FieldOperator::AtMost(Operand::Literal(ScalarValue::Integer(n)))
-                    if ty == NeutralType::Int64 && n.unsigned_abs() <= JS_SAFE_INT_MAX =>
-                {
-                    Some(json!({
-                        "required": [api_name],
-                        "properties": { (api_name.clone()): { "type": "integer", "maximum": n } }
-                    }))
-                }
-                FieldOperator::LessThan(Operand::Literal(ScalarValue::Integer(n)))
-                    if ty == NeutralType::Int64 && n.unsigned_abs() <= JS_SAFE_INT_MAX =>
-                {
-                    Some(json!({
-                        "required": [api_name],
-                        "properties": { (api_name.clone()): { "type": "integer", "exclusiveMaximum": n } }
-                    }))
-                }
-                FieldOperator::GreaterThan(Operand::Literal(ScalarValue::Integer(n)))
-                    if ty == NeutralType::Int64 && n.unsigned_abs() <= JS_SAFE_INT_MAX =>
-                {
-                    Some(json!({
-                        "required": [api_name],
-                        "properties": { (api_name.clone()): { "type": "integer", "exclusiveMinimum": n } }
-                    }))
-                }
-                _ => None,
-            }
-        }
+        PredicateExpr::Test(field_test) => test(field_test),
     }
+}
+
+/// One test over a member of the object the schema applies to.
+fn field_test_to_json_schema(
+    test: &registry_platform_predicate::FieldTest,
+    subject_types: &BTreeMap<String, registry_platform_predicate::NeutralType>,
+    api_names: &BTreeMap<String, String>,
+) -> Option<Value> {
+    use registry_platform_predicate::{FieldOperator, NeutralType, Operand, ScalarValue};
+    const JS_SAFE_INT_MAX: u64 = 9_007_199_254_740_991;
+
+    let api_name = api_names.get(&test.subject)?;
+    let ty = *subject_types.get(&test.subject)?;
+    match &test.operator {
+        FieldOperator::IsNull(true) => Some(json!({
+            "anyOf": [
+                { "not": { "required": [api_name] } },
+                { "properties": { (api_name.clone()): { "type": "null" } } }
+            ]
+        })),
+        FieldOperator::IsNull(false) => Some(json!({
+            "required": [api_name],
+            "properties": { (api_name.clone()): { "not": { "type": "null" } } }
+        })),
+        FieldOperator::Equals(Operand::Literal(scalar)) => Some(json!({
+            "required": [api_name],
+            "properties": { (api_name.clone()): { "const": scalar.to_json() } }
+        })),
+        FieldOperator::In(values) => Some(json!({
+            "required": [api_name],
+            "properties": {
+                (api_name.clone()): {
+                    "enum": values.iter().map(ScalarValue::to_json).collect::<Vec<_>>()
+                }
+            }
+        })),
+        FieldOperator::AtLeast(Operand::Literal(ScalarValue::Integer(n)))
+            if ty == NeutralType::Int64 && n.unsigned_abs() <= JS_SAFE_INT_MAX =>
+        {
+            Some(json!({
+                "required": [api_name],
+                "properties": { (api_name.clone()): { "type": "integer", "minimum": n } }
+            }))
+        }
+        FieldOperator::AtMost(Operand::Literal(ScalarValue::Integer(n)))
+            if ty == NeutralType::Int64 && n.unsigned_abs() <= JS_SAFE_INT_MAX =>
+        {
+            Some(json!({
+                "required": [api_name],
+                "properties": { (api_name.clone()): { "type": "integer", "maximum": n } }
+            }))
+        }
+        FieldOperator::LessThan(Operand::Literal(ScalarValue::Integer(n)))
+            if ty == NeutralType::Int64 && n.unsigned_abs() <= JS_SAFE_INT_MAX =>
+        {
+            Some(json!({
+                "required": [api_name],
+                "properties": { (api_name.clone()): { "type": "integer", "exclusiveMaximum": n } }
+            }))
+        }
+        FieldOperator::GreaterThan(Operand::Literal(ScalarValue::Integer(n)))
+            if ty == NeutralType::Int64 && n.unsigned_abs() <= JS_SAFE_INT_MAX =>
+        {
+            Some(json!({
+                "required": [api_name],
+                "properties": { (api_name.clone()): { "type": "integer", "exclusiveMinimum": n } }
+            }))
+        }
+        _ => None,
+    }
+}
+
+/// The condition of one rule, or `None` when a JSON Schema evaluator cannot
+/// reproduce it and only the server checks it.
+fn portable_condition(
+    expr: &registry_platform_predicate::PredicateExpr,
+    subject_types: &BTreeMap<String, registry_platform_predicate::NeutralType>,
+    test: &impl Fn(&registry_platform_predicate::FieldTest) -> Option<Value>,
+) -> Option<Value> {
+    let checked = registry_platform_predicate::CheckedPredicate {
+        expr: expr.clone(),
+        subject_types: subject_types.clone(),
+        referenced_subjects: expr.subjects(),
+        referenced_inputs: expr.inputs(),
+        uses_today: expr.uses_today(),
+    };
+    if checked.has_non_portable_schema_check() {
+        return None;
+    }
+    predicate_to_json_schema(expr, test)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -772,18 +801,14 @@ fn push_field_rule_schema(
     server_checked: &mut BTreeSet<String>,
 ) {
     let rule_id = crate::predicate::field_rule_id(gov_id, kind);
-    let checked = registry_platform_predicate::CheckedPredicate {
-        expr: expr.clone(),
-        subject_types: subject_types.clone(),
-        referenced_subjects: expr.subjects(),
-        referenced_inputs: expr.inputs(),
-        uses_today: expr.uses_today(),
-    };
-    if !emit_if_then || checked.has_non_portable_schema_check() {
-        server_checked.insert(rule_id);
-        return;
-    }
-    let Some(cond) = predicate_to_json_schema(expr, subject_types, api_names) else {
+    let cond = emit_if_then
+        .then(|| {
+            portable_condition(expr, subject_types, &|test| {
+                field_test_to_json_schema(test, subject_types, api_names)
+            })
+        })
+        .flatten();
+    let Some(cond) = cond else {
         server_checked.insert(rule_id);
         return;
     };
@@ -940,6 +965,12 @@ pub fn inspect_action(action: &CompiledAction) -> Value {
         "inputs": action.inputs.iter().map(|input| {
             let mut value = action_input_metadata(input, action.handler.is_some());
             flatten_inspected_display(&mut value);
+            inspect_rules(&mut value, &[
+                ("requiredWhen", &input.required_when),
+                ("allowedWhen", &input.allowed_when),
+                ("derivedRequiredWhen", &input.derived_required_when),
+                ("derivedAllowedWhen", &input.derived_allowed_when),
+            ]);
             value
         }).collect::<Vec<_>>(),
         "plan": plan,
@@ -950,6 +981,12 @@ pub fn inspect_action(action: &CompiledAction) -> Value {
             "maximumFieldMutations": action.maximum_field_mutations,
             "maximumSnapshotBytes": action.maximum_snapshot_bytes},
     });
+    // The served schema carries the rules a form follows. A Proposal's draft
+    // input is partial, so its complete submission is the one to follow.
+    match action_submission_schema(action) {
+        Some(schema) => inspection["submissionSchema"] = schema,
+        None => inspection["inputSchema"] = openapi_action_input_schema(action),
+    }
     flatten_inspected_display(&mut inspection);
     if let Some(presentation) = &action.grouping {
         inspection["presentation"] = json!(presentation);
@@ -1179,6 +1216,18 @@ pub fn inspect_events(registry: &crate::model::CompiledRegistry) -> Value {
     json!({"deliveries": deliveries})
 }
 
+/// Add the authored and derived predicates an inspected input or field has.
+fn inspect_rules(
+    value: &mut Value,
+    rules: &[(&str, &Option<registry_platform_predicate::PredicateExpr>)],
+) {
+    for (key, expr) in rules {
+        if let Some(expr) = expr {
+            value[*key] = json!(expr);
+        }
+    }
+}
+
 /// Author inspection uses exactly the normalized definitions used by execution.
 pub fn inspect_registry(registry: &crate::model::CompiledRegistry) -> Value {
     let record_types = registry
@@ -1223,7 +1272,8 @@ pub fn inspect_registry(registry: &crate::model::CompiledRegistry) -> Value {
                     "sourceRecordTypes": relation.source_entities,
                     "usesEvaluationDate": relation.uses_evaluation_date,
                 })).collect::<Vec<_>>(),
-                "fields": record_type.stored_fields.iter().map(|field| json!({
+                "inputSchema": openapi_entity_input_schema(record_type, None),
+                "fields": record_type.stored_fields.iter().map(|field| { let mut value = json!({
                     "id": field.logical.id, "apiName": field.logical.api_name,
                     "display": record_type.fields[&field.logical.id].display,
                     "fieldType": field.logical.field_type,
@@ -1231,7 +1281,13 @@ pub fn inspect_registry(registry: &crate::model::CompiledRegistry) -> Value {
                     "classification": field.logical.classification,
                     "encrypted": field.logical.encryption.is_some(),
                     "required": field.required, "validTimeRole": field.valid_time_role,
-                })).chain(record_type.derived_fields.values().map(|field| json!({
+                });
+                let authored = &record_type.fields[&field.logical.id];
+                inspect_rules(&mut value, &[
+                    ("requiredWhen", &authored.required_when),
+                    ("allowedWhen", &authored.allowed_when),
+                ]);
+                value }).chain(record_type.derived_fields.values().map(|field| json!({
                     "id": field.logical.id, "apiName": field.logical.api_name,
                     "display": field.display,
                     "fieldType": field.logical.field_type,
@@ -1328,6 +1384,149 @@ pub(crate) fn openapi_action_input_schema(action: &CompiledAction) -> Value {
             .map(|input| input.api_name.as_str())
             .collect::<Vec<_>>(),
     })
+}
+
+/// What Submit requires of a complete Proposal submission: its inputs and the
+/// document type of each file, with every input and slot rule a client can
+/// evaluate faithfully as `if`/`then`. The draft input schema stays partial.
+/// `None` for an immediate Action, whose invoke schema already carries this.
+pub fn action_submission_schema(action: &CompiledAction) -> Option<Value> {
+    use crate::predicate::site::submission_subject_types;
+
+    let CompiledActionExecution::Proposal { proposal } = &action.execution else {
+        return None;
+    };
+    let slots = &proposal.attachments;
+    let input =
+        action_input_properties_schema(action.inputs.iter(), &[], action.handler.is_some(), true);
+    let files = slots
+        .values()
+        .map(|slot| {
+            let mut file = json!({"type":"object","additionalProperties":false});
+            if !slot.document_types.is_empty() {
+                file["required"] = json!(["documentType"]);
+                file["properties"] = json!({"documentType":{"type":"string",
+                    "enum":slot.document_types.iter().map(|item| &item.id).collect::<Vec<_>>()}});
+            }
+            (slot.id.clone(), file)
+        })
+        .collect::<Map<_, _>>();
+    let always_required = slots
+        .values()
+        .filter(|slot| slot.required)
+        .map(|slot| &slot.id)
+        .collect::<Vec<_>>();
+
+    let subject_types = submission_subject_types(action, slots);
+    let api_names = action
+        .inputs
+        .iter()
+        .map(|input| (input.id.clone(), input.api_name.clone()))
+        .collect::<BTreeMap<_, _>>();
+    let test = |test: &registry_platform_predicate::FieldTest| {
+        if slots.contains_key(&test.subject) {
+            slot_test_to_json_schema(test)
+                .map(|attachments| json!({"properties":{"attachments":attachments}}))
+        } else {
+            field_test_to_json_schema(test, &subject_types, &api_names)
+                .map(|input| json!({"properties":{"input":input}}))
+        }
+    };
+    let mut all_of = Vec::new();
+    let mut server_checked = BTreeSet::new();
+    for slot in slots.values() {
+        for (kind, expr) in slot.rules() {
+            let Some(condition) = portable_condition(expr, &subject_types, &test) else {
+                server_checked.insert(crate::predicate::field_rule_id(&slot.id, kind));
+                continue;
+            };
+            let present = json!({"required":[slot.id]});
+            all_of.push(if kind == "required-when" {
+                json!({"if":condition,"then":{"properties":{"attachments":present}}})
+            } else {
+                json!({"if":{"not":condition},
+                    "then":{"properties":{"attachments":{"not":present}}}})
+            });
+        }
+    }
+    let mut schema = json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": format!("urn:breg:action:{}:submission", action.id),
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["input", "attachments"],
+        "properties": {
+            "input": input,
+            "attachments": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": always_required,
+                "properties": files,
+            },
+        },
+    });
+    if !all_of.is_empty() {
+        schema["allOf"] = json!(all_of);
+    }
+    if !server_checked.is_empty() {
+        schema["x-registry-serverChecked"] = json!(server_checked);
+    }
+    Some(schema)
+}
+
+/// One test over the submission's `attachments` object. An empty slot has no
+/// member, and a file without a document type is an empty object.
+fn slot_test_to_json_schema(test: &registry_platform_predicate::FieldTest) -> Option<Value> {
+    use registry_platform_predicate::{FieldOperator, Operand, ScalarValue};
+
+    let slot = &test.subject;
+    let stated = |value: Value| {
+        json!({"required":[slot],"properties":{(slot.clone()):{
+            "required":["documentType"],"properties":{"documentType":value}}}})
+    };
+    match &test.operator {
+        FieldOperator::IsNull(true) => Some(json!({"not":{"required":[slot]}})),
+        FieldOperator::IsNull(false) => Some(json!({"required":[slot]})),
+        FieldOperator::Equals(Operand::Literal(value)) => {
+            Some(stated(json!({"const":value.to_json()})))
+        }
+        FieldOperator::In(values) => Some(stated(json!({
+            "enum":values.iter().map(ScalarValue::to_json).collect::<Vec<_>>()
+        }))),
+        _ => None,
+    }
+}
+
+/// Add a slot's display text and document types to a served slot description.
+pub(crate) fn describe_attachment_slot(
+    description: &mut Value,
+    slot: &crate::model::CompiledAttachmentSlot,
+) {
+    if let Some(label) = &slot.label {
+        description["label"] = json!(label);
+    }
+    if let Some(text) = &slot.description {
+        description["description"] = json!(text);
+    }
+    if !slot.document_types.is_empty() {
+        description["documentTypes"] = json!(slot.document_types);
+    }
+}
+
+/// The JSON Schema members `describe_attachment_slot` may add.
+fn attachment_slot_description_properties() -> Map<String, Value> {
+    let text = json!({"type":"string","minLength":1});
+    Map::from_iter([
+        ("label".to_owned(), text.clone()),
+        ("description".to_owned(), text.clone()),
+        (
+            "documentTypes".to_owned(),
+            json!({"type":"array","minItems":1,
+                "maxItems":crate::contract::MAX_ATTACHMENT_DOCUMENT_TYPES,
+                "items":{"type":"object","additionalProperties":false,"required":["id","label"],
+                    "properties":{"id":text,"label":text}}}),
+        ),
+    ])
 }
 
 /// The `attachments` member of an immediate Action request: exactly one file
@@ -2122,13 +2321,18 @@ fn action_metadata_entry(
         metadata["attachments"] = json!(proposal
             .attachments
             .values()
-            .map(|slot| json!({
-                "id": slot.id,
-                "required": slot.required,
-                "contentTypes": slot.content_types,
-                "maximumBytes": slot.maximum_bytes,
-            }))
+            .map(|slot| {
+                let mut description = json!({
+                    "id": slot.id,
+                    "required": slot.required,
+                    "contentTypes": slot.content_types,
+                    "maximumBytes": slot.maximum_bytes,
+                });
+                describe_attachment_slot(&mut description, slot);
+                description
+            })
             .collect::<Vec<_>>());
+        metadata["submissionSchema"] = json!(action_submission_schema(action));
         metadata
             .as_object_mut()
             .expect("action metadata object")
@@ -2450,19 +2654,25 @@ fn proposal_attachment_schema() -> Value {
         "properties":{"submissionVersion":{"type":"integer","minimum":0},"sha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
             "contentType":{"type":"string"},"byteSize":{"type":"integer","minimum":1},
             "uploadedAt":{"type":"string"},
+            "documentType":{"type":"string","description":"The document the applicant stated this file is."},
             "verificationStatus":{"enum":["notRequired","pending","approved","rejected"]}}});
     let link = json!({"type":"object","additionalProperties":false,
         "required":["method","path","accessProfile","operation"],
         "properties":{"method":{"enum":["GET","PATCH","DELETE"]},"path":{"type":"string"},
             "accessProfile":{"type":"string"},"operation":{"enum":["download","upload","remove"]},
             "ifMatch":{"type":"string"},"availability":availability_schema()}});
-    json!({"type":"object","additionalProperties":false,
+    let mut slot = json!({"type":"object","additionalProperties":false,
         "required":["id","required","maximumBytes","contentTypes","classification","links"],
         "properties":{"id":{"type":"string"},"required":{"type":"boolean"},
             "maximumBytes":{"type":"integer","minimum":1,"maximum":16777216},
             "contentTypes":{"type":"array","minItems":1,"maxItems":16,"uniqueItems":true,"items":{"type":"string"}},
             "classification":{"enum":["public","internal","restricted"]},
-            "links":{"type":"object","additionalProperties":link},"value":value}})
+            "links":{"type":"object","additionalProperties":link},"value":value}});
+    slot["properties"]
+        .as_object_mut()
+        .expect("slot properties are an object")
+        .extend(attachment_slot_description_properties());
+    slot
 }
 
 pub fn availability_schema() -> Value {
@@ -5047,6 +5257,16 @@ fn registry_metadata_action_schema() -> Value {
         }
     });
     let nullable_action_route = json!({"oneOf": [{"type": "null"}, action_route]});
+    let mut attachment_properties = Map::from_iter([
+        ("id".to_owned(), json!(non_empty_string)),
+        ("required".to_owned(), json!({"type": "boolean"})),
+        ("contentTypes".to_owned(), json!(string_list)),
+        (
+            "maximumBytes".to_owned(),
+            json!({"type": "integer", "minimum": 1}),
+        ),
+    ]);
+    attachment_properties.extend(attachment_slot_description_properties());
     json!({
         "type": "object",
         "additionalProperties": false,
@@ -5152,13 +5372,12 @@ fn registry_metadata_action_schema() -> Value {
                     "type": "object",
                     "additionalProperties": false,
                     "required": ["id", "required", "contentTypes", "maximumBytes"],
-                    "properties": {
-                        "id": non_empty_string,
-                        "required": {"type": "boolean"},
-                        "contentTypes": string_list,
-                        "maximumBytes": {"type": "integer", "minimum": 1}
-                    }
+                    "properties": attachment_properties
                 }
+            },
+            "submissionSchema": {
+                "type": "object",
+                "description": "What Submit requires of a complete submission, over its inputs and the document type of each file."
             },
             "subject": {
                 "type": "object",
@@ -9219,7 +9438,7 @@ fn problem_schema() -> Value {
         },
         "allOf": [
             {
-                "if": {"properties": {"code": {"enum": ["attachment.required","attachment.verification-pending","attachment.verification-rejected"]}}},
+                "if": {"properties": {"code": {"enum": ["attachment.required","attachment.not-allowed","attachment.document-type","attachment.verification-pending","attachment.verification-rejected"]}}},
                 "then": {
                     "required": ["fieldPath"],
                     "propertyNames": {"enum":["type","title","status","detail","code","traceId","fieldPath"]},
@@ -9771,6 +9990,8 @@ mod problem_contract_tests {
             .unwrap();
         for code in [
             crate::problem::ProblemCode::AttachmentRequired,
+            crate::problem::ProblemCode::AttachmentNotAllowed,
+            crate::problem::ProblemCode::AttachmentDocumentType,
             crate::problem::ProblemCode::AttachmentVerificationPending,
             crate::problem::ProblemCode::AttachmentVerificationRejected,
         ] {

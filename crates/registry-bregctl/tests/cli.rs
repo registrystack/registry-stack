@@ -7591,6 +7591,54 @@ fn proposal_ownership_does_not_suppress_an_unrestricted_target_warning() {
 }
 
 #[test]
+fn explain_prints_the_rules_of_fields_inputs_and_slots_from_a_real_report() {
+    let project = tempfile::tempdir().expect("project directory");
+    let mut source: Value = registry_platform_yaml::Reader::new("registry.yaml")
+        .scan(include_bytes!(
+            "../../../products/breg/examples/conditional-documents/registry.yaml"
+        ))
+        .expect("the example is valid YAML")
+        .expect("the example is nonempty")
+        .to_json_value();
+    let permit = source["recordTypes"]["licence"]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|field| field["id"] == "permit-number")
+        .unwrap();
+    permit["requiredWhen"] = json!({"field":"nationality-status","equals":"foreign"});
+    fs::write(
+        project.path().join("registry.yaml"),
+        serde_json::to_vec(&source).unwrap(),
+    )
+    .unwrap();
+    for (subject, sentences) in [
+        (
+            "model",
+            &["permit-number is required when nationality-status is foreign"][..],
+        ),
+        (
+            "proposals",
+            &[
+                "permit-number is required when nationality-status is foreign",
+                "permit-number must be empty unless nationality-status is foreign",
+                "attachment proof-of-identity: restricted, required, one of passport, national-id",
+                "birth-certificate is required when proof-of-identity is national-id",
+                "birth-certificate must be empty unless proof-of-identity is national-id",
+                "residence-permit is required when nationality-status is foreign",
+            ][..],
+        ),
+    ] {
+        let output = bregctl(&["explain", subject, path(project.path())]);
+        assert!(output.status.success(), "{output:?}");
+        let text = String::from_utf8(output.stdout).unwrap();
+        for sentence in sentences {
+            assert!(text.contains(sentence), "{subject}: {sentence}\n{text}");
+        }
+    }
+}
+
+#[test]
 fn explain_actions_reports_the_normalized_ordered_plan() {
     let project = TestProject::from_registry_source(action_fixture());
     let output = bregctl(&[

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! BReg predicate site profiles and BReg-specific validations (#3522 D4, D6, D9; #3523 D7, D8, D12).
 
-use crate::contract::{ActionInputSource, FieldTypeSource};
+use crate::contract::{ActionInputSource, AttachmentSlotSource, FieldTypeSource};
 use crate::diagnostics::Diagnostic;
 use crate::model::{CompiledEntity, CompiledField};
 use registry_platform_predicate::{
@@ -24,6 +24,7 @@ pub enum BregSite {
     StatisticsPopulation,
     RecordFieldRule,
     ActionInputRule,
+    ProposalSlotRule,
     QueryFilter,
 }
 
@@ -40,6 +41,7 @@ impl BregSite {
             Self::StatisticsPopulation => SiteProfile::literal_fields("statistics-population"),
             Self::RecordFieldRule => SiteProfile::literal_fields("record-field-rule"),
             Self::ActionInputRule => SiteProfile::action_input_rule("action-input-rule"),
+            Self::ProposalSlotRule => SiteProfile::action_input_rule("proposal-slot-rule"),
             Self::QueryFilter => SiteProfile::query_filter("query-filter"),
         }
     }
@@ -49,7 +51,7 @@ impl BregSite {
     pub const fn refuses_encrypted(self) -> bool {
         !matches!(
             self,
-            Self::TimerWhen | Self::ActionInputRule | Self::EvidenceWhen
+            Self::TimerWhen | Self::ActionInputRule | Self::ProposalSlotRule | Self::EvidenceWhen
         )
     }
 
@@ -121,6 +123,51 @@ pub fn catalog_for_inputs(inputs: &[ActionInputSource]) -> SubjectCatalog {
         catalog
             .fields
             .insert(input.id.clone(), breg_subject_spec(&input.field_type));
+    }
+    catalog
+}
+
+/// The neutral type a slot condition reads another slot as: its stated document
+/// type, or presence alone when the slot declares no types.
+pub(crate) const fn slot_neutral_type(has_document_types: bool) -> NeutralType {
+    if has_document_types {
+        NeutralType::VocabularyCode
+    } else {
+        NeutralType::Structured
+    }
+}
+
+/// The subject types a compiled Proposal's slot conditions evaluate under.
+pub(crate) fn submission_subject_types(
+    action: &crate::model::CompiledAction,
+    slots: &BTreeMap<String, crate::model::CompiledAttachmentSlot>,
+) -> BTreeMap<String, NeutralType> {
+    action
+        .inputs
+        .iter()
+        .map(|input| (input.id.clone(), breg_neutral_type(&input.field_type)))
+        .chain(slots.iter().map(|(id, slot)| {
+            (
+                id.clone(),
+                slot_neutral_type(!slot.document_types.is_empty()),
+            )
+        }))
+        .collect()
+}
+
+/// The subjects a Proposal slot condition may name: the Action's inputs and
+/// the Proposal's slots. Slot ids never collide with input ids.
+pub(crate) fn catalog_for_slots(
+    slots: &[AttachmentSlotSource],
+    inputs: &[ActionInputSource],
+) -> SubjectCatalog {
+    let mut catalog = catalog_for_inputs(inputs);
+    for slot in slots {
+        let spec = match &slot.document_types {
+            Some(types) => SubjectSpec::vocabulary(types.iter().map(|item| item.id.as_str())),
+            None => SubjectSpec::simple(slot_neutral_type(false)),
+        };
+        catalog.fields.insert(slot.id.clone(), spec);
     }
     catalog
 }
@@ -447,6 +494,22 @@ pub fn check_action_input_rule(
             map_diagnostics(diags, errors);
             None
         }
+    }
+}
+
+pub(crate) fn check_proposal_slot_rule(
+    expr: &PredicateExpr,
+    catalog: &SubjectCatalog,
+    base_path: &str,
+    errors: &mut Vec<Diagnostic>,
+) {
+    if let Err(diags) = typecheck(
+        expr,
+        catalog,
+        &BregSite::ProposalSlotRule.profile(),
+        base_path,
+    ) {
+        map_diagnostics(diags, errors);
     }
 }
 

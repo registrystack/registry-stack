@@ -144,6 +144,8 @@ proposal_wire_values!(ProposalAvailabilityReason {
     LimitReached => "limit-reached",
     ApplicationPending => "application-pending",
     AttachmentRequired => "attachment-required",
+    AttachmentNotAllowed => "attachment-not-allowed",
+    AttachmentDocumentType => "attachment-document-type",
     AttachmentPending => "attachment-pending",
     AskAnswered => "ask-answered",
     AskClosed => "ask-closed",
@@ -183,6 +185,8 @@ pub enum ProposalLinkRefusal {
     LimitReached,
     ApplicationPending,
     AttachmentRequired,
+    AttachmentNotAllowed,
+    AttachmentDocumentType,
     AttachmentPending,
     AskAnswered,
     AskClosed,
@@ -209,6 +213,8 @@ impl ProposalLinkRefusal {
         Self::LimitReached,
         Self::ApplicationPending,
         Self::AttachmentRequired,
+        Self::AttachmentNotAllowed,
+        Self::AttachmentDocumentType,
         Self::AttachmentPending,
         Self::AskAnswered,
         Self::AskClosed,
@@ -237,6 +243,10 @@ impl ProposalLinkRefusal {
             Self::LimitReached => (Reason::LimitReached, Recovery::ReceiptOnly),
             Self::ApplicationPending => (Reason::ApplicationPending, Recovery::Refresh),
             Self::AttachmentRequired => (Reason::AttachmentRequired, Recovery::CorrectInput),
+            Self::AttachmentNotAllowed => (Reason::AttachmentNotAllowed, Recovery::CorrectInput),
+            Self::AttachmentDocumentType => {
+                (Reason::AttachmentDocumentType, Recovery::CorrectInput)
+            }
             Self::AttachmentPending => (Reason::AttachmentPending, Recovery::Refresh),
             Self::AskAnswered => (Reason::AskAnswered, Recovery::ReceiptOnly),
             Self::AskClosed => (Reason::AskClosed, Recovery::ReceiptOnly),

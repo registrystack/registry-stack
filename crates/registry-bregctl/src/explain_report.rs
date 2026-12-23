@@ -67,6 +67,34 @@ fn field_rules(id: &str, value: &Value, keys: &[(&str, bool)], depth: usize, lin
     }
 }
 
+fn attachment_slot(id: &str, slot: &Value, lines: &mut Lines) {
+    let types = names(&slot["documentTypes"], "id");
+    lines.listed(
+        2,
+        &format!(
+            "attachment {id}: {}, {}{}",
+            text(&slot["classification"]),
+            if slot["required"] == true {
+                "required"
+            } else {
+                "optional"
+            },
+            if items(&slot["documentTypes"]).next().is_some() {
+                format!(", one of {types}")
+            } else {
+                String::new()
+            }
+        ),
+    );
+    field_rules(
+        id,
+        slot,
+        &[("requiredWhen", true), ("allowedWhen", false)],
+        3,
+        lines,
+    );
+}
+
 fn model(value: &Value, lines: &mut Lines) {
     lines.heading(&format!("Registry {}:", text(&value["registryId"])));
     for record in items(&value["recordTypes"]) {
@@ -149,6 +177,13 @@ pub(crate) fn actions(value: &Value, lines: &mut Lines) {
                 3,
                 lines,
             );
+        }
+        for (id, slot) in action["execution"]["proposal"]["attachments"]
+            .as_object()
+            .into_iter()
+            .flatten()
+        {
+            attachment_slot(id, slot, lines);
         }
         let plan = &action["plan"];
         if plan["type"] == "scripted" {
