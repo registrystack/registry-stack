@@ -65,7 +65,7 @@
           "tools": [
             {
               "name": "list_my_review_tasks",
-              "description": "Read one bounded page of review tasks currently assigned to you. Casework authorizes every read.",
+              "description": "Read one bounded page of review tasks currently assigned to you. If the answer has a nextCursor, more tasks can follow, whatever its status is. Call again with that value as cursor until no nextCursor is returned. Casework authorizes every read.",
               "inputSchema": {
                 "type": "object",
                 "additionalProperties": false,

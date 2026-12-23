@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The `list_my_review_tasks` tool of `registry-mcp` now tells an assistant to
+  follow `nextCursor` until none is returned. Before, its description did not
+  say that more review tasks can follow the first page.
 - Added: `registry-platform-predicate`, the shared predicate language: syntax
   tree, strict YAML reader, `$filter` parser, type checker, evaluator and
   `explain` wording.

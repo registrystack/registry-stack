@@ -1448,6 +1448,7 @@ async fn reviews_no_list_can_show_leave_the_work_behind_them_in_reach() {
 async fn staffing_past_the_deadline(
     fixture: &mut Fixture,
     mut project: CaseworkProject,
+    sort: ReviewTaskSort,
 ) -> Result<ReviewTaskPage, ReviewRuntimeError> {
     project.inbox.page_deadline_milliseconds = 100;
     let service = CaseworkService::new(
@@ -1491,7 +1492,10 @@ async fn staffing_past_the_deadline(
             &fixture.reviewer_a,
             Some("staff"),
             "token",
-            ReviewStaffingQuery::default(),
+            ReviewStaffingQuery {
+                sort,
+                ..Default::default()
+            },
         ),
         release
     );
@@ -1505,23 +1509,35 @@ async fn time_spent_on_reviews_no_list_can_show_asks_for_a_narrower_query() {
     let mut fixture = fixture().await;
     let mut project = project("1");
     current_source(&mut project);
-    open_from_registry(&fixture, &project, "hidden").await;
+    // More than the first round of a page of one looks at.
+    for subject in ["hidden-1", "hidden-2", "hidden-3"] {
+        open_from_registry(&fixture, &project, subject).await;
+    }
     project.context_providers[0].deployment_ref = "another-registry".into();
-    let answer = staffing_past_the_deadline(&mut fixture, project).await;
-    assert!(
-        matches!(answer, Err(ReviewRuntimeError::QueryTooBroad)),
-        "{answer:?}"
-    );
+    project.inbox.default_page_size = 1;
+    for sort in [ReviewTaskSort::Due, ReviewTaskSort::Reference] {
+        let answer = staffing_past_the_deadline(&mut fixture, project.clone(), sort).await;
+        assert!(
+            matches!(answer, Err(ReviewRuntimeError::QueryTooBroad)),
+            "{sort:?}: {answer:?}"
+        );
+    }
 }
 
 /// No narrower query helps where no review was passed over: the service itself
-/// is slow.
+/// is slow. The work list still shows the reviews it found. A sort by reference
+/// shows all or nothing.
 #[tokio::test]
 async fn a_slow_database_is_not_a_query_too_broad() {
     let mut fixture = fixture().await;
     let project = project("1");
     open(&fixture, &service(&fixture, &project), "submitted").await;
-    let answer = staffing_past_the_deadline(&mut fixture, project).await;
+    let listed = staffing_past_the_deadline(&mut fixture, project.clone(), ReviewTaskSort::Due)
+        .await
+        .expect("the list shows what it found");
+    assert_eq!(listed.items.len(), 1);
+    assert_eq!(listed.status, PageStatus::Complete);
+    let answer = staffing_past_the_deadline(&mut fixture, project, ReviewTaskSort::Reference).await;
     assert!(
         matches!(answer, Err(ReviewRuntimeError::SourceUnavailable)),
         "{answer:?}"

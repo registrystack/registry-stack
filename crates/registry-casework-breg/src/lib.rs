@@ -22,6 +22,7 @@ use std::{
     time::{Duration, Instant},
 };
 use url::Url;
+use zeroize::Zeroizing;
 
 /// Bounded lifetime for cached service-identity BReg metadata bindings
 /// (`service_status` and `task_grant_context`). A cached binding selects what
@@ -386,11 +387,58 @@ impl BregContextProvider {
         Ok(document)
     }
 
-    async fn display_batch_with_client(
+    async fn open_human_display(
+        &self,
+        source_profile_id: &str,
+        credential: EphemeralCredential<'_>,
+    ) -> Result<DisplayReader, ReviewContextError> {
+        let token = BearerToken::new(credential.expose().to_owned())
+            .map_err(|_| ReviewContextError::Denied)?;
+        let client = self
+            .human_client(source_profile_id)?
+            .with_bearer_token(token);
+        let binding = self.read_binding(&client, source_profile_id, true).await?;
+        Ok(DisplayReader { client, binding })
+    }
+
+    async fn open_delegated_display(
+        &self,
+        source_profile_id: &str,
+        credential: EphemeralCredential<'_>,
+        credential_context: &DelegatedCredentialContext,
+    ) -> Result<DisplayReader, ReviewContextError> {
+        let exchange = self
+            .delegated_display_exchange
+            .as_ref()
+            .ok_or(ReviewContextError::Denied)?;
+        let token = exchange.bearer(credential, credential_context).await?;
+        let client = self.client.with_bearer_token(token);
+        let binding = self.read_binding(&client, source_profile_id, true).await?;
+        Ok(DisplayReader { client, binding })
+    }
+
+    /// The answer to a batch that needs no source read.
+    fn refuse_batch(
         &self,
         identities: &[ReviewContextIdentity],
-        source_profile_id: &str,
-        client: &BaseRegistryClient,
+    ) -> Option<Vec<Result<HumanDisplayObservation, ReviewContextError>>> {
+        let error = if identities.len() > 100 {
+            ReviewContextError::Invalid
+        } else if !identities
+            .iter()
+            .any(|identity| self.validate_identity(identity).is_ok())
+        {
+            ReviewContextError::ContractChanged
+        } else {
+            return None;
+        };
+        Some(vec![Err(error); identities.len()])
+    }
+
+    async fn read_displays(
+        &self,
+        identities: &[ReviewContextIdentity],
+        reader: Result<&DisplayReader, ReviewContextError>,
     ) -> Vec<Result<HumanDisplayObservation, ReviewContextError>> {
         let valid = |identity: &ReviewContextIdentity| self.validate_identity(identity).is_ok();
         let ids = identities
@@ -400,9 +448,10 @@ impl BregContextProvider {
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
             .collect::<Vec<_>>();
-        let documents = match self.read_binding(client, source_profile_id, true).await {
-            Ok(binding) => client
-                .read_proposal_review_context_batch(&binding, &ids)
+        let documents = match reader {
+            Ok(reader) => reader
+                .client
+                .read_proposal_review_context_batch(&reader.binding, &ids)
                 .await
                 .map(|reply| {
                     ids.iter()
@@ -730,27 +779,20 @@ impl ReviewContextProvider for BregContextProvider {
         source_profile_id: &str,
         credential: EphemeralCredential<'_>,
     ) -> Vec<Result<HumanDisplayObservation, ReviewContextError>> {
-        if identities.len() > 100 {
-            return vec![Err(ReviewContextError::Invalid); identities.len()];
+        if let Some(refused) = self.refuse_batch(identities) {
+            return refused;
         }
-        let token = match BearerToken::new(credential.expose().to_owned()) {
-            Ok(token) => token,
-            Err(_) => return vec![Err(ReviewContextError::Denied); identities.len()],
-        };
-        if !identities
-            .iter()
-            .any(|identity| self.validate_identity(identity).is_ok())
-        {
-            return vec![Err(ReviewContextError::ContractChanged); identities.len()];
-        }
-        let client = match self.human_client(source_profile_id) {
-            Ok(client) => client.with_bearer_token(token),
-            Err(error) => return vec![Err(error); identities.len()],
-        };
         // Metadata is current and caller-visible for this invocation only.
         // Every subject still passes its own current disclosure read.
-        self.display_batch_with_client(identities, source_profile_id, &client)
+        let reader = self.open_human_display(source_profile_id, credential).await;
+        self.read_displays(identities, reader.as_ref().map_err(|error| *error))
             .await
+    }
+    fn for_display_page(self: Arc<Self>) -> Option<Arc<dyn ReviewContextProvider>> {
+        Some(Arc::new(BregDisplayPage {
+            provider: self,
+            reader: tokio::sync::OnceCell::new(),
+        }))
     }
     async fn delegated_display(
         &self,
@@ -779,34 +821,16 @@ impl ReviewContextProvider for BregContextProvider {
         credential: EphemeralCredential<'_>,
         credential_context: &DelegatedCredentialContext,
     ) -> Vec<Result<HumanDisplayObservation, ReviewContextError>> {
-        if identities.len() > 100 {
-            return vec![Err(ReviewContextError::Invalid); identities.len()];
+        if let Some(refused) = self.refuse_batch(identities) {
+            return refused;
         }
-        if !identities
-            .iter()
-            .any(|identity| self.validate_identity(identity).is_ok())
-        {
-            return vec![Err(ReviewContextError::ContractChanged); identities.len()];
-        }
-        let Some(exchange) = self.delegated_display_exchange.as_ref() else {
-            return vec![Err(ReviewContextError::Denied); identities.len()];
-        };
-        let token = match exchange.bearer(credential, credential_context).await {
-            Ok(token) => token,
-            Err(error) => return vec![Err(error); identities.len()],
-        };
-        let client = self.client.with_bearer_token(token);
-        self.display_batch_with_client(identities, source_profile_id, &client)
-            .await
-            .into_iter()
-            .map(|result| {
-                result.map(|mut observation| {
-                    observation.answers.clear();
-                    observation.office_unread_messages = None;
-                    observation
-                })
-            })
-            .collect()
+        let reader = self
+            .open_delegated_display(source_profile_id, credential, credential_context)
+            .await;
+        without_human_only_facts(
+            self.read_displays(identities, reader.as_ref().map_err(|error| *error))
+                .await,
+        )
     }
     async fn service_status(
         &self,
@@ -988,6 +1012,146 @@ impl ReviewContextProvider for BregContextProvider {
         observed.check(request)?;
         Ok(observed)
     }
+}
+
+/// The client that carries one caller's bearer, and the metadata it may see.
+struct DisplayReader {
+    client: BaseRegistryClient,
+    binding: BRegProposalReviewBinding,
+}
+
+/// The provider for the groups of one page. The first group reads the
+/// caller-visible metadata and the others share it. Every subject still passes
+/// its own current disclosure read.
+struct BregDisplayPage {
+    provider: Arc<BregContextProvider>,
+    reader: tokio::sync::OnceCell<PageReader>,
+}
+
+struct PageReader {
+    source_profile_id: String,
+    credential: Zeroizing<String>,
+    reader: Result<DisplayReader, ReviewContextError>,
+}
+
+impl PageReader {
+    /// A page serves one caller. Another profile or bearer never reads through
+    /// the client that the first one opened.
+    fn for_caller(
+        &self,
+        source_profile_id: &str,
+        credential: &str,
+    ) -> Result<&DisplayReader, ReviewContextError> {
+        if self.source_profile_id != source_profile_id || self.credential.as_str() != credential {
+            return Err(ReviewContextError::Denied);
+        }
+        self.reader.as_ref().map_err(|error| *error)
+    }
+}
+
+#[async_trait]
+impl ReviewContextProvider for BregDisplayPage {
+    fn provider_id(&self) -> &str {
+        self.provider.provider_id()
+    }
+    fn capabilities(&self) -> &[ReviewContextCapability] {
+        self.provider.capabilities()
+    }
+    async fn human_display(
+        &self,
+        request: HumanDisplayRequest<'_>,
+    ) -> Result<HumanDisplayObservation, ReviewContextError> {
+        self.provider.human_display(request).await
+    }
+    async fn human_display_batch(
+        &self,
+        identities: &[ReviewContextIdentity],
+        source_profile_id: &str,
+        credential: EphemeralCredential<'_>,
+    ) -> Vec<Result<HumanDisplayObservation, ReviewContextError>> {
+        if let Some(refused) = self.provider.refuse_batch(identities) {
+            return refused;
+        }
+        let bearer = credential.expose();
+        let page = self
+            .reader
+            .get_or_init(|| async {
+                PageReader {
+                    source_profile_id: source_profile_id.to_owned(),
+                    credential: Zeroizing::new(bearer.to_owned()),
+                    reader: self
+                        .provider
+                        .open_human_display(source_profile_id, EphemeralCredential::new(bearer))
+                        .await,
+                }
+            })
+            .await;
+        self.provider
+            .read_displays(identities, page.for_caller(source_profile_id, bearer))
+            .await
+    }
+    async fn delegated_display(
+        &self,
+        request: DelegatedDisplayRequest<'_>,
+    ) -> Result<HumanDisplayObservation, ReviewContextError> {
+        self.provider.delegated_display(request).await
+    }
+    async fn delegated_display_batch(
+        &self,
+        identities: &[ReviewContextIdentity],
+        source_profile_id: &str,
+        credential: EphemeralCredential<'_>,
+        credential_context: &DelegatedCredentialContext,
+    ) -> Vec<Result<HumanDisplayObservation, ReviewContextError>> {
+        if let Some(refused) = self.provider.refuse_batch(identities) {
+            return refused;
+        }
+        let bearer = credential.expose();
+        let page = self
+            .reader
+            .get_or_init(|| async {
+                PageReader {
+                    source_profile_id: source_profile_id.to_owned(),
+                    credential: Zeroizing::new(bearer.to_owned()),
+                    reader: self
+                        .provider
+                        .open_delegated_display(
+                            source_profile_id,
+                            EphemeralCredential::new(bearer),
+                            credential_context,
+                        )
+                        .await,
+                }
+            })
+            .await;
+        without_human_only_facts(
+            self.provider
+                .read_displays(identities, page.for_caller(source_profile_id, bearer))
+                .await,
+        )
+    }
+    async fn service_status(
+        &self,
+        identity: &ReviewContextIdentity,
+    ) -> Result<ServiceStatusObservation, ReviewContextError> {
+        self.provider.service_status(identity).await
+    }
+}
+
+/// A delegated reader receives neither applicant answers nor thread state.
+fn without_human_only_facts(
+    displays: Vec<Result<HumanDisplayObservation, ReviewContextError>>,
+) -> Vec<Result<HumanDisplayObservation, ReviewContextError>> {
+    displays
+        .into_iter()
+        .map(|display| {
+            display.map(|mut observation| {
+                observation.answers.clear();
+                observation.office_unread_messages = None;
+                observation
+            })
+        })
+        .collect()
 }
 
 fn collect_definition_references(

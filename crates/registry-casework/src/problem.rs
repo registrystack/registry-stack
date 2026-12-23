@@ -54,6 +54,7 @@ pub enum ProblemCode {
     ReviewTaskNotHeld,
     RuntimeFailure,
     ServiceUnavailable,
+    SourceUnavailable,
     SourceVersionMismatch,
     SourceVersionUnavailable,
     SourceAuthorizationRequired,
@@ -115,6 +116,7 @@ impl ProblemCode {
         Self::SourceProfileNotApplicable,
         Self::SourceProfileRequired,
         Self::SourceBadGateway,
+        Self::SourceUnavailable,
         Self::SourceVersionMismatch,
         Self::SourceVersionUnavailable,
     ];
@@ -164,6 +166,7 @@ impl ProblemCode {
             Self::ReviewTaskNotHeld => "review.task-not-held",
             Self::RuntimeFailure => RUNTIME_FAILURE_PROBLEM,
             Self::ServiceUnavailable => SERVICE_UNAVAILABLE_PROBLEM,
+            Self::SourceUnavailable => "source.unavailable",
             Self::SourceVersionMismatch => "source.version-mismatch",
             Self::SourceVersionUnavailable => "source.version-unavailable",
             Self::SourceAuthorizationRequired => SOURCE_AUTHORIZATION_REQUIRED_PROBLEM,
@@ -220,6 +223,7 @@ impl ProblemCode {
             Self::ReviewTaskNotHeld => "Review task not held",
             Self::RuntimeFailure => "Casework runtime failure",
             Self::ServiceUnavailable => "Casework service unavailable",
+            Self::SourceUnavailable => "Source unavailable",
             Self::SourceVersionMismatch => "Source version mismatch",
             Self::SourceVersionUnavailable => "Source version unavailable",
             Self::SourceAuthorizationRequired => "Source authorization required",
@@ -310,6 +314,9 @@ Self::RuntimeFailure=>"Casework could not complete the request.",
 Self::ServiceUnavailable=>{
                 "Casework storage is unavailable. Try again after the service recovers."
             },
+Self::SourceUnavailable=>{
+                "The source could not complete the checks for this request in time. Stored cases are not affected. Try again."
+            },
 Self::SourceVersionMismatch=>"Casework cannot read the metadata of this source, which runs another version. Deploy Registry Stack versions that share the review contract.",
 Self::SourceVersionUnavailable=>"Casework cannot read the metadata of this source, which reports no version. Deploy Registry Stack versions that share the review contract.",
 Self::SourceAuthorizationRequired=>{
@@ -325,7 +332,7 @@ Self::SourceProfileRequired=>{
                 "Send the Registry-Source-Profile header to select the source profile for this request."
             },
 Self::ReviewPolicyMismatch=>"The expected review policy binding does not match the active policy.",
-Self::ReviewQueryTooBroad=>"Narrow the queue or exact subject query to complete it within the configured read budget.",
+Self::ReviewQueryTooBroad=>"Casework cannot check every case this request needs within its limits. Choose a queue or an exact subject. To see all cases, list them by due date or subject and leave out the reference.",
 }
     }
     pub fn status(self) -> StatusCode {
@@ -374,6 +381,7 @@ Self::ReviewQueryTooBroad=>"Narrow the queue or exact subject query to complete 
             Self::ReviewTaskNotHeld => 409,
             Self::RuntimeFailure => 500,
             Self::ServiceUnavailable => 503,
+            Self::SourceUnavailable => 503,
             Self::SourceVersionMismatch => 502,
             Self::SourceVersionUnavailable => 502,
             Self::SourceAuthorizationRequired => 401,
@@ -451,6 +459,7 @@ const READ: &[ProblemCode] = &[
     ProblemCode::ReviewResultExpired,
     ProblemCode::CursorInvalid,
     ProblemCode::CursorExpired,
+    ProblemCode::SourceUnavailable,
     ProblemCode::SourceVersionMismatch,
     ProblemCode::SourceVersionUnavailable,
     ProblemCode::SourceBadGateway,
@@ -476,6 +485,7 @@ const SERVICE_READ: &[ProblemCode] = &[
     ProblemCode::ReviewResultExpired,
     ProblemCode::CursorInvalid,
     ProblemCode::CursorExpired,
+    ProblemCode::SourceUnavailable,
     ProblemCode::SourceVersionMismatch,
     ProblemCode::SourceVersionUnavailable,
     ProblemCode::SourceBadGateway,
@@ -507,6 +517,7 @@ const MUTATION: &[ProblemCode] = &[
     ProblemCode::ReviewSubmissionConflict,
     ProblemCode::ReviewResultExpired,
     ProblemCode::ReviewPolicyMismatch,
+    ProblemCode::SourceUnavailable,
     ProblemCode::SourceVersionMismatch,
     ProblemCode::SourceVersionUnavailable,
     ProblemCode::SourceBadGateway,
@@ -546,6 +557,7 @@ const DECISION: &[ProblemCode] = &[
     ProblemCode::ReviewSubmissionConflict,
     ProblemCode::ReviewResultExpired,
     ProblemCode::ReviewPolicyMismatch,
+    ProblemCode::SourceUnavailable,
     ProblemCode::SourceVersionMismatch,
     ProblemCode::SourceVersionUnavailable,
     ProblemCode::SourceBadGateway,
@@ -583,6 +595,7 @@ const SERVICE_MUTATION: &[ProblemCode] = &[
     ProblemCode::ReviewSubmissionConflict,
     ProblemCode::ReviewResultExpired,
     ProblemCode::ReviewPolicyMismatch,
+    ProblemCode::SourceUnavailable,
     ProblemCode::SourceVersionMismatch,
     ProblemCode::SourceVersionUnavailable,
     ProblemCode::SourceBadGateway,
@@ -636,6 +649,7 @@ const ASK_COMMAND: &[ProblemCode] = &[
     ProblemCode::ReviewAskFormUnknown,
     ProblemCode::ReviewAskProducerUnsupported,
     ProblemCode::ReviewAskTaskInactive,
+    ProblemCode::SourceUnavailable,
     ProblemCode::SourceVersionMismatch,
     ProblemCode::SourceVersionUnavailable,
     ProblemCode::SourceBadGateway,

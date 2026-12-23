@@ -453,6 +453,13 @@ impl ReviewContextProvider for VerifiedSourceProvider {
             )
             .await
     }
+    fn for_display_page(self: Arc<Self>) -> Option<Arc<dyn ReviewContextProvider>> {
+        Some(Arc::new(Self {
+            inner: Arc::clone(&self.inner).for_display_page()?,
+            token: Arc::clone(&self.token),
+            profile: self.profile.clone(),
+        }))
+    }
     async fn service_status(
         &self,
         identity: &ReviewContextIdentity,

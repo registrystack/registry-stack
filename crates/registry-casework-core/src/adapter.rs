@@ -243,6 +243,15 @@ pub trait ReviewContextProvider: Send + Sync {
         }
         results
     }
+    /// A provider for the display batches of one page and one caller. It may
+    /// read caller-visible metadata once and share it between those batches. It
+    /// still reads every subject, and it ends with the page. The default leaves
+    /// each batch independent.
+    fn for_display_page(
+        self: std::sync::Arc<Self>,
+    ) -> Option<std::sync::Arc<dyn ReviewContextProvider>> {
+        None
+    }
     /// A delegated staff projection. The shared observation type describes
     /// source data, not human approval or which credential authorized it.
     /// Providers opt in explicitly and acquire

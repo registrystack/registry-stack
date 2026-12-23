@@ -97,6 +97,7 @@ pub enum CaseworkProblemCode {
     SourceAuthorizationRequired,
     SourceProfileNotApplicable,
     SourceProfileRequired,
+    SourceUnavailable,
     SourceVersionMismatch,
     SourceVersionUnavailable,
     SourceBadGateway,
@@ -109,7 +110,7 @@ impl CaseworkProblemCode {
     ///
     /// `Unknown` is absent: it carries whatever a newer Casework service
     /// answered, so it names no registered code.
-    pub const ALL: [Self; 52] = [
+    pub const ALL: [Self; 53] = [
         Self::AbsenceCoverCycle,
         Self::AbsenceInvalidPeriod,
         Self::AbsenceOverlap,
@@ -160,6 +161,7 @@ impl CaseworkProblemCode {
         Self::SourceProfileNotApplicable,
         Self::SourceProfileRequired,
         Self::SourceBadGateway,
+        Self::SourceUnavailable,
         Self::SourceVersionMismatch,
         Self::SourceVersionUnavailable,
     ];
@@ -216,6 +218,7 @@ impl CaseworkProblemCode {
             Self::SourceAuthorizationRequired => SOURCE_AUTHORIZATION_REQUIRED_PROBLEM,
             Self::SourceProfileNotApplicable => SOURCE_PROFILE_NOT_APPLICABLE_PROBLEM,
             Self::SourceProfileRequired => SOURCE_PROFILE_REQUIRED_PROBLEM,
+            Self::SourceUnavailable => "source.unavailable",
             Self::SourceVersionMismatch => "source.version-mismatch",
             Self::SourceVersionUnavailable => "source.version-unavailable",
             Self::SourceBadGateway => SOURCE_BAD_GATEWAY_PROBLEM,
@@ -274,6 +277,7 @@ impl CaseworkProblemCode {
             SOURCE_AUTHORIZATION_REQUIRED_PROBLEM => Self::SourceAuthorizationRequired,
             SOURCE_PROFILE_NOT_APPLICABLE_PROBLEM => Self::SourceProfileNotApplicable,
             SOURCE_PROFILE_REQUIRED_PROBLEM => Self::SourceProfileRequired,
+            "source.unavailable" => Self::SourceUnavailable,
             "source.version-mismatch" => Self::SourceVersionMismatch,
             "source.version-unavailable" => Self::SourceVersionUnavailable,
             SOURCE_BAD_GATEWAY_PROBLEM => Self::SourceBadGateway,
@@ -359,6 +363,7 @@ impl CaseworkProblemCode {
             | Self::ReviewInitiatorRequired => 422,
             Self::ReviewQueryTooBroad => 422,
             Self::PreconditionRequired => 428,
+            Self::SourceUnavailable => 503,
             Self::SourceVersionMismatch => 502,
             Self::SourceVersionUnavailable => 502,
             Self::SourceBadGateway => 502,
@@ -514,7 +519,7 @@ impl CaseworkProblemCode {
                 "Review initiator required",
                 "This review policy excludes the person who submitted the request, so the request must name its initiator.",
             ),
-            Self::ReviewQueryTooBroad => ("Review query too broad", "Narrow the queue or exact subject query to complete it within the configured read budget."),
+            Self::ReviewQueryTooBroad => ("Review query too broad", "Casework cannot check every case this request needs within its limits. Choose a queue or an exact subject. To see all cases, list them by due date or subject and leave out the reference."),
             Self::ReviewPolicyMismatch => ("Review policy mismatch", "The expected review policy binding does not match the active policy."),
             Self::ReviewResultExpired => (
                 "Review result expired",
@@ -547,6 +552,10 @@ impl CaseworkProblemCode {
             Self::SourceProfileRequired => (
                 "Source profile required",
                 "Send the Registry-Source-Profile header to select the source profile for this request.",
+            ),
+            Self::SourceUnavailable => (
+                "Source unavailable",
+                "The source could not complete the checks for this request in time. Stored cases are not affected. Try again.",
             ),
             Self::SourceVersionMismatch => ("Source version mismatch", "Casework cannot read the metadata of this source, which runs another version. Deploy Registry Stack versions that share the review contract."),
             Self::SourceVersionUnavailable => ("Source version unavailable", "Casework cannot read the metadata of this source, which reports no version. Deploy Registry Stack versions that share the review contract."),
@@ -955,6 +964,7 @@ mod tests {
             problem(502, CaseworkProblemCode::SourceBadGateway),
             problem(503, CaseworkProblemCode::ServiceUnavailable),
             problem(503, CaseworkProblemCode::ServiceUnavailable),
+            problem(503, CaseworkProblemCode::SourceUnavailable),
             protocol(502, CaseworkProtocolFailure::Status),
             protocol(201, CaseworkProtocolFailure::Body),
             protocol(200, CaseworkProtocolFailure::TraceContext),
@@ -1004,6 +1014,7 @@ mod tests {
             transport(TransportKind::Exchange),
             problem(500, CaseworkProblemCode::RuntimeFailure),
             problem(503, CaseworkProblemCode::ServiceUnavailable),
+            problem(503, CaseworkProblemCode::SourceUnavailable),
             protocol(500, CaseworkProtocolFailure::Status),
         ];
         for error in &resent {
