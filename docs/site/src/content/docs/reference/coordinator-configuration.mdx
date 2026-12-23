@@ -1175,8 +1175,10 @@ workLists:
 
 - `connection` is the logical name of the Casework connection.
 - `questions.policy` is the ID of a Casework policy with `purpose: answer`. Give each office its own policy, because the policy decides who gets the task.
-- `facts` lists everything the office may see. The owner chooses from this list and can't add to it. Each fact is a required text field of an installed service.
-- To pass on what another office said, use `resultOf` in place of `from`, for example `resultOf: {office: public-places, part: reason}`. `part: answer` is the chosen answer in the owner's words. `part: reason` is the public reason. A private reason never leaves its office.
+- `facts` lists the facts that the owner can show. The owner can show only these. Each fact is a required text field of an installed service.
+  The office also gets the reference and the ID and version of the record, which the service declares. The report lists them in `alsoSent`.
+  The owner's own text can say what the route already tells, such as an earlier answer.
+- To pass on what another office said, use `resultOf` in place of `from`, for example `resultOf: {office: public-places, part: reason}`. `part: answer` is the chosen answer in the owner's words. `part: reason` is the public reason. A private reason never leaves its office. The next office sees the answer without its question, so choose a `label` that fits any question to the first office.
 
 The office answers about one version of one record, so the service must name that record.
 In `service.yaml`, set `subject` on the start, with `source`, `type` and the fields that hold `id` and `version`.

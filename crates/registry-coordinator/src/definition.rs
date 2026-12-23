@@ -2957,8 +2957,9 @@ fn seal_revisions(workflow: &mut Workflow, sources: &BTreeMap<String, String>) -
         if let Some(function) = &operation.service_function {
             identity["serviceFunction"] = serde_json::json!(function);
         }
-        // Only a marked request changes, so every other operation keeps its
-        // existing revision.
+        // Only a marked request carries this member. The files stay the same. A
+        // package with a review request gets a new digest when it is built
+        // again, because the revision covers the whole contract of the request.
         if operation.own_work {
             identity["ownWork"] = serde_json::json!(true);
         }
