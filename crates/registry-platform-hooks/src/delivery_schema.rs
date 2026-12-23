@@ -88,7 +88,8 @@ const DELIVERY_STATEMENTS: &[&str] = &[
                  exponential_backoff_multiplier smallint NOT NULL
                      CHECK (exponential_backoff_multiplier = 2),
                  maximum_attempts smallint NOT NULL
-                     CHECK (maximum_attempts BETWEEN 1 AND 20),
+                     CONSTRAINT registry_webhook_deliveries_maximum_attempts_bounded_v2
+                     CHECK (maximum_attempts BETWEEN 1 AND 100),
                  retry_delays_ms bigint[] NOT NULL
                      CHECK (
                          cardinality(retry_delays_ms) = maximum_attempts - 1
@@ -126,7 +127,9 @@ const DELIVERY_STATEMENTS: &[&str] = &[
                      CONSTRAINT registry_webhook_delivery_state_values CHECK (
                          state IN ('pending', 'leased', 'delivered', 'dead-lettered', 'expired')
                      ),
-                 attempt smallint NOT NULL CHECK (attempt BETWEEN 0 AND 20),
+                 attempt smallint NOT NULL
+                     CONSTRAINT registry_webhook_delivery_state_attempt_bounded_v2
+                     CHECK (attempt BETWEEN 0 AND 100),
                  next_attempt_at timestamptz,
                  attempt_started_at timestamptz,
                  lease_expires_at timestamptz,
@@ -263,6 +266,34 @@ const DELIVERY_STATEMENTS: &[&str] = &[
                  WHERE state = 'leased';",
 ];
 
+// The earlier limits carry the names PostgreSQL gave them. The constraints
+// added here match the ones `DELIVERY_STATEMENTS` creates, so BReg measures the
+// same catalog fingerprint on an upgraded and on a fresh database.
+const WIDEN_ATTEMPT_LIMITS: &str = "DO $widen_attempt_limits$
+     BEGIN
+         IF NOT EXISTS (
+             SELECT 1 FROM pg_catalog.pg_constraint
+             WHERE conrelid = '{schema}.registry_webhook_deliveries'::regclass
+               AND conname = 'registry_webhook_deliveries_maximum_attempts_bounded_v2'
+         ) THEN
+             ALTER TABLE {schema}.registry_webhook_deliveries
+                 DROP CONSTRAINT IF EXISTS registry_webhook_deliveries_maximum_attempts_check,
+                 ADD CONSTRAINT registry_webhook_deliveries_maximum_attempts_bounded_v2
+                     CHECK (maximum_attempts BETWEEN 1 AND 100);
+         END IF;
+         IF NOT EXISTS (
+             SELECT 1 FROM pg_catalog.pg_constraint
+             WHERE conrelid = '{schema}.registry_webhook_delivery_state'::regclass
+               AND conname = 'registry_webhook_delivery_state_attempt_bounded_v2'
+         ) THEN
+             ALTER TABLE {schema}.registry_webhook_delivery_state
+                 DROP CONSTRAINT IF EXISTS registry_webhook_delivery_state_attempt_check,
+                 ADD CONSTRAINT registry_webhook_delivery_state_attempt_bounded_v2
+                     CHECK (attempt BETWEEN 0 AND 100);
+         END IF;
+     END
+     $widen_attempt_limits$;";
+
 // The persistent objects the statements above create, unqualified. The
 // sequence is implicit: PostgreSQL names the one behind an identity column
 // `<table>_<column>_seq`.
@@ -315,6 +346,15 @@ const DELIVERY_INDEXES: &[(&str, &str, &str)] = &[
     ),
 ];
 
+const QUEUE_INDEX: (&str, &str, &str) = (
+    "registry_webhook_delivery_state_queue_idx",
+    "{schema}.registry_webhook_delivery_state",
+    "CREATE INDEX registry_webhook_delivery_state_queue_idx
+         ON {schema}.registry_webhook_delivery_state
+             (compiled_delivery_id, next_attempt_at, event_id)
+         WHERE state = 'pending'",
+);
+
 /// The ordered table creation statements for the delivery schema, without
 /// its indexes. Consumers that manage indexes separately pair this with
 /// [`index_specs`].
@@ -342,13 +382,51 @@ pub fn index_specs(schema: &str) -> Vec<DeliveryIndexSpec> {
     let schema = require_plain_identifier(schema);
     DELIVERY_INDEXES
         .iter()
-        .map(|(name, table, statement)| DeliveryIndexSpec {
-            schema: schema.to_owned(),
-            name: (*name).to_owned(),
-            table: render(schema, table),
-            statement: render(schema, statement),
-        })
+        .map(|declared| index_spec(schema, declared))
         .collect()
+}
+
+fn index_spec(schema: &str, (name, table, statement): &(&str, &str, &str)) -> DeliveryIndexSpec {
+    DeliveryIndexSpec {
+        schema: schema.to_owned(),
+        name: (*name).to_owned(),
+        table: render(schema, table),
+        statement: render(schema, statement),
+    }
+}
+
+/// Raises the attempt limits of a delivery schema installed before they were
+/// [`MAX_DELIVERY_ATTEMPTS`](crate::MAX_DELIVERY_ATTEMPTS), leaving
+/// the catalog a fresh [`install`] creates. It changes nothing when the limits
+/// are already raised.
+///
+/// [`install`] never calls it: `CREATE ... IF NOT EXISTS` keeps an existing
+/// table as it is, and a product whose own attempt limit is lower has no reason
+/// to change its database. The statement joins the caller's transaction, takes
+/// an exclusive lock on both tables, and reads their rows once.
+pub async fn widen_attempt_limits(
+    client: &impl GenericClient,
+    schema: &str,
+) -> Result<(), tokio_postgres::Error> {
+    let schema = require_plain_identifier(schema);
+    client
+        .batch_execute(&render(schema, WIDEN_ATTEMPT_LIMITS))
+        .await
+}
+
+/// The index that lets each destination loop find its own oldest due delivery
+/// without reading those of the others, declared like [`index_specs`].
+///
+/// Neither [`install`] nor [`index_specs`] names it: only a product that runs
+/// [`DeliveryWorker::with_destination_loops`](crate::delivery::DeliveryWorker::with_destination_loops)
+/// needs it.
+///
+/// # Panics
+///
+/// Panics when `schema` is not a plain lowercase SQL identifier of at most 63
+/// bytes.
+pub fn queue_index_spec(schema: &str) -> DeliveryIndexSpec {
+    index_spec(require_plain_identifier(schema), &QUEUE_INDEX)
 }
 
 /// The ordered, complete statement list for the delivery tables: creation
@@ -856,6 +934,210 @@ mod tests {
             .batch_execute(&format!("DROP SCHEMA {schema} CASCADE;"))
             .await
             .expect("drop the test schema");
+    }
+
+    async fn connect() -> tokio_postgres::Client {
+        let url = std::env::var("HOOKS_TEST_DATABASE_URL")
+            .expect("HOOKS_TEST_DATABASE_URL is required for the real PostgreSQL test");
+        let (client, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls)
+            .await
+            .expect("connect to the local PostgreSQL test database");
+        tokio::spawn(async move {
+            let _closed = connection.await;
+        });
+        client
+    }
+
+    // One event whose delivery is captured with `attempts` attempts, a wait of
+    // one hour between them, and is waiting for its last one.
+    async fn capture_waiting_delivery(
+        client: &tokio_postgres::Client,
+        schema: &str,
+        attempts: i16,
+    ) -> Result<(), tokio_postgres::Error> {
+        client
+            .batch_execute(&format!(
+                "BEGIN;
+                 WITH event AS (
+                     INSERT INTO {schema}.registry_outbox
+                         (event_id, event_type, trigger, entity_id, record_reference, record_revision,
+                          package_revision, schema_fingerprint, payload, payload_expires_at)
+                     VALUES (gen_random_uuid(), 'case-created', 'created', 'case',
+                             'record', 1, 'package', 'schema', '\\x7b7d',
+                             transaction_timestamp() + interval '7 days')
+                     RETURNING event_id
+                 ), delivery AS (
+                     INSERT INTO {schema}.registry_webhook_deliveries
+                         (event_id, compiled_delivery_id, handler_kind, logical_destination_id,
+                          destination_binding_digest, package_revision, schema_fingerprint,
+                          data_schema, classification_ceiling, authentication_profile,
+                          delivery_mode, attempt_timeout_ms, initial_backoff_ms,
+                          maximum_backoff_ms, exponential_backoff_multiplier, maximum_attempts,
+                          retry_delays_ms, maximum_payload_bytes, payload_digest,
+                          deployed_attempt_timeout_ms, deployed_maximum_attempts, dead_letter,
+                          operator_replay)
+                     SELECT event_id, 'events.case.case-created.webhook', 'url', 'receiver',
+                            'sha256:' || repeat('0', 64), 'package', 'schema', 'urn:schema',
+                            'internal', 'hmac-sha256-v1', 'after-commit', 1000, 1000, 3600000, 2,
+                            {attempts}, array_fill(3600000::bigint, ARRAY[{attempts} - 1]), 2,
+                            sha256('\\x7b7d'), 1000, {attempts}, 'required', true
+                       FROM event
+                     RETURNING event_id, compiled_delivery_id
+                 )
+                 SELECT 1 FROM delivery;
+                 COMMIT;"
+            ))
+            .await?;
+        client
+            .batch_execute(&format!(
+                "INSERT INTO {schema}.registry_webhook_delivery_state
+                     (event_id, compiled_delivery_id, generation, state, attempt, next_attempt_at)
+                 SELECT event_id, compiled_delivery_id, 1, 'pending', maximum_attempts,
+                        transaction_timestamp()
+                   FROM {schema}.registry_webhook_deliveries
+                  WHERE maximum_attempts = {attempts};"
+            ))
+            .await
+    }
+
+    async fn constraint_definitions(client: &tokio_postgres::Client, schema: &str) -> Vec<String> {
+        client
+            .query(
+                "SELECT format('%s %s %s', con.conrelid::regclass, con.conname,
+                               pg_catalog.pg_get_constraintdef(con.oid))
+                   FROM pg_catalog.pg_constraint con
+                   JOIN pg_catalog.pg_namespace n ON n.oid = con.connamespace
+                  WHERE n.nspname = $1
+                  ORDER BY 1",
+                &[&schema],
+            )
+            .await
+            .expect("read the delivery constraints")
+            .into_iter()
+            .map(|row| row.get(0))
+            .collect()
+    }
+
+    async fn reset(client: &tokio_postgres::Client, schema: &str) {
+        client
+            .batch_execute(&format!(
+                "DROP SCHEMA IF EXISTS {schema} CASCADE; CREATE SCHEMA {schema};"
+            ))
+            .await
+            .expect("reset the test schema");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a local PostgreSQL test database named by HOOKS_TEST_DATABASE_URL"]
+    async fn a_fresh_schema_stores_a_hundred_attempts_and_refuses_one_more() {
+        let client = connect().await;
+        let schema = "hooks_delivery_attempts_test";
+        reset(&client, schema).await;
+        install(&client, schema)
+            .await
+            .expect("install the delivery schema");
+        capture_waiting_delivery(&client, schema, 100)
+            .await
+            .expect("a delivery may wait for its hundredth attempt");
+        let refused = capture_waiting_delivery(&client, schema, 101)
+            .await
+            .expect_err("no delivery is captured with more attempts than the limit");
+        assert_eq!(
+            refused.code(),
+            Some(&tokio_postgres::error::SqlState::CHECK_VIOLATION)
+        );
+        client
+            .batch_execute(&format!("ROLLBACK; DROP SCHEMA {schema} CASCADE;"))
+            .await
+            .expect("drop the test schema");
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a local PostgreSQL test database named by HOOKS_TEST_DATABASE_URL"]
+    async fn an_earlier_schema_keeps_its_limit_until_its_product_widens_it() {
+        let client = connect().await;
+        let fresh = "hooks_delivery_widen_fresh_test";
+        reset(&client, fresh).await;
+        install(&client, fresh)
+            .await
+            .expect("install the delivery schema");
+        let schema = "hooks_delivery_widen_test";
+        reset(&client, schema).await;
+        install(&client, schema)
+            .await
+            .expect("install the delivery schema");
+        // The limits v0.60.0 installed, under the names PostgreSQL gave them.
+        client
+            .batch_execute(&format!(
+                "ALTER TABLE {schema}.registry_webhook_deliveries
+                     DROP CONSTRAINT registry_webhook_deliveries_maximum_attempts_bounded_v2,
+                     ADD CONSTRAINT registry_webhook_deliveries_maximum_attempts_check
+                         CHECK (maximum_attempts BETWEEN 1 AND 20);
+                 ALTER TABLE {schema}.registry_webhook_delivery_state
+                     DROP CONSTRAINT registry_webhook_delivery_state_attempt_bounded_v2,
+                     ADD CONSTRAINT registry_webhook_delivery_state_attempt_check
+                         CHECK (attempt BETWEEN 0 AND 20);"
+            ))
+            .await
+            .expect("restore the earlier limits");
+        capture_waiting_delivery(&client, schema, 20)
+            .await
+            .expect("the earlier schema holds a waiting delivery");
+
+        // Document Store and Scheduling install again over an existing
+        // database, which must not change it.
+        let earlier = installed_catalog(&client, schema).await;
+        install(&client, schema)
+            .await
+            .expect("install runs again over the earlier schema");
+        assert_eq!(installed_catalog(&client, schema).await, earlier);
+
+        widen_attempt_limits(&client, schema)
+            .await
+            .expect("widen the earlier limits under a waiting delivery");
+        let widened = installed_catalog(&client, schema).await;
+        assert_eq!(
+            constraint_definitions(&client, schema).await,
+            constraint_definitions(&client, fresh)
+                .await
+                .into_iter()
+                .map(|definition| definition.replace(fresh, schema))
+                .collect::<Vec<_>>(),
+            "a widened database is indistinguishable from a fresh one"
+        );
+        capture_waiting_delivery(&client, schema, 100)
+            .await
+            .expect("the widened schema holds a hundred attempts");
+
+        widen_attempt_limits(&client, schema)
+            .await
+            .expect("widening again is accepted");
+        assert_eq!(installed_catalog(&client, schema).await, widened);
+
+        let queue_index = || async {
+            client
+                .query_one(
+                    "SELECT to_regclass($1) IS NOT NULL",
+                    &[&format!(
+                        "{schema}.registry_webhook_delivery_state_queue_idx"
+                    )],
+                )
+                .await
+                .expect("look for the queue index")
+                .get::<_, bool>(0)
+        };
+        assert!(!queue_index().await, "only a product that asks gets it");
+        client
+            .batch_execute(&queue_index_spec(schema).statement)
+            .await
+            .expect("the queue index is added");
+        assert!(queue_index().await);
+        client
+            .batch_execute(&format!(
+                "DROP SCHEMA {schema} CASCADE; DROP SCHEMA {fresh} CASCADE;"
+            ))
+            .await
+            .expect("drop the test schemas");
     }
 
     // The dead-letter reason column and its constraint, as the catalog

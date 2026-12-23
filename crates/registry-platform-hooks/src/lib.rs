@@ -87,5 +87,5 @@ pub use receiver::{
 };
 #[cfg(feature = "receiver")]
 pub use registry_platform_crypto::delivery_signature::{DeliveryKey, DeliveryKeys};
-pub use retry::exponential_retry_delays_ms;
+pub use retry::{exponential_retry_delays_ms, MAX_DELIVERY_ATTEMPTS};
 pub use validate::{validate_hooks, HookValidationError};

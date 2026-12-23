@@ -17,6 +17,7 @@ default = []
 schema = ["dep:schemars"]
 postgres = [
     "dep:async-trait",
+    "dep:futures",
     "dep:registry-platform-activation",
     "dep:registry-platform-audit",
     "dep:registry-platform-config",
@@ -36,6 +37,7 @@ rhai = ["dep:registry-platform-script", "dep:rhai"]
 
 [dependencies]
 async-trait = { workspace = true, optional = true }
+futures = { workspace = true, optional = true }
 registry-platform-activation = { workspace = true, optional = true }
 registry-platform-audit = { workspace = true, optional = true }
 registry-platform-canonical-json.workspace = true

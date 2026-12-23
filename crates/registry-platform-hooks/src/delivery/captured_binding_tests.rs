@@ -453,6 +453,53 @@ async fn a_changed_recipient_blocks_its_own_deliveries_and_no_others() {
 
 #[tokio::test]
 #[ignore = "requires a local PostgreSQL test database named by HOOKS_TEST_DATABASE_URL"]
+async fn a_blocked_delivery_does_not_hide_the_next_one_of_its_hook_from_a_destination_loop() {
+    // The loop of the hook's own destination, then the one for the other hooks.
+    for own_loop in [DELIVERY_ID, "events.permit.other.webhook"] {
+        let old = Receiver::start();
+        let new = Receiver::start();
+        let before = Written::new(&old);
+        let mut moved = before.clone();
+        moved.url = new.url.clone();
+        let captured = activate(&[("events", before)]);
+        let active = activate(&[("events", moved)]);
+
+        let mut retained = Retained::install("hooks_blocked_head_test").await;
+        retained
+            .client
+            .batch_execute(&delivery_schema::queue_index_spec(retained.schema).statement)
+            .await
+            .expect("add the queue index");
+        // The blocked delivery was captured first, so it heads the queue.
+        let blocked = retained.capture("events", &captured).await;
+        let next = retained.capture("events", &active).await;
+
+        let (stop, stopped) = tokio::sync::watch::channel(false);
+        let worker = tokio::spawn(
+            DeliveryWorker::new(retained.start(&active))
+                .with_destination_loops(&[vec![own_loop.to_owned()]], &[])
+                .run(stopped),
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while retained.state(next).await.0 != "delivered" && std::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        stop.send(true).expect("stop the worker");
+        worker.await.expect("the worker stops");
+
+        assert_eq!(retained.state(next).await.0, "delivered", "{own_loop}");
+        assert_eq!(new.count(), 1, "{own_loop}");
+        assert_eq!(
+            retained.state(blocked).await,
+            ("pending".to_owned(), 0, 1),
+            "{own_loop}: the blocked delivery keeps every attempt"
+        );
+        assert_eq!(old.count(), 0, "{own_loop}");
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires a local PostgreSQL test database named by HOOKS_TEST_DATABASE_URL"]
 async fn a_recipient_changed_between_the_claim_and_the_send_receives_nothing() {
     let old = Receiver::start();
     let new = Receiver::start();
