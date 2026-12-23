@@ -12,13 +12,14 @@ pub(crate) use examples::owner_pointer;
 mod exchange;
 mod joins;
 mod located;
+mod own;
 mod rehearsal;
 pub(super) mod share;
 pub(super) mod titles;
 use super::super::procedure::{seconds, Timeout};
 use super::{
     packs::{Installation, Release},
-    question::{Purpose, CHANGES_REQUESTED_EXIT},
+    question::{OwnQuestion, Purpose, CHANGES_REQUESTED_EXIT},
     record_read::NEXT_EXIT,
     suppliers::Facts,
     valid_line, Fact, InstalledOffer, Mode, Start, PENDING_EXIT,
@@ -226,7 +227,13 @@ impl Duty {
 #[serde(deny_unknown_fields)]
 struct Placement {
     id: String,
+    /// The installed activity. An owner's question uses the identifier of its
+    /// step here, and leaves it out of every saved copy.
+    #[serde(default, skip_serializing_if = "own::has_no_service")]
     offer: String,
+    /// A question in the owner's own words, in place of an installed activity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ask: Option<OwnQuestion>,
     /// The owner's own name. Its only saved copy is the task in the diagram.
     #[serde(skip_serializing_if = "Option::is_none")]
     label: Option<DisplayText>,
@@ -305,11 +312,10 @@ fn alternative(
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct SourceChoice {
-    /// The pack that supplies the information, when it is not the activity's own.
-    // The published schema leaves this out while no installed activity can
-    // take information from another pack.
+    /// The pack that supplies the information, when it is not the activity's
+    /// own. A question of the owner has no pack and always names it. The answer
+    /// of an office has the identifier of that office after an at sign.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "schema", schemars(skip))]
     pack: Option<String>,
     /// Required information supplied as one record to this activity.
     role: LocalId,
@@ -367,6 +373,7 @@ fn resume(
     files: &Files,
     base: Option<&checked::Base>,
     installation: &Installation,
+    starts: &Starts,
     offers: &Offers,
 ) -> Result<Choices> {
     let path = "draft/workflow.yaml";
@@ -391,7 +398,8 @@ fn resume(
     }
     let diagram = &files["procedure.bpmn"];
     let mut choices = decode_choices(&doc, diagram)?;
-    diagram::name(&mut choices, diagram, offers)?;
+    diagram::name(&mut choices, diagram)?;
+    own::settle(&mut choices, installation, starts, offers)?;
     Ok(choices)
 }
 
@@ -407,7 +415,8 @@ fn decode_choices(doc: &Document, diagram: &str) -> Result<Choices> {
     #[serde(remote = "Self", rename_all = "kebab-case", deny_unknown_fields)]
     enum Binding {
         Call {
-            offer: String,
+            offer: Option<String>,
+            ask: Option<Box<OwnQuestion>>,
             #[serde(rename = "copiedFrom")]
             copied_from: Option<Origin>,
             provider: Option<String>,
@@ -620,6 +629,7 @@ fn decode_choices(doc: &Document, diagram: &str) -> Result<Choices> {
         match workflow.bindings.remove(id).ok_or_else(invalid)? {
             Binding::Call {
                 offer,
+                ask,
                 copied_from,
                 provider,
                 office,
@@ -640,7 +650,8 @@ fn decode_choices(doc: &Document, diagram: &str) -> Result<Choices> {
                 rule,
                 sources,
                 id: id.to_owned(),
-                offer,
+                offer: offer.unwrap_or_default(),
+                ask: ask.map(|question| *question),
                 from: from.to_owned(),
                 exit: exit.to_owned(),
                 wait_seconds: waits.remove(id),
@@ -1045,6 +1056,7 @@ fn calculate(
             from,
             exit,
             offer,
+            ask: question,
             copied_from,
             provider,
             office,
@@ -1166,12 +1178,15 @@ fn calculate(
             available.join(facts);
         }
         routes.enter(id, incoming.iter().map(|(_, route, _)| *route).collect());
-        if let Some(output) = work.supplies() {
-            producers.insert(id.as_str(), (alias, output));
+        if !work.supplies().is_empty() {
+            producers.insert(id.as_str(), (alias, *work));
         }
         let roles = installed.facts();
         let mut chosen = BTreeMap::new();
-        workflow["bindings"][id] = json!({"type":"call", "offer":offer});
+        workflow["bindings"][id] = match question {
+            Some(question) => json!({"type":"call", "ask":question}),
+            None => json!({"type":"call", "offer":offer}),
+        };
         if let Some(limit) = limit {
             workflow["bindings"][id]["limit"] = json!(limit);
         }
@@ -1270,12 +1285,19 @@ fn calculate(
                         .values()
                         .any(|(owner, start)| (owner.as_str(), &start.produces) == fact)
                 } else {
-                    producers
-                        .get(source.from.as_str())
-                        .is_some_and(|(owner, output)| {
-                            (owner.as_str(), output.produces) == fact
-                                && prior.get(source.from.as_str()) == Some(&output.on_exit)
-                        })
+                    let from = source.from.as_str();
+                    producers.get(from).is_some_and(|(owner, work)| {
+                        let outputs = work.supplies().into_iter();
+                        let mut outputs =
+                            outputs.filter(|output| (owner.as_str(), output.produces) == fact);
+                        if work.own.is_some() {
+                            // Several results of a question supply the same, so
+                            // the routes into this step need not share one.
+                            return outputs.next().is_some()
+                                && available.candidates(fact.0, fact.1).contains(&from);
+                        }
+                        outputs.any(|output| prior.get(from).is_some_and(|exit| output.on(exit)))
+                    })
                 };
                 if !roles.contains(&fact)
                     || !capable
@@ -1506,7 +1528,7 @@ fn calculate(
                     ));
                 }
             }
-            if work.supplies().is_some() {
+            if !work.supplies().is_empty() {
                 outputs.insert(id.as_str(), (installed.output_step(id), *work));
             }
         }
@@ -1708,6 +1730,8 @@ fn calculate(
     let options: Vec<_> = catalogue
         .into_iter()
         .flatten()
+        // An owner's question belongs to its own step and is not installed work.
+        .filter(|(_, offer)| offer.work.own.is_none())
         .map(|(id, offer)| (id, offer, offer.facts()))
         .collect();
     let editing = catalogue.is_some();
@@ -1842,7 +1866,12 @@ fn calculate(
                 // Results that supply nothing new continue in the same way.
                 let supplies = producers
                     .get(from.as_str())
-                    .is_some_and(|(_, output)| output.on_exit == exit);
+                    .map(|(_, work)| work.supplies())
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|output| output.on(exit))
+                    .map(|output| output.produces)
+                    .collect::<Vec<_>>();
                 let ((destinations, unavailable), size) = continuations
                     .entry((from, supplies, ending_only, point_guard))
                     .or_insert_with(|| {
@@ -1961,22 +1990,28 @@ pub(super) fn render(
     mode: Mode,
     installation: &Installation,
     starts: &Starts,
-    offers: &Offers,
+    installed: &Offers,
     mut diagnostics: registry_platform_yaml::Report,
     deny_warnings: bool,
     titles: &mut Titles,
 ) -> Result<Value> {
     let project = Release::project(root)?;
-    let (base, initial) = checked::open(&project, installation, starts, offers, titles)?;
+    let (base, initial) = checked::open(&project, installation, starts, installed, titles)?;
     let base = base.as_ref();
     let existing = stored(&project, root, base.is_some())?;
     let mut choices = existing
         .as_ref()
-        .map(|files| resume(files, base, installation, offers))
+        .map(|files| resume(files, base, installation, starts, installed))
         .transpose()?
         .unwrap_or(initial);
     // A saved version keeps its time zone. The next one takes the installed one.
     choices.timezone.clone_from(&installation.timezone);
+    // The owner's questions stand beside the installed work. Each edit of the
+    // choices below can bring other ones.
+    let (edited, revised);
+    let asked = own::services(&mut choices, installation, starts, installed)?;
+    let opened = own::with(installation, installed, &asked);
+    let mut offers = &opened;
     *titles = Titles::of(&choices, offers, installation);
     let destination = (mode == Mode::PlaceActivity)
         .then(|| share::destination(&project))
@@ -2049,9 +2084,14 @@ pub(super) fn render(
         {
             return Err(rehearsal::unguided());
         }
-        for caution in cautions::check(&choices, offers, &preview.disposition_links)
-            .into_iter()
-            .chain(preview.readings.iter().cloned())
+        for caution in cautions::check(
+            &choices,
+            offers,
+            &installation.work_lists,
+            &preview.disposition_links,
+        )
+        .into_iter()
+        .chain(preview.readings.iter().cloned())
         {
             diagnostics.push(caution);
         }
@@ -2149,6 +2189,11 @@ pub(super) fn render(
     if mode == Mode::Plan {
         choices = located::read(located::CHOICES, &project.read_bytes(located::CHOICES)?)?;
         choices.timezone.clone_from(&installation.timezone);
+        *titles = Titles::of(&choices, installed, installation);
+        edited = own::services(&mut choices, installation, starts, installed)
+            .map_err(|error| located::in_choices(&project, &choices, error))?;
+        revised = own::with(installation, installed, &edited);
+        offers = &revised;
         *titles = Titles::of(&choices, offers, installation);
         joins::arrange(&mut choices)
             .map_err(|error| located::in_choices(&project, &choices, error))?;
@@ -2169,10 +2214,15 @@ pub(super) fn render(
         // Do not offer a working copy the same reader would refuse to edit.
         reopen(&preview.files)?;
     }
-    for caution in cautions::check(&choices, offers, &preview.disposition_links)
-        .into_iter()
-        .chain(cautions::long_case(&choices))
-        .chain(preview.readings.iter().cloned())
+    for caution in cautions::check(
+        &choices,
+        offers,
+        &installation.work_lists,
+        &preview.disposition_links,
+    )
+    .into_iter()
+    .chain(cautions::long_case(&choices))
+    .chain(preview.readings.iter().cloned())
     {
         diagnostics.push(caution);
     }

@@ -83,9 +83,10 @@ pub(in crate::authoring::planner::draft) fn restore(
         let installed = offers.get(placement.selected()).ok_or_else(invalid)?;
         let sent = || {
             let input = &bindings[&placement.id]["input"];
-            let supplied =
-                |visit: &str, path: &str| super::supplied_field(choices, offers, visit, path);
-            asked::request(input, &start, &predictions, &supplied)
+            let supplied = |visit: &str, path: &str| {
+                super::supplied(choices, offers, &predictions, visit, path)
+            };
+            asked::request(input, &start, &supplied)
         };
         let mut predicted = if let Some(read) = installed.record() {
             // A repeated reading either brings a new version or runs out of time.

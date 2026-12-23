@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Compile the saved bindings with the same observation rules for examples
 //! and checked projects. The only generated code uses checked identifiers.
-use super::super::question::{Ask, Purpose, CLOSED_EXIT, COMPLETION};
+use super::super::question::{
+    Ask, Own, Purpose, CLOSED_EXIT, COMPLETION, COULD_NOT_DO, DONE, REASON_FIELD, RESULT_FIELD,
+};
 use super::{refusal, InstalledOffer, PENDING_EXIT};
 use crate::{
     authoring::activities::ANSWER_STATUSES, definition::valid_field_name, CoordinatorError, Result,
@@ -440,7 +442,14 @@ impl InstalledOffer<'_> {
         let operation = self.read();
         project["operations"][step] =
             json!({"uses":operation.uses,"connection":operation.connection});
+        if ask.own.is_some() {
+            // The engine supplies the piece of work and the subject's digest.
+            project["operations"][step]["ownWork"] = json!(true);
+        }
         let (kind, result) = match ask.purpose {
+            Purpose::Answer if ask.own.is_some() => {
+                ("ask-for-answer", own_answer(ask, project, functions, step)?)
+            }
             Purpose::Answer => (
                 "ask-for-answer",
                 self.answer(ask, &mapping, project, functions, step)?,
@@ -515,6 +524,49 @@ impl InstalledOffer<'_> {
     }
 }
 
+// An office may move to a later version of its general policy while a request is
+// open, so only the name of the policy is fixed. An outcome or an answer that the
+// procedure does not know fails this check, and the case is held.
+fn own_answer(ask: &Ask, project: &mut Value, functions: &mut String, step: &str) -> Result<Value> {
+    let own = ask.own.ok_or_else(incomplete)?;
+    let policies = ask.offices.values().map(|office| office.policy()[0]);
+    let name = format!("answer-{step}");
+    let entrypoint = name.replace('-', "_");
+    let answers = own.answers().collect::<Vec<_>>();
+    let answer = json!({"type":"object","required":["status","policy"],"properties":{
+        "status":{"type":"string","enum":ANSWER_STATUSES},
+        "policy":{"type":"object","required":["id"],"properties":{
+            "id":{"type":"string","enum":policies.collect::<Vec<_>>()}}},
+        "outcome":{"type":"string","enum":[DONE, COULD_NOT_DO]}},
+        "allOf":[
+            {"if":{"properties":{"status":{"const":"answered"}}},
+                "then":{"required":["outcome"]}},
+            {"if":{"required":["outcome"],"properties":{"outcome":{"const":DONE}}},
+                "then":{"required":["result"],"properties":{"result":{"type":"object",
+                    "required":[RESULT_FIELD],"properties":{
+                        (RESULT_FIELD):{"type":"string","enum":answers}}}}}}]});
+    for output in own.supplies() {
+        project["workflow"]["activities"][step]["outputs"][output.produces.as_str()] =
+            json!({"onExit":output.on_exits});
+    }
+    let results = ask.results().chain([CLOSED_EXIT]).collect::<Vec<_>>();
+    project["transforms"][&name] = json!({"runtime":"rhai","source":"functions.rhai",
+        "entrypoint":entrypoint,"inputs":{"answer":answer},
+        "output":{"type":"string","enum":results}});
+    write!(
+        functions,
+        r#"fn {entrypoint}(args) {{
+    if args.answer.status != "answered" {{ return "{CLOSED_EXIT}"; }}
+    if args.answer.outcome == "{COULD_NOT_DO}" {{ return "{COULD_NOT_DO}"; }}
+    args.answer.result.{RESULT_FIELD}
+}}
+"#
+    )
+    .unwrap();
+    Ok(json!({"type":"transform","transform":name,
+        "inputs":{"answer":{"type":"step","step":format!("wait-{step}")}}}))
+}
+
 // Pass on the recorded status. Its closed list leaves out an answer, and any
 // status the policies do not declare, so such a result cannot take a route.
 fn decision(ask: &Ask, project: &mut Value, functions: &mut String, step: &str) -> Result<Value> {
@@ -531,16 +583,23 @@ fn decision(ask: &Ask, project: &mut Value, functions: &mut String, step: &str) 
 
 /// Name of the literal members of a request in the function that completes it.
 const FIXED: &str = "request";
+/// Name of the owner's words for the answers of earlier questions.
+const WORDS: &str = "words";
 
 // A register leaves the values of a record open. The step that uses a record
 // checks every declared fact against its role first, including facts it does
 // not send, so nothing leaves on the strength of an unexpected value. Literal
 // members, such as the pinned policy, stay readable in the workflow.
+//
+// A step that passes on an earlier answer needs the same function. It sends the
+// owner's words in place of the identifier, and leaves out a public reason that
+// the office did not give.
 pub(super) fn check_facts(
     project: &mut Value,
     functions: &mut String,
     step: &str,
     records: &BTreeMap<&str, &InstalledOffer>,
+    answers: &BTreeMap<&str, &Own>,
     distinct_from: &[(String, String)],
 ) -> Result<()> {
     let name = format!("request-{step}");
@@ -554,6 +613,7 @@ pub(super) fn check_facts(
         values[argument(id)] = json!({"type":"step","step":id});
     }
     let mut code = String::new();
+    let mut words = json!({});
     for (current, prior) in distinct_from {
         let prior_arg = format!("prior_{}", argument(prior));
         inputs[&prior_arg] = json!({"type":"string"});
@@ -588,6 +648,28 @@ pub(super) fn check_facts(
             };
         }
         let path = member["path"].as_str().ok_or_else(incomplete)?;
+        if let Some((visit, own)) = source
+            .strip_prefix("wait-")
+            .and_then(|visit| answers.get_key_value(visit))
+        {
+            if path == Own::supplied_path(REASON_FIELD) {
+                writeln!(
+                    code,
+                    r#"    if "{REASON_FIELD}" in args.{key} {{ {FIXED}{place} = args.{key}["{REASON_FIELD}"]; }}"#
+                )
+                .unwrap();
+                return Ok(());
+            }
+            for answer in own.answers() {
+                words[*visit][answer] = json!(own.words(answer));
+            }
+            writeln!(
+                code,
+                r#"    {FIXED}{place} = args.{WORDS}["{visit}"][args.{key}["{RESULT_FIELD}"]["{RESULT_FIELD}"]];"#
+            )
+            .unwrap();
+            return Ok(());
+        }
         write!(code, "    {FIXED}{place} = args.{key}").unwrap();
         for part in path.split('/').skip(1) {
             if !valid_field_name(part) {
@@ -600,10 +682,17 @@ pub(super) fn check_facts(
     })?;
     inputs[FIXED] = json!({"const":fixed});
     values[FIXED] = json!({"type":"literal","value":fixed});
+    let quotes = words.as_object().is_some_and(|words| !words.is_empty());
+    if quotes {
+        inputs[WORDS] = json!({"const":words});
+        values[WORDS] = json!({"type":"literal","value":words});
+    }
     if inputs.as_object().is_none_or(|inputs| inputs.len() > 16) {
-        return Err(refusal(
-            "An activity that uses a record can take information from at most 15 sources.",
-        ));
+        return Err(refusal(if quotes {
+            "An activity that passes on an earlier answer can take information from at most 14 sources."
+        } else {
+            "An activity that uses a record can take information from at most 15 sources."
+        }));
     }
     let operation = &project["workflow"]["bindings"][step]["operation"];
     project["transforms"][&name] = json!({"runtime":"rhai","source":"functions.rhai",

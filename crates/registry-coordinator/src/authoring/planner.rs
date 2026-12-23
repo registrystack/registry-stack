@@ -39,6 +39,7 @@ pub(super) fn valid_line(text: &DisplayText) -> bool {
 /// A type and the installed pack that declares it. Two packs can use one name.
 type Fact<'a> = (&'a str, &'a LocalId);
 
+#[derive(Clone)]
 struct InstalledOffer<'a> {
     alias: &'a String,
     id: &'a LocalId,
@@ -48,6 +49,9 @@ struct InstalledOffer<'a> {
     /// The fact that fills each slot. A pack activity takes only its own pack's.
     inputs: BTreeMap<&'a LocalId, Fact<'a>>,
     services: &'a BTreeMap<String, CoordinatorService>,
+    /// The offices that answer questions of this procedure's owner. Only a
+    /// step that the owner wrote can take a fact from one of their answers.
+    asked: Option<&'a BTreeMap<String, CoordinatorService>>,
 }
 
 impl<'a> InstalledOffer<'a> {
@@ -60,6 +64,7 @@ impl<'a> InstalledOffer<'a> {
     fn contract(&self, (pack, role): Fact) -> Result<&'a Value> {
         self.services
             .get(pack)
+            .or_else(|| self.asked?.get(pack))
             .ok_or_else(|| invalid("Install the service that supplies this input."))?
             .role(role)
     }
@@ -283,36 +288,54 @@ struct Offer {
     /// An institutional service function that orders work from named inputs or
     /// follows a reviewed disposition.
     function: Option<service_function::ServiceFunction>,
+    /// A question that the owner of the procedure wrote. No service has one.
+    #[serde(skip)]
+    own: Option<question::Own>,
 }
 
-/// The role an activity supplies to later work, and the exit it takes to do so.
+/// A role that an activity supplies to later work, and the exits that do so.
 struct Supply<'a> {
-    on_exit: &'a str,
+    on_exits: Vec<&'a str>,
     produces: &'a LocalId,
 }
 
+impl Supply<'_> {
+    fn on(&self, exit: &str) -> bool {
+        self.on_exits.contains(&exit)
+    }
+}
+
 impl Offer {
-    fn supplies(&self) -> Option<Supply<'_>> {
-        if let Some(read) = &self.record {
-            return Some(Supply {
-                on_exit: record_read::NEXT_EXIT,
-                produces: &read.produces,
-            });
+    /// Everything this activity supplies. The activity of a service supplies
+    /// at most one role on one exit. An owner's question supplies its answer
+    /// and its reason, each after every result that has one.
+    fn supplies(&self) -> Vec<Supply<'_>> {
+        if let Some(own) = &self.own {
+            return own.supplies();
         }
-        if let Some(receipt) = self.function.as_ref().and_then(|func| func.receipt()) {
-            return Some(Supply {
-                on_exit: record_read::NEXT_EXIT,
-                produces: receipt,
-            });
+        let next = |produces| Supply {
+            on_exits: vec![record_read::NEXT_EXIT],
+            produces,
+        };
+        let read = self.record.as_ref().map(|read| &read.produces);
+        let receipt = self.function.as_ref().and_then(|func| func.receipt());
+        if let Some(produces) = read.or(receipt) {
+            return vec![next(produces)];
         }
-        self.expose.as_ref().map(|expose| Supply {
-            on_exit: expose.on_exit.as_str(),
-            produces: &expose.produces,
-        })
+        let exposed = self.expose.iter();
+        exposed
+            .map(|expose| Supply {
+                on_exits: vec![expose.on_exit.as_str()],
+                produces: &expose.produces,
+            })
+            .collect()
     }
 
     /// Where the output of this activity holds a field of the role it supplies.
     fn supplied_path(&self, field: &str) -> String {
+        if self.own.is_some() {
+            return question::Own::supplied_path(field);
+        }
         match (&self.record, &self.expose) {
             (Some(read), _) => read.path(field).to_owned(),
             (None, Some(expose)) => format!("{}/{field}", expose.path.0),
@@ -993,6 +1016,7 @@ fn checked_offers(
                         .map(|(slot, role)| (slot, (alias.as_str(), role)))
                         .collect(),
                     services,
+                    asked: None,
                 },
             );
         }

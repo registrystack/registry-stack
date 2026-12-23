@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! An owner writes a question for an installed office. The installation says
 //! which offices answer questions, under which policy, and what they may see.
-use super::{officer_decision::read_yaml, run, words};
+use super::{
+    cautions::cautions, officer_decision::read_yaml, plan, run, save, words, workflow_file,
+};
 use registry_platform_config::sha256_uri;
 use serde_json::{json, Value};
 use std::{fs, path::Path};
@@ -217,4 +219,662 @@ fn a_start_names_the_record_and_the_version_it_is_about() {
         assert_eq!(finding["path"], *path, "{report}");
         assert!(words(finding).contains(says), "{report}");
     }
+}
+
+const DIGEST: &str = "sha256:0000000000000000000000000000000000000000000000000000000000000001";
+
+fn ending(id: &str, from: &str, exit: &str, label: &str, meaning: &str) -> Value {
+    json!({"id":id,"from":from,"exit":exit,"label":label,"meaning":meaning,
+        "followUp":{"office":"permits","work":"Tell the applicant."}})
+}
+
+/// One office says whether the place is free, then another one decides.
+pub(super) fn journey() -> Value {
+    json!({"start":"events.submitted","limitSeconds":2_592_000,
+        "deadlineFollowUp":{"office":"permits","work":"Review the unfinished application."},
+        "placements":[
+            {"id":"work-1","label":"Check the place","from":"start","exit":"next",
+                "ask":{"question":"Is the place free on this day?",
+                    "instructions":"If nobody answers, call the caretaker.",
+                    "facts":["event-name","place","day"],
+                    "answers":[{"id":"free","label":"Yes, it is free"},
+                        {"id":"taken","label":"No, it is taken"}]},
+                "office":"public-places","waitSeconds":864_000},
+            {"id":"work-2","offer":"events.decision","from":"work-1","exit":"free",
+                "office":"permits","waitSeconds":864_000}],
+        "endings":[
+            ending("end-1","work-2","approved","Permitted","granted"),
+            ending("end-2","work-2","rejected","Not permitted","refused"),
+            ending("end-3","work-1","taken","Place taken","refused"),
+            ending("end-4","work-1","could-not-do","Place not checked","other"),
+            ending("end-5","work-1","closed-without-answer","Question closed","closed-without-decision"),
+            ending("end-6","work-1","pending-at-limit","No answer in time","closed-without-decision"),
+            ending("end-7","work-2","cancelled","Request cancelled","closed-without-decision"),
+            ending("end-8","work-2","superseded","Newer version","closed-without-decision"),
+            ending("end-9","work-2","pending-at-limit","No decision in time","closed-without-decision")]})
+}
+
+/// The place check, and then a fire safety check that sees its result.
+fn two_offices() -> Value {
+    let mut edit = journey();
+    edit["placements"][1] = json!({"id":"work-2","label":"Check the exits","from":"work-1",
+        "exit":"free","ask":{"question":"Are the exits wide enough?",
+            "facts":["place","place-answer","place-reason"],
+            "answers":[{"id":"wide","label":"Yes, they are"}]},
+        "sources":[
+            {"pack":"events","role":"event-application","from":"start"},
+            {"pack":"@public-places","role":"answer","from":"work-1"},
+            {"pack":"@public-places","role":"reason","from":"work-1"}],
+        "office":"fire-safety","waitSeconds":864_000});
+    edit["endings"] = json!([
+        ending("end-1", "work-2", "wide", "Ready to decide", "other"),
+        ending(
+            "end-2",
+            "work-2",
+            "could-not-do",
+            "Exits not checked",
+            "other"
+        ),
+        ending("end-3", "work-1", "taken", "Place taken", "refused"),
+        ending(
+            "end-4",
+            "work-1",
+            "could-not-do",
+            "Place not checked",
+            "other"
+        ),
+        ending(
+            "end-5",
+            "work-1",
+            "closed-without-answer",
+            "Question closed",
+            "closed-without-decision"
+        ),
+        ending(
+            "end-6",
+            "work-1",
+            "pending-at-limit",
+            "No answer in time",
+            "closed-without-decision"
+        ),
+        ending(
+            "end-7",
+            "work-2",
+            "closed-without-answer",
+            "Second question closed",
+            "closed-without-decision"
+        ),
+        ending(
+            "end-9",
+            "work-2",
+            "pending-at-limit",
+            "No second answer",
+            "closed-without-decision"
+        )
+    ]);
+    edit
+}
+
+/// What one office is shown and answers. The reason is optional with an answer.
+fn asked(id: &str, query: Value, result: &str, reason: Option<&str>) -> Value {
+    let mut read = json!({"id":id,"query":query,"result":result});
+    if let Some(reason) = reason {
+        read["output"] = json!({"publicReason":reason});
+    }
+    read
+}
+
+fn place(result: &str, reason: Option<&str>) -> Value {
+    let query = json!({"event-name":"Harbour concert","place":"Harbour square","day":"2027-05-08"});
+    asked("work-1", query, result, reason)
+}
+
+fn decided(result: &str) -> Value {
+    json!({"id":"work-2","result":result,
+        "query":{"event":"Harbour concert","place":"Harbour square","date":"2027-05-08"}})
+}
+
+fn example(id: &str, reads: Vec<Value>, end: &str) -> Value {
+    json!({"id":id,
+        "start":{"application":"application-7","version":"3","contentDigest":DIGEST,
+            "event":"Harbour concert","place":"Harbour square","date":"2027-05-08"},
+        "events":{"events.submitted":{"/subject/recordReference":"application-7",
+            "/data/version":"3","/data/contentDigest":DIGEST,"/data/event":"Harbour concert",
+            "/data/place":"Harbour square","/data/date":"2027-05-08"}},
+        "reads":reads,"ending":end,"office":"permits"})
+}
+
+fn examples() -> Vec<Value> {
+    let free = |result| vec![place("free", None), decided(result)];
+    vec![
+        example("permitted", free("approved"), "end-1"),
+        example("refused", free("rejected"), "end-2"),
+        example(
+            "taken",
+            vec![place("taken", Some("A market is there."))],
+            "end-3",
+        ),
+        example(
+            "not-checked",
+            vec![place("could-not-do", Some("The book is lost."))],
+            "end-4",
+        ),
+        example(
+            "closed",
+            vec![place("closed-without-answer", None)],
+            "end-5",
+        ),
+        example("late", vec![place("pending-at-limit", None)], "end-6"),
+        example("cancelled", free("cancelled"), "end-7"),
+        example("replaced", free("superseded"), "end-8"),
+        example("undecided", free("pending-at-limit"), "end-9"),
+    ]
+}
+
+fn try_example(root: &Path, input: &Value, success: bool) -> Value {
+    fs::write(root.join("example.json"), input.to_string()).unwrap();
+    run(root, "author", &["--example"], success)
+}
+
+fn promote(root: &Path, examples: &[Value], success: bool) -> Value {
+    let project = json!({"id":"event-permission","label":"Permission for an event"});
+    let collection = json!({"project":project,"examples":examples});
+    fs::write(root.join("examples.json"), collection.to_string()).unwrap();
+    run(root, "author", &["--promote", "--deny-warnings"], success)
+}
+
+/// The checked files beside the installation they were made with.
+fn install(from: &Path, files: &Value) -> tempfile::TempDir {
+    let dir = installation();
+    for name in [
+        "dependencies.yaml",
+        "packs/events/pack.yaml",
+        "packs/events/service.yaml",
+    ] {
+        fs::copy(from.join(name), dir.path().join(name)).unwrap();
+    }
+    fs::create_dir_all(dir.path().join("fixtures")).unwrap();
+    for (name, body) in files.as_object().unwrap() {
+        fs::write(dir.path().join(name), body.as_str().unwrap()).unwrap();
+    }
+    dir
+}
+
+fn activity<'a>(report: &'a Value, id: &str) -> &'a Value {
+    let mut all = report["activities"].as_array().unwrap().iter();
+    all.find(|activity| activity["id"] == id).unwrap()
+}
+
+// Tests 10 and 12, and T2.
+#[test]
+fn a_question_of_the_owner_runs_from_a_draft_to_a_reopened_version() {
+    let temp = installation();
+    let root = temp.path();
+    let report = plan(root, &journey(), true);
+    assert!(cautions(&report).is_empty(), "{}", report["diagnostics"]);
+    assert_eq!(report["choices"]["placements"], journey()["placements"]);
+    let step = activity(&report, "work-1");
+    assert_eq!(step["label"], "Check the place");
+    assert_eq!(
+        step["exits"],
+        json!([
+            "free",
+            "taken",
+            "could-not-do",
+            "closed-without-answer",
+            "pending-at-limit"
+        ])
+    );
+    assert_eq!(step["exitLabels"]["could-not-do"], "Could not do it");
+    assert_eq!(step["question"]["text"], "Is the place free on this day?");
+    assert_eq!(step["question"]["policiesVerified"], false);
+
+    // The request holds the owner's words and facts, and never what only the
+    // engine can say.
+    let request = &workflow_file(&report)["workflow"]["bindings"]["work-1"]["input"]["fields"];
+    assert_eq!(request["policy"]["value"], json!({"id":"office-question"}));
+    assert_eq!(
+        request["context"]["fields"]["snapshot"]["fields"],
+        json!({
+            "event-name":{"type":"input","path":"/event"},
+            "place":{"type":"input","path":"/place"},
+            "day":{"type":"input","path":"/date"},
+            "instructions":{"type":"literal","value":"If nobody answers, call the caretaker."}
+        })
+    );
+    assert_eq!(
+        request["resultConstraints"]["value"],
+        json!({"result":{"oneOf":[
+            {"const":"free","title":"Yes, it is free"},
+            {"const":"taken","title":"No, it is taken"}]}})
+    );
+    assert!(request.get("work").is_none());
+    assert!(request["subject"]["fields"].get("digest").is_none());
+
+    save(root, &report);
+    let reopened = run(root, "author", &["--draft"], true);
+    assert_eq!(reopened["files"], report["files"]);
+    assert_eq!(reopened["choices"], report["choices"]);
+    for input in examples() {
+        let tried = try_example(root, &input, true);
+        assert_eq!(tried["case"]["outcome"], input["ending"], "{input}");
+        assert_eq!(tried["case"]["followUp"], "permits", "{input}");
+    }
+
+    let promoted = promote(root, &examples(), true);
+    let project = workflow_file(&promoted);
+    assert_eq!(project["operations"]["work-1"]["ownWork"], true);
+    assert!(project["operations"]["work-2"].get("ownWork").is_none());
+    let placed = &project["authoring"]["placements"]["work-1"];
+    assert_eq!(placed["ask"], journey()["placements"][0]["ask"]);
+    assert!(placed.get("offer").is_none(), "{placed}");
+
+    let checked = install(root, &promoted["files"]);
+    let root = checked.path();
+    run(root, "check", &["--deny-warnings", "--explain"], true);
+    let tests = run(root, "test", &[], true);
+    assert_eq!(tests["fixtures"].as_array().unwrap().len(), 9, "{tests}");
+    let package = root.join("package");
+    run(
+        root,
+        "package",
+        &["--output", package.to_str().unwrap()],
+        true,
+    );
+    let revised = run(root, "author", &["--draft"], true);
+    let mut expected = report["choices"].clone();
+    expected["examples"] = json!(examples());
+    assert_eq!(revised["choices"], expected);
+    assert_eq!(
+        revised["files"]["procedure.bpmn"],
+        report["files"]["procedure.bpmn"]
+    );
+}
+
+// T2: a check has three results, and the third is always there.
+#[test]
+fn a_question_with_two_ways_cannot_become_a_version() {
+    let temp = installation();
+    let root = temp.path();
+    let mut edit = journey();
+    let endings = edit["endings"].as_array_mut().unwrap();
+    endings.retain(|end| end["exit"] != "could-not-do");
+    let report = plan(root, &edit, true);
+    let open = report["problems"].as_array().unwrap();
+    let open = open.iter().find(|p| p["reason"] == "open-result").unwrap();
+    assert_eq!(open["step"], "work-1", "{open}");
+    assert_eq!(open["results"], json!(["could-not-do"]));
+    assert!(
+        open["message"]
+            .as_str()
+            .unwrap()
+            .contains("Could not do it"),
+        "{open}"
+    );
+    save(root, &report);
+    let left = examples().into_iter().filter(|e| e["id"] != "not-checked");
+    let refused = promote(root, &left.collect::<Vec<_>>(), false);
+    assert!(
+        words(&refused["diagnostics"][0]).contains("Could not do it"),
+        "{refused}"
+    );
+}
+
+#[test]
+fn an_office_that_could_not_do_it_has_to_say_why() {
+    let temp = installation();
+    let root = temp.path();
+    save(root, &plan(root, &journey(), true));
+    let silent = example("not-checked", vec![place("could-not-do", None)], "end-4");
+    let refused = try_example(root, &silent, false);
+    assert!(
+        refused["diagnostics"][0]["path"]
+            .as_str()
+            .unwrap()
+            .contains("/reads/0"),
+        "{refused}"
+    );
+    // A closed request brings no reason.
+    let closed = place("closed-without-answer", Some("Closed."));
+    try_example(root, &example("closed", vec![closed], "end-5"), false);
+}
+
+#[test]
+fn a_check_that_nobody_could_do_never_grants_or_refuses_by_accident() {
+    const NOT_CHECKED: &str = "procedure.ending.not-checked";
+    let temp = installation();
+    let root = temp.path();
+    for (end, says) in [("end-3", "refused"), ("end-1", "granted")] {
+        let mut edit = journey();
+        let endings = edit["endings"].as_array_mut().unwrap();
+        endings.retain(|end| end["exit"] != "could-not-do");
+        edit["joins"] = json!([{"from":"work-1","exit":"could-not-do","to":end}]);
+        let report = plan(root, &edit, true);
+        let found = cautions(&report);
+        let found = found.iter().find(|d| d["code"] == NOT_CHECKED).unwrap();
+        assert_eq!(found["path"], "/joins/0");
+        assert_eq!(
+            found["message"],
+            format!("If Public places office cannot do this check, the case ends as {says}. Is that intended?")
+        );
+        // Without a confirmed meaning there is nothing to ask yet.
+        let endings = edit["endings"].as_array_mut().unwrap();
+        for ending in endings.iter_mut().filter(|e| e["id"] == end) {
+            ending.as_object_mut().unwrap().remove("meaning");
+        }
+        let report = plan(root, &edit, true);
+        assert!(cautions(&report).iter().all(|d| d["code"] != NOT_CHECKED));
+    }
+}
+
+#[test]
+fn the_words_of_an_owner_suggest_no_meaning() {
+    let temp = installation();
+    let mut edit = journey();
+    for ending in edit["endings"].as_array_mut().unwrap() {
+        ending.as_object_mut().unwrap().remove("meaning");
+    }
+    // Even answers that read like a decision say nothing about the ending.
+    edit["placements"][0]["ask"]["answers"] = json!([
+        {"id":"free","label":"Approved"},{"id":"taken","label":"Rejected"}]);
+    let proposed = plan(temp.path(), &edit, true)["proposedMeanings"].clone();
+    assert_eq!(
+        proposed,
+        json!({"end-1":"granted","end-2":"refused","end-5":"closed-without-decision",
+            "end-6":"closed-without-decision","end-7":"closed-without-decision",
+            "end-8":"closed-without-decision","end-9":"closed-without-decision"})
+    );
+}
+
+#[test]
+fn a_later_office_reads_the_words_and_the_public_reason_of_an_earlier_one() {
+    let temp = installation();
+    let root = temp.path();
+    let report = plan(root, &two_offices(), true);
+    assert!(cautions(&report).is_empty(), "{}", report["diagnostics"]);
+    save(root, &report);
+    let shown = |reason: Option<&str>| {
+        let mut query = json!({"place":"Harbour square","place-answer":"Yes, it is free"});
+        if let Some(reason) = reason {
+            query["place-reason"] = json!(reason);
+        }
+        query
+    };
+    for (id, reason) in [("explained", Some("The market is over.")), ("silent", None)] {
+        let reads = vec![
+            place("free", reason),
+            asked("work-2", shown(reason), "wide", None),
+        ];
+        let tried = try_example(root, &example(id, reads, "end-1"), true);
+        assert_eq!(tried["case"]["outcome"], "end-1", "{tried}");
+    }
+    // Neither the identifier of the answer nor an empty reason is expected.
+    for (place_answer, reason) in [("free", None), ("Yes, it is free", Some(""))] {
+        let mut query = shown(reason);
+        query["place-answer"] = json!(place_answer);
+        let reads = vec![place("free", None), asked("work-2", query, "wide", None)];
+        try_example(root, &example("wrong", reads, "end-1"), false);
+    }
+}
+
+#[test]
+fn a_fact_from_an_office_that_did_not_answer_yet_is_missing() {
+    let temp = installation();
+    let mut edit = two_offices();
+    // Only the way without an answer leads to the second office.
+    edit["placements"][1]["exit"] = json!("could-not-do");
+    edit["placements"][1]
+        .as_object_mut()
+        .unwrap()
+        .remove("sources");
+    edit["endings"][3]["exit"] = json!("free");
+    let report = plan(temp.path(), &edit, true);
+    let problems = report["problems"].as_array().unwrap();
+    let missing = problems
+        .iter()
+        .find(|p| p["reason"] == "missing-input")
+        .unwrap();
+    assert_eq!(missing["step"], "work-2", "{missing}");
+    assert_eq!(missing["roles"], json!(["@public-places.answer"]));
+}
+
+#[test]
+fn an_office_and_a_service_can_have_the_same_name() {
+    let temp = installation();
+    let root = temp.path();
+    prepare(root, |all| {
+        let offices = all["workLists"].as_object_mut().unwrap();
+        let places = offices.remove("public-places").unwrap();
+        offices.insert("events".into(), places);
+        for fact in [3, 2] {
+            let facts = offices["fire-safety"]["facts"].as_array_mut().unwrap();
+            facts[fact]["resultOf"]["office"] = json!("events");
+        }
+    });
+    let mut edit = two_offices();
+    edit["placements"][0]["office"] = json!("events");
+    for source in [1, 2] {
+        edit["placements"][1]["sources"][source]["pack"] = json!("@events");
+    }
+    let report = plan(root, &edit, true);
+    save(root, &report);
+    let query = json!({"place":"Harbour square","place-answer":"Yes, it is free"});
+    let reads = vec![place("free", None), asked("work-2", query, "wide", None)];
+    let tried = try_example(root, &example("same-name", reads, "end-1"), true);
+    assert_eq!(tried["case"]["outcome"], "end-1");
+}
+
+// Test 11, and the texts that Casework could not show.
+#[test]
+fn a_question_that_cannot_be_asked_is_refused_where_it_is_written() {
+    type Edit = fn(&mut Value);
+    let cases: &[(&str, Edit, &str)] = &[
+        (
+            "/placements/0/ask",
+            |step| step["offer"] = json!("events.decision"),
+            "question of your own",
+        ),
+        (
+            "/placements/0",
+            |step| {
+                step.as_object_mut().unwrap().remove("ask");
+            },
+            "names no work",
+        ),
+        (
+            "/placements/0/label",
+            |step| {
+                step.as_object_mut().unwrap().remove("label");
+            },
+            "has no name",
+        ),
+        (
+            "/placements/0/office",
+            |step| {
+                step.as_object_mut().unwrap().remove("office");
+            },
+            "has no office",
+        ),
+        (
+            "/placements/0/office",
+            |step| step["office"] = json!("parks"),
+            "not prepared",
+        ),
+        (
+            "/placements/0/office",
+            |step| step["office"] = json!("permits"),
+            "answers no questions",
+        ),
+        (
+            "/placements/0/ask/facts/1",
+            |step| step["ask"]["facts"][1] = json!("place-answer"),
+            "may not see this fact",
+        ),
+        (
+            "/placements/0/ask/question",
+            |step| {
+                step["ask"]["question"] = json!("Is it free?\nAll day?");
+            },
+            "one nonblank line",
+        ),
+        (
+            "/placements/0/ask/instructions",
+            |step| {
+                step["ask"]["instructions"] = json!("Look at the book.\nCall the caretaker.");
+            },
+            "one paragraph",
+        ),
+        (
+            "/placements/0/ask/instructions",
+            |step| {
+                step["ask"]["instructions"] = json!("a".repeat(2003));
+            },
+            "3 characters too many",
+        ),
+        (
+            "/placements/0/ask/answers",
+            |step| step["ask"]["answers"] = json!([]),
+            "between one and ten",
+        ),
+        (
+            "/placements/0/ask/answers/1/id",
+            |step| {
+                step["ask"]["answers"][1]["id"] = json!("could-not-do");
+            },
+            "every question has",
+        ),
+        (
+            "/placements/0/ask/answers/1/id",
+            |step| {
+                step["ask"]["answers"][1]["id"] = json!("free");
+            },
+            "same identifier",
+        ),
+        (
+            "/placements/0/ask/answers/1/label",
+            |step| {
+                step["ask"]["answers"][1]["label"] = json!("yes, it is free");
+            },
+            "same words",
+        ),
+        (
+            "/placements/0/ask/answers/0/label",
+            |step| {
+                step["ask"]["answers"][0]["label"] = json!("Yes,\nit is free");
+            },
+            "without line breaks",
+        ),
+        (
+            "/placements/0/ask/answers/0/label",
+            |step| {
+                step["ask"]["answers"][0]["label"] = json!("a".repeat(121));
+            },
+            "120 characters",
+        ),
+    ];
+    for (path, edit, says) in cases {
+        let temp = installation();
+        let mut choices = journey();
+        edit(&mut choices["placements"][0]);
+        let report = plan(temp.path(), &choices, false);
+        let finding = &report["diagnostics"][0];
+        assert_eq!(finding["path"], *path, "{says}: {report}");
+        assert_eq!(finding["source"]["file"], "choices.json", "{report}");
+        assert!(words(finding).contains(says), "{says}: {report}");
+    }
+    // The longest texts that fit are kept as they are.
+    let temp = installation();
+    let mut choices = journey();
+    choices["placements"][0]["ask"]["instructions"] = json!("é".repeat(1900));
+    choices["placements"][0]["ask"]["answers"][0]["label"] = json!("é".repeat(120));
+    let report = plan(temp.path(), &choices, true);
+    assert_eq!(report["choices"]["placements"], choices["placements"]);
+}
+
+// Test 14 for the saved draft: only the engine names a piece of work.
+#[test]
+fn no_draft_can_name_a_piece_of_work() {
+    let work = json!({"procedure":"street-market","step":"work-9","round":1});
+    for place in ["/placements/0", "/placements/0/ask", "/placements/1", ""] {
+        let temp = installation();
+        let mut choices = journey();
+        choices.pointer_mut(place).unwrap()["work"] = work.clone();
+        let report = plan(temp.path(), &choices, false);
+        let finding = &report["diagnostics"][0];
+        assert_eq!(finding["path"], format!("{place}/work"), "{report}");
+    }
+    // The same in the saved working copy, also as a part of the request.
+    for place in [
+        "/workflow/bindings/work-1",
+        "/workflow/bindings/work-1/ask",
+        "/workflow/bindings/work-1/input/fields",
+        "/workflow/bindings/work-2/input/fields",
+    ] {
+        let temp = installation();
+        let root = temp.path();
+        let report = plan(root, &journey(), true);
+        save(root, &report);
+        let mut draft = workflow_file(&report);
+        draft.pointer_mut(place).unwrap()["work"] = json!({"type":"literal","value":work});
+        fs::write(root.join("draft/workflow.yaml"), draft.to_string()).unwrap();
+        run(root, "author", &["--draft"], false);
+    }
+}
+
+// Test 15: the start names the record, or a reading does.
+#[test]
+fn a_question_needs_a_record_that_it_is_about() {
+    let temp = installation();
+    let root = temp.path();
+    let subject = plan(root, &journey(), true);
+    let subject = &workflow_file(&subject)["workflow"]["bindings"]["work-1"]["input"]["fields"]
+        ["subject"]["fields"];
+    let from = |field: &str| json!({"type":"input","path":format!("/{field}")});
+    assert_eq!(subject["id"], from("application"));
+    assert_eq!(subject["version"], from("version"));
+    assert_eq!(
+        subject["type"],
+        json!({"type":"literal","value":"event-application"})
+    );
+
+    vary(root, |service| {
+        service["starts"]["submitted"]
+            .as_object_mut()
+            .unwrap()
+            .remove("subject");
+    });
+    let report = plan(root, &journey(), false);
+    let finding = &report["diagnostics"][0];
+    assert_eq!(finding["path"], "/placements/0/ask", "{report}");
+    assert!(
+        words(finding).contains("which record the question is about"),
+        "{report}"
+    );
+}
+
+#[test]
+fn a_change_of_what_an_office_may_see_concerns_only_the_procedures_that_ask_it() {
+    let temp = installation();
+    let root = temp.path();
+    save(root, &plan(root, &journey(), true));
+    let files = promote(root, &examples(), true)["files"].clone();
+    let relabel = |office: &str| {
+        let checked = install(root, &files);
+        prepare(checked.path(), |all| {
+            all["workLists"][office]["facts"][0]["label"] = json!("Another label");
+        });
+        checked
+    };
+    run(
+        relabel("fire-safety").path(),
+        "check",
+        &["--deny-warnings"],
+        true,
+    );
+    run(
+        relabel("public-places").path(),
+        "check",
+        &["--deny-warnings"],
+        false,
+    );
 }

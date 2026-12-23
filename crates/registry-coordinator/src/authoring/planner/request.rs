@@ -57,7 +57,7 @@ impl CoordinatorService {
     pub(super) fn check_query_paths(&self) -> Result<()> {
         let mut producers = BTreeMap::<_, Vec<_>>::new();
         for offer in self.offers.values() {
-            if let Some(output) = offer.supplies() {
+            for output in offer.supplies() {
                 producers.entry(output.produces).or_default().push(offer);
             }
         }
@@ -218,7 +218,8 @@ impl InstalledOffer<'_> {
         let mut labels = BTreeMap::new();
         for (name, slot, field) in shown.chain(sources).chain(read).chain(disposed) {
             let schema = self.contract(self.inputs[slot])?;
-            if let Some(title) = schema["properties"][&field.0]["title"].as_str() {
+            let own = self.work.own.as_ref().and_then(|own| own.title(name));
+            if let Some(title) = own.or(schema["properties"][&field.0]["title"].as_str()) {
                 labels.insert(name.to_owned(), title.to_owned());
             }
         }

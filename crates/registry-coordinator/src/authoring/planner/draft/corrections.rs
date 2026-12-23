@@ -55,7 +55,8 @@ pub(super) fn asked<'a>(
     sources: &'a BTreeMap<String, Vec<SourceChoice>>,
 ) -> Option<(&'a str, &'a str)> {
     let offer = offers.get(&placement.offer)?;
-    let ask = offer.ask()?;
+    // Each question of an owner is a piece of work of its own.
+    let ask = offer.ask().filter(|ask| ask.own.is_none())?;
     let subject = offer.inputs[ask.subject_slot()?];
     let policy = ask.offices.get(placement.office.as_ref()?)?.policy()[0];
     let mut chosen = sources.get(&placement.id)?.iter();
@@ -75,7 +76,7 @@ pub(super) fn asked_before(
     offices: &BTreeMap<LocalId, Office>,
 ) -> Option<(String, String)> {
     let mut waits = choices.placements.iter();
-    if !waits.any(|p| p.correction_wait_seconds.is_some()) {
+    if ask.own.is_some() || !waits.any(|p| p.correction_wait_seconds.is_some()) {
         return None;
     }
     let policy = ask.offices.get(office)?.policy()[0];

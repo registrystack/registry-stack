@@ -21,6 +21,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod own;
+pub(super) use own::{
+    part, supplier, Own, OwnQuestion, COULD_NOT_DO, DONE, REASON_FIELD, RESULT_FIELD,
+};
+
 /// Casework can close a request that nobody answered.
 pub(super) const CLOSED_EXIT: &str = "closed-without-answer";
 pub(super) const CHANGES_REQUESTED_EXIT: &str = "changes-requested";
@@ -132,7 +137,19 @@ struct Subject {
     /// Where the version of the subject read before asking comes from.
     version_from: Source,
     /// Where the SHA-256 digest of that version comes from.
-    digest_from: Source,
+    // Only a question that an owner wrote has none. The engine supplies it.
+    #[serde(deserialize_with = "present")]
+    #[cfg_attr(feature = "schema", schemars(with = "Source"))]
+    digest_from: Option<Source>,
+}
+
+/// A member that every installed service has to declare.
+fn present<'de, D, T>(deserializer: D) -> std::result::Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
 }
 
 #[derive(Debug, Deserialize)]
@@ -159,31 +176,39 @@ struct Policy {
     /// Policy identifier in the review service.
     id: LocalId,
     /// Exact policy version.
-    version: ExternalId,
+    // An owner's question names the policy of its office without a version.
+    #[serde(deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(with = "ExternalId"))]
+    version: Option<ExternalId>,
     /// Digest of the compiled policy at that version.
-    digest: Digest,
+    #[serde(deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(with = "Digest"))]
+    digest: Option<Digest>,
 }
 
 impl Office {
-    /// The whole pin. Its digest covers the purpose of the policy.
+    /// The whole pin. Its digest covers the purpose of the policy. The general
+    /// policy of an office has only a name here.
     pub(super) fn policy(&self) -> [&str; 3] {
         let Policy {
             id,
             version,
             digest,
         } = &self.policy;
-        [id.as_str(), version.as_str(), digest.as_str()]
+        [
+            id.as_str(),
+            version.as_ref().map_or("", ExternalId::as_str),
+            digest.as_ref().map_or("", Digest::as_str),
+        ]
     }
 }
 
 impl Subject {
     /// Each part by the name it has in the review request.
-    fn fields(&self) -> [(&'static str, &Source); 3] {
-        [
-            ("id", &self.id_from),
-            ("version", &self.version_from),
-            ("digest", &self.digest_from),
-        ]
+    fn fields(&self) -> impl Iterator<Item = (&'static str, &Source)> {
+        [("id", &self.id_from), ("version", &self.version_from)]
+            .into_iter()
+            .chain(self.digest_from.iter().map(|source| ("digest", source)))
     }
 }
 
@@ -215,10 +240,15 @@ pub(super) struct Ask<'a> {
     /// Declared answers or decision statuses, with their labels.
     results: Vec<(&'a str, &'a DisplayText)>,
     pub offices: &'a BTreeMap<LocalId, Office>,
+    /// Present for a question that the owner of the procedure wrote.
+    pub own: Option<&'a Own>,
 }
 
 impl Offer {
     pub(super) fn ask(&self) -> Option<Ask<'_>> {
+        if let Some(own) = &self.own {
+            return Some(own.ask());
+        }
         if let Some(review) = &self.review {
             return Some(Ask {
                 purpose: Purpose::Approval,
@@ -232,6 +262,7 @@ impl Offer {
                     .map(|(status, decided)| (status.as_str(), &decided.label))
                     .collect(),
                 offices: &review.offices,
+                own: None,
             });
         }
         let question = self.question.as_ref()?;
@@ -247,6 +278,7 @@ impl Offer {
                 .map(|(id, answer)| (id.as_str(), &answer.label))
                 .collect(),
             offices: &question.offices,
+            own: None,
         })
     }
 }
@@ -298,7 +330,9 @@ impl<'a> Ask<'a> {
     /// The one input slot behind the subject's id, version and digest.
     pub(super) fn subject_slot(&self) -> Option<&'a LocalId> {
         let slot = &self.subject.id_from.slot;
-        (self.subject.version_from.slot == *slot && self.subject.digest_from.slot == *slot)
+        let mut parts = self.subject.fields();
+        parts
+            .all(|(_, source)| source.slot == *slot)
             .then_some(slot)
     }
 
@@ -323,7 +357,9 @@ impl<'a> Ask<'a> {
         for source in self.sources() {
             service.check_field(offer, source)?;
         }
-        if service.check_field(offer, &self.subject.digest_from)?["pattern"] != DIGEST {
+        let digest = self.subject.digest_from.as_ref();
+        let digest = digest.ok_or_else(|| invalid("Name the source of the subject's digest."))?;
+        if service.check_field(offer, digest)?["pattern"] != DIGEST {
             return Err(invalid(
                 "The subject digest must come from a field limited to a lowercase SHA-256 digest.",
             ));
@@ -341,7 +377,7 @@ impl<'a> Ask<'a> {
         for office in self.offices.values() {
             PolicyBinding {
                 id: office.policy.id.to_string(),
-                version: office.policy.version.to_string(),
+                version: office.policy()[1].to_owned(),
                 digest: digest(),
             }
             .check()
@@ -453,7 +489,8 @@ impl<'a> InstalledOffer<'a> {
         let mut row = self.describe_field(source);
         row["name"] = json!(name);
         let schema = self.contract(self.inputs[&source.slot])?;
-        if let Some(title) = schema["properties"][&source.field.0]["title"].as_str() {
+        let own = self.work.own.as_ref().and_then(|own| own.title(name));
+        if let Some(title) = own.or(schema["properties"][&source.field.0]["title"].as_str()) {
             row["label"] = json!(title);
         }
         Ok(row)
@@ -474,7 +511,9 @@ impl<'a> InstalledOffer<'a> {
             also.push(self.row(&format!("subject.{name}"), source)?);
         }
         let mut results = Vec::new();
-        for (exit, label) in &ask.results {
+        let answers = ask.results.iter();
+        for (exit, label) in answers.filter(|(exit, _)| ask.own.is_none() || *exit != COULD_NOT_DO)
+        {
             let mut row = json!({"exit":exit,"label":label});
             let expose = self.work.expose.as_ref();
             if let Some(expose) = expose.filter(|e| e.on_exit.as_str() == *exit) {
@@ -511,6 +550,9 @@ impl<'a> InstalledOffer<'a> {
                 entry["answers"] = json!(results);
                 entry["closedExit"] = json!(CLOSED_EXIT);
                 entry["noAnswer"] = open;
+                if let Some(own) = ask.own {
+                    own.describe(&mut entry);
+                }
             }
             Purpose::Approval => {
                 entry["purpose"] = json!("approval");
@@ -541,6 +583,7 @@ impl<'a> InstalledOffer<'a> {
                 .map(|producer| producer.supplied_path(&source.field.0));
             (part, visit, path)
         });
+        let parts = parts.collect::<Vec<_>>();
         let Some((_, read, _)) = parts.iter().find(|(_, _, path)| path.is_some()) else {
             return Ok(());
         };
@@ -596,12 +639,15 @@ impl<'a> InstalledOffer<'a> {
         for (name, source) in ask.show {
             snapshot.insert(name.0.clone(), read(source)?);
         }
+        if let Some((name, text)) = ask.own.and_then(Own::instructions) {
+            snapshot.insert(name.to_owned(), literal(json!(text)));
+        }
         let policy = &ask
             .offices
             .get(office)
             .ok_or_else(|| invalid("Choose an office that this request can go to."))?
             .policy;
-        Ok(fields(BTreeMap::from([
+        let mut request = BTreeMap::from([
             ("policy".into(), literal(json!(policy))),
             ("subject".into(), Member::Fields(fields(subject))),
             ("requesterReference".into(), read(ask.reference)?),
@@ -613,6 +659,10 @@ impl<'a> InstalledOffer<'a> {
                     ("snapshot".into(), Member::Fields(fields(snapshot))),
                 ]))),
             ),
-        ])))
+        ]);
+        if let Some(own) = ask.own {
+            request.insert("resultConstraints".into(), literal(own.constraints()));
+        }
+        Ok(fields(request))
     }
 }

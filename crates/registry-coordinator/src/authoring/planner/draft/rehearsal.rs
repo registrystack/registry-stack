@@ -865,6 +865,11 @@ pub(super) fn prepare(
         .filter(|p| offers[p.selected()].record().is_some())
         .map(|p| (p.id.as_str(), &offers[p.selected()]))
         .collect::<BTreeMap<_, _>>();
+    let answers = choices
+        .placements
+        .iter()
+        .filter_map(|p| Some((p.id.as_str(), offers[p.selected()].work.own.as_ref()?)))
+        .collect::<BTreeMap<_, _>>();
     for (id, sources) in &preview.resolved {
         // A disposition keeps a direct fields mapping so `ifUnchanged` sees
         // the reviewed record's `/data/recordId`. A post-disposition service
@@ -881,13 +886,23 @@ pub(super) fn prepare(
             .filter_map(|source| records.get_key_value(source.from.as_str()))
             .map(|(id, offer)| (*id, *offer))
             .collect::<BTreeMap<_, _>>();
-        if !read.is_empty() {
+        let quotes = sources
+            .iter()
+            .any(|s| answers.contains_key(s.from.as_str()));
+        if !read.is_empty() || quotes {
             let distinct = preview
                 .distinct_record_guards
                 .get(id)
                 .map(Vec::as_slice)
                 .unwrap_or(&[]);
-            super::candidate::check_facts(&mut candidate, &mut functions, id, &read, distinct)?;
+            super::candidate::check_facts(
+                &mut candidate,
+                &mut functions,
+                id,
+                &read,
+                &answers,
+                distinct,
+            )?;
         }
     }
     // Bind each use of an answer to the exit that supplies it, so that the

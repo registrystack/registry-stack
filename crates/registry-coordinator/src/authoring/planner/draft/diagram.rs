@@ -379,7 +379,7 @@ pub(super) fn check_names(choices: &Choices) -> Result<()> {
 }
 
 /// Read the name of each placed activity from its task in a saved diagram.
-pub(super) fn name(choices: &mut Choices, diagram: &str, offers: &Offers) -> Result<()> {
+pub(super) fn name(choices: &mut Choices, diagram: &str) -> Result<()> {
     let xml = super::exchange::parse(diagram).ok_or_else(unusable)?;
     let written = xml
         .descendants()
@@ -390,9 +390,7 @@ pub(super) fn name(choices: &mut Choices, diagram: &str, offers: &Offers) -> Res
         let text = *written.get(placement.id.as_str()).ok_or_else(unusable)?;
         placement.label = Some(DisplayText::new(text).map_err(|_| unusable())?);
     }
-    check_names(choices)?;
-    settle(choices, offers);
-    Ok(())
+    check_names(choices)
 }
 
 /// Keep only the names an owner chose. A name is automatic when leaving it
@@ -408,6 +406,10 @@ pub(super) fn settle(choices: &mut Choices, offers: &Offers) {
     }
     let wanted = labels(choices, offers);
     for index in 0..choices.placements.len() {
+        // Only its owner can name a question.
+        if choices.placements[index].ask.is_some() {
+            continue;
+        }
         let Some(label) = choices.placements[index].label.take() else {
             continue;
         };
