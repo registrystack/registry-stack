@@ -8,7 +8,8 @@ pub(crate) use installed::lock;
 #[cfg(feature = "schema")]
 pub use installed::{dependencies_schema, pack_schema};
 pub(in crate::authoring) use installed::{
-    installed_services, Installation, Office, Part, Questions, ReleasePin, INSTRUCTIONS,
+    describe_policies, installed_services, Installation, Office, Part, QuestionOutcome, Questions,
+    ReleasePin, INSTRUCTIONS, MAXIMUM_INSTRUCTIONS,
 };
 use serde::{Deserialize, Serialize};
 use std::{

@@ -3,11 +3,15 @@
 //! bytes. It does not establish a publisher's identity or grant any authority.
 mod lock;
 mod offices;
+mod policies;
 use super::{valid_version, BTreeMap, CoordinatorError, Digest, LocalId, Path, Release, Result};
 use crate::authoring::planner::{CoordinatorService, SERVICE_VERSION};
 pub(crate) use lock::lock;
 use offices::OfficeFact;
-pub(in crate::authoring) use offices::{Part, Questions, INSTRUCTIONS};
+pub(in crate::authoring) use offices::{
+    Part, QuestionOutcome, Questions, INSTRUCTIONS, MAXIMUM_INSTRUCTIONS,
+};
+pub(in crate::authoring) use policies::describe as describe_policies;
 use registry_platform_yaml::{
     local_id_collision_diagnostics, AuthoredId, Decoded, Document, ExternalId, Report, Severity,
 };

@@ -1029,6 +1029,23 @@ fn checked_offers(
 }
 
 /// With `titled`, texts name steps by title and list the identifiers beside them.
+/// Describe what the general policies of the offices must say in Casework,
+/// and compare them with a Casework project when its directory is given.
+pub(crate) fn office_policies(
+    root: &Path,
+    casework: Option<&Path>,
+    deny_warnings: bool,
+) -> Result<Value> {
+    let read = crate::project_read::ProjectRead::start(root, true)?;
+    let mut diagnostics = registry_platform_yaml::Report::default();
+    let installation = packs::installed_services(root, &mut diagnostics)?;
+    checked_offers(&installation.services)?;
+    check_offices(&installation)?;
+    let report = packs::describe_policies(&installation, casework, diagnostics, deny_warnings)?;
+    read.finish()?;
+    Ok(report)
+}
+
 pub(crate) fn describe(
     root: &Path,
     start: Option<&str>,

@@ -7,12 +7,13 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
 /// The steps that show files. Each one can also write them.
-pub(super) const STEPS: [&str; 5] = [
+pub(super) const STEPS: [&str; 6] = [
     "draft",
     "plan",
     "promote",
     "export_activity",
     "place_activity",
+    "office_policies",
 ];
 
 #[derive(Args)]
@@ -88,6 +89,25 @@ pub(super) fn version(report: &Value) -> String {
         out.push_str(&format!(
             "Use --format json to review the proposed files. To save them in the project, add --output with the project and\n  --reviewed {}\n",
             text(&report["review"])
+        ));
+    }
+    out + &changed(report)
+}
+
+/// The general policies of the offices, and what was compared.
+pub(super) fn policies(report: &Value) -> String {
+    let mut out = String::from("General policies of the offices\n");
+    for policy in report["policies"].as_array().into_iter().flatten() {
+        out.push_str(&format!(
+            "  {}: {} ({}), {}\n",
+            text(&policy["office"]),
+            text(&policy["policy"]),
+            text(&policy["file"]),
+            if policy["compared"] == true {
+                "matches the Casework project"
+            } else {
+                "not compared with Casework"
+            }
         ));
     }
     out + &changed(report)

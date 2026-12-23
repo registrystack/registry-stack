@@ -9,7 +9,7 @@ use crate::{
             identity::Record, valid_line, CoordinatorService, Fact, Offer, Read, Supply, Uses,
             Work, PENDING_EXIT,
         },
-        procedure::packs::{Part, Questions, INSTRUCTIONS},
+        procedure::packs::{Part, QuestionOutcome, Questions, INSTRUCTIONS, MAXIMUM_INSTRUCTIONS},
         FieldName, Schema,
     },
     CoordinatorError, Result,
@@ -22,17 +22,15 @@ use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The office could not answer and says why. Every question has this result.
-pub(in crate::authoring::planner) const COULD_NOT_DO: &str = "could-not-do";
+pub(in crate::authoring::planner) const COULD_NOT_DO: &str = QuestionOutcome::CouldNotDo.id();
 const COULD_NOT_DO_LABEL: &str = "Could not do it";
 /// The outcome of the general answer policy for each of the owner's answers.
-pub(in crate::authoring::planner) const DONE: &str = "done";
+pub(in crate::authoring::planner) const DONE: &str = QuestionOutcome::Done.id();
 /// The result field of the general answer policy.
 pub(in crate::authoring::planner) const RESULT_FIELD: &str = "result";
 /// Where the office's public reason stands in its answer.
 pub(in crate::authoring::planner) const REASON_FIELD: &str = "publicReason";
 const MAXIMUM_ANSWERS: usize = 10;
-/// The length that the general answer policy allows for the instructions.
-const MAXIMUM_INSTRUCTIONS: usize = 2000;
 
 /// A question for an installed office, in the owner's own words.
 #[derive(Clone, Debug, Deserialize, Serialize)]
