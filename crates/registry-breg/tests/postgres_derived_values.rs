@@ -20,9 +20,9 @@ use registry_breg::compiler::{compile_project_with_assets, CompileProfile};
 use registry_breg::contract::{parse_project_json, ModuleAssetSource};
 use registry_breg::cursor::CursorCodec;
 use registry_breg::postgres::{
-    begin_record_transaction, initialize_registry_state_for_catalog_test, install_compiled_schema,
-    ClaimContext, ExpectedManagedCatalog, PostgresRecordReadService, RegistryLockKey,
-    RegistryStateTestIdentity,
+    begin_record_transaction_as_role_for_test, initialize_registry_state_for_catalog_test,
+    install_compiled_schema, ClaimContext, ExpectedManagedCatalog, PostgresRecordReadService,
+    RegistryLockKey, RegistryStateTestIdentity,
 };
 use registry_platform_audit::AuditProfile;
 use serde_json::Value;
@@ -84,7 +84,7 @@ async fn real_postgres_derived_values_enforce_declared_contracts() {
     let mut record_ids = BTreeMap::new();
     let mut seed = pool.get_for_test().await.expect("seed connection");
     let context = read_context(&registry);
-    let transaction = begin_record_transaction(
+    let transaction = begin_record_transaction_as_role_for_test(
         &mut seed,
         lock_key,
         Duration::from_secs(2),
@@ -164,7 +164,7 @@ async fn real_postgres_derived_values_enforce_declared_contracts() {
         ("nullable", [None, None, None, None, None]),
     ] {
         let mut client = pool.get_for_test().await.expect("valid-row connection");
-        let transaction = begin_record_transaction(
+        let transaction = begin_record_transaction_as_role_for_test(
             &mut client,
             lock_key,
             Duration::from_secs(2),
@@ -220,7 +220,7 @@ async fn real_postgres_derived_values_enforce_declared_contracts() {
         ("vocabulary", "state"),
     ] {
         let mut client = pool.get_for_test().await.expect("invalid-row connection");
-        let transaction = begin_record_transaction(
+        let transaction = begin_record_transaction_as_role_for_test(
             &mut client,
             lock_key,
             Duration::from_secs(2),

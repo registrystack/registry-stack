@@ -1105,8 +1105,8 @@ async fn revoke_followup_insert(setup: &Setup) {
         .database
         .admin
         .batch_execute(&format!(
-            "REVOKE INSERT ON registry_data.{table} FROM \"{}\";",
-            setup.database.runtime_role.as_str()
+            "REVOKE INSERT ON registry_data.{table} FROM {};",
+            setup.database.runtime_grantees().await
         ))
         .await
         .expect("administrator injects an apply-time write fault");
@@ -1123,8 +1123,8 @@ async fn grant_followup_insert(setup: &Setup) {
         .database
         .admin
         .batch_execute(&format!(
-            "GRANT INSERT ON registry_data.{table} TO \"{}\";",
-            setup.database.runtime_role.as_str()
+            "GRANT INSERT ON registry_data.{table} TO {};",
+            setup.database.runtime_grantees().await
         ))
         .await
         .expect("administrator restores the apply write path");

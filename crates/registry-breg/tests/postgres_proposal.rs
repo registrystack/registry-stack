@@ -4747,11 +4747,11 @@ async fn automatic_lease_expiring_during_a_write_rolls_back_and_recovers_within_
     // The sequence is deliberately nontransactional: it proves the write
     // trigger ran, even when the expired-lease transaction rolls back.
     fixture.database.admin.batch_execute(&format!("CREATE SEQUENCE registry_data.lease_probe;
-        GRANT USAGE,SELECT ON SEQUENCE registry_data.lease_probe TO \"{}\";
+        GRANT USAGE,SELECT ON SEQUENCE registry_data.lease_probe TO PUBLIC;
         CREATE FUNCTION registry_data.expire_during_write() RETURNS trigger LANGUAGE plpgsql AS $body$
         BEGIN PERFORM nextval('registry_data.lease_probe'); PERFORM pg_sleep(0.65); RETURN NEW; END $body$;
         CREATE TRIGGER expire_lease BEFORE UPDATE ON registry_data.\"{}\" FOR EACH ROW EXECUTE FUNCTION registry_data.expire_during_write()",
-        fixture.database.runtime_role.as_str(),table)).await.unwrap();
+        table)).await.unwrap();
     assert!(fixture
         .mutations
         .run_automatic_proposal_once_for_test()

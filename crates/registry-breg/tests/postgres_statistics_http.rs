@@ -27,9 +27,9 @@ use registry_breg::contract::parse_project_json;
 use registry_breg::cursor::CursorCodec;
 use registry_breg::mutation::install_mutation_schema;
 use registry_breg::postgres::{
-    begin_record_transaction, initialize_compiled_registry_state_for_test, install_compiled_schema,
-    verify_catalog_identity_for_catalog, ClaimContext, ExpectedManagedCatalog,
-    PostgresRecordReadService, PostgresStatisticsService, RegistryLockKey,
+    begin_record_transaction_as_role_for_test, initialize_compiled_registry_state_for_test,
+    install_compiled_schema, verify_catalog_identity_for_catalog, ClaimContext,
+    ExpectedManagedCatalog, PostgresRecordReadService, PostgresStatisticsService, RegistryLockKey,
     RegistryStateTestIdentity, StatisticsPublishPause, StatisticsWithdrawalPause,
 };
 use registry_platform_audit::AuditProfile;
@@ -4633,7 +4633,7 @@ async fn seed_rows(
     )
     .expect("seed context is compiler-bound");
     let mut client = pool.get_for_test().await.expect("runtime connection opens");
-    let transaction = begin_record_transaction(
+    let transaction = begin_record_transaction_as_role_for_test(
         &mut client,
         lock_key,
         Duration::from_secs(2),

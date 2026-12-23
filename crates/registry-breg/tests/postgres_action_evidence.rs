@@ -780,8 +780,7 @@ async fn signed_evidence_actions_release_postgres_and_commit_atomic_transcripts(
     database.admin.batch_execute(&format!(
         "CREATE SEQUENCE registry_internal.evidence_retry_attempt;
          CREATE SEQUENCE registry_internal.evidence_retry_identity MINVALUE 0;
-         GRANT USAGE, SELECT, UPDATE ON SEQUENCE registry_internal.evidence_retry_attempt, registry_internal.evidence_retry_identity TO {};
-         CREATE FUNCTION registry_internal.evidence_retry_probe() RETURNS trigger LANGUAGE plpgsql AS $body$
+         CREATE FUNCTION registry_internal.evidence_retry_probe() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $body$
          DECLARE attempt bigint; identity_digest bigint; BEGIN
            attempt := nextval('registry_internal.evidence_retry_attempt');
            identity_digest := ('x' || substr(md5(NEW.record_id::text), 1, 15))::bit(60)::bigint;
@@ -792,7 +791,7 @@ async fn signed_evidence_actions_release_postgres_and_commit_atomic_transcripts(
            IF identity_digest <> (SELECT last_value FROM registry_internal.evidence_retry_identity) THEN RAISE EXCEPTION 'reserved identity changed'; END IF;
            RETURN NEW; END $body$;
          CREATE TRIGGER evidence_retry_probe BEFORE INSERT ON registry_data.{} FOR EACH ROW EXECUTE FUNCTION registry_internal.evidence_retry_probe()",
-        q(database.runtime_role.as_str()), q(&entity.physical_table))).await.unwrap();
+        q(&entity.physical_table))).await.unwrap();
     let calls = provider.calls();
     let retried = send(
         app.clone(),

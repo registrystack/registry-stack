@@ -59,6 +59,8 @@ pub use config::{
     set_application_name, ConnectionConfig, DatabaseConnectionCause, PoolBounds, RuntimePool,
     TlsPolicy,
 };
+#[cfg(feature = "postgres-test")]
+pub use context::begin_record_transaction_as_role_for_test;
 pub(crate) use context::{
     begin_action_transaction, begin_action_transaction_for_write,
     begin_record_transaction_for_write, begin_timer_action_transaction,

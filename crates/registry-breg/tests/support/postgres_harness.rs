@@ -335,6 +335,38 @@ impl TestDatabase {
             .expect("test administrator can provision derived policy roles");
     }
 
+    /// The statement that switches a transaction to a derived policy role, as
+    /// the runtime does. The login role alone reaches no governed row, so a
+    /// proof that a row is hidden or a write refused must run it first.
+    #[allow(dead_code)] // Only tests that query as the runtime login use it.
+    pub fn set_policy_role(
+        &self,
+        kind: registry_breg::generated_ddl::PolicyRoleKind,
+        profile: &str,
+    ) -> String {
+        format!(
+            "SET LOCAL ROLE \"{}\"",
+            registry_breg::postgres::policy_role_name(&self.runtime_role, kind, profile).as_str()
+        )
+    }
+
+    /// The runtime login and every policy role it may switch to, as a grantee
+    /// list. A test that takes a Record table privilege away must name them
+    /// all, because the policy role does the work.
+    #[allow(dead_code)] // Only tests that inject a privilege fault use it.
+    pub async fn runtime_grantees(&self) -> String {
+        let mut roles =
+            registry_breg::postgres::list_derived_policy_roles(&self.admin, &self.runtime_role)
+                .await
+                .expect("test administrator lists the derived policy roles");
+        roles.push(self.runtime_role.as_str().to_owned());
+        roles
+            .iter()
+            .map(|role| format!("\"{role}\""))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
     pub async fn cleanup(self) {
         let mut derived =
             registry_breg::postgres::list_derived_policy_roles(&self.admin, &self.runtime_role)

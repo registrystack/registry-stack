@@ -2597,6 +2597,21 @@ pub async fn begin_record_transaction<'a>(
         .await
 }
 
+/// A record transaction under the caller's direct policy role, as every
+/// request reads and writes Record tables. The login role alone reaches no
+/// governed row, so a proof that a row is hidden must run under this role.
+#[cfg(feature = "postgres-test")]
+#[doc(hidden)]
+pub async fn begin_record_transaction_as_role_for_test<'a>(
+    client: &'a mut Client,
+    lock_key: RegistryLockKey,
+    lock_timeout: Duration,
+    expected: &ExpectedRegistryIdentity,
+    claims: &ClaimContext,
+) -> Result<GuardedTransaction<'a>> {
+    begin_record_read_transaction(client, lock_key, lock_timeout, expected, claims).await
+}
+
 pub(crate) async fn begin_record_transaction_for_write<'a>(
     client: &'a mut Client,
     lock_key: RegistryLockKey,
