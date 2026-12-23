@@ -893,9 +893,7 @@ pub fn contract(operation: Operation) -> &'static OperationContract {
         {
             derived_contracts()
                 .into_iter()
-                .map(|(id, (mut input, mut output))| {
-                    derived::finish(&mut input, &format!("{id} input"));
-                    derived::finish(&mut output, &format!("{id} output"));
+                .map(|(id, (input, output))| {
                     let declared_refusal = derived_declared_refusal(
                         crate::operations::descriptor(id)
                             .expect("every derived contract names a catalog operation"),
@@ -943,7 +941,9 @@ pub fn contract(operation: Operation) -> &'static OperationContract {
         .expect("every catalog operation has a committed contract")
 }
 
-/// Schemas derived from the owning wire models and adapter inputs.
+/// Finished schemas derived from the owning wire models and adapter inputs.
+/// The runtime and the generator both start here, so a build with this feature
+/// serves exactly the committed contracts.
 #[cfg(feature = "schema")]
 fn derived_contracts() -> BTreeMap<&'static str, (Value, Value)> {
     macro_rules! schema_catalog {
@@ -951,7 +951,20 @@ fn derived_contracts() -> BTreeMap<&'static str, (Value, Value)> {
             BTreeMap::from([$(($id, derived::$factory())),+])
         };
     }
-    crate::operations::operation_catalog!(schema_catalog)
+    let mut contracts = crate::operations::operation_catalog!(schema_catalog);
+    for (id, (input, output)) in &mut contracts {
+        derived::finish(input, &format!("{id} input"));
+        derived::finish(output, &format!("{id} output"));
+        if *id == Operation::ReadRecord.as_str() || *id == Operation::ReadRecordV2.as_str() {
+            output["$defs"]["RegistryRecord"]["properties"]["domainData"]["description"] =
+                Value::from(
+                    "Project-defined record data. An imported BReg record schema limits member \
+                     names to the record type's API names. Fields may be hidden by access policy; \
+                     value types remain open. Without a record import, any member name is accepted.",
+                );
+        }
+    }
+    contracts
 }
 
 /// The finalized declared-refusal schema for one catalog operation.
@@ -989,21 +1002,9 @@ pub fn generate() -> Result<BTreeMap<String, String>, serde_json::Error> {
         ),
     );
     for descriptor in crate::operations::descriptors() {
-        let (mut input, mut output) = contracts
+        let (input, output) = contracts
             .remove(descriptor.id)
             .expect("every catalog operation derives a contract");
-        derived::finish(&mut input, &format!("{} input", descriptor.id));
-        derived::finish(&mut output, &format!("{} output", descriptor.id));
-        if descriptor.id == Operation::ReadRecord.as_str()
-            || descriptor.id == Operation::ReadRecordV2.as_str()
-        {
-            output["$defs"]["RegistryRecord"]["properties"]["domainData"]["description"] =
-                Value::from(
-                    "Project-defined record data. An imported BReg record schema limits member \
-                     names to the record type's API names. Fields may be hidden by access policy; \
-                     value types remain open. Without a record import, any member name is accepted.",
-                );
-        }
         for (role, schema) in [("input", input), ("output", output)] {
             let mut text = serde_json::to_string_pretty(&schema)?;
             text.push('\n');
