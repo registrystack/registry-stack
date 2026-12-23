@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+- The work list no longer closes when a source is slow or hides a case.
+  `GET /v1/review-tasks` by due date or subject, the delegated list, and
+  holdings read the source in groups of five, two at once. When
+  `inbox.pageDeadlineMilliseconds` passes, the page holds the cases confirmed
+  so far, without a gap, with `status: budget-exhausted` and a `nextCursor`.
+  Show the status and follow the cursor.
+- A case the source hides no longer uses up the page. Before, one hidden case
+  among more than 25 open ones refused the whole list with
+  `review.query-too-broad`. `inbox.maximumSourceReads` now bounds each round of
+  reads on these lists, and the page deadline bounds the page, so one page can
+  send more reads to the source than before. A full page also reads on until it
+  finds one more case to show. `GET /v1/review-tasks/next` does not, and stops
+  at the first case it can show.
+- A work-list cursor is a place in the order. It no longer answers
+  `review.result-expired` when the case before it is claimed, settled, changed,
+  or hidden. It still expires after 15 minutes and stays bound to its caller,
+  profile, and filters.
+- BREAKING: a source that does not complete its checks in time now answers
+  `503 source.unavailable` instead of `503 service.unavailable`, on every
+  route that reads a source. `service.unavailable` is left for Casework's own
+  storage and services. Add the code to clients and alerts that match
+  `service.unavailable`, and treat both as "try again". The Registry Stack
+  clients, Coordinator, and the Base Registry Engine decide that by the `503`
+  status, so they need no change. Upgrade `registry-mcp` with Casework: an
+  earlier one reports the new code as an invalid response.
+- `review.query-too-broad` now says what to do when a filter or sort by
+  reference covers too many cases.
 - `caseworkctl check` warns with
   `casework.review-policy.undeclared-initiator-exclusion` at each review stage
   that leaves out `excludeInitiator`. Such a stage lets the person who asked

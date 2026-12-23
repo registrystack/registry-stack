@@ -2301,6 +2301,7 @@ pub enum HttpError {
     SourceProfileNotApplicable,
     SourceProfileRequired,
     SourceBadGateway,
+    SourceUnavailable,
     SourceVersionMismatch,
     SourceVersionUnavailable,
     ReviewAskAlreadyOpen,
@@ -2375,7 +2376,7 @@ impl From<ServiceError> for HttpError {
             ServiceError::Context(ReviewContextError::VersionUnavailable) => {
                 Self::SourceVersionUnavailable
             }
-            ServiceError::Context(ReviewContextError::Unavailable) => Self::ServiceUnavailable,
+            ServiceError::Context(ReviewContextError::Unavailable) => Self::SourceUnavailable,
             ServiceError::Context(
                 ReviewContextError::Invalid | ReviewContextError::Unsupported,
             ) => Self::SourceBadGateway,
@@ -2420,7 +2421,7 @@ impl From<ReviewRuntimeError> for HttpError {
             ReviewRuntimeError::SourceProfileNotApplicable => Self::SourceProfileNotApplicable,
             ReviewRuntimeError::SourceUnavailable => {
                 tracing::warn!("Casework review context provider unavailable");
-                Self::ServiceUnavailable
+                Self::SourceUnavailable
             }
             ReviewRuntimeError::SourceInvalid => Self::SourceBadGateway,
             ReviewRuntimeError::SourceVersionMismatch => Self::SourceVersionMismatch,
@@ -2515,6 +2516,7 @@ impl HttpError {
             | Self::SourceProfileNotApplicable
             | Self::SourceProfileRequired
             | Self::SourceBadGateway
+            | Self::SourceUnavailable
             | Self::SourceVersionMismatch
             | Self::SourceVersionUnavailable
             | Self::ReviewInitiatorRequired
@@ -2604,6 +2606,7 @@ impl HttpError {
             Self::SourceProfileNotApplicable => ProblemCode::SourceProfileNotApplicable,
             Self::SourceProfileRequired => ProblemCode::SourceProfileRequired,
             Self::SourceBadGateway => ProblemCode::SourceBadGateway,
+            Self::SourceUnavailable => ProblemCode::SourceUnavailable,
             Self::SourceVersionMismatch => ProblemCode::SourceVersionMismatch,
             Self::SourceVersionUnavailable => ProblemCode::SourceVersionUnavailable,
             Self::ReviewAskAlreadyOpen => ProblemCode::ReviewAskAlreadyOpen,
@@ -3246,7 +3249,7 @@ mod tests {
             HttpError::from(ReviewRuntimeError::SourceUnavailable)
         });
 
-        assert_eq!(mapped.problem(), ProblemCode::ServiceUnavailable);
+        assert_eq!(mapped.problem(), ProblemCode::SourceUnavailable);
         assert_eq!(mapped.problem().status(), StatusCode::SERVICE_UNAVAILABLE);
 
         let output = writer.text();
@@ -3952,6 +3955,7 @@ mod tests {
             HttpError::SourceProfileNotApplicable,
             HttpError::SourceProfileRequired,
             HttpError::SourceBadGateway,
+            HttpError::SourceUnavailable,
             HttpError::SourceVersionMismatch,
             HttpError::SourceVersionUnavailable,
             HttpError::ReviewAskAlreadyOpen,

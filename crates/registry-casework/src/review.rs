@@ -6,6 +6,7 @@ pub(crate) mod operator;
 mod recovery;
 mod source_answers;
 mod staffing;
+mod work_list;
 use asks::{close_open_asks, PRODUCER_CLOCK_SKEW};
 use chrono::{DateTime, TimeDelta, Utc};
 use deadpool_postgres::GenericClient;
@@ -1020,7 +1021,7 @@ impl CaseworkService {
                 prepared.push((task, record));
             }
             let prepared_length = prepared.len();
-            let prepared_records = prepared
+            let prepared_records: std::collections::BTreeMap<_, _> = prepared
                 .iter()
                 .map(|(_, record)| (record.request_id, record.clone()))
                 .collect();
@@ -1028,10 +1029,17 @@ impl CaseworkService {
                 .prepare(
                     self,
                     &prepared_records,
+                    &prepared_records.keys().copied().collect::<Vec<_>>(),
                     source_profile_id,
                     inbox::InboxDisplayCredential::new(token, None),
                     deadline_at,
-                    true,
+                    // One request a call keeps each finished observation when
+                    // the deadline ends a later one.
+                    inbox::ReadGroups {
+                        cases: 1,
+                        at_once: policy.maximum_concurrent_source_reads,
+                        with_status: true,
+                    },
                 )
                 .await;
             match preparation {

@@ -457,7 +457,7 @@ impl ReviewContextProvider for ControlledProvider {
         self.inner.service_status(identity).await
     }
 }
-fn controlled_service(
+pub(super) fn controlled_service(
     f: &Fixture,
     pause: bool,
     changed: Option<&str>,
@@ -551,7 +551,7 @@ async fn concealed_and_changed_candidates_do_not_hide_following_visible_rows() {
 }
 
 #[tokio::test]
-async fn candidate_budget_exhaustion_refuses_the_entire_page_in_both_paths() {
+async fn the_work_list_reads_past_hidden_cases_in_rounds_and_the_unrouted_task_feed_refuses() {
     for staffing in [true, false] {
         let f = Fixture::new(bounded_project()).await;
         for id in ["a-visible", "b-hidden", "c-hidden", "d-hidden", "e-visible"] {
@@ -589,11 +589,16 @@ async fn candidate_budget_exhaustion_refuses_the_entire_page_in_both_paths() {
                 )
                 .await
         };
-        assert!(
-            matches!(page, Err(ReviewRuntimeError::QueryTooBroad)),
-            "do not release the first visible row as a partial exhausted page"
-        );
-        assert!(f.state.human_reads.load(Ordering::SeqCst) <= 4);
+        if !staffing {
+            assert!(matches!(page, Err(ReviewRuntimeError::QueryTooBroad)));
+            assert!(f.state.human_reads.load(Ordering::SeqCst) <= 4);
+            continue;
+        }
+        let page = page.unwrap();
+        let subjects = page.items.iter().map(|task| task.subject.id.as_str());
+        assert_eq!(subjects.collect::<Vec<_>>(), ["a-visible", "e-visible"]);
+        assert_eq!(page.status, PageStatus::Complete);
+        assert!(page.next_cursor.is_none());
     }
 }
 
@@ -658,7 +663,7 @@ async fn directory_revocation_during_source_io_is_rechecked_in_both_paths() {
 }
 
 #[tokio::test]
-async fn provider_deadline_refuses_without_a_partial_page_in_both_paths() {
+async fn a_provider_that_answers_nothing_in_time_is_an_error_in_both_paths() {
     for staffing in [true, false] {
         let mut value = bounded_project();
         value["inbox"]["pageDeadlineMilliseconds"] = json!(100);
@@ -691,10 +696,14 @@ async fn provider_deadline_refuses_without_a_partial_page_in_both_paths() {
         })
         .await
         .expect("the page deadline bounds blocked source I/O");
-        assert!(matches!(
-            result,
-            Err(ReviewRuntimeError::SourceUnavailable | ReviewRuntimeError::QueryTooBroad)
-        ));
+        if staffing {
+            assert!(matches!(result, Err(ReviewRuntimeError::SourceUnavailable)));
+        } else {
+            assert!(matches!(
+                result,
+                Err(ReviewRuntimeError::SourceUnavailable | ReviewRuntimeError::QueryTooBroad)
+            ));
+        }
     }
 }
 
@@ -758,7 +767,7 @@ async fn task_claimed_during_source_io_leaves_the_unclaimed_page_in_both_paths()
 }
 
 #[tokio::test]
-async fn ordinary_pages_budget_the_anchor_without_preflighting_lookahead() {
+async fn ordinary_pages_read_the_cases_they_show_and_one_more() {
     let mut project = bounded_project();
     project["inbox"]["defaultPageSize"] = json!(1);
     project["inbox"]["maximumSourceReads"] = json!(2);
@@ -784,15 +793,13 @@ async fn ordinary_pages_budget_the_anchor_without_preflighting_lookahead() {
                 },
             )
             .await
-            .expect("the anchor and one ordinary item fit the page budget");
+            .expect("one case fits the page budget");
         assert_eq!(
             f.state.human_reads.load(Ordering::SeqCst),
-            if cursor.is_some() { 2 } else { 1 }
+            1 + usize::from(page.next_cursor.is_some()),
+            "one more case says whether another page follows"
         );
-        assert_eq!(
-            f.state.status_reads.load(Ordering::SeqCst),
-            usize::from(cursor.is_some())
-        );
+        assert_eq!(f.state.status_reads.load(Ordering::SeqCst), 0);
         seen.extend(page.items.into_iter().map(|task| task.subject.id));
         cursor = page.next_cursor;
         if cursor.is_none() {
@@ -1021,7 +1028,7 @@ async fn live_reference_scan_splits_observations_at_the_provider_batch_bound() {
 }
 
 #[tokio::test]
-async fn ordinary_continuation_charges_its_anchor_to_the_source_budget() {
+async fn a_continuation_passes_a_hidden_candidate_at_the_minimum_source_budget() {
     let mut project = bounded_project();
     project["inbox"]["defaultPageSize"] = json!(1);
     project["inbox"]["maximumSourceReads"] = json!(2);
@@ -1042,16 +1049,19 @@ async fn ordinary_continuation_charges_its_anchor_to_the_source_budget() {
     assert_eq!(first.items.len(), 1);
     assert_eq!(first.items[0].subject.id, "anchor-one");
     assert!(first.next_cursor.is_some());
-    assert_eq!(human_reads, 1);
+    assert_eq!(
+        human_reads, 3,
+        "the search for the next case goes past the hidden one"
+    );
     assert_eq!(status_reads, 0);
 
-    let result = staffing_due_page(&f, first.next_cursor).await;
-    assert!(
-        matches!(result, Err(ReviewRuntimeError::QueryTooBroad)),
-        "rechecking the anchor and skipping a concealed candidate exhausts a two-observation budget"
-    );
-    assert_eq!(f.state.human_reads.load(Ordering::SeqCst), 2);
-    assert_eq!(f.state.status_reads.load(Ordering::SeqCst), 1);
+    let (second, human_reads, status_reads) =
+        staffing_due_page(&f, first.next_cursor).await.unwrap();
+    assert_eq!(second.items.len(), 1);
+    assert_eq!(second.items[0].subject.id, "anchor-three");
+    assert!(second.next_cursor.is_none());
+    assert_eq!(human_reads, 2);
+    assert_eq!(status_reads, 0);
 }
 
 #[tokio::test]
@@ -1067,7 +1077,7 @@ async fn consecutive_current_source_tasks_advance_at_minimum_inbox_budgets() {
     let cursor = first
         .next_cursor
         .expect("first current-source page issues a cursor");
-    assert_eq!(human_reads, 1);
+    assert_eq!(human_reads, 2);
     assert_eq!(status_reads, 0);
 
     let (second, human_reads, status_reads) = staffing_due_page(&f, Some(cursor)).await.unwrap();
@@ -1075,14 +1085,14 @@ async fn consecutive_current_source_tasks_advance_at_minimum_inbox_budgets() {
     assert_eq!(second.items.len(), 1);
     assert_eq!(second.items[0].subject.id, "current-two");
     assert!(second.next_cursor.is_none());
-    assert_eq!(human_reads, 2);
-    assert_eq!(status_reads, 1);
+    assert_eq!(human_reads, 1);
+    assert_eq!(status_reads, 0);
 
+    // The cursor is a place, so hiding the case before it changes nothing.
     f.state.hidden.lock().unwrap().insert("current-one".into());
-    let expired = staffing_due_page(&f, Some(cursor)).await;
-    assert!(matches!(expired, Err(ReviewRuntimeError::ResultExpired)));
-    assert_eq!(f.state.human_reads.load(Ordering::SeqCst), 1);
-    assert_eq!(f.state.status_reads.load(Ordering::SeqCst), 0);
+    let (again, _, _) = staffing_due_page(&f, Some(cursor)).await.unwrap();
+    assert_eq!(again.items.len(), 1);
+    assert_eq!(again.items[0].subject.id, "current-two");
 }
 
 #[tokio::test]
@@ -1116,7 +1126,7 @@ async fn mixed_current_and_submitted_tasks_advance_at_minimum_inbox_budgets() {
         .expect("submitted page issues an advancing cursor");
     assert_ne!(second_cursor, first_cursor);
     assert_eq!(human_reads, 1);
-    assert_eq!(status_reads, 1);
+    assert_eq!(status_reads, 0);
 
     let (third, human_reads, status_reads) =
         staffing_due_page(&f, Some(second_cursor)).await.unwrap();
@@ -1132,53 +1142,48 @@ async fn mixed_current_and_submitted_tasks_advance_at_minimum_inbox_budgets() {
         .lock()
         .unwrap()
         .insert("mixed-current-a".into());
-    let expired = staffing_due_page(&f, Some(first_cursor)).await;
-    assert!(matches!(expired, Err(ReviewRuntimeError::ResultExpired)));
-    assert_eq!(f.state.human_reads.load(Ordering::SeqCst), 1);
-    assert_eq!(f.state.status_reads.load(Ordering::SeqCst), 0);
+    let (again, _, _) = staffing_due_page(&f, Some(first_cursor)).await.unwrap();
+    assert_eq!(again.items.len(), 1);
+    assert_eq!(again.items[0].subject.id, "mixed-submitted-b");
 }
 
 #[tokio::test]
-async fn continuation_sizes_its_page_after_charging_the_anchor() {
+async fn a_continuation_fills_its_page_without_reading_the_last_shown_case_again() {
     let mut project = bounded_project();
     project["inbox"]["maximumSourceReads"] = json!(3);
     let f = Fixture::new(project).await;
     for i in 0..5 {
         f.create(&format!("anchor-sizing-{i}")).await;
     }
-    let query = ReviewStaffingQuery {
-        limit: Some(3),
-        ..Default::default()
-    };
-    let first = f
-        .service
-        .review_staffing_tasks(
-            &actor("a", CaseworkActsAs::Staff),
-            Some("source-staff"),
-            "human-source-token",
-            query.clone(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(first.items.len(), 3);
-    f.state.human_reads.store(0, Ordering::SeqCst);
-    f.state.status_reads.store(0, Ordering::SeqCst);
-    let next = f
-        .service
-        .review_staffing_tasks(
-            &actor("a", CaseworkActsAs::Staff),
-            Some("source-staff"),
-            "human-source-token",
-            ReviewStaffingQuery {
-                cursor: first.next_cursor,
-                ..query
-            },
-        )
-        .await
-        .unwrap();
-    assert_eq!(next.items.len(), 2);
-    assert_eq!(next.status, PageStatus::Complete);
-    assert!(next.next_cursor.is_none());
-    assert_eq!(f.state.human_reads.load(Ordering::SeqCst), 3);
-    assert_eq!(f.state.status_reads.load(Ordering::SeqCst), 1);
+    let mut cursor = None;
+    let mut sizes = Vec::new();
+    loop {
+        f.state.human_reads.store(0, Ordering::SeqCst);
+        let page = f
+            .service
+            .review_staffing_tasks(
+                &actor("a", CaseworkActsAs::Staff),
+                Some("source-staff"),
+                "human-source-token",
+                ReviewStaffingQuery {
+                    limit: Some(3),
+                    cursor,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(page.status, PageStatus::Complete);
+        assert_eq!(
+            f.state.human_reads.load(Ordering::SeqCst),
+            page.items.len() + usize::from(page.next_cursor.is_some()),
+            "one read for each shown case and one for the case that follows"
+        );
+        sizes.push(page.items.len());
+        cursor = page.next_cursor;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    assert_eq!(sizes, [3, 2]);
 }

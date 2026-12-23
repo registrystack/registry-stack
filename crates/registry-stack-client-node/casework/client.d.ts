@@ -174,6 +174,7 @@ export type KnownCaseworkProblemCode =
   | 'source-profile.not-applicable'
   | 'source-profile.required'
   | 'source.bad-gateway'
+  | 'source.unavailable'
   | 'source.version-mismatch'
   | 'source.version-unavailable'
 export type CaseworkProblemCode = KnownCaseworkProblemCode | (string & {})

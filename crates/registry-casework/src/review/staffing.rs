@@ -2,6 +2,22 @@
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Candidates fetched at once after some were passed over. One small round
+/// after another would be slow through many of them.
+pub(super) const READ_AHEAD: usize = 100;
+
+/// What one round reads from the source.
+pub(super) struct ReviewsToRead {
+    pub(super) tasks: Vec<ReviewTask>,
+    /// The review requests of `tasks`, each once, in the same order.
+    pub(super) requests: Vec<Uuid>,
+    /// The last candidate looked at, whether it is read or passed over.
+    pub(super) reached: Option<ReviewTask>,
+    /// Whether the order goes on after `reached`.
+    pub(super) more: bool,
+    pub(super) passed_over: bool,
+}
+
 impl CaseworkService {
     pub async fn review_staffing_tasks(
         &self,
@@ -24,7 +40,8 @@ impl CaseworkService {
 
     /// The first task of the due ordering whose review can continue. A claim on
     /// a blocked review is refused, so offering one would hand the same task to
-    /// every reviewer. A list cursor never moves the answer.
+    /// every reviewer. No case after the one it shows is read, and a list cursor
+    /// never moves the answer.
     pub async fn next_review_task(
         &self,
         actor: &ActorContext,
@@ -55,6 +72,48 @@ impl CaseworkService {
             .next())
     }
 
+    /// Choose what one round reads from the source: up to `wanted` reviews
+    /// from the top of `page`. A review whose source can no longer be read is
+    /// left out, and so is a blocked one where the caller could only claim it.
+    /// Neither costs a source read.
+    pub(super) fn reviews_to_read(
+        &self,
+        page: ReviewTaskPage,
+        records: &BTreeMap<Uuid, ReviewRequestRecord>,
+        wanted: usize,
+        pass_over_blocked: bool,
+    ) -> Result<ReviewsToRead, ReviewRuntimeError> {
+        let configuration = self.store.current_configuration()?;
+        let mut round = ReviewsToRead {
+            tasks: Vec::new(),
+            requests: Vec::new(),
+            reached: None,
+            more: page.next_cursor.is_some(),
+            passed_over: false,
+        };
+        for task in page.items {
+            if round.tasks.len() == wanted {
+                round.more = true;
+                break;
+            }
+            round.reached = Some(task.clone());
+            let record = records
+                .get(&task.request_id)
+                .ok_or(ReviewRuntimeError::Corrupt)?;
+            if self.source_unreadable(record)
+                || (pass_over_blocked && !record.block_reasons(&configuration).is_empty())
+            {
+                round.passed_over = true;
+                continue;
+            }
+            if !round.requests.contains(&task.request_id) {
+                round.requests.push(task.request_id);
+            }
+            round.tasks.push(task);
+        }
+        Ok(round)
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn review_staffing_tasks_with_delegation(
         &self,
@@ -64,7 +123,7 @@ impl CaseworkService {
         query: ReviewStaffingQuery,
         delegated: Option<&DelegatedCredentialContext>,
         delegated_reader_policy: Option<&str>,
-        pass_over_blocked: bool,
+        for_next_task: bool,
     ) -> Result<ReviewTaskPage, ReviewRuntimeError> {
         if delegated.is_some() != delegated_reader_policy.is_some() {
             return Err(ReviewRuntimeError::Invalid);
@@ -72,6 +131,7 @@ impl CaseworkService {
         query.check().map_err(|_| ReviewRuntimeError::Invalid)?;
         refuse_delegated_marker_filter(delegated.is_some(), &query)?;
         require_human_reviewer(actor)?;
+        let credential = super::inbox::InboxDisplayCredential::new(token, delegated);
         if source_profile.is_none() {
             let policies = self
                 .project
@@ -98,202 +158,84 @@ impl CaseworkService {
                             || self.session_source_profile_for(&policy.context).is_none())
                 })
             {
-                return Err(
-                    if delegated.is_none() && !self.source_admitted && token.trim().is_empty() {
-                        ReviewRuntimeError::SourceAuthorizationRequired
-                    } else {
-                        ReviewRuntimeError::SourceProfileRequired
-                    },
-                );
+                return Err(self.missing_source_profile(credential));
             }
         }
-        let mut limit = query
-            .limit
-            .unwrap_or(self.project.inbox.default_page_size)
-            .min(100);
-        let ordinary = query.reference.is_none() && query.sort != ReviewTaskSort::Reference;
-        let until = tokio::time::Instant::now()
-            + Duration::from_millis(self.project.inbox.page_deadline_milliseconds);
         let mut context = query.clone();
         context.cursor = None;
-        // Ordinary cursors retain their existing digest contract. Delegated
-        // cursors additionally bind the operator-selected reader policy so a
-        // cursor cannot cross gateway identities during client rotation.
+        // Delegated cursors additionally bind the operator-selected reader
+        // policy so a cursor cannot cross gateway identities during client
+        // rotation.
         let context_digest = match delegated_reader_policy {
             Some(policy) => review_request_hash(&(source_profile, context, policy))?,
             None => review_request_hash(&(source_profile, context))?,
         };
-        let mut after = if ordinary {
-            if let Some(cursor) = query.cursor {
-                let client = self.store.client().await?;
-                let row = client
-                    .query_opt(
-                        "SELECT position_key FROM casework_review_staffing_cursors
-                     WHERE cursor_id=$1 AND issuer=$2 AND subject=$3 AND profile_id=$4
-                     AND context_digest=$5 AND position_key IS NOT NULL AND expires_at>now()",
-                        &[
-                            &cursor,
-                            &actor.principal.issuer,
-                            &actor.principal.subject,
-                            &actor.profile_id,
-                            &context_digest,
-                        ],
-                    )
-                    .await?
-                    .ok_or(ReviewRuntimeError::ResultExpired)?;
-                Some(row.get::<_, Value>(0))
-            } else {
-                None
-            }
-        } else {
-            None
-        };
+        if query.reference.is_none() && query.sort != ReviewTaskSort::Reference {
+            return self
+                .work_list_page(
+                    actor,
+                    source_profile,
+                    credential,
+                    &query,
+                    (!for_next_task).then_some(context_digest.as_str()),
+                )
+                .await;
+        }
+        // The live reference is known only after a source read, so filtering or
+        // sorting by it reads every candidate before it can release one.
+        let limit = query
+            .limit
+            .unwrap_or(self.project.inbox.default_page_size)
+            .min(100);
+        let until = tokio::time::Instant::now()
+            + Duration::from_millis(self.project.inbox.page_deadline_milliseconds);
         let mut observations = super::inbox::InboxObservations::default();
-        if let Some(key) = &after {
-            let anchor: Uuid = serde_json::from_value(
-                key.get("taskId")
-                    .cloned()
-                    .ok_or(ReviewRuntimeError::Corrupt)?,
-            )?;
-            let check = async {
-                let task = self.store.review_task(actor, anchor).await?;
-                if query
-                    .queue
-                    .as_ref()
-                    .is_some_and(|queue| task.queue != *queue)
-                    || !review_task_matches_ownership(&task, actor, query.ownership)
-                    || staffing_position(&task) != *key
-                {
-                    return Err(ReviewRuntimeError::ResultExpired);
-                }
-                let record = self.store.review_request_for_task(anchor).await?;
-                let request_id = record.request_id;
-                let records = BTreeMap::from([(request_id, record)]);
-                observations
-                    .prepare(
-                        self,
-                        &records,
-                        source_profile,
-                        super::inbox::InboxDisplayCredential::new(token, delegated),
-                        until,
-                        true,
-                    )
-                    .await?;
-                let anchor_record = &records[&request_id];
-                let profile =
-                    self.review_display_profile(anchor_record, source_profile, delegated.is_some());
-                observations.display(anchor_record, profile, true, true)?;
-                let current = self.store.review_task(actor, anchor).await?;
-                if staffing_position(&current) != *key
-                    || current.queue != task.queue
-                    || !review_task_matches_ownership(&current, actor, query.ownership)
-                {
-                    return Err(ReviewRuntimeError::ResultExpired);
-                }
-                Ok(())
-            };
-            match tokio::time::timeout_at(until, check).await {
-                Ok(Ok(())) => {}
-                Ok(Err(
-                    ReviewRuntimeError::Forbidden(_)
-                    | ReviewRuntimeError::NotFound
-                    | ReviewRuntimeError::SourceConcealed
-                    | ReviewRuntimeError::SourceAuthorizationRequired
-                    | ReviewRuntimeError::SourceProfileRequired
-                    | ReviewRuntimeError::SourceProfileNotApplicable,
-                )) => {
-                    return Err(ReviewRuntimeError::ResultExpired);
-                }
-                Ok(Err(error)) => return Err(error),
-                Err(_) => return Err(ReviewRuntimeError::SourceUnavailable),
-            }
-        }
-        if observations.source_reads() > 0 {
-            // A continuation reserves its current anchor observation before
-            // admitting candidates. Limit is an upper bound on returned rows.
-            limit = limit.min(
-                self.project
-                    .inbox
-                    .maximum_source_reads
-                    .saturating_sub(observations.source_reads()),
-            );
-            if limit == 0 {
-                return Err(ReviewRuntimeError::QueryTooBroad);
-            }
-        }
         let expected_subject = query.subject().map_err(|_| ReviewRuntimeError::Invalid)?;
         let mut position = None;
         let mut examined = 0;
         let mut items = Vec::new();
         let mut skipped_without_source_profile = false;
-        let configuration = self.store.current_configuration()?;
         let mut read_ahead = false;
         loop {
-            if examined >= self.project.inbox.maximum_candidate_scan
-                || tokio::time::Instant::now() >= until
-            {
+            if examined >= self.project.inbox.maximum_candidate_scan {
                 return Err(ReviewRuntimeError::QueryTooBroad);
             }
-            let remaining = self.project.inbox.maximum_candidate_scan - examined;
-            let wanted = if ordinary {
-                (limit - items.len()).min(remaining)
-            } else {
-                100.min(remaining)
-            };
-            // One row at a time would be slow through many reviews to pass over.
-            let batch_limit = if read_ahead { 100 } else { wanted };
-            let page = if ordinary {
-                self.store
-                    .staffing_candidates(actor, &query, &after, batch_limit)
-                    .await?
-            } else {
-                self.store
-                    .review_tasks_filtered(
-                        actor,
-                        query.queue.as_deref(),
-                        ReviewTaskListView::Reviewer(query.ownership),
-                        position,
-                        batch_limit,
-                        expected_subject.as_ref(),
-                        query.marker,
-                    )
-                    .await?
-            };
-            let mut records = self.store.inbox_records(&page.items).await?;
-            // A review passed over is never read from its source, so it does not
-            // count as examined. The page deadline still bounds the walk.
-            let mut candidates = Vec::with_capacity(wanted);
-            let mut reached = None;
-            for task in &page.items {
-                if candidates.len() == wanted {
-                    break;
-                }
-                reached = Some(task);
-                let record = records
-                    .get(&task.request_id)
-                    .ok_or(ReviewRuntimeError::Corrupt)?;
-                if self.source_unreadable(record)
-                    || (pass_over_blocked && !record.block_reasons(&configuration).is_empty())
-                {
-                    read_ahead = true;
-                } else {
-                    candidates.push(task);
-                }
+            if tokio::time::Instant::now() >= until {
+                return Err(ReviewRuntimeError::SourceUnavailable);
             }
-            records.retain(|id, _| candidates.iter().any(|task| task.request_id == *id));
-            let more = page.next_cursor.is_some()
-                || reached.map(|task| task.task_id) != page.items.last().map(|task| task.task_id);
+            let batch_limit = 100.min(self.project.inbox.maximum_candidate_scan - examined);
+            let page = self
+                .store
+                .review_tasks_filtered(
+                    actor,
+                    query.queue.as_deref(),
+                    ReviewTaskListView::Reviewer(query.ownership),
+                    position,
+                    if read_ahead { READ_AHEAD } else { batch_limit },
+                    expected_subject.as_ref(),
+                    query.marker,
+                )
+                .await?;
+            let records = self.store.inbox_records(&page.items).await?;
+            let round = self.reviews_to_read(page, &records, batch_limit, for_next_task)?;
+            read_ahead |= round.passed_over;
             observations
                 .prepare(
                     self,
                     &records,
+                    &round.requests,
                     source_profile,
-                    super::inbox::InboxDisplayCredential::new(token, delegated),
+                    credential,
                     until,
-                    false,
+                    super::inbox::ReadGroups {
+                        cases: 100,
+                        at_once: self.project.inbox.maximum_concurrent_source_reads,
+                        with_status: false,
+                    },
                 )
                 .await?;
-            let ids = candidates
+            let ids = round
+                .tasks
                 .iter()
                 .map(|task| task.task_id)
                 .collect::<Vec<_>>();
@@ -304,13 +246,13 @@ impl CaseworkService {
             if tokio::time::Instant::now() >= until {
                 // Without one source read the time went to the reviews passed
                 // over, which a narrower query leaves out.
-                return Err(if read_ahead && observations.source_reads() == 0 {
+                return Err(if read_ahead && !observations.asked_a_source() {
                     ReviewRuntimeError::QueryTooBroad
                 } else {
                     ReviewRuntimeError::SourceUnavailable
                 });
             }
-            for task in candidates {
+            for task in &round.tasks {
                 examined += 1;
                 let record = records
                     .get(&task.request_id)
@@ -350,48 +292,13 @@ impl CaseworkService {
                 }
                 items.push(row);
             }
-            if ordinary && items.len() == limit && more {
-                let key = staffing_position(&items[limit - 1]);
-                let cursor = Uuid::new_v4();
-                let client = self.store.client().await?;
-                client.execute("INSERT INTO casework_review_staffing_cursors
-                    (cursor_id,issuer,subject,profile_id,context_digest,snapshot_digest,position,position_key,expires_at)
-                    VALUES($1,$2,$3,$4,$5,'',0,$6,now()+interval '15 minutes')",
-                    &[&cursor,&actor.principal.issuer,&actor.principal.subject,&actor.profile_id,&context_digest,&key]).await?;
-                items.truncate(limit);
-                observations.log_refusal_summary(skipped_without_source_profile);
-                return Ok(ReviewTaskPage {
-                    items,
-                    next_cursor: Some(cursor),
-                    status: PageStatus::Complete,
-                });
-            }
-            let Some(last) = reached.filter(|_| more) else {
+            let Some(last) = round.reached.filter(|_| round.more) else {
                 break;
             };
             if position == Some(last.task_id) {
                 return Err(ReviewRuntimeError::Corrupt);
             }
             position = Some(last.task_id);
-            after = Some(staffing_position(last));
-        }
-        if ordinary {
-            if items.is_empty() && skipped_without_source_profile {
-                observations.log_refusal_summary(skipped_without_source_profile);
-                return Err(
-                    if delegated.is_none() && !self.source_admitted && token.trim().is_empty() {
-                        ReviewRuntimeError::SourceAuthorizationRequired
-                    } else {
-                        ReviewRuntimeError::SourceProfileRequired
-                    },
-                );
-            }
-            observations.log_refusal_summary(skipped_without_source_profile);
-            return Ok(ReviewTaskPage {
-                items,
-                next_cursor: None,
-                status: PageStatus::Complete,
-            });
         }
         items.sort_by(|left, right| {
             let tie = || {
@@ -433,9 +340,6 @@ impl CaseworkService {
                 }
             }
         });
-        let mut context = query.clone();
-        context.cursor = None;
-        let context_digest = review_request_hash(&(source_profile, context))?;
         let snapshot_digest = review_request_hash(&items)?;
         let client = self.store.client().await?;
         let offset = if let Some(cursor) = query.cursor {
@@ -457,13 +361,7 @@ impl CaseworkService {
         };
         if items.is_empty() && skipped_without_source_profile && next_cursor.is_none() {
             observations.log_refusal_summary(skipped_without_source_profile);
-            return Err(
-                if delegated.is_none() && !self.source_admitted && token.trim().is_empty() {
-                    ReviewRuntimeError::SourceAuthorizationRequired
-                } else {
-                    ReviewRuntimeError::SourceProfileRequired
-                },
-            );
+            return Err(self.missing_source_profile(credential));
         }
         observations.log_refusal_summary(skipped_without_source_profile);
         Ok(ReviewTaskPage {
@@ -471,6 +369,18 @@ impl CaseworkService {
             next_cursor,
             status: PageStatus::Complete,
         })
+    }
+
+    /// What a caller must add before a list can show its current-source cases.
+    pub(super) fn missing_source_profile(
+        &self,
+        credential: super::inbox::InboxDisplayCredential<'_>,
+    ) -> ReviewRuntimeError {
+        if !credential.is_delegated() && !self.source_admitted && credential.is_empty() {
+            ReviewRuntimeError::SourceAuthorizationRequired
+        } else {
+            ReviewRuntimeError::SourceProfileRequired
+        }
     }
 
     pub async fn preview_review_caseload(
@@ -1040,12 +950,6 @@ impl CaseworkService {
         audit.commit(transaction).await?.settle(client).await?;
         Ok(erased)
     }
-}
-
-fn staffing_position(task: &ReviewTask) -> Value {
-    json!({"revision": task.revision, "deadlineAt": task.deadline_at, "waitingSince": task.waiting_since(), "taskId": task.task_id,
-        "source": task.subject.source, "type": task.subject.subject_type, "id": task.subject.id,
-        "version": task.subject.version, "digest": task.subject.digest.as_str()})
 }
 
 /// Delegated institutional readers see no ask state, so a filter on it is

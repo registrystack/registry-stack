@@ -80,6 +80,7 @@ struct ProviderState {
     status_reads: AtomicUsize,
     stop_on_status: Mutex<Option<tokio::sync::watch::Sender<bool>>>,
     unavailable: AtomicBool,
+    unavailable_cases: Mutex<BTreeSet<String>>,
     moved: AtomicBool,
     extra_fields: AtomicBool,
 }
@@ -117,7 +118,14 @@ impl ReviewContextProvider for SubstituteProvider {
         {
             return Err(ReviewContextError::Concealed);
         }
-        if self.0.unavailable.load(Ordering::SeqCst) {
+        if self.0.unavailable.load(Ordering::SeqCst)
+            || self
+                .0
+                .unavailable_cases
+                .lock()
+                .unwrap()
+                .contains(&request.identity.subject.id)
+        {
             return Err(ReviewContextError::Unavailable);
         }
         let mut identity = request.identity.clone();
@@ -1819,3 +1827,5 @@ mod authority_closure_regressions;
 
 #[path = "support/inbox_pagination.rs"]
 mod inbox_pagination;
+#[path = "support/work_list_pages.rs"]
+mod work_list_pages;
