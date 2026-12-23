@@ -2454,7 +2454,7 @@ fn problem_detail(code: BRegProblemCode) -> &'static str {
         }
         Code::HierarchyTooDeep => "The write would exceed the maximum hierarchy depth.",
         Code::ProposalEvaluationContractRetired => {
-            "This submission was made before an upgrade that changed how guards are checked, so it can no longer be applied. File a new Proposal."
+            "This submission was made before an upgrade that changed how guards are checked, so it can no longer be applied. Rebase and submit it again, or cancel it."
         }
         Code::RequestTimeout => "The request timed out.",
         Code::ResourceNotFound => "The requested resource was not found.",

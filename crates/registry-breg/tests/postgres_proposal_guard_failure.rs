@@ -2929,7 +2929,7 @@ async fn proposal_apply_refuses_retired_or_missing_evaluation_contract() {
     }
 }
 
-const RETIRED_CONTRACT_DETAIL: &str = "This submission was made before an upgrade that changed how guards are checked, so it can no longer be applied. File a new Proposal.";
+const RETIRED_CONTRACT_DETAIL: &str = "This submission was made before an upgrade that changed how guards are checked, so it can no longer be applied. Rebase and submit it again, or cancel it.";
 
 /// Proposal rows and target Records exactly as released v0.60.0 code stored
 /// them. The README beside them says how they were made.
