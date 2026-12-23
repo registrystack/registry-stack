@@ -2213,6 +2213,17 @@ class CiChangesTest(unittest.TestCase):
             "registry-service-runtime" in item["packages"] for item in outputs["rust_matrix"]["include"]
         ))
 
+    def test_the_shared_process_host_is_checked_as_a_serving_binary(self) -> None:
+        for path in (
+            "crates/registry-compact/src/main.rs",
+            "crates/registry-compact/Cargo.toml",
+            "release/docker/Dockerfile.registry-compact",
+        ):
+            with self.subTest(path=path):
+                outputs = classify(self.workspace, (path,), pull_request=True)
+                self.assertTrue(outputs["reference_host_smoke"])
+                self.assertTrue(outputs["ci_binaries"])
+
     def test_serving_image_probes_select_their_tests(self) -> None:
         for path in ("prototypes/compact/production_image.py", "prototypes/compact/uv.lock"):
             with self.subTest(path=path):
@@ -5180,6 +5191,27 @@ on:
                 "$RUNNER_TEMP/reference-host-receipt.json",
             ],
         ])
+        compact = next(
+            step for step in job["steps"]
+            if step.get("name") == "Repeat the journey with one shared process"
+        )
+        self.assertEqual("matrix.profile == 'workflow'", compact["if"])
+        # One run covers the overlay and the change to native containers and back.
+        for line in (
+            '"$RUNNER_TEMP/ci-binaries/registry-compact"',
+            "--file release/docker/Dockerfile.registry-compact",
+            '.Config.Entrypoint == ["/usr/local/bin/registry-compact"]',
+            'REFERENCE_COMPACT_IMAGE="$image" REFERENCE_COMPACT_ROLLBACK=1',
+            'bash "$recipe/tests/run-reviewed-notice.sh"',
+        ):
+            self.assertIn(line, compact["run"])
+        receipt = next(
+            step for step in job["steps"]
+            if step.get("name") == "Upload the shared process journey receipt"
+        )
+        self.assertEqual(compact["if"], receipt["if"])
+        self.assertEqual("error", receipt["with"]["if-no-files-found"])
+        self.assertIn(receipt["with"]["path"].rsplit("/", 1)[1], compact["run"])
         source = next(
             step for step in job["steps"]
             if step.get("name") == "Run the reviewed-source journey"
@@ -7754,17 +7786,19 @@ class SharedBinariesTest(unittest.TestCase):
             set(CI_BINARY_PACKAGES), {binaries[binary] for binary in CI_BINARIES}
         )
 
-    def test_service_runtime_build_is_isolated_from_native_cargo_features(self) -> None:
+    def test_serving_builds_are_isolated_from_native_cargo_features(self) -> None:
         steps = self.jobs["ci-binaries"]["steps"]
-        builds = [step for step in steps if "-p registry-service-runtime" in step.get("run", "")]
-        self.assertEqual(len(builds), 1)
-        runtime = builds[0]
-        self.assertEqual(runtime.get("if"), "needs.changes.outputs.reference_host_smoke == 'true'")
-        self.assertEqual(re.findall(r"-p (registry-[a-z-]+)", runtime["run"]), ["registry-service-runtime"])
-        self.assertIn("cargo build --locked --profile ci --bin registry-service-runtime", runtime["run"])
-        self.assertIn('"${RUNNER_TEMP}/ci-binaries/registry-service-runtime"', runtime["run"])
         archive = next(step for step in steps if "tar -C" in step.get("run", ""))
-        self.assertLess(steps.index(runtime), steps.index(archive))
+        for package in ("registry-service-runtime", "registry-compact"):
+            with self.subTest(package=package):
+                builds = [step for step in steps if f"-p {package}" in step.get("run", "")]
+                self.assertEqual(len(builds), 1)
+                runtime = builds[0]
+                self.assertEqual(runtime.get("if"), "needs.changes.outputs.reference_host_smoke == 'true'")
+                self.assertEqual(re.findall(r"-p (registry-[a-z-]+)", runtime["run"]), [package])
+                self.assertIn(f"cargo build --locked --profile ci --bin {package}", runtime["run"])
+                self.assertIn(f'"${{RUNNER_TEMP}}/ci-binaries/{package}"', runtime["run"])
+                self.assertLess(steps.index(runtime), steps.index(archive))
 
     def test_the_builder_builds_and_publishes_the_listed_binaries(self) -> None:
         job = self.jobs["ci-binaries"]

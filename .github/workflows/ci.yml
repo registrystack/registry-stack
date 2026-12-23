@@ -5075,6 +5075,13 @@ jobs:
           mkdir -p "${RUNNER_TEMP}/ci-binaries"
           install -s -m 0755 target/ci/registry-service-runtime "${RUNNER_TEMP}/ci-binaries/registry-service-runtime"
 
+      - name: Build the shared process host in isolation
+        if: needs.changes.outputs.reference_host_smoke == 'true'
+        run: |
+          set -euo pipefail
+          cargo build --locked --profile ci --bin registry-compact -p registry-compact
+          install -s -m 0755 target/ci/registry-compact "${RUNNER_TEMP}/ci-binaries/registry-compact"
+
       - name: Build the shared CI-profile binaries
         run: |
           set -euo pipefail
@@ -5271,6 +5278,38 @@ jobs:
         with:
           name: reference-host-${{ matrix.profile }}-service-runtime-receipt
           path: ${{ runner.temp }}/reference-host-service-runtime-receipt.json
+          if-no-files-found: error
+
+      # One run proves the overlay, and the change to native containers and back.
+      - name: Repeat the journey with one shared process
+        if: matrix.profile == 'workflow'
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          context=$(mktemp -d "$RUNNER_TEMP/compact-image.XXXXXX")
+          mkdir -p "$context/dist/image-bin" "$context/release/scripts"
+          install -m 0755 "$RUNNER_TEMP/ci-binaries/registry-compact" "$context/dist/image-bin/"
+          install -m 0755 release/scripts/install-runtime-packages.sh "$context/release/scripts/"
+          install -m 0644 LICENSE THIRD_PARTY_NOTICES "$context/"
+          tag="localhost/registry-compact:ci-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          docker buildx build --load --provenance=false --tag "$tag" \
+            --file release/docker/Dockerfile.registry-compact "$context"
+          image=$(docker image inspect "$tag" | jq -er '
+            select(length == 1) | .[0] | select(.Config.User == "65532" and
+            .Config.Entrypoint == ["/usr/local/bin/registry-compact"]) |
+            .Id | select(test("^sha256:[0-9a-f]{64}$"))')
+          recipe="$GITHUB_WORKSPACE/deploy/examples/business-registration"
+          REFERENCE_COMPACT_IMAGE="$image" REFERENCE_COMPACT_ROLLBACK=1 \
+            bash "$recipe/tests/run-reviewed-notice.sh" "$RUNNER_TEMP/ci-binaries" \
+            "$GITHUB_WORKSPACE/clients/typescript/node_modules/yaml/dist/index.js" \
+            "$RUNNER_TEMP/reference-host-compact-receipt.json"
+
+      - name: Upload the shared process journey receipt
+        if: matrix.profile == 'workflow'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: reference-host-workflow-compact-receipt
+          path: ${{ runner.temp }}/reference-host-compact-receipt.json
           if-no-files-found: error
 
       - name: Run the reviewed-source journey

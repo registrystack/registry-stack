@@ -105,6 +105,11 @@ REQUIRED_GATES: tuple[tuple[str, str], ...] = (
         "node --test prototypes/compact/functions.test.mjs",
     ),
     (
+        "Shared process journey",
+        'REFERENCE_COMPACT_IMAGE="$image" REFERENCE_COMPACT_ROLLBACK=1 \\\n'
+        '            bash "$recipe/tests/run-reviewed-notice.sh"',
+    ),
+    (
         "Advisory exposure policy tests",
         "run: python3 -m unittest release/scripts/test_check_advisory_baselines.py",
     ),
