@@ -40,8 +40,8 @@ services:
     environment:
       SSL_CERT_FILE: /run/trust/https-ca.pem
     # The host restarts one failed product itself and never gives up. It exits
-    # only when a product fails before it has served for 10 seconds after the
-    # start, or cannot be restarted in this process.
+    # only when a file or setting is refused, or a product cannot be restarted
+    # in this process.
     # Docker then starts all of them again, as it does after a crash.
     restart: on-failure
     # The limit covers all products together. Reaching it ends all of them.

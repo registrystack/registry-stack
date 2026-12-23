@@ -18,8 +18,13 @@ In return, the products give up their isolation from each other.
 `registry-compact` is not part of a numbered release.
 You [build it from source](#build-from-source).
 
-{/* TODO[evidence]: memory use of the shared process against separate processes is being measured with a release build.
-    Add the figure and its conditions here once measured. Until then, state no figure and claim no saving. */}
+It also uses less memory.
+In a test with BReg, Casework, Coordinator, Messaging and Evidence in production posture, the shared process used about 112 MiB.
+The five separate servers used about 169 MiB together.
+PostgreSQL used about the same in both cases, and its memory is not included.
+The test ran on one Linux machine with little data and short trials, so measure with your own service before you size a host.
+
+{/* Evidence: prototypes/compact/production_bench.py; prototypes/compact/README.md. Medians of six alternated pairs, proportional set size after warm-up. */}
 
 ## Decide whether to share a process
 
@@ -189,7 +194,8 @@ The same rules apply to shared products and supporting services.
 
 | What happens | What `registry-compact` does |
 | --- | --- |
-| A product cannot start, or fails in the first 10 seconds after it first answers | Stops everything and exits with an error. |
+| A file, setting or package is refused, or another program holds a listener | Exits with an error before any product starts. |
+| A product cannot start for another reason, such as an unavailable database | Tries that product again. The others serve. |
 | A product fails later | Restarts that product. The others keep serving. |
 | It keeps failing | Tries again without a limit on attempts. The pause between attempts grows to 60 seconds. |
 | A failed product leaves work running that cannot be cleaned up | Stops everything and exits with an error. |
@@ -197,9 +203,10 @@ The same rules apply to shared products and supporting services.
 
 Set your container or service manager to restart `registry-compact` when it exits with an error.
 
-Your service manager still reports `registry-compact` as running while one product is down.
+Your service manager still reports `registry-compact` as running while one product is down, even if that product has never served.
 Raise an alert on these messages, which name the product:
 
+- `failed to start and is not serving` appears at once when a product cannot start, with the reason.
 - `keeps failing and is not serving` appears from the fifth failure in a row, with the reason.
 - `started but is not serving` appears every minute while a product neither answers nor stops.
   `registry-compact` does not end a product in this state.
@@ -215,7 +222,7 @@ The thread name identifies the shared product that wrote a line.
 Lines from a supporting service have a `product` field.
 
 {/* Evidence: crates/registry-compact/src/supervisor.rs, Restarts::HOST, SILENT, keep,
-    a_member_that_never_served_fails_the_whole_start_with_its_cause,
+    a_member_that_cannot_start_leaves_its_peers_alone_and_serves_once_its_cause_is_gone,
     a_later_error_restarts_only_the_member_that_failed, a_member_that_keeps_failing_is_retried_until_it_recovers,
     an_instance_that_left_work_behind_stops_every_member_and_fails,
     a_restarted_instance_that_hangs_is_reported_and_left_alone;

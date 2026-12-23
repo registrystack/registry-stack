@@ -240,11 +240,6 @@ fn until(what: &str, mut done: impl FnMut() -> bool) {
     }
 }
 
-/// Wait until a failure of the first instance no longer fails the start.
-fn settle() {
-    std::thread::sleep(Duration::from_secs(11));
-}
-
 fn pid(started: &serde_json::Value) -> Pid {
     Pid::from_raw(started["pid"].as_i64().unwrap().try_into().unwrap()).unwrap()
 }
@@ -302,7 +297,6 @@ fn a_killed_service_starts_again_while_the_product_keeps_serving() {
         serde_json::json!(["serve", "--runtime-config", runtime])
     );
 
-    settle();
     kill_process(pid(&first), Signal::KILL).unwrap();
     let second = deployment.started();
     host.serving("evidence", 2);
@@ -357,20 +351,72 @@ fn a_listener_that_is_taken_fails_the_start_and_names_who_wanted_it() {
         let log = host.log();
         let reason = format!("registry-compact stopped: {name}: could not bind {listener}");
         assert!(log.contains(&reason), "{log}");
+        // It is known before anything starts.
+        assert!(!log.contains("starting the products"), "{log}");
+        assert!(!deployment.root.join("service/started").exists());
     }
 }
 
 #[test]
-fn a_service_that_ends_right_after_its_first_start_fails_the_start() {
+fn a_refused_package_fails_the_start_before_anything_starts() {
+    let deployment = Deployment::new();
+    let index = deployment.root.join("package/discovery-index.json");
+    let mut altered = fs::read(&index).unwrap();
+    altered.push(b'\n');
+    fs::set_permissions(&index, fs::Permissions::from_mode(0o600)).unwrap();
+    fs::write(&index, altered).unwrap();
+    let mut host = deployment.start();
+    assert_eq!(host.ended().code(), Some(1));
+    let log = host.log();
+    assert!(
+        log.contains("registry-compact stopped: discovery: "),
+        "{log}"
+    );
+    assert!(!log.contains("starting the products"), "{log}");
+    assert!(!deployment.root.join("service/started").exists());
+}
+
+#[test]
+fn a_service_that_cannot_start_is_reported_at_once_and_serves_once_it_can() {
+    let deployment = Deployment::new();
+    let binary = deployment.root.join("service/binary");
+    write(&binary, "#!/nonexistent/interpreter\n", 0o700);
+    let mut host = deployment.start();
+    host.serving("discovery", 1);
+    until("the first failure is logged", || {
+        host.log().lines().any(|line| {
+            serde_json::from_str::<serde_json::Value>(line).is_ok_and(|line| {
+                let fields = &line["fields"];
+                line["level"] == "ERROR"
+                    && fields["product"] == "evidence"
+                    && fields["consecutive_failures"] == 1
+                    && fields["reason"].as_str().unwrap().contains("ended with")
+                    && fields["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("failed to start and is not serving")
+            })
+        })
+    });
+    assert!(answers(deployment.product));
+    write(&binary, SERVICE, 0o700);
+    host.serving("evidence", 1);
+    host.serving("discovery", 1);
+    assert_eq!(host.stop().code(), Some(0), "{}", host.log());
+}
+
+#[test]
+fn a_service_that_ends_right_after_its_first_start_is_started_again() {
     let deployment = Deployment::new();
     let mut host = deployment.start();
     let first = deployment.started();
     host.serving("evidence", 1);
     kill_process(pid(&first), Signal::KILL).unwrap();
-    assert_eq!(host.ended().code(), Some(1));
+    host.serving("evidence", 2);
+    host.serving("discovery", 1);
+    assert_eq!(host.stop().code(), Some(0), "{}", host.log());
     let log = host.log();
-    let reason = "registry-compact stopped: evidence: ended with signal: 9";
-    assert!(log.contains(reason), "{log}");
+    assert!(log.contains("ended with signal: 9"), "{log}");
 }
 
 #[test]
@@ -380,7 +426,6 @@ fn a_stop_between_two_instances_starts_no_other() {
     let first = deployment.started();
     host.serving("discovery", 1);
     host.serving("evidence", 1);
-    settle();
     // A binary that cannot be run fails every restart, so that the pause grows
     // to sixteen seconds.
     write(
