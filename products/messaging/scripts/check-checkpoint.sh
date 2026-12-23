@@ -11,7 +11,11 @@ cd "$repo_root"
 python3 products/messaging/scripts/check_dependency_direction.py
 python3 products/messaging/scripts/check_database_test_isolation.py
 python3 -m unittest discover -s products/messaging/scripts -p 'test_*.py'
-python3 products/messaging/scripts/validate_contracts.py
+# CI compiles the cited test targets in the messaging-contracts job beside this one.
+# Local runs, and CI runs without that job, validate them here.
+if [ "${CONTRACTS_CHECKED_SEPARATELY:-false}" != true ]; then
+  python3 products/messaging/scripts/validate_contracts.py
+fi
 
 # The committed runtime configuration schema and OpenAPI document are
 # reproduced by their generators, never hand-edited; the drift test runs only

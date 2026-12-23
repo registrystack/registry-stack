@@ -61,10 +61,11 @@ Rust test shards run at most six at a time to reduce competition with the longer
 product integration jobs. The longest suites appear first in the matrix, and
 all selected shards still execute.
 
-The workflow tests limit immediate fanout to 22 static matrix slots. Shorter
-and later-stage jobs wait for the existing Rust policy check. This
-leaves capacity for the longer product, native client, documentation, and
-security jobs to start. The Base Registry Engine contracts matrix uses up to
+The workflow tests hold immediate fanout at 43 slots, below the 60 concurrent
+jobs the plan allows. The longest jobs decide when a run finishes, so they
+start as soon as change classification does. Shorter and later-stage jobs wait
+for the existing Rust policy check, which leaves the first runners to the
+longer jobs. The Base Registry Engine contracts matrix uses up to
 eight slots. Review runs validation, schema and client checks, adopter
 journeys and provisioning in parallel. The integration tier adds four
 PostgreSQL lanes, including the immediate Action tests. Each job retains
@@ -74,7 +75,12 @@ lets selected jobs run after a Rust policy failure or skip while still honoring
 workflow cancellation. The same guard requires successful change
 classification, so a classifier failure cannot release downstream jobs. This
 controls dependency ordering; GitHub Actions does not guarantee runner
-scheduling priority.
+scheduling priority. Classification also refuses a stale workspace
+`Cargo.lock`, which would fail every job that builds.
+
+Jobs with a disposable PostgreSQL service turn off its crash durability before
+their suites run. Commit and isolation behavior stays the same. Do not point
+these suites at a database that has to survive a host crash.
 
 Installed service previews share the same build as the reference host and
 chart checks. The source preview groups run on isolated Docker hosts.
@@ -85,9 +91,11 @@ suite, and release smoke still uses the delivered examples.
 
 Scheduling, Messaging and Document Store PostgreSQL checkpoints include
 contract validation and its tests. Scheduling also checks schema drift there.
-CI runs the standalone contracts when their checkpoint is absent, when the
-entry points change and on full sweeps. Messaging vendor checks keep their
-own gate.
+CI validates the Scheduling and Messaging contracts in their own jobs, beside
+the checkpoints, because listing the cited tests compiles other products. A
+checkpoint still validates them when that job is not selected. CI runs the
+standalone Document Store contracts when their checkpoint is absent, when the
+entry points change and on full sweeps.
 
 Adapter checks run as three groups for contracts, ingestion and connectors.
 Running `products/adapter/scripts/check-contracts.sh` locally without

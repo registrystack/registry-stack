@@ -139,10 +139,6 @@ SHARDS = {
         "registry-cli-api",
         "registry-compact",
         "registry-service-runtime",
-        "registry-coordinator",
-        "registry-coordinator-client",
-        "registry-coordinator-client-node",
-        "registry-coordinator-client-py",
         "registry-thunderid-tooling",
         "registry-rstack",
         "registry-rstack-dev",
@@ -151,6 +147,12 @@ SHARDS = {
         "registry-cli-reference",
         "registry-cli-report",
         "registry-language-server",
+    ),
+    "coordinator": (
+        "registry-coordinator",
+        "registry-coordinator-client",
+        "registry-coordinator-client-node",
+        "registry-coordinator-client-py",
     ),
     "render": ("registry-render", "registry-render-client", "registry-render-client-node", "registry-render-client-py"),
 }
@@ -1617,6 +1619,7 @@ def classify(
             ".github/scripts/ci_changes.py",
             ".github/scripts/ci_event_routing.py",
             ".github/scripts/run_cargo_packages.py",
+            ".github/scripts/relax-postgres-durability.sh",
         }
         or (is_root_workflow(path) and path not in SECURITY_WORKFLOW_GATES)
         or path.startswith(".cargo/")
@@ -2035,7 +2038,7 @@ def classify(
     matrix = []
     # Offer the longest suites first within the six-runner limit.
     # GitHub Actions does not guarantee matrix-job scheduling order.
-    for shard_name in dict.fromkeys(("developer-tools", "breg", "casework", "evidence", *SHARDS)):
+    for shard_name in dict.fromkeys(("developer-tools", "breg", "coordinator", "casework", "evidence", *SHARDS)):
         shard_packages = SHARDS[shard_name]
         selected = sorted(rust_packages.intersection(shard_packages))
         if selected:
