@@ -121,6 +121,15 @@ class MergeReleaseBinaryShardsTest(unittest.TestCase):
         self.assertFalse(any(path.name.startswith(name) for path in public.iterdir()))
         self.assertNotIn(name, (public / "SHA256SUMS").read_text())
 
+    def test_compact_is_a_numbered_download(self) -> None:
+        version = "0.61.0"
+        asset = f"registry-compact-v{version}-linux-amd64"
+        self.assertEqual(1, MODULE.rosters(version)[0]["core"].count(asset))
+        nightly = f"v{version}-nightly.20261201.{SOURCE_SHA}"
+        for previous, tag in (("0.60.99", None), (version, nightly)):
+            core = MODULE.rosters(previous, tag)[0]["core"]
+            self.assertFalse(any(item.startswith("registry-compact") for item in core))
+
     def test_session_is_a_numbered_core_binary_and_has_no_image(self) -> None:
         version = "0.51.0"
         nightly_tag = f"v{version}-nightly.20261201.{SOURCE_SHA}"

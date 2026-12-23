@@ -641,6 +641,12 @@ jobs:
             test "$(dist/image-bin/registry-service-runtime --version)" = \
               "registry-service-runtime ${{ needs.validate.outputs.version }}"
           fi
+          compact_in_release="$(python3 release/scripts/release_roster.py \
+            compact-in-release "${{ needs.validate.outputs.version }}")"
+          if [[ "${compact_in_release}" == true ]]; then
+            test "$("dist/bin/registry-compact-${{ needs.validate.outputs.tag }}-linux-amd64" --version)" = \
+              "registry-compact ${{ needs.validate.outputs.version }}"
+          fi
           oid4vci_image_in_release="$(python3 release/scripts/release_roster.py \
             evidence-oid4vci-image-in-release "${{ needs.validate.outputs.version }}")"
           if [[ "${oid4vci_image_in_release}" == true ]]; then
@@ -2635,6 +2641,9 @@ jobs:
           components=(breg evidence)
           if jq -e '.components.components | has("session")' candidate/release-candidate-manifest.json >/dev/null; then
             components+=(session)
+          fi
+          if jq -e '.components.components | has("compact")' candidate/release-candidate-manifest.json >/dev/null; then
+            components+=(compact)
           fi
           documents_component=false
           if jq -e '.components.components | has("documents")' candidate/release-candidate-manifest.json >/dev/null; then

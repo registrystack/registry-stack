@@ -674,6 +674,19 @@ class CandidateWorkflowStructureTest(unittest.TestCase):
         ):
             self.assertIn(arg, verify)
 
+    def test_compact_smoke_checks_the_download(self) -> None:
+        for filename, job in (
+            ("release-rehearsal.yml", "canonical-linux"),
+            ("release-candidate.yml", "build-canonical"),
+        ):
+            with self.subTest(workflow=filename):
+                _, document = workflow(filename)
+                smoke = step_run(
+                    document, job, "Merge and smoke the canonical Linux payload"
+                )
+                binary = smoke[smoke.index("compact-in-release"):]
+                self.assertIn('"dist/bin/registry-compact-', binary)
+
     def test_assembled_messaging_smoke_marks_binaries_executable(self) -> None:
         # Downloaded artifacts lose their execute bit, so each Messaging
         # binary is marked executable before the smoke runs it.

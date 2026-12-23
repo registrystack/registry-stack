@@ -50,7 +50,7 @@ const PRODUCTS: [&str; 11] = [
 ];
 
 fn component_names() -> impl Iterator<Item = &'static str> {
-    PRODUCTS.into_iter().chain(["session"])
+    PRODUCTS.into_iter().chain(["session", "compact"])
 }
 
 macro_rules! reportln {

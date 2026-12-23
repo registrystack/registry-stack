@@ -206,6 +206,13 @@ elif [[ -z "${nightly_tag}" && ("${group}" == all || "${group}" == core) ]]; the
   include_service_runtime_image="$(python3 "${script_dir}/release_roster.py" \
     service-runtime-image-in-release "${version}")"
 fi
+# The shared process binary joins numbered releases only.
+include_compact=0
+compact_in_release="$(python3 "${script_dir}/release_roster.py" \
+  compact-in-release "${version}")"
+if [[ -z "${nightly_tag}" && "${compact_in_release}" == true ]]; then
+  include_compact=1
+fi
 # Adapter binaries have an independent boundary from image publication.
 include_adapter=0
 adapter_in_release="$(python3 "${script_dir}/release_roster.py" \
@@ -470,6 +477,13 @@ build_payload() {
         cp target/release/documents dist/image-bin/documents
         cp target/release/documentsctl dist/image-bin/documentsctl
       fi
+    fi
+
+    if [[ "${include_compact}" -eq 1 ]]; then
+      cargo build --release --locked -p registry-compact --bin registry-compact
+      cp target/release/registry-compact "dist/bin/registry-compact-${RELEASE_TAG}-linux-amd64"
+      check_version "dist/bin/registry-compact-${RELEASE_TAG}-linux-amd64" \
+        "registry-compact ${RELEASE_TAG#v}"
     fi
 
   fi
@@ -868,6 +882,9 @@ if [[ "${group}" == all || "${group}" == core ]]; then
     if [[ "${include_documents_image}" -eq 1 ]]; then
       image_bin_binaries+=(documents documentsctl)
     fi
+  fi
+  if [[ "${include_compact}" -eq 1 ]]; then
+    bin_assets+=("registry-compact-${tag}-linux-amd64")
   fi
 fi
 

@@ -87,6 +87,12 @@ never carry it.
 ``registry-service-runtime`` image and its evidence from v0.61.0. It adds no
 standalone binary, installer or nightly image.
 
+``COMPACT_FIRST_RELEASE`` decides which numbered release first includes the
+``registry-compact`` binary, which serves several products from one process,
+from v0.61.0. It is for Linux amd64, the only platform with a production run
+behind it, and ``rstack install compact`` installs it there.
+Nightlies never carry it.
+
 ``SESSION_FIRST_RELEASE`` decides which numbered release first includes the
 ``registry-session`` binary in the native platform builds, from v0.51.0. It is
 a standalone release asset that ``rstack`` does not install.
@@ -162,6 +168,8 @@ SESSION_FIRST_RELEASE: tuple[int, int, int] | None = (0, 51, 0)
 SESSION_IMAGE_FIRST_RELEASE: tuple[int, int, int] = (0, 52, 0)
 
 SERVICE_RUNTIME_IMAGE_FIRST_RELEASE: tuple[int, int, int] | None = (0, 61, 0)
+
+COMPACT_FIRST_RELEASE: tuple[int, int, int] | None = (0, 61, 0)
 
 COORDINATOR_BINARY_FIRST_RELEASE: tuple[int, int, int] = (0, 44, 0)
 
@@ -388,6 +396,12 @@ def service_runtime_image_in_release(version: tuple[int, int, int]) -> bool:
     return first_release is not None and tuple(version) >= first_release
 
 
+def compact_in_release(version: tuple[int, int, int]) -> bool:
+    """Return whether the numbered release ships the shared process binary."""
+    first_release = COMPACT_FIRST_RELEASE
+    return first_release is not None and tuple(version) >= first_release
+
+
 def session_in_release(version: tuple[int, int, int]) -> bool:
     """Return whether the release at ``version`` ships the session service.
 
@@ -591,6 +605,9 @@ def main(argv: list[str] | None = None) -> int:
     service_runtime = commands.add_parser("service-runtime-image-in-release")
     service_runtime.add_argument("version", type=version_argument)
     service_runtime.set_defaults(in_release=service_runtime_image_in_release)
+    compact = commands.add_parser("compact-in-release")
+    compact.add_argument("version", type=version_argument)
+    compact.set_defaults(in_release=compact_in_release)
     render = commands.add_parser(
         "render-in-release",
         help="print true when the release version ships Registry Render, else false",

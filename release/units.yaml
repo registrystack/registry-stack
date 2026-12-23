@@ -94,6 +94,16 @@
         "images": ["discovery"]
       }
     },
+    "compact": {
+      "display_name": "Registry Compact",
+      "status": "held",
+      "tag_prefix": "compact/",
+      "asset_prefix": "registry-compact",
+      "members": ["registry-compact"],
+      "artifact_patterns": ["registry-compact-v*-*"],
+      "dependencies": [],
+      "candidate": null
+    },
     "documents": {
       "display_name": "Registry Document Store",
       "status": "held",
