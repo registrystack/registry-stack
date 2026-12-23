@@ -115,8 +115,9 @@ jobs:
     if: ${{ !inputs.advisory_evidence }}
     needs: validate
     runs-on: ubuntu-24.04
-    # Full archive verification can exhaust 15 minutes on a cold runner.
-    timeout-minutes: 25
+    # Full archive verification takes about 19 minutes, and more than 25 on a
+    # slow runner.
+    timeout-minutes: 45
     steps:
       - name: Checkout prepared branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
