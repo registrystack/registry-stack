@@ -18,7 +18,8 @@ use serde_json::{json, Value};
 #[cfg_attr(feature = "schema", schemars(!remote, tag = "type"))]
 pub(in crate::authoring::planner) enum WhenLate {
     /// The step stays open until the limit of the whole case. A late answer
-    /// counts in full.
+    /// counts if it arrives before that limit. Coordinator checks from time to
+    /// time, so an answer in the last minutes can be missed.
     KeepWaiting {
         /// The office that gets its prepared notice after the owner's days.
         #[serde(default)]

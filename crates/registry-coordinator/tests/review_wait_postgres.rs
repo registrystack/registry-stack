@@ -2848,6 +2848,47 @@ async fn a_saved_answer_is_used_after_the_worker_stopped_at_the_choice() {
     );
 }
 
+// A step that keeps waiting ends with its case. Coordinator looks from time to
+// time, so only an answer that it reads before the limit counts.
+#[tokio::test]
+async fn an_answer_shortly_before_the_limit_of_the_case_counts_when_it_is_read_in_time() {
+    for read_in_time in [true, false] {
+        let h = own_question().await;
+        let fake = Fake::new(vec![
+            CompletionObservation::Pending { retry_after: None },
+            CompletionObservation::Settled(result("approved")),
+        ]);
+        let worker = Worker::new(h.store.clone(), fake.clone());
+        let run = h.admit().await;
+        h.drain(&worker).await;
+        assert_eq!(fake.reads(), 1, "{read_in_time}");
+        // The wait ends with the case, as the engine cuts it.
+        let limit = |left: &str| {
+            format!("WITH due AS (UPDATE {{schema}}.runs SET deadline_at=clock_timestamp()+interval '{left}' RETURNING run_id,deadline_at) UPDATE {{schema}}.completion_waits w SET timeout_at=due.deadline_at FROM due WHERE w.run_id=due.run_id")
+        };
+        if read_in_time {
+            h.sql(&limit("5 minutes")).await;
+            h.make_due(run).await;
+            h.drain(&worker).await;
+            assert_eq!(fake.reads(), 2);
+            assert_eq!(
+                status(&h, run).await,
+                ("finished".into(), Some("notice-sent".into()), None)
+            );
+            assert_eq!(h.handovers(run).await, 0);
+        } else {
+            // The office answered, and the limit came before the next look.
+            h.sql(&limit("0 seconds")).await;
+            h.make_due(run).await;
+            h.drain(&worker).await;
+            assert_eq!(fake.reads(), 1);
+            assert_eq!(status(&h, run).await.0, "expired");
+            assert_eq!(h.handovers(run).await, 1);
+            assert_eq!(h.permits_list().await, [run]);
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_cancelled_run_keeps_its_office_whatever_it_was_doing() {
     // Refused: the call had no effect, and the run could still be retried.
