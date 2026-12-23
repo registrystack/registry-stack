@@ -66,7 +66,7 @@ impl WhenLate {
         }
     }
 
-    pub(super) fn describe(&self) -> Value {
+    pub(in crate::authoring::planner) fn describe(&self) -> Value {
         let mut entry = self.saved();
         entry["text"] = json!(match self {
             Self::KeepWaiting { tell: Some(_) } =>

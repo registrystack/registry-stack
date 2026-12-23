@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! An office answers a question on one branch before both reach one ending.
-use super::{cautions::cautions, plan, run, save, workflow_file};
+use super::{plan, run, save, workflow_file};
 use registry_platform_config::sha256_uri;
 use registry_platform_yaml::Reader;
 use serde_json::{json, Value};
@@ -197,11 +197,7 @@ fn promote(root: &Path, examples: &[Value], success: bool) -> Value {
             .to_string(),
     )
     .unwrap();
-    let report = run(root, "author", &["--promote"], success);
-    if success {
-        assert!(cautions(&report).is_empty(), "{}", report["diagnostics"]);
-    }
-    report
+    run(root, "author", &["--promote", "--deny-warnings"], success)
 }
 
 fn install(files: &Value) -> tempfile::TempDir {

@@ -140,10 +140,10 @@
   office. `close-case` ends the case. When there is a time, the task says how
   long the office has.
 - `author` adds three warnings: `procedure.late.nobody-told`,
-  `procedure.late.closes-case` and `procedure.ending.not-checked`. The second
-  also appears for the questions and decisions of installed services, so
-  `author --deny-warnings` can now refuse a procedure that it accepted before.
-  `check` is unchanged.
+  `procedure.late.closes-case` and `procedure.ending.not-checked`. They appear
+  only for questions that the owner wrote. For the questions and decisions of
+  installed services, `activities[].whenLate` in the report says that a late
+  office closes the case. `check` is unchanged.
 - `coordinatorctl author PROJECT --office-policies` writes the display schema
   that the general policy of each office needs in Casework, and `--casework DIR`
   compares the policies with a Casework project.

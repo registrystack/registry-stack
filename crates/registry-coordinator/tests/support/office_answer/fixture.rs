@@ -222,13 +222,13 @@ impl AuthoredProject {
         let (promote_ok, promoted, promote_stderr) = run_coordinatorctl(&[
             OsStr::new("author"),
             OsStr::new("--promote"),
+            OsStr::new("--deny-warnings"),
             draft_dir.as_os_str(),
         ]);
         assert!(
             promote_ok,
             "coordinatorctl author --promote failed on starter ({office}): report={promoted} stderr={promote_stderr}"
         );
-        assert_only_closing_steps_warn(&promoted);
 
         let project_dir = root.path().join("checked");
         copy_starter_installation(&project_dir);
@@ -1094,20 +1094,6 @@ pub(crate) fn read_yaml(path: &Path) -> Value {
         .unwrap_or_else(|error| panic!("scan {}: {error}", path.display()))
         .unwrap_or_else(|| panic!("{} is empty", path.display()))
         .to_json_value()
-}
-
-/// The starters close the case when an office is late, and the tool says so.
-/// Any other warning is a fault of the starter.
-pub(crate) fn assert_only_closing_steps_warn(report: &Value) {
-    let findings = report["diagnostics"]
-        .as_array()
-        .expect("author --promote lists its diagnostics");
-    assert!(
-        findings
-            .iter()
-            .all(|finding| finding["code"] == "procedure.late.closes-case"),
-        "unexpected warning: {findings:?}"
-    );
 }
 
 pub(crate) fn run_coordinatorctl(args: &[&OsStr]) -> (bool, Value, String) {

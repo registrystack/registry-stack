@@ -993,6 +993,7 @@ The report also has the words and rules that an editor needs beside a draft:
 | Member | Content |
 |---|---|
 | `activities[].needs` | A label for each identifier that `missing`, `ambiguous` or `roles` can name for this activity |
+| `activities[].whenLate` | What happens to the case when an office is late with this activity |
 | `points[].unavailable` | The activities of the draft at which this result can't continue, grouped by reason |
 | `unavailableReasons` | Each of those reasons in words |
 | `exampleFields.about` | For each field that starts a case, its `label`, its `description` and its `limits` |
@@ -1234,10 +1235,11 @@ Coordinator adds it after the instructions, so leave room for it. The owner can'
 | Code | Meaning | Usual repair |
 | --- | --- | --- |
 | `procedure.late.nobody-told` | The step keeps waiting and no office gets a notice | Set `tell` and `reminderAfterSeconds` |
-| `procedure.late.closes-case` | The case ends when an office is late. Decisions and questions from a service get this warning too | Allow more time, or keep the case open if the question is your own |
+| `procedure.late.closes-case` | The case ends when the office is late with a question of your own | Allow more time, or keep the case open |
 | `procedure.ending.not-checked` | An office that could not do the check leads to an ending that is granted or refused | Give `could-not-do` its own ending, or a next step |
 
 These are warnings, so you can still save and promote unless you pass `--deny-warnings`.
+A late question or decision from a service always closes the case. The report says so in `activities[].whenLate`, without a warning.
 
 Casework keeps the first question of a step about a version of a record.
 If a new case asks the same question about the same version, it gets the earlier answer at once, also when that was "Could not do it". The office isn't asked again.
