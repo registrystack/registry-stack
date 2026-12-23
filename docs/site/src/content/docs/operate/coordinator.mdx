@@ -723,6 +723,9 @@ If Casework has not confirmed by the deadline, the run ends as `expired` with `f
 Nobody knows then whether the request is closed. The `deadlineFollowUp` office gets the duty, and `followUp.requestMayBeOpen` is `true` until someone closes it.
 Before the office closes the duty, it looks in Casework whether the request is still open, and closes it there if it is.
 
+If the lost reply holds a request for changes, the applicant's time still counts from the officer's decision. After a long outage, little or none of it can be left.
+Coordinator then reads the register once more, so a correction submitted in time still counts. Without one, the case takes the route for an overdue correction.
+
 Some replies are not repeated. They hold the run in `attention` or `failed`, and `coordinator_withdrawals_unconfirmed` does not count them:
 
 | `failureCode` | What happened | What to do before the run deadline |
