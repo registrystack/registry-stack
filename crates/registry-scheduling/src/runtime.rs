@@ -40,6 +40,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use clap::{Arg, Command};
+use futures::FutureExt as _;
 use registry_platform_audit::{AuditProfile, AuditWriter};
 use registry_platform_config::{ProtectedSecret, SecretReference, SecretResolver};
 use registry_platform_crypto::delivery_signature::{
@@ -55,7 +56,7 @@ use registry_platform_httputil::destination::{
 use registry_platform_oidc::task_grant::TaskGrantStatusRegistry;
 use thiserror::Error;
 use tokio::sync::mpsc;
-use tokio::task::JoinHandle;
+use tokio::task::JoinSet;
 use tokio::time::{Interval, MissedTickBehavior};
 
 use crate::audit::SchedulingAudit;
@@ -138,6 +139,16 @@ fn database_step(stage: &'static str) -> impl Fn(StoreError) -> RuntimeError {
 pub async fn serve_from_path(
     path: impl AsRef<Path>,
     declared: DeclaredPosture,
+) -> Result<(), RuntimeError> {
+    serve_from_path_until(path, declared, std::future::pending()).await
+}
+
+/// Serve as [`serve_from_path`] until `shutdown` resolves, then stop accepting
+/// and finish the requests in flight.
+pub async fn serve_from_path_until(
+    path: impl AsRef<Path>,
+    declared: DeclaredPosture,
+    shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<(), RuntimeError> {
     let path = path.as_ref();
     let config =
@@ -330,13 +341,47 @@ pub async fn serve_from_path(
         .with_task_grant_status(task_grant_status),
     );
 
-    let (worker_stopped, worker_stops) = mpsc::channel(WORKER_STOP_CAPACITY);
-    let mut workers = Vec::new();
     let metrics = Arc::new(Metrics::default().with_refusals(Arc::clone(authenticator.refusals())));
 
+    let intent_dispatcher = intents::intent_dispatcher(store.clone())
+        .await
+        .map_err(database_step("delivery intent dispatcher"))?;
+    let app = router(HttpState {
+        posture: config.posture_report().clone(),
+        service,
+        authenticator,
+    })
+    .layer(axum::middleware::from_fn_with_state(
+        Arc::clone(&metrics),
+        count_requests,
+    ));
+    let listener = tokio::net::TcpListener::bind(config.listener.bind.socket_addr()).await?;
+    // Both sockets bind before either serves, so a metrics address already in
+    // use refuses startup rather than leaving a runtime nobody can scrape.
+    let metrics_listener = match &config.metrics_listener {
+        Some(metrics_listener) => Some((
+            tokio::net::TcpListener::bind(metrics_listener.bind.socket_addr()).await?,
+            metrics_router(
+                Arc::clone(&metrics),
+                store.clone(),
+                config.posture_report().posture(),
+            ),
+        )),
+        None => None,
+    };
+    tracing::info!(
+        metrics_listener = metrics_listener.is_some(),
+        "Scheduling listeners bound"
+    );
+
+    // Every step that can refuse startup is above, so a refused start runs no
+    // worker. The set aborts its workers when it drops, so a host that drops
+    // this future leaves none running either.
+    let (worker_stopped, worker_stops) = mpsc::channel(WORKER_STOP_CAPACITY);
+    let mut workers = JoinSet::new();
     let expiry_store = store.clone();
     let expiry_metrics = Arc::clone(&metrics);
-    workers.push(supervise(
+    workers.spawn(supervise(
         "hold expiry",
         worker_stopped.clone(),
         async move {
@@ -365,9 +410,6 @@ pub async fn serve_from_path(
 
     // One lane, so each intent is leased and sent in turn, as the outbox
     // was always drained.
-    let intent_dispatcher = intents::intent_dispatcher(store.clone())
-        .await
-        .map_err(database_step("delivery intent dispatcher"))?;
     let intent_worker = DispatchWorker::new(
         intent_dispatcher.clone(),
         Arc::new(intents::IntentTransport::new(
@@ -381,7 +423,7 @@ pub async fn serve_from_path(
         },
     );
     let (intent_shutdown, intent_shutdown_rx) = tokio::sync::watch::channel(false);
-    workers.push(supervise(
+    workers.spawn(supervise(
         "reminder dispatch",
         worker_stopped.clone(),
         async move {
@@ -393,7 +435,7 @@ pub async fn serve_from_path(
     ));
 
     let (hook_shutdown, hook_shutdown_rx) = tokio::sync::watch::channel(false);
-    workers.push(supervise(
+    workers.spawn(supervise(
         "hook delivery",
         worker_stopped.clone(),
         async move {
@@ -411,7 +453,7 @@ pub async fn serve_from_path(
     let receipt_retention_days = config.retention.receipt_retention_days;
     let retention_store = store.clone();
     let retention_metrics = Arc::clone(&metrics);
-    workers.push(supervise("retention", worker_stopped, async move {
+    workers.spawn(supervise("retention", worker_stopped, async move {
         let mut interval = worker_timer();
         let mut ticks = 0_u8;
         loop {
@@ -450,33 +492,11 @@ pub async fn serve_from_path(
         }
     }));
 
-    let app = router(HttpState {
-        posture: config.posture_report().clone(),
-        service,
-        authenticator,
-    })
-    .layer(axum::middleware::from_fn_with_state(
-        Arc::clone(&metrics),
-        count_requests,
-    ));
-    let listener = tokio::net::TcpListener::bind(config.listener.bind.socket_addr()).await?;
-    // Both sockets bind before either serves, so a metrics address already in
-    // use refuses startup rather than leaving a runtime nobody can scrape.
-    let metrics_listener = match &config.metrics_listener {
-        Some(metrics_listener) => Some((
-            tokio::net::TcpListener::bind(metrics_listener.bind.socket_addr()).await?,
-            metrics_router(metrics, store.clone(), config.posture_report().posture()),
-        )),
-        None => None,
-    };
-    tracing::info!(
-        metrics_listener = metrics_listener.is_some(),
-        "Scheduling listeners bound"
-    );
-    let served = serve_until_worker_stops(listener, app, metrics_listener, worker_stops).await;
-    for worker in workers {
-        worker.abort();
-    }
+    let served =
+        serve_until_worker_stops(listener, app, metrics_listener, worker_stops, shutdown).await;
+    // Wait for the aborted workers, so none still holds the audit file or the
+    // database pool once this returns.
+    workers.shutdown().await;
     served
 }
 
@@ -548,14 +568,16 @@ impl RuntimeError {
     }
 }
 
-/// Serve until a supervised background loop stops. The listener never stops on
-/// its own, so a clean return means a worker stopped, and the process reports
-/// that as a failure for whatever supervises it to restart.
+/// Serve until `shutdown` resolves or a supervised background loop stops. The
+/// listener never stops on its own, so a clean return without a requested stop
+/// means a worker stopped, and the process reports that as a failure for
+/// whatever supervises it to restart.
 async fn serve_until_worker_stops(
     listener: tokio::net::TcpListener,
     app: axum::Router,
     metrics: Option<(tokio::net::TcpListener, axum::Router)>,
     stops: mpsc::Receiver<&'static str>,
+    shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<(), RuntimeError> {
     let (stopped, mut metrics_stop) = tokio::sync::watch::channel(());
     let metrics = metrics.map(|(listener, app)| {
@@ -572,8 +594,15 @@ async fn serve_until_worker_stops(
             }
         })
     });
+    let (requested, mut was_requested) = tokio::sync::oneshot::channel();
     let served = axum::serve(listener, app)
-        .with_graceful_shutdown(worker_stop(stops))
+        .with_graceful_shutdown(async move {
+            tokio::select! {
+                biased;
+                () = worker_stop(stops) => {}
+                () = shutdown => { let _ = requested.send(()); }
+            }
+        })
         .await;
     drop(stopped);
     if let Some(metrics) = metrics {
@@ -582,32 +611,43 @@ async fn serve_until_worker_stops(
         }
     }
     served?;
-    Err(RuntimeError::WorkerStopped)
+    was_requested
+        .try_recv()
+        .map_err(|_| RuntimeError::WorkerStopped)
 }
 
 /// One slot per supervised loop, so a stopping worker never blocks on the
 /// listener reading its report.
 const WORKER_STOP_CAPACITY: usize = 16;
 
-/// Run a background loop under a task that outlives it. The loops never return
-/// on their own, so a supervised task that finishes carries a panic, and its
-/// name travels to the listener.
-fn supervise(
+/// Run a background loop and report its end. The loops never return on their
+/// own, so a supervised loop that finishes usually carries a panic, and its
+/// name travels to the listener. The loop runs inside this future, so aborting
+/// the task that runs it stops the loop.
+async fn supervise(
     name: &'static str,
     stopped: mpsc::Sender<&'static str>,
     worker: impl Future<Output = ()> + Send + 'static,
-) -> JoinHandle<()> {
-    tokio::spawn(async move {
-        match tokio::spawn(worker).await {
-            Ok(()) => tracing::error!(worker = name, "a Scheduling background worker returned"),
-            Err(error) => {
-                tracing::error!(worker = name, error = %error, "a Scheduling background worker panicked");
-            }
+) {
+    // A panicked worker is discarded, never resumed.
+    match std::panic::AssertUnwindSafe(worker).catch_unwind().await {
+        Ok(()) => tracing::error!(worker = name, "a Scheduling background worker returned"),
+        Err(panic) => {
+            let error = panic
+                .downcast_ref::<&str>()
+                .copied()
+                .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
+                .unwrap_or("no panic message");
+            tracing::error!(
+                worker = name,
+                error,
+                "a Scheduling background worker panicked"
+            );
         }
-        if stopped.send(name).await.is_err() {
-            tracing::debug!(worker = name, "the Scheduling listener had already stopped");
-        }
-    })
+    }
+    if stopped.send(name).await.is_err() {
+        tracing::debug!(worker = name, "the Scheduling listener had already stopped");
+    }
 }
 
 /// Resolve once a supervised background loop has stopped. A process whose
@@ -1114,6 +1154,87 @@ mod tests {
             appointment_revision: 3,
             due_at: due,
             payload: serde_json::json!({"appointment": "a-1", "minutesBefore": 60}),
+        }
+    }
+
+    /// A requested stop finishes the request being answered and is a clean
+    /// return, unlike the stop a background worker forces.
+    #[tokio::test]
+    async fn a_requested_stop_finishes_the_request_in_flight() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let app = axum::Router::new().route(
+            "/",
+            axum::routing::get({
+                let (entered, release) = (Arc::clone(&entered), Arc::clone(&release));
+                move || async move {
+                    entered.notify_one();
+                    release.notified().await;
+                    "finished"
+                }
+            }),
+        );
+        let (_worker, stops) = mpsc::channel(1);
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let serving = tokio::spawn(serve_until_worker_stops(
+            listener,
+            app,
+            None,
+            stops,
+            async {
+                stopped.await.ok();
+            },
+        ));
+        let mut client = tokio::net::TcpStream::connect(address).await.unwrap();
+        client
+            .write_all(b"GET / HTTP/1.1\r\nhost: scheduling\r\n\r\n")
+            .await
+            .unwrap();
+        entered.notified().await;
+        stop.send(()).unwrap();
+        // The listener closes first, while the admitted request still waits.
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while tokio::net::TcpStream::connect(address).await.is_ok() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("a stopping service accepts no new connection");
+        assert!(!serving.is_finished());
+        release.notify_one();
+        let mut answer = String::new();
+        client.read_to_string(&mut answer).await.unwrap();
+        assert!(answer.ends_with("finished"), "{answer}");
+        serving.await.unwrap().expect("a requested stop is clean");
+    }
+
+    #[tokio::test]
+    async fn a_worker_that_panics_or_returns_stops_the_listener_as_a_failure() {
+        for panics in [true, false] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let (stopped, stops) = mpsc::channel(WORKER_STOP_CAPACITY);
+            let mut workers = JoinSet::new();
+            workers.spawn(supervise("hold expiry", stopped.clone(), async move {
+                assert!(!panics, "the supervised worker panics");
+            }));
+            let result = serve_until_worker_stops(
+                listener,
+                axum::Router::new(),
+                None,
+                stops,
+                std::future::pending(),
+            )
+            .await;
+            assert!(matches!(result, Err(RuntimeError::WorkerStopped)));
+            workers
+                .join_next()
+                .await
+                .unwrap()
+                .expect("a panic is contained");
         }
     }
 

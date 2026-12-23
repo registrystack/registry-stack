@@ -13,7 +13,7 @@ mod support;
 use std::time::Duration;
 
 use registry_documents::activation::ActivationError;
-use registry_documents::runtime::{prepare_with_posture, RuntimeError};
+use registry_documents::runtime::{prepare_with_posture, serve_from_path_until, RuntimeError};
 use registry_documents_client::{
     DocumentsClient, DocumentsClientConfig, DocumentsClientError, PeerPolicy, ProblemCode,
 };
@@ -200,6 +200,54 @@ async fn a_prepared_runtime_serves_documents_only_to_a_verified_caller() {
 
     stop.send(()).unwrap();
     server.await.unwrap().unwrap();
+}
+
+/// A host that owns shutdown stops the runtime through the future it passed,
+/// and the listener's address is free again once the call returns.
+#[tokio::test]
+async fn a_host_owned_shutdown_returns_cleanly_and_releases_the_listener() {
+    let deployment = Deployment::new(DATABASE_STORAGE, DISABLED_VERIFIER).await;
+    deployment.migrate().await;
+    let address = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let text = std::fs::read_to_string(&deployment.runtime).unwrap();
+    assert!(text.contains("bind: 127.0.0.1:0\n"), "{text}");
+    std::fs::write(
+        &deployment.runtime,
+        text.replace("bind: 127.0.0.1:0\n", &format!("bind: {address}\n")),
+    )
+    .unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(serve_from_path_until(
+        deployment.runtime.clone(),
+        support::TEST_POSTURE,
+        async {
+            stopped.await.ok();
+        },
+    ));
+    let http = registry_platform_httputil::reqwest_client();
+    let answered = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            assert!(!server.is_finished(), "the runtime stopped before serving");
+            if let Ok(response) = http.get(format!("http://{address}/health")).send().await {
+                break response.status();
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .expect("the runtime answers on its listener");
+    assert_eq!(answered, reqwest::StatusCode::OK);
+
+    stop.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(30), server)
+        .await
+        .expect("the runtime returns after its shutdown future resolves")
+        .expect("the runtime task joins")
+        .expect("a requested stop is not a failure");
+    std::net::TcpListener::bind(address).expect("the listener address is free again");
 }
 
 /// The runtime file says `allowedClients: from-package` and lists no client.
