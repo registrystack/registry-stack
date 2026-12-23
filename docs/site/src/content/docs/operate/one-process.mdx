@@ -133,15 +133,22 @@ Package, migrate and activate each product with its own tools first.
 `registry-compact` does none of this.
 Then check that:
 
-- each package matches the project that `service.yaml` names
+- each package was made from the project that `service.yaml` names, without a later change to the project
 - each API and metrics listener has its own loopback address and fixed port
 - each product has its own audit file. At most one product in the shared process can write its audit to standard output.
+
+If you use the packages of an `rstack dev` run for a local trial, the Casework package can come from a prepared copy of your project.
+With `bindings.bregReviewAuthority.runIssuerBinding` in `dev.yaml`, the run writes its own issuer into that copy. With only `bindings.caseworkContextProvider`, it pairs the copy with the run's BReg.
+`registry-compact` refuses such a package beside your own project, and names `casework.yaml`.
+For the trial, name the copy in the run's directory as the Casework project: `casework-bound`, or `casework-paired` without `runIssuerBinding`.
+For a deployment, package your own project with `caseworkctl package`.
 
 Your gateway must be able to reach the loopback addresses.
 In containers, this means sharing a network namespace, as the Compose example does.
 
 {/* Evidence: crates/registry-compact/src/main.rs, Resources, planning_refuses_unsafe_bindings_before_starting_any_worker,
     only_one_product_can_audit_to_standard_output, two_writers_must_not_share_an_audit_file_even_through_an_alias;
+    crates/registry-rstack-dev/src/products.rs, prepare_casework;
     crates/registry-compact/src/packages.rs, verify;
     deploy/examples/business-registration/reviewed-notice/compose.compact.yaml. */}
 
@@ -156,7 +163,7 @@ In containers, this means sharing a network namespace, as the Compose example do
 | Audit to standard output for more than one shared product | One slow reader would make all of them refuse requests. |
 | The same audit file for two products, also through a link | Two writers would damage one journal. |
 | An audit file in a directory that does not exist yet | The directory is needed to detect shared files. Create it first. |
-| A package that differs from the project in `service.yaml` | The declared project is what you reviewed. |
+| A package that differs from the project in `service.yaml` | The declared project is what you reviewed. The refusal names the first file that differs. For Coordinator it names the workflow, and for Discovery it can name the `mappings` folder. For Evidence it can name a compiled file of the package, such as a derivation. |
 | Project files that are symbolic links or have extra hard links | They could point outside the reviewed project. |
 | A `runtime.yaml` or Adapter project that changed since the start | It is refused when that product next restarts. Restart `registry-compact` to use it. |
 | An Adapter `database` block that no declared write uses | It indicates a payment host, which this program does not serve. |

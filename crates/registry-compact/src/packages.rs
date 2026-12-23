@@ -107,6 +107,18 @@ const SCHEDULING_STOP: Duration = Duration::from_secs(35);
 const ADAPTER_STOP: Duration =
     registry_adapter::engine::route::EXCHANGE_DEADLINE.saturating_add(Duration::from_secs(5));
 
+/// How a package compares with its declared project. A refusal names the first
+/// file that differs, or `None` where no single file is the difference.
+type Comparison<T = ()> = Result<T, Option<String>>;
+
+fn differs(file: Option<String>) -> String {
+    let refusal = "package differs from service.yaml project";
+    match file {
+        Some(file) => format!("{refusal}: {file}"),
+        None => refusal.to_owned(),
+    }
+}
+
 /// Load one product as its own server does, under the declared posture, and
 /// match its package to the project. A refusal is the product's own text.
 pub(super) fn verify(
@@ -115,16 +127,13 @@ pub(super) fn verify(
     runtime: &Path,
     posture: DeclaredPosture,
 ) -> Result<Verified, String> {
-    let differs = || "package differs from service.yaml project".to_owned();
     match product {
         "breg" => {
             use registry_breg::startup::{select_operational_log_level, StartupInputs};
             let inputs = StartupInputs::load(runtime, posture)
                 .map_err(|error| refusal::breg(error, runtime))?;
             let package = inputs.package();
-            if !breg_matches(project, package.manifest()) {
-                return Err(differs());
-            }
+            breg_matches(project, package.manifest()).map_err(differs)?;
             let config = inputs.config();
             Ok(Verified {
                 package: package.package_digest().to_owned(),
@@ -153,11 +162,11 @@ pub(super) fn verify(
                     .map_err(|error| error.to_string())?;
             // The native loader closes the file set over policy, display schemas
             // and context exports. REVISION belongs to packaging, not authoring.
-            if package.digest() != verified.digest()
-                || !files_match(project, &verified, &registry_casework::package_limits())
-            {
-                return Err(differs());
+            if package.digest() != verified.digest() {
+                return Err(differs(None));
             }
+            files_match(project, &verified, &registry_casework::package_limits())
+                .map_err(differs)?;
             Ok(Verified {
                 package: package.digest().to_owned(),
                 listeners: std::iter::once(config.listener.bind.socket_addr())
@@ -181,9 +190,7 @@ pub(super) fn verify(
             use registry_messaging::runtime::{operational_log_level, StartupInputs};
             let inputs = StartupInputs::load(runtime, posture).map_err(refusal::messaging)?;
             let (config, prepared) = (inputs.config(), inputs.package());
-            if !messaging_matches(project, prepared) {
-                return Err(differs());
-            }
+            messaging_matches(project, prepared).map_err(differs)?;
             Ok(Verified {
                 package: prepared.package.digest().to_owned(),
                 listeners: std::iter::once(config.listener.bind.socket_addr())
@@ -214,7 +221,7 @@ pub(super) fn verify(
             let inputs = registry_evidence::bundle::DeploymentInputs::load(runtime, posture)
                 .map_err(refusal::evidence_inputs)?;
             let bundle = inputs.bundle();
-            evidence_matches(project, bundle).ok_or_else(differs)?;
+            evidence_matches(project, bundle).map_err(differs)?;
             let config = &inputs.runtime().config;
             Ok(Verified {
                 package: bundle.package_digest().to_owned(),
@@ -246,11 +253,10 @@ pub(super) fn verify(
             let config = inputs.config();
             let verified = verify_scheduling_package(&config.package)
                 .map_err(|error| refusal::scheduling(&error.into()))?;
-            if inputs.package_digest() != verified.digest()
-                || !files_match(project, &verified, &package_limits())
-            {
-                return Err(differs());
+            if inputs.package_digest() != verified.digest() {
+                return Err(differs(None));
             }
+            files_match(project, &verified, &package_limits()).map_err(differs)?;
             Ok(Verified {
                 package: inputs.package_digest().to_owned(),
                 listeners: std::iter::once(config.listener.bind.socket_addr())
@@ -281,11 +287,10 @@ pub(super) fn verify(
                 .package
                 .verify_package(&package_limits(), PACKAGE_COMMAND)
                 .map_err(|error| error.naming_root_as("package.root").to_string())?;
-            if loaded.digest != verified.digest()
-                || !files_match(project, &verified, &package_limits())
-            {
-                return Err(differs());
+            if loaded.digest != verified.digest() {
+                return Err(differs(None));
             }
+            files_match(project, &verified, &package_limits()).map_err(differs)?;
             Ok(Verified {
                 package: loaded.digest.clone(),
                 listeners: std::iter::once(config.listener.bind.socket_addr())
@@ -314,7 +319,7 @@ pub(super) fn verify(
             let inputs =
                 StartupInputs::load(runtime, posture).map_err(|error| error.to_string())?;
             let config = inputs.config();
-            discovery_matches(project, inputs.index()).ok_or_else(differs)?;
+            discovery_matches(project, inputs.index()).map_err(differs)?;
             Ok(Verified {
                 package: inputs.package_digest().to_owned(),
                 listeners: vec![config.listener.bind.socket_addr()],
@@ -380,29 +385,42 @@ fn files_match(
     project: &Path,
     verified: &registry_platform_config::package::VerifiedPackage,
     limits: &registry_platform_config::package::PackageLimits,
-) -> bool {
-    verified
+) -> Comparison {
+    let changed = verified
         .files()
         .filter(|path| !registry_platform_config::package::is_envelope_file(path))
-        .all(|path| {
+        .find(|path| {
             read_asset(project, path, limits.max_file_bytes)
-                .is_some_and(|bytes| verified.file_digest(path) == Some(sha256_uri(&bytes)))
-        })
+                .is_none_or(|bytes| verified.file_digest(path) != Some(sha256_uri(&bytes)))
+        });
+    changed.map_or(Ok(()), |path| Err(Some(path.to_string())))
 }
 
 /// Whether the index was built from the project's enabled origins and all of
 /// its mappings. What the origins published when it was built is not in the
 /// project, so the package digest alone covers that.
-fn discovery_matches(project: &Path, index: &registry_discovery::DiscoveryIndex) -> Option<()> {
-    use registry_discovery::OriginKind;
+fn discovery_matches(project: &Path, index: &registry_discovery::DiscoveryIndex) -> Comparison {
+    if discovery_origins_match(project, index).is_none() {
+        return Err(Some("origins.yaml".to_owned()));
+    }
+    discovery_mappings_match(project, index).ok_or_else(|| Some("mappings".to_owned()))
+}
+
+fn discovery_document(project: &Path, path: &str) -> Option<serde_json::Value> {
     use registry_platform_yaml::{Reader, MAXIMUM_DOCUMENT_BYTES};
 
-    let read = |path: &str| {
-        let bytes = read_asset(project, path, MAXIMUM_DOCUMENT_BYTES as u64)?;
-        Some(Reader::new(path).scan(&bytes).ok()??.to_json_value())
-    };
+    let bytes = read_asset(project, path, MAXIMUM_DOCUMENT_BYTES as u64)?;
+    Some(Reader::new(path).scan(&bytes).ok()??.to_json_value())
+}
+
+fn discovery_origins_match(
+    project: &Path,
+    index: &registry_discovery::DiscoveryIndex,
+) -> Option<()> {
+    use registry_discovery::OriginKind;
+
     let mut origins = BTreeMap::new();
-    for (id, origin) in read("origins.yaml")?["origins"].as_object()? {
+    for (id, origin) in discovery_document(project, "origins.yaml")?["origins"].as_object()? {
         if origin["enabled"] == false {
             continue;
         }
@@ -425,14 +443,17 @@ fn discovery_matches(project: &Path, index: &registry_discovery::DiscoveryIndex)
             (origin.origin_id.clone(), from)
         })
         .collect::<BTreeMap<_, _>>();
-    if origins != indexed {
-        return None;
-    }
+    (origins == indexed).then_some(())
+}
 
+fn discovery_mappings_match(
+    project: &Path,
+    index: &registry_discovery::DiscoveryIndex,
+) -> Option<()> {
     let mut mappings = BTreeMap::new();
     for entry in std::fs::read_dir(project.join("mappings")).ok()? {
         let name = entry.ok()?.file_name().into_string().ok()?;
-        let mapping = read(&format!("mappings/{name}"))?;
+        let mapping = discovery_document(project, &format!("mappings/{name}"))?;
         let mut alternatives = BTreeMap::new();
         for alternative in mapping["alternatives"].as_array()? {
             let types = alternative["evidenceTypeIds"].as_array()?.iter();
@@ -479,12 +500,20 @@ fn discovery_matches(project: &Path, index: &registry_discovery::DiscoveryIndex)
 fn messaging_matches(
     project: &Path,
     prepared: &registry_messaging::package::LoadedPackage,
-) -> bool {
-    registry_messaging::package::load_project(project)
-        .is_ok_and(|source| source.files == prepared.files)
+) -> Comparison {
+    let source = registry_messaging::package::load_project(project).map_err(|_| None)?;
+    if source.files == prepared.files {
+        return Ok(());
+    }
+    let packaged = prepared.files.iter().map(|file| (file, &source.files));
+    let declared = source.files.iter().map(|file| (file, &prepared.files));
+    Err(packaged
+        .chain(declared)
+        .find(|(file, others)| !others.contains(file))
+        .map(|(file, _)| file.path.clone()))
 }
 
-fn breg_matches(project: &Path, manifest: &registry_breg::package::PackageManifest) -> bool {
+fn breg_matches(project: &Path, manifest: &registry_breg::package::PackageManifest) -> Comparison {
     use registry_breg::package::PackageFileRole::*;
     for file in &manifest.files {
         // BReg validates derivation and generated outputs on load. Compare the
@@ -500,14 +529,14 @@ fn breg_matches(project: &Path, manifest: &registry_breg::package::PackageManife
             FixtureJourneys => Some(file.path.as_str()),
             _ => continue,
         };
-        let Some(bytes) = relative.and_then(|path| read_asset(project, path, file.size)) else {
-            return false;
-        };
-        if sha256_uri(&bytes) != file.sha256 {
-            return false;
+        let relative = relative.ok_or(None)?;
+        if read_asset(project, relative, file.size)
+            .is_none_or(|bytes| sha256_uri(&bytes) != file.sha256)
+        {
+            return Err(Some(relative.to_owned()));
         }
     }
-    true
+    Ok(())
 }
 
 // Follow only plain project members. Never follow a link to an operator file
@@ -540,50 +569,63 @@ fn read_asset(root: &Path, relative: &str, limit: u64) -> Option<Vec<u8>> {
 // Evidence lowers authored definitions into the governed bundle alongside
 // target settings. Compare the compiler's projection and generated artifacts,
 // leaving the issuer, signing identity and activated authority to the loader.
-fn evidence_matches(root: &Path, bundle: &Bundle) -> Option<()> {
+// A compiled artifact has no single authored file, so a difference in one goes
+// by its name in the package.
+fn evidence_matches(root: &Path, bundle: &Bundle) -> Comparison {
     use registry_evidence::config::EVIDENCE_BUNDLE_FORMAT;
     use registry_platform_yaml::{Expect, Reader};
 
-    let bytes = read_asset(root, PROJECT_FILE, MAX_SOURCE_ARTIFACT_BYTES)?;
-    let project = read_project(PROJECT_FILE, &bytes).ok()?.value;
+    let project_file = || Some(PROJECT_FILE.to_owned());
+    let bytes = declared_asset(root, PROJECT_FILE, MAX_SOURCE_ARTIFACT_BYTES)?;
+    let project = read_project(PROJECT_FILE, &bytes)
+        .map_err(|_| project_file())?
+        .value;
     if !validate_project(&project).is_empty() {
-        return None;
+        return Err(project_file());
     }
     let scripts = evidence_assets(root, &project, bundle)?;
     let routes = evidence_routes(root, &project, bundle)?;
-    let compiled = compile_with_pack_routes(&project, &scripts, &routes).ok()?;
+    let compiled = compile_with_pack_routes(&project, &scripts, &routes).map_err(|_| None)?;
+    if let Some((path, _)) = compiled
+        .artifacts
+        .iter()
+        .find(|(path, bytes)| bundle.artifact(path) != Some(bytes.as_slice()))
+    {
+        return Err(Some(path.clone()));
+    }
     let actual = Reader::new(PROJECT_FILE)
         .read(
-            bundle.artifact(PROJECT_FILE)?,
+            bundle.artifact(PROJECT_FILE).ok_or(None)?,
             &Expect::one(&EVIDENCE_BUNDLE_FORMAT),
         )
-        .ok()?
+        .map_err(|_| None)?
         .to_json_value();
-    let model = compiled.model.as_object()?;
+    let model = compiled.model.as_object().ok_or(None)?;
     if model
         .iter()
         .any(|(key, value)| actual.get(key) != Some(value))
         || actual.get("maximumHolderBoundBatchSize") != model.get("maximumHolderBoundBatchSize")
-        || compiled
-            .artifacts
-            .iter()
-            .any(|(path, bytes)| bundle.artifact(path) != Some(bytes.as_slice()))
     {
-        return None;
+        return Err(project_file());
     }
-    Some(())
+    Ok(())
+}
+
+fn declared_asset(root: &Path, path: &str, limit: u64) -> Comparison<Vec<u8>> {
+    read_asset(root, path, limit).ok_or_else(|| Some(path.to_owned()))
 }
 
 fn evidence_assets(
     root: &Path,
     project: &EvidenceProject,
     bundle: &Bundle,
-) -> Option<BTreeMap<String, String>> {
+) -> Comparison<BTreeMap<String, String>> {
     let mut assets = BTreeMap::new();
-    let mut add = |path: &str, limit: u64| {
-        let bytes = read_asset(root, path, limit)?;
-        assets.insert(path.to_owned(), String::from_utf8(bytes).ok()?);
-        Some(())
+    let mut add = |path: &str, limit: u64| -> Comparison {
+        let bytes = declared_asset(root, path, limit)?;
+        let text = String::from_utf8(bytes).map_err(|_| Some(path.to_owned()))?;
+        assets.insert(path.to_owned(), text);
+        Ok(())
     };
     for function in project.functions.values() {
         add(&function.source, MAX_DERIVATION_BYTES)?;
@@ -608,20 +650,20 @@ fn evidence_assets(
             }
         }
         if let Some(path) = &definition.fixtures {
-            let bytes = read_asset(root, path, MAX_SOURCE_ARTIFACT_BYTES)?;
-            if bundle.artifact(path)? != bytes {
-                return None;
+            let bytes = declared_asset(root, path, MAX_SOURCE_ARTIFACT_BYTES)?;
+            if bundle.artifact(path) != Some(bytes.as_slice()) {
+                return Err(Some(path.clone()));
             }
         }
     }
-    Some(assets)
+    Ok(assets)
 }
 
 fn evidence_routes(
     root: &Path,
     project: &EvidenceProject,
     bundle: &Bundle,
-) -> Option<Vec<CheckedPackRoute>> {
+) -> Comparison<Vec<CheckedPackRoute>> {
     let mut routes = Vec::<CheckedPackRoute>::new();
     for (id, source) in &project.sources {
         if routes
@@ -632,21 +674,27 @@ fn evidence_routes(
         }
         // Reuse only the verified pack's index. The bytes supplied to the
         // compiler come from the declared project and must reproduce the bundle.
-        let pack = bundle.source_pack(id.as_str())?.pack();
+        let pack = bundle.source_pack(id.as_str()).ok_or(None)?.pack();
         let contract = pack
             .source_routes
-            .get(source.route.as_str())?
-            .evidence
-            .as_ref()?;
+            .get(source.route.as_str())
+            .and_then(|route| route.evidence.as_ref())
+            .ok_or(None)?;
         let prefix = format!("adapter-packs/{}", source.pack.id);
-        let read =
-            |name: &str| read_asset(root, &format!("{prefix}/{name}"), MAX_SOURCE_ARTIFACT_BYTES);
+        let read = |name: &str| {
+            declared_asset(root, &format!("{prefix}/{name}"), MAX_SOURCE_ARTIFACT_BYTES)
+        };
         let pack_bytes = read("pack.yaml")?;
         let mut artifacts = BTreeMap::new();
         for reference in pack.pinned_files() {
             artifacts.insert(reference.path.clone(), read(&reference.path)?);
         }
-        let schema = |path: &str| serde_json::from_slice(artifacts.get(path)?).ok();
+        let schema = |path: &str| {
+            artifacts
+                .get(path)
+                .and_then(|bytes| serde_json::from_slice(bytes).ok())
+                .ok_or_else(|| Some(format!("{prefix}/{path}")))
+        };
         routes.push(CheckedPackRoute {
             pack: source.pack.clone(),
             route: source.route.clone(),
@@ -658,7 +706,7 @@ fn evidence_routes(
             artifacts,
         });
     }
-    Some(routes)
+    Ok(routes)
 }
 
 #[cfg(test)]
@@ -687,14 +735,19 @@ mod tests {
         let project =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../products/messaging/examples/starter");
         let mut prepared = registry_messaging::package::load_project(&project).unwrap();
-        assert!(messaging_matches(&project, &prepared));
+        assert_eq!(messaging_matches(&project, &prepared), Ok(()));
         let template = prepared
             .files
             .iter_mut()
             .find(|file| file.path.ends_with(".j2"))
             .unwrap();
         template.sha256 = format!("sha256:{}", "0".repeat(64));
-        assert!(!messaging_matches(&project, &prepared));
+        let path = template.path.clone();
+        assert_eq!(messaging_matches(&project, &prepared), Err(Some(path)));
+        // A file that only the project has is a difference too.
+        let mut prepared = registry_messaging::package::load_project(&project).unwrap();
+        let added = prepared.files.remove(0).path;
+        assert_eq!(messaging_matches(&project, &prepared), Err(Some(added)));
     }
 
     #[test]
@@ -838,7 +891,10 @@ mod tests {
         }
     }
 
-    const DIFFERS: &str = "package differs from service.yaml project";
+    /// The refusal that names `file` as the first that differs.
+    fn differs_in(file: &str) -> String {
+        format!("package differs from service.yaml project: {file}")
+    }
 
     fn ports(verified: &Verified) -> Vec<u16> {
         verified.listeners.iter().map(SocketAddr::port).collect()
@@ -859,7 +915,10 @@ mod tests {
         assert_eq!(verified.stop_within, Some(Duration::from_secs(35)));
         // A comment changes no meaning, and still was not reviewed.
         prepared.edit("scheduling.yaml", "\n", "\n# changed\n");
-        assert_eq!(prepared.verify("scheduling").err().unwrap(), DIFFERS);
+        assert_eq!(
+            prepared.verify("scheduling").err().unwrap(),
+            differs_in("scheduling.yaml")
+        );
     }
 
     #[test]
@@ -875,7 +934,10 @@ mod tests {
         assert!(matches!(verified.audit, Audit::File(_)));
         assert_eq!(verified.stop_within, Some(Duration::from_secs(60 + 16 * 8)));
         prepared.edit("documents.yaml", "\n", "\n# changed\n");
-        assert_eq!(prepared.verify("documents").err().unwrap(), DIFFERS);
+        assert_eq!(
+            prepared.verify("documents").err().unwrap(),
+            differs_in("documents.yaml")
+        );
     }
 
     const DISCOVERY_MAPPING: &str = "mappingId: urn:example:mapping\n\
@@ -928,12 +990,16 @@ mod tests {
             let original = std::fs::read(prepared.project.join(file)).unwrap();
             prepared.edit(file, from, to);
             let refusal = prepared.verify("discovery").err();
-            assert_eq!(refusal.as_deref(), Some(DIFFERS), "{to}");
+            let named = file.split('/').next().unwrap();
+            assert_eq!(refusal, Some(differs_in(named)), "{to}");
             std::fs::write(prepared.project.join(file), original).unwrap();
         }
         assert!(prepared.verify("discovery").is_ok());
         std::fs::remove_file(prepared.project.join(mapping)).unwrap();
-        assert_eq!(prepared.verify("discovery").err().unwrap(), DIFFERS);
+        assert_eq!(
+            prepared.verify("discovery").err().unwrap(),
+            differs_in("mappings")
+        );
     }
 
     const UNUSED_DATABASE: &str = "database:\n  runtimeUrlRef: secret:file/runtime-url\n  \
@@ -996,7 +1062,10 @@ mod tests {
         assert_eq!(ports(&verified), [8100]);
         assert!(matches!(verified.member, Member::Casework(_)));
         prepared.edit("casework.yaml", "\n", "\n# changed\n");
-        assert_eq!(prepared.verify("casework").err().unwrap(), DIFFERS);
+        assert_eq!(
+            prepared.verify("casework").err().unwrap(),
+            differs_in("casework.yaml")
+        );
     }
 
     #[test]
@@ -1024,7 +1093,7 @@ mod tests {
         );
         assert_eq!(
             prepared.verify("coordinator").err().unwrap(),
-            "workflows differ from service.yaml"
+            "workflows differ from service.yaml: delayed-follow-up"
         );
         let twice = [prepared.project.clone(), prepared.project.clone()];
         let posture = registry_platform_config::declared_from(Some("development"), None).unwrap();
@@ -1032,7 +1101,7 @@ mod tests {
             crate::verify_coordinator(&prepared.runtime, &twice, posture)
                 .err()
                 .unwrap(),
-            "workflows differ from service.yaml"
+            "workflows differ from service.yaml: delayed-follow-up"
         );
     }
 
@@ -1100,14 +1169,17 @@ mod tests {
         let (files, package) = breg_project();
         let project = tempfile::tempdir().unwrap();
         write_all(project.path(), &files);
-        assert!(breg_matches(project.path(), package.manifest()));
+        assert_eq!(breg_matches(project.path(), package.manifest()), Ok(()));
         for (path, bytes) in &files {
             let changed = [&bytes[..], b"\n"].concat();
             std::fs::write(project.path().join(path), changed).unwrap();
-            assert!(!breg_matches(project.path(), package.manifest()), "{path}");
+            assert_eq!(
+                breg_matches(project.path(), package.manifest()),
+                Err(Some((*path).to_owned()))
+            );
             std::fs::write(project.path().join(path), bytes).unwrap();
         }
-        assert!(breg_matches(project.path(), package.manifest()));
+        assert_eq!(breg_matches(project.path(), package.manifest()), Ok(()));
     }
 
     /// The loader takes only files that nobody can write.
@@ -1145,7 +1217,7 @@ mod tests {
         let bundle = Bundle::load(&package).unwrap();
         // So that the temporary directory can be removed.
         set_modes(&package, 0o755, 0o644);
-        assert!(evidence_matches(&prepared.project, &bundle).is_some());
+        assert_eq!(evidence_matches(&prepared.project, &bundle), Ok(()));
         for (file, from, to) in [
             (
                 "evidence.yaml",
@@ -1161,12 +1233,24 @@ mod tests {
         ] {
             let original = std::fs::read(prepared.project.join(file)).unwrap();
             prepared.edit(file, from, to);
-            assert!(
-                evidence_matches(&prepared.project, &bundle).is_none(),
-                "{file}"
-            );
+            let named = evidence_matches(&prepared.project, &bundle)
+                .unwrap_err()
+                .unwrap();
+            // The package holds a function as the derivation compiled from it.
+            if file.starts_with("functions/") {
+                assert!(named.starts_with("derivations/"), "{named}");
+                assert!(bundle.artifact(&named).is_some(), "{named}");
+            } else {
+                assert_eq!(named, file);
+            }
             std::fs::write(prepared.project.join(file), original).unwrap();
         }
+        let schema = "adapter-packs/synthetic-register/schemas/inputs.json";
+        std::fs::remove_file(prepared.project.join(schema)).unwrap();
+        assert_eq!(
+            evidence_matches(&prepared.project, &bundle),
+            Err(Some(schema.to_owned()))
+        );
     }
 
     #[test]
@@ -1286,7 +1370,7 @@ mod tests {
         assert!(matches!(again(), Ok(Member::Scheduling(_))));
 
         prepared.edit("scheduling.yaml", "\n", "\n# changed\n");
-        assert_eq!(again().err().unwrap(), DIFFERS);
+        assert_eq!(again().err().unwrap(), differs_in("scheduling.yaml"));
         std::fs::remove_dir_all(prepared.runtime.with_file_name("package")).unwrap();
         prepared.package("scheduling.yaml", &limits);
         let Ok(Member::Scheduling(inputs)) = again() else {

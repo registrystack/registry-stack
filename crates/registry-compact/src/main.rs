@@ -305,23 +305,23 @@ fn verify_coordinator(
     let inputs = StartupInputs::load(path, posture).map_err(|error| error.to_string())?;
     let deployment = inputs.deployment().map_err(|error| error.to_string())?;
     let prepared = inputs.workflows();
-    let mismatch = "workflows differ from service.yaml";
-    if workflows.len() != prepared.len() {
-        return Err(mismatch.to_owned());
-    }
+    let differs = |id: &str| format!("workflows differ from service.yaml: {id}");
     let mut seen = BTreeSet::new();
     for path in workflows {
         let expected = Definition::load(path).map_err(|error| error.to_string())?;
         let id = &expected.workflow.id;
-        let package = prepared.get(id).ok_or(mismatch)?;
+        let package = prepared.get(id).ok_or_else(|| differs(id))?;
         // The semantic revision can stay the same across authored versions.
         // Compare the complete canonical definition that packaging stores.
         if !seen.insert(id.clone())
-            || package.definition.snapshot().map_err(|_| mismatch)?
-                != expected.snapshot().map_err(|_| mismatch)?
+            || package.definition.snapshot().map_err(|_| differs(id))?
+                != expected.snapshot().map_err(|_| differs(id))?
         {
-            return Err(mismatch.to_owned());
+            return Err(differs(id));
         }
+    }
+    if let Some((undeclared, _)) = prepared.iter().find(|(id, _)| !seen.contains(*id)) {
+        return Err(differs(undeclared));
     }
     Ok(Verified {
         package: prepared.digest().to_owned(),
