@@ -999,9 +999,9 @@ jobs:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-24.04
-    # On a typical runner the Casework and BReg shards take 11 to 13 minutes and
-    # developer-tools takes 19 to 20. This limit only stops a hung shard, so it
-    # leaves room for a slow runner.
+    # The BReg shard is the longest, up to about 18 minutes. Casework,
+    # developer-tools and Coordinator take 11 to 14. This limit only stops a
+    # hung shard, so it leaves room for a slow runner.
     timeout-minutes: 35
     strategy:
       fail-fast: false
