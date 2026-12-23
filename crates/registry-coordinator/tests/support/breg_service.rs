@@ -62,7 +62,7 @@ pub struct Project {
 }
 
 /// Drops the policy roles `bregctl provision` granted to the runtime role.
-fn drop_policy_roles(runtime_role: &str) -> String {
+pub(crate) fn drop_policy_roles(runtime_role: &str) -> String {
     format!(
         "DO $$ DECLARE policy_role text; BEGIN \
            FOR policy_role IN \
