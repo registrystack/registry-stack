@@ -242,7 +242,8 @@
   schema first on its `search_path` and restore read access. Start
   `registry-session --runtime-config FILE` and confirm a fresh sign-in.
 - BREAKING: Upgrading Session from v0.60.x to v0.61.0 signs everyone out
-  once and ends sign-ins in progress. Stop the old process first.
+  once and ends sign-ins in progress. Stop the old process and back up its
+  database first. v0.60.x refuses to start on that database afterwards.
 - Session accepts a review bearer only when its sealed session holds it.
 - Session checks the absolute session deadline from the sealed session.
 - The Compose reference host's Casework run follows one signed call across
@@ -358,9 +359,10 @@
   `registry_platform_crypto::tls::install_default_provider()`. Operators:
   - Regenerate the Session gateway (`registry-session gateway envoy`): the
     generated listener now sets `ecdh_curves: [X25519MLKEM768, X25519, P-256]`,
-    and `--verify-assembled` refuses an assembly generated before this change.
-    Envoy offers only classical groups without that setting. The listener needs
-    a standard Envoy build that has the group.
+    and Envoy offers only classical groups without it. An assembly generated
+    before this change still works. `--verify-assembled` accepts it, but refuses
+    it together with `--checked-route`. The new listener needs a standard Envoy
+    build that has the group.
   - An ingress you run in front of Registry Stack needs the group for browser
     traffic to use it (Traefik on Go 1.24 or later offers it by default).
   - PostgreSQL 17 negotiates a classical group. PostgreSQL 18 with
