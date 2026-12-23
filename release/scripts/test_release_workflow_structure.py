@@ -679,6 +679,19 @@ class CandidateWorkflowStructureTest(unittest.TestCase):
         ):
             self.assertIn(arg, verify)
 
+    def test_canonical_linux_builds_have_the_same_and_enough_time(self) -> None:
+        # The rehearsal must not pass a shard that the candidate would cut off,
+        # and the clean rebuild compiles every shard in one job.
+        _, rehearsal = workflow("release-rehearsal.yml")
+        _, candidate = workflow("release-candidate.yml")
+        _, rebuild = workflow("release-repeatability.yml")
+        shard = candidate["jobs"]["build-canonical-binaries"]["timeout-minutes"]
+        self.assertGreaterEqual(shard, 150)
+        self.assertEqual(
+            shard, rehearsal["jobs"]["canonical-linux-binaries"]["timeout-minutes"]
+        )
+        self.assertGreater(rebuild["jobs"]["rebuild"]["timeout-minutes"], shard)
+
     def test_compact_smoke_checks_the_download_and_the_image_input(self) -> None:
         for filename, job in (
             ("release-rehearsal.yml", "canonical-linux"),
