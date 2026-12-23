@@ -40,6 +40,8 @@ class SubmissionDigestTests(unittest.TestCase):
         self.assertEqual(submission_digest(producer, namespace, reordered(request)), expected)
         self.assertNotEqual(submission_digest("another-producer", namespace, request), expected)
         self.assertNotEqual(submission_digest(producer, "another-namespace", request), expected)
+        timed = {**request, "firstSubmittedAt": "2026-01-05T08:00:00.123456Z"}
+        self.assertNotEqual(submission_digest(producer, namespace, timed), expected)
 
     def test_composes_with_current_policy_admission_and_response_loss_recovery(self):
         self.assert_admission_recovery(False)
@@ -48,7 +50,7 @@ class SubmissionDigestTests(unittest.TestCase):
         self.assert_admission_recovery(True)
 
     def assert_admission_recovery(self, pinned):
-        request = {**FIXTURE["request"], "policy": FIXTURE["request"]["policy"] if pinned else {"id": FIXTURE["request"]["policy"]["id"]}}
+        request = {**FIXTURE["request"], "firstSubmittedAt": "2026-01-05T08:00:00.123456Z", "policy": FIXTURE["request"]["policy"] if pinned else {"id": FIXTURE["request"]["policy"]["id"]}}
         digest = submission_digest(FIXTURE["producer"], FIXTURE["sourceNamespace"], request)
         accepted = {
             "requestId": "00000000-0000-4000-8000-000000000001",

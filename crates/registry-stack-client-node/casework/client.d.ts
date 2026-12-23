@@ -252,6 +252,8 @@ export interface ReviewCreateRequest {
   subject: SubjectBinding
   requesterReference: string
   title?: string
+  /** When the producer's work was first submitted for review, as an RFC 3339 time. A corrected version keeps it, so Casework can order its queue by it. Casework bounds it by its own receipt time and starts no deadline from it. */
+  firstSubmittedAt?: string
   initiator?: HumanIdentity
   /** On a resubmission, the names (never the values) of the inputs that changed. */
   changedInputs?: ReadonlyArray<string>
