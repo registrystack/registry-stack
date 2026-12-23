@@ -125,7 +125,7 @@ class) and keep serving.
 
 | `worker` | Role |
 | --- | --- |
-| `hook` | Delivers outbox events to webhook destinations and local hook handlers (loops at least once per second) |
+| `hook` | Delivers outbox events, with one loop for each webhook destination, one for hooks inside the registry and one for hooks the package no longer declares (an idle loop looks for work at least once per second) |
 | `record-timer` | Executes due [Record timers](../../configure/breg-record-timers/) when declared or retained |
 | `review` | Submits and cancels reviews, collects results and questions, and delivers answers. It waits one second between idle passes. |
 | `attachment-verification` | Calls external attachment verifier when enabled (loops at least once per second) |
@@ -151,6 +151,24 @@ Alert signals:
   revision of the Action than the active one, blocked ones included, and
   `breg_proposal_prior_revision_oldest_age_seconds{action}` gives the seconds since the oldest was
   submitted. Both read zero once an Action has drained.
+- `min_over_time(breg_hook_deliveries{state="pending"}[30m]) > 0` means events have waited for half
+  an hour and a receiver is probably not accepting them. Raise the limit above the normal level of a
+  busy registry. BReg retries for 88 hours before it dead-letters an event, and the queue age above
+  leaves out events waiting for their next retry, so this alert comes first. `bregctl hook list`
+  names each waiting delivery, with its `attempt` number and `lastFailureReason`. BReg also retries
+  a refusal that no retry can repair, such as `400` or `422`, so read the receiver's own log when
+  the reason is `http-non-success`. Repair the receiver before the payloads expire.
+  A receiver that does not answer delays only its own events. When it answers again, each waiting
+  event is sent at its next retry, at most an hour later, one event at a time. In a test, 3,600
+  due events arrived in 102 seconds at a receiver that answered at once. A slower receiver takes
+  longer: multiply the number of events by its answer time.
+- `delta(breg_hook_deliveries{state="expired"}[1h]) > 0` means event bodies expired before the
+  receiver took them, or an operator discarded events. An event that waits longer than
+  `retention.hookPayloadRetentionDays` becomes `expired`, not `dead-lettered`, and cannot be
+  replayed. `bregctl hook list` still shows its `lastFailureReason`. This happens when a receiver with a long queue does not answer, because each attempt
+  waits for its timeout. With 3,600 waiting events and a timeout of 5 seconds, one round takes 5
+  hours, so each event gets about 33 attempts in 7 days instead of 100. The log warns with
+  `hooks.delivery.backlog_near_expiry` when an event is in the last quarter of its retention.
 - `breg_hook_deliveries{state="dead-lettered"} > 0` (clear via `bregctl hook list|replay|discard`,
   see [Webhook operations](../breg-webhooks/)) and `breg_ingestion_runs{state="blocked"} > 0` (open
   runs stranded by a package change).
@@ -355,6 +373,8 @@ Find the code printed by a command, log, or HTTP problem (`*` matches any prefix
 | `startup.oidc.refused`, `authentication.refused` | Issuer JWKS load/validation failed or caller token refused | Check issuer reachability, static JWKS rule/index reported, and [token requirements](../breg/#what-a-token-must-carry) |
 | `breg.runtime.invalid-metrics-listener` | Invalid `metricsListener.bind` | Use loopback/private address distinct from `listener.bind` (see [Scrape metrics](#scrape-metrics)) |
 | `postgres.connections.pool-over-half`, `autovacuum.off`, `track-counts.off` | PostgreSQL baseline warning | Adjust pool/`max_connections`, enable `autovacuum`/`track_counts`, and run `ANALYZE` |
+| `hooks.retries.earlier-limit` | Warning: the destination states `maximumAttempts` of 5 or less, as every runtime file from an earlier release does, so it gives up within seconds or minutes | [Remove the number](../advanced/upgrade-and-retire/#upgrade-from-v060x-to-v0610) and restart BReg, or keep it if a late event is worse than a missing one |
+| `hooks.retention.shorter-than-retries` | Warning: event bodies expire before the destination's last attempt | Set `retention.hookPayloadRetentionDays` to the number of days the message names, which leaves three days to replay a dead letter, or lower `deliveryCeilings.maximumAttempts` |
 | `runtime.not-ready` | `/ready` returned 503 (DB/PG17/grants, active apply or unfinished maintenance, package replaced, JWKS down, or audit writer stopped) | Restart onto successor package, repair audit/DB/issuer, wait for apply, or run `migration reconcile` |
 | `*.in-progress` | Another session holds the migration lock (Proposal detail erasure committed prior to wait stays erased) | Wait and rerun |
 | `apply.package.refused`, `digest-mismatch`, `already-active`, `empty-plan`, `lock-key-refused` | Wrong baseline, `--expected-digest` mismatch, already active, no-op, or invalid project ID | Rebuild with active `--baseline-package`, pass `plan` digest, or fix project ID |

@@ -390,7 +390,8 @@ If the hook no longer starts any trigger, BReg refuses to start while it keeps s
 This also happens when you remove the hook, or edit its projection or the trigger's `dataSchema`, because they then no longer match.
 Restore the hook and the trigger and start the project, so that BReg delivers the event, then make your change again.
 
-BReg stops trying after a few attempts.
+BReg waits longer after each failed attempt, up to one hour, so an event it kept can arrive that much later.
+It stops after 100 attempts, about 88 hours.
 While the project runs, [replay or discard](../../operate/breg-webhooks/#inspect-and-recover-deliveries) such an event with `bregctl hook replay` or `bregctl hook discard`.
 Add `--posture development` and `--runtime-config` with the BReg path in `runtimeConfigs`.
 
