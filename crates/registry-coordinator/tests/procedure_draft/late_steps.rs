@@ -28,7 +28,7 @@ fn notice(root: &Path, office: &str, recipient: &str) {
     });
 }
 
-fn installed() -> tempfile::TempDir {
+pub(super) fn installed() -> tempfile::TempDir {
     let dir = installation();
     notice(dir.path(), "permits", "permits@example.invalid");
     dir
@@ -49,7 +49,7 @@ fn wait_on(choices: &mut Value, index: usize, days: u64) {
 }
 
 /// The place check keeps waiting, and the permits office is told after days.
-fn patient(days: u64) -> Value {
+pub(super) fn patient(days: u64) -> Value {
     let mut choices = journey();
     choices["limitSeconds"] = json!(60 * DAY);
     wait_on(&mut choices, 0, days);
@@ -78,7 +78,7 @@ fn unanswered(id: &str, reads: Vec<Value>) -> Value {
     case
 }
 
-fn kept(examples: Vec<Value>) -> Vec<Value> {
+pub(super) fn kept(examples: Vec<Value>) -> Vec<Value> {
     let kept = examples.into_iter();
     kept.filter(|e| e["ending"] != "end-6").collect()
 }

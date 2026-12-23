@@ -80,6 +80,9 @@ Decide who follows up if the wait expires. Casework can still have an open task.
 Check the [policy and routes](https://docs.registrystack.org/reference/coordinator-configuration/#activities)
 before using the procedure. Recording a decision leaves the register unchanged.
 
+To let an owner write a question for an office, with instructions and answers
+in their own words, copy the [event permission installation](starters/event-permission/README.md).
+
 When a BReg record read in an installed service declares `record.revision`
 (`statusField` and `submittedAtField`), a formal decision about that read can set
 `correctionWaitSeconds` to wait for a later submitted revision of the same record

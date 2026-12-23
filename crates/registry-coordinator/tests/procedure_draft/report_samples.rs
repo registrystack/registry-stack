@@ -2,7 +2,10 @@
 //! Real `author` reports for the tests of other tools, such as an editor that
 //! shows a procedure. Set REGISTRY_COORDINATOR_WRITE_GOLDEN=1 to write the
 //! observed reports, then review the diff.
-use super::{observations, officer_decision as permits, repeated_checks as copies, *};
+use super::{
+    cautions, late_steps, observations, officer_decision as permits, owner_question,
+    repeated_checks as copies, *,
+};
 use std::collections::BTreeSet;
 
 /// The version of the tool changes with each release and the reports do not.
@@ -116,7 +119,8 @@ fn a_finished_draft() {
     predict(root, &permits::examples());
     let report = sample("finished", root, plan(root, &permits::journey(), true));
     assert!(list(&report, "problems").is_empty());
-    assert!(list(&report, "diagnostics").is_empty());
+    assert!(cautions::cautions(&report).is_empty());
+    assert_eq!(cautions::late(&report).len(), 1);
     assert!(list(&report, "requiredCases").iter().all(covered));
 }
 
@@ -134,12 +138,38 @@ fn a_draft_with_a_warning() {
     predict(root, &examples);
     let report = sample("warning", root, plan(root, &edit, true));
     assert!(list(&report, "problems").is_empty());
-    assert_eq!(list(&report, "diagnostics").len(), 1);
-    assert_eq!(report["diagnostics"][0]["severity"], "warning");
+    assert_eq!(cautions::cautions(&report).len(), 1);
+    assert_eq!(cautions::late(&report).len(), 1);
     let open = list(&report, "requiredCases").iter();
     let open = open.filter(|case| !covered(case)).collect::<Vec<_>>();
     assert_eq!(open.len(), 1);
     assert_eq!(open[0]["result"], "pending-at-limit");
+}
+
+/// An owner's question that stays open after the notice, and then a decision.
+#[test]
+fn a_draft_with_a_question_of_the_owner() {
+    let temp = late_steps::installed();
+    let root = temp.path();
+    predict(root, &late_steps::kept(owner_question::examples()));
+    let edit = late_steps::patient(10);
+    let report = sample("owner-question", root, plan(root, &edit, true));
+    assert!(list(&report, "problems").is_empty());
+    assert!(cautions::cautions(&report).is_empty());
+    assert_eq!(cautions::late(&report).len(), 1);
+    assert!(list(&report, "requiredCases").iter().all(covered));
+}
+
+/// The same question with every choice that the tool points out about it.
+fn careless() -> Value {
+    let mut edit = late_steps::patient(10);
+    let step = edit["placements"][0].as_object_mut().unwrap();
+    step.remove("reminderAfterSeconds");
+    step.insert("whenLate".into(), json!({"type":"keep-waiting"}));
+    let mut endings = edit["endings"].as_array_mut().unwrap().iter_mut();
+    let unable = endings.find(|end| end["exit"] == "could-not-do").unwrap();
+    unable["meaning"] = json!("refused");
+    edit
 }
 
 /// The copy procedure with every choice that the tool points out at once.
@@ -187,7 +217,12 @@ fn a_draft_with_every_warning() {
     let temp = copies::started_with_a_version();
     let root = temp.path();
     let report = sample("every-warning", root, plan(root, &doubtful(), true));
-    let codes = list(&report, "diagnostics").iter();
+    // Only a question of the owner brings the others.
+    let temp = late_steps::installed();
+    let root = temp.path();
+    let own = sample("owner-warnings", root, plan(root, &careless(), true));
+    let codes = [&report, &own].map(|report| list(report, "diagnostics"));
+    let codes = codes.into_iter().flatten();
     let codes = codes.map(|finding| finding["code"].as_str().unwrap());
     // The planner source holds each code once, so a new one needs a sample.
     let source = include_str!("../../src/authoring/planner/draft/cautions.rs");
