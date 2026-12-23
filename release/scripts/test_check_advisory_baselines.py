@@ -37,28 +37,26 @@ LIVE_BASELINES = (
     ROOT / "release/security/registry-compact-advisory-baseline.json",
 )
 LIVE_REFERENCE_IMAGE_DIGESTS = {
-    "functions-host": "sha256:5672d3808c7fa0d9e01e5e7f769c85d47851cf4d61e240f12551c9b3ae57cec6",
-    "breg": "sha256:60aa4f2caa52e32caf1b738f36c0bbf091fcef76838c8c3c01f6e64017247ac7",
-    "casework": "sha256:98625451857811ae68c477a77a8aa0417b3efb55ae26da68017338499291da73",
-    "discovery": "sha256:7dab701c137aac7e1c81627aa18a2ba3e8a9efc879c085f3c36ca1dc1a11fa25",
-    "evidence": "sha256:2e0c1a812311d44c76ca1be541afcf283281c03657ed2cb99d499372f542029d",
-    "scheduling": "sha256:3dd54d5d87e58fecf834bea997c07f99c2f8f4724dcb4749b2457a09c6c18f86",
-    "breg-mcp": "sha256:d622a32e7f98d4ee7b348bbdb554e56ab1fca1fa643e3d1ea449e2486afbf79d",
-    "breg-review": "sha256:778f31d5ab87e8e4a3d0d15fd01bbcf4263bdfa8e0f089cecd265cacf767bc0d",
-    "evidence-oid4vci": "sha256:6292bda611d3f9c75a5e55700f7c6d505b45925a98d709fa3b9242669cfb5d1e",
-    "messaging": "sha256:ebc90d7ffb4ed7b873bbc8ff9788ac026afd22b38fef0d3b13cb4a4b8a5555d2",
-    "registry-render": "sha256:c4881428d0e5f09897d5d5acabe700e2f80b4b13b798f6b318f35be54471bcd4",
-    "coordinator": "sha256:8030fbba1e2648a4fd0c9bd945d04c0e72da8d55f4b1352b7c80910d64d26573",
-    "registry-session": "sha256:8d3fbe5382d9934048c4e84a18299b782e6a247f1d8410940f48154afb805053",
-    "evidence-oid4vp": "sha256:64ee08131643990179246fc0a7430c3eb2575c1960f90ea89857865b7111cf84",
-    "documents": "sha256:cda90fcd18d34d9c97737e5dbefcdc498da4141f11347e4da8210ee6d6e53af7",
-    "registry-service-runtime": "sha256:f9b3de391717aeff9fa0b9a3b885335977d355455faddbeb42ff4f0a81c0b11f",
-    "registry-compact": "sha256:7dcaf79ef79c114a94008938b3e8e43c95f5d54905eaa2b9aa8cafdebfd33bf0",
+    "functions-host": "sha256:2ce8af3813d33cb39f5b769d80e6d88d5c8d762b15b21f7b52c9a6273eebbdac",
+    "breg": "sha256:9b3fe54eb0f9a4e89b318b56dbf7aaf9436704a9825a69bc99100572ff98cd54",
+    "casework": "sha256:225aa7e6a948ec6c1e7ad96e6d58f223469368a3e8a373262e39a4a5519b75f2",
+    "discovery": "sha256:4aa94da0ee85ec925efc0c698fd58e435ff075f4141da5d2fd44ca173e0725b4",
+    "evidence": "sha256:580a94b1b75beb9c7e20b8cc8596831a15488565dae3a8e1d35938d826d3f926",
+    "scheduling": "sha256:bcb5b3472784fec6aa4e0bc42e26266d6eef091bd322802cf062120c589a12ae",
+    "breg-mcp": "sha256:24c7d16c52676fe8f091719ff9d274511cc13c9add58248dde3194215cf090be",
+    "breg-review": "sha256:7e46f0a6b82ffbce87e4e9f7547b018572e3b889c8bd90e03483d79fca9e0aca",
+    "evidence-oid4vci": "sha256:951b73d78b22e095d886d887515c88905232b90a2193c6eb6e538a0456f87719",
+    "messaging": "sha256:5bee7168b0e8dd81145d44a8da85f6fdbad602ed472fdaa79b12b87768a0f908",
+    "registry-render": "sha256:e259b137b4bbb92f5ddb1f476c0a984c82e210f7d4a7f7697861d1c87db0c993",
+    "coordinator": "sha256:6396d6d836141f6245bfc447e7895ab2424fc7fa6e2a36edaff1599bc2309028",
+    "registry-session": "sha256:74c5d6f2d7e1d1e3902c0a1e606c9bc9231fb5aad6d9dc21f2ab23a44916e123",
+    "evidence-oid4vp": "sha256:0548a08c89c04714fabac20aca297f827c63ebd75932cebd5daccf9dcfcc2d91",
+    "documents": "sha256:cda2d7f652cea7463baea04ea6795ecdcf1e6c46647fec91675d0480f1c31ccc",
+    "registry-service-runtime": "sha256:0e66f4ec2822420e4ba1db7b7d86e06fd2037be0a01c83a194542b6b6daa9904",
+    "registry-compact": "sha256:519bb746fe8ce2dc76e03a785cb5d8927c5259265fc368691e97d948b2f5e916",
 }
-LIVE_REFERENCE_SOURCE_REVISION = "9cd37457c882df871442dba51adb12f6af7459fd"
-LIVE_RENEWED_SOURCE_REVISIONS: dict[str, str] = {
-    "registry-compact": "3db27e65ed2158ac987224776ffeabfe111ab4ed",
-}
+LIVE_REFERENCE_SOURCE_REVISION = "974a4cf2ac01a7d9dd3ffbf6cf7dd2ecca030599"
+LIVE_RENEWED_SOURCE_REVISIONS: dict[str, str] = {}
 # The date the live exceptions below were reviewed against, stated here rather
 # than derived from the baselines: deriving it from their own reviewed_at values
 # would make the checker's future-dated guard unreachable for the newest
