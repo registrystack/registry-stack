@@ -77,6 +77,11 @@ class ReleaseRepeatabilityWorkflowTest(unittest.TestCase):
             '              binary_names["registry-session"] = "registry-session"',
             self.workflow,
         )
+        self.assertIn(
+            'if release_roster.compact_in_release(parsed_version):\n'
+            '              binary_names["registry-compact"] = "registry-compact"',
+            self.workflow,
+        )
         self.assertIn('"relay": "relay"', self.workflow)
         self.assertIn('"relayctl": "relayctl"', self.workflow)
         self.assertIn(

@@ -323,6 +323,10 @@ From `v0.61.0`, `SERVICE_RUNTIME_IMAGE_FIRST_RELEASE` selects the Linux amd64
 optional. Native images and tools remain available. The serving executable
 has no separate download, and nightlies keep their existing image list.
 
+From `v0.61.0`, `COMPACT_FIRST_RELEASE` selects the Linux amd64
+`registry-compact` binary for numbered releases, which `rstack` installs as the
+`compact` component. Nightlies never carry it.
+
 The final release tags recorded in the manifest must resolve to the same digests
 as their candidate bindings:
 

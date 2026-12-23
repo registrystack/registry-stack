@@ -33,6 +33,7 @@ class ReleaseUnitsTest(TestCase):
                 "breg-mcp",
                 "breg-review",
                 "clients",
+                "compact",
                 "coordinator",
                 "discovery",
                 "documents",
@@ -70,6 +71,13 @@ class ReleaseUnitsTest(TestCase):
             registry.artifact_owner(
                 "registry-language-server-v0.46.1-macos-arm64.tar.gz"
             ),
+        )
+
+    def test_compact_owns_only_its_linux_amd64_artifact(self) -> None:
+        registry = self.module.load_registry()
+        self.assertEqual(("registry-compact",), registry.get("compact").members)
+        self.assertEqual(
+            "compact", registry.artifact_owner("registry-compact-v0.61.0-linux-amd64")
         )
 
     def test_evidence_oid4vp_owns_only_its_native_platform_artifacts(self) -> None:
