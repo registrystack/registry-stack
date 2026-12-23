@@ -2672,6 +2672,7 @@ async fn a_refused_question_of_the_owner_is_repeated_as_it_was_or_cancelled() {
         "office-policy-changed",
         "question-changed",
         "casework-too-old",
+        "casework-contract-differs",
     ] {
         for lost_reply in [false, true] {
             let case = format!("{code}, lost reply: {lost_reply}");

@@ -620,6 +620,7 @@ Never infer success or absence from an ordinary record read.
   - `office-policy-changed`: the office's Casework policy is missing, no longer open to Coordinator, or refuses a value of the request. Restore the policy, then use `retry-same`. The same code on the step after the wait means that the office gave an answer this version does not know. That answer is saved, so `retry-same` is refused. Cancel the run and start the case again on a version that knows the answer.
   - `question-changed`: Casework already holds another text of this question about the same version of the record. Cancel the run, or have the record changed so that it gets a new version.
   - `casework-too-old`: Casework does not know which piece of work a request is for. Upgrade Casework, then use `retry-same`.
+- Different versions: `casework-contract-differs` holds the run in `attention` when Casework cannot read a review request or its cancellation. Casework stored nothing. Bring Coordinator and Casework to versions that fit together, then use `retry-same`.
 
 {/* Evidence: crates/registry-coordinator/src/store.rs MAXIMUM_ATTEMPTS, RETRY_INITIAL_DELAY, RETRY_MAXIMUM_DELAY, ATTEMPT_TIMEOUT;
     crates/registry-coordinator/src/operations.rs unkeyed_mutation, ReleaseHold, invalid-command;

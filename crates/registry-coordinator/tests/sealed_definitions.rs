@@ -57,11 +57,11 @@ fn a_project_with_seconds_seals_as_it_did_before_calendar_limits() {
     for (name, digest) in [
         (
             "review",
-            "sha256:14b10c489b7bcf0dfa09c30d53b3d83029363aedec7976fa0140f2c3550b111e",
+            "sha256:0513495ed9ac9aec42e82fdf99adbc5ee8456e9b2b13663b843c19b1f1258ecd",
         ),
         (
             "correction",
-            "sha256:b91dce9a298745e750901610200b79de131c0807852f57d4dee2ef9bc190f9da",
+            "sha256:6cb0029a60f59fefd3f5bf0a134a2b7cda7e168365d8054bb76d7b1dca879581",
         ),
         (
             "service-deadline",
@@ -69,7 +69,7 @@ fn a_project_with_seconds_seals_as_it_did_before_calendar_limits() {
         ),
         (
             "result-of",
-            "sha256:1ee6333d0695ce52bcc33d9458fcf6edb2ff97cf19cc26ac37b37c028095a250",
+            "sha256:1025ddaff3c51dc058c746b886a2c38c242b884882ded2b7e9d6d397446162a3",
         ),
     ] {
         let authored = Definition::load(&project(name)).unwrap_or_else(|e| panic!("{name}: {e}"));

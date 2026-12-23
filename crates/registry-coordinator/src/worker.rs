@@ -121,12 +121,19 @@ fn deadline_route(target: &str) -> Detail {
     }
 }
 
-/// The reasons that hold a question of the procedure's owner for a person.
-fn own_work_hold(code: &str) -> Option<&'static str> {
-    use crate::own_work::{CASEWORK_TOO_OLD, OFFICE_POLICY_CHANGED, QUESTION_CHANGED};
-    [OFFICE_POLICY_CHANGED, QUESTION_CHANGED, CASEWORK_TOO_OLD]
-        .into_iter()
-        .find(|reason| *reason == code)
+/// The reasons that hold a review request until a person puts them right.
+fn review_hold(code: &str) -> Option<&'static str> {
+    use crate::own_work::{
+        CASEWORK_CONTRACT_DIFFERS, CASEWORK_TOO_OLD, OFFICE_POLICY_CHANGED, QUESTION_CHANGED,
+    };
+    [
+        OFFICE_POLICY_CHANGED,
+        QUESTION_CHANGED,
+        CASEWORK_TOO_OLD,
+        CASEWORK_CONTRACT_DIFFERS,
+    ]
+    .into_iter()
+    .find(|reason| *reason == code)
 }
 
 fn call_result(
@@ -218,10 +225,10 @@ fn call_result_with_failure(
         CallOutcome::Refused { code } if code == crate::read_in_force::IN_FORCE_AMBIGUOUS => {
             held(crate::read_in_force::IN_FORCE_AMBIGUOUS)
         }
-        // A person can put right why Casework refused this question. An earlier
+        // A person can put right why Casework refused this request. An earlier
         // attempt may still have arrived, so an unknown effect stays unknown.
-        CallOutcome::Refused { code } if own_work_hold(&code).is_some() => {
-            let mut sent = failed(own_work_hold(&code).expect("checked above"), uncertain);
+        CallOutcome::Refused { code } if review_hold(&code).is_some() => {
+            let mut sent = failed(review_hold(&code).expect("checked above"), uncertain);
             sent.detail.recovery_hold = true;
             sent
         }
@@ -2516,6 +2523,7 @@ mod tests {
             "office-policy-changed",
             "question-changed",
             "casework-too-old",
+            "casework-contract-differs",
         ] {
             for uncertain in [false, true] {
                 let sent = call_result(

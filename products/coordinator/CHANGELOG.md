@@ -122,7 +122,12 @@
   refused. Two such steps may ask under one general policy about one version of
   a record. A run holds with `office-policy-changed`, `question-changed` or
   `casework-too-old` when a person has to act first, and `retry-same` then sends
-  the same request. Operations without the mark keep their revision.
+  the same request. Operations without the mark keep their revision. No request
+  can name `work` itself, with the mark or without.
+- A Casework that cannot read a review request or its cancellation
+  (`422 request.unprocessable`) now holds the run with
+  `casework-contract-differs`. The two products are different versions, so the
+  case waits for the upgrade, and `retry-same` then sends the same request.
 - HTTP run inspection reports the caller's workflow permission as
   `recovery.retryAuthorized` separately from the run's `recovery.retryAllowed`.
   To confirm the inspected job, send its `step` and `generation` together in
