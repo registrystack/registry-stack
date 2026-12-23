@@ -11,7 +11,7 @@ locale: en
 standards_referenced: []
 ---
 
-This page states Registry Coordinator's trust boundaries, guarantees (`COORDINATOR-INV-01` to `COORDINATOR-INV-20`), numbered operator obligations (1 to 19), and accepted residual risks (`COORDINATOR-RES-01` to `COORDINATOR-RES-33`, with gaps where risks were closed). See [Author a Coordinator workflow](../../configure/coordinator/) and [Deploy Registry Coordinator](../../operate/coordinator/).
+This page states Registry Coordinator's trust boundaries, guarantees (`COORDINATOR-INV-01` to `COORDINATOR-INV-20`), numbered operator obligations (1 to 20), and accepted residual risks (`COORDINATOR-RES-01` to `COORDINATOR-RES-34`, with gaps where risks were closed). See [Author a Coordinator workflow](../../configure/coordinator/) and [Deploy Registry Coordinator](../../operate/coordinator/).
 
 ## Scope and trust boundaries
 
@@ -597,6 +597,7 @@ Residuals reference these obligations by number. Secret files follow [Secret fil
 17. **Pass only ticket/incident IDs in `operatorReference`** (never personal data or prose), because `audit/v2` writes it in clear (`COORDINATOR-RES-30`).
 18. **Assign `recoveryProfiles` to named human operators**, keeping unattended retention automation out of `deployment.recoveryProfiles` (`COORDINATOR-RES-31`).
 19. **Use party steps only with a register that checks the stated actor's mandate on every attempt**, including replay. Limit the BReg service profile to named `requesterClients` and membership-bounded grants with `actingFor`. The membership source must list that profile, and all its profiles must identify actors by `sub`. Require `party: owner` on Proposal grants and ownership bound to the client principal, profile and stated actor, so a party call cannot reach another actor's draft or one filed directly with a person's own token. Keep the service's own work on a separate profile and connection. A dedicated statement client lets you rotate its credential independently (`COORDINATOR-RES-33`).
+20. **Check the workflow ID of a package before you install it.** The ID must not belong to another procedure, neither in this deployment nor in another one that uses the same Casework producer (`COORDINATOR-RES-34`).
 
 {/* Evidence: deploy/stack_operator.py coordinator_activation_evidence; deploy/OPERATIONS.md;
     crates/registry-platform-config/src/blocks.rs, COMPOSE_NATIVE_SECRET_MOUNT;
@@ -689,6 +690,18 @@ Residuals reference these obligations by number. Secret files follow [Secret fil
     a_second_attempt_with_other_run_headers_replays_the_stored_answer,
     audit_records_actor_reference_basis_label_and_run,
     not_held_under_a_statement_is_audited_as_service_stated. */}
+
+### `COORDINATOR-RES-34`: a package can take the workflow ID of another procedure
+
+- **Condition**: an operator installs a package whose workflow ID belongs to another procedure. One deployment serves one package for each ID, so the package either replaces the other one or runs in a second deployment with the same Casework producer.
+- **Consequence**: Casework trusts the procedure and step that Coordinator names for a question the owner wrote (`ownWork: true`). No mapping, Transform or start input can set them, but the author chooses the workflow ID. Casework then takes the questions of the two procedures for questions of one. If both ask about the same version of a record at the same step, the second question is refused or recovers the first one.
+- **Mitigation**: apply obligations 12 and 20. `coordinatorctl plan` shows for which workflow ID the package changes, but not that the new package is another procedure.
+
+{/* Evidence: crates/registry-coordinator/src/own_work.rs complete, refuse_work, authored_input;
+    crates/registry-coordinator/src/deployment.rs load_workflows;
+    crates/registry-coordinator/tests/mapping_checks.rs
+    a_function_that_names_a_piece_of_work_is_refused_and_not_corrected,
+    a_request_without_the_mark_cannot_name_a_piece_of_work. */}
 
 ## Report a vulnerability
 

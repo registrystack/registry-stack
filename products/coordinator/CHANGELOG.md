@@ -128,6 +128,7 @@
   (`422 request.unprocessable`) now holds the run with
   `casework-contract-differs`. The two products are different versions, so the
   case waits for the upgrade, and `retry-same` then sends the same request.
+  Before, a 422 that named no member ended the run as failed.
 - HTTP run inspection reports the caller's workflow permission as
   `recovery.retryAuthorized` separately from the run's `recovery.retryAllowed`.
   To confirm the inspected job, send its `step` and `generation` together in
