@@ -1,34 +1,37 @@
 [package]
-name = "registry-compact-bench"
+name = "registry-compact"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "Serve several Registry Stack products from one process."
 publish = false
 
 [lints]
 workspace = true
 
-# A development-only experiment. Cargo builds no server in a normal release.
-[[example]]
-name = "compact"
-path = "host.rs"
-test = true
+[[bin]]
+name = "registry-compact"
+path = "src/main.rs"
 
-[dev-dependencies]
+[dependencies]
 registry-breg = { workspace = true, default-features = true, features = ["runtime"] }
 registry-casework.workspace = true
 registry-coordinator.workspace = true
 registry-evidence.workspace = true
 registry-evidence-authoring.workspace = true
 registry-messaging.workspace = true
-registry-platform-config.workspace = true
-registry-platform-httpsec.workspace = true
 registry-platform-audit.workspace = true
+registry-platform-config.workspace = true
+registry-platform-httpsec = { workspace = true, features = ["server"] }
+registry-platform-yaml.workspace = true
 rustix.workspace = true
 serde_json.workspace = true
-registry-platform-yaml.workspace = true
-tempfile.workspace = true
-tokio = { workspace = true, features = ["io-util", "test-util"] }
+tokio = { workspace = true, features = ["io-util"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

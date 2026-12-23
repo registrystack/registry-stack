@@ -60,7 +60,7 @@ if __name__ == "__main__":
     parser.add_argument("--binaries", type=Path, required=True)
     bins = parser.parse_args().binaries.resolve(strict=True)
     separate = [measure(bins / name) for name in PRODUCTS]
-    common = measure(bins / "examples/compact")
+    common = measure(bins / "registry-compact")
     print(
         json.dumps(
             {"separateUniqueBytes": total(separate), "commonBytes": total([common])}
