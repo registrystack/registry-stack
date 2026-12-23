@@ -250,15 +250,23 @@ if [[ "$lane" == all || "$lane" == postgres ]]; then
   if ((shard_count == 4 && shard_index <= 2)); then
     schema_feature=
   fi
-  run_sharded_targets "runtime,tooling$schema_feature" "${runtime_targets[@]}"
+  # The breg package test job runs these targets with the same features, and
+  # CI names it here when it is selected beside this lane.
+  if [[ "${BREG_RUNTIME_TARGETS_RUN_SEPARATELY:-false}" != true ]]; then
+    run_sharded_targets "runtime,tooling$schema_feature" "${runtime_targets[@]}"
+  fi
   run_sharded_targets "postgres-test,tooling$schema_feature" "${postgres_targets[@]}"
+
+  # CI runs every library test after shard three, so this build is shared there.
+  if ((shard_index == (shard_count < 3 ? 1 : 3))); then
+    cargo test --locked -p registry-breg --features "postgres-test,tooling$schema_feature" \
+      --lib postgres_posture_
+  fi
 
   # The Evidence proof builds the real service once and runs from the first
   # shard only, so parallel shards do not each rebuild the Evidence tree.
   # This proof must start the real Evidence service, never silently skip it.
   if ((shard_index == 1)); then
-    cargo test --locked -p registry-breg --features "postgres-test,tooling$schema_feature" \
-      --lib postgres_posture_
     cargo test --locked -p registry-bregctl --features postgres-test --test cli \
       posture_tests::
     # The status extract test drives the bregctl binary Cargo builds for it

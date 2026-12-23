@@ -2402,6 +2402,8 @@ jobs:
         if: startsWith(matrix.lane, 'postgres:') || matrix.lane == 'immediate-actions'
         env:
           BREG_POSTGRES_LANE: ${{ matrix.lane }}
+          # The breg Rust test job runs the server targets when it tests the crate.
+          BREG_RUNTIME_TARGETS_RUN_SEPARATELY: ${{ contains(fromJSON(needs.changes.outputs.rust_packages), 'registry-breg') }}
         run: products/breg/scripts/test-postgres.sh --lane "$BREG_POSTGRES_LANE"
 
       # Reuse the immediate-action harness's PostgreSQL feature build while
@@ -2871,8 +2873,61 @@ jobs:
     needs: changes
     if: needs.changes.outputs.config_conformance == 'true'
     runs-on: ubuntu-24.04
-    # The check commands and the BReg citizen service schema check compile
-    # their crates cold.
+    # The check commands compile their crates cold.
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          submodules: false
+
+      - name: Cache Cargo registry
+        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        with:
+          shared-key: workspace-registry
+          cache-targets: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Test runtime configuration conformance gate
+        run: python3 -m unittest products/platform/scripts/test_check_config_conformance.py
+
+      - name: Check runtime configuration conformance
+        run: products/platform/scripts/check-config-conformance.py --check-generated
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.11.16"
+
+      # The binaries the registered `check` commands name; a cell whose
+      # program is missing from the directory fails.
+      - name: Build configuration check commands
+        run: >-
+          cargo build --locked --bins
+          -p registry-bregctl -p registry-caseworkctl -p registry-schedulingctl
+          -p registry-coordinator
+          -p registry-messagingctl -p registry-discoveryctl -p registry-render
+          -p registry-documentsctl -p registry-adapterctl
+          -p registry-evidence -p registry-evidencectl -p registry-manifest-cli
+          -p registry-breg-mcp -p registry-breg-review -p registry-evidence-oid4vci -p registry-mcp
+          -p registry-evidence-oid4vp -p registry-session
+
+      # The launcher is built alone, as the release builds it, so feature
+      # unification with the product tools cannot hide a missing feature or
+      # turn on the session code.
+      - name: Build the launcher check command
+        run: cargo build --locked -p registry-rstack
+
+      - name: Run configuration conformance corpus
+        run: products/platform/scripts/run-config-conformance.sh --strict --bin-dir target/debug
+
+  config-schemas:
+    name: Runtime configuration schemas and conventions
+    needs: [changes, rust-policy]
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.config_conformance == 'true' }}
+    runs-on: ubuntu-24.04
+    # The schema checks compile their crates cold.
     timeout-minutes: 40
     steps:
       - name: Checkout
@@ -2890,12 +2945,6 @@ jobs:
           shared-key: workspace-registry
           cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Test runtime configuration conformance gate
-        run: python3 -m unittest products/platform/scripts/test_check_config_conformance.py
-
-      - name: Check runtime configuration conformance
-        run: products/platform/scripts/check-config-conformance.py --check-generated
 
       - name: Check Coordinator configuration schemas
         run: products/coordinator/scripts/check-schemas.sh
@@ -2957,28 +3006,6 @@ jobs:
       - name: Test configuration conformance corpus runner
         run: uv run --no-project --with PyYAML==6.0.2 python -m unittest products/platform/scripts/test_run_config_conformance.py
 
-      # The binaries the registered `check` commands name; a cell whose
-      # program is missing from the directory fails.
-      - name: Build configuration check commands
-        run: >-
-          cargo build --locked --bins
-          -p registry-bregctl -p registry-caseworkctl -p registry-schedulingctl
-          -p registry-coordinator
-          -p registry-messagingctl -p registry-discoveryctl -p registry-render
-          -p registry-documentsctl -p registry-adapterctl
-          -p registry-evidence -p registry-evidencectl -p registry-manifest-cli
-          -p registry-breg-mcp -p registry-breg-review -p registry-evidence-oid4vci -p registry-mcp
-          -p registry-evidence-oid4vp -p registry-session
-
-      # The launcher is built alone, as the release builds it, so feature
-      # unification with the product tools cannot hide a missing feature or
-      # turn on the session code.
-      - name: Build the launcher check command
-        run: cargo build --locked -p registry-rstack
-
-      - name: Run configuration conformance corpus
-        run: products/platform/scripts/run-config-conformance.sh --strict --bin-dir target/debug
-
   rust-result:
     name: Rust workspace
     if: always()
@@ -3011,6 +3038,7 @@ jobs:
       - coordinator-postgres
       - session-gateway
       - config-conformance
+      - config-schemas
     runs-on: ubuntu-slim
     timeout-minutes: 5
     env:
@@ -5179,14 +5207,17 @@ jobs:
     # Every profile runs the binaries the ci-binaries job built once, so
     # none compiles. Release-profile binaries are proven by the release
     # workflows. The workflow profile runs the reviewed-notice service
-    # (BReg, Casework, Coordinator and Messaging) and drives no browser.
+    # (BReg, Casework, Coordinator and Messaging) and drives no browser. The
+    # workflow-image and workflow-process profiles repeat it in the common
+    # service image and in one shared process. The breg-ledger profile repeats
+    # the breg run without a claim.
     # The source profile runs Casework reading BReg live through Session's
     # review door, and drives no browser either.
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        profile: [breg, casework, coordinator, workflow, source]
+        profile: [breg, breg-ledger, casework, coordinator, workflow, workflow-image, workflow-process, source]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -5227,7 +5258,7 @@ jobs:
           npm --prefix "$client" run build
 
       - name: Install Chromium for browser receipts
-        if: matrix.profile == 'breg' || matrix.profile == 'casework' || matrix.profile == 'coordinator'
+        if: matrix.profile == 'breg' || matrix.profile == 'casework' || matrix.profile == 'coordinator' || matrix.profile == 'breg-ledger'
         run: bash "$GITHUB_WORKSPACE/.github/scripts/install-chromium.sh"
 
       - name: Verify the function egress proxy
@@ -5287,11 +5318,17 @@ jobs:
           bash "$recipe/tests/run-reference.sh" "${claim_args[@]}" "$REFERENCE_PROFILE" "$RUNNER_TEMP/ci-binaries" \
             "$client/node_modules/playwright-core/index.mjs" "$client/node_modules/yaml/dist/index.js" \
             "$RUNNER_TEMP/reference-host-receipt.json"
-          if [[ "$REFERENCE_PROFILE" == breg ]]; then
-            bash "$recipe/tests/run-reference.sh" "$REFERENCE_PROFILE" "$RUNNER_TEMP/ci-binaries" \
-              "$client/node_modules/playwright-core/index.mjs" "$client/node_modules/yaml/dist/index.js" \
-              "$RUNNER_TEMP/reference-host-ledger-receipt.json"
-          fi
+
+      - name: Run the BReg reference host without a claim
+        if: matrix.profile == 'breg-ledger'
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          recipe="$GITHUB_WORKSPACE/deploy/examples/business-registration"
+          client="$GITHUB_WORKSPACE/clients/typescript"
+          bash "$recipe/tests/run-reference.sh" breg "$RUNNER_TEMP/ci-binaries" \
+            "$client/node_modules/playwright-core/index.mjs" "$client/node_modules/yaml/dist/index.js" \
+            "$RUNNER_TEMP/reference-host-receipt.json"
 
       - name: Run the reviewed-notice workflow journey
         if: matrix.profile == 'workflow'
@@ -5306,7 +5343,7 @@ jobs:
             "$RUNNER_TEMP/reference-host-receipt.json"
 
       - name: Repeat the journey with the common service image
-        if: matrix.profile == 'coordinator' || matrix.profile == 'workflow'
+        if: matrix.profile == 'coordinator' || matrix.profile == 'workflow-image'
         timeout-minutes: 15
         env:
           REFERENCE_PROFILE: ${{ matrix.profile }}
@@ -5329,7 +5366,7 @@ jobs:
           client="$GITHUB_WORKSPACE/clients/typescript"
           export REFERENCE_SERVICE_RUNTIME_IMAGE="$image"
           receipt="$RUNNER_TEMP/reference-host-service-runtime-receipt.json"
-          if [[ "$REFERENCE_PROFILE" == workflow ]]; then
+          if [[ "$REFERENCE_PROFILE" == workflow-image ]]; then
             bash "$recipe/tests/run-reviewed-notice.sh" "$RUNNER_TEMP/ci-binaries" \
               "$client/node_modules/yaml/dist/index.js" "$receipt"
           else
@@ -5338,7 +5375,7 @@ jobs:
           fi
 
       - name: Upload the common image journey receipt
-        if: matrix.profile == 'coordinator' || matrix.profile == 'workflow'
+        if: matrix.profile == 'coordinator' || matrix.profile == 'workflow-image'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: reference-host-${{ matrix.profile }}-service-runtime-receipt
@@ -5347,7 +5384,7 @@ jobs:
 
       # One run proves the overlay, and the change to native containers and back.
       - name: Repeat the journey with one shared process
-        if: matrix.profile == 'workflow'
+        if: matrix.profile == 'workflow-process'
         timeout-minutes: 15
         run: |
           set -euo pipefail
@@ -5370,7 +5407,7 @@ jobs:
             "$RUNNER_TEMP/reference-host-compact-receipt.json"
 
       - name: Upload the shared process journey receipt
-        if: matrix.profile == 'workflow'
+        if: matrix.profile == 'workflow-process'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: reference-host-workflow-compact-receipt
@@ -5390,6 +5427,7 @@ jobs:
             "$RUNNER_TEMP/reference-host-receipt.json"
 
       - name: Upload the checked browser receipt
+        if: matrix.profile != 'workflow-image' && matrix.profile != 'workflow-process'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: reference-host-${{ matrix.profile }}-receipt
@@ -5492,6 +5530,7 @@ jobs:
       - coordinator-postgres
       - session-gateway
       - config-conformance
+      - config-schemas
       - release-tool
       - release-source-proof
       - evidence-tutorials
@@ -5579,6 +5618,8 @@ jobs:
               "service-previews": "service_previews",
               "typescript-clients": "typescript_clients",
               "ci-binaries": "ci_binaries",
+              "config-conformance": "config_conformance",
+              "config-schemas": "config_conformance",
           }
           selection = jobs["changes"].get("outputs", {})
           for name, output in selected_by.items():

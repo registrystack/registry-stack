@@ -103,10 +103,8 @@ export ADAPTERCTL_BIN="${CARGO_TARGET_DIR}/debug/adapterctl"
 PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter --features postgres-test
 
 # The governed-ingestion job sources (ingestion jobs), each behind its own
-# default-off feature: the file source lane, the postgres source lane,
-# and the live postgres suite, whose read-only authority, statement
-# bound, and bounded fetch prove themselves against this same server
-# through the engine's host-supplied client seam.
-PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter --features job-file
-PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter --features job-file,job-postgres
+# default-off feature: the live postgres suite, whose read-only authority,
+# statement bound, and bounded fetch prove themselves against this same server
+# through the engine's host-supplied client seam. The file source lane and the
+# postgres source lane need no database: check-contracts.sh runs both.
 PATH="$HOME/.cargo/bin:$PATH" cargo test --locked -p registry-adapter --features job-file,job-postgres,postgres-test --test camel_sql

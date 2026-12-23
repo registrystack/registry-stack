@@ -2702,6 +2702,7 @@ class RegistryReleaseTest(TestCase):
                 "coordinator-postgres",
                 "session-gateway",
                 "config-conformance",
+                "config-schemas",
             },
             set(rust_result["needs"]),
         )

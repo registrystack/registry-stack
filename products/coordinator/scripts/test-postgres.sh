@@ -29,7 +29,7 @@ export COORDINATOR_MESSAGING_BIN="$coordinator_test_target/debug/messaging"
 export COORDINATOR_MESSAGINGCTL_BIN="$coordinator_test_target/debug/messagingctl"
 export COORDINATOR_SCHEDULING_BIN="$coordinator_test_target/debug/scheduling"
 export COORDINATOR_SCHEDULINGCTL_BIN="$coordinator_test_target/debug/schedulingctl"
-cargo test --locked -p registry-coordinator --features postgres-test --lib \
+cargo test --locked -p registry-coordinator --features postgres-test \
 	--test postgres_state --test service_deadline --test recovery_audit --test read_lease_recovery \
 	--test messaging_integration --test process_restart \
 	--test deployment_postgres --test refusal_golden --test review_wait_postgres \
@@ -38,6 +38,15 @@ cargo test --locked -p registry-coordinator --features postgres-test --lib \
 	--test standalone_review_postgres --test correction_postgres --test repeated_checks_postgres \
 	--test compare_worker_postgres \
 	--test read_in_force_postgres --test breg_proposal_wait_postgres \
-	--test calendar_trigger_authoring --test procedure_draft
+	--test calendar_trigger_authoring
+# The package tests run the rest of these two targets, which need no database.
+# .github/scripts/test_ci_changes.py holds the filters to the gated tests.
+cargo test --locked -p registry-coordinator --features postgres-test --lib -- --include-ignored \
+	worker::leased_wait_deadline_tests:: event_trigger::tests::postgres:: \
+	a_restart_consumes_only_the_committed_fresh_finding_and_never_resends \
+	store::continuity::tests:: pair_is_sealed_and_erased_with_the_payload \
+	activation_changes_fence_real_worker_transactions_before_the_cached_refresh
+cargo test --locked -p registry-coordinator --features postgres-test --test procedure_draft -- \
+	examples::runtime:: observations::runtime:: water::runtime::
 cargo test --locked -p registry-coordinator --features postgres-test \
 	--test scheduling_event_native -- --ignored --nocapture
