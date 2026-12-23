@@ -1555,6 +1555,10 @@ impl MutationTransaction {
                 )
                 .await
                 .map_err(target_install_error)?;
+            // Cancel writes no target, so it checks the caller's current row
+            // boundaries without a row lock, which would need a write
+            // privilege on a Record type no Action may write any more. The
+            // Proposal's own row lock serializes it with Apply.
             let lock = lock_targets
                 && !matches!(
                     authority.operation,
@@ -1630,6 +1634,9 @@ impl MutationTransaction {
             }
         }
         if document.header.state == "applied" {
+            // Every record the application wrote bounds the read. History
+            // erasure removes the result link to a revision it erases, so the
+            // frozen targets name the records whose link is gone.
             let rows=guarded.transaction().query("SELECT target_entity_id,target_record_id FROM registry_internal.registry_proposal_targets
                 WHERE action_id=$1 AND proposal_id=$2 AND submission_version=$3
                 UNION SELECT target_entity_id,target_record_id FROM registry_internal.registry_proposal_results
@@ -1678,6 +1685,8 @@ impl MutationTransaction {
         let mut guarded = self
             .begin_proposal_transaction(client, input.authority)
             .await?;
+        // Message receipt checks and erasure serialize on the Proposal state
+        // row. Take that lock before looking up a possible Apply receipt.
         let lock = if thread_of(action).is_some() {
             proposal_store::DocumentLock::Share
         } else {
