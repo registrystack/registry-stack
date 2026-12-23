@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Router;
-use registry_platform_config::{DeclaredPosture, LoadedRuntimeConfig};
+use registry_platform_config::{DeclaredPosture, LoadedRuntimeConfig, PostureReport};
 use registry_platform_yaml::Diagnostic;
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
@@ -18,7 +18,7 @@ pub use crate::package::{load_index, load_verified_index, package_limits, Startu
 use crate::query::Directory;
 use crate::runtime_config::{load_runtime_config, RuntimeConfig};
 use crate::server::{router, DiscoveryService};
-use crate::INDEX_FILE;
+use crate::{DiscoveryIndex, INDEX_FILE};
 
 pub use registry_platform_config::MAX_LISTENER_BIND_CHARACTERS as MAXIMUM_LISTENER_BIND_CHARACTERS;
 
@@ -43,25 +43,94 @@ pub fn prepare(
     runtime_path: &Path,
     declared: DeclaredPosture,
 ) -> Result<PreparedDiscovery, StartupError> {
-    let (_, mut loaded) = load_runtime(runtime_path, declared)?;
-    crate::runtime_config::package_root_exists(&loaded.config.package.root)
-        .map_err(StartupError::PackageRootLookup)?;
-    let (index, verified) = crate::package::load_runtime_package(&loaded.config.package)?;
-    record_index_posture(&index, &mut loaded.posture, |host| {
-        registry_platform_httpsec::loopback::loopback_host(host).is_some()
-    });
-    let runtime = &loaded.config;
-    let index_path = runtime.package.root.join(INDEX_FILE);
-    loaded
-        .posture
-        .decide(&index_path)
-        .map_err(|error| StartupError::RuntimeRefused(error.to_string()))?;
-    loaded.posture.log_startup();
-    tracing::info!(
-        target: "registry_discovery::startup",
-        package_digest = verified.digest(),
-        "Discovery package accepted"
-    );
+    StartupInputs::load(runtime_path, declared)?.prepare()
+}
+
+/// The runtime configuration and index one start serves. They are read once,
+/// so what a caller inspected here is what [`Self::serve_until`] runs.
+pub struct StartupInputs {
+    config: RuntimeConfig,
+    posture: PostureReport,
+    package_digest: String,
+    directory: Directory,
+}
+
+impl StartupInputs {
+    pub fn load(runtime_path: &Path, declared: DeclaredPosture) -> Result<Self, StartupError> {
+        let (_, mut loaded) = load_runtime(runtime_path, declared)?;
+        crate::runtime_config::package_root_exists(&loaded.config.package.root)
+            .map_err(StartupError::PackageRootLookup)?;
+        let (index, verified) = crate::package::load_runtime_package(&loaded.config.package)?;
+        record_index_posture(&index, &mut loaded.posture, |host| {
+            registry_platform_httpsec::loopback::loopback_host(host).is_some()
+        });
+        let index_path = loaded.config.package.root.join(INDEX_FILE);
+        loaded
+            .posture
+            .decide(&index_path)
+            .map_err(|error| StartupError::RuntimeRefused(error.to_string()))?;
+        // The accepted package is reported once, also when the limits then
+        // refuse its index.
+        let directory = bounded_directory(index, &loaded.config)
+            .inspect_err(|_| log_accepted(&loaded.posture, verified.digest()))?;
+        Ok(Self {
+            package_digest: verified.digest().to_owned(),
+            config: loaded.config,
+            posture: loaded.posture,
+            directory,
+        })
+    }
+
+    #[must_use]
+    pub fn config(&self) -> &RuntimeConfig {
+        &self.config
+    }
+
+    #[must_use]
+    pub fn package_digest(&self) -> &str {
+        &self.package_digest
+    }
+
+    #[must_use]
+    pub fn index(&self) -> &DiscoveryIndex {
+        self.directory.index()
+    }
+
+    fn prepare(self) -> Result<PreparedDiscovery, StartupError> {
+        log_accepted(&self.posture, &self.package_digest);
+        let runtime = self.config;
+        let service = Arc::new(
+            DiscoveryService::new_with_posture(
+                self.directory,
+                runtime.limits.response_bytes(),
+                self.posture,
+            )
+            .map_err(|_| StartupError::RuntimeInvalid)?,
+        );
+        let app = router(
+            service,
+            runtime.limits.request_bytes(),
+            runtime.listener.request_timeout(),
+        )
+        .map_err(|_| StartupError::RuntimeInvalid)?;
+        Ok(PreparedDiscovery {
+            bind: runtime.listener.bind.socket_addr(),
+            app,
+            shutdown_timeout: runtime.limits.shutdown_grace(),
+        })
+    }
+
+    /// Serve until `shutdown` resolves, installing no signal handler. Requests
+    /// in flight get the configured `limits.shutdownGraceMilliseconds`.
+    pub async fn serve_until(self, shutdown: impl Future<Output = ()>) -> Result<(), StartupError> {
+        serve_with(|| Ok(self), || Ok(shutdown)).await
+    }
+}
+
+fn bounded_directory(
+    index: DiscoveryIndex,
+    runtime: &RuntimeConfig,
+) -> Result<Directory, StartupError> {
     let directory = Directory::new(
         index,
         runtime.limits.result_records(),
@@ -70,57 +139,38 @@ pub fn prepare(
     .map_err(|_| StartupError::RuntimeInvalid)?;
     crate::verify_full_directory_export_bounds(&directory, runtime.limits.response_bytes())
         .map_err(|error| StartupError::RuntimeRefused(error.to_string()))?;
-    let service = Arc::new(
-        DiscoveryService::new_with_posture(
-            directory,
-            runtime.limits.response_bytes(),
-            loaded.posture,
-        )
-        .map_err(|_| StartupError::RuntimeInvalid)?,
+    Ok(directory)
+}
+
+fn log_accepted(posture: &PostureReport, package_digest: &str) {
+    posture.log_startup();
+    tracing::info!(
+        target: "registry_discovery::startup",
+        package_digest,
+        "Discovery package accepted"
     );
-    let app = router(
-        service,
-        runtime.limits.request_bytes(),
-        runtime.listener.request_timeout(),
-    )
-    .map_err(|_| StartupError::RuntimeInvalid)?;
-    Ok(PreparedDiscovery {
-        bind: runtime.listener.bind.socket_addr(),
-        app,
-        shutdown_timeout: runtime.limits.shutdown_grace(),
-    })
 }
 
 /// Serve the runtime at `runtime_path` until a stop signal.
 pub async fn serve(runtime_path: &Path, declared: DeclaredPosture) -> Result<(), StartupError> {
-    serve_with(runtime_path, declared, || {
-        shutdown_after(registry_platform_httpsec::shutdown_signal)
-    })
+    serve_with(
+        || StartupInputs::load(runtime_path, declared),
+        || shutdown_after(registry_platform_httpsec::shutdown_signal),
+    )
     .await
-}
-
-/// Serve as [`serve`] until `shutdown` resolves, installing no signal handler.
-/// Requests in flight get the configured `limits.shutdownGraceMilliseconds`.
-pub async fn serve_from_path_until(
-    runtime_path: impl AsRef<Path>,
-    declared: DeclaredPosture,
-    shutdown: impl Future<Output = ()>,
-) -> Result<(), StartupError> {
-    serve_with(runtime_path.as_ref(), declared, || Ok(shutdown)).await
 }
 
 /// `install` supplies the stop request once the runtime is prepared and before
 /// the listener binds, so a refused configuration is reported first.
 async fn serve_with<S>(
-    runtime_path: &Path,
-    declared: DeclaredPosture,
+    load: impl FnOnce() -> Result<StartupInputs, StartupError>,
     install: impl FnOnce() -> Result<S, StartupError>,
 ) -> Result<(), StartupError>
 where
     S: Future<Output = ()>,
 {
     tracing::info!(target: "registry_discovery::startup", "Discovery startup began");
-    let prepared = prepare(runtime_path, declared)?;
+    let prepared = load()?.prepare()?;
     let shutdown = install()?;
     let listener = TcpListener::bind(prepared.bind)
         .await

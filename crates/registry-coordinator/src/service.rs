@@ -12,7 +12,12 @@ use crate::{
 };
 use clap::{CommandFactory, Parser};
 use registry_platform_dispatch::postgres::LEASE_FINALIZATION_ALLOWANCE;
-use std::{future::Future, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    future::Future,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 use tokio::{sync::watch, time::Instant};
 
 // Full schema/role inspection is an operator health check. Each worker
@@ -49,7 +54,15 @@ struct Cli {
     recovery_only: bool,
 }
 async fn execute(cli: Cli, declared: registry_platform_config::DeclaredPosture) -> Result<()> {
-    serve(cli, declared, shutdown_signal()?).await
+    let shutdown = shutdown_signal()?;
+    let inputs = StartupInputs::load(&cli.runtime_config, declared)?;
+    serve(
+        inputs,
+        Duration::from_millis(cli.poll_ms),
+        cli.recovery_only,
+        shutdown,
+    )
+    .await
 }
 
 /// Run a normal worker and its listeners with shutdown owned by the caller.
@@ -58,31 +71,76 @@ pub async fn serve_from_path_until(
     declared: registry_platform_config::DeclaredPosture,
     shutdown: impl Future<Output = ()>,
 ) -> Result<()> {
-    let cli = Cli {
-        runtime_config,
-        poll_ms: 100,
-        posture: None,
-        recovery_only: false,
-    };
-    serve(cli, declared, shutdown).await
+    StartupInputs::load(&runtime_config, declared)?
+        .serve_until(shutdown)
+        .await
 }
 
-async fn serve(
-    cli: Cli,
+/// The runtime configuration and packages one start serves. They are read
+/// once, so what a caller inspected here is what [`Self::serve_until`] runs.
+pub struct StartupInputs {
     declared: registry_platform_config::DeclaredPosture,
-    shutdown: impl Future<Output = ()>,
-) -> Result<()> {
-    let runtime = Arc::new(RuntimeConfig::load_with_posture(
-        &cli.runtime_config,
-        declared,
-    )?);
+    runtime: RuntimeConfig,
+    workflows: deployment::Workflows,
+}
+
+impl StartupInputs {
+    pub fn load(
+        runtime_config: &Path,
+        declared: registry_platform_config::DeclaredPosture,
+    ) -> Result<Self> {
+        let runtime = RuntimeConfig::load_with_posture(runtime_config, declared)?;
+        // The posture is reported once, also when a package is then refused.
+        let workflows = verified_workflows(&runtime).inspect_err(|_| log_posture(&runtime))?;
+        Ok(Self {
+            declared,
+            runtime,
+            workflows,
+        })
+    }
+
+    pub fn deployment(&self) -> Result<&deployment::DeploymentConfig> {
+        deployment::config(&self.runtime)
+    }
+
+    #[must_use]
+    pub fn workflows(&self) -> &deployment::Workflows {
+        &self.workflows
+    }
+
+    /// Run a normal worker and its listeners until `shutdown` resolves.
+    pub async fn serve_until(self, shutdown: impl Future<Output = ()>) -> Result<()> {
+        serve(self, Duration::from_millis(100), false, shutdown).await
+    }
+}
+
+fn verified_workflows(runtime: &RuntimeConfig) -> Result<deployment::Workflows> {
+    let workflows = deployment::load_workflows(deployment::config(runtime)?)?;
+    workflows.validate(runtime)?;
+    Ok(workflows)
+}
+
+fn log_posture(runtime: &RuntimeConfig) {
     if let Some(posture) = &runtime.posture {
         posture.log_startup();
     }
+}
+
+async fn serve(
+    inputs: StartupInputs,
+    poll_interval: Duration,
+    recovery_only: bool,
+    shutdown: impl Future<Output = ()>,
+) -> Result<()> {
+    let StartupInputs {
+        declared,
+        runtime,
+        workflows,
+    } = inputs;
+    let (runtime, workflows) = (Arc::new(runtime), Arc::new(workflows));
+    log_posture(&runtime);
     let d = deployment::config(&runtime)?;
-    let workflows = Arc::new(deployment::load_workflows(d)?);
-    workflows.validate(&runtime)?;
-    let event_keys = event_ingress_keys(&runtime, cli.recovery_only)?;
+    let event_keys = event_ingress_keys(&runtime, recovery_only)?;
     let authenticator = Arc::new(
         d.authenticator(&runtime.secret_providers, runtime.development.as_ref())
             .await?
@@ -95,7 +153,7 @@ async fn serve(
         store.definitions().seed(package.definition.clone())?;
     }
     deployment::check_startup(&store, &runtime, workflows.digest()).await?;
-    if !cli.recovery_only {
+    if !recovery_only {
         store.check_runtime_bindings(&runtime).await?;
     }
     let adapters: Arc<dyn AdapterSet> =
@@ -124,7 +182,7 @@ async fn serve(
         None => None,
     };
     let state = HttpState {
-        recovery_only: cli.recovery_only,
+        recovery_only,
         store: store.clone(),
         runtime: runtime.clone(),
         workflows: workflows.clone(),
@@ -159,13 +217,13 @@ async fn serve(
     };
     let calendar = calendar_loop(
         CALENDAR_SWEEP_INTERVAL,
-        cli.recovery_only,
+        recovery_only,
         stopped.clone(),
         || calendar_trigger::sweep(&store, &workflows, &runtime),
     );
     let worker = worker_loop(
-        Duration::from_millis(cli.poll_ms),
-        cli.recovery_only,
+        poll_interval,
+        recovery_only,
         stopped,
         || async {
             deployment::check(&store, &runtime, workflows.digest())
@@ -177,7 +235,7 @@ async fn serve(
     tracing::info!(
         listener = %d.listener.bind.socket_addr(),
         metrics_listener = d.metrics_listener.is_some(),
-        recovery_only = cli.recovery_only,
+        recovery_only,
         "serving Registry Coordinator"
     );
     serve_until(server, alongside(worker, calendar), shutdown, stop).await

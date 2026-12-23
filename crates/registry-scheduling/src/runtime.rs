@@ -62,8 +62,8 @@ use tokio::time::{Interval, MissedTickBehavior};
 use crate::audit::SchedulingAudit;
 use crate::auth::SchedulingAuthenticator;
 use crate::config::{
-    ReminderDestinationConfig, ReminderRoutes, RuntimeConfig, RuntimeConfigError, TaskGrantStatus,
-    REMINDER_MAXIMUM_BODY_BYTES,
+    LoadedSchedulingPolicy, ReminderDestinationConfig, ReminderRoutes, RuntimeConfig,
+    RuntimeConfigError, TaskGrantStatus, REMINDER_MAXIMUM_BODY_BYTES,
 };
 use crate::hooks::{
     invalid_delivery_key, repeated_delivery_key, repeated_rotation_key, ActivatedHooks,
@@ -143,23 +143,78 @@ pub async fn serve_from_path(
     serve_from_path_until(path, declared, std::future::pending()).await
 }
 
-/// Serve as [`serve_from_path`] until `shutdown` resolves, then stop accepting
-/// and finish the requests in flight.
+/// Serve as [`serve_from_path`] until `shutdown` resolves, then drain as
+/// [`StartupInputs::serve_until`] does.
 pub async fn serve_from_path_until(
     path: impl AsRef<Path>,
     declared: DeclaredPosture,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<(), RuntimeError> {
-    let path = path.as_ref();
-    let config =
-        RuntimeConfig::load(path, declared).map_err(
-            |error| match crate::config::startup_report(path, &error, declared) {
-                Some(report) => RuntimeError::ConfigurationRefused(report),
-                None => RuntimeError::Config(error),
-            },
-        )?;
+    StartupInputs::load(path, declared)?
+        .serve_until(shutdown)
+        .await
+}
+
+/// The runtime configuration and policy one start serves. They are read once,
+/// so what a caller inspected here is what [`Self::serve_until`] runs.
+pub struct StartupInputs {
+    declared: DeclaredPosture,
+    config: RuntimeConfig,
+    policy: LoadedSchedulingPolicy,
+}
+
+impl StartupInputs {
+    pub fn load(path: impl AsRef<Path>, declared: DeclaredPosture) -> Result<Self, RuntimeError> {
+        let path = path.as_ref();
+        let config =
+            RuntimeConfig::load(path, declared).map_err(
+                |error| match crate::config::startup_report(path, &error, declared) {
+                    Some(report) => RuntimeError::ConfigurationRefused(report),
+                    None => RuntimeError::Config(error),
+                },
+            )?;
+        // The posture is reported once, also when the package is then refused.
+        let policy = config
+            .load_policy()
+            .inspect_err(|_| config.posture_report().log_startup())?;
+        Ok(Self {
+            declared,
+            config,
+            policy,
+        })
+    }
+
+    #[must_use]
+    pub fn config(&self) -> &RuntimeConfig {
+        &self.config
+    }
+
+    #[must_use]
+    pub fn package_digest(&self) -> &str {
+        &self.policy.package_digest
+    }
+
+    /// Serve until `shutdown` resolves, then stop accepting and finish the
+    /// requests in flight. Nothing here limits how long they take: the caller
+    /// bounds the drain.
+    pub async fn serve_until(
+        self,
+        shutdown: impl Future<Output = ()> + Send + 'static,
+    ) -> Result<(), RuntimeError> {
+        serve_inputs(self, shutdown).await
+    }
+}
+
+async fn serve_inputs(
+    inputs: StartupInputs,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> Result<(), RuntimeError> {
+    let StartupInputs {
+        declared,
+        config,
+        policy: loaded,
+    } = inputs;
     config.posture_report().log_startup();
-    let loaded = config.load_policy()?;
     let package_digest = loaded.package_digest;
     tracing::info!(package_digest = %package_digest, "verified Scheduling package");
     let policy = loaded.policy;
@@ -494,8 +549,10 @@ pub async fn serve_from_path_until(
 
     let served =
         serve_until_worker_stops(listener, app, metrics_listener, worker_stops, shutdown).await;
-    // Wait for the aborted workers, so none still holds the audit file or the
-    // database pool once this returns.
+    // Wait for the aborted workers. An audit append, or a dispatch claim or
+    // finish, that one had begun runs in a task of its own and can still hold
+    // the audit file or the database pool when this returns. It ends with the
+    // runtime of the caller.
     workers.shutdown().await;
     served
 }

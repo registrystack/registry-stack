@@ -30,6 +30,8 @@ pub mod presented;
 pub mod problem;
 pub mod public_check;
 pub mod rate_limit;
+#[doc(hidden)]
+pub mod refusal;
 pub mod rhai_runtime;
 pub mod runtime;
 #[cfg(feature = "schema")]
