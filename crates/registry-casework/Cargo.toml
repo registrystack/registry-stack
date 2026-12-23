@@ -126,3 +126,7 @@ required-features = ["postgres-test"]
 name = "breg_review_journey"
 path = "tests/breg_review_journey.rs"
 required-features = ["postgres-test"]
+
+[[test]]
+name = "breg_task_context_access_log"
+required-features = ["postgres-test"]

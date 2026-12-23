@@ -82,3 +82,23 @@ serde_norway.workspace = true
 tempfile.workspace = true
 tokio-postgres.workspace = true
 url.workspace = true
+
+[[test]]
+name = "breg_action_proposal"
+required-features = ["breg"]
+
+[[test]]
+name = "breg_batch_ingestion"
+required-features = ["breg"]
+
+[[test]]
+name = "breg_job_direct"
+required-features = ["breg"]
+
+[[test]]
+name = "breg_native"
+required-features = ["breg"]
+
+[[test]]
+name = "breg_read_mutation"
+required-features = ["breg"]

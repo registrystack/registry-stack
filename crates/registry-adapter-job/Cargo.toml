@@ -159,3 +159,23 @@ required-features = ["job-sftp", "postgres-test", "signed-coordinator-event"]
 name = "rabbitmq_pass"
 path = "tests/rabbitmq_pass.rs"
 required-features = ["job-rabbitmq", "rabbitmq-test-plaintext", "postgres-test", "signed-coordinator-event"]
+
+[[test]]
+name = "direct_breg_native"
+required-features = ["postgres-test", "native-test-support"]
+
+[[test]]
+name = "postgres_job"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "signed_coordinator_event_native"
+required-features = ["postgres-test", "signed-coordinator-event", "native-test-support"]
+
+[[test]]
+name = "signed_coordinator_event_postgres"
+required-features = ["postgres-test", "signed-coordinator-event"]
+
+[[test]]
+name = "tls_provider"
+required-features = ["job-rabbitmq"]

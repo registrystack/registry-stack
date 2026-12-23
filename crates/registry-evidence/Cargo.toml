@@ -141,6 +141,10 @@ name = "status_reconciliation"
 path = "tests/status_reconciliation.rs"
 required-features = ["postgres-test"]
 
+[[test]]
+name = "wallet_presentation"
+required-features = ["wallet-presentation"]
+
 [[bench]]
 name = "audit_bench"
 harness = false

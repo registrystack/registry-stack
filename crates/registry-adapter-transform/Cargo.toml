@@ -33,3 +33,15 @@ url = { workspace = true, optional = true }
 [[example]]
 name = "approved_snapshot"
 required-features = ["runtime"]
+
+[[test]]
+name = "limits"
+required-features = ["runtime"]
+
+[[test]]
+name = "tables"
+required-features = ["validation"]
+
+[[test]]
+name = "transform"
+required-features = ["runtime"]
