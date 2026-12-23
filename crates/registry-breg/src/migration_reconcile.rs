@@ -656,7 +656,7 @@ async fn reconcile_under_lock(
                     // with it what it blocked and the records of the import
                     // work it ended. Their rows still say so.
                     tracing::error!(
-                        "the completed activation may have superseded open import authorities and blocked open import runs, and their audit records were lost; `bregctl import-authority list` and `bregctl data runs list` show them"
+                        "the completed activation may have blocked open Proposals and import runs and superseded open import authorities, and the record of it was lost; `bregctl proposal-retention list`, `bregctl data runs list` and `bregctl import-authority list` show them"
                     );
                     Vec::new()
                 }
