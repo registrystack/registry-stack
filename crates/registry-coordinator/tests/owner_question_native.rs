@@ -351,6 +351,48 @@ async fn two_procedures_ask_one_office_about_one_record_and_both_finish() {
     issuer.stop().await;
 }
 
+// Two cases can say the same about one place. Each application has its own
+// answer, and only a case about the same version finds the earlier one again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires built Casework binaries and disposable databases; run products/coordinator/scripts/test-office-answer.sh"]
+async fn each_application_has_its_own_answer_and_a_case_started_again_finds_it() {
+    require_distinct_databases();
+    let issuer = LocalDistrictIssuer::start().await;
+    let casework = NativeCasework::start_custom(&issuer, &casework_project(|_| {}), &OFFICES).await;
+    let procedure = Procedure::asking("event-permission", "work-1", "Is the place free?");
+    let coordinator = procedure.start(&issuer, &casework, None).await;
+
+    let applications = [
+        ("application-7", "taken", "end-2"),
+        ("application-8", "free", "end-1"),
+    ];
+    let mut waiting = Vec::new();
+    for (application, ..) in applications {
+        let run = submit(&coordinator, application, 3).await;
+        coordinator
+            .wait_for_active_wait(run, "wait-work-1", SOON)
+            .await;
+        waiting.push(run);
+    }
+    assert_eq!(casework.supervisory_tasks(Some(PLACES)).await.len(), 2);
+    for (run, (application, result, end)) in waiting.into_iter().zip(applications) {
+        let task = casework
+            .wait_for_open_task_in_queue(PLACES, application, SOON)
+            .await;
+        office_answers(&casework, PLACES, &task, done(result)).await;
+        assert_eq!(finished(&coordinator, run, "wait-work-1").await, end);
+    }
+
+    // The same version again: the office is not asked a second time.
+    let again = submit(&coordinator, "application-7", 3).await;
+    let ended = coordinator.wait_for_state(again, "finished", SOON).await;
+    assert_eq!(ended["outcome"], "end-2", "{ended}");
+    // Only the two answered tasks. The list keeps them.
+    assert_eq!(casework.supervisory_tasks(Some(PLACES)).await.len(), 2);
+    drop((coordinator, casework));
+    issuer.stop().await;
+}
+
 /// The open task that asks this question. The two procedures use one record.
 async fn task_with_title(casework: &NativeCasework, title: &str) -> ReviewTask {
     for entry in casework.supervisory_tasks(Some(PLACES)).await {

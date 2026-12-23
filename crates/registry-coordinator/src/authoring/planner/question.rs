@@ -25,7 +25,7 @@ mod late;
 mod own;
 pub(super) use late::WhenLate;
 pub(super) use own::{
-    part, supplier, Own, OwnQuestion, COULD_NOT_DO, DONE, REASON_FIELD, RESULT_FIELD,
+    part, supplier, About, Own, OwnQuestion, COULD_NOT_DO, DONE, REASON_FIELD, RESULT_FIELD,
 };
 
 /// Casework can close a request that nobody answered.

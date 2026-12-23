@@ -67,6 +67,16 @@ struct OwnAnswer {
     label: DisplayText,
 }
 
+/// The version of one record that a question is about.
+pub(in crate::authoring::planner) struct About<'a> {
+    /// The supplied type that holds the names of the record.
+    pub fact: Fact<'a>,
+    pub record: Record<'a>,
+    /// Whether the start names no record, so that every case which reads this
+    /// version asks the same question and gets the same answer.
+    pub shared: bool,
+}
+
 /// What an owner's step adds to the contract of an ordinary question.
 #[derive(Debug)]
 pub(in crate::authoring::planner) struct Own {
@@ -75,6 +85,8 @@ pub(in crate::authoring::planner) struct Own {
     /// What the tool adds to the instructions about the owner's time.
     limit_line: Option<String>,
     when_late: Option<WhenLate>,
+    /// Whether other cases can get the answer to this question.
+    shared: bool,
     show: BTreeMap<FieldName, Source>,
     reference: Source,
     subject: Subject,
@@ -211,15 +223,15 @@ impl OwnQuestion {
         Ok(())
     }
 
-    /// The installed work that this question stands for. `record` names the
-    /// version it is about. `shown` holds each chosen fact with its label.
+    /// The installed work that this question stands for. `about` names the
+    /// version of the record it is about. `shown` holds each chosen fact with its label.
     /// `late` holds the owner's choice and the seconds after which the office
     /// is late, if the owner set them.
     pub(in crate::authoring::planner) fn offer(
         &self,
         label: DisplayText,
         (office, questions): (&LocalId, &Questions),
-        (about, record): (Fact, Record),
+        about: About,
         shown: Vec<(LocalId, DisplayText, (String, LocalId), FieldName)>,
         late: (Option<WhenLate>, Option<u32>),
     ) -> Result<Offer> {
@@ -244,7 +256,8 @@ impl OwnQuestion {
             let key = (pack.to_owned(), role.clone());
             Ok(slots.entry(key).or_insert(next).clone())
         };
-        let held = slot(about.0, about.1)?;
+        let record = about.record;
+        let held = slot(about.fact.0, about.fact.1)?;
         let of_record = |field: &str| Source {
             slot: held.clone(),
             field: FieldName(field.to_owned()),
@@ -270,6 +283,7 @@ impl OwnQuestion {
             instructions: self.instructions.clone(),
             limit_line,
             when_late,
+            shared: about.shared,
             show,
             reference: of_record(record.reference),
             subject: Subject {
@@ -436,6 +450,12 @@ impl Own {
         if let Some(line) = &self.limit_line {
             entry["limitLine"] = json!(line);
         }
+        if self.shared {
+            entry["sharedAnswer"] = json!(lines::SHARED_ANSWER);
+        }
+        // The installation names the policy. Only the review service can
+        // confirm that it holds one with these outcomes and facts.
+        entry["policiesVerified"] = json!(false);
     }
 
     /// The owner's answers as the only choices of the policy's result field.

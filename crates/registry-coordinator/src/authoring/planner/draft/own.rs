@@ -5,8 +5,8 @@
 use super::{
     super::{
         identity::Record,
-        question::{part, supplier, REASON_FIELD, RESULT_FIELD},
-        CoordinatorService, Fact, Offer,
+        question::{part, supplier, About, REASON_FIELD, RESULT_FIELD},
+        CoordinatorService, Offer,
     },
     diagram,
     located::{self, listed, misplaced},
@@ -199,22 +199,16 @@ fn question<'a>(
         };
         shown.push((fact.id.clone(), fact.label.clone(), source, field));
     }
-    let (about, record) = record(placement, choices, starts, offers).ok_or_else(|| {
+    let about = about(placement, choices, starts, offers).ok_or_else(|| {
         misplaced(
             format!("{place}/ask"),
             format!("{id} ({label}) cannot say which record the question is about. Neither the start nor a step before it names the record and its version."),
-            "Place the question after a step that reads a record with a subject. Or ask the person who maintains the service to declare subject on the start or on the read.",
+            "Ask the person who maintains the service to declare subject on the start. Or place the question after a step that reads a record with a subject. Then every case about the same version of that record gets the same answer.",
         )
     })?;
     let late = (placement.when_late.clone(), placement.late_after());
     let offer = question
-        .offer(
-            label.clone(),
-            (office, questions),
-            (about, record),
-            shown,
-            late,
-        )
+        .offer(label.clone(), (office, questions), about, shown, late)
         .map_err(|error| {
             let member = error.field.as_deref().unwrap_or_default();
             let field = format!("{place}/ask{member}");
@@ -232,15 +226,23 @@ fn facts_of(office: &Office) -> String {
     format!("Choose from the list of this office: {facts}. The person who runs the installation can add a fact to it.")
 }
 
-/// The record a question is about: the one read last before it, or else the
-/// one that the case started with. When other routes join, the ordinary check
-/// of the inputs says which of them lacks it.
-fn record<'a>(
+/// The record a question is about: the one that the case started with. A later
+/// read replaces it only with a record of the same source and type, such as a
+/// newer version of the same application. Any other record can belong to many
+/// cases, and all of them would get one answer. Only when the start names no
+/// record is the question about the one read last before it. When other routes
+/// join, the ordinary check of the inputs says which of them lacks it.
+fn about<'a>(
     placement: &Placement,
     choices: &Choices,
     starts: &Starts<'a>,
     offers: &Offers<'a>,
-) -> Option<(Fact<'a>, Record<'a>)> {
+) -> Option<About<'a>> {
+    let started = choices.start.as_ref().and_then(|start| {
+        let (alias, start) = starts.get(start)?;
+        let fact = (alias.as_str(), &start.produces);
+        Some((fact, start.identity()?))
+    });
     let mut from = placement.from.as_str();
     // A route that returns to an earlier step is refused with its own reason.
     for _ in &choices.placements {
@@ -253,13 +255,24 @@ fn record<'a>(
             let fact = (installed.alias.as_str(), &read.produces);
             Some((fact, read.identity()?))
         });
-        if read.is_some() {
-            return read;
+        if let Some((fact, record)) = read {
+            let replaces = |(_, first): &(_, Record)| first.is_like(&record);
+            if started.as_ref().is_none_or(replaces) {
+                let shared = started.is_none();
+                return Some(About {
+                    fact,
+                    record,
+                    shared,
+                });
+            }
         }
         from = earlier.from.as_str();
     }
-    let (alias, start) = starts.get(choices.start.as_ref()?)?;
-    Some(((alias.as_str(), &start.produces), start.identity()?))
+    started.map(|(fact, record)| About {
+        fact,
+        record,
+        shared: false,
+    })
 }
 
 /// The installed work together with the owner's questions.

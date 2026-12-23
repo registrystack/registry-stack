@@ -1180,6 +1180,10 @@ workLists:
 The office answers about one version of one record, so the service must name that record.
 In `service.yaml`, set `subject` on the start, with `source`, `type` and the fields that hold `id` and `version`.
 A BReg record read supplies the last two itself. Add `reference` for the field that staff know the work by.
+If the start names a record, such as the application, the question is about that one.
+A later read replaces it only when it has the same `source` and `type`, for example a newer version of the same application.
+If only a read names a record, such as the place, the question is about the one read last. Every case about this version of this record gets the same answer.
+The report says so in `sharedAnswer`. To get an answer for each case, set `subject` on the start.
 
 To prepare Casework, run `coordinatorctl author PROJECT --office-policies --output schemas`.
 It writes a display schema for each office. Refer to it from the `displaySchema` of the policy.
@@ -1240,7 +1244,8 @@ The [event permission starter](https://github.com/registrystack/registry-stack/t
 {/* Evidence: products/coordinator/starters/event-permission/dependencies.yaml;
     crates/registry-coordinator/src/authoring/procedure/packs/installed/offices.rs check, check_facts, Part;
     crates/registry-coordinator/src/authoring/planner/identity.rs Identity;
-    crates/registry-coordinator/src/authoring/planner/question/own.rs MAXIMUM_ANSWERS;
+    crates/registry-coordinator/src/authoring/planner/draft/own.rs about;
+    crates/registry-coordinator/src/authoring/planner/question/own.rs MAXIMUM_ANSWERS, sharedAnswer;
     crates/registry-coordinator/src/authoring/planner/question/late.rs WhenLate;
     crates/registry-coordinator/src/authoring/planner/lines.rs answer_within, NOTICE, CASE_CLOSED;
     crates/registry-coordinator/src/authoring/planner/draft/cautions.rs late, not_checked;

@@ -19,6 +19,10 @@ pub(super) const CASE_CLOSED: &str = "The case is closed. Nobody is told. Your s
 /// What keeping a case open does.
 pub(super) const KEEPS_WAITING: &str = "The step stays open, and a late answer counts in full. The case still closes when it reaches its own limit, also while this step waits.";
 
+/// What happens when only a read names the record that a question is about.
+pub(super) const SHARED_ANSWER: &str =
+    "Every case about this version of this record gets the same answer.";
+
 /// What the limit of the whole case does.
 pub(super) const CASE_LIMIT_CLOSES: &str =
     "The case closes when it reaches this limit, also while a step keeps waiting for an office.";
