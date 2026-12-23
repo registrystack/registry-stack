@@ -1378,19 +1378,17 @@ impl MutationTransaction {
             if !matches!(&stored.metadata, StoredResultMetadata::Record { .. }) {
                 return Err(MutationError::Unavailable);
             }
-            if !crate::membership::boundaries(&request.plan.entity, request.claims.access_profile())
-                .is_empty()
-            {
+            if membership::replay_is_bounded(&request.plan.entity, request.claims) {
                 let record_ids = match request.record_id {
                     Some(id) => {
                         vec![Uuid::parse_str(id).map_err(|_| MutationError::InvalidRequest)?]
                     }
                     None => membership::replayed_record_ids(stored.response.body())?,
                 };
-                membership::recheck_replayed_membership(
+                membership::recheck_replayed_boundaries(
                     &mut transaction,
                     &request.plan.entity,
-                    request.claims.access_profile(),
+                    request.claims,
                     &record_ids,
                 )
                 .await?;
@@ -2062,13 +2060,11 @@ impl MutationTransaction {
             let StoredResultMetadata::Batch { result_count } = stored.metadata else {
                 return Err(MutationError::Unavailable);
             };
-            if !crate::membership::boundaries(&request.plan.entity, request.claims.access_profile())
-                .is_empty()
-            {
-                membership::recheck_replayed_membership(
+            if membership::replay_is_bounded(&request.plan.entity, request.claims) {
+                membership::recheck_replayed_boundaries(
                     &mut transaction,
                     &request.plan.entity,
-                    request.claims.access_profile(),
+                    request.claims,
                     &membership::replayed_record_ids(stored.response.body())?,
                 )
                 .await?;
