@@ -1345,6 +1345,54 @@ fn an_answer_that_came_before_the_withdrawal_counts_like_one_in_time() {
     assert_eq!(reached(&report).len(), 3);
 }
 
+/// A decision that came first is a decision, not a request that was closed.
+#[test]
+fn what_came_first_decides_what_the_ending_means() {
+    let meanings = [
+        ("notice-sent", "granted"),
+        ("rejected", "refused"),
+        ("withdrawn", "closed-without-decision"),
+    ];
+    let steps = meanings.map(|(end, meaning)| {
+        let finish = format!("      outcome: {end}\n");
+        let stated = format!("{finish}      meaning: {meaning}\n");
+        (finish, stated)
+    });
+    let mut replacements = vec![RESULT_OF];
+    replacements.extend(steps.iter().map(|(from, to)| (from.as_str(), to.as_str())));
+    let root = tempfile::tempdir().unwrap();
+    project(root.path(), &replacements);
+    let explained = Definition::load(root.path()).unwrap().explain().unwrap();
+    for (answer, extra, replies, ending) in [
+        ("approved", ", outcome: approved", NOTICE, "notice-sent"),
+        ("rejected", ", outcome: missing-evidence", "", "rejected"),
+        ("cancelled", "", "", "withdrawn"),
+    ] {
+        let reply = match ending {
+            "withdrawn" => format!(
+                "  withdraw:\n  - {{type: success, value: {{outcome: cancelled, result: {}}}}}\n",
+                result(answer, extra)
+            ),
+            _ => answered_first(&result(answer, extra)),
+        };
+        let route = match ending {
+            "notice-sent" => "decide, notify, notice-sent",
+            "rejected" => "decide, rejected",
+            _ => "confirm-withdrawal, withdrawn",
+        };
+        let expect = format!("  path: [submit-review, await-review, withdraw, {route}]\n  state: completed\n  outcome: {{type: named, value: {ending}}}\n");
+        let replies = format!("{reply}{replies}");
+        let stated = case(answer, "{type: timeout}", &replies, &expect);
+        let (code, report, _) = tested(&replacements, &[stated]);
+        assert_eq!(code, Some(0), "{report}");
+        let (_, path, _, _) = reached(&report).remove(0);
+        let mut steps = explained["steps"].as_array().unwrap().iter();
+        let last = steps.find(|step| step["id"] == *path.last().unwrap());
+        let (_, meaning) = meanings.iter().find(|(end, _)| *end == ending).unwrap();
+        assert_eq!(last.unwrap()["meaning"], *meaning, "{answer}");
+    }
+}
+
 #[test]
 fn an_answer_through_a_withdrawal_is_held_to_the_accepted_request() {
     let approved = result("approved", ", outcome: approved");
