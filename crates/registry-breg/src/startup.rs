@@ -75,6 +75,10 @@ pub enum StartupError {
     /// `bregctl plan` names.
     #[error("the Registry database is not ready for this package: {0}")]
     PolicyRole(crate::postgres::PolicyRoleFault),
+    /// PostGIS, or the bbox role a spatial package needs, is missing or was
+    /// changed. The text is the kernel's fixed, value-free invariant.
+    #[error("the Registry database is not ready for this package: {0}")]
+    PrerequisiteMissing(&'static str),
     /// Schema-test preparation refused a role or catalog prerequisite. The
     /// text is the kernel's fixed, value-free invariant, which names the cause
     /// without any role name, catalog value, or connection detail.
@@ -918,6 +922,7 @@ impl StartupError {
             Self::DatabaseConnection(cause) => cause.message(),
             Self::DatabaseUnready => "the Registry database is not ready for this package",
             Self::PolicyRole(fault) => fault.reason(),
+            Self::PrerequisiteMissing(reason) => reason,
             Self::SchemaTestSetupRefused(_) => "the schema-test database setup was refused",
             Self::DatabaseCatalogDrift { .. } => {
                 "the Registry database catalog differs from the runtime package; run `bregctl doctor` to name the objects"
@@ -3184,7 +3189,13 @@ async fn verify_opened_startup(
             package.registry().ddl().requires_spatial_bbox(),
         )
         .await
-        .map_err(|_| StartupError::DatabaseUnready)?;
+        .map_err(|error| match error {
+            crate::postgres::PostgresKernelError::CatalogInvariant(reason)
+            | crate::postgres::PostgresKernelError::RoleInvariant(reason) => {
+                StartupError::PrerequisiteMissing(reason)
+            }
+            _ => StartupError::DatabaseUnready,
+        })?;
     }
     // The physical claim is checked before the recorded identity, so a
     // restored copy is named as a copy whatever package or database id it

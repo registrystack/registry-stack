@@ -57,6 +57,9 @@
   returned, for a direct Record write and for `:batch`. It answers
   `412 precondition.failed` for a Record that is no longer inside them, as it
   already did for a membership that ended.
+- Changed: `breg` and `bregctl doctor` name the PostGIS or `bbox` role
+  prerequisite that keeps a registry from starting. They answered only that
+  the database is not ready for the package.
 - BREAKING: `deploy/prepare_local.py`, the reference single-server setup, now
   requires `policy-roles.json` beside the package, for an install, an upgrade
   and a restore. [`deploy/README.md`](../../deploy/README.md#prepare-and-start-breg)

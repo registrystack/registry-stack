@@ -819,6 +819,7 @@ fn expected_startup_error(error: StartupError) -> &'static str {
         StartupError::DatabaseConnection(cause) => cause.message(),
         StartupError::DatabaseUnready => "the Registry database is not ready for this package",
         StartupError::PolicyRole(fault) => fault.reason(),
+        StartupError::PrerequisiteMissing(reason) => reason,
         StartupError::SchemaTestSetupRefused(_) => "the schema-test database setup was refused",
         StartupError::DatabaseCatalogDrift { .. } => "the Registry database catalog differs from the runtime package; run `bregctl doctor` to name the objects",
         StartupError::DatabaseIndexInvalid { .. } => "a Registry database index cannot be used; run `bregctl doctor` to name the index and the statement that repairs it",
