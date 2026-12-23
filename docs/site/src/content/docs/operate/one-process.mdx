@@ -151,6 +151,10 @@ The log has a `serving` line for each product once it answers HTTP.
 This does not show that its database or other dependencies are ready, so check each product's `/ready` route too.
 Keep checking `/ready` while the products run, because a product can lose a dependency without failing.
 
+Neither `--inspect` nor a successful start of the others proves that every setting works.
+Some mistakes appear only when a product connects, such as a database URL that disagrees with the `transport` setting.
+That product is tried again while the others serve, so look for `is not serving` in the log.
+
 If `service.yaml` declares functions, start the Functions host yourself and add `--external-functions`.
 If a project is outside the directory of `service.yaml`, name their common directory with `--workspace-root`.
 
