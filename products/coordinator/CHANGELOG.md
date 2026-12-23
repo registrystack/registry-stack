@@ -49,8 +49,11 @@
   wait in a procedure, `limit` with `type: case-started` under `workflow`, and
   the `workflow.timezone` of the institution. Units are `calendarDays`,
   `months` and `years`. The last day counts in full, until midnight. The
-  checker refuses a wait that could end on the same day as its case or later,
-  and a calendar limit on a wait without `cutoff: completedAt`.
+  checker refuses a wait that, opened when the case starts, could end on the
+  same day as the case or later, on any date and in any time zone. For waits
+  that follow each other, `check` warns and `author` refuses. A wait that opens
+  late can still be cut short by the end of the case. The checker also refuses
+  a calendar limit on a wait without `cutoff: completedAt`.
 - The owner of a drawn procedure can set a limit in calendar days, months or
   years. IT adds `timezone` to `dependencies.yaml`. `choices.json` then takes
   `limit` instead of `limitSeconds` for the whole procedure, and instead of
