@@ -362,7 +362,9 @@
   offers the hybrid post-quantum key exchange `X25519MLKEM768` first and falls
   back to a classical group for a peer without it. rustls runs on `aws-lc-rs`
   for the whole workspace, installed once through
-  `registry_platform_crypto::tls::install_default_provider()`. Operators:
+  `registry_platform_crypto::tls::install_default_provider()`.
+  `registry-manifest` installs the provider of rustls itself, without the FIPS
+  module, because it ships as one bare file. Operators:
   - Regenerate the Session gateway (`registry-session gateway envoy`): the
     generated listener now sets `ecdh_curves: [X25519MLKEM768, X25519, P-256]`,
     and Envoy offers only classical groups without it. An assembly generated

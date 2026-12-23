@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! The one TLS provider for every connection a Registry Stack process makes
-//! or accepts.
+//! or accepts. The exception is `registry-manifest`, which ships as one bare
+//! file and installs rustls's own AWS-LC provider, without the FIPS module.
 //!
 //! The provider is rustls on AWS-LC. It offers the hybrid key exchange group
 //! X25519MLKEM768 first, so a peer that supports it negotiates it, and keeps

@@ -28,7 +28,9 @@ Crypto primitives shared by registry services.
 - `sha3_256(bytes)` exposes AWS-LC's SHA3-256 digest for a consumer with a
   pinned external protocol that requires it. The consumer defines the exact
   preimage, output representation, and any signature policy.
-- `tls`: the one rustls provider (AWS-LC) for every TLS client and server.
+- `tls`: the one rustls provider (AWS-LC) for every TLS client and server,
+  except `registry-manifest`, which ships as one bare file and installs
+  rustls's own AWS-LC provider, without the FIPS module.
   `tls::provider()` offers the hybrid group X25519MLKEM768 first and the
   provider's classical groups after it, so a peer without the hybrid group
   still completes a classical handshake. `tls::install_default_provider()`
