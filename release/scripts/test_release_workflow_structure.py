@@ -699,6 +699,12 @@ class CandidateWorkflowStructureTest(unittest.TestCase):
             candidate["jobs"]["build-docs"]["timeout-minutes"], 30
         )
 
+    def test_client_packages_have_time_for_a_slow_macos_runner(self) -> None:
+        # The hosted macOS runner needs about 40 minutes without a Cargo cache.
+        # A stopped client build loses the whole candidate.
+        _, candidate = workflow("release-candidate.yml")
+        self.assertGreaterEqual(candidate["jobs"]["clients"]["timeout-minutes"], 75)
+
     def test_compact_smoke_checks_the_download_and_the_image_input(self) -> None:
         for filename, job in (
             ("release-rehearsal.yml", "canonical-linux"),

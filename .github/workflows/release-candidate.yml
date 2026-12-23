@@ -1052,7 +1052,7 @@ jobs:
     name: Build native client packages for ${{ matrix.asset }}
     needs: validate
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 40
+    timeout-minutes: 75
     env:
       CLIENT_VERSION: ${{ needs.validate.outputs.version }}
       CLIENT_TAG: ${{ needs.validate.outputs.tag }}
