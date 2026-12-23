@@ -496,7 +496,7 @@ fn provisioned_databases(root: &Path) -> Result<Vec<database::RunDatabase>> {
                                 .unwrap_or_default(),
                         ),
                     });
-            }
+                }
             }
             product if product.needs_database() => databases.push(
                 database::RunDatabase::without_policy_roles(entry.database_label(false)),
@@ -6100,8 +6100,9 @@ exit {exit}
         assert_eq!(labels, ["breg_test", "breg", "casework"]);
         let breg = &facts["objects"][1];
         assert_eq!(breg["database"], format!("rstack_{RUN_ID}_breg"));
-        // Migration, runtime and the spatial bbox role.
-        assert_eq!(breg["roles"].as_array().unwrap().len(), 3);
+        // Migration, runtime, the spatial bbox role, the record, action and
+        // proposal policy roles of the one profile, and the two system roles.
+        assert_eq!(breg["roles"].as_array().unwrap().len(), 8);
         assert_eq!(facts["objects"][2]["roles"].as_array().unwrap().len(), 2);
         let text = recovery_message(RUN_ID, &facts);
         assert!(
