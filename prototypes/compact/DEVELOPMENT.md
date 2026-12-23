@@ -1,8 +1,9 @@
-# Run the compact experiment with disposable data
+# Run the compact launcher with disposable data
 
 Compare [process layouts](README.md) using the same `service.yaml` and prepared runtimes.
-The [experimental host](../../crates/registry-compact/src/main.rs) requires
-`--development`. Use only disposable credentials, signing keys and data.
+The [`registry-compact` host](../../crates/registry-compact/src/main.rs) runs in
+production posture by default. This launcher is a test tool and always passes
+`--development`. Give it only disposable credentials, signing keys and data.
 For one production process per product, follow the
 [serving image and deployment procedure](../../deploy/helm/registry-stack/README.md#one-serving-image-with-separate-processes).
 
@@ -11,7 +12,7 @@ For one production process per product, follow the
 Follow the [build and qualification instructions](README.md#build-and-check-the-example) to set `lab` and `bins` and try each layout on a temporary PostgreSQL cluster.
 The [launcher](deployment.py) needs Python 3.11 or later on Unix and the compact inspector, whichever layout you choose.
 The default `compact` layout runs all the declared products, including Evidence, in one process.
-Name `--layout isolated` to keep Evidence in a process of its own.
+Name `--layout isolated` to keep Evidence in a process of its own, so that code in another product cannot reach its signing access.
 You can also run the individual servers directly. Only Functions need Node.
 A version manager's Node shim on your path works, and the plan records the digest of the Node executable behind it.
 
@@ -42,6 +43,7 @@ A successful start prints `Ready on loopback` when each selected product answers
 Check an authenticated request before admitting callers.
 Stop the supervisor with Ctrl-C before replacing a layout.
 It gives its processes up to six minutes to drain, which covers the longest shutdown grace a BReg runtime can configure, then kills any that remain and reports an unclean shutdown.
+Press Ctrl-C again to end the drain early. The launcher passes the request on and allows ten more seconds.
 Re-run the previously reviewed command to return to that layout, using the same endpoints and durable state.
 A changed input or failed ownership check requires investigation before starting another copy.
 
@@ -71,11 +73,13 @@ The Functions test uses a direct development connection.
 Production calls still require the existing gateway and Session controls in the [reference deployment](../../deploy/examples/business-registration/README.md).
 The digest lets a local operator detect a changed plan.
 It gives no signature, secret-version guarantee or isolation between processes sharing a user account.
-Keep production signing authority outside this experiment.
+Keep production signing authority out of this launcher.
 
-## Build and test the experimental image offline
+## Build and test a minimal image offline
 
-Start with the [Linux example build](README.md#build-and-check-the-example)
+This image only serves these tests. The
+[serving image](../../release/docker/Dockerfile.registry-compact) has its own
+build. Start with the [Linux build](README.md#build-and-check-the-example)
 for your Docker engine's architecture. Use a local Docker engine with the Debian
 trixie digest pinned in [build.sh](build.sh) already cached. Run these commands
 from the repository root with `bins` set to the Linux release output directory.
@@ -91,7 +95,7 @@ entrypoint and runs each check without network access on a read-only root.
 The [permit preview](../../products/platform/examples/service-previews/permit-review/service.yaml)
 has no prepared runtime files. BReg and Casework must each stop at their own
 missing file. The host must also refuse an undeclared product and a missing
-`--development` flag. These checks cover packaging and selection. They do not
+declaration. These checks cover packaging and selection. They do not
 exercise a live database, product endpoints or a credential boundary.
 
 The helper mounts just the executable and Dockerfile into a disposable container.
@@ -130,7 +134,8 @@ The Docker engine retains the local images after both tests.
 ## Choose the process
 
 The entrypoint passes arguments straight to the host. For example, these are
-the arguments after the image ID for two independent invocations.
+the arguments after the image ID for two independent invocations. Leave out
+`--development` to run in production posture.
 
 ```text
 --development /service/service.yaml --only breg --runtime breg /run/breg/runtime.yaml

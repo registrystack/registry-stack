@@ -18,6 +18,7 @@ from uuid import uuid4
 
 import bench
 from database import cluster
+from deployment import STOP_SECONDS
 from image_fixture import docker, image_id, python_home, receive
 from qualify import closed, wrong_caller
 
@@ -141,7 +142,13 @@ def candidates(name, volume, image, launches):
     with ExitStack() as cleanup:
         for args in launches:
             container = docker(*candidate_command(name, volume, image, args))
-            cleanup.callback(docker, "stop", "--time=30", container)
+            cleanup.callback(
+                docker,
+                "stop",
+                f"--time={STOP_SECONDS}",
+                container,
+                timeout=STOP_SECONDS + 30,
+            )
         yield
 
 

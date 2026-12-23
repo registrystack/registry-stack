@@ -112,8 +112,11 @@ class Casework:
 
 
 @contextmanager
-def casework_fixture(root: Path, binaries: Path, database_url: str, runtime_url: str):
+def casework_fixture(
+    root: Path, binaries: Path, database_url: str, runtime_url: str, *, ca=None
+):
     """Activate a fresh disposable loopback database. The caller owns the server."""
+    posture = "development" if ca is None else "production"
     root = root.resolve()
     dev = yaml.safe_load((PROJECT / "dev.yaml").read_text())
     issuer = Issuer(dev["issuer"])
@@ -164,13 +167,19 @@ def casework_fixture(root: Path, binaries: Path, database_url: str, runtime_url:
             },
             "authentication": {"oidc": {"issuers": {"main": main}}},
         }
+        if ca is not None:
+            runtime["listener"]["tlsTermination"] = "operator-controlled-upstream"
+            runtime["database"].update(
+                transport="verified-tls", caBundleRef="secret:file/database-ca"
+            )
+            write_private(private / "database-ca", ca.read_bytes())
         write_private(config, yaml.safe_dump(runtime))
         for action, *args in (
             ("package", PROJECT, "--output", package),
             ("apply", "--runtime-config", config),
         ):
             result = subprocess.run(
-                [binaries / "caseworkctl", action, "--posture", "development", *args],
+                [binaries / "caseworkctl", action, "--posture", posture, *args],
                 capture_output=True,
                 timeout=60,
             )

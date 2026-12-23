@@ -619,7 +619,14 @@ def client_key(path):
 
 
 def coordinator_fixture(
-    root, binaries, database_url, *, stack=None, register=None, function=None
+    root,
+    binaries,
+    database_url,
+    *,
+    stack=None,
+    register=None,
+    function=None,
+    ca=None,
 ):
     if register is not None and stack is None:
         raise ValueError("The reader's token service needs a fixture stack")
@@ -634,8 +641,9 @@ def coordinator_fixture(
     write(keys / "jwks", json.dumps(issuer.jwks))
     for key in ("audit-key", "state-key", "admission-key"):
         write(keys / key, b"\0" + os.urandom(31))
-    write(keys / "runtime", role(database_url, "coordinator_runtime"))
-    write(keys / "migration", database_url)
+    query = "?sslmode=verify-full" if ca is not None else ""
+    write(keys / "runtime", role(database_url, "coordinator_runtime", ca=ca) + query)
+    write(keys / "migration", database_url + query)
     project = root / "workflow"
     project.mkdir()
     write(
@@ -683,6 +691,11 @@ def coordinator_fixture(
             "transport": "loopback-plaintext",
         },
     )
+    if ca is not None:
+        cfg["database"].update(
+            transport="verified-tls", caBundleRef="secret:file/database-ca"
+        )
+        write(keys / "database-ca", ca.read_bytes())
     # The read workflow alone uses this connection.
     public_key = client_key(keys / "client-key")
     d = cfg["deployment"]
@@ -724,7 +737,12 @@ def coordinator_fixture(
     d.update(
         runtimeRole="coordinator_runtime",
         auditFile=str(root / "audit.jsonl"),
-        listener={"bind": bind, "tlsTermination": "loopback-plaintext"},
+        listener={
+            "bind": bind,
+            "tlsTermination": "loopback-plaintext"
+            if ca is None
+            else "operator-controlled-upstream",
+        },
         stateKeys={"1": {"keyRef": "secret:file/state-key"}},
     )
     audience = "urn:example:coordinator"
@@ -738,7 +756,8 @@ def coordinator_fixture(
         }
     }
     file = write(root / "runtime.yaml", cfg)
-    tool(ctl, "--runtime-config", file, "apply", "--posture", "development")
+    posture = "development" if ca is None else "production"
+    tool(ctl, "--runtime-config", file, "apply", "--posture", posture)
     (keys / "migration").unlink()
     token = issuer.token(
         audience,

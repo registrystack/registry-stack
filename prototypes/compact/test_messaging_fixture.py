@@ -41,6 +41,18 @@ class MessagingFixtureTests(unittest.TestCase):
         for file in files.iterdir():
             self.assertEqual(file.stat().st_mode & 0o777, 0o600)
 
+    def test_verified_database_uses_production_posture_and_its_authority(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        ca = root / "ca.pem"
+        ca.write_text("synthetic authority")
+        self.ctl.reset_mock()
+        with messaging_fixture(root, root, self.database, "runtime", ca=ca) as fixture:
+            config = yaml.safe_load(fixture.config.read_text())
+            self.assertEqual(config["database"]["transport"], "verified-tls")
+            keys = Path(config["secretProviders"]["file"]["root"])
+            self.assertEqual((keys / "database-ca").read_text(), "synthetic authority")
+        self.assertIn("production", self.ctl.call_args.args[0])
+
     def test_failed_activation_cleans_up_private_files(self):
         self.ctl.side_effect = [None, subprocess.CalledProcessError(1, "messagingctl")]
         with tempfile.TemporaryDirectory() as scratch:

@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from bench import PRODUCTS, PreparedService
+from deployment import STOP_SECONDS
 import image_trial as trial
 
 
@@ -97,7 +98,9 @@ class ImageTrial(unittest.TestCase):
                 ],
             ):
                 self.fail("the second container failed to start")
-        docker.assert_called_with("stop", "--time=30", "first")
+        docker.assert_called_with(
+            "stop", f"--time={STOP_SECONDS}", "first", timeout=STOP_SECONDS + 30
+        )
 
     def test_refuses_mounts_outside_the_private_service_directory(self):
         for path in (
