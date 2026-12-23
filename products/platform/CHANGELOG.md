@@ -5,6 +5,14 @@
 - The `list_my_review_tasks` tool of `registry-mcp` now tells an assistant to
   follow `nextCursor` until none is returned. Before, its description did not
   say that more review tasks can follow the first page.
+- Added: `registry-compact` serves the products a `service.yaml` declares from
+  one process, in production posture by default. You run and update one program,
+  and the products give up their isolation from each other: code in one can read
+  the memory and credentials of the others and use Evidence's signing access.
+  Each product keeps its own authentication, authorization, audit, TLS, secret,
+  package and database role checks. On Linux, `--process` runs supporting
+  services such as Session and Render beside it. Build it from source. It is
+  not in a numbered release.
 - Added: `registry-platform-predicate`, the shared predicate language: syntax
   tree, strict YAML reader, `$filter` parser, type checker, evaluator and
   `explain` wording.

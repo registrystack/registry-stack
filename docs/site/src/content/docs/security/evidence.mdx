@@ -299,6 +299,9 @@ When you use the [shared serving image](../#using-one-image-for-several-products
 Give only Evidence access to the proxy socket.
 Keep the proxy's credentials out of all five product containers.
 
+If Evidence shares a process with other products, all of them can reach the proxy socket and use its signing access.
+Read [what sharing a process gives up](../#running-several-products-in-one-process) before you choose that layout.
+
 Full duties live in the [operator contract](https://github.com/registrystack/registry-stack/blob/main/products/evidence/OPERATOR-CONTRACT.md):
 
 - Follow [Secret files](../hardening-checklist/#secret-files) for `secretProviders.file.root` and files (Evidence and wallet adapters refuse `mountPolicy: compose-native`).

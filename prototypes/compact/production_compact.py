@@ -272,7 +272,13 @@ def serve(layout, work, binaries, config, address, issuer, source):
             report = json.loads(report.stdout)
             if report["posture"] != "production":
                 raise RuntimeError("Expected production without a posture flag")
-            seconds = report["stopSeconds"]
+            # Evidence finishes an evaluation however long it takes, so the
+            # host names no limit. The register here answers at once.
+            if (
+                report["stopSeconds"] is not None
+                or report["stopsWithoutLimit"] != ["evidence"]
+            ):
+                raise RuntimeError("Expected Evidence to stop without a limit")
             refuse_development_settings(command, prepared)
         signer = ExitStack()
         signer.enter_context(evidence.transit(work))

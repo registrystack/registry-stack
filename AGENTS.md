@@ -176,7 +176,11 @@ The products compose without merging their boundaries. A runtime composes
 with another product only through that product's public HTTP contract and
 maintained product client, under a dependency gate that names what it may
 reach; outside its tests, a runtime never drives another product's CLI or
-links another product's runtime or tooling crates. Adopter tooling may drive
+links another product's runtime or tooling crates. The serving hosts
+`registry-service-runtime` (one product per process) and `registry-compact`
+(several products in one process) are the exception: they link product runtimes
+only to start them, add no product semantics, and no product crate depends on
+them. Adopter tooling may drive
 the other product's public CLI (`caseworkctl source add` drives the `bregctl`
 of the same version on `PATH`), never a crate dependency. No product inherits
 another product's authorization, and no product writes to another product's

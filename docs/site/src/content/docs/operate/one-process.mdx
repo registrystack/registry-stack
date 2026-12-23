@@ -1,0 +1,249 @@
+---
+title: Run several products in one process
+description: Decide whether Registry Stack products can share one process, then check, start, watch and stop them with registry-compact.
+status: current
+owner: registry-docs
+source_repos:
+  - registry-stack
+last_reviewed: unreviewed
+doc_type: how-to
+locale: en
+standards_referenced: []
+---
+
+If one small team runs all your Registry Stack products on one host, you can serve them from a single process.
+`registry-compact` starts the products your `service.yaml` declares, and you run and update one program.
+In return, the products give up their isolation from each other.
+
+`registry-compact` is not part of a numbered release.
+You [build it from source](#build-from-source).
+
+{/* TODO[evidence]: memory use of the shared process against separate processes is being measured with a release build.
+    Add the figure and its conditions here once measured. Until then, state no figure and claim no saving. */}
+
+## Decide whether to share a process
+
+Production is the default.
+Each product keeps its own authentication, authorisation, audit, TLS, secrets, package checks and database roles.
+Products still call each other over HTTP with their own tokens.
+
+A flaw in one shared product can expose the memory, database credentials and keys of all of them.
+Read [what sharing gives up](../../security/#running-several-products-in-one-process) before you choose.
+
+Keep products in separate containers when:
+
+- they have different administrators or need different levels of trust
+- you need to update, scale or limit one of them alone
+- the other products must not be able to reach Evidence's signing access.
+
+You can return to separate servers with the same databases, runtime files and audit files.
+Stop one layout before you start the other.
+
+{/* Evidence: crates/registry-compact/src/main.rs, take_posture, inspect, production_is_the_posture_unless_development_is_declared;
+    crates/registry-compact/src/packages.rs, verify;
+    deploy/examples/business-registration/reviewed-notice/README.md, Return to separate containers. */}
+
+## Know what runs where
+
+| Placement | Products and services |
+| --- | --- |
+| In the shared process | Base Registry Engine (BReg), Casework, Coordinator, Messaging, Evidence, Scheduling, Document Store, Discovery and the Adapter record facade |
+| In a process of its own, started with `--process` | Render, Session, `breg-mcp`, `registry-mcp`, `breg-review`, `evidence-oid4vci`, `evidence-oid4vp` and, if you choose, Evidence |
+| Run it yourself | Adapter payments, the Functions host, and further instances of the same product |
+
+All products from the first row that `service.yaml` declares share the process, including Evidence.
+To share only some of them, name each one with `--only`.
+One Coordinator can serve several workflows if you name its runtime file with `--runtime`.
+
+{/* Evidence: crates/registry-compact/src/main.rs, PRODUCTS, assignments, service_owns_the_inventory_and_placement_only_narrows_it;
+    crates/registry-compact/src/process.rs, SERVICES;
+    crates/registry-compact/src/packages.rs, PAYMENTS_ELSEWHERE. */}
+
+## Build from source
+
+On Linux, build the program from the same checkout as your other Registry Stack tools:
+
+```bash
+cargo build --locked --release -p registry-compact
+```
+
+The program is `target/release/registry-compact`.
+The Compose example shows how to [build an image from it](https://github.com/registrystack/registry-stack/blob/main/deploy/examples/business-registration/reviewed-notice/README.md#first-run).
+That image contains only `registry-compact`.
+It has no migration tools and none of the programs you start with `--process`.
+
+{/* Evidence: crates/registry-compact/Cargo.toml; release/docker/Dockerfile.registry-compact. */}
+
+## Prepare the products
+
+Package, migrate and activate each product with its own tools first.
+`registry-compact` does none of this.
+Then check that:
+
+- each package matches the project that `service.yaml` names
+- each API and metrics listener has its own loopback address and fixed port
+- each product has its own audit file. At most one product in the shared process can write its audit to standard output.
+
+Your gateway must be able to reach the loopback addresses.
+In containers, this means sharing a network namespace, as the Compose example does.
+
+{/* Evidence: crates/registry-compact/src/main.rs, Resources, planning_refuses_unsafe_bindings_before_starting_any_worker,
+    only_one_product_can_audit_to_standard_output, two_writers_must_not_share_an_audit_file_even_through_an_alias;
+    crates/registry-compact/src/packages.rs, verify;
+    deploy/examples/business-registration/reviewed-notice/compose.compact.yaml. */}
+
+### Settings that only separate servers accept
+
+`registry-compact` refuses these settings, even if the product's own server accepts them:
+
+| Setting | Why it is refused |
+| --- | --- |
+| A listener that is not on a loopback address, or has port 0 | Only a gateway on the same host may reach the products. |
+| The same listener for two products, or the port of the declared Functions host | One of them could not start. |
+| Audit to standard output for more than one shared product | One slow reader would make all of them refuse requests. |
+| The same audit file for two products, also through a link | Two writers would damage one journal. |
+| An audit file in a directory that does not exist yet | The directory is needed to detect shared files. Create it first. |
+| A package that differs from the project in `service.yaml` | The declared project is what you reviewed. |
+| Project files that are symbolic links or have extra hard links | They could point outside the reviewed project. |
+| A `runtime.yaml` or Adapter project that changed since the start | It is refused when that product next restarts. Restart `registry-compact` to use it. |
+| An Adapter `database` block that no declared write uses | It indicates a payment host, which this program does not serve. |
+| Adapter `--payments-config`, `--profile` or `--pack` | Place `profile.yaml` and `pack.yaml` beside the project. Payments need their own host. |
+| Several projects of one product, except Coordinator workflows with one `--runtime` | One process runs one instance of each product. |
+
+Services started with `--process` have [further limits](#add-a-supporting-service).
+
+{/* Evidence: crates/registry-compact/src/main.rs, Resources, assignments;
+    crates/registry-compact/src/packages.rs, verify, PAYMENTS_ELSEWHERE;
+    crates/registry-compact/src/instance.rs, unused. */}
+
+## Check and start
+
+`registry-compact` looks for `runtime.yaml` in each project directory.
+Use `--runtime` when you keep that file elsewhere.
+Check the configuration without starting anything:
+
+```bash
+registry-compact --inspect /etc/registry/service.yaml \
+  --runtime breg /run/breg/runtime.yaml \
+  --runtime casework /run/casework/runtime.yaml
+```
+
+The JSON report lists each product with its package digest and listeners, the posture and `stopSeconds`.
+If a product is refused, the error names it and gives the reason.
+
+Set the stop timeout of your container or service manager to more than `stopSeconds`.
+The value covers the slowest product and a margin of 10 seconds.
+It is longer with the Document Store, because a transfer in progress may finish.
+
+With Evidence, `stopSeconds` is `null` and `stopsWithoutLimit` names it.
+Evidence finishes every answer it has started, so that its audit record is complete.
+Choose a stop timeout longer than your slowest source needs for one answer, including all its requests.
+If the timeout is too short, the audit can hold a request without its result.
+Always set one, because a caller that stops reading an answer can also keep Evidence waiting.
+
+Run the same command without `--inspect` to start.
+The log has a `serving` line for each product once it answers HTTP.
+This does not show that its database or other dependencies are ready, so check each product's `/ready` route too.
+
+If `service.yaml` declares functions, start the Functions host yourself and add `--external-functions`.
+If a project is outside the directory of `service.yaml`, name their common directory with `--workspace-root`.
+
+For a complete production example with BReg, Casework, Coordinator and Messaging, follow the [Compose recipe](https://github.com/registrystack/registry-stack/blob/main/deploy/examples/business-registration/reviewed-notice/README.md#run-the-four-products-in-one-process).
+It also covers upgrades and the return to separate containers.
+
+{/* Evidence: crates/registry-compact/src/main.rs, inspect, assignments;
+    crates/registry-compact/src/supervisor.rs, drain_bound, DRAIN_MARGIN;
+    crates/registry-compact/src/packages.rs, TransferDeadline;
+    crates/registry-compact/src/instance.rs, answers. */}
+
+## Add a supporting service
+
+On Linux, `registry-compact` can start a supporting service as a separate process and restart it if it fails.
+Give the service name, its program and its runtime file, with absolute paths:
+
+```bash
+registry-compact /etc/registry/service.yaml \
+  --process session /usr/local/bin/registry-session /run/session/runtime.yaml
+```
+
+- Keep the service's secrets in files. It cannot read secrets from the environment of `registry-compact`.
+- Write listener addresses in its runtime file as literal loopback values, without `${NAME}`.
+- Write its audit to a file.
+- Use a program without the setuid or setgid bit or file capabilities.
+- Do not run Evidence both ways. To start it with `--process`, select the shared products with `--only`.
+
+A supporting service ends when `registry-compact` ends, even after a crash.
+This does not cover programs that the service starts itself, so run `registry-compact` in a container or service unit that ends them all.
+
+A supporting service has its own memory but runs under the same account.
+It can read the same files as the shared process.
+To keep Evidence's signing access away from the other products, run Evidence in its own container under its own account.
+
+{/* Evidence: crates/registry-compact/src/process.rs, command, check, become_service,
+    a_runtime_file_the_host_cannot_place_is_refused;
+    crates/registry-compact/tests/processes.rs, a_killed_service_starts_again_while_the_product_keeps_serving. */}
+
+## When a product fails
+
+The same rules apply to shared products and supporting services.
+
+| What happens | What `registry-compact` does |
+| --- | --- |
+| A product cannot start, or fails in the first 10 seconds after it first answers | Stops everything and exits with an error. |
+| A product fails later | Restarts that product. The others keep serving. |
+| It keeps failing | Tries again without a limit on attempts. The pause between attempts grows to 60 seconds. |
+| A failed product leaves work running that cannot be cleaned up | Stops everything and exits with an error. |
+| The shared process crashes or runs out of memory | Everything stops, including supporting services. |
+
+Set your container or service manager to restart `registry-compact` when it exits with an error.
+
+Your service manager still reports `registry-compact` as running while one product is down.
+Raise an alert on these messages, which name the product:
+
+- `keeps failing and is not serving` appears from the fifth failure in a row, with the reason.
+- `started but is not serving` appears every minute while a product neither answers nor stops.
+  `registry-compact` does not end a product in this state.
+
+If nobody reads standard error, `registry-compact` keeps up to 8 MiB of log lines.
+It then drops new lines and reports how many were lost.
+
+Correct the cause and wait for the next attempt.
+If you change a `runtime.yaml` or an Adapter project, restart `registry-compact`, which restarts every product.
+
+All products write to one log on standard error.
+The thread name identifies the shared product that wrote a line.
+Lines from a supporting service have a `product` field.
+
+{/* Evidence: crates/registry-compact/src/supervisor.rs, Restarts::HOST, SILENT, keep,
+    a_member_that_never_served_fails_the_whole_start_with_its_cause,
+    a_later_error_restarts_only_the_member_that_failed, a_member_that_keeps_failing_is_retried_until_it_recovers,
+    an_instance_that_left_work_behind_stops_every_member_and_fails,
+    a_restarted_instance_that_hangs_is_reported_and_left_alone;
+    crates/registry-compact/src/main.rs, check_again, log_targets;
+    crates/registry-compact/src/process.rs, relayed_line, become_service. */}
+
+## Stop
+
+Send SIGTERM and wait.
+Each product stops accepting work and finishes what it has started, up to a limit.
+Repeating the signal does not shorten this.
+
+| Product or service | Longest wait after a stop request |
+| --- | --- |
+| BReg, Discovery | The shutdown grace in its `runtime.yaml` |
+| Casework | 30 seconds |
+| Coordinator | 15 seconds |
+| Messaging, Adapter | 65 seconds |
+| Document Store | Its transfer deadline for the largest document it accepts |
+| Scheduling, Session | 35 seconds |
+| Render | Twice its shutdown grace, or three times with a metrics listener, plus 5 seconds |
+| `breg-mcp`, `registry-mcp`, `breg-review`, `evidence-oid4vci`, `evidence-oid4vp` | 30 seconds |
+| Evidence | No limit |
+
+`registry-compact` cuts off work that takes longer.
+It then logs the product and exits with an error, because an audit entry may be missing.
+Evidence also waits for callers that are still reading an answer, so the stop timeout of your service manager is its only limit.
+
+{/* Evidence: crates/registry-compact/src/supervisor.rs, supervise, a_slow_member_gets_its_whole_bound_and_no_more,
+    a_member_without_a_limit_finishes_its_work_however_long_it_takes, work_cut_off_by_a_requested_stop_is_a_failure;
+    crates/registry-compact/src/process.rs, SERVICES; crates/registry-compact/src/log.rs. */}
