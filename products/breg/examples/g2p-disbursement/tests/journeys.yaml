@@ -152,8 +152,8 @@ journeys:
             providerBindingRevision: mifos-synthetic-v1
         expect:
           outcome: refusal
-          status: 404
-          problemCode: resource.not-found
+          status: 403
+          problemCode: profile.not-authorized
 
       - id: changed-version-cannot-bind
         action: bind-payout-attempt
@@ -580,8 +580,8 @@ journeys:
             providerResultDigest: cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
         expect:
           outcome: refusal
-          status: 404
-          problemCode: resource.not-found
+          status: 403
+          problemCode: profile.not-authorized
 
       - id: record-exact-provider-confirmation
         action: record-provider-confirmation
