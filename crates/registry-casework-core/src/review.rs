@@ -5067,6 +5067,76 @@ mod tests {
         }
     }
 
+    /// Coordinator relies on these rules of the policy an institution copies.
+    #[test]
+    fn the_office_question_example_answers_as_a_procedure_expects() {
+        let schema = include_bytes!(
+            "../../../products/casework/examples/office-question/schemas/office-question.schema.json"
+        );
+        let project = crate::CaseworkProject::read_with_schemas(
+            "casework.yaml",
+            include_bytes!("../../../products/casework/examples/office-question/casework.yaml"),
+            &BTreeMap::from([(
+                "schemas/office-question.schema.json".to_owned(),
+                schema.to_vec(),
+            )]),
+        )
+        .unwrap()
+        .value;
+        let policy = project.review_policies[0].compile(&project).unwrap();
+        let answers = json!({"result": {"oneOf": [
+            {"const": "free", "title": "The place is free"},
+            {"const": "taken", "title": "Another event takes the whole place"}
+        ]}});
+        policy.validate_result_constraints(&answers).unwrap();
+        policy.validate_display(&json!({})).unwrap();
+        let decide = |outcome, reason, public_reason, result: Option<Value>| {
+            policy
+                .validate_outcome(
+                    outcome,
+                    reason,
+                    public_reason,
+                    result.as_ref(),
+                    Some(&answers),
+                )
+                .map_err(|error| match error {
+                    ReviewDecisionValidationError::Structured(error) => error.reason,
+                    other => panic!("an unstructured refusal: {other:?}"),
+                })
+        };
+        let free = || Some(json!({"result": "free"}));
+        for reason in [None, Some("Seen in the calendar")] {
+            assert_eq!(decide("done", reason, None, free()), Ok(()));
+            assert_eq!(decide("done", reason, Some("It is free"), free()), Ok(()));
+            assert_eq!(
+                decide("could-not-do", reason, Some("The calendar is closed"), None),
+                Ok(())
+            );
+        }
+        for (outcome, public_reason, result, refusal) in [
+            (
+                "done",
+                Some("It is free"),
+                None,
+                ReviewValidationReason::ResultRequired,
+            ),
+            (
+                "done",
+                None,
+                Some(json!({"result": "perhaps"})),
+                ReviewValidationReason::ConstraintViolated,
+            ),
+            (
+                "could-not-do",
+                None,
+                None,
+                ReviewValidationReason::PublicReasonRequired,
+            ),
+        ] {
+            assert_eq!(decide(outcome, None, public_reason, result), Err(refusal));
+        }
+    }
+
     #[test]
     fn numeric_choices_use_json_schema_value_equality() {
         let mut policy = answer_policy();

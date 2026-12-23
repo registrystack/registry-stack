@@ -1,0 +1,14 @@
+apiVersion: id.registrystack.org/formats/casework/fixture/v1
+kind: CaseworkFixture
+id: place-is-free
+review:
+  policy: office-question
+  display:
+    instructions: Look in the calendar of public places. Another event on the same day does not matter if there is room for both.
+    event-name: Example lantern evening
+    place: Example Square
+    day: "2030-06-15"
+    visitors: 80
+expect:
+  queue: public-places
+  outcomes: [could-not-do, done]

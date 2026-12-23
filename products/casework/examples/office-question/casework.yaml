@@ -1,0 +1,87 @@
+# One general policy for every question a procedure asks this office. The
+# request carries the question, the facts and the answers to choose from, so a
+# new question needs no change here.
+apiVersion: id.registrystack.org/formats/casework/project/v1
+kind: CaseworkProject
+project:
+  id: office-question
+  version: "1"
+accessProfiles:
+  staff:
+    principalClaim: sub
+    requiredScopes: [casework:staff]
+    actsAs: staff
+  supervisor:
+    principalClaim: sub
+    requiredScopes: [casework:supervise]
+    actsAs: supervisor
+  administrator:
+    principalClaim: sub
+    requiredScopes: [casework:admin]
+    actsAs: administrator
+  procedures:
+    principalClaim: sub
+    requiredScopes: [casework:request]
+    actsAs: requester
+queues:
+  public-places:
+    label: Questions about public places
+teams:
+  public-places-office:
+    label: Public places office
+    serves: [public-places]
+    memberProfiles: [staff]
+    supervisorProfiles: [supervisor]
+reviewPolicies:
+  office-question:
+    version: "1"
+    label: Question for the office
+    purpose: answer
+    context:
+      mode: submitted
+    stages:
+      - id: answer
+        label: Answer the question
+        queue: public-places
+        decidingProfiles: [staff]
+        # The producer names no initiator, so Casework has nobody to exclude.
+        excludeInitiator: false
+        requiredApprovals: 1
+    retention:
+      terminalRetentionDays: 90
+      accountabilityRetentionDays: 365
+    displaySchema:
+      $ref: schemas/office-question.schema.json
+    # A request narrows this field to its own answers with resultConstraints.
+    resultSchema:
+      type: object
+      additionalProperties: false
+      required: [result]
+      properties:
+        result:
+          type: string
+          title: Answer
+          minLength: 1
+          maxLength: 128
+    # A public reason leaves Casework, so the labels say who reads it.
+    outcomes:
+      done:
+        label: Done. The office that runs the procedure, and anyone it shows this to, reads your public reason
+        settlement: answered
+        reasonRequired: false
+        publicReason: optional
+        resultRequired: true
+      could-not-do:
+        label: Could not do it. The office that runs the procedure, and anyone it shows this to, reads your public reason
+        settlement: answered
+        reasonRequired: false
+        publicReason: required
+trustedProducers:
+  procedures:
+    profile: procedures
+    issuer: https://identity.example.test
+    subject: procedures.example.test
+    sourceNamespaces: [events]
+    reviewPolicies: [office-question]
+    retention:
+      receiptRetentionDays: 30
