@@ -181,18 +181,38 @@ pub(super) const fn refused_binding_reason(
 }
 
 /// The claim's half of the exclusion below: it passes over a URL delivery
-/// whose binding this worker has already refused.
-pub(super) const CLAIM_PREDICATE: &str = "state.attempt < delivery.deployed_maximum_attempts
+/// whose binding this worker has already refused. `$delivery` is the alias of
+/// the delivery row in the statement.
+macro_rules! passes_refused_bindings {
+    ($delivery:literal) => {
+        concat!(
+            "(",
+            $delivery,
+            ".handler_kind <> 'url'
+              OR NOT COALESCE(
+                     NULLIF(current_setting('registry_hooks.blocked_bindings', true), ''), '[]'
+                 )::jsonb ? concat_ws(' ', ",
+            $delivery,
+            ".logical_destination_id, ",
+            $delivery,
+            ".destination_binding_digest, ",
+            $delivery,
+            ".deployed_attempt_timeout_ms, ",
+            $delivery,
+            ".deployed_maximum_attempts))"
+        )
+    };
+}
+pub(super) use passes_refused_bindings;
+
+/// What a claim asks of a due row.
+pub(super) const CLAIM_PREDICATE: &str = concat!(
+    "state.attempt < delivery.deployed_maximum_attempts
      AND outbox.payload IS NOT NULL
      AND outbox.payload_expires_at > transaction_timestamp()
-     AND (delivery.handler_kind <> 'url'
-          OR NOT COALESCE(
-                 NULLIF(current_setting('registry_hooks.blocked_bindings', true), ''), '[]'
-             )::jsonb ? concat_ws(' ',
-                 delivery.logical_destination_id,
-                 delivery.destination_binding_digest,
-                 delivery.deployed_attempt_timeout_ms,
-                 delivery.deployed_maximum_attempts))";
+     AND ",
+    passes_refused_bindings!("delivery")
+);
 
 /// The URL bindings this worker has refused at a claim.
 ///
@@ -213,7 +233,7 @@ impl BlockedBindings {
     /// log names the configured destination and never an event or a URL.
     pub(super) fn refuse(&self, captured: &CapturedBinding<'_>) {
         let logical_destination_id = captured.logical_destination_id.unwrap_or_default();
-        // The spelling `CLAIM_PREDICATE` compares.
+        // The spelling `passes_refused_bindings` compares.
         let binding = format!(
             "{logical_destination_id} {} {} {}",
             captured.binding_digest, captured.attempt_timeout_ms, captured.maximum_attempts

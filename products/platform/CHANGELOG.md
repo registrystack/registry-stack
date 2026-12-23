@@ -49,6 +49,22 @@
   `dev.yaml` has the loopback address, replace it with the profile's
   `sourceIssuer`. `statusUrl` and `tokenEndpoint` still need numeric loopback
   HTTP addresses.
+- `registry-platform-hooks` adds `DeliveryWorker::with_destination_loops`,
+  which sends to each URL destination from a loop of its own, so an
+  address that never answers delays only its own deliveries. The first loop
+  keeps the maintenance and the named local deliveries, and one more loop
+  sends what is in neither list. An idle additional loop slows down to one
+  claim per second. The loops need the
+  index `delivery_schema::queue_index_spec` declares, so that a claim does not
+  read past the waiting deliveries of the others. A worker without them keeps
+  its single loop, as Document Store and Scheduling do.
+- Existing databases of Document Store and Scheduling do not change. A new one
+  accepts up to 100 attempts in its delivery tables. Their own setting still
+  ends at 20.
+- `registry-platform-hooks` adds `DeliverySeams::keeps_last_failure_reason`,
+  off by default. A product that turns it on keeps the reason of the last
+  failed attempt on a waiting or expired delivery, and `DeliveryStatus`
+  returns it as `last_failure_reason`.
 - Set `directBrowserAccess: false` on a Registry Session module to keep
   product calls behind a declared `asCaller` function. The module's sign-in
   restrictions and the product's permissions still apply. Existing
@@ -120,6 +136,12 @@
   its oldest events expire undelivered. The warning carries durations and a
   suppressed-claim count only, at most once every 5 minutes per worker.
 
+- `registry-platform-hooks`: a new delivery schema stores up to 100 attempts
+  for one event instead of 20 (`MAX_DELIVERY_ATTEMPTS`). `install` leaves an
+  existing schema as it is, and `delivery_schema::widen_attempt_limits` raises
+  its limits when a product asks for it. Document Store and Scheduling do not
+  ask, and keep their 20 attempts at most and 8 by default on new and existing
+  databases.
 - `registry-platform-dispatch` (`DispatchWorker`) and `registry-platform-hooks`
   (`DeliveryWorker`) now run lapsed-lease recovery and undispatched-job expiry
   sweeps on a periodic maintenance cadence (immediately on the first tick, then

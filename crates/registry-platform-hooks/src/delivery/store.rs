@@ -152,12 +152,29 @@ pub(super) struct HookStore<S: DeliverySeams> {
     pub(super) seams: S,
     pub(super) schema: String,
     pub(super) dead_letter_reason_column: AtomicU8,
-    pub(super) local_package_revision: Option<String>,
+    /// The transaction-local setting the claim statements read, when this
+    /// service claims only part of the due work.
+    pub(super) claim_scope: Option<(&'static str, String)>,
     pub(super) backlog: BacklogExpiryGuard,
     pub(super) blocked: BlockedBindings,
 }
 
 impl<S: DeliverySeams> HookStore<S> {
+    /// The reason column of a delivery that goes back to waiting. A waiting
+    /// row shares the column with a dead letter, and the row's state says
+    /// which of the two the reason belongs to.
+    fn last_failure_columns(&self, reason: Option<DeliveryFailureReason>) -> Columns {
+        if !self.seams.keeps_last_failure_reason()
+            || self.dead_letter_reason_column.load(Ordering::Relaxed) != DEAD_LETTER_REASON_PRESENT
+        {
+            return Columns::new();
+        }
+        Columns::new().set(
+            "dead_letter_reason",
+            reason.map(|reason| reason.as_str().to_owned()),
+        )
+    }
+
     fn sql(&self, template: &str) -> String {
         delivery_schema::render(&self.schema, template)
     }
@@ -309,14 +326,11 @@ impl<S: DeliverySeams> DispatchStore for HookStore<S> {
 
     async fn verify_transaction(&self, transaction: &Transaction<'_>) -> Result<(), DispatchError> {
         self.seams.verify_transaction(transaction).await?;
-        if let Some(revision) = &self.local_package_revision {
+        if let Some((setting, value)) = &self.claim_scope {
             // The scope is transaction-local and bound as data. Every claim
             // and expired-lease recovery uses it after the product preflight.
             transaction
-                .query_one(
-                    "SELECT set_config('registry_hooks.local_package_revision', $1, true)",
-                    &[revision],
-                )
+                .query_one("SELECT set_config($1, $2, true)", &[setting, value])
                 .await?;
         }
         if let Some(blocked) = self.blocked.as_setting() {
@@ -613,7 +627,7 @@ impl<S: DeliverySeams> DispatchStore for HookStore<S> {
         disposition: Disposition,
     ) -> Result<Columns, DispatchError> {
         if disposition != Disposition::DeadLettered {
-            return Ok(Columns::new());
+            return Ok(self.last_failure_columns(Some(DeliveryFailureReason::WorkerInterrupted)));
         }
         // The final worker may have committed a proposal before dying or
         // losing its lease. Recover under the same delivery-scoped boundary
@@ -659,7 +673,9 @@ impl<S: DeliverySeams> DispatchStore for HookStore<S> {
                     .map(|answer| answer.digest.to_vec()),
             ),
             Disposition::DeadLettered => ("dead-lettered", None),
-            Disposition::RetryPending => return Ok(Columns::new()),
+            Disposition::RetryPending => {
+                return Ok(self.last_failure_columns(sent.detail.failure_reason))
+            }
             _ => return Err(DispatchError::Unavailable),
         };
         let columns = proposal_columns(state, sent.detail.proposal.as_ref())?;
