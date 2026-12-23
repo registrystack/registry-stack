@@ -1220,8 +1220,10 @@ Say what happens when the office is late:
 
 | `whenLate` | What happens | Time |
 | --- | --- | --- |
-| `{"type": "keep-waiting"}` | The step stays open and a late answer counts. The case still ends at `limitSeconds`, with the work in `deadlineFollowUp` | `reminderAfterSeconds`, with `tell` |
+| `{"type": "keep-waiting"}` | The step stays open. A late answer counts if it arrives before the case reaches its limit. The case still ends at `limitSeconds`, with the work in `deadlineFollowUp` | `reminderAfterSeconds`, with `tell` |
 | `{"type": "close-case"}` | The case takes the route `pending-at-limit`. The office's task stays open, but an answer changes nothing | `waitSeconds` |
+
+Coordinator checks for an answer from time to time, so an answer in the last minutes before the limit can be missed.
 
 `tell` names the office that gets one notice. It needs a [prepared reminder](#choose-an-office-reminder).
 The notice is a fixed text and can't say which case is late.
@@ -1255,6 +1257,7 @@ The [event permission starter](https://github.com/registrystack/registry-stack/t
     crates/registry-coordinator/tests/procedure_draft/owner_question.rs;
     crates/registry-coordinator/tests/procedure_draft/late_steps.rs;
     crates/registry-coordinator/tests/procedure_draft/office_policies.rs;
+    crates/registry-coordinator/tests/review_wait_postgres.rs an_answer_shortly_before_the_limit_of_the_case_counts_when_it_is_read_in_time;
     crates/registry-coordinator/tests/owner_question_native.rs a_corrected_question_needs_another_record_version_or_another_step,
     each_application_has_its_own_answer_and_a_case_started_again_finds_it. */}
 

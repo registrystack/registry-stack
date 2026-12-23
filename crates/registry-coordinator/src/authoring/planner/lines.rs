@@ -17,7 +17,7 @@ pub(super) const NOBODY_TOLD: &str = "Nobody is told when this is late.";
 pub(super) const CASE_CLOSED: &str = "The case is closed. Nobody is told. Your support can see what is left to do. The office's task stays open, but an answer no longer changes anything.";
 
 /// What keeping a case open does.
-pub(super) const KEEPS_WAITING: &str = "The step stays open, and a late answer counts in full. The case still closes when it reaches its own limit, also while this step waits.";
+pub(super) const KEEPS_WAITING: &str = "The step stays open. A late answer counts if it arrives before the case reaches its limit. Coordinator checks from time to time, so an answer in the last minutes can be missed. The case still closes when it reaches its own limit, also while this step waits.";
 
 /// What happens when only a read names the record that a question is about.
 pub(super) const SHARED_ANSWER: &str =
