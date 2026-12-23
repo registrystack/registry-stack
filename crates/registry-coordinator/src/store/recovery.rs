@@ -1005,6 +1005,7 @@ impl Store {
             // Casework no longer keeps proves that the request has ended.
             if let Some(sealed)=snapshot.as_ref().filter(|_|overdue_hold && definition.as_deref().is_some_and(|definition|definition.workflow.withdraws(&step).is_some())) {
                 let code=if row.get::<_,Option<&str>>(12)==Some(RESULT_EXPIRED) {
+                    tx.execute(&format!("UPDATE {}.jobs SET uncertain=false WHERE run_id=$1 AND step=$2",self.namespace),&[&run,&step]).await.map_err(unavailable)?;
                     "deadline-reached"
                 } else {
                     tx.execute(&format!("UPDATE {}.jobs SET uncertain=false,failure_code=$3,failure_path=NULL,hold_detail=NULL WHERE run_id=$1 AND step=$2",self.namespace),&[&run,&step,&WITHDRAWAL_UNCONFIRMED]).await.map_err(unavailable)?;
