@@ -649,7 +649,7 @@ class ReleaseImageOciLabelsSmokeTest(unittest.TestCase):
             build_calls = [
                 call for call in read_calls(docker_log) if call[:2] == ["buildx", "build"]
             ]
-            self.assertEqual(34, len(build_calls))
+            self.assertEqual(36, len(build_calls))
             dockerfiles = []
             for call in build_calls:
                 self.assertEqual(["buildx", "build"], call[:2])
@@ -690,6 +690,7 @@ class ReleaseImageOciLabelsSmokeTest(unittest.TestCase):
                     str(ROOT / "release/docker/Dockerfile.documents"),
                     str(ROOT / "release/docker/Dockerfile.registry-session"),
                     str(ROOT / "release/docker/Dockerfile.registry-service-runtime"),
+                    str(ROOT / "release/docker/Dockerfile.registry-compact"),
                 },
                 set(dockerfiles),
             )
@@ -715,6 +716,7 @@ class ReleaseImageOciLabelsSmokeTest(unittest.TestCase):
                 "documents",
                 "registry-session",
                 "registry-service-runtime",
+                "registry-compact",
             ):
                 self.assertEqual(
                     2,
@@ -757,6 +759,7 @@ class ReleaseImageOciLabelsSmokeTest(unittest.TestCase):
                                 "documentsctl",
                                 "registry-session",
                                 "registry-service-runtime",
+                                "registry-compact",
                             )
                         )
                     )
@@ -789,6 +792,7 @@ class ReleaseImageOciLabelsSmokeTest(unittest.TestCase):
                     "correct-documents-first",
                     "correct-registry-session-first",
                     "correct-registry-service-runtime-first",
+                    "correct-registry-compact-first",
                 },
                 {
                     Path(layout.removeprefix("oci-layout://")).name
@@ -811,7 +815,7 @@ class ReleaseImageOciLabelsSmokeTest(unittest.TestCase):
                 for call in python_calls
                 if call and call[0].endswith("compare-release-image-layouts.py")
             ]
-            self.assertEqual(17, len(comparisons))
+            self.assertEqual(18, len(comparisons))
             self.assertIn(
                 (
                     "correct-registry-service-runtime-first",

@@ -24,6 +24,8 @@ assert SPEC is not None and SPEC.loader is not None
 MODULE = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(MODULE)
 
+import release_candidate  # noqa: E402
+
 
 class FakeCommands:
     digest = "sha256:" + "a" * 64
@@ -402,6 +404,11 @@ class CollectRehearsalAdvisoryEvidenceTest(TestCase):
             capture_output=True,
             text=True,
         ).stdout
+        # Holding the shared process image needs no change to the collector.
+        with roster_patch("release_roster.COMPACT_IMAGE_FIRST_RELEASE", None):
+            held = release_candidate._candidate_image_names("0.61.0")
+        self.assertNotIn("registry-compact", held)
+        self.assertEqual(held, set(MODULE.parse_roster("\n".join(held))))
         # The collector supports no image the roster holds out.
         self.assertEqual(MODULE.IMAGE_NAMES, set(MODULE.parse_roster(current)))
 

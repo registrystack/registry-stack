@@ -58,6 +58,17 @@ class NightlyTest(unittest.TestCase):
         self.assertNotIn("registry-service-runtime", roster["images"])
         self.assertFalse(any(name.startswith("registry-service-runtime") for name in roster["payloads"]))
 
+    def test_numbered_compact_keeps_the_nightly_inventory_frozen(self):
+        version = "0.61.0"
+        tag = f"v{version}-nightly.20261220.{SHA}"
+        self.assertIn("registry-compact", release_candidate._candidate_image_names(version))
+        self.assertNotIn("registry-compact", nightly.historical_image_names(version))
+        roster = nightly.current_roster(version, tag)
+        self.assertEqual(roster["images"], nightly.image_names(version))
+        self.assertFalse(any(name.startswith("registry-compact") for name in roster["payloads"]))
+        inventory = release_candidate._release_payload_inventory(version, nightly=True)
+        self.assertFalse(any(name.startswith("registry-compact") for name in inventory))
+
     def test_numbered_functions_host_does_not_change_frozen_nightly_images(self):
         for version in ("0.56.1", "0.57.0"):
             with self.subTest(version=version):
