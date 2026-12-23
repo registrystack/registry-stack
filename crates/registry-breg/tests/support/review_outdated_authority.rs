@@ -97,7 +97,10 @@ async fn a_hand_off_waits_for_the_upgrade_of_an_authority_that_does_not_know_a_m
     assert_eq!(warnings.len(), 2);
     for warning in warnings {
         assert!(
-            warning.contains("upgrade the review authority"),
+            warning.contains(
+                "does not know or cannot read a member of the request; \
+                 check that the review authority is not older than BReg"
+            ),
             "{warning}"
         );
     }

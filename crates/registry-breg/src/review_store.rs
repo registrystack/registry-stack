@@ -3269,8 +3269,8 @@ pub async fn run_one_submission(
                     proposal_reference = %proposal_reference,
                     attempt = job.attempt_count,
                     answer = code,
-                    "BReg review handoff recorded remote-outdated: the review authority does not know a member of the request; \
-                     upgrade the review authority; BReg sends the same submission again until its recovery deadline"
+                    "BReg review handoff recorded remote-outdated: the review authority does not know or cannot read a member of the request; \
+                     check that the review authority is not older than BReg; BReg sends the same submission again until its recovery deadline"
                 );
             } else if updated == 1 {
                 tracing::warn!(
