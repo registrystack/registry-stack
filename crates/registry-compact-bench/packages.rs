@@ -2,58 +2,113 @@
 //! Match each runtime's verified package to the project named in service.yaml.
 //! The operator keeps the prepared inputs fixed between inspection and launch.
 
+use super::refusal;
 use registry_evidence::bundle::Bundle;
 use registry_evidence_authoring::{
     compile::{compile_with_pack_routes, CheckedPackRoute},
     layout::{MAX_DERIVATION_BYTES, MAX_SOURCE_ARTIFACT_BYTES},
     project::{read_project, validate_project, EvidenceProject, PROJECT_FILE},
 };
+use registry_platform_audit::AuditDestination;
 use registry_platform_config::{sha256_uri, DeclaredPosture};
 use rustix::fs::{open, openat, Mode, OFlags};
 use std::{
     collections::BTreeMap,
     fs::File,
     io::Read,
+    net::SocketAddr,
     os::unix::fs::MetadataExt,
     path::{Component, Path, PathBuf},
+    time::Duration,
 };
+use tracing_subscriber::filter::LevelFilter;
 
 // BReg and Evidence accept their verified values directly. A second load can
 // retain large temporary allocations and would reopen the reviewed package.
 pub(super) enum Member {
     Register(Box<registry_breg::startup::StartupInputs>),
     Evidence(Box<registry_evidence::bundle::DeploymentInputs>),
-    FromPath(&'static str, PathBuf),
+    FromPath(PathBuf),
 }
 
+/// What one product's own loader accepted. Placement reads the decoded
+/// configuration, so an expression such as `${VAR}` has its value here.
+pub(super) struct Verified {
+    pub package: String,
+    /// The API listener, then the metrics listener if there is one.
+    pub listeners: Vec<SocketAddr>,
+    /// The audit file, or none for standard output.
+    pub audit: Option<PathBuf>,
+    /// The longest the product takes to end after a stop request.
+    pub stop_within: Duration,
+    /// The level the product's own server would log at.
+    pub log_level: LevelFilter,
+    pub member: Member,
+}
+
+/// The value of a product's log level variable, if it is set.
+fn log_variable(name: &str) -> Option<String> {
+    std::env::var(name).ok()
+}
+
+/// The drain Casework grants its requests and workers.
+const CASEWORK_STOP: Duration = Duration::from_secs(30);
+/// Messaging finishes the sends in flight: at most sixty seconds for one
+/// attempt, then its overrun and the record of its outcome.
+const MESSAGING_STOP: Duration = Duration::from_secs(65);
+
+/// Load one product as its own server does, under the declared posture, and
+/// match its package to the project. A refusal is the product's own text.
 pub(super) fn verify(
     product: &'static str,
     project: &Path,
     runtime: &Path,
     posture: DeclaredPosture,
-) -> Result<(String, Member), &'static str> {
+) -> Result<Verified, String> {
+    let differs = || "package differs from service.yaml project".to_owned();
     match product {
         "breg" => {
-            let inputs = registry_breg::startup::StartupInputs::load(runtime, posture)
-                .map_err(|_| "invalid BReg runtime or package")?;
+            use registry_breg::startup::{select_operational_log_level, StartupInputs};
+            let inputs = StartupInputs::load(runtime, posture)
+                .map_err(|error| refusal::breg(error, runtime))?;
             let package = inputs.package();
             if !breg_matches(project, package.manifest()) {
-                return Err("BReg package differs from service.yaml project");
+                return Err(differs());
             }
-            Ok((
-                package.package_digest().to_owned(),
-                Member::Register(Box::new(inputs)),
-            ))
+            let config = inputs.config();
+            Ok(Verified {
+                package: package.package_digest().to_owned(),
+                listeners: std::iter::once(config.listener().bind())
+                    .chain(config.metrics_listener().map(|metrics| metrics.bind()))
+                    .collect(),
+                audit: match config.audit().destination() {
+                    AuditDestination::File(file) => Some(file.path().to_owned()),
+                    AuditDestination::Stdout | AuditDestination::Stderr => None,
+                },
+                stop_within: config.operational_timeouts().shutdown_grace,
+                log_level: select_operational_log_level(
+                    log_variable("BREG_LOG").as_deref(),
+                    config.log_level().as_str(),
+                )
+                .map_err(|error| refusal::breg(error, runtime))?,
+                member: Member::Register(Box::new(inputs)),
+            })
         }
         "casework" => {
-            let invalid = "invalid Casework runtime or package";
+            use registry_casework::{startup_report, RuntimeConfigError, RuntimeError};
+            let refused = |error: RuntimeConfigError| {
+                refusal::casework(&match startup_report(runtime, &error, posture) {
+                    Some(report) => RuntimeError::ConfigurationRefused(report),
+                    None => RuntimeError::Config(error),
+                })
+            };
             let config = registry_casework::RuntimeConfig::load(runtime, posture)
-                .map_err(|_| invalid)?
+                .map_err(refused)?
                 .config;
-            let package = config.load_package().map_err(|_| invalid)?;
+            let package = config.load_package().map_err(refused)?;
             let verified =
                 registry_casework::verify_casework_package(&config.package, package.project())
-                    .map_err(|_| invalid)?;
+                    .map_err(|error| error.to_string())?;
             // The native loader closes the file set over policy, display schemas
             // and context exports. REVISION belongs to packaging, not authoring.
             if package.digest() != verified.digest()
@@ -67,37 +122,99 @@ pub(super) fn verify(
                         })
                     })
             {
-                return Err("Casework package differs from service.yaml project");
+                return Err(differs());
             }
-            Ok((
-                package.digest().to_owned(),
-                Member::FromPath(product, runtime.to_owned()),
-            ))
+            Ok(Verified {
+                package: package.digest().to_owned(),
+                listeners: std::iter::once(config.listener.bind.socket_addr())
+                    .chain(
+                        config
+                            .metrics_listener
+                            .map(|metrics| metrics.bind.socket_addr()),
+                    )
+                    .collect(),
+                audit: config.audit.path,
+                stop_within: CASEWORK_STOP,
+                log_level: registry_casework::operational_log_level(
+                    log_variable("CASEWORK_LOG").as_deref(),
+                )
+                .map_err(|error| refusal::casework(&error))?,
+                member: Member::FromPath(runtime.to_owned()),
+            })
         }
         "messaging" => {
-            let prepared = registry_messaging::config::RuntimeConfig::load(runtime, posture)
-                .and_then(|config| config.load_package())
-                .map_err(|_| "invalid Messaging runtime or package")?;
+            use registry_messaging::{
+                config::{startup_report, RuntimeConfig, RuntimeConfigError},
+                runtime::{operational_log_level, RuntimeError},
+            };
+            let refused = |error: RuntimeConfigError| {
+                refusal::messaging(match startup_report(runtime, &error, posture) {
+                    Some(report) => RuntimeError::ConfigurationRefused(report),
+                    None => RuntimeError::Config(error),
+                })
+            };
+            let config = RuntimeConfig::load(runtime, posture).map_err(refused)?;
+            let prepared = config.load_package().map_err(refused)?;
             if !messaging_matches(project, &prepared) {
-                return Err("Messaging package differs from service.yaml project");
+                return Err(differs());
             }
-            Ok((
-                prepared.package.digest().to_owned(),
-                Member::FromPath(product, runtime.to_owned()),
-            ))
+            Ok(Verified {
+                package: prepared.package.digest().to_owned(),
+                listeners: std::iter::once(config.listener.bind.socket_addr())
+                    .chain(
+                        config
+                            .metrics_listener
+                            .map(|metrics| metrics.bind.socket_addr()),
+                    )
+                    .collect(),
+                audit: config.audit.path,
+                stop_within: MESSAGING_STOP,
+                log_level: operational_log_level(log_variable("MESSAGING_LOG").as_deref())
+                    .map_err(refusal::messaging)?,
+                member: Member::FromPath(runtime.to_owned()),
+            })
         }
         "evidence" => {
+            use registry_evidence::cli::{
+                removed_runtime_input, REMOVED_RUNTIME_ENVIRONMENT_VARIABLE,
+            };
+            if let Some(refused) = removed_runtime_input(
+                std::iter::empty::<&str>(),
+                std::env::var_os(REMOVED_RUNTIME_ENVIRONMENT_VARIABLE).is_some(),
+            ) {
+                return Err(refused.to_owned());
+            }
             let inputs = registry_evidence::bundle::DeploymentInputs::load(runtime, posture)
-                .map_err(|_| "invalid Evidence runtime or package")?;
+                .map_err(|error| error.to_string())?;
             let bundle = inputs.bundle();
-            evidence_matches(project, bundle)
-                .ok_or("Evidence bundle differs from service.yaml project")?;
-            Ok((
-                bundle.package_digest().to_owned(),
-                Member::Evidence(Box::new(inputs)),
-            ))
+            evidence_matches(project, bundle).ok_or_else(differs)?;
+            let config = &inputs.runtime().config;
+            Ok(Verified {
+                package: bundle.package_digest().to_owned(),
+                listeners: std::iter::once(config.listener.bind.socket_addr())
+                    .chain(
+                        config
+                            .metrics_listener
+                            .as_ref()
+                            .map(|metrics| metrics.bind.socket_addr()),
+                    )
+                    .collect(),
+                audit: config.audit.path.as_ref().map(PathBuf::from),
+                // A target for Evidence, which lets an admitted evaluation
+                // finish and be audited however long it takes.
+                stop_within: Duration::from_millis(
+                    config.listener.shutdown_grace_milliseconds.get(),
+                ),
+                log_level: match log_variable("EVIDENCE_LOG").as_deref() {
+                    None | Some("info") => LevelFilter::INFO,
+                    Some("warn") => LevelFilter::WARN,
+                    Some("error") => LevelFilter::ERROR,
+                    _ => return Err("EVIDENCE_LOG must be one of error, warn, info.".to_owned()),
+                },
+                member: Member::Evidence(Box::new(inputs)),
+            })
         }
-        _ => Err("unsupported product"),
+        _ => Err("unsupported product".to_owned()),
     }
 }
 
@@ -325,9 +442,9 @@ mod tests {
     #[test]
     fn unsupported_products_cannot_return_a_package_digest() {
         let posture = registry_platform_config::declared(Some("development")).unwrap();
-        assert!(matches!(
-            verify("unknown", Path::new("."), Path::new("."), posture),
-            Err("unsupported product")
-        ));
+        assert_eq!(
+            verify("unknown", Path::new("."), Path::new("."), posture).err(),
+            Some("unsupported product".to_owned())
+        );
     }
 }
