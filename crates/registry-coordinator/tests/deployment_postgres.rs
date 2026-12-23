@@ -2208,10 +2208,9 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
         .await
         .unwrap();
     assert_eq!(refused.status(), 409);
-    assert_eq!(
-        refused.json::<Value>().await.unwrap()["code"],
-        "binding.live-conflict"
-    );
+    let refused = refused.text().await.unwrap();
+    assert!(refused.contains("binding.live-conflict"), "{refused}");
+    assert!(!refused.contains(id), "no run ID in an HTTP answer");
     assert_eq!(
         admin
             .query_one(&format!("SELECT count(*) FROM {namespace}.runs"), &[])
@@ -2262,6 +2261,32 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
     service_doc["deployment"]["auditFile"] = json!(root_path.join("service-audit.jsonl"));
     service_doc["deployment"]["listener"]["bind"] = json!(format!("127.0.0.1:{port}"));
     let original_apps = service_doc["connections"]["applications"].clone();
+    let connections: Vec<_> = recovery_package
+        .definition
+        .workflow
+        .connections
+        .keys()
+        .collect();
+    let conflicting = json!({
+        "total": 1,
+        "runIds": [id],
+        "workflows": {"delayed-follow-up": {"runs": 1, "connections": connections}}
+    });
+    // A second connection beside the first leaves the live run as it is.
+    service_doc["connections"]["applications-next"] = original_apps.clone();
+    service_doc["connections"]["applications-next"]["baseUrl"] = json!("http://127.0.0.1:48888");
+    fs::write(
+        &service_path,
+        serde_norway::to_string(&service_doc).unwrap(),
+    )
+    .unwrap();
+    local_cli(&service_path, "deployment-status", true);
+    let planned = local_cli(&service_path, "plan", true);
+    assert!(planned.get("conflictingRuns").is_none(), "{planned}");
+    service_doc["connections"]
+        .as_object_mut()
+        .unwrap()
+        .remove("applications-next");
     for (member, value) in [
         ("baseUrl", json!("http://127.0.0.1:48888")),
         ("authorization.clientId", json!("other-reader")),
@@ -2291,10 +2316,24 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
             "bounded startup refusal: {stderr}"
         );
         assert!(stderr.contains("--recovery-only"));
-        assert_eq!(
-            local_cli(&service_path, "deployment-status", false)["diagnostics"][0]["code"],
-            "coordinator.command.live-binding-conflict"
-        );
+        // The service log stays free of run IDs. The operator's report has them.
+        assert!(!stderr.contains(id), "{stderr}");
+        for command in ["deployment-status", "apply"] {
+            let report = local_cli(&service_path, command, false);
+            assert_eq!(
+                report["diagnostics"][0]["code"],
+                "coordinator.command.live-binding-conflict"
+            );
+            assert_eq!(report["conflictingRuns"], conflicting);
+        }
+        // The plan reports the same before the restart, and still succeeds.
+        let planned = local_cli(&service_path, "plan", true);
+        assert_eq!(planned["conflictingRuns"], conflicting);
+        assert_eq!(planned["appliesUnattended"], false);
+        let reasons = planned["unattendedReasons"].as_array().unwrap();
+        assert!(reasons
+            .iter()
+            .any(|reason| reason["code"] == "coordinator.unattended.live-binding-conflict"));
     }
     service_doc["connections"]["applications"] = original_apps.clone();
     service_doc["connections"]["applications"]["baseUrl"] = json!("http://127.0.0.1:48888");
@@ -5830,6 +5869,41 @@ async fn two_flows_upgrade_roll_back_and_remove_without_touching_each_other() {
         digest(&delayed_v1)
     );
     assert_eq!(planned["workflows"][1]["change"], "unchanged");
+    // This plan reads the live runs without waiting for the admission lock.
+    f.admin
+        .batch_execute(&format!(
+            "BEGIN; SELECT id FROM {}.admission_lock WHERE id FOR UPDATE",
+            f.namespace
+        ))
+        .await
+        .unwrap();
+    let beside = local_cli(&upgrade_path, "plan", true);
+    f.admin.batch_execute("ROLLBACK").await.unwrap();
+    assert_eq!(beside["unattendedReasons"], planned["unattendedReasons"]);
+    // A live run that it cannot read is a reason of its own, never silence.
+    let sealed = f.sealed_snapshot(delayed_run_id).await;
+    f.replace_snapshot(
+        delayed_run_id,
+        &refused_snapshot::not_run_owned(),
+        &[99; 32],
+    )
+    .await;
+    let unread = local_cli(&upgrade_path, "plan", true);
+    f.set_sealed_snapshot(delayed_run_id, &sealed).await;
+    let codes: Vec<_> = unread["unattendedReasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|reason| reason["code"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        codes,
+        [
+            "coordinator.unattended.workflow-replaced",
+            "coordinator.unattended.live-runs-unread"
+        ]
+    );
+    assert!(unread.get("conflictingRuns").is_none(), "{unread:#}");
     let applied = deployment::apply(&migration, &upgraded_runtime, &upgraded, &[], None)
         .await
         .unwrap();

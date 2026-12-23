@@ -918,24 +918,17 @@ impl RuntimeBindings {
             }
         }
         let marked_expiry = (!clients_report.is_empty()).then(|| Arc::new(AtomicU64::new(0)));
-        let retained_port = marked_expiry
+        let state = marked_expiry
             .as_ref()
             .and_then(|_| input.project_state(root))
-            .map(|state| state.join("client-credentials-port"));
-        let port = retained_port
-            .as_deref()
-            .map(|file| super::retained_loopback_port(file, "the client credentials endpoint"))
-            .transpose()?
-            .flatten()
-            .unwrap_or_default();
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
-            .context("cannot bind the run-local token endpoint; free its saved port or start with --clean to discard kept data and choose a new port")
-            .map_err(super::operational)?;
-        if let Some(file) = retained_port {
-            if port == 0 {
-                write_private(&file, listener.local_addr()?.port().to_string().as_bytes())?;
-            }
-        }
+            .or_else(|| input.workflow_state(root));
+        let listener = super::products::retained_loopback_listener(
+            state.as_deref(),
+            "client-credentials-port",
+            "the run-local token endpoint",
+            "for this project's clients and workflows",
+        )
+        .map_err(super::operational)?;
         let server = start_token_server(
             listener,
             input.clone(),
@@ -5847,6 +5840,46 @@ mod tests {
             coordinator["connections"]["notices"],
             json!({"type": "messaging", "baseUrl": "http://127.0.0.1:2"})
         );
+    }
+
+    /// A live run is bound to the token endpoint of its connections.
+    #[test]
+    fn a_kept_project_with_a_coordinator_keeps_its_token_endpoint() {
+        let scratch = tempfile::tempdir().unwrap();
+        let state = scratch.path().join("development-project-a");
+        super::super::private_directory(&state).unwrap();
+        let prepare = |run: &str| {
+            let root = scratch.path().join(run);
+            super::super::private_directory(&root).unwrap();
+            let mut input = input(coordinator_breg_plan());
+            input.project_key = Some("a".to_owned());
+            RuntimeBindings::prepare(
+                &root,
+                Arc::new(input),
+                Arc::new(Issuer::create(&root).unwrap()),
+                &coordinator_breg_origins(),
+            )
+        };
+        let endpoint =
+            |runtime: &RuntimeBindings| runtime.server.as_ref().unwrap().endpoint.clone();
+
+        let first = prepare("first").unwrap();
+        let kept = endpoint(&first);
+        let refused = prepare("beside").err().unwrap();
+        assert!(super::super::is_operational(&refused));
+        let refused = format!("{refused:#}");
+        let port = std::fs::read_to_string(state.join("client-credentials-port")).unwrap();
+        for part in [port.as_str(), "Free the port", "--clean"] {
+            assert!(refused.contains(part), "{refused}");
+        }
+        drop(first);
+        // Every attempt is a run with its own directory.
+        let mut attempt = 0;
+        let restarted = super::super::products::rebind(|| {
+            attempt += 1;
+            prepare(&format!("restarted-{attempt}"))
+        });
+        assert_eq!(endpoint(&restarted), kept);
     }
 
     #[test]

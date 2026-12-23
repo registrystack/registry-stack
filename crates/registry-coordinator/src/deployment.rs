@@ -1730,26 +1730,55 @@ pub async fn plan(
     let changes = workflow_changes(workflows, &installed, remove)?;
     check_removals(store, &snapshot, &changes).await?;
     snapshot.commit().await.map_err(|_| store_unavailable())?;
+    let mut conflicting_runs = None;
     // Runs this version would hold are observed as `deployment-status`
     // observes them, which needs the current schema and the listed workflows
-    // to be the active ones. Any other plan already needs a person.
-    let held_runs = if active.is_some()
-        && schema.pending.is_empty()
-        && changes
+    // to be the active ones. Any other plan already needs a person. It only
+    // names the live runs that would refuse its apply, or says that it could
+    // not look for them. It reads them without the admission lock, so that new
+    // runs do not wait for it.
+    let observable = active.as_ref().filter(|_| schema.pending.is_empty());
+    let held_runs = if let Some(active) = observable {
+        if changes
             .iter()
             .all(|change| change.change == Change::Unchanged)
-    {
-        // The plan runs the deployment check `deployment-status` and serving
-        // run, which refuses states the plan still reports, such as another
-        // database identity, a connection as another role, or an activation
-        // ledger that disagrees with the control row. The plan then names
-        // that refusal as a reason instead of failing.
-        match check(store, runtime, workflows.digest()).await {
-            Ok(_) => match store.observe_runtime_bindings_for_plan(runtime).await {
-                Ok(held) => HeldRuns::Observed(held.len()),
+        {
+            // The plan runs the deployment check `deployment-status` and serving
+            // run, which refuses states the plan still reports, such as another
+            // database identity, a connection as another role, or an activation
+            // ledger that disagrees with the control row. The plan then names
+            // that refusal as a reason instead of failing.
+            match check(store, runtime, workflows.digest()).await {
+                Ok(_) => match store.observe_runtime_bindings_for_plan(runtime).await {
+                    Ok(held) => HeldRuns::Observed(held.len()),
+                    Err(error) => {
+                        conflicting_runs = error.conflicting_runs().cloned();
+                        if conflicting_runs.is_some() {
+                            HeldRuns::NotObserved
+                        } else {
+                            HeldRuns::Unverified
+                        }
+                    }
+                },
                 Err(_) => HeldRuns::Unverified,
-            },
-            Err(_) => HeldRuns::Unverified,
+            }
+        } else {
+            // The store expects the planned workflows. Until the apply, the
+            // database holds the active ones, so this reading expects those.
+            let installed = store
+                .clone()
+                .with_workflows_digest(active.package_digest.clone());
+            match installed.observe_runtime_bindings(runtime).await {
+                Ok(_) => HeldRuns::NotObserved,
+                Err(error) => {
+                    conflicting_runs = error.conflicting_runs().cloned();
+                    if conflicting_runs.is_some() {
+                        HeldRuns::NotObserved
+                    } else {
+                        HeldRuns::LiveRunsUnread
+                    }
+                }
+            }
         }
     } else {
         HeldRuns::NotObserved
@@ -1803,7 +1832,7 @@ pub async fn plan(
     } else {
         StateKeyRegistration::NotObserved
     };
-    let reasons = unattended_reasons(
+    let mut reasons = unattended_reasons(
         active.is_some(),
         &changes,
         &schema.pending,
@@ -1812,18 +1841,32 @@ pub async fn plan(
         held_runs,
         &state_keys,
     );
-    Ok(
-        serde_json::json!({"databaseId":d.database_id,"workflowsDigest":workflows.digest(),"workflows":changes,"active":active,"minimumObservationIntervalSeconds":runtime.minimum_observation_interval_seconds,"schema":{"applied":schema.applied,"pending":schema.pending},"runtimeRole":d.runtime_role,"appliesUnattended":reasons.is_empty(),"unattendedReasons":reasons}),
-    )
+    if let Some(conflicting) = &conflicting_runs {
+        reasons.push(UnattendedReason {
+            code: "coordinator.unattended.live-binding-conflict",
+            path: "conflictingRuns",
+            message: format!(
+                "apply and the next start refuse this configuration, because live runs are bound to other connections: {}; restore those connections, or finish the runs with them first",
+                conflicting["total"]
+            ),
+        });
+    }
+    let mut plan = serde_json::json!({"databaseId":d.database_id,"workflowsDigest":workflows.digest(),"workflows":changes,"active":active,"minimumObservationIntervalSeconds":runtime.minimum_observation_interval_seconds,"schema":{"applied":schema.applied,"pending":schema.pending},"runtimeRole":d.runtime_role,"appliesUnattended":reasons.is_empty(),"unattendedReasons":reasons});
+    if let Some(conflicting) = conflicting_runs {
+        plan["conflictingRuns"] = conflicting;
+    }
+    Ok(plan)
 }
 /// What the plan learned about live runs this version would hold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum HeldRuns {
-    /// Not observed: the plan already needs a person.
+    /// Not observed: the plan already needs a person for another reason.
     NotObserved,
     Observed(usize),
     /// The observation `deployment-status` makes was refused.
     Unverified,
+    /// The live runs of a plan that changes a workflow could not be read.
+    LiveRunsUnread,
 }
 /// What the plan learned about the state key versions apply would register.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1921,6 +1964,12 @@ fn unattended_reasons(
             code: "coordinator.unattended.deployment-unverified",
             path: "active",
             message: "the plan could not complete the deployment check `deployment-status` runs, because it refused this deployment or the database did not answer, so it could not look for runs this version holds; run `coordinatorctl deployment-status` to see why"
+                .to_owned(),
+        }),
+        HeldRuns::LiveRunsUnread => reasons.push(UnattendedReason {
+            code: "coordinator.unattended.live-runs-unread",
+            path: "active",
+            message: "the plan could not read every live run, so it does not know whether apply would refuse because of their connections; check the database connection, the state keys and the workflow access profiles, then plan again"
                 .to_owned(),
         }),
     }

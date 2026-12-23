@@ -76,5 +76,6 @@ the review.
 - [The page code](web/src/page.ts) reads who is signed in from `/session/me`
   and shows the controls for that person.
 
-A waiting run does not survive a restart of `rstack dev`, because the restarted
-Casework has a new origin. Stop the preview with `--clean` and start again.
+A waiting run survives `rstack dev stop` and `rstack dev start`, because the
+project keeps its data and its loopback addresses. To start again without earlier
+runs, use `rstack dev start . --clean`.
