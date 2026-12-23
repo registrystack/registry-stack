@@ -416,12 +416,32 @@ pub(super) fn activity<'a>(report: &'a Value, id: &str) -> &'a Value {
     all.find(|activity| activity["id"] == id).unwrap()
 }
 
+/// The procedure in the starter keeps the question open, without a notice.
 #[test]
 fn the_starter_shows_the_procedure_of_these_tests() {
     let text = include_str!("../../../../products/coordinator/starters/event-permission/README.md");
     let shown = text.split("```json\n").nth(1).unwrap();
-    let shown = shown.split("```").next().unwrap();
-    assert_eq!(serde_json::from_str::<Value>(shown).unwrap(), journey());
+    let shown: Value = serde_json::from_str(shown.split("```").next().unwrap()).unwrap();
+    let mut expected = journey();
+    let step = expected["placements"][0].as_object_mut().unwrap();
+    step.remove("waitSeconds");
+    step.insert("whenLate".into(), json!({"type":"keep-waiting"}));
+    let endings = expected["endings"].as_array_mut().unwrap();
+    endings.retain(|end| end["id"] != "end-6");
+    assert_eq!(shown, expected);
+
+    let temp = installation();
+    let root = temp.path();
+    let report = plan(root, &shown, true);
+    save(root, &report);
+    let examples = kept(examples());
+    assert!(text.contains("Expect eight passing examples."));
+    assert_eq!(examples.len(), 8);
+    for report in [report, promote(root, &examples, true)] {
+        let found = cautions(&report);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0]["code"], "procedure.late.nobody-told");
+    }
 }
 
 // Tests 10 and 12, and T2.

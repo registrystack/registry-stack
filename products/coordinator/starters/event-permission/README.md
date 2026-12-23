@@ -43,7 +43,7 @@ office decides. Save this as `choices.json`.
         "facts": ["event-name","place","day"],
         "answers": [{"id":"free","label":"Yes, it is free"},{"id":"taken","label":"No, it is taken"}]
       },
-      "office":"public-places","waitSeconds":864000,"whenLate":{"type":"close-case"}},
+      "office":"public-places","whenLate":{"type":"keep-waiting"}},
     {"id":"work-2","offer":"events.decision","from":"work-1","exit":"free","office":"permits","waitSeconds":864000}
   ],
   "endings": [
@@ -52,7 +52,6 @@ office decides. Save this as `choices.json`.
     {"id":"end-3","from":"work-1","exit":"taken","label":"Place taken","meaning":"refused","followUp":{"office":"permits","work":"Tell the applicant."}},
     {"id":"end-4","from":"work-1","exit":"could-not-do","label":"Place not checked","meaning":"other","followUp":{"office":"permits","work":"Tell the applicant."}},
     {"id":"end-5","from":"work-1","exit":"closed-without-answer","label":"Question closed","meaning":"closed-without-decision","followUp":{"office":"permits","work":"Tell the applicant."}},
-    {"id":"end-6","from":"work-1","exit":"pending-at-limit","label":"No answer in time","meaning":"closed-without-decision","followUp":{"office":"permits","work":"Tell the applicant."}},
     {"id":"end-7","from":"work-2","exit":"cancelled","label":"Request cancelled","meaning":"closed-without-decision","followUp":{"office":"permits","work":"Tell the applicant."}},
     {"id":"end-8","from":"work-2","exit":"superseded","label":"Newer version","meaning":"closed-without-decision","followUp":{"office":"permits","work":"Tell the applicant."}},
     {"id":"end-9","from":"work-2","exit":"pending-at-limit","label":"No decision in time","meaning":"closed-without-decision","followUp":{"office":"permits","work":"Tell the applicant."}}
@@ -63,16 +62,22 @@ office decides. Save this as `choices.json`.
 *Could not do it* is always an answer, and the office must then give a public
 reason. It means that nobody checked the place, so it is no refusal.
 
-The office reads the instructions with one more sentence: "Please answer within
-10 days of the date of this request." Do not name a person in the question or
-the instructions. They are kept with every version of the procedure.
+Do not name a person in the question or the instructions. They are kept with
+every version of the procedure.
 
-After ten days without an answer this case closes. To keep it open instead,
-remove `waitSeconds`, `end-6` and the example `late`, and set
-`"whenLate":{"type":"keep-waiting"}`.
-A late answer then counts until the whole case reaches `limitSeconds`. To tell
-an office about the delay, first prepare a `reminder` for that office in
-`dependencies.yaml`. Then add its ID as `tell` and set `reminderAfterSeconds`.
+The question stays open when the public places office is late. A late answer
+counts if it arrives before the whole case reaches `limitSeconds`, here 30 days.
+Coordinator checks from time to time, so an answer in the last minutes can be
+missed. After the limit the case closes, and the permits office gets the work in
+`deadlineFollowUp`.
+
+Nobody is told about the delay. To tell an office, first prepare a `reminder`
+for that office in `dependencies.yaml`. Then add its ID as `tell` to `whenLate`
+and set `reminderAfterSeconds`. The public places office then also reads
+"Please answer within 10 days of the date of this request.", with the time that
+you set.
+To close the case after a time instead, use `"whenLate":{"type":"close-case"}`
+with `waitSeconds`, and add an ending and an example for `pending-at-limit`.
 
 ## Rehearse and save a version
 
@@ -98,7 +103,6 @@ jq -n '
     example("taken"; [place("taken"; "A market is there.")]; "end-3"),
     example("not-checked"; [place("could-not-do"; "The book is lost.")]; "end-4"),
     example("closed"; [place("closed-without-answer"; null)]; "end-5"),
-    example("late"; [place("pending-at-limit"; null)]; "end-6"),
     example("cancelled"; [place("free"; null), decision("cancelled")]; "end-7"),
     example("replaced"; [place("free"; null), decision("superseded")]; "end-8"),
     example("undecided"; [place("free"; null), decision("pending-at-limit")]; "end-9")]}
@@ -124,9 +128,9 @@ coordinatorctl check checked --deny-warnings
 coordinatorctl test checked
 ```
 
-Expect nine passing examples. The plan and the new version each bring two
-warnings, `procedure.late.closes-case`, because both steps close the case when
-an office is late.
+Expect eight passing examples. The plan and the new version each bring one
+warning, `procedure.late.nobody-told`, because no office is told when the public
+places office is late.
 
 ## Prepare Casework
 
