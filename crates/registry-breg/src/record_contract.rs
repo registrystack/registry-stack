@@ -7,11 +7,12 @@
 //! contract it was admitted under is unchanged and stops when it changed.
 //!
 //! A Record contract covers the whole compiled Record type, the hook deliveries
-//! its writes capture, and the one access profile the work runs under. A new
-//! member of the compiled model is covered until it is cleared here. What is
-//! cleared decides neither a write nor its answer: labels, grouping and
-//! event record descriptors, the module that declared a member, database
-//! indexes, and the grants of other profiles.
+//! its writes and its timers capture, and the one access profile the work runs
+//! under. A new member of the compiled model is covered until it is cleared
+//! here. What is cleared decides neither a write nor its answer: labels,
+//! grouping and event record descriptors, the module that declared a member,
+//! database indexes, the schedule on which a captured delivery is sent, and the
+//! grants of other profiles.
 
 use std::collections::BTreeSet;
 
@@ -19,8 +20,8 @@ use registry_platform_canonical_json::canonicalize_json;
 use serde_json::json;
 
 use crate::model::{
-    CompiledAction, CompiledEntity, CompiledEventDelivery, CompiledEventOwner, CompiledRegistry,
-    CompiledStatisticalDataset,
+    CompiledAction, CompiledEntity, CompiledEventDelivery, CompiledEventOwner,
+    CompiledHookRetryProfile, CompiledRegistry, CompiledStatisticalDataset,
 };
 
 const RECORD_CONTRACT_DOMAIN: &str = "breg-record-contract-v1";
@@ -36,20 +37,37 @@ pub(crate) fn registry_record_contract(
     profile_id: &str,
 ) -> Option<String> {
     let entity = registry.entities().get(entity_id)?;
-    entity.access_profiles.contains_key(profile_id).then(|| {
-        let deliveries = registry
-            .event_deliveries()
-            .deliveries
-            .iter()
-            .filter(|delivery| record_type_of(delivery) == Some(entity_id))
-            .cloned()
-            .collect::<Vec<_>>();
-        record_contract(entity, &deliveries, profile_id)
-    })
+    entity
+        .access_profiles
+        .contains_key(profile_id)
+        .then(|| record_contract(entity, &contract_deliveries(registry, entity), profile_id))
+}
+
+/// The compiled hook deliveries the contract of `entity` covers: those of the
+/// Record type itself, and those the Actions of its timers may capture on
+/// other Record types.
+pub(crate) fn contract_deliveries(
+    registry: &CompiledRegistry,
+    entity: &CompiledEntity,
+) -> Vec<CompiledEventDelivery> {
+    let timed = entity
+        .timers
+        .values()
+        .flat_map(|timer| &timer.event_deliveries)
+        .collect::<BTreeSet<_>>();
+    registry
+        .event_deliveries()
+        .deliveries
+        .iter()
+        .filter(|delivery| {
+            record_type_of(delivery) == Some(entity.id.as_str()) || timed.contains(&delivery.id)
+        })
+        .cloned()
+        .collect()
 }
 
 /// The contract reference of `entity` under `profile_id`. `deliveries` are
-/// the Record type's own compiled hook deliveries.
+/// the ones [`contract_deliveries`] names.
 pub(crate) fn record_contract(
     entity: &CompiledEntity,
     deliveries: &[CompiledEventDelivery],
@@ -74,6 +92,12 @@ pub(crate) fn record_contract(
     }
     for timer in entity.timers.values_mut() {
         timer.source_module = None;
+        // The revision covers whole compiled deliveries, so also their
+        // schedule. All else it covers stays in the reference: the anchor,
+        // deadline, rearm field, condition, input, Action with its revision
+        // and grant are the timer's own members, and the deliveries it names
+        // are among `hookDeliveries`.
+        timer.definition_revision.clear();
     }
     for hook in entity.hooks.values_mut() {
         hook.label = None;
@@ -95,7 +119,7 @@ pub(crate) fn record_contract(
         RECORD_CONTRACT_DOMAIN,
         &json!({
             "recordType": entity,
-            "hookDeliveries": deliveries.iter().map(without_provenance).collect::<Vec<_>>(),
+            "hookDeliveries": deliveries.iter().map(contract_delivery).collect::<Vec<_>>(),
             "accessProfile": profile_id,
         }),
     )
@@ -122,7 +146,7 @@ pub(crate) fn action_contract(
         .filter(|delivery| {
             record_type_of(delivery).is_some_and(|record_type| written.contains(record_type))
         })
-        .map(without_provenance)
+        .map(contract_delivery)
         .collect::<Vec<_>>();
     reference(
         ACTION_CONTRACT_DOMAIN,
@@ -169,8 +193,22 @@ fn record_type_of(delivery: &CompiledEventDelivery) -> Option<&str> {
     }
 }
 
-fn without_provenance(delivery: &CompiledEventDelivery) -> CompiledEventDelivery {
+/// What a delivery means for the write that captures it: when it is captured,
+/// what it carries and to whom. Left out are the module that declared the
+/// program, and the compiler's constants for how often a captured delivery is
+/// sent and what becomes of one that never arrives. The payload bound stays,
+/// because a write whose event exceeds it is refused.
+fn contract_delivery(delivery: &CompiledEventDelivery) -> CompiledEventDelivery {
     let mut delivery = delivery.clone();
+    delivery.retry_profile = CompiledHookRetryProfile::RegistryV1;
+    delivery.attempt_timeout_ms = 0;
+    delivery.initial_backoff_ms = 0;
+    delivery.maximum_backoff_ms = 0;
+    delivery.exponential_backoff_multiplier = 0;
+    delivery.maximum_attempts = 0;
+    delivery.retry_delays_ms.clear();
+    delivery.dead_letter = crate::contract::HookDeadLetterMode::Required;
+    delivery.operator_replay = false;
     if let Some(handler) = &mut delivery.handler {
         handler.source_module = None;
     }
@@ -513,6 +551,170 @@ mod tests {
         assert_eq!(
             contract("sha256:first", None),
             contract("sha256:first", Some("core"))
+        );
+    }
+
+    /// The compiled members of a delivery that say when a captured event is
+    /// sent, not what a write captures.
+    fn reschedule(delivery: &mut Value) {
+        for (member, value) in [
+            ("attemptTimeoutMs", json!(9_000)),
+            ("initialBackoffMs", json!(3_000)),
+            ("maximumBackoffMs", json!(60_000)),
+            ("exponentialBackoffMultiplier", json!(3)),
+            ("maximumAttempts", json!(9)),
+            ("retryDelaysMs", json!([3_000, 9_000])),
+            ("operatorReplay", json!(false)),
+        ] {
+            let previous = delivery[member].take();
+            assert!(!previous.is_null() && previous != value, "{member}");
+            delivery[member] = value;
+        }
+    }
+
+    /// Applies `change` to the serialized model and reads it back.
+    fn changed_model(
+        registry: &CompiledRegistry,
+        change: impl FnOnce(&mut Value),
+    ) -> CompiledRegistry {
+        let mut model = serde_json::to_value(registry).expect("the compiled model serializes");
+        change(&mut model);
+        serde_json::from_value(model).expect("the changed model is read")
+    }
+
+    const DELIVERY: &str = "/eventDeliveryInventory/deliveries/0";
+
+    #[test]
+    fn the_schedule_of_a_hook_delivery_leaves_the_record_and_action_contract_unchanged() {
+        let mut project = project();
+        project["actions"] = json!({"register-site": {
+            "execution": {"mode": "immediate"},
+            "inputs": [{"id": "name", "type": "string", "maximumLength": 40, "required": true,
+                "classification": "internal"}],
+            "plan": {"type": "fixed", "effects": [{"id": "site", "target": {"recordType": "site"},
+                "operation": "create",
+                "set": {"name": {"fromInput": "name"}, "area": {"value": "north"}}}]}
+        }});
+        project["accessProfiles"]["clerk"]["permissions"]["actions"] = json!([{
+            "action": "register-site", "operations": ["invoke"], "results": ["site"],
+            "targets": [{"recordType": "site", "rowBoundaries": "unrestricted"}]}]);
+        let project = parse_project_json(&serde_json::to_vec(&project).expect("serializes"))
+            .unwrap_or_else(|failure| panic!("{:#?}", failure.diagnostics()));
+        let registry = compile_project(&project, &[], CompileProfile::Authoring)
+            .unwrap_or_else(|failure| panic!("{:#?}", failure.diagnostics()));
+        let contracts = |registry: &CompiledRegistry| {
+            (
+                registry_record_contract(registry, "site", "clerk").expect("the clerk writes"),
+                action_contract(registry, &registry.actions().actions[0], "clerk"),
+            )
+        };
+        let base = contracts(&registry);
+        let rescheduled = changed_model(&registry, |model| {
+            reschedule(model.pointer_mut(DELIVERY).expect("the site hook"));
+        });
+        assert_eq!(contracts(&rescheduled), base);
+
+        type Change = fn(&mut Value);
+        let changes: [(&str, Change); 4] = [
+            ("destination", |delivery| {
+                delivery["destinationId"] = json!("another-partner");
+            }),
+            ("condition", |delivery| {
+                delivery["when"] = json!({"changed": ["name"]});
+            }),
+            ("projection", |delivery| {
+                delivery["projectionFields"] = json!(["name", "note"]);
+            }),
+            ("payload bound", |delivery| {
+                delivery["maximumPayloadBytes"] = json!(64);
+            }),
+        ];
+        for (name, change) in changes {
+            let changed = contracts(&changed_model(&registry, |model| {
+                change(model.pointer_mut(DELIVERY).expect("the site hook"));
+            }));
+            assert_ne!(changed.0, base.0, "{name}");
+            assert_ne!(changed.1, base.1, "{name}");
+        }
+    }
+
+    /// A timer's revision covers the deliveries its Action captures as
+    /// compiled, so the schedule would reach the contract through it.
+    #[test]
+    fn the_schedule_does_not_reach_the_contract_through_a_timer() {
+        let project = crate::contract::parse_project_yaml(include_bytes!(
+            "../../../products/breg/examples/future-activation/registry.yaml"
+        ))
+        .expect("the example parses");
+        let registry = compile_project(&project, &[], CompileProfile::Authoring)
+            .expect("the example compiles");
+        const TIMER: &str = "/entities/service/timers/activate";
+        let contract = |registry: &CompiledRegistry| {
+            registry_record_contract(registry, "service", "service-editor")
+                .expect("the editor writes services")
+        };
+        let another_revision = |timer: &mut Value| {
+            timer["definitionRevision"] = json!(format!("sha256:{}", "0".repeat(64)));
+        };
+        let base = contract(&registry);
+        let rescheduled = changed_model(&registry, |model| {
+            reschedule(model.pointer_mut(DELIVERY).expect("the service hook"));
+            another_revision(model.pointer_mut(TIMER).expect("the timer"));
+        });
+        assert_eq!(contract(&rescheduled), base);
+
+        type Change = fn(&mut Value);
+        let changes: [(&str, Change); 8] = [
+            ("anchor", |timer| {
+                timer["at"] = json!("activation-not-after")
+            }),
+            ("deadline", |timer| {
+                timer["notAfter"] = json!("activates-at")
+            }),
+            ("rearm field", |timer| {
+                timer["rearmOn"] = json!("activates-at")
+            }),
+            ("condition", |timer| {
+                timer.as_object_mut().expect("a timer").remove("when");
+            }),
+            ("input", |timer| {
+                timer["input"]
+                    .as_object_mut()
+                    .expect("inputs")
+                    .remove("intended-at");
+            }),
+            ("Action", |timer| timer["invoke"] = json!("another-action")),
+            ("Action revision", |timer| {
+                timer["actionRevision"] = json!("sha256:other")
+            }),
+            ("grant", |timer| timer["systemGrant"]["targets"] = json!([])),
+        ];
+        for (name, change) in changes {
+            let changed = changed_model(&registry, |model| {
+                change(model.pointer_mut(TIMER).expect("the timer"));
+            });
+            assert_ne!(contract(&changed), base, "{name}");
+        }
+
+        // The timer's Action may write another Record type, whose hook is not
+        // among the deliveries of this one.
+        let elsewhere = |change: fn(&mut Value)| {
+            contract(&changed_model(&registry, |model| {
+                let delivery = model.pointer_mut(DELIVERY).expect("the service hook");
+                delivery["owner"]["recordType"] = json!("ledger");
+                change(delivery);
+                another_revision(model.pointer_mut(TIMER).expect("the timer"));
+            }))
+        };
+        let base = elsewhere(|_| {});
+        assert_eq!(elsewhere(reschedule), base);
+        assert_ne!(
+            elsewhere(|delivery| delivery["destinationId"] = json!("another-partner")),
+            base
+        );
+        assert_ne!(
+            elsewhere(|delivery| delivery["projectionFields"] = json!(["status"])),
+            base
         );
     }
 
