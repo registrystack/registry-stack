@@ -1430,6 +1430,50 @@ async fn postgis_installed_outside_the_plan_is_named_until_the_whole_block_has_r
     fixture.cleanup().await;
 }
 
+/// A restored copy, a changed runtime login and a PostGIS installed by hand
+/// all leave the extension in place without the membership in the bbox role.
+#[tokio::test]
+async fn provision_issues_a_missing_bbox_membership_beside_an_installed_postgis() {
+    let _serial = lock().await;
+    let fixture = Fixture::new(SUPERUSER_ADMIN).await;
+    let product = fixture.spatial_product((3, 5));
+    fixture.provision(&product).await.unwrap();
+    let before = fixture.snapshot().await;
+    let session = fixture
+        .server
+        .session(
+            fixture.server.url.username(),
+            fixture.server.url.password().unwrap(),
+            &fixture.database(),
+        )
+        .await;
+    session
+        .exec(&format!(
+            "SET ROLE {}; REVOKE {} FROM {}; RESET ROLE",
+            quote(&fixture.admin_name()),
+            quote(&fixture.bbox_name()),
+            quote(&fixture.migration_name()),
+        ))
+        .await;
+    assert_ne!(fixture.snapshot().await, before);
+
+    let outcome = fixture.provision(&product).await.unwrap();
+    assert_eq!(
+        outcome_of(&outcome, "extension.postgis"),
+        StatementOutcome::Applied
+    );
+    assert_eq!(fixture.snapshot().await, before);
+
+    let outcome = fixture.provision(&product).await.unwrap();
+    assert_eq!(
+        outcome_of(&outcome, "extension.postgis"),
+        StatementOutcome::Present
+    );
+    assert_eq!(fixture.snapshot().await, before);
+    drop(session);
+    fixture.cleanup().await;
+}
+
 fn product_for(fixture: &Fixture) -> ProductDatabase {
     fixture.spatial_product((3, 5))
 }
