@@ -176,6 +176,36 @@ fn public_bregctl_rehearses_and_packages_a_successor_over_historical_action_plan
     assert_command_succeeded(&check_package(&successor_build.join("package")));
 }
 
+/// The maintained example runs its own journey, which saves a Record of a type
+/// with a timer, once with the timer armed and once without its instants.
+#[test]
+#[ignore = "requires BREG_TEST_DATABASE_URL and a PostgreSQL administrator"]
+fn public_bregctl_test_saves_a_record_with_a_timer() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime builds");
+    for armed in [true, false] {
+        let mut database = runtime.block_on(TestDatabase::create());
+        let idp = runtime.block_on(MockIdp::start());
+        let project = ProjectFixture::write(&database, &idp, FixtureAudit::File);
+        project.become_future_activation(&idp, armed);
+        runtime.block_on(database.provision_policy_roles_for_project(&project.project_root));
+        let output = project.schema_test(None);
+        runtime.block_on(idp.stop());
+        runtime.block_on(database.cleanup());
+
+        assert_command_succeeded(&output);
+        let report = serde_json::from_slice::<Value>(&output.stdout)
+            .expect("successful command output is JSON");
+        assert_eq!(
+            report["successfulJourneyIds"],
+            json!(["future-activation-authoring"]),
+            "armed {armed}"
+        );
+    }
+}
+
 fn seal_historical_vocabulary(root: &Path) {
     let manifest = root.join("package.json");
     let mut envelope: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
@@ -557,6 +587,82 @@ struct ProjectFixture {
 }
 
 impl ProjectFixture {
+    /// Replace the project with the maintained `future-activation` example.
+    fn become_future_activation(&self, idp: &MockIdp, armed: bool) {
+        let root = &self.project_root;
+        fs::remove_dir_all(root.join("handlers")).expect("the unused handler removes");
+        fs::write(
+            root.join("registry.yaml"),
+            include_str!("../../../products/breg/examples/future-activation/registry.yaml"),
+        )
+        .expect("project source writes");
+        let journeys =
+            include_str!("../../../products/breg/examples/future-activation/tests/journeys.yaml")
+                .lines()
+                .filter(|line| {
+                    armed
+                        || !["activatesAt:", "activationNotAfter:", "activationRevision:"]
+                            .iter()
+                            .any(|instant| line.trim_start().starts_with(instant))
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+        assert_eq!(journeys.contains("activatesAt"), armed);
+        fs::write(root.join("tests/journeys.yaml"), journeys).expect("journey source writes");
+
+        let secrets = root.join("secrets");
+        write_secret(&secrets.join("hook-key"), &[0x33; 32]);
+        write_secret(
+            &secrets.join("operator-token"),
+            idp.mint_token(json!({
+                "aud": AUDIENCE,
+                "registry_actor_kind": "service",
+                "registry_principal": "synthetic-service-editor",
+                "registry_purpose": "service-administration",
+                "jurisdiction": "zone-a",
+                "scope": "registry:services:write",
+            }))
+            .as_bytes(),
+        );
+        let mut runtime =
+            fs::read_to_string(&self.runtime_config).expect("runtime configuration reads");
+        runtime.push_str(
+            r#"destinations:
+  hooks:
+    service-events:
+      origin: https://receiver.example
+      path: /events
+      networkProfile: production-https
+      dnsFamily: dual-stack-strict
+      allowedPrivateCidrs: []
+      hmacSha256KeyRef: secret:file/hook-key
+      classificationCeiling: internal
+      deliveryCeilings:
+        attemptTimeoutMilliseconds: 1000
+"#,
+        );
+        fs::write(&self.runtime_config, runtime).expect("runtime configuration writes");
+        let bindings = ["create-scheduled-service", "read-scheduled-service"].map(|step| {
+            format!(
+                "  - journeyId: future-activation-authoring
+    stepId: {step}
+    credential: {{type: bearer, tokenRef: secret:file/operator-token}}
+"
+            )
+        });
+        fs::write(
+            &self.credentials,
+            format!(
+                "apiVersion: id.registrystack.org/formats/breg/schema-test-credentials/v1
+kind: BRegSchemaTestCredentials
+bindings:
+{}",
+                bindings.concat()
+            ),
+        )
+        .expect("schema-test credentials write");
+    }
+
     fn schema_test(&self, baseline: Option<&Path>) -> Output {
         let mut command = Command::new(env!("CARGO_BIN_EXE_bregctl"));
         command.env_remove("REGISTRY_STACK_POSTURE").args([

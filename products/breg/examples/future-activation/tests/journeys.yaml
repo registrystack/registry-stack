@@ -28,7 +28,7 @@ journeys:
           status: 201
           fields:
             status: scheduled
-            activatesAt: "2100-01-01T00:00:00Z"
+            activatesAt: "2100-01-01T00:00:00+00:00"
             paused: false
             description: Scheduled fixture service
             jurisdiction: zone-a
@@ -50,7 +50,7 @@ journeys:
           status: 200
           fields:
             status: scheduled
-            activatesAt: "2100-01-01T00:00:00Z"
+            activatesAt: "2100-01-01T00:00:00+00:00"
             paused: false
             description: Scheduled fixture service
             jurisdiction: zone-a

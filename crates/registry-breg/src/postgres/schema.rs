@@ -1138,6 +1138,7 @@ pub async fn prepare_schema_test_database_with_connections(
         .map_err(|_| PostgresKernelError::RegistryUnavailable)?;
     install_empty_history_baseline_for_compiled_registry(&transaction, registry, &activation_id)
         .await?;
+    super::timer::initialize_record_timer_bindings(&transaction, registry, &activation_id).await?;
 
     let expected_catalog = ExpectedManagedCatalog::compiled(registry);
     let schema_fingerprint =
