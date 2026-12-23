@@ -3555,6 +3555,82 @@ async fn review_validation_headers_preserve_only_path_and_closed_reason() {
 }
 
 #[tokio::test]
+async fn only_a_request_refusal_carries_a_path_and_only_an_invalid_value_its_allowed_values() {
+    const PATH: (&str, &str) = ("registry-casework-validation-path", "$.decision.note");
+    const REASON: (&str, &str) = ("registry-casework-validation-reason", "schema-mismatch");
+    const ALLOWED: (&str, &str) = ("registry-casework-validation-allowed", "approved");
+    let token = BearerToken::new("one-call-secret").expect("fixture token");
+    for (code, status, headers, readable) in [
+        ("request.unprocessable", 422_u16, vec![PATH, REASON], true),
+        ("request.unprocessable", 422, vec![], true),
+        ("request.unprocessable", 422, vec![PATH], false),
+        (
+            "request.unprocessable",
+            422,
+            vec![PATH, REASON, ALLOWED],
+            false,
+        ),
+        ("review.submission-conflict", 409, vec![PATH, REASON], false),
+    ] {
+        let named = headers.len() == 2;
+        let case = format!("{code} {headers:?}");
+        let app = Router::new().route(
+            "/v1/casework",
+            get(move || async move {
+                let mut response = (
+                    StatusCode::from_u16(status).unwrap(),
+                    [
+                        ("content-type", "application/problem+json"),
+                        ("traceparent", TRACEPARENT),
+                    ],
+                    problem_json(code, status),
+                )
+                    .into_response();
+                for (name, value) in headers {
+                    response
+                        .headers_mut()
+                        .insert(name, value.parse().expect("fixture header"));
+                }
+                response
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind fixture");
+        let address = listener.local_addr().expect("fixture address");
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.expect("serve fixture");
+        });
+        let error = CaseworkClient::new(CaseworkClientConfig::new_without_peer_policy(
+            Url::parse(&format!("http://{address}/")).expect("fixture URL"),
+        ))
+        .expect("client")
+        .description(CaseworkAuth::new(&token, "requester"))
+        .await
+        .expect_err("a refusal");
+        server.abort();
+        match error {
+            CaseworkClientError::Problem {
+                code: CaseworkProblemCode::RequestUnprocessable,
+                validation,
+                ..
+            } if readable => {
+                assert_eq!(
+                    validation.map(|validation| validation.path),
+                    named.then(|| PATH.1.to_owned()),
+                    "{case}"
+                );
+            }
+            CaseworkClientError::Protocol {
+                failure: CaseworkProtocolFailure::Problem,
+                ..
+            } if !readable => {}
+            error => panic!("{case}: {error:?}"),
+        }
+    }
+}
+
+#[tokio::test]
 async fn ask_responses_require_their_contract_shapes() {
     let fixtures: Vec<Value> =
         serde_json::from_str(include_str!("fixtures/ask-response-shapes.json")).unwrap();

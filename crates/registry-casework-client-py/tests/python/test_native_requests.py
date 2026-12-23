@@ -312,6 +312,9 @@ class _Handler(BaseHTTPRequestHandler):
         if self.headers.get("idempotency-key") == "undeclared-outcome-key":
             self.respond_outcome_refusal()
             return
+        if self.headers.get("idempotency-key") == "unknown-member-key":
+            self.respond_unknown_member()
+            return
         if parts.path == "/tenant/v1/directory/holidays":
             self.respond(body["document"], status=201)
             return
@@ -426,6 +429,25 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("registry-casework-validation-path", "$.outcome")
         self.send_header("registry-casework-validation-reason", "outcome-not-declared")
         self.send_header("registry-casework-validation-allowed", "approved,approved-with-note")
+        self.send_header("content-length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def respond_unknown_member(self) -> None:
+        body = json.dumps({
+            "type": "https://id.registrystack.org/problems/registry-casework/request/unprocessable",
+            "title": "Request could not be processed",
+            "status": 422,
+            "detail": "The request body does not match the Casework contract.",
+            "code": "request.unprocessable",
+            "traceId": TRACE_ID,
+        }).encode()
+        self.send_response(422)
+        self.send_header("content-type", "application/problem+json")
+        self.send_header("cache-control", "no-store")
+        self.send_header("traceparent", TRACEPARENT)
+        self.send_header("registry-casework-validation-path", "$.decision.note")
+        self.send_header("registry-casework-validation-reason", "schema-mismatch")
         self.send_header("content-length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -830,6 +852,19 @@ class NativeRequestTests(unittest.TestCase):
             "path": "$.outcome",
             "reason": "outcome-not-declared",
             "allowed": ["approved", "approved-with-note"],
+        })
+
+    def test_a_member_the_service_does_not_know_is_named(self) -> None:
+        with self.assertRaises(CaseworkClientError) as error:
+            self.client.decide_review_task(
+                "secret", "staff", ITEM_ID, 1, "unknown-member-key",
+                {"decision": {"type": "approve", "outcome": "approved"}},
+            )
+        self.assertEqual(error.exception.code, "request.unprocessable")
+        self.assertEqual(error.exception.validation, {
+            "path": "$.decision.note",
+            "reason": "schema-mismatch",
+            "allowed": [],
         })
 
     def test_review_responses_enforce_object_results_and_exact_tasks(self) -> None:

@@ -532,6 +532,58 @@ test('an undeclared outcome refusal names the outcomes the review policy declare
   });
 });
 
+test('a request with a member the service does not know names that member', async (context) => {
+  const server = http.createServer((request, response) => {
+    request.resume();
+    request.on('end', () => {
+      const prefix = request.url.startsWith('/v1/review-requests') ? 'registry-review' : 'registry-casework';
+      response.writeHead(422, {
+        'content-type': 'application/problem+json',
+        traceparent: '00-0123456789abcdef0123456789abcdef-0123456789abcdef-01',
+        [`${prefix}-validation-path`]: '$.work',
+        [`${prefix}-validation-reason`]: 'schema-mismatch',
+      });
+      response.end(JSON.stringify({
+        type: 'https://id.registrystack.org/problems/registry-casework/request/unprocessable',
+        title: 'Request could not be processed',
+        status: 422,
+        detail: 'The request body does not match the Casework contract.',
+        code: 'request.unprocessable',
+        traceId: '0123456789abcdef0123456789abcdef',
+      }));
+    });
+  });
+  await listen(server);
+  context.after(() => new Promise((resolve) => server.close(resolve)));
+
+  const { port } = server.address();
+  const { CaseworkClient, submissionDigest } = require('../client');
+  const client = new CaseworkClient({ baseUrl: `http://127.0.0.1:${port}/` });
+  const digest = `sha256:${'a'.repeat(64)}`;
+  const request = {
+    policy: { id: 'office-question' },
+    subject: { source: 'events', type: 'event', id: 'event-7', version: '1', digest },
+    requesterReference: 'event-7',
+    work: { procedure: 'small-event-permit', step: 'check-place' },
+    context: { mode: 'submitted', snapshot: {} },
+  };
+  for (const call of [
+    () => client.createOrRecoverReviewRequest(
+      'one-call-secret', 'producer', 'ask-1', request, submissionDigest('coordinator', 'events', request),
+    ),
+    () => client.decideReviewTask(
+      'one-call-secret', 'staff', '00000000-0000-0000-0000-000000000009',
+      9, 'attempt-9', { decision: { type: 'approve', outcome: 'approved' } },
+    ),
+  ]) {
+    await assert.rejects(call(), (error) => {
+      assert.equal(error.code, 'request.unprocessable');
+      assert.deepEqual(error.validation, { path: '$.work', reason: 'schema-mismatch', allowed: [] });
+      return true;
+    });
+  }
+});
+
 test('directory target discovery preserves its exact purpose context without source authority', async (context) => {
   let observed;
   const server = http.createServer((request, response) => {

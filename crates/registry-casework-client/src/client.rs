@@ -2263,7 +2263,12 @@ impl CaseworkClient {
             validation_reason_values.as_slice(),
         ) {
             ([], []) => None,
-            ([path], [reason]) if code == CaseworkProblemCode::RequestInvalid => {
+            ([path], [reason])
+                if matches!(
+                    code,
+                    CaseworkProblemCode::RequestInvalid | CaseworkProblemCode::RequestUnprocessable
+                ) =>
+            {
                 let (Ok(path), Ok(reason)) = (path.to_str(), reason.to_str()) else {
                     return protocol(status, CaseworkProtocolFailure::Problem, trace_id);
                 };
@@ -2275,12 +2280,15 @@ impl CaseworkClient {
                 };
                 let allowed = match validation_allowed_values.as_slice() {
                     [] => Vec::new(),
-                    [allowed] => match allowed.to_str().ok().and_then(validation_allowed) {
-                        Some(allowed) => allowed,
-                        None => {
-                            return protocol(status, CaseworkProtocolFailure::Problem, trace_id)
+                    // Only an invalid value names the values it may take.
+                    [allowed] if code == CaseworkProblemCode::RequestInvalid => {
+                        match allowed.to_str().ok().and_then(validation_allowed) {
+                            Some(allowed) => allowed,
+                            None => {
+                                return protocol(status, CaseworkProtocolFailure::Problem, trace_id)
+                            }
                         }
-                    },
+                    }
                     _ => return protocol(status, CaseworkProtocolFailure::Problem, trace_id),
                 };
                 Some(Box::new(ReviewValidationError {

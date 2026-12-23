@@ -1116,7 +1116,12 @@ impl ReviewClient {
         }
         let validation = match (validation_paths.as_slice(), validation_reasons.as_slice()) {
             ([], []) => None,
-            ([path], [reason]) if document.code == "request.invalid" => {
+            ([path], [reason])
+                if matches!(
+                    document.code.as_str(),
+                    "request.invalid" | "request.unprocessable"
+                ) =>
+            {
                 let (Ok(path), Ok(reason)) = (path.to_str(), reason.to_str()) else {
                     return protocol(status, ReviewProtocolFailure::Problem, trace_id);
                 };

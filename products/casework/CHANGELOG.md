@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- The Rust, Node.js and Python clients read a `422 request.unprocessable`
+  refusal that names the member Casework does not know. Every earlier client
+  reports that answer as an unreadable response with an unknown outcome,
+  although nothing was stored. Casework has sent the member since v0.45.0.
+
 ## 0.61.0
 
 - The work list no longer closes when a source is slow or hides a case.
