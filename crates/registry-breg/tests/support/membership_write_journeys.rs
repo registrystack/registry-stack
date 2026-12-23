@@ -5793,6 +5793,114 @@ async fn a_reference_grant_names_records_in_reach_and_reads_none() {
     fixture.database.cleanup().await;
 }
 
+/// PostgreSQL decides whether a record may be tombstoned from every reference
+/// to it, also from a Record type the caller's policy role may not query. The
+/// answer is a refusal that says nothing about that Record type.
+#[tokio::test]
+async fn a_tombstone_refused_by_a_hidden_record_type_does_not_name_it() {
+    const ARCHIVIST: &str = "archivist";
+    let mut project = partner_project();
+    project["accessProfiles"][ARCHIVIST] = json!({
+        "principalClaim":"sub","actorKind":"human","requiredScopes":["records:archive"],
+        "permissions":{"records":[{
+            "recordType":"organization","rowBoundaries":"unrestricted",
+            "operations":["get","tombstone"],"readableFields":["name"]
+        }]}
+    });
+    let fixture = Fixture::configured(Duration::from_secs(2), project, Vec::new(), |service| {
+        service
+    })
+    .await;
+    let archivist = mint(&fixture.idp, ARCHIVIST, "records:archive", &[]);
+    let organizations = "/v1/records/organizations";
+    let referenced = &fixture.keys.foreign;
+    let facility = fixture.seed(Some(referenced), "hidden-facility").await;
+    let facility = facility.success(StatusCode::CREATED).record_id();
+    let unreferenced = request(
+        &fixture.app,
+        &fixture.steward(),
+        Method::POST,
+        organizations,
+        MEMBERSHIP_WRITER,
+        json!({"data":{"name":"unreferenced","owner":MEMBER}}),
+        None,
+    )
+    .await
+    .success(StatusCode::CREATED)
+    .record_id();
+    let send = |method: Method, path: String, if_match: Option<String>| {
+        let (app, archivist) = (fixture.app.clone(), archivist.clone());
+        async move {
+            request(
+                &app,
+                &archivist,
+                method,
+                &path,
+                ARCHIVIST,
+                Value::Null,
+                if_match.as_deref(),
+            )
+            .await
+        }
+    };
+    let tombstone = |id: String| {
+        let path = format!("{organizations}/{id}");
+        let read = send(Method::GET, path.clone(), None);
+        let send = &send;
+        async move {
+            let etag = read.await.success(StatusCode::OK).etag().to_owned();
+            send(Method::DELETE, path, Some(etag)).await
+        }
+    };
+
+    // The policy role of this profile may not query the referencing table.
+    let table = &fixture.registry.entities()["facility"].physical_table;
+    let role = registry_breg::postgres::policy_role_name(
+        &fixture.database.runtime_role,
+        registry_breg::generated_ddl::PolicyRoleKind::Record,
+        ARCHIVIST,
+    );
+    let may_query: bool = fixture
+        .database
+        .admin
+        .query_one(
+            "SELECT pg_catalog.has_table_privilege($1, $2, 'SELECT')",
+            &[&role.as_str(), &format!("registry_data.\"{table}\"")],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(!may_query);
+    let hidden = send(Method::GET, record(&facility), None).await;
+    let unknown = send(Method::GET, record(&Uuid::new_v4().to_string()), None).await;
+    assert!(hidden.status.is_client_error(), "{}", hidden.body);
+    hidden.assert_same_problem(&unknown);
+
+    let before = fixture.durable_state().await;
+    let refused = tombstone(referenced.clone()).await;
+    refused.problem(StatusCode::CONFLICT, "mutation.conflict");
+    assert_eq!(fixture.durable_state().await, before);
+    let text = std::str::from_utf8(&refused.bytes).unwrap().to_lowercase();
+    for hidden in [
+        "facility",
+        "facilities",
+        "membership",
+        "hidden-facility",
+        "constraint",
+        "foreign",
+        "breg_",
+        "registry_",
+        "23503",
+        facility.as_str(),
+        table.as_str(),
+    ] {
+        assert!(!text.contains(hidden), "{hidden}: {text}");
+    }
+    // The same caller tombstones an organization nothing references.
+    tombstone(unreferenced).await.success(StatusCode::OK);
+    fixture.database.cleanup().await;
+}
+
 #[derive(Clone, Default)]
 struct Logs(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
 impl std::io::Write for Logs {
