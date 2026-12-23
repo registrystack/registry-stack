@@ -137,7 +137,7 @@ SHARDS = {
     ),
     "developer-tools": (
         "registry-cli-api",
-        "registry-compact-bench",
+        "registry-compact",
         "registry-service-runtime",
         "registry-coordinator",
         "registry-coordinator-client",
@@ -542,7 +542,7 @@ RELEASE_TOOL_ROSTER_INPUTS = (
 # Its fixtures copy these example projects.
 COMPACT_LAUNCHER_INPUTS = (
     "prototypes/compact/**",
-    "crates/registry-compact-bench/**",
+    "crates/registry-compact/**",
     "scripts/cargo_runtime_library_path.py",
     "deploy/examples/business-registration/reviewed-notice/**",
     "products/breg/examples/minimal/**",

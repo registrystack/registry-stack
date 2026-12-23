@@ -1,7 +1,7 @@
 # Run the compact experiment with disposable data
 
 Compare [process layouts](README.md) using the same `service.yaml` and prepared runtimes.
-The [experimental host](../../crates/registry-compact-bench/host.rs) requires
+The [experimental host](../../crates/registry-compact/src/main.rs) requires
 `--development`. Use only disposable credentials, signing keys and data.
 For one production process per product, follow the
 [serving image and deployment procedure](../../deploy/helm/registry-stack/README.md#one-serving-image-with-separate-processes).
@@ -82,7 +82,7 @@ from the repository root with `bins` set to the Linux release output directory.
 
 ```bash
 lab=prototypes/compact
-host="$(realpath "$bins/examples/compact")"
+host="$(realpath "$bins/registry-compact")"
 bash "$lab/test-image.sh" "$host"
 ```
 

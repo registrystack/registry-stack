@@ -6369,7 +6369,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "registry-compact-bench"
+name = "registry-compact"
 version = "0.61.0"
 dependencies = [
  "registry-breg",

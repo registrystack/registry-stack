@@ -106,7 +106,7 @@ class PreparedService(dict):
 def launches(bins, fixtures, layout):
     def combined(names, *, select=True):
         return [
-            bins / "examples/compact",
+            bins / "registry-compact",
             "--development",
             fixtures.service,
             *(["--external-functions"] if fixtures.external_functions else []),

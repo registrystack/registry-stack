@@ -126,7 +126,7 @@ def command(bins, service, files, layout, members, functions):
             args.append("serve")
         return [bins / name, *args]
     return [
-        bins / "examples/compact",
+        bins / "registry-compact",
         "--development",
         service,
         *(["--external-functions"] if functions else []),
@@ -136,7 +136,7 @@ def command(bins, service, files, layout, members, functions):
 
 
 def inspect(bins, service, files):
-    host = bins / "examples/compact"
+    host = bins / "registry-compact"
     result = subprocess.run(
         [
             host,
@@ -186,7 +186,7 @@ def prepare(args, files):
             raise Refused("function declaration changed")
     plan.update(
         layout=args.layout,
-        inspectorDigest=file_digest(bins / "examples/compact"),
+        inspectorDigest=file_digest(bins / "registry-compact"),
         launcherDigest=file_digest(Path(__file__)),
         inputsDigest=digest({p: str(path) for p, path in files.items()}),
         units={},

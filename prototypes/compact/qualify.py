@@ -56,7 +56,7 @@ class ExpectedExit(Exception):
 
 
 def qualify(bins):
-    application = bins / "examples/compact"
+    application = bins / "registry-compact"
     expect_refusal([application], "benchmark requires explicit --development")
     expect_refusal([application, "--development"], "expected service.yaml")
     expect_refusal([application, "--development", "dev.yaml"], "expected service.yaml")

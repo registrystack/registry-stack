@@ -405,7 +405,7 @@ class DependentTests(unittest.TestCase):
     def test_allowed_dependents_include_only_the_named_servers_beside_existing_consumers(self):
         self.assertEqual(
             MODULE.ALLOWED_DEPENDENTS,
-            {"registry-compact-bench": frozenset({"registry-coordinator"}),
+            {"registry-compact": frozenset({"registry-coordinator"}),
              "registry-service-runtime": frozenset({"registry-coordinator"}),
              "registry-cli-docs": frozenset({"registry-coordinator"}),
              "registry-stack-client": frozenset({"registry-coordinator-client"})},
