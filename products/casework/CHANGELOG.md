@@ -18,7 +18,11 @@
   instance that still runs can close such a request when one without `work`
   arrives for the same subject and policy: the open question then reads
   `superseded`, although nobody asked it again. These identifiers stay with
-  the erased request, so put no personal data in them.
+  the erased request, so put no personal data in them. BREAKING for Rust
+  callers that list every field of `ReviewCreateRequest`: add `work: None`.
+  There is no way down: an earlier Casework refuses to start on version `208`.
+  To go back, restore the backup from before `apply`. Requests accepted after
+  it are then missing.
 - `products/casework/examples/office-question` is a general review policy for
   every question a procedure asks an office. The office answers `done` with
   one of the answers in the request, or `could-not-do` with a public reason.
@@ -26,6 +30,9 @@
   refusal that names the member Casework does not know. Every earlier client
   reports that answer as an unreadable response with an unknown outcome,
   although nothing was stored. Casework has sent the member since v0.45.0.
+  The outcome is now known, so `outcomeUnknown` (Node.js) and `outcome_unknown`
+  (Python) go from true to false. Code that repeated the request because of that
+  flag now stops.
 
 ## 0.61.0
 

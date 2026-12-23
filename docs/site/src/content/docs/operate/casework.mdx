@@ -348,6 +348,7 @@ Startup refuses a database whose active package differs.
 Verify source context and queue staffing with real identities.
 
 Current releases refuse retired schemas (`casework.activation.retired-schema`), pre-1.0 databases (`casework.activation.beta-schema`), and newer schemas (`casework.activation.schema-newer`).
+There is no way down to an earlier schema. To go back to an earlier release after `apply`, restore the backup from before it. Requests accepted after that backup are then missing.
 Never delete ledger rows or run migration SQL by hand: keep older databases on their owning release, follow [the upgrade runbook](../advanced/upgrade-and-retire/#upgrade-in-this-order), and after a database restore follow [Casework restore and reconciliation](../advanced/back-up-and-restore/#restore-registry-casework) without rewinding the external audit journal.
 
 {/* Evidence: crates/registry-casework/src/activation.rs, ActivationPlan, unattended_reasons(), plan_activation(), apply_activation(),
