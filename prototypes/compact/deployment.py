@@ -24,6 +24,9 @@ import functions_host
 # configure a grace of up to 300 seconds and the host waits longer than its
 # slowest member, so this leaves room above both.
 STOP_SECONDS = 360
+# How long the children keep after a second stop request, which the host takes
+# as an order to stop waiting for its products.
+HURRIED_STOP_SECONDS = 10
 
 
 class Refused(RuntimeError):
@@ -151,15 +154,12 @@ def inspect(bins, service, files):
         timeout=45,
     )
     if result.returncode:
-        # Only expose the host's static placement errors. Native loader
-        # diagnostics can contain information about private files.
-        prefix = b"compact benchmark stopped: "
-        if (
-            result.returncode == 1
-            and result.stderr.startswith(prefix)
-            and len(result.stderr.splitlines()) == 1
-        ):
-            raise Refused(result.stderr[len(prefix) :].decode("ascii").strip())
+        # A refusal is the text the product's own server would print, which can
+        # take several lines. Anything else, such as a panic, was never
+        # written for an operator.
+        prefix = b"registry-compact stopped: "
+        if result.returncode == 1 and result.stderr.startswith(prefix):
+            raise Refused(result.stderr[len(prefix) :].decode().strip())
         raise Refused("runtime inspection failed")
     plan = json.loads(result.stdout)
     if plan["posture"] != "development" or set(plan["products"]) != set(files):
@@ -242,7 +242,8 @@ def ready(listener):
 
 
 @contextmanager
-def children():
+def children(stops):
+    """Stop the children on the way out. `stops` grows with every request."""
     running = {}
     try:
         yield running
@@ -250,16 +251,28 @@ def children():
         for process in running.values():
             if process.poll() is None:
                 process.terminate()
+        # A failed child can begin this without any request.
+        requests = min(len(stops), 1)
         deadline = time.monotonic() + STOP_SECONDS
         failed = []
-        for unit, process in running.items():
-            try:
-                code = process.wait(timeout=max(deadline - time.monotonic(), 0))
-            except subprocess.TimeoutExpired:
-                process.kill()
-                code = process.wait()
-            if code:
-                failed.append(unit)
+        left = dict(running)
+        while left:
+            if len(stops) > requests:
+                requests = float("inf")
+                deadline = time.monotonic() + HURRIED_STOP_SECONDS
+                for process in left.values():
+                    process.terminate()
+            for unit, process in tuple(left.items()):
+                try:
+                    code = process.wait(timeout=0.1)
+                except subprocess.TimeoutExpired:
+                    if time.monotonic() < deadline:
+                        continue
+                    process.kill()
+                    code = process.wait()
+                del left[unit]
+                if code:
+                    failed.append(unit)
         if failed and sys.exc_info()[0] is None:
             raise Refused("unclean shutdown of " + ", ".join(failed))
 
@@ -303,14 +316,13 @@ def read_key(fd, stopping, timeout=10):
 
 
 def run(args, files):
-    stopping = False
+    stops = []
 
-    def stop(*_):
-        nonlocal stopping
-        stopping = True
+    def stopping():
+        return bool(stops)
 
-    signal.signal(signal.SIGTERM, stop)
-    signal.signal(signal.SIGINT, stop)
+    signal.signal(signal.SIGTERM, lambda *_: stops.append(None))
+    signal.signal(signal.SIGINT, lambda *_: stops.append(None))
     with ExitStack() as stack:
         chosen = [
             p
@@ -338,8 +350,8 @@ def run(args, files):
                 raise Refused(
                     "supply the development Functions key on a private stdin pipe"
                 )
-            key = read_key(sys.stdin.fileno(), lambda: stopping)
-            if stopping:
+            key = read_key(sys.stdin.fileno(), stopping)
+            if stopping():
                 return
             processes["functions"] = stack.enter_context(
                 functions_host.start(args.development, plan["host"], key)
@@ -362,9 +374,9 @@ def run(args, files):
         for unit, cmd in selected.items():
             if hashes[cmd[0]] != plan["units"][unit]["executableDigest"]:
                 raise Refused("executable changed after inspection")
-        running = stack.enter_context(children())
+        running = stack.enter_context(children(stops))
         for unit, cmd in selected.items():
-            if stopping:
+            if stopping():
                 return
             running[unit] = subprocess.Popen(
                 cmd,
@@ -379,7 +391,7 @@ def run(args, files):
         supervise(
             processes,
             {p: data["listeners"][0] for p, data in products.items()},
-            lambda: stopping,
+            stopping,
         )
 
 

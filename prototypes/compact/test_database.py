@@ -21,7 +21,9 @@ class Cluster(unittest.TestCase):
                 other = root / "unrelated"
                 other.mkdir()
                 test_tls(other, "127.0.0.1")
-                self.assertEqual(set(databases), {"breg"})
+                self.assertEqual(
+                    set(databases), {"breg", "casework", "coordinator", "messaging"}
+                )
                 query = "SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()"
                 self.assertEqual(
                     sql(databases["breg"], query, ca=root / "db/ca.pem"), "t"

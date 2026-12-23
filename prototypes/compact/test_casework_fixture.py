@@ -29,6 +29,23 @@ class CaseworkFixtureTest(unittest.TestCase):
             )
         )
 
+    def test_verified_database_uses_production_posture_and_its_authority(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        ca = root / "ca.pem"
+        ca.write_text("synthetic authority")
+        self.run.reset_mock()
+        url = "postgresql://127.0.0.1/disposable"
+        with casework_fixture(root, root, url, "runtime", ca=ca) as fixture:
+            config = yaml.safe_load(fixture.config.read_text())
+            self.assertEqual(config["database"]["transport"], "verified-tls")
+            self.assertEqual(
+                config["listener"]["tlsTermination"], "operator-controlled-upstream"
+            )
+            keys = Path(config["secretProviders"]["file"]["root"])
+            self.assertEqual((keys / "database-ca").read_text(), "synthetic authority")
+        for call in self.run.call_args_list:
+            self.assertIn("production", call.args[0])
+
     def test_local_config_activates_package_without_exposing_dsn(self):
         config = yaml.safe_load(self.fixture.config.read_text())
         self.assertEqual(self.fixture.url, "http://" + config["listener"]["bind"])

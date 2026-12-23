@@ -17,6 +17,7 @@ import yaml
 
 from bench import PRODUCTS, environment, launches, servers
 from common import free_port
+from deployment import STOP_SECONDS
 from qualify import closed, wrong_caller
 
 INSTALL = Path(__file__).resolve().with_name("deployment.py")
@@ -40,9 +41,9 @@ def invoke(command, refuse=None):
         return None
     if run.returncode or run.stderr:
         # Native diagnostic payloads and runtime files are private.
-        for prefix in (b"Installation refused: ", b"compact benchmark stopped: "):
-            if run.stderr.startswith(prefix) and len(run.stderr.splitlines()) == 1:
-                raise RuntimeError(run.stderr.decode("ascii").strip())
+        for prefix in (b"Installation refused: ", b"registry-compact stopped: "):
+            if run.stderr.startswith(prefix):
+                raise RuntimeError(run.stderr.decode().strip())
         raise RuntimeError("Expected a successful review of prepared inputs")
     return json.loads(run.stdout)
 
@@ -85,18 +86,21 @@ def qualify(bins):
         bad = yaml.safe_load(workflow_runtime.read_bytes())
         bad["connections"]["renamed"] = bad["connections"].pop("register")
         with replace(workflow_runtime, yaml.safe_dump(bad).encode()):
-            invoke(cli(bins, fixtures, "standalone"), "Coordinator binding")
+            invoke(cli(bins, fixtures, "standalone"), "coordinator: ")
         for asset, reason in (
-            (service.parent / "breg/directory/registry.yaml", "BReg package"),
-            (service.parent / "casework/project/casework.yaml", "Casework package"),
+            (service.parent / "breg/directory/registry.yaml", "breg: package differs"),
+            (
+                service.parent / "casework/project/casework.yaml",
+                "casework: package differs",
+            ),
             (
                 next((service.parent / "messaging/project/templates").rglob("*.j2")),
-                "Messaging package",
+                "messaging: package differs",
             ),
             (
                 fixtures["evidence"].config.parent.parent
                 / "project/functions/derive-adult-status.rhai",
-                "Evidence bundle",
+                "evidence: package differs",
             ),
         ):
             with replace(asset, asset.read_bytes() + b"\n"):
@@ -236,7 +240,7 @@ def node_unit(command, port, key):
         if child.poll() is None:
             os.killpg(child.pid, signal.SIGINT)
         try:
-            code = child.wait(timeout=30)
+            code = child.wait(timeout=STOP_SECONDS + 30)
         except subprocess.TimeoutExpired:
             child.kill()
             child.wait()

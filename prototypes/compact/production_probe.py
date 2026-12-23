@@ -462,7 +462,7 @@ def expected_binding(work, body):
         + bytes([1])
         + field(selector["values"]["record-id"])
     )
-    key = (work / "secrets/subject-binding-hmac-key").read_bytes().strip()
+    key = (work / "secrets/subject-binding-hmac-key").read_bytes()
     digest = hmac.digest(key, canonical, "sha256")
     return (
         "urn:evidence:subject:v1_"
