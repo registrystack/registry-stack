@@ -56,9 +56,10 @@
   `audit.hashKeyRef` secret. Casework removes a reservation that a case did not
   take. See `products/casework/examples/laboratory-report`.
 - BREAKING: Apply the database changes of this release once, even with an
-  unchanged package. Stop the old Casework process first: it does not know the
-  new tables, so it cannot erase a case that has a file. If you run
-  `registry-mcp`, stop it before Casework. Then run
+  unchanged package. Stop the old Casework process first: it cannot create
+  review tasks in the new schema. It also does not know the new tables, so it
+  cannot erase a case that has a file. If you run `registry-mcp`, stop it before
+  Casework. Then run
   `caseworkctl apply --runtime-config FILE`, which runs migrations `0204` to
   `0207` in order, and confirm schema version `207` with
   `caseworkctl status --runtime-config FILE`. Start the new Casework, then the
@@ -78,7 +79,8 @@
   intended, `excludeInitiator: false`. Writing `false` keeps the policy digest.
   With `true`, every producer of the policy needs a trusted initiator and must
   name the initiator in each request. The runtime default is unchanged, and
-  the warning does not stop `caseworkctl package`.
+  the warning does not stop `caseworkctl package`. It stops a pipeline that
+  runs `check` with `--deny-warnings`.
 - `caseworkctl provider add` writes deployment paths into
   `runtime.example.yaml` instead of directories of the machine it ran on. With
   `--package-output`, `package.root` still names the directory you chose, and
@@ -99,8 +101,10 @@
   resubmission starts at the first stage. Upgrade Casework before its producers
   and start it while BReg is stopped: an earlier Casework refuses a request
   that names changed inputs, the compared submission or the first submission
-  time, so it refuses every request from a BReg of this release. `caseworkctl check` warns about a resuming policy without
-  `correctable` and refuses `correctable` without the resume setting.
+  time, so it refuses every request from a BReg of this release.
+  `caseworkctl check` warns about a resuming policy without `correctable`
+  (`casework.review-policy.resume-without-correctable`) and refuses
+  `correctable` without the resume setting.
 - Each carried approval is recorded with the request it was given on, the
   digest approved and the digest carried to. Migration
   `0205_review_carried_approvals.sql` adds the table that records them. A
@@ -185,6 +189,8 @@
 - BREAKING: `Idempotency-Key` now accepts 1 to 256 visible ASCII bytes
   (`0x21..=0x7e`), rejects duplicate headers even when identical, and answers
   `400 idempotency.key-invalid` for missing, repeated, or malformed keys.
+  v0.60.0 answered `request.invalid` for a missing or malformed key. Update
+  clients that match that code.
 
 - BREAKING: Omitting `authentication.oidc.issuers.<id>.assertionIssuers` now
   refuses exchanged access tokens carrying `registry_assertion_issuer` instead
