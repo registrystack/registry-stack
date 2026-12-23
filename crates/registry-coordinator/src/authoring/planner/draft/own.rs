@@ -4,9 +4,9 @@
 //! the rest of the planner sees one kind of question.
 use super::{
     super::{
-        identity::Record,
         question::{part, supplier, About, REASON_FIELD, RESULT_FIELD},
-        CoordinatorService, Offer,
+        record_read::RECORD_ID,
+        CoordinatorService, Fact, Offer,
     },
     diagram,
     located::{self, listed, misplaced},
@@ -227,52 +227,111 @@ fn facts_of(office: &Office) -> String {
 }
 
 /// The record a question is about: the one that the case started with. A later
-/// read replaces it only with a record of the same source and type, such as a
-/// newer version of the same application. Any other record can belong to many
-/// cases, and all of them would get one answer. Only when the start names no
-/// record is the question about the one read last before it. When other routes
-/// join, the ordinary check of the inputs says which of them lacks it.
+/// read replaces it only when it reads that same record again, such as a newer
+/// version of the application: it takes the identifier from the start, directly
+/// or through an earlier read of the record. Any other record can belong to
+/// many cases, also one of the same type, and all of them would get one answer.
+/// Only when the start names no record is the question about the one read last
+/// before it. When other routes join, the ordinary check of the inputs says
+/// which of them lacks it.
 fn about<'a>(
     placement: &Placement,
     choices: &Choices,
     starts: &Starts<'a>,
     offers: &Offers<'a>,
 ) -> Option<About<'a>> {
+    let before = |step: &Placement| choices.placements.iter().find(|p| p.id == step.from);
+    // The way back to the start, nearest step first. A route that returns to
+    // an earlier step is refused with its own reason.
+    let way = std::iter::successors(before(placement), |step| before(step))
+        .take(choices.placements.len())
+        .collect::<Vec<_>>();
+    let read_by = |step: &Placement| {
+        let installed = offers.get(step.selected())?;
+        let read = installed.work.record.as_ref()?;
+        Some((installed, read, (installed.alias.as_str(), &read.produces)))
+    };
     let started = choices.start.as_ref().and_then(|start| {
         let (alias, start) = starts.get(start)?;
-        let fact = (alias.as_str(), &start.produces);
-        Some((fact, start.identity()?))
+        Some(((alias.as_str(), &start.produces), start.identity()?))
     });
-    let mut from = placement.from.as_str();
-    // A route that returns to an earlier step is refused with its own reason.
-    for _ in &choices.placements {
-        let Some(earlier) = choices.placements.iter().find(|p| p.id == from) else {
-            break;
-        };
-        let installed = offers.get(earlier.selected());
-        let read = installed.and_then(|installed| {
-            let read = installed.work.record.as_ref()?;
-            let fact = (installed.alias.as_str(), &read.produces);
-            Some((fact, read.identity()?))
+    let Some((start, first)) = started else {
+        return way.iter().find_map(|step| {
+            let (_, read, fact) = read_by(step)?;
+            let record = read.identity()?;
+            Some(About {
+                fact,
+                record,
+                shared: true,
+            })
         });
-        if let Some((fact, record)) = read {
-            let replaces = |(_, first): &(_, Record)| first.is_like(&record);
-            if started.as_ref().is_none_or(replaces) {
-                let shared = started.is_none();
-                return Some(About {
-                    fact,
-                    record,
-                    shared,
-                });
-            }
+    };
+
+    // Where the start and each read of the same record hold its identifier.
+    let mut same = BTreeMap::from([("start", first.id)]);
+    for (index, step) in way.iter().enumerate().rev() {
+        let Some((installed, read, _)) = read_by(step) else {
+            continue;
+        };
+        let asks_for = installed.inputs.get(&read.id_from.slot);
+        let (Some(&fact), Some(id)) = (asks_for, read.field(RECORD_ID)) else {
+            continue;
+        };
+        let from = suppliers(
+            step,
+            installed.alias,
+            fact,
+            &way[index + 1..],
+            start,
+            offers,
+        );
+        let field = read.id_from.field.0.as_str();
+        if !from.is_empty() && from.iter().all(|from| same.get(from) == Some(&field)) {
+            same.insert(step.id.as_str(), id);
         }
-        from = earlier.from.as_str();
     }
-    started.map(|(fact, record)| About {
+    let read_again = way.iter().find_map(|step| {
+        let (_, read, fact) = read_by(step)?;
+        let record = read.identity()?;
+        // The owner can choose among several steps that supply this type, so
+        // each of them has to hold the same record.
+        let from = suppliers(placement, "", fact, &way, start, offers);
+        let replaces =
+            first.is_like(&record) && from.iter().all(|from| same.get(from) == Some(&record.id));
+        replaces.then_some((fact, record))
+    });
+    let (fact, record) = read_again.unwrap_or((start, first));
+    Some(About {
         fact,
         record,
         shared: false,
     })
+}
+
+/// The steps that can supply this information to a step: the one that its owner
+/// chose, or else each one on the way to it.
+fn suppliers<'c>(
+    step: &'c Placement,
+    alias: &str,
+    fact: Fact,
+    way: &[&'c Placement],
+    start: Fact,
+    offers: &Offers,
+) -> Vec<&'c str> {
+    let mut sources = step.sources.iter().flatten();
+    if let Some(chosen) = sources.find(|source| source.fact(alias) == fact) {
+        return vec![chosen.from.as_str()];
+    }
+    let supplies = |id: &str| {
+        offers.get(id).is_some_and(|installed| {
+            let outputs = installed.work.supplies().into_iter();
+            let mut outputs = outputs.map(|output| (installed.alias.as_str(), output.produces));
+            outputs.any(|output| output == fact)
+        })
+    };
+    let earlier = way.iter().filter(|earlier| supplies(earlier.selected()));
+    let earlier = earlier.map(|earlier| earlier.id.as_str());
+    earlier.chain((fact == start).then_some("start")).collect()
 }
 
 /// The installed work together with the owner's questions.

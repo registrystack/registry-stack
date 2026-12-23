@@ -1184,9 +1184,11 @@ The office answers about one version of one record, so the service must name tha
 In `service.yaml`, set `subject` on the start, with `source`, `type` and the fields that hold `id` and `version`.
 A BReg record read supplies the last two itself. Add `reference` for the field that staff know the work by.
 If the start names a record, such as the application, the question is about that one.
-A later read replaces it only when it has the same `source` and `type`, for example a newer version of the same application.
+A later read replaces it only when it reads that same record again, for example a newer version of the application.
+For that, the read has the same `source` and `type`, and its `idFrom` is the `id` field of the start's `subject`, directly or through an earlier read of the same record. If it reads another record, such as the guardian of the applicant, the question stays about the record of the start.
 If only a read names a record, such as the place, the question is about the one read last. Every case about this version of this record gets the same answer.
-The report says so in `sharedAnswer`. To get an answer for each case, set `subject` on the start.
+The report says so in `sharedAnswer`. To get an answer for each case, set `subject` on the start and name the record that belongs to this case alone, such as the application.
+If the start names a record that several cases share, such as the place, they share its answers too, and the report doesn't say so.
 
 To prepare Casework, run `coordinatorctl author PROJECT --office-policies --output schemas`.
 It writes a display schema for each office. Refer to it from the `displaySchema` of the policy.
@@ -1263,7 +1265,8 @@ The [event permission starter](https://github.com/registrystack/registry-stack/t
     crates/registry-coordinator/tests/procedure_draft/office_policies.rs;
     crates/registry-coordinator/tests/review_wait_postgres.rs an_answer_shortly_before_the_limit_of_the_case_counts_when_it_is_read_in_time;
     crates/registry-coordinator/tests/owner_question_native.rs a_corrected_question_needs_another_record_version_or_another_step,
-    each_application_has_its_own_answer_and_a_case_started_again_finds_it. */}
+    each_application_has_its_own_answer_and_a_case_started_again_finds_it,
+    two_applicants_with_one_guardian_have_their_own_answers. */}
 
 ### Activity packs
 

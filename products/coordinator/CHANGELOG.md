@@ -133,8 +133,9 @@
   and up to ten answers. Each answer, *could not do it* and a closed request
   take their own route. In `dependencies.yaml`, an office gains `connection`,
   `questions` and `facts`, and a start or record read in `service.yaml` gains
-  `subject`. The question is about the record that the start names. When only a
-  record read names one, every case about that version gets the same answer, and
+  `subject`. The question is about the record that the start names, in the
+  version that a later step read, if one did. When only a record read names a
+  record, every case about that version gets the same answer, and
   the report says so. A fact with `resultOf` shows the answer or the public reason of
   another office. The starter `event-permission` shows a complete procedure.
 - `whenLate` on such a step says what happens when the office is late.
