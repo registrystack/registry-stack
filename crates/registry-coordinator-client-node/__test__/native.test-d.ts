@@ -56,6 +56,7 @@ const unconfirmed: Promise<CoordinatorOutcome<RunList>> = client.list(
 )
 // @ts-expect-error the unconfirmed reminder filter is a boolean
 client.list('token', 20, { unknownReminders: 'unknown' })
+void [confirmed, resolved, sourced, linked, recorded, unconfirmed]
 const open: Promise<CoordinatorOutcome<RunList>> = client.list(
   'header.payload.signature', 20, { office: 'permits' },
 )
