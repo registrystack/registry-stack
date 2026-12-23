@@ -462,12 +462,15 @@ fn an_unknown_code_is_not_reported_as_a_different_finding() {
         refused["diagnostics"][0]["source"]["file"],
         "fixtures/selected-unserved-served.yaml"
     );
-    for report in [&refused, &attempt(second_check, false)] {
+    for (report, code) in [
+        (&refused, "coordinator.scenario.expectation"),
+        (
+            &attempt(second_check, false),
+            "coordinator.example.ends-elsewhere",
+        ),
+    ] {
         let finding = &report["diagnostics"][0];
-        assert_eq!(
-            finding["code"], "coordinator.scenario.expectation",
-            "{report}"
-        );
+        assert_eq!(finding["code"], code, "{report}");
         assert!(words(finding).ends_with("end-5 end-6"), "{finding}");
     }
 }

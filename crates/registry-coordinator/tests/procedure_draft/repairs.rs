@@ -536,7 +536,7 @@ fn a_suggested_read_is_the_one_that_was_approved() {
         let action = &report["diagnostics"][0]["suggestedAction"];
         action.as_str().unwrap().to_owned()
     };
-    let sources = r#"Add sources to "Record approved disposition", with the role copy-request and from "Read the proposed copy request", the read"#;
+    let sources = r#"Set the source of the information for "Record approved disposition": copy-request from "Read the proposed copy request", the read"#;
     assert!(action(&report).contains(sources), "{}", action(&report));
     // Without a decision there is no certain read to name.
     let placements = edit["placements"].as_array_mut().unwrap();

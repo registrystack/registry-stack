@@ -56,7 +56,7 @@ struct Selection {
 pub(super) struct Identity {
     id: LocalId,
     label: DisplayText,
-    version: String,
+    pub version: String,
 }
 
 pub(super) struct Base {
@@ -66,6 +66,8 @@ pub(super) struct Base {
     pub placements: Vec<LocalId>,
     event_sources: BTreeMap<LocalId, Vec<String>>,
     pub exchanged: Option<String>,
+    /// The digest of every checked file, by its path in the project.
+    pub files: BTreeMap<String, String>,
 }
 
 impl Base {
@@ -451,8 +453,18 @@ pub(super) fn open(
     {
         return Err(changed());
     }
+    let mut read = BTreeMap::from([
+        (WORKFLOW.to_owned(), sha256_uri(&workflow)),
+        (DIAGRAM.to_owned(), sha256_uri(bpmn.as_bytes())),
+        (FUNCTIONS.to_owned(), sha256_uri(functions.as_bytes())),
+    ]);
+    let contracts = candidate.contracts.into_iter();
+    read.extend(contracts.map(|(path, bytes)| (path, sha256_uri(&bytes))));
+    let files = files.into_iter();
+    read.extend(files.map(|(path, text)| (path, sha256_uri(text.as_bytes()))));
     let base = Base {
         identity,
+        files: read,
         digest: format!("sha256:{}", hex::encode(hash.finalize())),
         examples: origin.examples.into_vec(),
         placements: origin.placements.into_keys().collect(),

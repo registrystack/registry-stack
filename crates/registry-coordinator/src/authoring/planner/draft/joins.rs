@@ -315,6 +315,31 @@ pub(super) fn unanswered(
     })
 }
 
+/// Why an open result cannot continue at an activity of the procedure.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(super) enum Unavailable {
+    Same,
+    Earlier,
+    OpenRequest,
+    RecordChange,
+    Correction,
+    Approval,
+}
+
+impl Unavailable {
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::Same => "This is the activity itself.",
+            Self::Earlier => "This activity already comes before the result.",
+            Self::OpenRequest => "The request is still open with the office, so only an ending can follow.",
+            Self::RecordChange => "This activity can only come directly after the change of the record that it belongs to.",
+            Self::Correction => "This decision can wait for a correction. The activities that then run again do not fit the route of this result.",
+            Self::Approval => "A change of a record after this point needs an approval that this result does not bring.",
+        }
+    }
+}
+
 /// Why a role cannot be used where these routes meet.
 enum Gap {
     Missing(Vec<usize>),
@@ -475,8 +500,8 @@ impl<'a> Routes<'a> {
         self.resolved.insert((id, fact));
     }
 
-    /// Existing steps that an open result could continue to. A step before
-    /// this result is left out. `missing` names each input, here or in a later
+    /// Existing steps that an open result could continue to, and every other
+    /// activity by the reason why it could not. `missing` names each input, here or in a later
     /// step, that then needs another source. `from` lists the sources that
     /// every route into that step has visited, so one can be chosen there.
     #[allow(clippy::too_many_arguments)]
@@ -490,47 +515,62 @@ impl<'a> Routes<'a> {
         read_targets: &BTreeMap<&'a str, ReadTarget<'a>>,
         decision_sources: &BTreeMap<&'a str, (&'a str, ReadTarget<'a>, &'a str)>,
         disposition_reads: &BTreeMap<&'a str, (&'a str, ReadTarget<'a>)>,
-    ) -> Vec<Value> {
+    ) -> (Vec<Value>, BTreeMap<Unavailable, Vec<&'a str>>) {
+        let mut unavailable = BTreeMap::<_, Vec<_>>::new();
         if from == "start" {
-            return Vec::new();
+            return (Vec::new(), unavailable);
         }
         let waiting = exit == PENDING_EXIT && self.ask(from).is_some();
         let before = self.before.get(from);
         let key = (from.to_owned(), exit.to_owned());
         let facts = &points[&key];
         let guard = &guards[&key];
-        let steps = self
-            .choices
-            .placements
-            .iter()
-            .filter(|p| {
-                !waiting
-                    && p.id != from
-                    && !before.is_some_and(|b| b.contains(p.id.as_str()))
-                    && (p.correction_wait_seconds.is_none() || accepts(&p.id))
-                    // A post-disposition service function sits only on its
-                    // disposition's direct next edge and never accepts joins.
-                    && self.offers[&p.offer].after().is_none()
-                    && self.guards_valid(
-                        p.id.as_str(),
-                        guard,
-                        guards,
-                        read_targets,
-                        decision_sources,
-                        disposition_reads,
-                    )
+        let reason = |p: &Placement| {
+            Some(if p.id == from {
+                Unavailable::Same
+            } else if before.is_some_and(|b| b.contains(p.id.as_str())) {
+                Unavailable::Earlier
+            } else if waiting {
+                Unavailable::OpenRequest
+            } else if self.offers[&p.offer].after().is_some() {
+                // A post-disposition service function sits only on its
+                // disposition's direct next edge and never accepts joins.
+                Unavailable::RecordChange
+            } else if p.correction_wait_seconds.is_some() && !accepts(&p.id) {
+                Unavailable::Correction
+            } else if !self.guards_valid(
+                p.id.as_str(),
+                guard,
+                guards,
+                read_targets,
+                decision_sources,
+                disposition_reads,
+            ) {
+                Unavailable::Approval
+            } else {
+                return None;
             })
-            .map(|p| {
-                let missing = self.losses(p.id.as_str(), facts, points, passed);
-                if missing.is_empty() {
-                    json!({"id":p.id})
-                } else {
-                    json!({"id":p.id,"missing":missing})
-                }
-            });
-        steps
-            .chain(self.choices.endings.iter().map(|e| json!({"id":e.id})))
-            .collect()
+        };
+        let mut open = Vec::new();
+        for placement in &self.choices.placements {
+            match reason(placement) {
+                Some(reason) => unavailable
+                    .entry(reason)
+                    .or_default()
+                    .push(placement.id.as_str()),
+                None => open.push(placement),
+            }
+        }
+        let steps = open.into_iter().map(|p| {
+            let missing = self.losses(p.id.as_str(), facts, points, passed);
+            if missing.is_empty() {
+                json!({"id":p.id})
+            } else {
+                json!({"id":p.id,"missing":missing})
+            }
+        });
+        let endings = self.choices.endings.iter().map(|e| json!({"id":e.id}));
+        (steps.chain(endings).collect(), unavailable)
     }
 
     // Adding an incoming route must keep a current, unconsumed approval at

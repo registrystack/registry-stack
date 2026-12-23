@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 
 // A pattern can cover an otherwise undeclared field in an unmapped record.
 // Leave its validation to the full schema rather than treating it as additional.
-fn field<'a>(schema: &'a Value, name: &str) -> &'a Value {
+pub(super) fn field<'a>(schema: &'a Value, name: &str) -> &'a Value {
     if let Some(contract) = schema["properties"].get(name) {
         return contract;
     }

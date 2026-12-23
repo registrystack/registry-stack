@@ -10,6 +10,8 @@ mod cautions;
 mod correction;
 #[path = "procedure_draft/disposition.rs"]
 mod disposition;
+#[path = "procedure_draft/editor_facts.rs"]
+mod editor_facts;
 #[path = "procedure_draft/endings.rs"]
 mod endings;
 #[path = "procedure_draft/examples.rs"]
@@ -58,6 +60,8 @@ mod starter_policies;
 mod suppliers;
 #[path = "procedure_draft/timed_decision.rs"]
 mod timed_decision;
+#[path = "procedure_draft/unconfirmed.rs"]
+mod unconfirmed;
 #[path = "procedure_draft/water.rs"]
 mod water;
 

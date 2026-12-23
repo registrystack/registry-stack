@@ -2,9 +2,10 @@
 //! Project just the declared fields. The same selection drives the review and
 //! the native GET input, with no request values or deployment target in either.
 use super::{
+    disposition::DispositionValue,
     invalid,
     record_read::{RecordRead, REQUESTED},
-    service_function::ServiceFunction,
+    service_function::{ServiceFunction, RECEIPT_LABELS},
     CoordinatorService, InstalledOffer, Offer, Outputs,
 };
 use crate::{
@@ -173,6 +174,55 @@ impl InstalledOffer<'_> {
                     source.field.0.as_str(),
                 )
             })
+    }
+
+    /// The words of the service for each value that a person confirms before
+    /// this activity sends it. A field without a title has none.
+    pub(super) fn sent_labels(&self) -> Result<BTreeMap<String, String>> {
+        if self.after().is_some() {
+            return Ok(BTreeMap::from(
+                RECEIPT_LABELS.map(|(name, label)| (name.to_owned(), label.to_owned())),
+            ));
+        }
+        let ask = self.ask();
+        let shown = ask
+            .iter()
+            .flat_map(|ask| ask.show)
+            .map(|(name, source)| (name.0.as_str(), &source.slot, &source.field));
+        let sources = self
+            .work
+            .query
+            .iter()
+            .chain(
+                self.service_function()
+                    .into_iter()
+                    .filter_map(ServiceFunction::request)
+                    .flatten(),
+            )
+            .map(|(name, source)| (name.0.as_str(), &source.slot, &source.field));
+        let read = self
+            .record()
+            .map(|read| (REQUESTED, &read.id_from.slot, &read.id_from.field));
+        let action = match self.disposition() {
+            Some(_) => Some(self.resolved_action()?),
+            None => None,
+        };
+        let disposed = self.disposition().into_iter().flat_map(|disp| {
+            let facts = disp.fields.iter().filter_map(|(name, value)| match value {
+                DispositionValue::Fact(field) => Some((name.0.as_str(), &disp.record, field)),
+                DispositionValue::Literal(_) => None,
+            });
+            let target = action.as_ref().map(|action| action.target.as_str());
+            facts.chain(target.map(|name| (name, &disp.record, &disp.id_field)))
+        });
+        let mut labels = BTreeMap::new();
+        for (name, slot, field) in shown.chain(sources).chain(read).chain(disposed) {
+            let schema = self.contract(self.inputs[slot])?;
+            if let Some(title) = schema["properties"][&field.0]["title"].as_str() {
+                labels.insert(name.to_owned(), title.to_owned());
+            }
+        }
+        Ok(labels)
     }
 
     /// Each request parameter with the input field that supplies it.

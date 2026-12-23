@@ -72,7 +72,7 @@ impl Prediction {
         read: &RecordRead,
         revision: Option<&RevisionSample>,
     ) -> Result<Value> {
-        verify(&self.query, &[REQUESTED], "/query")?;
+        verify(self.query()?, &[REQUESTED], "/query")?;
         let output = self.output.as_ref().ok_or_else(invalid)?;
         let role = installed.service.role(&read.produces)?;
         verify(output, &fields(role).ok_or_else(invalid)?, "/output")?;
@@ -157,7 +157,10 @@ impl Prediction {
             return Ok(());
         };
         let subject = match path.strip_prefix('/') {
-            Some(field) => format!("Predicted fact {field}"),
+            Some(field) => {
+                let title = role["properties"][field]["title"].as_str();
+                format!("Predicted fact {}", title.unwrap_or(field))
+            }
             None => "Predicted record".to_owned(),
         };
         Err(CoordinatorError::new(
@@ -168,14 +171,12 @@ impl Prediction {
             "example.json",
             format!("/expect/reads/{index}/output{path}"),
         )
-        .suggest(
-            "Predict a record that the service can supply. Its service.yaml describes each fact.",
-        ))
+        .suggest("Predict a record that the service can supply."))
     }
 
     /// Compare the predicted record with the request the procedure prepares.
     pub(super) fn requests(&self, index: usize, request: &Value) -> Result<()> {
-        if request[REQUESTED] == json!(self.query[REQUESTED]) {
+        if request[REQUESTED] == json!(self.query()?[REQUESTED]) {
             return Ok(());
         }
         Err(CoordinatorError::new(
@@ -186,7 +187,7 @@ impl Prediction {
             "example.json",
             format!("/expect/reads/{index}/query/{REQUESTED}"),
         )
-        .suggest("Check the predicted recordId and the earlier result or event that supplies it."))
+        .suggest("Check which record this step reads here, and the earlier result or start that supplies it."))
     }
 
     /// Read a prediction back from the reply kept in a fixture.
@@ -212,7 +213,10 @@ impl Prediction {
         if visit == 0 {
             let predicted = Self {
                 id,
-                query: Values::from([(REQUESTED.to_owned(), text(&request[REQUESTED])?)]),
+                query: Some(Values::from([(
+                    REQUESTED.to_owned(),
+                    text(&request[REQUESTED])?,
+                )])),
                 result: LocalId::new(NEXT_EXIT).map_err(|_| invalid())?,
                 output: Some(output),
                 refusal_code: None,
@@ -265,7 +269,10 @@ impl Prediction {
         };
         let predicted = Self {
             id,
-            query: Values::from([(REQUESTED.to_owned(), text(&request[REQUESTED])?)]),
+            query: Some(Values::from([(
+                REQUESTED.to_owned(),
+                text(&request[REQUESTED])?,
+            )])),
             result: LocalId::new(result).map_err(|_| invalid())?,
             output: Some(output),
             refusal_code: None,

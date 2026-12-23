@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 const VERSION: &str = "0.0.0";
 
 /// Values and members that a text for people says in words.
-const RESERVED: [&str; 10] = [
+const RESERVED: [&str; 17] = [
     "changes-requested",
     "closed-without-answer",
     "correction-overdue",
@@ -20,6 +20,13 @@ const RESERVED: [&str; 10] = [
     "limitSeconds",
     "waitSeconds",
     "rehears",
+    "confirmation.receipt",
+    "lostReply",
+    "refusalCode",
+    "observedAfterSeconds",
+    "Set sources",
+    "Add sources",
+    "service.yaml",
 ];
 
 /// The first identifier of a step or an ending in this text, which the owner
@@ -48,11 +55,17 @@ pub(super) fn check_texts(name: &str, root: &Path, report: &Value) {
             // and a misspelled member needs the right spelling.
             let code = entry["code"].as_str().unwrap_or_default();
             let exact = ["coordinator.scenario.expectation", "config.unknown-key"].contains(&code);
+            // The simulator also checks fixtures that people write themselves.
+            let simulator = code.starts_with("coordinator.scenario.");
             for member in ["message", "suggestedAction", "label"] {
                 let text = entry[member].as_str().unwrap_or_default();
                 assert_eq!(identifier(text, root), None, "{name}: {entry}");
                 let raw = RESERVED.iter().find(|result| text.contains(**result));
                 assert!(raw.is_none() || published || exact, "{name}: {entry}");
+                assert!(
+                    published || simulator || !text.contains("BReg"),
+                    "{name}: {entry}"
+                );
             }
         }
     }

@@ -466,7 +466,7 @@ fn a_timer_changed_in_a_returned_draft_keeps_old_predictions_until_the_owner_cor
         if index == slow {
             let found = report["diagnostics"].to_string();
             for part in [
-                "coordinator.scenario.expectation",
+                "coordinator.example.ends-elsewhere",
                 "/expect/reads/0/result",
                 "after this wait ended",
             ] {
@@ -483,9 +483,16 @@ fn a_timer_changed_in_a_returned_draft_keeps_old_predictions_until_the_owner_cor
         "examples.json",
         &format!("/examples/{slow}/reads/0/result"),
     );
+    // The whole collection also names the example.
+    let said = |report: &Value| {
+        report["diagnostics"][0]["message"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
     assert_eq!(
-        refused["diagnostics"][0]["message"],
-        tried["diagnostics"][0]["message"]
+        said(&refused),
+        format!("scenario case day-ten: {}", said(&tried))
     );
     unchanged(root, &one);
 
@@ -563,7 +570,7 @@ fn a_shorter_report_wait_names_the_prediction_that_no_longer_fits() {
     for report in [&tried, &refused] {
         let finding = &report["diagnostics"][0];
         assert_eq!(finding["message"], "Example conditional predicts more pending reports for \"Check whether the stop is served\" than its wait allows. At most 1 fits.");
-        assert_eq!(finding["suggestedAction"], "Lower pending to 1 or less, predict \"No answer in time\" and its route, or allow a longer wait. Do the same in the draft if it keeps this example.");
+        assert_eq!(finding["suggestedAction"], "Lower the number of reports before the final one to 1 or less, predict \"No answer in time\" and its route, or allow a longer wait. Do the same in the draft if it keeps this example.");
         for private in ["application-21", "R11", "S7", "stops/assessment"] {
             assert!(!report.to_string().contains(private), "{report}");
         }
@@ -1040,7 +1047,7 @@ fn an_interrupted_promotion_cannot_be_read_or_packaged_as_one_version() {
     for marker in [".coordinator-recovery", ".coordinator-draft-recovery"] {
         let install = install(&one);
         let root = install.path();
-        // The marker is private to the writer. The reader must not decode it.
+        // This marker is not the record of a save. A reader never shows it.
         fs::write(root.join(marker), "sensitive-recovery-contents").unwrap();
         let blocked = run(root, "author", &["--draft"], false);
         assert!(!blocked.to_string().contains("sensitive-recovery-contents"));
