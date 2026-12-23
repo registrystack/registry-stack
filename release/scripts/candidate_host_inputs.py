@@ -40,6 +40,9 @@ COORDINATOR_OUTPUT = {
     "functionStatus": 200,
     "functionMessage": "Coordinator admitted by Session.",
 }
+# The reference workflow is a 30-second proof without an office, so no one can
+# take over a stopped run. Every other warning still refuses the candidate.
+ACCEPTED_WORKFLOW_WARNING = "coordinator.follow-up.stopped-unowned"
 RECEIPT_SHA256_FIELDS = {"schema_test_receipt_sha256", "gateway_sha256", "preview_bundle_sha256"}
 SOURCE_PATHS = (
     RECIPE,
@@ -128,14 +131,21 @@ def expected_coordinator_workflow(stage, binding):
     # Coordinator uses the same checked definition at authoring and at runtime.
     project = stage / "source" / RECIPE / "coordinator/workflow"
     report = json.loads(subprocess.check_output([
-        str(tool), "--format", "json", "check", str(project), "--deny-warnings",
+        str(tool), "--format", "json", "check", str(project),
     ], text=True, timeout=30, env={"LC_ALL": "C"}), object_pairs_hook=receipt_object)
+    diagnostics = report.get("diagnostics") if isinstance(report, dict) else None
     if (
-        not isinstance(report, dict)
+        not isinstance(diagnostics, list)
         or report.get("ok") is not True
         or report.get("command") != "check"
         or report.get("status") != "complete"
-        or report.get("outcome") != "valid"
+        or report.get("outcome") != ("valid-with-warnings" if diagnostics else "valid")
+        or not all(
+            isinstance(finding, dict)
+            and finding.get("severity") == "warning"
+            and finding.get("code") == ACCEPTED_WORKFLOW_WARNING
+            for finding in diagnostics
+        )
         or not isinstance(report.get("workflow"), str)
         or not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", report["workflow"])
     ):

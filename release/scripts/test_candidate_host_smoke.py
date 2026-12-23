@@ -288,9 +288,29 @@ class CandidateHostSmokeTest(TestCase):
             receipt.write_text(json.dumps(proof))
             inputs.verify_coordinator_receipt(stage, receipt)
             self.assertEqual(check.call_args.args[0], [
-                str(tool), "--format", "json", "check", str(project), "--deny-warnings",
+                str(tool), "--format", "json", "check", str(project),
             ])
             self.assertEqual(check.call_args.kwargs["env"], {"LC_ALL": "C"})
+            unowned = {"severity": "warning", "code": "coordinator.follow-up.stopped-unowned"}
+            check.return_value = json.dumps({
+                **check_report, "outcome": "valid-with-warnings", "diagnostics": [unowned],
+            })
+            inputs.verify_coordinator_receipt(stage, receipt)
+            for outcome, diagnostics in (
+                ("valid", None),
+                ("valid", [unowned]),
+                ("valid-with-warnings", []),
+                ("valid-with-warnings", ["coordinator.follow-up.stopped-unowned"]),
+                ("valid-with-warnings", [{**unowned, "severity": "error"}]),
+                ("valid-with-warnings", [unowned, {**unowned, "code": "coordinator.project.unread-directory"}]),
+            ):
+                with self.subTest(outcome=outcome, diagnostics=diagnostics):
+                    check.return_value = json.dumps({
+                        **check_report, "outcome": outcome, "diagnostics": diagnostics,
+                    })
+                    with self.assertRaisesRegex(inputs.CandidateError, "valid reference workflow"):
+                        inputs.verify_coordinator_receipt(stage, receipt)
+            check.return_value = json.dumps(check_report)
             for path, replacement in (
                 (("profile",), "breg"),
                 (("release", "source_sha"), "9" * 40),
