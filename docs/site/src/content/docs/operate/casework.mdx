@@ -419,7 +419,7 @@ Startup logs a warning for each kind of blocked work and serves everything else.
 | `review.policy-mismatch` on admission | Reconcile the producer's policy pin with the deployed policy |
 | Current-source task concealed or unavailable | Read the `request refused` log line for the call. `failed_check=source-authority` means the source refused or hid the subject for that reviewer: check the reviewer's source profile and the source's own access rules. `failed_check=visibility` means Casework hid it: check the task's queue, holding, and the reviewer's role. The caller gets the same answer in both cases. Never use the status credential for human display |
 | `review.blocked` | Run `plan` or `doctor` and [resolve the blocked review](#resolve-blocked-open-work) |
-| `review.query-too-broad` | Narrow queue or subject, lower page limit, review `inbox` budgets, or split a caseload move |
+| `review.query-too-broad` | Narrow queue or subject, lower page limit, review `inbox` budgets, or split a caseload move. If many reviews in the queue are in no list, [resolve them](#resolve-blocked-open-work) |
 | `precondition.failed` | Re-read the task or directory and take a fresh preview where required |
 | `service.unavailable` and `/ready` returns `503` | Repair database or audit path, space, or permissions, restart, and retry interrupted writes with the original key |
 
