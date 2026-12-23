@@ -3361,3 +3361,195 @@ async fn a_reviewed_rewrite_of_another_record_type_carries_the_submission() {
     assert_eq!(block(&fixture, carried.id()).await, (None, None));
     fixture.finish().await;
 }
+
+/// Run `first` until it waits for the submission's state row, then `second`
+/// until it waits as well or ends, and let the row go.
+async fn queued<A, B>(
+    fixture: &client_http::ClientFixture,
+    id: &str,
+    first: impl std::future::Future<Output = A>,
+    second: impl std::future::Future<Output = B>,
+) -> (A, B) {
+    let (mut holder, task) = fixture.database.connect_migration().await;
+    let held = holder.transaction().await.unwrap();
+    held.query_one(
+        "SELECT 1 FROM registry_internal.registry_proposal_state WHERE proposal_id=$1 FOR UPDATE",
+        &[&uuid::Uuid::parse_str(id).unwrap()],
+    )
+    .await
+    .unwrap();
+    let waiting = |count: i64, attempts: u32| async move {
+        for _ in 0..attempts {
+            let found: i64 = fixture
+                .database
+                .admin
+                .query_one(
+                    "SELECT count(*) FROM pg_catalog.pg_stat_activity
+                      WHERE datname=current_database() AND wait_event_type='Lock'",
+                    &[],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            if found >= count {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        false
+    };
+    let second = async {
+        // An activation prepares for a while before it reaches the row.
+        assert!(
+            waiting(1, 1500).await,
+            "the first one reaches the submission"
+        );
+        second.await
+    };
+    let release = async {
+        // Well inside the 2 second lock timeout of the first one.
+        waiting(1, 1500).await;
+        waiting(2, 40).await;
+        held.commit().await.unwrap();
+    };
+    let (first, second, ()) = tokio::join!(first, second, release);
+    drop(holder);
+    task.abort();
+    (first, second)
+}
+
+/// An official applies a Proposal while an operator activates a package. The
+/// one that reaches the submission first decides: an Apply that got there
+/// commits before the activation, and one behind it writes nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_apply_racing_an_activation_commits_before_it_or_not_at_all() {
+    for apply_first in [true, false] {
+        let source = registry_source(false);
+        let (fixture, published) = proposal_activation::start_over_published_package(
+            &source,
+            claims(),
+            |mutations| mutations,
+            None,
+        )
+        .await;
+        let (record, proposal) = submitted(&fixture.http, "correct-name", "raced").await;
+        let archive = published.predecessor();
+        let (package, _published) = proposal_activation::publish_successor(
+            &fixture,
+            &fixture.registry,
+            &fixture.identity,
+            archive.migration_baseline(),
+            &changed_action(&source, "correct-name"),
+        )
+        .await;
+        let revision = record_revision(&fixture, &record).await;
+        let service = successor_service(&fixture, &fixture.registry, &fixture.identity);
+        let path = format!("/v1/proposals/{}", proposal.id());
+        let (_, headers, observed) = clerk_request(service.clone(), "GET", &path, &[], None).await;
+        let etag = headers["etag"].to_str().unwrap().to_owned();
+        let apply_path = format!("{path}/apply");
+        let request_headers = [
+            ("if-match", etag.as_str()),
+            ("idempotency-key", "raced-apply"),
+        ];
+        let apply = clerk_request(
+            service.clone(),
+            "POST",
+            &apply_path,
+            &request_headers,
+            Some(json!({
+                "submissionVersion": observed["submissionVersion"],
+                "effectDigest": observed["effectDigest"],
+            })),
+        );
+        let activate = registry_breg::migration::apply_verified_package(apply_request(
+            &fixture, &package, &archive,
+        ));
+        let ((status, _, answer), activated) = if apply_first {
+            queued(&fixture, proposal.id(), apply, activate).await
+        } else {
+            let (activated, applied) = queued(&fixture, proposal.id(), activate, apply).await;
+            (applied, activated)
+        };
+        let active = activated.expect("the activation succeeds in either order");
+        let (state, _, blocked) = stored_state(&fixture, proposal.id()).await;
+        let written = record_revision(&fixture, &record).await - revision;
+        if apply_first {
+            assert_eq!(status, StatusCode::OK, "{answer}");
+            assert_eq!((state.as_str(), blocked, written), ("applied", None, 1));
+        } else {
+            assert!(!status.is_success(), "{status}: {answer}");
+            assert_eq!((state.as_str(), blocked, written), ("submitted", None, 0));
+            assert_carried(
+                &fixture,
+                proposal.id(),
+                &package,
+                &active,
+                "the submission continues under the package",
+            )
+            .await;
+            // A process that serves the new package applies it.
+            let service = successor_service(&fixture, package.registry(), &active);
+            let (status, answer) = http_apply(service, proposal.id(), "after-activation").await;
+            assert_eq!(status, StatusCode::OK, "{answer}");
+            assert_eq!(record_revision(&fixture, &record).await, revision + 1);
+        }
+        fixture.finish().await;
+    }
+}
+
+/// Two operators run the same apply at once. One activates the package and
+/// blocks the submission once. The other is told that an apply is under way
+/// and changes nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_operators_applying_at_once_activate_and_block_once() {
+    let source = registry_source(false);
+    let (fixture, published) = proposal_activation::start_over_published_package(
+        &source,
+        claims(),
+        |mutations| mutations,
+        None,
+    )
+    .await;
+    let (_, proposal) = submitted(&fixture.http, "correct-name", "blocked-once").await;
+    let archive = published.predecessor();
+    let (package, _published) = proposal_activation::publish_successor(
+        &fixture,
+        &fixture.registry,
+        &fixture.identity,
+        archive.migration_baseline(),
+        &proposal_activation::stating(&guarded(&source), "correct-name", "resubmit"),
+    )
+    .await;
+    let written = || async {
+        let row = fixture
+            .database
+            .admin
+            .query_one(
+                "SELECT (SELECT count(*) FROM registry_internal.registry_migrations
+                          WHERE outcome='applied'),
+                        (SELECT workflow_revision FROM registry_internal.registry_proposal_state
+                          WHERE proposal_id=$1)",
+                &[&uuid::Uuid::parse_str(proposal.id()).unwrap()],
+            )
+            .await
+            .unwrap();
+        (row.get::<_, i64>(0), row.get::<_, i64>(1))
+    };
+    let (activations, revision) = written().await;
+    let apply = || {
+        registry_breg::migration::apply_verified_package(
+            apply_request(&fixture, &package, &archive).with_accepted_blocks(1),
+        )
+    };
+    let (first, second) = queued(&fixture, proposal.id(), apply(), apply()).await;
+    let active = first.expect("the first apply activates the package");
+    assert_eq!(
+        second,
+        Err(registry_breg::migration::MigrationError::PreparationInProgress)
+    );
+    assert_eq!(active_identity(&fixture).await, active);
+    assert_blocked(&fixture, proposal.id(), "statement-resubmit").await;
+    assert_eq!(written().await, (activations + 1, revision + 1));
+    fixture.finish().await;
+}
