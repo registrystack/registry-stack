@@ -435,6 +435,7 @@ impl InstalledOffer<'_> {
             .get_mut("input")
             .ok_or_else(|| refusal("Choose a source for every input before you try a case."))?
             .take();
+        let limit = project["workflow"]["bindings"][step].get("limit").cloned();
         let (wait, gateway) = (format!("wait-{step}"), format!("result-{step}"));
         let operation = self.read();
         project["operations"][step] =
@@ -450,6 +451,9 @@ impl InstalledOffer<'_> {
         workflow["bindings"][step] = json!({"type":"call","operation":step,"input":mapping});
         workflow["bindings"][&wait] = json!({"type":"wait-for","cutoff":"completedAt",
             "completion":{"step":step,"name":COMPLETION}});
+        if let Some(limit) = limit {
+            workflow["bindings"][&wait]["limit"] = limit;
+        }
         workflow["bindings"][&gateway] = json!({"type":"choose","choose":result});
         let activity = &mut workflow["activities"][step];
         activity["kind"] = json!(kind);

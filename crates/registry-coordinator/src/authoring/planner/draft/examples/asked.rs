@@ -3,7 +3,7 @@
 //! example. The saved request supplies every value sent. Nothing here decides
 //! a route.
 use super::{
-    invalid, verify, worded, wrong, Placement, Prediction, Response, Timeout, Values,
+    invalid, verify, worded, wrong, Clock, Elapsed, Placement, Prediction, Response, Values,
     DEADLINE_RESULT, PENDING_EXIT,
 };
 use crate::{
@@ -72,14 +72,6 @@ pub(super) fn request(
 /// The displayed fields of one evaluated request.
 pub(super) fn shown(request: &Value) -> Result<Values> {
     super::restore::values(&request["context"]["snapshot"])
-}
-
-pub(super) fn asked_at(elapsed: u64) -> Result<DateTime<chrono::FixedOffset>> {
-    DateTime::parse_from_rfc3339(crate::authoring::planner::event::SAMPLE_TIME)
-        .ok()
-        .zip(i64::try_from(elapsed).ok())
-        .and_then(|(start, seconds)| start.checked_add_signed(Duration::seconds(seconds)))
-        .ok_or_else(invalid)
 }
 
 // The sample supplies a Messaging outcome, never a dispatch or a delivery claim.
@@ -161,7 +153,7 @@ impl Prediction {
         installed: &InstalledOffer,
         ask: &Ask,
         request: &Value,
-        elapsed: u64,
+        (clock, elapsed): (&Clock, u64),
     ) -> Result<(Value, Value)> {
         let result = self.result.as_str();
         self.fits(installed, ask)?;
@@ -195,7 +187,7 @@ impl Prediction {
         });
         let reply = json!({"type":"success","value":accepted});
         if result == PENDING_EXIT {
-            placement.wait_seconds.as_ref().ok_or_else(invalid)?;
+            placement.wait().ok_or_else(invalid)?;
         }
         let (result, after) = match &self.response {
             Some(response) => (response.status.as_str(), response.after_seconds.get()),
@@ -206,7 +198,7 @@ impl Prediction {
             }
             None => (result, 0),
         };
-        let recorded = asked_at(elapsed + u64::from(after))?;
+        let recorded = clock.at(elapsed + u64::from(after))?;
         let time = |at: DateTime<_>| at.to_rfc3339_opts(SecondsFormat::Secs, true);
         let mut value = accepted;
         value["resultId"] = json!(format!("{turn:08}-0002-4000-8000-{number:012}"));
@@ -238,7 +230,7 @@ impl Prediction {
         fixture: &Value,
         installed: &InstalledOffer,
         request: &Value,
-        elapsed: u64,
+        (clock, elapsed): (&Clock, u64),
     ) -> Result<(Self, u64)> {
         let decides = installed
             .ask()
@@ -281,7 +273,7 @@ impl Prediction {
                 .as_str()
                 .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
                 .ok_or_else(invalid)?;
-            let after = (recorded - asked_at(elapsed)?).num_seconds();
+            let after = (recorded.to_utc() - clock.at(elapsed)?).num_seconds();
             let after_u64 = u64::try_from(after).map_err(|_| invalid())?;
             decision_elapsed = elapsed + after_u64;
             if after != 0 || overtaken {
@@ -289,7 +281,7 @@ impl Prediction {
                     status: LocalId::new(result).map_err(|_| invalid())?,
                     after_seconds: u32::try_from(after)
                         .ok()
-                        .and_then(|after| Timeout::new(after).ok())
+                        .and_then(|after| Elapsed::new(after).ok())
                         .ok_or_else(invalid)?,
                 });
             }

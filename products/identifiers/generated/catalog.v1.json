@@ -7734,11 +7734,11 @@
       "description": "Registry Coordinator installed release dependencies JSON Schema.",
       "source": {
         "path": "crates/registry-coordinator/src/authoring/procedure/packs/installed.rs",
-        "sha256": "b2ee5068e19bf2c6c54f4c6b1ade31c395aa9c60be973f236f859bf40c16e45a"
+        "sha256": "03452a4b280043bc6f81ab0a95d5106d8b21dff3d852354de22f4c96043eb55e"
       },
       "artifact": {
         "path": "products/coordinator/generated/authoring/dependencies.schema.json",
-        "sha256": "8558c4f9cf8286f2af0f6777b0cd22a0d662fd1cadbf177af7c2b891b5ed2ff0",
+        "sha256": "13e9149c92c8456294cb9ce131edcb09b2c8e278fbfdcfde573d9a024c414f6e",
         "mediaType": "application/schema+json"
       }
     },
@@ -7752,7 +7752,7 @@
       "description": "Registry Coordinator deterministic fixture authoring JSON Schema.",
       "source": {
         "path": "crates/registry-coordinator/src/scenarios.rs",
-        "sha256": "21b1057e8081ba6639e91b62fd8636c9151b7eff6040050474ea7ab044b37ceb"
+        "sha256": "976d51f19baf977817f14d5bee5de88114cdac246a42b6fe7e18762476212202"
       },
       "artifact": {
         "path": "products/coordinator/generated/fixture/fixture.schema.json",
@@ -7770,7 +7770,7 @@
       "description": "Registry Coordinator release manifest JSON Schema.",
       "source": {
         "path": "crates/registry-coordinator/src/authoring/procedure/packs/installed.rs",
-        "sha256": "b2ee5068e19bf2c6c54f4c6b1ade31c395aa9c60be973f236f859bf40c16e45a"
+        "sha256": "03452a4b280043bc6f81ab0a95d5106d8b21dff3d852354de22f4c96043eb55e"
       },
       "artifact": {
         "path": "products/coordinator/generated/authoring/pack.schema.json",

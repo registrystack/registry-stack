@@ -3828,14 +3828,10 @@ fn timezone_finding(flow: &Workflow) -> Option<CoordinatorError> {
             "No limit of this workflow counts calendar dates, so nothing uses the time zone.",
             "Remove timezone, or write a limit in calendarDays, months or years.",
         ),
-        Some(name)
-            if registry_platform_calendar::local_date(DateTime::UNIX_EPOCH, name).is_err() =>
-        {
-            (
-                "The time zone is not an IANA time zone name.",
-                "Write a name such as Africa/Dakar, Asia/Colombo or UTC.",
-            )
-        }
+        Some(name) if !is_timezone(name) => (
+            "The time zone is not an IANA time zone name.",
+            "Write a name such as Africa/Dakar, Asia/Colombo or UTC.",
+        ),
         _ => return None,
     };
     Some(authored(
@@ -4837,7 +4833,7 @@ pub(crate) fn authored(
 #[cfg(test)]
 mod draft_projection;
 mod time_limit;
-pub(crate) use time_limit::TimeLimit;
+pub(crate) use time_limit::{is_timezone, TimeLimit};
 pub use time_limit::{
     CalendarAmount, RunAnchor, RunAnchorType, RunLimit, WaitAnchor, WaitAnchorType, WaitLimit,
 };

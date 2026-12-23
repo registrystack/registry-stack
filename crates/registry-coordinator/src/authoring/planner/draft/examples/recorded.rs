@@ -2,8 +2,8 @@
 //! A predicted record. The owner names the record to read and the facts it
 //! holds. The simulator still checks that the reply is the requested record.
 use super::{
-    asked::asked_at, fields, insert, invalid, lines, verify, Prediction, RevisionSample,
-    RevisionStatus, Timeout, Values, CORRECTION_OVERDUE_EXIT, DEADLINE_RESULT,
+    fields, insert, invalid, lines, verify, Clock, Prediction, RevisionSample, RevisionStatus,
+    Timeout, Values, CORRECTION_OVERDUE_EXIT, DEADLINE_RESULT,
 };
 use crate::{
     authoring::planner::{
@@ -95,7 +95,7 @@ impl Prediction {
         installed: &InstalledOffer,
         read: &RecordRead,
         rev_sample: &RevisionSample,
-        decision_elapsed: u64,
+        (clock, decision_elapsed): (&Clock, u64),
     ) -> Result<(Value, String)> {
         self.one_of(
             &[NEXT_EXIT, CORRECTION_OVERDUE_EXIT, DEADLINE_RESULT],
@@ -111,7 +111,7 @@ impl Prediction {
         let rev_cfg = read.revision.as_ref().ok_or_else(invalid)?;
         let mut reply = self.build_record(installed, read, Some(rev_sample))?;
         let format_time = |seconds: u64| -> Result<String> {
-            let instant = asked_at(seconds)?;
+            let instant = clock.at(seconds)?;
             Ok(instant.to_rfc3339_opts(SecondsFormat::Secs, true))
         };
         let status_path = format!("{DOMAIN_DATA}{}", rev_cfg.status_field.0);
@@ -200,7 +200,7 @@ impl Prediction {
         installed: &InstalledOffer,
         read: &RecordRead,
         request: &Value,
-        decision_elapsed: u64,
+        (clock, decision_elapsed): (&Clock, u64),
     ) -> Result<(Self, Option<u64>)> {
         let entry = &fixture["replies"][id.as_str()][visit];
         let reply = &entry["value"];
@@ -232,13 +232,13 @@ impl Prediction {
             return Ok((predicted, None));
         }
         let rev_cfg = read.revision.as_ref().ok_or_else(invalid)?;
-        let base = asked_at(decision_elapsed)?;
+        let base = clock.at(decision_elapsed)?;
         let parse_offset = |raw: &Value| -> Result<Timeout> {
             let instant = raw
                 .as_str()
                 .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
                 .ok_or_else(invalid)?;
-            let seconds = (instant - base).num_seconds();
+            let seconds = (instant.to_utc() - base).num_seconds();
             u32::try_from(seconds)
                 .ok()
                 .and_then(|s| Timeout::new(s).ok())
@@ -284,7 +284,7 @@ impl Prediction {
             lost_reply: false,
             revision: Some(revision.clone()),
         };
-        predicted.revision_reply(installed, read, &revision, decision_elapsed)?;
+        predicted.revision_reply(installed, read, &revision, (clock, decision_elapsed))?;
         Ok((
             predicted,
             Some(decision_elapsed + u64::from(observed_after.get())),

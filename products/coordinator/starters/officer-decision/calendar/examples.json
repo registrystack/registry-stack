@@ -1,0 +1,283 @@
+{
+  "project": {
+    "id": "permit-review",
+    "label": "Decide on the application"
+  },
+  "examples": [
+    {
+      "id": "approved",
+      "start": {
+        "activity": "street-market",
+        "location": "harbour-square",
+        "application": "application-21",
+        "version": "3",
+        "contentDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000001"
+      },
+      "events": {
+        "permits.submitted": {
+          "/subject/recordReference": "application-21",
+          "/data/version": "3",
+          "/data/contentDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000001",
+          "/data/activity": "street-market",
+          "/data/location": "harbour-square"
+        }
+      },
+      "reads": [
+        {
+          "id": "work-1",
+          "query": {
+            "activity": "street-market",
+            "location": "harbour-square"
+          },
+          "result": "approved"
+        },
+        {
+          "id": "work-2",
+          "query": {
+            "application": "application-21"
+          },
+          "result": "paid"
+        }
+      ],
+      "ending": "end-1",
+      "office": "central"
+    },
+    {
+      "id": "unpaid",
+      "start": {
+        "activity": "street-market",
+        "location": "harbour-square",
+        "application": "application-21",
+        "version": "3",
+        "contentDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000001"
+      },
+      "events": {
+        "permits.submitted": {
+          "/subject/recordReference": "application-21",
+          "/data/version": "3",
+          "/data/contentDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000001",
+          "/data/activity": "street-market",
+          "/data/location": "harbour-square"
+        }
+      },
+      "reads": [
+        {
+          "id": "work-1",
+          "query": {
+            "activity": "street-market",
+            "location": "harbour-square"
+          },
+          "result": "approved"
+        },
+        {
+          "id": "work-2",
+          "query": {
+            "application": "application-21"
+          },
+          "result": "unpaid"
+        }
+      ],
+      "ending": "end-2",
+      "office": "intake"
+    },
+    {
+      "id": "rejected",
+      "start": {
+        "activity": "street-market",
+        "location": "harbour-square",
+        "application": "application-21",
+        "version": "3",
+        "contentDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000001"
+      },
+      "events": {
+        "permits.submitted": {
+          "/subject/recordReference": "application-21",
+          "/data/version": "3",
+          "/data/contentDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000001",
+          "/data/activity": "street-market",
+          "/data/location": "harbour-square"
+        }
+      },
+      "reads": [
+        {
+          "id": "work-1",
+          "query": {
+            "activity": "street-market",
+            "location": "harbour-square"
+          },
+          "result": "rejected"
+        }
+      ],
+      "ending": "end-3",
+      "office": "central"
+    },
+    {
+      "id": "changes",
+      "start": {
+        "activity": "street-market",
+        "location": "harbour-square",
+        "application": "application-21",
+        "version": "3",
+        "contentDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000001"
+      },
+      "events": {
+        "permits.submitted": {
+          "/subject/recordReference": "application-21",
+          "/data/version": "3",
+          "/data/contentDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000001",
+          "/data/activity": "street-market",
+          "/data/location": "harbour-square"
+        }
+      },
+      "reads": [
+        {
+          "id": "work-1",
+          "query": {
+            "activity": "street-market",
+            "location": "harbour-square"
+          },
+          "result": "changes-requested"
+        }
+      ],
+      "ending": "end-4",
+      "office": "intake"
+    },
+    {
+      "id": "cancelled",
+      "start": {
+        "activity": "street-market",
+        "location": "harbour-square",
+        "application": "application-21",
+        "version": "3",
+        "contentDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000001"
+      },
+      "events": {
+        "permits.submitted": {
+          "/subject/recordReference": "application-21",
+          "/data/version": "3",
+          "/data/contentDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000001",
+          "/data/activity": "street-market",
+          "/data/location": "harbour-square"
+        }
+      },
+      "reads": [
+        {
+          "id": "work-1",
+          "query": {
+            "activity": "street-market",
+            "location": "harbour-square"
+          },
+          "result": "cancelled"
+        }
+      ],
+      "ending": "end-5",
+      "office": "intake"
+    },
+    {
+      "id": "superseded",
+      "start": {
+        "activity": "street-market",
+        "location": "harbour-square",
+        "application": "application-21",
+        "version": "3",
+        "contentDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000001"
+      },
+      "events": {
+        "permits.submitted": {
+          "/subject/recordReference": "application-21",
+          "/data/version": "3",
+          "/data/contentDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000001",
+          "/data/activity": "street-market",
+          "/data/location": "harbour-square"
+        }
+      },
+      "reads": [
+        {
+          "id": "work-1",
+          "query": {
+            "activity": "street-market",
+            "location": "harbour-square"
+          },
+          "result": "superseded"
+        }
+      ],
+      "ending": "end-6",
+      "office": "intake"
+    },
+    {
+      "id": "end-of-february",
+      "startedAt": "2027-01-31T09:00:00Z",
+      "start": {
+        "activity": "street-market",
+        "location": "harbour-square",
+        "application": "application-21",
+        "version": "3",
+        "contentDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000001"
+      },
+      "events": {
+        "permits.submitted": {
+          "/subject/recordReference": "application-21",
+          "/data/version": "3",
+          "/data/contentDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000001",
+          "/data/activity": "street-market",
+          "/data/location": "harbour-square"
+        }
+      },
+      "reads": [
+        {
+          "id": "work-1",
+          "query": {
+            "activity": "street-market",
+            "location": "harbour-square"
+          },
+          "result": "pending-at-limit"
+        }
+      ],
+      "ending": "end-7",
+      "office": "coastal"
+    },
+    {
+      "id": "summer-time",
+      "startedAt": "2027-02-28T09:00:00Z",
+      "start": {
+        "activity": "street-market",
+        "location": "harbour-square",
+        "application": "application-21",
+        "version": "3",
+        "contentDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000001"
+      },
+      "events": {
+        "permits.submitted": {
+          "/subject/recordReference": "application-21",
+          "/data/version": "3",
+          "/data/contentDigest": "sha256:0000000000000000000000000000000000000000000000000000000000000001",
+          "/data/activity": "street-market",
+          "/data/location": "harbour-square"
+        }
+      },
+      "reads": [
+        {
+          "id": "work-1",
+          "query": {
+            "activity": "street-market",
+            "location": "harbour-square"
+          },
+          "result": "approved",
+          "response": {
+            "status": "approved",
+            "afterSeconds": 2465940
+          }
+        },
+        {
+          "id": "work-2",
+          "query": {
+            "application": "application-21"
+          },
+          "result": "paid"
+        }
+      ],
+      "ending": "end-1",
+      "office": "central"
+    }
+  ]
+}

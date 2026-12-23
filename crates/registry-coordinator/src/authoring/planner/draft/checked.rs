@@ -243,6 +243,9 @@ fn recover(workflow: &Value, bpmn: &str, origin: &Authoring) -> Result<Choices> 
     for (id, entry) in &origin.placements {
         selected[id.as_str()] = json!(entry);
         selected[id.as_str()]["type"] = json!("call");
+        if let Some(limit) = workflow["bindings"][format!("wait-{id}")].get("limit") {
+            selected[id.as_str()]["limit"] = limit.clone();
+        }
     }
     for (id, binding) in bindings {
         if binding["type"] == "finish" {
@@ -254,6 +257,8 @@ fn recover(workflow: &Value, bpmn: &str, origin: &Authoring) -> Result<Choices> 
         "processId",
         "procedure",
         "deadlineSeconds",
+        "limit",
+        "timezone",
         "deadlineFollowUp",
         "outcomes",
         "workLists",

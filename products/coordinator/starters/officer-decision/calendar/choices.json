@@ -1,0 +1,117 @@
+{
+  "start": "permits.submitted",
+  "limit": {
+    "after": {
+      "months": 2
+    },
+    "anchor": {
+      "type": "case-started"
+    }
+  },
+  "deadlineFollowUp": {
+    "office": "intake",
+    "work": "Review the unfinished application."
+  },
+  "placements": [
+    {
+      "id": "work-1",
+      "offer": "permits.decision",
+      "from": "start",
+      "exit": "next",
+      "office": "central",
+      "limit": {
+        "after": {
+          "months": 1
+        },
+        "anchor": {
+          "type": "wait-opened"
+        }
+      }
+    },
+    {
+      "id": "work-2",
+      "offer": "permits.fee",
+      "from": "work-1",
+      "exit": "approved"
+    }
+  ],
+  "endings": [
+    {
+      "id": "end-1",
+      "from": "work-2",
+      "exit": "paid",
+      "label": "Ready to issue",
+      "meaning": "granted",
+      "followUp": {
+        "office": "central",
+        "work": "Issue the permit."
+      }
+    },
+    {
+      "id": "end-2",
+      "from": "work-2",
+      "exit": "unpaid",
+      "label": "Fee outstanding",
+      "meaning": "other",
+      "followUp": {
+        "office": "intake",
+        "work": "Ask for the fee."
+      }
+    },
+    {
+      "id": "end-3",
+      "from": "work-1",
+      "exit": "rejected",
+      "label": "Refused",
+      "meaning": "refused",
+      "followUp": {
+        "office": "central",
+        "work": "Send the refusal."
+      }
+    },
+    {
+      "id": "end-4",
+      "from": "work-1",
+      "exit": "changes-requested",
+      "label": "Corrections requested",
+      "meaning": "other",
+      "followUp": {
+        "office": "intake",
+        "work": "Ask for a corrected application."
+      }
+    },
+    {
+      "id": "end-5",
+      "from": "work-1",
+      "exit": "cancelled",
+      "label": "Request cancelled",
+      "meaning": "closed-without-decision",
+      "followUp": {
+        "office": "intake",
+        "work": "Find out why the request was cancelled."
+      }
+    },
+    {
+      "id": "end-6",
+      "from": "work-1",
+      "exit": "superseded",
+      "label": "Newer version submitted",
+      "meaning": "closed-without-decision",
+      "followUp": {
+        "office": "intake",
+        "work": "Check the newer version."
+      }
+    },
+    {
+      "id": "end-7",
+      "from": "work-1",
+      "exit": "pending-at-limit",
+      "label": "No decision in time",
+      "meaning": "closed-without-decision",
+      "followUp": {
+        "office": "coastal",
+        "work": "Follow up the open decision."
+      }
+    }
+  ]
+}

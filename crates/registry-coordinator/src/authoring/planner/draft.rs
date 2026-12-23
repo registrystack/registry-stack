@@ -24,7 +24,10 @@ use super::{
     valid_line, Fact, InstalledOffer, Mode, Start, PENDING_EXIT,
 };
 use crate::{
-    definition::{Confirmation, Meaning},
+    definition::{
+        CalendarAmount, Confirmation, Meaning, RunAnchorType, RunLimit, TimeLimit, WaitAnchorType,
+        WaitLimit,
+    },
     CoordinatorError, Result,
 };
 use cautions::Suggestion;
@@ -68,12 +71,73 @@ struct Choices {
     examples: Vec<examples::Example>,
     #[serde(rename = "limitSeconds", skip_serializing_if = "Option::is_none")]
     limit_seconds: Option<Timeout>,
+    /// The time for the whole procedure in calendar dates, instead of seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    limit: Option<RunLimit>,
+    /// Where a calendar limit ends its last day. The owner never sets it: it
+    /// is the one of the installation, or of the version that was saved.
+    #[serde(skip)]
+    timezone: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     endings: Vec<Ending>,
     #[serde(rename = "deadlineFollowUp", skip_serializing_if = "Option::is_none")]
     deadline_follow_up: Option<Duty>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     joins: Vec<joins::Join>,
+}
+
+impl Choices {
+    /// The time for the whole procedure, once it is set in one form.
+    fn time_limit(&self) -> Option<TimeLimit> {
+        one_form(
+            self.limit_seconds.as_ref(),
+            self.limit.map(|limit| limit.after),
+        )
+    }
+
+    /// The time zone that the limits of this procedure need. Every limit is
+    /// in one form, and one in calendar dates has a time zone to end in.
+    fn check_limits(&self) -> Result<Option<&str>> {
+        if self.limit.is_some() && self.limit_seconds.is_some() {
+            return Err(misplaced(
+                "/limit",
+                "The whole procedure has two time limits.",
+                "Remove limitSeconds (the one in seconds), or limit (the one in days, months or years).",
+            ));
+        }
+        let mut dated = self.limit.map(|_| "/limit".to_owned());
+        for (index, placement) in self.placements.iter().enumerate() {
+            if placement.limit.is_none() {
+                continue;
+            }
+            let path = format!("/placements/{index}/limit");
+            if placement.wait_seconds.is_some() {
+                return Err(misplaced(
+                    path,
+                    format!("The wait of {} has two time limits.", placement.id),
+                    "Remove waitSeconds (the one in seconds), or limit (the one in days, months or years).",
+                ));
+            }
+            dated.get_or_insert(path);
+        }
+        match (dated, self.timezone.as_deref()) {
+            (None, _) => Ok(None),
+            (Some(_), Some(timezone)) => Ok(Some(timezone)),
+            (Some(path), None) => Err(misplaced(
+                path,
+                "A limit in days, months or years ends at midnight, and this project names no time zone.",
+                "Ask IT to add the time zone of the institution to dependencies.yaml, such as timezone: Africa/Dakar. Until then, give the limit in seconds.",
+            )),
+        }
+    }
+}
+
+fn one_form(seconds: Option<&Timeout>, amount: Option<CalendarAmount>) -> Option<TimeLimit> {
+    match (seconds, amount) {
+        (Some(seconds), None) => Some(TimeLimit::Seconds(seconds.get())),
+        (None, Some(amount)) => Some(TimeLimit::Calendar(amount)),
+        _ => None,
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -177,6 +241,9 @@ struct Placement {
     office: Option<LocalId>,
     #[serde(rename = "waitSeconds", skip_serializing_if = "Option::is_none")]
     wait_seconds: Option<Timeout>,
+    /// The time for an answer or a decision in calendar dates, instead of seconds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    limit: Option<WaitLimit>,
     /// Elapsed time from entering this decision wait. The notice comes from its office.
     #[serde(
         rename = "reminderAfterSeconds",
@@ -212,6 +279,14 @@ impl Placement {
     // of the provider's reply can change for an individual placement.
     fn selected(&self) -> &str {
         self.provider.as_deref().unwrap_or(&self.offer)
+    }
+
+    /// How long this activity waits, once it is set in one form.
+    fn wait(&self) -> Option<TimeLimit> {
+        one_form(
+            self.wait_seconds.as_ref(),
+            self.limit.map(|limit| limit.after),
+        )
     }
 }
 
@@ -343,6 +418,7 @@ fn decode_choices(doc: &Document, diagram: &str) -> Result<Choices> {
             _input: Option<super::AuthoredMapping>,
             sources: Option<Vec<SourceChoice>>,
             rule: Option<Vec<super::classification::Row>>,
+            limit: Option<WaitLimit>,
         },
         Finish {
             #[serde(rename = "outcome")]
@@ -364,6 +440,8 @@ fn decode_choices(doc: &Document, diagram: &str) -> Result<Choices> {
         _outcomes: BTreeMap<LocalId, super::super::Schema>,
         #[serde(rename = "deadlineSeconds")]
         limit_seconds: Option<Timeout>,
+        limit: Option<RunLimit>,
+        timezone: Option<String>,
         #[serde(rename = "deadlineFollowUp")]
         deadline_follow_up: Option<Duty>,
         #[serde(rename = "processId")]
@@ -401,6 +479,7 @@ fn decode_choices(doc: &Document, diagram: &str) -> Result<Choices> {
     )
     .map_err(|_| invalid())?;
     let mut waits = BTreeMap::new();
+    let mut dated = BTreeSet::new();
     let mut reminders = BTreeMap::new();
     let mut corrections = BTreeMap::new();
     for timer in xml
@@ -427,13 +506,28 @@ fn decode_choices(doc: &Document, diagram: &str) -> Result<Choices> {
             }
             continue;
         }
+        // The binding holds the length of a limit in calendar dates.
+        if timer
+            .descendants()
+            .any(|node| node.has_tag_name("timeDate") && node.text() == Some("limit"))
+        {
+            let id = timer
+                .attribute("attachedToRef")
+                .and_then(|id| id.strip_prefix("wait-"))
+                .ok_or_else(invalid)?;
+            if matches!(timer.attribute("cancelActivity"), Some("true") | None) && dated.insert(id)
+            {
+                continue;
+            }
+            return Err(invalid());
+        }
         let duration = timer
             .descendants()
             .find(|node| node.has_tag_name("timeDuration"))
             .and_then(|node| node.text())
             .and_then(seconds)
             .ok_or_else(|| {
-                refusal("Give each timer whole days, hours, minutes or seconds up to one year, such as P14D.")
+                refusal("Give each timer whole days, hours, minutes or seconds up to one year, such as P14D. Keep the word limit in the timer of a wait in calendar days, months or years.")
             })?;
         if let Some(id) = timer
             .attribute("attachedToRef")
@@ -531,8 +625,14 @@ fn decode_choices(doc: &Document, diagram: &str) -> Result<Choices> {
                 office,
                 sources,
                 rule,
+                limit,
                 ..
             } => placements.push(Placement {
+                limit: if limit.is_some() == dated.remove(id) {
+                    limit
+                } else {
+                    return Err(refusal("The timer of a wait and its limit in the bindings do not match. Restore the diagram, and change the limit in choices.json."));
+                },
                 label: None,
                 copied_from,
                 provider,
@@ -562,6 +662,7 @@ fn decode_choices(doc: &Document, diagram: &str) -> Result<Choices> {
     }
     if !workflow.bindings.is_empty()
         || !waits.is_empty()
+        || !dated.is_empty()
         || !reminders.is_empty()
         || !corrections.is_empty()
     {
@@ -571,6 +672,8 @@ fn decode_choices(doc: &Document, diagram: &str) -> Result<Choices> {
         start: workflow.start,
         examples: draft.examples,
         limit_seconds: workflow.limit_seconds,
+        limit: workflow.limit,
+        timezone: workflow.timezone,
         placements,
         endings,
         joins,
@@ -872,8 +975,14 @@ fn calculate(
     if let Some(limit) = &choices.limit_seconds {
         workflow["deadlineSeconds"] = json!(limit);
     }
+    if let Some(timezone) = choices.check_limits()? {
+        workflow["timezone"] = json!(timezone);
+    }
+    if let Some(limit) = &choices.limit {
+        workflow["limit"] = json!(limit);
+    }
     if let Some(duty) = &choices.deadline_follow_up {
-        if choices.start.is_none() || choices.limit_seconds.is_none() {
+        if choices.start.is_none() || choices.time_limit().is_none() {
             return Err(misplaced(
                 "/deadlineFollowUp",
                 "Work after the deadline needs a start and an overall limit.",
@@ -940,11 +1049,13 @@ fn calculate(
             provider,
             office,
             wait_seconds,
+            limit,
             reminder_after_seconds,
             correction_wait_seconds,
             sources,
             rule,
         } = placement;
+        let wait = placement.wait();
         let place = format!("/placements/{index}");
         if !valid_id(id, "work-") || workflow["bindings"].get(id).is_some() {
             return Err(misplaced(
@@ -986,6 +1097,13 @@ fn calculate(
                 ));
             }
         }
+        if limit.is_some() && installed.ask().is_none() {
+            return Err(misplaced(
+                format!("{place}/limit"),
+                format!("{who} cannot wait until a calendar date."),
+                "Remove limit (the time in days, months or years). Set it for the whole procedure, or on a question or a decision for an office. A report check takes waitSeconds (a time in seconds).",
+            ));
+        }
         if let Some(after) = reminder_after_seconds {
             if !installed
                 .ask()
@@ -1002,10 +1120,7 @@ fn calculate(
                     "Choose a decision office with a prepared reminder or remove the reminder.",
                 ));
             }
-            if wait_seconds
-                .as_ref()
-                .is_none_or(|wait| after.get() >= wait.get())
-            {
+            if wait.is_none_or(|wait| !TimeLimit::Seconds(after.get()).fits_in(wait)) {
                 return Err(CoordinatorError::new(
                     "procedure.draft",
                     "The reminder must come before the decision wait ends.",
@@ -1017,7 +1132,7 @@ fn calculate(
                 .suggest("Choose an earlier reminder, remove it, or keep a longer wait."));
             }
         }
-        if wait_seconds.is_some() {
+        if wait.is_some() {
             timers.insert(id.as_str());
         }
         let route = joins::Route {
@@ -1057,6 +1172,9 @@ fn calculate(
         let roles = installed.facts();
         let mut chosen = BTreeMap::new();
         workflow["bindings"][id] = json!({"type":"call", "offer":offer});
+        if let Some(limit) = limit {
+            workflow["bindings"][id]["limit"] = json!(limit);
+        }
         if let Some(origin) = copied_from {
             workflow["bindings"][id]["copiedFrom"] = json!(origin);
         }
@@ -1410,7 +1528,7 @@ fn calculate(
             .ask()
             .filter(|ask| {
                 ask.purpose == Purpose::Approval
-                    && wait_seconds.is_some()
+                    && wait.is_some()
                     && ask.results().any(|r| r == CHANGES_REQUESTED_EXIT)
             })
             .and_then(|ask| {
@@ -1857,6 +1975,8 @@ pub(super) fn render(
         .map(|files| resume(files, base, installation, offers))
         .transpose()?
         .unwrap_or(initial);
+    // A saved version keeps its time zone. The next one takes the installed one.
+    choices.timezone.clone_from(&installation.timezone);
     *titles = Titles::of(&choices, offers, installation);
     let destination = (mode == Mode::PlaceActivity)
         .then(|| share::destination(&project))
@@ -1967,6 +2087,11 @@ pub(super) fn render(
             }
         };
         for warning in diagnostics.diagnostics_mut() {
+            if warning.code == cautions::LONG_CASE {
+                if let Some(caution) = cautions::long_case(&choices) {
+                    *warning = caution;
+                }
+            }
             if warning.code == "coordinator.project.duplicate-step-label" {
                 warning.suggested_action = "Give the endings distinct names or review the labels in the installed service.".into();
             }
@@ -2023,6 +2148,7 @@ pub(super) fn render(
     }
     if mode == Mode::Plan {
         choices = located::read(located::CHOICES, &project.read_bytes(located::CHOICES)?)?;
+        choices.timezone.clone_from(&installation.timezone);
         *titles = Titles::of(&choices, offers, installation);
         joins::arrange(&mut choices)
             .map_err(|error| located::in_choices(&project, &choices, error))?;
@@ -2045,6 +2171,7 @@ pub(super) fn render(
     }
     for caution in cautions::check(&choices, offers, &preview.disposition_links)
         .into_iter()
+        .chain(cautions::long_case(&choices))
         .chain(preview.readings.iter().cloned())
     {
         diagnostics.push(caution);
@@ -2098,7 +2225,13 @@ pub(super) fn render(
                 .or_else(|| {
                     installed
                         .ask()
-                        .map(|_| json!({"minimumSeconds":1,"pendingExit":PENDING_EXIT}))
+                        .map(|_| {
+                            let mut wait = json!({"minimumSeconds":1,"pendingExit":PENDING_EXIT});
+                            if installation.timezone.is_some() {
+                                wait["calendar"] = json!({"anchor":WaitAnchorType::WaitOpened});
+                            }
+                            wait
+                        })
                 });
             let mut entry = json!({"id":id,"label":installed.work.label,"kind":installed.work.kind,
                 "exits":installed.exits,"exitLabels":located::exit_labels(installed),
@@ -2172,6 +2305,11 @@ pub(super) fn render(
         "offices":installation.offices(),"activities":activities,"points":preview.points,
         "suppliers":preview.suppliers,"maxPoints":preview.max_points,
         "files":preview.files,"diagnostics":diagnostics.to_json_value()});
+    if let Some(timezone) = &installation.timezone {
+        report["calendarLimits"] = json!({"timezone":timezone,
+            "anchor":RunAnchorType::CaseStarted,
+            "units":CalendarAmount::ranges()});
+    }
     if !choices.endings.is_empty() {
         let words = Meaning::ALL.map(|m| json!({"id":m,"label":m.words()}));
         report["meanings"] = json!(words);
