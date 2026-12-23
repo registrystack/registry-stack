@@ -34,6 +34,8 @@ pub struct CoordinatorError {
 pub(crate) enum RefusalDetail {
     Scope(DeclaredScope),
     Remedy(&'static str),
+    /// Members that a JSON report carries beside its diagnostics.
+    Members(serde_json::Value),
 }
 
 impl CoordinatorError {
@@ -118,6 +120,13 @@ impl CoordinatorError {
 
     pub(crate) fn with_remedy(mut self, remedy: Option<&'static str>) -> Self {
         self.refusal_detail = remedy.map(|remedy| Box::new(RefusalDetail::Remedy(remedy)));
+        self
+    }
+
+    /// Add an object whose members a JSON report carries beside its diagnostics.
+    #[must_use]
+    pub(crate) fn with_members(mut self, members: serde_json::Value) -> Self {
+        self.refusal_detail = Some(Box::new(RefusalDetail::Members(members)));
         self
     }
 

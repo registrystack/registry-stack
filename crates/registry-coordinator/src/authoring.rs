@@ -3,10 +3,12 @@
 
 mod activities;
 mod output;
-pub(crate) use output::save;
+pub(crate) use output::{is_project, save};
 pub(crate) mod planner;
+mod promotion;
 #[cfg(feature = "schema")]
 pub use planner::service_schema;
+pub(crate) use promotion::{interrupted, promote, Lock};
 mod procedure;
 #[cfg(feature = "schema")]
 pub use procedure::packs::{dependencies_schema, pack_schema};

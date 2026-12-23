@@ -39,12 +39,13 @@ impl Contract {
         installed: &InstalledOffer,
     ) -> Result<()> {
         let mut reply = read.reply(placement, installed)?;
+        let query = read.query()?;
         if !installed.correlates()
-            || read.echo.as_ref().is_some_and(|echo| echo != &read.query)
+            || read.echo.as_ref().is_some_and(|echo| echo != query)
             || self
                 .fields
                 .iter()
-                .any(|(parameter, schema)| !schema.is_valid(&json!(read.query[parameter])))
+                .any(|(parameter, schema)| !schema.is_valid(&json!(query[parameter])))
         {
             return Err(invalid());
         }
@@ -108,7 +109,7 @@ pub(in crate::authoring::planner::draft) fn check_shared_samples(
                     .flatten()
                     .find(|s| s.role == *role)
                     .ok_or_else(invalid)?;
-                let value = &read.query[parameter];
+                let value = &read.query()?[parameter];
                 if source.from == "start" {
                     if boundary
                         .insert((role, field), value)

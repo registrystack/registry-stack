@@ -4,7 +4,10 @@
 //! An order sends its declared fields. An accepted receipt proves only that the
 //! function returned a matching receipt for that exact request.
 use super::{
-    invalid, located::listed, restore::values, verify, wrong, Choices, Offers, Prediction, Values,
+    invalid,
+    located::{listed, member},
+    restore::values,
+    verify, wrong, Choices, Offers, Prediction, Values,
 };
 use crate::{
     authoring::planner::{
@@ -78,7 +81,7 @@ impl Prediction {
         let refusals = func.refusals();
         let results = [NEXT_EXIT, REFUSED_EXIT];
         self.one_of(&results[..1 + usize::from(!refusals.is_empty())], None)?;
-        verify(&self.query, &func.sent_fields(), "/query")?;
+        verify(self.query()?, &func.sent_fields(), "/query")?;
         if self.result.as_str() == NEXT_EXIT {
             self.only(&["lostReply"])?;
             self.supplies(Some(&func.receipt_fields()))?;
@@ -86,7 +89,7 @@ impl Prediction {
                 return Err(wrong(
                     "/output",
                     "The service could not return this receipt.",
-                    "Give each receipt field a value that its service.yaml allows.",
+                    "Give each field of the receipt a value that the service allows.",
                 ));
             }
             return Ok(());
@@ -102,7 +105,8 @@ impl Prediction {
                 "/refusalCode",
                 "The service declares no such refusal.",
                 format!(
-                    "Set refusalCode to one of {}.",
+                    "Set {} to one of {}.",
+                    member("refusalCode"),
                     listed(refusals.iter().map(|c| c.as_str()))
                 ),
             ));
@@ -114,7 +118,7 @@ impl Prediction {
     pub(super) fn called_fits(&self, func: &ServiceFunction) -> Result<()> {
         self.called_shape(func)?;
         if let Some(output) = &self.output {
-            returns(output, &self.query)?;
+            returns(output, self.query()?)?;
         }
         Ok(())
     }
@@ -128,11 +132,12 @@ impl Prediction {
         expected: &Values,
     ) -> Result<Value> {
         self.called_shape(func)?;
-        if &self.query != expected {
+        let query = self.query()?;
+        if query != expected {
             let (message, action) = if func.after().is_some() {
                 (
                     "The prepared function request differs from the expected posted disposition reference.",
-                    "Check the recordId and successor revision forwarded from the preceding disposition receipt.",
+                    "Check the record and its revision. Both come from the receipt of the step before.",
                 )
             } else {
                 (
@@ -140,7 +145,7 @@ impl Prediction {
                     "Check each predicted request field against the source chosen for this activity.",
                 )
             };
-            let fields = super::differing(&self.query, expected);
+            let fields = super::differing(query, expected);
             return Err(CoordinatorError::new(
                 "scenario.expectation",
                 format!("{message} They differ in {fields}."),
@@ -201,7 +206,7 @@ impl Prediction {
         let predicted = match value["status"].as_u64() {
             Some(200) => Self {
                 id,
-                query: expected.clone(),
+                query: Some(expected.clone()),
                 result: LocalId::new(NEXT_EXIT).map_err(|_| invalid())?,
                 output: Some({
                     let kept = func.receipt_fields();
@@ -225,7 +230,7 @@ impl Prediction {
                     .to_owned();
                 Self {
                     id,
-                    query: expected.clone(),
+                    query: Some(expected.clone()),
                     result: LocalId::new(REFUSED_EXIT).map_err(|_| invalid())?,
                     output: None,
                     refusal_code: Some(code),

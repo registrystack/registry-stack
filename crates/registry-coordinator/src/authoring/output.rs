@@ -34,12 +34,12 @@ pub(in crate::authoring) struct Output {
     pub existing: Existing,
 }
 
-const DIRECTORY: OFlags = OFlags::RDONLY
+pub(super) const DIRECTORY: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
     .union(OFlags::NOFOLLOW)
     .union(OFlags::CLOEXEC);
 
-fn failed(root: &Path, path: &str) -> CoordinatorError {
+pub(super) fn failed(root: &Path, path: &str) -> CoordinatorError {
     CoordinatorError::new(
         "coordinator.output.write",
         "The files could not be written. No file changed.",
@@ -54,9 +54,9 @@ const WORKING: &str = ".coordinatorctl-";
 
 /// The directories that a checked procedure fills alone. It cannot be opened
 /// again when one of them holds another file.
-const CHECKED: [&str; 2] = ["generated", "fixtures"];
+pub(super) const CHECKED: [&str; 2] = ["generated", "fixtures"];
 
-fn names(directory: &OwnedFd) -> rustix::io::Result<Vec<String>> {
+pub(super) fn names(directory: &OwnedFd) -> rustix::io::Result<Vec<String>> {
     let mut found = Vec::new();
     for entry in rustix::fs::Dir::read_from(directory)? {
         let name = entry?.file_name().to_string_lossy().into_owned();
@@ -257,6 +257,17 @@ fn draft_at(root: &Path) -> Option<std::path::PathBuf> {
     }
 }
 
+/// Whether this directory is the project itself, under any name.
+pub(crate) fn is_project(project: &Path, directory: &Path) -> bool {
+    // The directory above a plain name is the current one.
+    let directory = match directory {
+        path if path.as_os_str().is_empty() => Path::new("."),
+        path => path,
+    };
+    let project = project.canonicalize();
+    project.is_ok_and(|project| directory.canonicalize().is_ok_and(|path| path == project))
+}
+
 /// Write the `files` of a report, a map from relative path to text. A file with
 /// other content stays unless `force` is given. The project that the report is
 /// about keeps its own files: its draft belongs to the procedure in its root.
@@ -267,8 +278,7 @@ pub(crate) fn save(
     force: bool,
 ) -> Result<Vec<String>> {
     let checked = report["capability"] == "procedure-checked/v1";
-    let same = |project: std::path::PathBuf| root.canonicalize().is_ok_and(|root| root == project);
-    if project.canonicalize().is_ok_and(same) {
+    if is_project(project, root) {
         let action = if report["capability"] == "procedure-draft/v1" {
             "Write the draft to the directory named draft inside the project."
         } else {

@@ -14277,7 +14277,7 @@
             },
             {
               "display": "--output <DIR>",
-              "description": "Write the files that this step shows to DIR. DIR is created if it is missing. A file with other content is refused, and an error leaves every file as it was. Without this option the step is a preview.",
+              "description": "Write the files that this step shows to DIR. DIR is created if it is missing. A file with other content is refused, and an error leaves every file as it was. Without this option the step is a preview. With --promote, DIR can also be PROJECT itself: the new version then replaces the checked files and the draft. This needs --reviewed. To finish a save that was interrupted, run it again without --reviewed.",
               "always_required": false,
               "repeatable": false,
               "default_values": [],
@@ -14287,6 +14287,15 @@
             {
               "display": "--force",
               "description": "Replace files in DIR that have other content",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--reviewed <VALUE>",
+              "description": "Save the version that was reviewed into PROJECT itself. VALUE is `review` in the report of --promote. The save is refused if the draft or a checked file changed since. It keeps no copy of the version before.",
               "always_required": false,
               "repeatable": false,
               "default_values": [],
@@ -14353,6 +14362,14 @@
             {
               "kind": "requires-all",
               "when": "--force",
+              "arguments": [
+                "--output <DIR>",
+                "<--draft|--plan|--promote|--export-activity|--place-activity>"
+              ]
+            },
+            {
+              "kind": "requires-all",
+              "when": "--reviewed <VALUE>",
               "arguments": [
                 "--output <DIR>",
                 "<--draft|--plan|--promote|--export-activity|--place-activity>"
@@ -14500,6 +14517,14 @@
               "arguments": [
                 "--export-activity",
                 "--start <ALIAS.START>"
+              ]
+            },
+            {
+              "kind": "mutually-exclusive",
+              "when": null,
+              "arguments": [
+                "--force",
+                "--reviewed <VALUE>"
               ]
             },
             {

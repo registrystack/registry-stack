@@ -128,7 +128,7 @@ fn base_example(id: &str, reads: Vec<Value>, ending: Option<&str>, office: &str)
     doc
 }
 
-fn correct_twice_example() -> Value {
+pub(super) fn correct_twice_example() -> Value {
     let mut rev2 = read_sample("2", DIGEST_2, "Revised copy v2", "Applicant A");
     rev2["revision"] = json!({"status": "submitted", "afterSeconds": DAY});
     let mut rev3 = read_sample("3", DIGEST_3, "Final copy v3", "Applicant A");

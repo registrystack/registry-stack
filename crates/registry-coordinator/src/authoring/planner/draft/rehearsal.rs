@@ -42,22 +42,23 @@ pub(super) struct Late {
     ends: u64,
 }
 
-/// An activity whose input roles have no source yet.
+/// An activity with input roles that have no source yet, or no chosen one.
 #[derive(serde::Serialize)]
 pub(super) struct Missing {
     id: String,
     roles: Vec<String>,
 }
 
-// Several listed suppliers already show the owner a choice. Name a role that
-// lists none, or just one that not every route settled on.
-fn missing_inputs(preview: &Preview) -> Vec<Missing> {
+// With `several`, name each role that lists several suppliers and still needs
+// a choice. Otherwise name a role that lists none, or just one that not every
+// route settled on.
+fn missing_inputs(preview: &Preview, several: bool) -> Vec<Missing> {
     let mut missing = Vec::<Missing>::new();
     for row in &preview.suppliers {
         let (Some(id), Some(role)) = (row["id"].as_str(), row["role"].as_str()) else {
             continue;
         };
-        if row["from"].as_array().is_some_and(|from| from.len() > 1) {
+        if row["from"].as_array().is_some_and(|from| from.len() > 1) != several {
             continue;
         }
         let mut sources = preview.resolved.get(id).into_iter().flatten();
@@ -77,7 +78,12 @@ fn missing_inputs(preview: &Preview) -> Vec<Missing> {
     missing
 }
 
-fn explain_missing(missing: &[Missing], choices: &Choices, offers: &Offers) -> CoordinatorError {
+fn explain_missing(
+    missing: &[Missing],
+    several: bool,
+    choices: &Choices,
+    offers: &Offers,
+) -> CoordinatorError {
     let steps = missing
         .iter()
         .map(|entry| {
@@ -100,10 +106,21 @@ fn explain_missing(missing: &[Missing], choices: &Choices, offers: &Offers) -> C
                 .collect::<Vec<_>>()
                 .join(" and ");
             let step = named(&entry.id, choices, offers);
-            format!("{step} needs {roles}")
+            if several {
+                format!("{step} can take {roles} from more than one earlier activity")
+            } else {
+                format!("{step} needs {roles}")
+            }
         })
         .collect::<Vec<_>>()
         .join(". ");
+    if several {
+        return CoordinatorError::new(
+            "procedure.draft",
+            format!("{steps}. Choose a source for every input before you try a case."),
+        )
+        .suggest("For each input, set sources (the earlier activity that supplies it).");
+    }
     CoordinatorError::new(
         "procedure.draft",
         format!("{steps}. Every route to an activity must supply its information from one chosen source."),
@@ -227,7 +244,7 @@ pub(super) fn blockers<'a>(
     if minimum_examples(choices, offers, points) > MAX_FIXTURES_PER_PROJECT {
         found.push((Blocker::ExampleLimit, None));
     }
-    let missing = missing_inputs(preview);
+    let missing = missing_inputs(preview, false);
     if !missing.is_empty() {
         found.push((Blocker::MissingInput(missing), None));
     }
@@ -400,7 +417,7 @@ impl<'a> Problem<'a> {
 }
 
 /// What still has to be chosen before the choices describe a whole procedure.
-fn unfinished<'a>(choices: &'a Choices, offers: &'a Offers) -> Vec<Problem<'a>> {
+fn unfinished<'a>(choices: &'a Choices, offers: &'a Offers, preview: &Preview) -> Vec<Problem<'a>> {
     let mut found = Vec::new();
     if choices.start.is_none() {
         found.push(Problem::new(
@@ -465,7 +482,39 @@ fn unfinished<'a>(choices: &'a Choices, offers: &'a Offers) -> Vec<Problem<'a>> 
             ),
         ));
     }
+    let open = missing_inputs(preview, true);
+    found.extend(unsupplied(
+        json!("source-choice"),
+        &open,
+        true,
+        choices,
+        offers,
+    ));
     found
+}
+
+/// One problem for each activity that lacks information or a chosen source.
+fn unsupplied<'a>(
+    reason: Value,
+    missing: &[Missing],
+    several: bool,
+    choices: &'a Choices,
+    offers: &Offers,
+) -> Vec<Problem<'a>> {
+    let problem = |entry: &Missing| {
+        let index = position(choices, &entry.id);
+        let step = index.map(|index| choices.placements[index].id.as_str());
+        let one = std::slice::from_ref(entry);
+        let mut error = explain_missing(one, several, choices, offers);
+        if let Some(index) = index {
+            error = error.at(super::located::CHOICES, format!("/placements/{index}"));
+        }
+        Problem {
+            roles: entry.roles.clone(),
+            ..Problem::new(&reason, step, error)
+        }
+    };
+    missing.iter().map(problem).collect()
 }
 
 /// Two endings that a reader cannot tell apart.
@@ -505,25 +554,13 @@ pub(super) fn problems<'a>(
             found.push(Problem::new(reason, step, error));
             continue;
         };
-        for entry in missing {
-            let one = std::slice::from_ref(entry);
-            let index = position(choices, &entry.id);
-            let step = index.map(|index| choices.placements[index].id.as_str());
-            let mut error = explain_missing(one, choices, offers);
-            if let Some(index) = index {
-                error = error.at(super::located::CHOICES, format!("/placements/{index}"));
-            }
-            found.push(Problem {
-                roles: entry.roles.clone(),
-                ..Problem::new(&reason, step, error)
-            });
-        }
+        found.extend(unsupplied(json!(reason), missing, false, choices, offers));
     }
     found.extend(same_endings(choices));
     if !guided && !choices.placements.is_empty() {
         found.push(Problem::new("event-fields", None, unguided()));
     }
-    found.extend(unfinished(choices, offers));
+    found.extend(unfinished(choices, offers, preview));
     found
 }
 
@@ -545,7 +582,7 @@ fn explain(
         .unwrap_or_default();
     let (message, action) = match reason {
         Blocker::MissingInput(missing) => {
-            return explain_missing(missing, choices, offers);
+            return explain_missing(missing, false, choices, offers);
         }
         Blocker::DeadlineConflict(Late { member, ends }) => {
             return misplaced(
@@ -607,6 +644,19 @@ pub(super) struct Candidate {
 }
 
 impl Candidate {
+    /// Where this fixture ends, whatever it expects.
+    pub fn ending(&self, fixture: &[u8]) -> Result<crate::scenarios::Ended> {
+        crate::scenarios::ending(
+            source(&self.workflow)?.as_bytes(),
+            crate::authoring::CandidateInputs {
+                bpmn: crate::authoring::CandidateBpmn::Draft(&self.bpmn),
+                transforms: Some(&self.functions),
+                contracts: &self.contracts,
+            },
+            fixture,
+        )
+    }
+
     pub fn try_fixture(
         &self,
         fixture: &[u8],
@@ -642,7 +692,7 @@ pub(super) fn prepare(
     if let Some((reason, step)) = blockers(choices, offers, &preview).first() {
         return Err(explain(reason, *step, choices, offers));
     }
-    if let Some(problem) = unfinished(choices, offers).into_iter().next() {
+    if let Some(problem) = unfinished(choices, offers, &preview).into_iter().next() {
         return Err(problem.error);
     }
     let id = choices.start.as_ref().ok_or_else(incomplete)?;

@@ -141,7 +141,7 @@ impl Prediction {
             .keys()
             .map(|name| name.0.as_str())
             .collect::<Vec<_>>();
-        verify(&self.query, &names, "/query")?;
+        verify(self.query()?, &names, "/query")?;
         let expose = installed.work.expose.as_ref();
         let names = expose
             .filter(|output| output.on_exit == self.result)
@@ -166,12 +166,13 @@ impl Prediction {
         let result = self.result.as_str();
         self.fits(installed, ask)?;
         let prepared = shown(request)?;
-        if prepared != self.query {
+        let query = self.query()?;
+        if &prepared != query {
             let what = match ask.purpose {
                 Purpose::Answer => "question",
                 Purpose::Approval => "request",
             };
-            let fields = super::differing(&self.query, &prepared);
+            let fields = super::differing(query, &prepared);
             return Err(CoordinatorError::new(
                 "scenario.expectation",
                 format!("The prepared {what} differs from the expected {what} in {fields}."),
@@ -311,7 +312,7 @@ impl Prediction {
         Ok((
             Self {
                 id,
-                query: shown(request)?,
+                query: Some(shown(request)?),
                 result: LocalId::new(result).map_err(|_| invalid())?,
                 output: supplied
                     .then(|| super::restore::values(&answer["result"]))

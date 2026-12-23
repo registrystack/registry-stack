@@ -33,6 +33,13 @@ pub(super) const REFERENCE_FIELDS: [&str; 2] = ["recordId", "revision"];
 /// The function's own reference for what it accepted.
 pub(super) const RECEIPT_ID: &str = "receiptId";
 
+/// The words for each field of a receipt, which no service names itself.
+pub(super) const RECEIPT_LABELS: [(&str, &str); 3] = [
+    (RECEIPT_ID, "Receipt number"),
+    ("recordId", "Record"),
+    ("revision", "Version of the record"),
+];
+
 /// One institutional service function. Its type names what allows the call.
 #[derive(Debug, Deserialize)]
 #[serde(

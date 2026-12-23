@@ -811,6 +811,7 @@ fn a_predicted_record_must_fit_the_facts_of_the_service() {
     let mut unpaid = example("unpaid", &[], "end-2");
     unpaid["reads"] = json!([read("work-1"), charged("unpaid"), read("work-4")]);
     try_example(root, &unpaid, true);
+    let service = read_yaml(&root.join("packs/permits/service.yaml"));
     // The decision uses the first read. Nothing uses the last one.
     for index in [0, 2] {
         for (field, value) in [
@@ -828,7 +829,9 @@ fn a_predicted_record_must_fit_the_facts_of_the_service() {
                 "{tried}"
             );
             assert_eq!(tried["diagnostics"][0]["source"]["line"], 1, "{tried}");
-            assert!(message(&tried).contains(field), "{tried}");
+            let facts = &service["types"]["submitted-application"]["properties"];
+            let label = facts[field]["title"].as_str().unwrap_or(field);
+            assert!(message(&tried).contains(label), "{tried}");
             assert!(!tried.to_string().contains(value), "{tried}");
             let promoted = promote(root, &[input], false);
             assert_eq!(

@@ -111,17 +111,47 @@ pub(super) fn exit_labels(offer: &InstalledOffer) -> BTreeMap<String, String> {
     let exits = offer.exits.iter().map(String::as_str).chain(overdue);
     exits
         .map(|exit| {
-            let label = words_for(exit, Some(offer)).map_or_else(
-                || {
-                    let mut words = exit.replace(['-', '_'], " ");
-                    words[..1].make_ascii_uppercase();
-                    words
-                },
-                str::to_owned,
-            );
+            let label = words_for(exit, Some(offer)).map_or_else(|| in_words(exit), str::to_owned);
             (exit.to_owned(), label)
         })
         .collect()
+}
+
+/// An identifier without a name of its own, written as words.
+fn in_words(id: &str) -> String {
+    let mut words = id.replace(['-', '_'], " ");
+    words[..1].make_ascii_uppercase();
+    words
+}
+
+/// The name of everything that the report can say an activity lacks: each
+/// role it needs, and the result that has to come before it.
+pub(super) fn needs(offer: &InstalledOffer, offers: &Offers) -> Result<BTreeMap<String, String>> {
+    let mut needs = BTreeMap::new();
+    for fact in offer.facts() {
+        let title = offer.contract(fact)?["title"].as_str();
+        let label = title.map_or_else(|| in_words(fact.1.as_str()), str::to_owned);
+        needs.insert(offer.fact_name(fact), label);
+    }
+    let earlier = |id: &str| offers.get(&format!("{}.{id}", offer.alias));
+    if let Some(disp) = offer.disposition() {
+        let (id, result) = (&disp.decision, disp.on_decision.as_str());
+        let decision = earlier(id.as_str());
+        let label = decision.map_or(id.as_str(), |offer| offer.work.label.as_str());
+        let words = words_for(result, decision).unwrap_or(result);
+        needs.insert(
+            format!("{id}.{result}"),
+            format!("The result \"{words}\" of \"{label}\""),
+        );
+    }
+    if let Some(after) = offer.after() {
+        let label = earlier(after.as_str()).map_or(after.as_str(), |o| o.work.label.as_str());
+        needs.insert(
+            format!("{after}.{NEXT_EXIT}"),
+            format!("\"{label}\" just before it"),
+        );
+    }
+    Ok(needs)
 }
 
 /// Whether an activity, or the start, has one result and so needs no name for it.
@@ -140,12 +170,35 @@ pub(super) fn result_of(exit: &str, from: &str, choices: &Choices, offers: &Offe
 
 /// Members of the choices that a text names. The words for the owner follow in
 /// parentheses, because they differ with the sentence.
-pub(super) const MEMBERS: [&str; 4] = [
+pub(super) const MEMBERS: [&str; 14] = [
+    "afterSeconds",
+    "comparisonReads",
+    "confirmation.receipt",
     "deadlineFollowUp",
     "followUp",
     "limitSeconds",
+    "lostReply",
+    "observations",
+    "observedAfterSeconds",
+    "output",
+    "pending",
+    "refusalCode",
+    "sources",
     "waitSeconds",
 ];
+
+/// A member of an example with its words, as a text names it.
+pub(super) fn member(name: &str) -> String {
+    let words = match name {
+        "lostReply" => "the reply that gets lost",
+        "observations" => "the codes that the service reports",
+        "output" => "the information that this step returns",
+        "pending" => "the number of reports before the final one",
+        "refusalCode" => "the reason for the refusal",
+        _ => return name.to_owned(),
+    };
+    format!("{name} ({words})")
+}
 
 /// The installed work of an activity in the choices.
 pub(super) fn offered<'a>(

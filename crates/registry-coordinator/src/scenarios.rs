@@ -1082,6 +1082,34 @@ pub(crate) fn rehearse(
     Ok(case)
 }
 
+/// Where one case of a draft ends, whatever it expects.
+pub(crate) struct Ended {
+    pub state: String,
+    pub outcome: Option<String>,
+    /// A result whose recorded time leads to another route than the case expects.
+    pub cause: Option<CoordinatorError>,
+}
+
+/// Play one case of a draft to its end. A case that cannot be played is refused.
+pub(crate) fn ending(
+    workflow_yaml: &[u8],
+    candidate: CandidateInputs<'_>,
+    fixture_yaml: &[u8],
+) -> Result<Ended> {
+    let fixture = candidate_fixture(SCENARIOS_FILE, fixture_yaml, &mut Report::default())?;
+    let (definition, _) = Definition::for_candidate(workflow_yaml, candidate)?;
+    let mut cause = None;
+    let (report, _) = match play(&definition, &fixture.scenario, &mut cause) {
+        Ok(ended) => ended,
+        Err(refused) => return Err(cause.unwrap_or(refused)),
+    };
+    Ok(Ended {
+        state: report.state,
+        outcome: report.outcome,
+        cause,
+    })
+}
+
 /// Check the exact executable source and all proposed fixtures as one project.
 /// No project directory or runtime configuration is consulted.
 pub(crate) fn check_promotion(
@@ -2757,13 +2785,26 @@ fn execute(definition: &Definition, scenario: &Scenario) -> Result<ScenarioRepor
     simulate(definition, scenario, &mut None)
 }
 
-/// Run one case to its end. `cause` keeps the first result whose recorded time
-/// leads to the other route of its wait than the case expects.
+/// Run one case to its end, and refuse a part of it that the run left unused.
+/// `cause` keeps the first result whose recorded time leads to the other route
+/// of its wait than the case expects.
 fn simulate(
     definition: &Definition,
     scenario: &Scenario,
     cause: &mut Option<CoordinatorError>,
 ) -> Result<ScenarioReport> {
+    match play(definition, scenario, cause)? {
+        (_, Some(unused)) => Err(unused),
+        (report, None) => Ok(report),
+    }
+}
+
+/// The finished run, and the first part of the case that it left unused.
+fn play(
+    definition: &Definition,
+    scenario: &Scenario,
+    cause: &mut Option<CoordinatorError>,
+) -> Result<(ScenarioReport, Option<CoordinatorError>)> {
     let input = scenario.start_input(definition)?;
     let call_steps = || {
         definition
@@ -4052,20 +4093,19 @@ fn simulate(
             | Wait::CancelAfterPending { .. }
                 if made == 0 =>
             {
-                return Err(unused_observation(&format!("/waits/{name}/responses"), 0));
+                let unused = unused_observation(&format!("/waits/{name}/responses"), 0);
+                return Ok((report, Some(unused)));
             }
             Wait::RepeatedObservations { visits } if made < visits.len() => {
-                return Err(unused_observation(
-                    &format!("/waits/{name}/visits/{made}"),
-                    0,
-                ));
+                let unused = unused_observation(&format!("/waits/{name}/visits/{made}"), 0);
+                return Ok((report, Some(unused)));
             }
             _ => {}
         }
     }
     for (kind, requests) in [("reads", reads), ("messages", messages)] {
         if let Some((index, request)) = requests.and_then(|mut list| list.next()) {
-            return Err(error(
+            let unused = error(
                 "scenario.expectation",
                 format!("/expect/{kind}/{index}"),
                 format!(
@@ -4073,10 +4113,11 @@ fn simulate(
                     request.step
                 ),
                 format!("Check the route and the number of expected {kind}."),
-            ));
+            );
+            return Ok((report, Some(unused)));
         }
     }
-    Ok(report)
+    Ok((report, None))
 }
 
 impl ScenarioReport {
