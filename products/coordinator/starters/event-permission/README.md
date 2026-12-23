@@ -79,6 +79,10 @@ you set.
 To close the case after a time instead, use `"whenLate":{"type":"close-case"}`
 with `waitSeconds`, and add an ending and an example for `pending-at-limit`.
 
+Known limit: `keep-waiting` needs `limitSeconds` for the whole procedure.
+`author` refuses it in a procedure with a calendar `limit`. Use `close-case`
+there, with its own `limit` or `waitSeconds`.
+
 ## Rehearse and save a version
 
 An example says what each office is shown and what it answers.
