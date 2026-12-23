@@ -2,6 +2,8 @@
 
 //! Record-level canaries: get, list, lookup, count, read paths, statistics.
 
+use registry_breg::generated_ddl::PolicyRoleKind;
+
 use super::fixture::{
     Fixture, ABSENT_ID, EMERGENCY_REGISTRAR, NAME_USAGE_ID, PERSON_ID, PROTECTION_OFFICER,
     REGISTRAR, RESIDENCE_ID,
@@ -90,6 +92,14 @@ async fn visible_ids(fixture: &Fixture, record_type: &str, profile: &str) -> Vec
         )
         .await
         .expect("the runtime context installs");
+    transaction
+        .batch_execute(
+            &fixture
+                .database
+                .set_policy_role(PolicyRoleKind::Record, profile),
+        )
+        .await
+        .expect("the profile's policy role is granted to the runtime login");
     let rows = transaction
         .query(
             &format!("SELECT record_id::text FROM registry_data.{table} ORDER BY record_id"),

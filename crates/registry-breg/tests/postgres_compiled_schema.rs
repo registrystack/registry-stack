@@ -11,15 +11,16 @@ use std::time::Duration;
 use postgres_harness::TestDatabase;
 use registry_breg::compiler::{compile_project, compile_project_with_assets, CompileProfile};
 use registry_breg::contract::{parse_project_json, parse_project_yaml, ModuleAssetSource};
+use registry_breg::generated_ddl::PolicyRoleKind;
 use registry_breg::package::{
     change_set_to_applicable_migration_plan, compiled_registry_change_set,
     CompiledRegistryChangeClass, CompiledRegistryChangeCode,
 };
 use registry_breg::postgres::{
-    begin_record_transaction, catalog_drift_objects, initialize_registry_state_for_catalog_test,
-    install_compiled_schema, managed_schema_fingerprint, verify_catalog_identity_for_catalog,
-    ClaimContext, ExpectedManagedCatalog, RegistryLockKey, RegistryStateTestIdentity,
-    RowBoundaryContext,
+    begin_record_transaction_as_role_for_test, catalog_drift_objects,
+    initialize_registry_state_for_catalog_test, install_compiled_schema,
+    managed_schema_fingerprint, verify_catalog_identity_for_catalog, ClaimContext,
+    ExpectedManagedCatalog, RegistryLockKey, RegistryStateTestIdentity, RowBoundaryContext,
 };
 
 const RECORD_ALPHA: &str = "00000000-0000-0000-0000-000000000201";
@@ -167,7 +168,7 @@ async fn compiled_postgres_schema_enforces_context_rls_and_exact_catalog() {
     )
     .await;
 
-    let transaction = begin_record_transaction(
+    let transaction = begin_record_transaction_as_role_for_test(
         &mut client,
         lock_key,
         Duration::from_secs(1),
@@ -204,7 +205,7 @@ async fn compiled_postgres_schema_enforces_context_rls_and_exact_catalog() {
         .await
         .expect("WITH CHECK refusal transaction rolls back");
 
-    let transaction = begin_record_transaction(
+    let transaction = begin_record_transaction_as_role_for_test(
         &mut client,
         lock_key,
         Duration::from_secs(1),
@@ -228,7 +229,7 @@ async fn compiled_postgres_schema_enforces_context_rls_and_exact_catalog() {
     assert_eq!(updated, 1);
     transaction.commit().await.expect("update commits");
 
-    let transaction = begin_record_transaction(
+    let transaction = begin_record_transaction_as_role_for_test(
         &mut client,
         lock_key,
         Duration::from_secs(1),
@@ -254,7 +255,7 @@ async fn compiled_postgres_schema_enforces_context_rls_and_exact_catalog() {
         .expect("wrong-profile INSERT refusal rolls back");
 
     for denied in [&reviewer, &beta] {
-        let transaction = begin_record_transaction(
+        let transaction = begin_record_transaction_as_role_for_test(
             &mut client,
             lock_key,
             Duration::from_secs(1),
@@ -295,13 +296,15 @@ async fn compiled_postgres_schema_enforces_context_rls_and_exact_catalog() {
         "transaction-local generic context is clean after reuse"
     );
     client
-        .batch_execute(
+        .batch_execute(&format!(
             "BEGIN;
+             {};
              SELECT set_config('registry.principal', 'principal', true);
              SELECT set_config('registry.access_profile', 'writer', true);
              SELECT set_config('registry.purpose', 'operations', true);
-             SELECT set_config('registry.row_boundaries', '{malformed', true);",
-        )
+             SELECT set_config('registry.row_boundaries', '{{malformed', true);",
+            database.set_policy_role(PolicyRoleKind::Record, "writer")
+        ))
         .await
         .expect("malformed context can be seeded only by the database credential holder");
     assert!(client
@@ -521,9 +524,8 @@ async fn a_source_view_never_shows_a_predicate_a_record_that_row_security_hides(
                      END IF;
                      RETURN true;
                  END $$;
-             GRANT USAGE ON SCHEMA leak_probe TO {runtime};
-             GRANT EXECUTE ON FUNCTION leak_probe.observe(uuid, uuid[]) TO {runtime}",
-            runtime = quote_identifier(database.runtime_role.as_str())
+             GRANT USAGE ON SCHEMA leak_probe TO PUBLIC;
+             GRANT EXECUTE ON FUNCTION leak_probe.observe(uuid, uuid[]) TO PUBLIC"
         ))
         .await
         .expect("administrator installs the probe");
@@ -574,7 +576,7 @@ async fn a_source_view_never_shows_a_predicate_a_record_that_row_security_hides(
         "SELECT id::text FROM {view}
           WHERE leak_probe.observe(id, ARRAY[$1::text::uuid, $2::text::uuid])"
     );
-    let transaction = begin_record_transaction(
+    let transaction = begin_record_transaction_as_role_for_test(
         &mut client,
         lock_key,
         Duration::from_secs(1),
@@ -1304,7 +1306,7 @@ async fn install_derived_view_fixture() {
         .get_for_test()
         .await
         .expect("runtime connection is available");
-    let transaction = begin_record_transaction(
+    let transaction = begin_record_transaction_as_role_for_test(
         &mut client,
         lock_key,
         Duration::from_secs(1),
@@ -1326,7 +1328,7 @@ async fn install_derived_view_fixture() {
         .expect("matching derived seed row is accepted");
     transaction.commit().await.expect("seed commits");
 
-    let transaction = begin_record_transaction(
+    let transaction = begin_record_transaction_as_role_for_test(
         &mut client,
         lock_key,
         Duration::from_secs(1),
@@ -1391,7 +1393,7 @@ async fn install_derived_view_fixture() {
         .is_err());
     transaction.rollback().await.expect("proof rolls back");
 
-    let null_key_transaction = begin_record_transaction(
+    let null_key_transaction = begin_record_transaction_as_role_for_test(
         &mut client,
         lock_key,
         Duration::from_secs(1),
@@ -1432,7 +1434,7 @@ async fn install_derived_view_fixture() {
         .await
         .expect("null-key source row rolls back");
 
-    let duplicate_transaction = begin_record_transaction(
+    let duplicate_transaction = begin_record_transaction_as_role_for_test(
         &mut client,
         lock_key,
         Duration::from_secs(1),
@@ -1457,7 +1459,7 @@ async fn install_derived_view_fixture() {
         .await
         .expect("duplicate-key seed commits");
 
-    let duplicate_read = begin_record_transaction(
+    let duplicate_read = begin_record_transaction_as_role_for_test(
         &mut client,
         lock_key,
         Duration::from_secs(1),
@@ -1499,7 +1501,7 @@ async fn install_derived_view_fixture() {
         }],
     )
     .expect("denied derived claims match profile shape");
-    let denied_transaction = begin_record_transaction(
+    let denied_transaction = begin_record_transaction_as_role_for_test(
         &mut client,
         lock_key,
         Duration::from_secs(1),
@@ -1557,10 +1559,15 @@ async fn insert_row(
     let tenant = quote_identifier(&entity.fields["tenant"].physical_name);
     let region = quote_identifier(&entity.fields["region"].physical_name);
     let label = quote_identifier(&entity.fields["label"].physical_name);
-    let transaction =
-        begin_record_transaction(client, lock_key, Duration::from_secs(1), identity, context)
-            .await
-            .expect("complete context starts an insert transaction");
+    let transaction = begin_record_transaction_as_role_for_test(
+        client,
+        lock_key,
+        Duration::from_secs(1),
+        identity,
+        context,
+    )
+    .await
+    .expect("complete context starts an insert transaction");
     transaction
         .transaction_for_test()
         .execute(

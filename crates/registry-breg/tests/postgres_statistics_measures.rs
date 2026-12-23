@@ -29,9 +29,9 @@ use registry_breg::compiler::{compile_project, CompileProfile};
 use registry_breg::contract::parse_project_json;
 use registry_breg::cursor::CursorCodec;
 use registry_breg::postgres::{
-    begin_record_transaction, initialize_compiled_registry_state_for_test, install_compiled_schema,
-    ClaimContext, PostgresRecordReadService, PostgresStatisticsService, RegistryLockKey,
-    RegistryStateTestIdentity,
+    begin_record_transaction_as_role_for_test, initialize_compiled_registry_state_for_test,
+    install_compiled_schema, ClaimContext, PostgresRecordReadService, PostgresStatisticsService,
+    RegistryLockKey, RegistryStateTestIdentity,
 };
 use registry_platform_audit::AuditProfile;
 use serde_json::{json, Value};
@@ -768,7 +768,7 @@ async fn seed_records(
     )
     .expect("seed context is compiler-bound");
     let mut client = pool.get_for_test().await.expect("runtime connection opens");
-    let transaction = begin_record_transaction(
+    let transaction = begin_record_transaction_as_role_for_test(
         &mut client,
         lock_key,
         Duration::from_secs(2),

@@ -18,6 +18,7 @@ use registry_breg::api::{
 use registry_breg::audit::{principal_pseudonym, AUDIT_SCHEMA};
 use registry_breg::auth::{AuthorityClaimConfig, RegistryAuthenticator};
 use registry_breg::cursor::CursorCodec;
+use registry_breg::generated_ddl::PolicyRoleKind;
 use registry_breg::postgres::{
     initialize_compiled_registry_state_for_test, install_compiled_schema,
     managed_schema_fingerprint, ExpectedManagedCatalog, PostgresKernelError,
@@ -208,7 +209,7 @@ async fn mandate_check_refuses_a_person_token() {
 #[tokio::test]
 async fn mandate_check_never_sets_registry_principal_to_the_actor() {
     let fixture = Fixture::start().await;
-    let row = fixture.probe(PROFILE).await.unwrap();
+    let row = fixture.probe(PROFILE, PROFILE).await.unwrap().unwrap();
     assert_eq!(
         row.get::<_, Uuid>("record_id").to_string(),
         fixture.membership
@@ -220,9 +221,16 @@ async fn mandate_check_never_sets_registry_principal_to_the_actor() {
     );
 
     // The registrar can read the row independently but has no mandate grant.
-    assert!(fixture.probe("registrar").await.is_none());
+    // Its own policy role may not call the function, and the function answers
+    // nothing for it even under the role that may.
+    let refused = fixture.probe("registrar", "registrar").await.unwrap_err();
+    assert_eq!(
+        refused.code(),
+        Some(&tokio_postgres::error::SqlState::INSUFFICIENT_PRIVILEGE)
+    );
+    assert!(fixture.probe(PROFILE, "registrar").await.unwrap().is_none());
     fixture.revoke().await;
-    assert!(fixture.probe(PROFILE).await.is_none());
+    assert!(fixture.probe(PROFILE, PROFILE).await.unwrap().is_none());
     fixture.database.cleanup().await;
 }
 
@@ -411,7 +419,7 @@ async fn mandate_check_withholds_the_answer_when_the_audit_writer_fails() {
 #[tokio::test]
 async fn mandate_check_probe_refuses_an_expired_membership() {
     let fixture = Fixture::start_with_end(EXPIRED).await;
-    assert!(fixture.probe(PROFILE).await.is_none());
+    assert!(fixture.probe(PROFILE, PROFILE).await.unwrap().is_none());
     fixture.database.cleanup().await;
 }
 
@@ -519,7 +527,13 @@ impl Fixture {
             .id
     }
 
-    async fn probe(&self, profile: &str) -> Option<tokio_postgres::Row> {
+    /// The mandate function's answer for `profile`, called as the policy role
+    /// of `role_profile`.
+    async fn probe(
+        &self,
+        role_profile: &str,
+        profile: &str,
+    ) -> Result<Option<tokio_postgres::Row>, tokio_postgres::Error> {
         let pool = self.database.runtime_config.build_pool().unwrap();
         let mut client = pool.get_for_test().await.unwrap();
         let tx = client.transaction().await.unwrap();
@@ -529,13 +543,19 @@ impl Fixture {
         )
         .await
         .unwrap();
+        tx.batch_execute(
+            &self
+                .database
+                .set_policy_role(PolicyRoleKind::Record, role_profile),
+        )
+        .await
+        .unwrap();
         let row = tx
             .query_opt(
                 &format!("SELECT * FROM {}($1, $2)", self.probe_id()),
                 &[&GUARDIAN, &Uuid::parse_str(&self.party).unwrap()],
             )
-            .await
-            .unwrap();
+            .await?;
         // On this fresh connection even setting and clearing the principal
         // would leave an empty string in place of a missing setting.
         let unset: bool = tx
@@ -548,7 +568,7 @@ impl Fixture {
             .get(0);
         assert!(unset);
         tx.commit().await.unwrap();
-        row
+        Ok(row)
     }
 
     async fn revoke(&self) {

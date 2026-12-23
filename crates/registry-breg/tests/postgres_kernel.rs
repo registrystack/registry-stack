@@ -14,11 +14,12 @@ use postgres_harness::TestDatabase;
 use registry_breg::compiler::{compile_project, CompileProfile};
 use registry_breg::contract::parse_project_json;
 use registry_breg::postgres::{
-    begin_record_transaction, initialize_compiled_registry_state_for_test, install_compiled_schema,
-    test_activation_id, test_package_digest, verify_btree_gist,
-    verify_catalog_identity_for_catalog, verify_migration_role, ClaimContext,
-    DedicatedApplyConnection, ExpectedManagedCatalog, ExpectedRegistryIdentity,
-    PostgresKernelError, RegistryLockKey, RegistryStateTestIdentity, RowBoundaryContext,
+    begin_record_transaction, begin_record_transaction_as_role_for_test,
+    initialize_compiled_registry_state_for_test, install_compiled_schema, test_activation_id,
+    test_package_digest, verify_btree_gist, verify_catalog_identity_for_catalog,
+    verify_migration_role, ClaimContext, DedicatedApplyConnection, ExpectedManagedCatalog,
+    ExpectedRegistryIdentity, PostgresKernelError, RegistryLockKey, RegistryStateTestIdentity,
+    RowBoundaryContext,
 };
 
 const RECORD_ALPHA: &str = "00000000-0000-0000-0000-000000000001";
@@ -511,7 +512,7 @@ async fn real_postgres_kernel_proves_roles_rls_interlock_and_pool_isolation() {
         .get_for_test()
         .await
         .expect("same-size pool remains available");
-    let transaction = begin_record_transaction(
+    let transaction = begin_record_transaction_as_role_for_test(
         &mut client,
         lock_key,
         Duration::from_secs(1),

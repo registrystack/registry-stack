@@ -4891,6 +4891,12 @@ async fn every_membership_helper_restores_the_probe_marker_beside_the_steward_po
     )
     .await
     .unwrap();
+    tx.batch_execute(&fixture.database.set_policy_role(
+        registry_breg::generated_ddl::PolicyRoleKind::Record,
+        ORGANISATION_STEWARD,
+    ))
+    .await
+    .unwrap();
     for helper in &helpers {
         let answer: bool = if helper.starts_with("membership_parties_") {
             !tx.query(
@@ -5662,7 +5668,7 @@ async fn a_reference_grant_names_records_in_reach_and_reads_none() {
         Vec::new(),
     )
     .unwrap();
-    let transaction = registry_breg::postgres::begin_record_transaction(
+    let transaction = registry_breg::postgres::begin_record_transaction_as_role_for_test(
         &mut client,
         RegistryLockKey::derive(PACKAGE).unwrap(),
         Duration::from_secs(2),

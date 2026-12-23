@@ -21,9 +21,9 @@ use registry_breg::compiler::{compile_project_with_assets, CompileProfile};
 use registry_breg::contract::{parse_project_json, ModuleAssetSource};
 use registry_breg::cursor::CursorCodec;
 use registry_breg::postgres::{
-    begin_record_transaction, initialize_registry_state_for_catalog_test, install_compiled_schema,
-    ClaimContext, ExpectedManagedCatalog, PostgresRecordReadService, RegistryLockKey,
-    RegistryStateTestIdentity, RowBoundaryContext,
+    begin_record_transaction_as_role_for_test, initialize_registry_state_for_catalog_test,
+    install_compiled_schema, ClaimContext, ExpectedManagedCatalog, PostgresRecordReadService,
+    RegistryLockKey, RegistryStateTestIdentity, RowBoundaryContext,
 };
 use registry_platform_audit::AuditProfile;
 use serde_json::{json, Value};
@@ -95,7 +95,7 @@ async fn exercise_read_dependencies(case: &str, invalid_population: bool, active
             }],
         )
         .expect("seed uses the compiled tenant boundary");
-        let transaction = begin_record_transaction(
+        let transaction = begin_record_transaction_as_role_for_test(
             &mut client,
             lock_key,
             Duration::from_secs(2),

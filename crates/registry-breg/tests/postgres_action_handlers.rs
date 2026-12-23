@@ -905,8 +905,7 @@ async fn action_handlers_compute_refuse_retry_recover_and_preserve_compiled_auth
     database.admin.batch_execute(&format!(
         "CREATE SEQUENCE registry_internal.handler_retry_attempt;
          CREATE SEQUENCE registry_internal.handler_retry_identity MINVALUE 0;
-         GRANT USAGE, SELECT, UPDATE ON SEQUENCE registry_internal.handler_retry_attempt, registry_internal.handler_retry_identity TO {};
-         CREATE FUNCTION registry_internal.handler_retry_probe() RETURNS trigger LANGUAGE plpgsql AS $body$
+         CREATE FUNCTION registry_internal.handler_retry_probe() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $body$
          DECLARE attempt bigint; identity_digest bigint; BEGIN
            attempt := nextval('registry_internal.handler_retry_attempt');
            identity_digest := ('x' || substr(md5(NEW.record_id::text), 1, 15))::bit(60)::bigint;
@@ -919,7 +918,7 @@ async fn action_handlers_compute_refuse_retry_recover_and_preserve_compiled_auth
            END IF;
            RETURN NEW; END $body$;
          CREATE TRIGGER handler_retry_probe BEFORE INSERT ON registry_data.{} FOR EACH ROW EXECUTE FUNCTION registry_internal.handler_retry_probe()",
-        q(database.runtime_role.as_str()), q(&person.physical_table)
+        q(&person.physical_table)
     )).await.unwrap();
     reset_test_action_handler_invocation_count("register-person");
     let retried = call(simple, "handler-failure-retry", input("1123456789012")).await;

@@ -19,9 +19,9 @@ use registry_breg::mutation::{
     MutationPlan, MutationRequest, MutationTransaction, PatchOperation,
 };
 use registry_breg::postgres::{
-    begin_record_transaction, initialize_compiled_registry_state_for_test, install_compiled_schema,
-    ClaimContext, ExpectedRegistryIdentity, RegistryLockKey, RegistryStateTestIdentity,
-    RowBoundaryContext, RuntimePool,
+    begin_record_transaction_as_role_for_test, initialize_compiled_registry_state_for_test,
+    install_compiled_schema, ClaimContext, ExpectedRegistryIdentity, RegistryLockKey,
+    RegistryStateTestIdentity, RowBoundaryContext, RuntimePool,
 };
 use registry_platform_audit::AuditProfile;
 use serde_json::{Map, Value};
@@ -1441,7 +1441,7 @@ async fn assert_source_hidden_from_target_profile(
         .get_for_test()
         .await
         .expect("visibility client");
-    let transaction = begin_record_transaction(
+    let transaction = begin_record_transaction_as_role_for_test(
         &mut client,
         RegistryLockKey::derive(PACKAGE_ID).expect("registry lock key is bounded"),
         Duration::from_secs(5),

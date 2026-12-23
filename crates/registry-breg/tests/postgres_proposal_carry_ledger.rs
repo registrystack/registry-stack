@@ -506,26 +506,27 @@ async fn runtime_reads(
             .await
             .unwrap();
     }
+    let role_kind = if settings.contains(&("registry.principal", SYSTEM_PRINCIPAL)) {
+        registry_breg::generated_ddl::PolicyRoleKind::System
+    } else {
+        registry_breg::generated_ddl::PolicyRoleKind::Proposal
+    };
+    let profile = settings
+        .iter()
+        .find(|(name, _)| *name == "registry.access_profile")
+        .expect("every session names its access profile")
+        .1;
+    tx.batch_execute(&fixture.database.set_policy_role(role_kind, profile))
+        .await
+        .unwrap();
     if let Some(context) = context {
-        let role_kind = if context["actorKind"].as_str() == Some("system") {
-            registry_breg::generated_ddl::PolicyRoleKind::System
-        } else {
-            registry_breg::generated_ddl::PolicyRoleKind::Proposal
-        };
-        let profile = context["selectedAccessProfile"].as_str().unwrap_or("clerk");
-        let role = registry_breg::postgres::policy_role_name(
-            &fixture.database.runtime_role,
-            role_kind,
-            profile,
-        );
         let canonical = String::from_utf8(
             registry_platform_canonical_json::canonicalize_json(context).unwrap(),
         )
         .unwrap();
         tx.execute(
-            "SELECT set_config('registry.proposal_target_context',$1,true),
-                    pg_catalog.set_config('role',$2,true)",
-            &[&canonical, &role.as_str()],
+            "SELECT set_config('registry.proposal_target_context',$1,true)",
+            &[&canonical],
         )
         .await
         .unwrap();

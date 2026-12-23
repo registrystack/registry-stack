@@ -20,6 +20,7 @@ use registry_breg::api::{
 use registry_breg::auth::{AuthorityClaimConfig, RegistryAuthenticator};
 use registry_breg::cursor::CursorCodec;
 use registry_breg::data::{DataError, DataExportPlan};
+use registry_breg::generated_ddl::PolicyRoleKind;
 use registry_breg::postgres::{
     initialize_compiled_registry_state_for_test, install_compiled_schema, ClaimContext,
     PostgresRecordMutationService, PostgresRecordReadService, PostgresRevisionReadService,
@@ -123,6 +124,10 @@ async fn postgres_keeps_the_fixed_boundary_from_the_installed_package() {
     let pool = database.runtime_config.build_pool().unwrap();
     let mut client = pool.get_for_test().await.unwrap();
     let transaction = client.transaction().await.unwrap();
+    transaction
+        .batch_execute(&database.set_policy_role(PolicyRoleKind::Record, "reader"))
+        .await
+        .unwrap();
     let mut observed = Vec::new();
     for boundary in ["true", "false"] {
         let context =

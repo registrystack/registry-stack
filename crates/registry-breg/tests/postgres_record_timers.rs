@@ -25,6 +25,7 @@ use postgres_harness::TestDatabase;
 use registry_breg::compiler::{compile_project, CompileProfile};
 use registry_breg::contract::parse_project_json;
 use registry_breg::field_encryption::{FieldEncryptionProvider, FieldEncryptionService};
+use registry_breg::generated_ddl::PolicyRoleKind;
 use registry_breg::idempotency::PermittedResponseHeader;
 use registry_breg::mutation::{
     MutationBody, MutationFaultPoint, MutationPlan, MutationRequest, MutationTransaction,
@@ -556,6 +557,10 @@ async fn forged_system_context_without_a_live_claim_is_denied_by_rls() {
     let context = String::from_utf8(canonicalize_json(&context).unwrap()).unwrap();
     let transaction = client.transaction().await.unwrap();
     transaction
+        .batch_execute(&database.set_policy_role(PolicyRoleKind::System, "system-record-timer"))
+        .await
+        .unwrap();
+    transaction
         .execute(
             "SELECT set_config('registry.principal',$1,true),
                     set_config('registry.access_profile',$2,true),
@@ -971,6 +976,10 @@ async fn create_only_action_locks_its_exact_anchor_and_commits_once() {
     let mut forged_create_client = pool.get_for_test().await.expect("runtime connection");
     let forged_create = forged_create_client.transaction().await.unwrap();
     forged_create
+        .batch_execute(&database.set_policy_role(PolicyRoleKind::System, "system-record-timer"))
+        .await
+        .unwrap();
+    forged_create
         .execute(
             "SELECT set_config('registry.principal',$1,true),
                     set_config('registry.access_profile',$2,true),
@@ -1043,6 +1052,10 @@ async fn create_only_action_locks_its_exact_anchor_and_commits_once() {
     );
     let mut forged_select_client = pool.get_for_test().await.expect("runtime connection");
     let forged_select = forged_select_client.transaction().await.unwrap();
+    forged_select
+        .batch_execute(&database.set_policy_role(PolicyRoleKind::System, "system-record-timer"))
+        .await
+        .unwrap();
     forged_select
         .execute(
             "SELECT set_config('registry.principal',$1,true),
@@ -1472,6 +1485,14 @@ async fn timer_action_locks_a_declared_secondary_get_target() {
         .await
         .expect("runtime connection");
     let authority_transaction = authority_client.transaction().await.unwrap();
+    authority_transaction
+        .batch_execute(
+            &harness
+                .database
+                .set_policy_role(PolicyRoleKind::System, "system-record-timer"),
+        )
+        .await
+        .unwrap();
     authority_transaction
         .execute(
             "SELECT set_config('registry.principal',$1,true),
@@ -2096,6 +2117,14 @@ async fn existence_only_secondary_get_locks_only_the_bound_uuid() {
         .await
         .expect("runtime connection");
     let authority_transaction = authority_client.transaction().await.unwrap();
+    authority_transaction
+        .batch_execute(
+            &harness
+                .database
+                .set_policy_role(PolicyRoleKind::System, "system-record-timer"),
+        )
+        .await
+        .unwrap();
     authority_transaction
         .execute(
             "SELECT set_config('registry.principal',$1,true),
@@ -5922,9 +5951,9 @@ async fn stale_refresh_audit_refusal_precedes_the_protected_anchor_read() {
         .database
         .admin
         .batch_execute(&format!(
-            "REVOKE SELECT ON TABLE registry_data.\"{}\" FROM \"{}\"",
+            "REVOKE SELECT ON TABLE registry_data.\"{}\" FROM {}",
             entity.physical_table,
-            harness.database.runtime_role.as_str(),
+            harness.database.runtime_grantees().await,
         ))
         .await
         .expect("fixture denies the exact protected anchor read");
@@ -5956,9 +5985,9 @@ async fn stale_refresh_audit_refusal_precedes_the_protected_anchor_read() {
         .database
         .admin
         .batch_execute(&format!(
-            "GRANT SELECT ON TABLE registry_data.\"{}\" TO \"{}\"",
+            "GRANT SELECT ON TABLE registry_data.\"{}\" TO {}",
             entity.physical_table,
-            harness.database.runtime_role.as_str(),
+            harness.database.runtime_grantees().await,
         ))
         .await
         .expect("fixture restores the runtime table grant");
