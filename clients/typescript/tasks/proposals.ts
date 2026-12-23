@@ -69,7 +69,7 @@ export interface ServedApplication {
 export interface ServedApplicationStatus {
   automaticRetry?: { attempts: number; maximumAttempts: number; scheduled: boolean }
   mode: 'automatic' | 'manual'
-  reason?: 'package-changed' | 'dependency-outage' | 'evidence-not-accepted' | 'lease-expired' | 'application-refused' | 'attempts-exhausted' | 'identifier-exhausted'
+  reason?: 'package-changed' | 'dependency-outage' | 'evidence-not-accepted' | 'lease-expired' | 'application-refused' | 'target-outside-party' | 'transfer-refused' | 'attempts-exhausted' | 'identifier-exhausted'
   recovery?: 'retry' | 'rebase' | 'revise' | 'correct-input' | 'cancel'
   state: 'awaiting-review' | 'pending' | 'applying' | 'blocked' | 'applied' | 'cancelled' | 'rejected'
 }

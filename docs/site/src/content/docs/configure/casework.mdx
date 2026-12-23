@@ -698,8 +698,10 @@ it receives the reviewer's Casework bearer.
 All staffing routes enforce current Directory membership, absence cover, policy, and live source
 disclosure (opaque task IDs and cursors grant no access):
 
-- `GET /v1/review-tasks/next`: earliest due visible eligible task that is not
+- `GET /v1/review-tasks/next`: earliest due visible task that is not
   [blocked](../../operate/casework/#resolve-blocked-open-work) (ignores `sort`, `limit`, `cursor`).
+  A claim can still be refused, for example to the excluded initiator, to somebody who has already
+  decided on this stage, or to an absent person.
 - `GET /v1/review-tasks/holdings`: caller's claimed or assigned tasks.
 - `GET /v1/review-tasks`: filter by exact five-part `SubjectBinding` or visible reference (for
   BReg, `breg:{registry}:{action}:{proposal}:{version}`, not business numbers) and sort by due
