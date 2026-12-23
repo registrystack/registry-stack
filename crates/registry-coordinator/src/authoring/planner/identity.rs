@@ -43,6 +43,13 @@ pub(super) struct Record<'a> {
     pub reference: &'a str,
 }
 
+impl Record<'_> {
+    /// Whether both are records of one type in one source.
+    pub(super) fn is_like(&self, other: &Record) -> bool {
+        self.source == other.source && self.kind == other.kind
+    }
+}
+
 impl Identity {
     fn record<'a>(&'a self, id: &'a str, version: &'a str) -> Record<'a> {
         Record {

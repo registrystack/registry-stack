@@ -129,7 +129,9 @@
   and up to ten answers. Each answer, *could not do it* and a closed request
   take their own route. In `dependencies.yaml`, an office gains `connection`,
   `questions` and `facts`, and a start or record read in `service.yaml` gains
-  `subject`. A fact with `resultOf` shows the answer or the public reason of
+  `subject`. The question is about the record that the start names. When only a
+  record read names one, every case about that version gets the same answer, and
+  the report says so. A fact with `resultOf` shows the answer or the public reason of
   another office. The starter `event-permission` shows a complete procedure.
 - `whenLate` on such a step says what happens when the office is late.
   `keep-waiting` leaves the step open until the case ends and can `tell` one
