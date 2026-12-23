@@ -143,12 +143,14 @@ await yaml('breg/rehearsal/credentials.yaml', {
 // Identity generation reads service.yaml beside the deployment file, so the
 // deployment sits next to a link to the service's own file, never a copy.
 await copyFile(new URL('identity-deployment.yaml', here), join(root, 'identity/identity-deployment.yaml'))
+await chmod(join(root, 'identity/identity-deployment.yaml'), 0o600)
 await symlink(join(service, 'service.yaml'), join(root, 'identity/service.yaml'))
 
 // Session and the relays carry exactly the BReg, desk page and Casework first
 // hops. The desk runs in the function host's namespace with no product route. The intake backend runs in the machine clients' namespace, which
 // reaches only BReg and Coordinator.
 await copyFile(new URL('session.yaml', here), join(root, 'session.yaml'))
+await chmod(join(root, 'session.yaml'), 0o600)
 const edge = await read(new URL('edge.yaml', base))
 const upstreams = await read(new URL('upstreams.yaml', base))
 const functionRelay = await read(new URL('function-relay.yaml', base))

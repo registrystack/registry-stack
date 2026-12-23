@@ -164,6 +164,7 @@ BASE_NOSSL_DOCKERFILES = {
     Path("release/docker/Dockerfile.evidence-oid4vp"),
     Path("release/docker/Dockerfile.registry-session"),
     Path("release/docker/Dockerfile.registry-service-runtime"),
+    Path("release/docker/Dockerfile.registry-compact"),
     Path("release/docker/Dockerfile.documents"),
 }
 DOCKERFILE_FRONTEND = (
@@ -191,6 +192,7 @@ DOCKERFILES = (
     Path("release/docker/Dockerfile.coordinator"),
     Path("release/docker/Dockerfile.registry-session"),
     Path("release/docker/Dockerfile.registry-service-runtime"),
+    Path("release/docker/Dockerfile.registry-compact"),
     Path("release/docker/Dockerfile.adapter"),
     Path("release/docker/Dockerfile.documents"),
 )
@@ -303,6 +305,11 @@ HTTP_PROBE_DOCKERFILES = {
     Path("release/docker/Dockerfile.registry-service-runtime"): {
         "binary": "registry-service-runtime",
         "entrypoint": 'ENTRYPOINT ["/usr/local/bin/registry-service-runtime"]',
+    },
+    # The deployment must supply service.yaml and one runtime file per product.
+    Path("release/docker/Dockerfile.registry-compact"): {
+        "binary": "registry-compact",
+        "entrypoint": 'ENTRYPOINT ["/usr/local/bin/registry-compact"]',
     },
     Path("release/docker/Dockerfile.adapter"): {
         "binary": "adapter",

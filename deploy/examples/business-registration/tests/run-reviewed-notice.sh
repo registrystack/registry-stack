@@ -13,6 +13,9 @@
 # candidate_host_inputs.py verify wrote for the workflow profile; the products
 # then serve from their verified candidate images. --with-deps is accepted for
 # the shared candidate smoke entry point; this proof drives no browser.
+#
+# REFERENCE_SERVICE_RUNTIME_IMAGE serves each product from the common service
+# image, REFERENCE_COMPACT_IMAGE serves them all from one shared process.
 set -euo pipefail
 
 refuse() {
@@ -29,9 +32,15 @@ if [[ ${REFERENCE_SERVICE_RUNTIME_ROLLBACK+x} ]]; then
   [[ "$REFERENCE_SERVICE_RUNTIME_ROLLBACK" == 1 && -n ${REFERENCE_SERVICE_RUNTIME_IMAGE:-} && ${1:-} != --candidate ]] ||
     refuse 'Use rollback only with REFERENCE_SERVICE_RUNTIME_ROLLBACK=1 and a verified local service runtime image.'
 fi
+if [[ ${REFERENCE_COMPACT_ROLLBACK+x} ]]; then
+  [[ "$REFERENCE_COMPACT_ROLLBACK" == 1 && -n ${REFERENCE_COMPACT_IMAGE:-} && ${1:-} != --candidate ]] ||
+    refuse 'Use rollback only with REFERENCE_COMPACT_ROLLBACK=1 and a verified local compact image.'
+fi
+[[ ! ${REFERENCE_SERVICE_RUNTIME_IMAGE+x} || ! ${REFERENCE_COMPACT_IMAGE+x} ]] ||
+  refuse 'Set either the service runtime image or the compact image.'
 if [[ ${1:-} == --candidate ]]; then
-  [[ ! ${REFERENCE_SERVICE_RUNTIME_IMAGE+x} ]] ||
-    refuse 'Use the service runtime image only for the local workflow proof.'
+  [[ ! ${REFERENCE_SERVICE_RUNTIME_IMAGE+x} && ! ${REFERENCE_COMPACT_IMAGE+x} ]] ||
+    refuse 'Use the service runtime or compact image only for the local workflow proof.'
   candidate=true
   [[ $# == 3 || ($# == 4 && $4 == --with-deps) ]] ||
     refuse 'Pass the stage and receipt paths, followed by optional --with-deps.'
@@ -55,17 +64,19 @@ fi
 [[ "$(node --version)" == v24.* ]] || refuse 'Use Node.js 24.'
 
 runtime_id=
-if [[ ${REFERENCE_SERVICE_RUNTIME_IMAGE+x} ]]; then
-  ref=$REFERENCE_SERVICE_RUNTIME_IMAGE
+if [[ ${REFERENCE_SERVICE_RUNTIME_IMAGE+x} || ${REFERENCE_COMPACT_IMAGE+x} ]]; then
+  ref=${REFERENCE_COMPACT_IMAGE-${REFERENCE_SERVICE_RUNTIME_IMAGE-}}
+  shared='service runtime'
+  if [[ ${REFERENCE_COMPACT_IMAGE+x} ]]; then shared=compact; fi
   [[ "$ref" =~ ^([a-z0-9][a-z0-9._:/-]*@)?sha256:[0-9a-f]{64}$ ]] ||
-    refuse 'Set the service runtime image to a full local image ID or repository digest.'
+    refuse "Set the $shared image to a full local image ID or repository digest."
   runtime_id=$(docker image inspect "$ref" 2>/dev/null | jq -er --arg ref "$ref" '
     select(length == 1) | .[0] | select(.Os == "linux" and (.Id | test("^sha256:[0-9a-f]{64}$"))) |
     select(.Id == $ref or ((.RepoDigests // []) | index($ref))) | .Id') ||
-    refuse 'The service runtime image does not match a local Linux image.'
+    refuse "The $shared image does not match a local Linux image."
 fi
 binaries=(rstack bregctl caseworkctl coordinatorctl messagingctl registry-session)
-if [[ ! "$runtime_id" || ${REFERENCE_SERVICE_RUNTIME_ROLLBACK:-} == 1 ]]; then
+if [[ ! "$runtime_id" || ${REFERENCE_SERVICE_RUNTIME_ROLLBACK:-} == 1 || ${REFERENCE_COMPACT_ROLLBACK:-} == 1 ]]; then
   binaries+=(breg casework coordinator messaging)
 fi
 for bin in "${binaries[@]}"; do
@@ -150,6 +161,8 @@ fi
 if [[ -n "${REFERENCE_EXTRA_COMPOSE_FILE:-}" ]]; then compose_files+=("$REFERENCE_EXTRA_COMPOSE_FILE"); fi
 if [[ ${REFERENCE_SERVICE_RUNTIME_IMAGE+x} ]]; then
   compose_files+=("$recipe/reviewed-notice/compose.service-runtime.yaml")
+elif [[ ${REFERENCE_COMPACT_IMAGE+x} ]]; then
+  compose_files+=("$recipe/reviewed-notice/compose.compact.yaml")
 fi
 compose=(docker compose --progress quiet --env-file /dev/null --project-name "$project")
 for path in "${compose_files[@]}"; do compose+=(--file "$path"); done
@@ -451,6 +464,11 @@ stage_runtime breg cursor-key
 stage_runtime casework review-completion-key
 stage_runtime messaging
 stage_runtime coordinator review-completion-key application-reader-jwk review-producer-jwk notices-jwk state-key-1 admission-key
+if [[ ${REFERENCE_COMPACT_IMAGE+x} ]]; then
+  stage_runtime --workspace reviewed-notice-service/service.yaml="$service/service.yaml" \
+    reviewed-notice-service/breg="$service/breg" reviewed-notice-service/casework="$projects/casework" \
+    reviewed-notice-service/messaging="$service/messaging" reviewed-notice="$projects/reviewed-notice"
+fi
 
 phase 'start the reference host'
 if ! "${compose[@]}" up --detach --wait --wait-timeout 120 >"$scratch/up.log" 2>&1; then
@@ -461,11 +479,13 @@ fi
 cmp "$REFERENCE_CONFIG/gateway/envoy.json" "$REFERENCE_CONFIG/gateway-checked/envoy.json"
 check_runtime_images() {
   [[ -n "$runtime_id" ]] || return 0
-  local product container
-  for product in breg casework coordinator messaging; do
-    container=$("${compose[@]}" ps --status running -q "$product")
+  local name container
+  local -a names=(breg casework coordinator messaging)
+  if [[ ${REFERENCE_COMPACT_IMAGE+x} ]]; then names=(compact); fi
+  for name in "${names[@]}"; do
+    container=$("${compose[@]}" ps --status running -q "$name")
     [[ -n "$container" && "$(docker inspect --format '{{.Image}}' "$container")" == "$runtime_id" ]] ||
-      refuse "The running $product container differs from the verified service runtime image."
+      refuse "The running $name container differs from the verified shared image."
   done
 }
 check_runtime_images
@@ -489,12 +509,13 @@ fi
 check_runtime_images
 
 node --input-type=module - "$scratch/journey.json" "$breg_digest" "$coordinator_digest" "$setup_seconds" "$journey_seconds" \
-  "${version:-local}" "$runtime_id" >"$proof" <<'JS'
+  "${version:-local}" "$runtime_id" "${REFERENCE_COMPACT_IMAGE:+compact}" >"$proof" <<'JS'
 import { readFileSync } from 'node:fs'
-const [journey, breg, coordinator, setup, run, version, image] = process.argv.slice(2)
+const [journey, breg, coordinator, setup, run, version, image, compact] = process.argv.slice(2)
+const shared = image ? { image_id: image, products: ['breg', 'casework', 'coordinator', 'messaging'] } : undefined
 console.log(JSON.stringify({
   profile: 'workflow', version, posture: 'production',
-  service_runtime: image ? { image_id: image, products: ['breg', 'casework', 'coordinator', 'messaging'] } : undefined,
+  [compact ? 'compact' : 'service_runtime']: shared,
   packages: { breg, coordinator },
   seconds: { setup: Number(setup), journey: Number(run) },
   journey: JSON.parse(readFileSync(journey, 'utf8')),

@@ -211,6 +211,58 @@ test('staging a serving copy takes the runtime, the package and only the serving
   assert.notEqual(again.status, 0, 'Staging refuses an existing serving copy.')
 })
 
+// The shared-process host checks each package against the project service.yaml
+// names, so the workspace holds the copies that were packaged.
+function stagedWorkspace(source, command) {
+  const text = readFileSync(join(recipe, source), 'utf8').replaceAll('\\\n', '')
+  const line = text.split('\n').find(item => item.trim().startsWith(command + ' --workspace '))
+  assert.ok(line, source + ' stages the workspace.')
+  const entries = line.slice(line.indexOf('--workspace ') + '--workspace '.length).trim().split(/\s+/u)
+  return Object.fromEntries(entries.map(entry => entry.replaceAll('"', '').split('=')))
+}
+
+test('the runner and the guide stage the packaged projects beside the unchanged declaration', () => {
+  const runner = stagedWorkspace('tests/run-reviewed-notice.sh', 'stage_runtime')
+  assert.deepEqual(runner, {
+    'reviewed-notice-service/service.yaml': '$service/service.yaml',
+    'reviewed-notice-service/breg': '$service/breg',
+    'reviewed-notice-service/casework': '$projects/casework',
+    'reviewed-notice-service/messaging': '$service/messaging',
+    'reviewed-notice': '$projects/reviewed-notice',
+  })
+  const guide = stagedWorkspace('reviewed-notice/README.md', 'bash "$RECIPE/stage-runtime.sh" "$REFERENCE_CONFIG"')
+  const spelled = value => value.replace('$service', '$SERVICE').replace('$projects', '$WORK/projects')
+  assert.deepEqual(guide, Object.fromEntries(Object.entries(runner).map(([to, from]) => [to, spelled(from)])))
+})
+
+test('staging a workspace copies each named source privately and refuses to escape or overwrite', t => {
+  const root = scratch(t)
+  const source = join(root, 'source')
+  mkdirSync(join(source, 'casework/schemas'), { recursive: true })
+  writeFileSync(join(source, 'service.yaml'), 'products: {}\n')
+  writeFileSync(join(source, 'casework/schemas/a.json'), '{}\n')
+  const stage = (config, ...entries) => {
+    mkdirSync(join(root, config), { recursive: true })
+    return spawnSync('bash', [join(recipe, 'stage-runtime.sh'), join(root, config), '--workspace', ...entries],
+      { encoding: 'utf8' })
+  }
+  const entries = [`service/service.yaml=${source}/service.yaml`, `service/casework=${source}/casework`]
+  const staged = stage('config', ...entries)
+  assert.equal(staged.status, 0, staged.stderr)
+  const workspace = join(root, 'config/compact/workspace')
+  assert.equal(readFileSync(join(workspace, 'service/service.yaml'), 'utf8'), 'products: {}\n')
+  assert.equal(readFileSync(join(workspace, 'service/casework/schemas/a.json'), 'utf8'), '{}\n')
+  assert.equal(statSync(workspace).mode & 0o777, 0o700)
+  assert.notEqual(stage('config', ...entries).status, 0, 'Staging refuses an existing workspace.')
+  for (const [index, bad] of ['../out', '/out', 'a/../../out', ''].entries()) {
+    const config = 'refused-' + index
+    assert.notEqual(stage(config, `${bad}=${source}/service.yaml`).status, 0, bad)
+    assert.equal(existsSync(join(root, config, 'compact')), false, bad)
+  }
+  assert.notEqual(stage('missing', 'service=' + join(root, 'absent')).status, 0)
+  assert.notEqual(stage('none').status, 0, 'Staging needs at least one entry.')
+})
+
 const socketDirs = ['relay', 'products-relay', 'functions', 'doors/functions']
 const configBackup = 'tar -C "$REFERENCE_CONFIG" --exclude "./relay/*" --exclude "./products-relay/*" --exclude "./functions/*" --exclude "./doors/*/*" --dereference --numeric-owner -cpzf "$backup/reference-config.tgz" .'
 const configRestore = 'tar -C "$REFERENCE_CONFIG" --numeric-owner -xpzf "$backup/reference-config.tgz"'

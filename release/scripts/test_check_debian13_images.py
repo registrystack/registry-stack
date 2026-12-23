@@ -22,6 +22,7 @@ BASE_NOSSL_IMAGES = (
     Path("release/docker/Dockerfile.evidence-oid4vp"),
     Path("release/docker/Dockerfile.registry-session"),
     Path("release/docker/Dockerfile.registry-service-runtime"),
+    Path("release/docker/Dockerfile.registry-compact"),
     Path("release/docker/Dockerfile.documents"),
 )
 BASE_NOSSL = (
@@ -135,6 +136,7 @@ class ReleaseImagePolicyTests(unittest.TestCase):
                 Path("release/docker/Dockerfile.coordinator"),
                 Path("release/docker/Dockerfile.registry-session"),
                 Path("release/docker/Dockerfile.registry-service-runtime"),
+                Path("release/docker/Dockerfile.registry-compact"),
                 Path("release/docker/Dockerfile.adapter"),
                 Path("release/docker/Dockerfile.documents"),
             },
@@ -156,6 +158,7 @@ class ReleaseImagePolicyTests(unittest.TestCase):
                 Path("release/docker/Dockerfile.coordinator"),
                 Path("release/docker/Dockerfile.registry-session"),
                 Path("release/docker/Dockerfile.registry-service-runtime"),
+                Path("release/docker/Dockerfile.registry-compact"),
                 Path("release/docker/Dockerfile.adapter"),
                 Path("release/docker/Dockerfile.documents"),
             },
@@ -842,7 +845,10 @@ class ReleaseImagePolicyTests(unittest.TestCase):
         }
         for relative, contract in POLICY.HTTP_PROBE_DOCKERFILES.items():
             key = "environment" if "environment" in contract else "command"
-            if relative == Path("release/docker/Dockerfile.registry-service-runtime"):
+            if relative in (
+                Path("release/docker/Dockerfile.registry-service-runtime"),
+                Path("release/docker/Dockerfile.registry-compact"),
+            ):
                 self.assertNotIn("command", contract)
                 key = "entrypoint"
             with self.subTest(relative=relative, key=key):
