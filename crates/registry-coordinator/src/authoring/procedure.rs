@@ -13,8 +13,8 @@ use super::{
 };
 use crate::{
     definition::{
-        conventional_submitted, Confirmation, CorrectionWindow, FollowUp, RevisionStatuses,
-        WorkResolution,
+        conventional_submitted, Confirmation, CorrectionWindow, FollowUp, Meaning,
+        RevisionStatuses, WorkResolution,
     },
     CoordinatorError, Result,
 };
@@ -222,6 +222,10 @@ pub(super) enum Binding {
         /// Optional result mapping for the declared outcome schema.
         #[serde(default)]
         output: Option<AuthoredMapping>,
+        /// What this ending means for the person whose case it is. It never
+        /// changes what a run does and is no proof of a decision.
+        #[serde(default)]
+        meaning: Option<Meaning>,
         /// Work that survives this ending in the designated operator list.
         #[serde(default)]
         follow_up: Option<Handover>,
@@ -989,6 +993,7 @@ impl Graph {
                 Binding::Finish {
                     outcome,
                     output,
+                    meaning,
                     follow_up,
                 },
             ) => {
@@ -1008,6 +1013,7 @@ impl Graph {
                 AuthoredStep::Finish {
                     outcome,
                     output,
+                    meaning,
                     label,
                     description,
                 }

@@ -192,7 +192,8 @@
         },
         "from": "work-2",
         "id": "end-1",
-        "label": "Ready to issue"
+        "label": "Ready to issue",
+        "meaning": "granted"
       },
       {
         "exit": "unpaid",
@@ -202,7 +203,8 @@
         },
         "from": "work-2",
         "id": "end-2",
-        "label": "Fee outstanding"
+        "label": "Fee outstanding",
+        "meaning": "other"
       },
       {
         "exit": "rejected",
@@ -212,7 +214,8 @@
         },
         "from": "work-1",
         "id": "end-3",
-        "label": "Refused"
+        "label": "Refused",
+        "meaning": "refused"
       },
       {
         "exit": "changes-requested",
@@ -222,7 +225,8 @@
         },
         "from": "work-1",
         "id": "end-4",
-        "label": "Corrections requested"
+        "label": "Corrections requested",
+        "meaning": "other"
       },
       {
         "exit": "cancelled",
@@ -232,7 +236,8 @@
         },
         "from": "work-1",
         "id": "end-5",
-        "label": "Request cancelled"
+        "label": "Request cancelled",
+        "meaning": "closed-without-decision"
       },
       {
         "exit": "superseded",
@@ -242,7 +247,8 @@
         },
         "from": "work-1",
         "id": "end-6",
-        "label": "Newer version submitted"
+        "label": "Newer version submitted",
+        "meaning": "closed-without-decision"
       },
       {
         "exit": "pending-at-limit",
@@ -252,7 +258,8 @@
         },
         "from": "work-1",
         "id": "end-7",
-        "label": "No decision in time"
+        "label": "No decision in time",
+        "meaning": "closed-without-decision"
       }
     ],
     "limitSeconds": 2592000,
@@ -341,10 +348,28 @@
   },
   "files": {
     "procedure.bpmn": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<definitions xmlns=\"http://www.omg.org/spec/BPMN/20100524/MODEL\" xmlns:bpmndi=\"http://www.omg.org/spec/BPMN/20100524/DI\" xmlns:dc=\"http://www.omg.org/spec/DD/20100524/DC\" xmlns:di=\"http://www.omg.org/spec/DD/20100524/DI\" targetNamespace=\"https://id.registrystack.org/formats/coordinator/procedure/v1\">\n  <message id=\"work-1.result\"/>\n  <process id=\"procedure\" isExecutable=\"false\">\n    <startEvent id=\"start\"/>\n    <serviceTask id=\"work-1\" name=\"Request a decision on the application\"/>\n    <exclusiveGateway id=\"result-work-1\"/>\n    <subProcess id=\"wait-work-1\" name=\"Wait for the decision\">\n      <startEvent id=\"listen-work-1\"/>\n      <intermediateCatchEvent id=\"observe-work-1\"><messageEventDefinition messageRef=\"work-1.result\"/></intermediateCatchEvent>\n      <endEvent id=\"received-work-1\"/>\n      <sequenceFlow id=\"catch-work-1\" sourceRef=\"listen-work-1\" targetRef=\"observe-work-1\"/>\n      <sequenceFlow id=\"resume-work-1\" sourceRef=\"observe-work-1\" targetRef=\"received-work-1\"/>\n    </subProcess>\n    <boundaryEvent id=\"limit-work-1\" attachedToRef=\"wait-work-1\" cancelActivity=\"true\">\n      <timerEventDefinition><timeDuration>P14D</timeDuration></timerEventDefinition>\n    </boundaryEvent>\n    <sequenceFlow id=\"to-wait-work-1\" sourceRef=\"work-1\" targetRef=\"wait-work-1\"/>\n    <sequenceFlow id=\"to-result-work-1\" sourceRef=\"wait-work-1\" targetRef=\"result-work-1\"/>\n    <serviceTask id=\"work-2\" name=\"Check whether the fee is paid\"/>\n    <exclusiveGateway id=\"result-work-2\"/>\n    <sequenceFlow id=\"to-result-work-2\" sourceRef=\"work-2\" targetRef=\"result-work-2\"/>\n    <endEvent id=\"end-1\" name=\"Ready to issue\"/>\n    <endEvent id=\"end-2\" name=\"Fee outstanding\"/>\n    <endEvent id=\"end-3\" name=\"Refused\"/>\n    <endEvent id=\"end-4\" name=\"Corrections requested\"/>\n    <endEvent id=\"end-5\" name=\"Request cancelled\"/>\n    <endEvent id=\"end-6\" name=\"Newer version submitted\"/>\n    <endEvent id=\"end-7\" name=\"No decision in time\"/>\n    <sequenceFlow id=\"to-work-1\" sourceRef=\"start\" targetRef=\"work-1\"/>\n    <sequenceFlow id=\"to-work-2\" sourceRef=\"result-work-1\" targetRef=\"work-2\" name=\"approved\"><conditionExpression>approved</conditionExpression></sequenceFlow>\n    <sequenceFlow id=\"to-end-1\" sourceRef=\"result-work-2\" targetRef=\"end-1\" name=\"paid\"><conditionExpression>paid</conditionExpression></sequenceFlow>\n    <sequenceFlow id=\"to-end-2\" sourceRef=\"result-work-2\" targetRef=\"end-2\" name=\"unpaid\"><conditionExpression>unpaid</conditionExpression></sequenceFlow>\n    <sequenceFlow id=\"to-end-3\" sourceRef=\"result-work-1\" targetRef=\"end-3\" name=\"rejected\"><conditionExpression>rejected</conditionExpression></sequenceFlow>\n    <sequenceFlow id=\"to-end-4\" sourceRef=\"result-work-1\" targetRef=\"end-4\" name=\"changes-requested\"><conditionExpression>changes-requested</conditionExpression></sequenceFlow>\n    <sequenceFlow id=\"to-end-5\" sourceRef=\"result-work-1\" targetRef=\"end-5\" name=\"cancelled\"><conditionExpression>cancelled</conditionExpression></sequenceFlow>\n    <sequenceFlow id=\"to-end-6\" sourceRef=\"result-work-1\" targetRef=\"end-6\" name=\"superseded\"><conditionExpression>superseded</conditionExpression></sequenceFlow>\n    <sequenceFlow id=\"to-end-7\" sourceRef=\"limit-work-1\" targetRef=\"end-7\"/>\n  </process>\n  <bpmndi:BPMNDiagram id=\"diagram\">\n    <bpmndi:BPMNPlane id=\"plane\" bpmnElement=\"procedure\">\n      <bpmndi:BPMNShape id=\"start_di\" bpmnElement=\"start\"><dc:Bounds x=\"40\" y=\"72\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"work-1_di\" bpmnElement=\"work-1\"><dc:Bounds x=\"140\" y=\"50\" width=\"160\" height=\"80\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"wait-work-1_di\" bpmnElement=\"wait-work-1\"><dc:Bounds x=\"350\" y=\"50\" width=\"140\" height=\"80\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"limit-work-1_di\" bpmnElement=\"limit-work-1\"><dc:Bounds x=\"402\" y=\"112\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"result-work-1_di\" bpmnElement=\"result-work-1\"><dc:Bounds x=\"540\" y=\"65\" width=\"50\" height=\"50\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"work-2_di\" bpmnElement=\"work-2\"><dc:Bounds x=\"690\" y=\"50\" width=\"160\" height=\"80\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"result-work-2_di\" bpmnElement=\"result-work-2\"><dc:Bounds x=\"900\" y=\"65\" width=\"50\" height=\"50\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"end-1_di\" bpmnElement=\"end-1\"><dc:Bounds x=\"1050\" y=\"72\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"end-2_di\" bpmnElement=\"end-2\"><dc:Bounds x=\"1050\" y=\"232\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"end-3_di\" bpmnElement=\"end-3\"><dc:Bounds x=\"690\" y=\"392\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"end-4_di\" bpmnElement=\"end-4\"><dc:Bounds x=\"690\" y=\"552\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"end-5_di\" bpmnElement=\"end-5\"><dc:Bounds x=\"690\" y=\"712\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"end-6_di\" bpmnElement=\"end-6\"><dc:Bounds x=\"690\" y=\"872\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"end-7_di\" bpmnElement=\"end-7\"><dc:Bounds x=\"690\" y=\"1032\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNEdge id=\"to-wait-work-1_di\" bpmnElement=\"to-wait-work-1\"><di:waypoint x=\"300\" y=\"90\"/><di:waypoint x=\"350\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-result-work-1_di\" bpmnElement=\"to-result-work-1\"><di:waypoint x=\"490\" y=\"90\"/><di:waypoint x=\"540\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-result-work-2_di\" bpmnElement=\"to-result-work-2\"><di:waypoint x=\"850\" y=\"90\"/><di:waypoint x=\"900\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-work-1_di\" bpmnElement=\"to-work-1\"><di:waypoint x=\"76\" y=\"90\"/><di:waypoint x=\"140\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-work-2_di\" bpmnElement=\"to-work-2\"><di:waypoint x=\"590\" y=\"90\"/><di:waypoint x=\"690\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-end-1_di\" bpmnElement=\"to-end-1\"><di:waypoint x=\"950\" y=\"90\"/><di:waypoint x=\"1050\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-end-2_di\" bpmnElement=\"to-end-2\"><di:waypoint x=\"925\" y=\"115\"/><di:waypoint x=\"925\" y=\"250\"/><di:waypoint x=\"1050\" y=\"250\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-end-3_di\" bpmnElement=\"to-end-3\"><di:waypoint x=\"565\" y=\"115\"/><di:waypoint x=\"565\" y=\"410\"/><di:waypoint x=\"690\" y=\"410\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-end-4_di\" bpmnElement=\"to-end-4\"><di:waypoint x=\"565\" y=\"115\"/><di:waypoint x=\"565\" y=\"570\"/><di:waypoint x=\"690\" y=\"570\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-end-5_di\" bpmnElement=\"to-end-5\"><di:waypoint x=\"565\" y=\"115\"/><di:waypoint x=\"565\" y=\"730\"/><di:waypoint x=\"690\" y=\"730\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-end-6_di\" bpmnElement=\"to-end-6\"><di:waypoint x=\"565\" y=\"115\"/><di:waypoint x=\"565\" y=\"890\"/><di:waypoint x=\"690\" y=\"890\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-end-7_di\" bpmnElement=\"to-end-7\"><di:waypoint x=\"420\" y=\"148\"/><di:waypoint x=\"420\" y=\"164\"/><di:waypoint x=\"648\" y=\"164\"/><di:waypoint x=\"648\" y=\"1050\"/><di:waypoint x=\"690\" y=\"1050\"/></bpmndi:BPMNEdge>\n    </bpmndi:BPMNPlane>\n  </bpmndi:BPMNDiagram>\n</definitions>\n",
-    "workflow.yaml": "apiVersion: id.registrystack.org/formats/coordinator/draft/v1\ndraft:\n  base: empty\n  dependencies: sha256:0ee128ea5bb15896c7fd42227fc0c119fbf3787e036954781d412b573cc0065b\nkind: CoordinatorDraft\nworkflow:\n  bindings:\n    end-1:\n      followUp:\n        office: central\n        work: Follow up the application.\n      outcome: end-1\n      type: finish\n    end-2:\n      followUp:\n        office: intake\n        work: Follow up the application.\n      outcome: end-2\n      type: finish\n    end-3:\n      followUp:\n        office: central\n        work: Follow up the application.\n      outcome: end-3\n      type: finish\n    end-4:\n      followUp:\n        office: intake\n        work: Follow up the application.\n      outcome: end-4\n      type: finish\n    end-5:\n      followUp:\n        office: intake\n        work: Follow up the application.\n      outcome: end-5\n      type: finish\n    end-6:\n      followUp:\n        office: intake\n        work: Follow up the application.\n      outcome: end-6\n      type: finish\n    end-7:\n      followUp:\n        office: coastal\n        work: Follow up the application.\n      outcome: end-7\n      type: finish\n    work-1:\n      input:\n        fields:\n          context:\n            fields:\n              mode:\n                type: literal\n                value: submitted\n              snapshot:\n                fields:\n                  activity:\n                    path: /activity\n                    type: input\n                  location:\n                    path: /location\n                    type: input\n                type: fields\n            type: fields\n          policy:\n            type: literal\n            value:\n              digest: sha256:e9afa24f68084936e78a4974d9ef04ff8eb64af3657381bf302b454f7a508a79\n              id: central-permit-decision\n              version: '1'\n          requesterReference:\n            path: /application\n            type: input\n          subject:\n            fields:\n              digest:\n                path: /contentDigest\n                type: input\n              id:\n                path: /application\n                type: input\n              source:\n                type: literal\n                value: permits\n              type:\n                type: literal\n                value: permit-application\n              version:\n                path: /version\n                type: input\n            type: fields\n          title:\n            type: literal\n            value: Should this permit be granted?\n        type: fields\n      offer: permits.decision\n      office: central\n      type: call\n    work-2:\n      input:\n        fields:\n          path:\n            type: literal\n            value: applications/fee\n          query:\n            fields:\n              application:\n                path: /application\n                type: input\n            type: fields\n        type: fields\n      offer: permits.fee\n      type: call\n  deadlineFollowUp:\n    office: intake\n    work: Review the unfinished application.\n  deadlineSeconds: 2592000\n  outcomes:\n    end-1:\n      type: 'null'\n    end-2:\n      type: 'null'\n    end-3:\n      type: 'null'\n    end-4:\n      type: 'null'\n    end-5:\n      type: 'null'\n    end-6:\n      type: 'null'\n    end-7:\n      type: 'null'\n  procedure: procedure.bpmn\n  processId: procedure\n  start: permits.submitted\n  workLists:\n    central:\n      label: Central permits\n    coastal:\n      label: Coastal permits\n    intake:\n      label: Applications desk\n"
+    "workflow.yaml": "apiVersion: id.registrystack.org/formats/coordinator/draft/v1\ndraft:\n  base: empty\n  dependencies: sha256:0ee128ea5bb15896c7fd42227fc0c119fbf3787e036954781d412b573cc0065b\nkind: CoordinatorDraft\nworkflow:\n  bindings:\n    end-1:\n      followUp:\n        office: central\n        work: Follow up the application.\n      meaning: granted\n      outcome: end-1\n      type: finish\n    end-2:\n      followUp:\n        office: intake\n        work: Follow up the application.\n      meaning: other\n      outcome: end-2\n      type: finish\n    end-3:\n      followUp:\n        office: central\n        work: Follow up the application.\n      meaning: refused\n      outcome: end-3\n      type: finish\n    end-4:\n      followUp:\n        office: intake\n        work: Follow up the application.\n      meaning: other\n      outcome: end-4\n      type: finish\n    end-5:\n      followUp:\n        office: intake\n        work: Follow up the application.\n      meaning: closed-without-decision\n      outcome: end-5\n      type: finish\n    end-6:\n      followUp:\n        office: intake\n        work: Follow up the application.\n      meaning: closed-without-decision\n      outcome: end-6\n      type: finish\n    end-7:\n      followUp:\n        office: coastal\n        work: Follow up the application.\n      meaning: closed-without-decision\n      outcome: end-7\n      type: finish\n    work-1:\n      input:\n        fields:\n          context:\n            fields:\n              mode:\n                type: literal\n                value: submitted\n              snapshot:\n                fields:\n                  activity:\n                    path: /activity\n                    type: input\n                  location:\n                    path: /location\n                    type: input\n                type: fields\n            type: fields\n          policy:\n            type: literal\n            value:\n              digest: sha256:e9afa24f68084936e78a4974d9ef04ff8eb64af3657381bf302b454f7a508a79\n              id: central-permit-decision\n              version: '1'\n          requesterReference:\n            path: /application\n            type: input\n          subject:\n            fields:\n              digest:\n                path: /contentDigest\n                type: input\n              id:\n                path: /application\n                type: input\n              source:\n                type: literal\n                value: permits\n              type:\n                type: literal\n                value: permit-application\n              version:\n                path: /version\n                type: input\n            type: fields\n          title:\n            type: literal\n            value: Should this permit be granted?\n        type: fields\n      offer: permits.decision\n      office: central\n      type: call\n    work-2:\n      input:\n        fields:\n          path:\n            type: literal\n            value: applications/fee\n          query:\n            fields:\n              application:\n                path: /application\n                type: input\n            type: fields\n        type: fields\n      offer: permits.fee\n      type: call\n  deadlineFollowUp:\n    office: intake\n    work: Review the unfinished application.\n  deadlineSeconds: 2592000\n  outcomes:\n    end-1:\n      type: 'null'\n    end-2:\n      type: 'null'\n    end-3:\n      type: 'null'\n    end-4:\n      type: 'null'\n    end-5:\n      type: 'null'\n    end-6:\n      type: 'null'\n    end-7:\n      type: 'null'\n  procedure: procedure.bpmn\n  processId: procedure\n  start: permits.submitted\n  workLists:\n    central:\n      label: Central permits\n    coastal:\n      label: Coastal permits\n    intake:\n      label: Applications desk\n"
   },
   "kind": "CoordinatorCtlReport",
   "maxPoints": 4085,
+  "meanings": [
+    {
+      "id": "granted",
+      "label": "Granted"
+    },
+    {
+      "id": "refused",
+      "label": "Refused"
+    },
+    {
+      "id": "closed-without-decision",
+      "label": "Closed without a decision"
+    },
+    {
+      "id": "other",
+      "label": "Something else"
+    }
+  ],
   "offices": [
     {
       "id": "central",
@@ -494,6 +519,12 @@
       "suggestedAction": "Complete or remove the unfinished item."
     }
   ],
+  "proposedMeanings": {
+    "end-3": "refused",
+    "end-5": "closed-without-decision",
+    "end-6": "closed-without-decision",
+    "end-7": "closed-without-decision"
+  },
   "requiredCases": [
     {
       "coveredBy": [],

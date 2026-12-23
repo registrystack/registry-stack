@@ -25,19 +25,22 @@
       "id": "end-1",
       "from": "work-2",
       "exit": "met",
-      "label": "Laboratory requirements met"
+      "label": "Laboratory requirements met",
+      "meaning": "other"
     },
     {
       "id": "end-2",
       "from": "work-2",
       "exit": "not-met",
-      "label": "Laboratory requirements not met"
+      "label": "Laboratory requirements not met",
+      "meaning": "other"
     },
     {
       "id": "end-3",
       "from": "work-2",
       "exit": "pending-at-limit",
       "label": "No report in time",
+      "meaning": "closed-without-decision",
       "followUp": {
         "office": "sampling",
         "work": "Ask the laboratory about the accepted order."
@@ -48,6 +51,7 @@
       "from": "work-1",
       "exit": "refused",
       "label": "Order refused",
+      "meaning": "other",
       "followUp": {
         "office": "sampling",
         "work": "Arrange another laboratory."

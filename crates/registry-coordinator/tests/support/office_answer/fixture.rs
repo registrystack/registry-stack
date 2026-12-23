@@ -531,11 +531,17 @@ fn starter_choices() -> Value {
 
 fn starter_choices_for_office(office: &str) -> Value {
     let ending = |id: &str, from: &str, exit: &str, label: &str, office: &str, work: &str| {
+        let meaning = match exit {
+            "served" => "granted",
+            "pending-at-limit" | "closed-without-answer" => "closed-without-decision",
+            _ => "other",
+        };
         json!({
             "id": id,
             "from": from,
             "exit": exit,
             "label": label,
+            "meaning": meaning,
             "followUp": { "office": office, "work": work }
         })
     };

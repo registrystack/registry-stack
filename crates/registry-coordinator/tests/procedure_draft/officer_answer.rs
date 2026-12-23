@@ -66,7 +66,7 @@ fn answered(files: &Value, fixture: &str, edit: &dyn Fn(&mut Value), success: bo
 }
 
 fn ending(id: &str, from: &str, exit: &str, label: &str, office: &str) -> Value {
-    json!({"id":id,"from":from,"exit":exit,"label":label,
+    json!({"id":id,"from":from,"exit":exit,"label":label,"meaning":super::meaning(exit),
         "followUp":{"office":office,"work":"Review the journey."}})
 }
 

@@ -599,6 +599,50 @@ pub enum CompletionKind {
 /// longest run deadline.
 pub(crate) const MAXIMUM_WAIT_SECONDS: u32 = 31_536_000;
 
+/// What an ending means for the person whose case it is. It is a label for
+/// people: it never changes what a run does and is no proof of a decision.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "kebab-case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub enum Meaning {
+    /// The person received what the case was about.
+    Granted,
+    /// Somebody decided against it.
+    Refused,
+    /// Nobody decided: the request was taken back, cancelled, replaced or too late.
+    ClosedWithoutDecision,
+    /// None of the other three.
+    Other,
+}
+
+impl Meaning {
+    pub(crate) const ALL: [Self; 4] = [
+        Self::Granted,
+        Self::Refused,
+        Self::ClosedWithoutDecision,
+        Self::Other,
+    ];
+
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Granted => "granted",
+            Self::Refused => "refused",
+            Self::ClosedWithoutDecision => "closed-without-decision",
+            Self::Other => "other",
+        }
+    }
+
+    /// The one term that people read for this value.
+    pub(crate) const fn words(self) -> &'static str {
+        match self {
+            Self::Granted => "Granted",
+            Self::Refused => "Refused",
+            Self::ClosedWithoutDecision => "Closed without a decision",
+            Self::Other => "Something else",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Step {
@@ -640,6 +684,9 @@ pub enum Step {
         finish: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         output: Option<Mapping>,
+        /// Absent when the author did not state it. Never guess it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        meaning: Option<Meaning>,
     },
 }
 
@@ -1168,6 +1215,7 @@ impl Definition {
             if let Step::Finish {
                 finish,
                 output: None,
+                ..
             } = step
             {
                 if outcome_schemas
@@ -1374,7 +1422,14 @@ impl Definition {
                             item["expected"] = expected.clone();
                         }
                     }
-                    Step::Finish { finish, .. } => item["outcome"] = serde_json::json!(finish),
+                    Step::Finish {
+                        finish, meaning, ..
+                    } => {
+                        item["outcome"] = serde_json::json!(finish);
+                        if let Some(meaning) = meaning {
+                            item["meaning"] = serde_json::json!(meaning);
+                        }
+                    }
                     _ => {}
                 }
                 if let Some(presentation) = self.workflow.presentation.steps.get(id) {

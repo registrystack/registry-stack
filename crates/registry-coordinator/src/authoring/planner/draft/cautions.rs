@@ -5,10 +5,14 @@ use super::{
     super::question::{Purpose, CLOSED_EXIT},
     corrections::{asked, between},
     joins::ReadTarget,
-    located::{self, named, result_of},
-    Choices, Offers, Placement, SourceChoice, CORRECTION_OVERDUE_EXIT, PENDING_EXIT,
+    located::{self, named, offered, result_of},
+    Choices, Ending, Offers, Placement, SourceChoice, CORRECTION_OVERDUE_EXIT, NEXT_EXIT,
+    PENDING_EXIT,
 };
-use crate::authoring::{activities::CLOSED_STATUSES, procedure::packs::Office};
+use crate::{
+    authoring::{activities::CLOSED_STATUSES, procedure::packs::Office},
+    definition::Meaning,
+};
 use registry_platform_yaml::{Diagnostic, LocalId, Source};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -41,6 +45,316 @@ impl Arrival<'_> {
     }
 }
 
+/// Every result that leads to this ending, the first one where it was placed.
+fn arrivals<'a>(index: usize, ending: &'a Ending, choices: &'a Choices) -> Vec<Arrival<'a>> {
+    let first = Arrival {
+        path: format!("/endings/{index}"),
+        from: &ending.from,
+        exit: &ending.exit,
+    };
+    let joins = choices.joins.iter().enumerate();
+    let joined = joins
+        .filter(|(_, join)| join.to == ending.id)
+        .map(|(index, join)| Arrival {
+            path: format!("/joins/{index}"),
+            from: &join.from,
+            exit: &join.exit,
+        });
+    std::iter::once(first).chain(joined).collect()
+}
+
+/// For each step that records an approval, the reading and the decision it is
+/// about.
+type Records = BTreeMap<String, (String, String)>;
+
+/// One way to an ending: the last result on it that decided anything, what
+/// that says, and what decisions before it say besides.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Way<'a> {
+    from: &'a str,
+    exit: &'a str,
+    says: Option<Meaning>,
+    earlier: BTreeSet<Meaning>,
+}
+
+impl Way<'_> {
+    /// "Something else" also fits a way on which more than one meaning fits.
+    fn fits(&self, meaning: Meaning) -> bool {
+        self.says.is_none_or(|says| says == meaning)
+            || self.earlier.contains(&meaning)
+            || (meaning == Meaning::Other && !self.earlier.is_empty())
+    }
+}
+
+/// The ways that end with this result. A step that is simply done, such as a
+/// reading, decides nothing. A request that ended without a decision leaves an
+/// earlier refusal or recorded approval as it was, and a refusal leaves an
+/// earlier recorded approval. A recorded approval stands for the approval that
+/// `records` names for it: a refusal in between was about another request, one
+/// before it was overruled.
+fn ways<'a>(
+    from: &'a str,
+    exit: &'a str,
+    choices: &'a Choices,
+    offers: &Offers,
+    records: &'a Records,
+) -> BTreeSet<Way<'a>> {
+    let mut found = BTreeSet::new();
+    let mut seen = BTreeSet::new();
+    let mut open = vec![(from, exit, None::<Way>, BTreeSet::new())];
+    // The approvals that a record already stands for, until each is reached.
+    while let Some((from, exit, way, mut recorded_for)) = open.pop() {
+        if !seen.insert((from, exit, way.clone(), recorded_for.clone())) {
+            continue;
+        }
+        let recorded = offered(from, choices, offers).is_some_and(|o| o.disposition().is_some());
+        let said = says(from, exit, choices, offers);
+        let last = recorded_for.remove(from) && recorded_for.is_empty();
+        recorded_for.extend(records.get(from).map(|(_, approval)| approval.as_str()));
+        let (way, more) = match way {
+            None if from != "start" && exit == NEXT_EXIT && !recorded => (None, true),
+            None => {
+                let way = Way {
+                    from,
+                    exit,
+                    says: said,
+                    earlier: BTreeSet::new(),
+                };
+                let more = recorded
+                    || matches!(
+                        said,
+                        Some(Meaning::ClosedWithoutDecision | Meaning::Refused)
+                    );
+                (Some(way), more)
+            }
+            Some(mut way) => {
+                if recorded || said == Some(Meaning::Refused) {
+                    way.earlier.extend(said.filter(|_| said != way.says));
+                }
+                (Some(way), !last)
+            }
+        };
+        if !more || from == "start" {
+            found.extend(way);
+            continue;
+        }
+        let placed = choices.placements.iter().filter(|p| p.id == from);
+        let joined = choices.joins.iter().filter(|join| join.to == from);
+        let before = placed
+            .map(|p| (p.from.as_str(), p.exit.as_str()))
+            .chain(joined.map(|join| (join.from.as_str(), join.exit.as_str())));
+        open.extend(before.map(|(from, exit)| (from, exit, way.clone(), recorded_for.clone())));
+    }
+    found
+}
+
+/// What a result means for the person whose case it is. An answer in the words
+/// of a service can mean anything, so it says nothing here.
+fn says(from: &str, exit: &str, choices: &Choices, offers: &Offers) -> Option<Meaning> {
+    let corrects = |p: &Placement| p.id == from && p.correction_wait_seconds.is_some();
+    if exit == PENDING_EXIT
+        || (exit == CORRECTION_OVERDUE_EXIT && choices.placements.iter().any(corrects))
+    {
+        return Some(Meaning::ClosedWithoutDecision);
+    }
+    let decided = |status: &str| match status {
+        "approved" => Some(Meaning::Granted),
+        "rejected" => Some(Meaning::Refused),
+        _ => None,
+    };
+    let offer = offered(from, choices, offers)?;
+    if let Some(recorded) = offer.disposition() {
+        return decided(recorded.on_decision.as_str());
+    }
+    let ask = offer.ask()?;
+    if ask.closed().contains(&exit) {
+        return Some(Meaning::ClosedWithoutDecision);
+    }
+    match ask.purpose {
+        Purpose::Approval => decided(exit),
+        _ => None,
+    }
+}
+
+/// What the results before an ending suggest.
+pub(super) enum Suggestion {
+    One(Meaning),
+    /// Only the owner can say. The text says why, and which meanings fit.
+    Open(String),
+    Nothing,
+}
+
+const DECIDED_EARLIER: &str = "A decision was made earlier on the way to this ending, and the last request ended without one, so you have to say which counts for the applicant.";
+const DECIDED_BOTH: &str = "One request was granted and another one refused on the way to this ending, so you have to say which counts for the applicant.";
+
+/// A meaning has to fit every way. When none does, a decision counts more than
+/// a closed request that was joined to it, so that the closed one is pointed
+/// out. An unknown answer suggests nothing. Where every way had a decision, that
+/// none was made at the end is no reason to suggest it.
+fn suggestion(ways: &[Way]) -> Suggestion {
+    if ways.iter().any(|way| way.says.is_none()) {
+        return Suggestion::Nothing;
+    }
+    let known = Meaning::ALL.into_iter().filter(|m| *m != Meaning::Other);
+    let every = known
+        .clone()
+        .filter(|m| ways.iter().all(|way| way.fits(*m)))
+        .collect::<Vec<_>>();
+    // Then an earlier decision was made on each of them.
+    let other = ways.iter().all(|way| way.fits(Meaning::Other));
+    match every[..] {
+        [meaning] if !(other && meaning == Meaning::ClosedWithoutDecision) => {
+            Suggestion::One(meaning)
+        }
+        _ if other => {
+            let closed = |way: &Way| way.says == Some(Meaning::ClosedWithoutDecision);
+            let why = if ways.iter().any(closed) {
+                DECIDED_EARLIER
+            } else {
+                DECIDED_BOTH
+            };
+            let fitting = every.iter().chain([&Meaning::Other]);
+            let words = fitting.map(|m| format!("\"{}\"", m.words()));
+            Suggestion::Open(format!("{why} These fit: {}.", located::listed(words)))
+        }
+        _ => {
+            let undecided =
+                |way: &Way| way.earlier.is_empty() && way.fits(Meaning::ClosedWithoutDecision);
+            let decided = known.filter(|m| ways.iter().all(|way| way.fits(*m) || undecided(way)));
+            match decided.collect::<Vec<_>>()[..] {
+                [meaning] => Suggestion::One(meaning),
+                _ => Suggestion::Nothing,
+            }
+        }
+    }
+}
+
+/// What is suggested for each ending, confirmed or not.
+pub(super) fn suggestions<'a>(
+    choices: &'a Choices,
+    offers: &Offers,
+    records: &'a Records,
+) -> BTreeMap<&'a str, Suggestion> {
+    let endings = choices.endings.iter().enumerate();
+    endings
+        .map(|(index, ending)| {
+            let arrivals = arrivals(index, ending, choices).into_iter();
+            let ways = arrivals.flat_map(|a| ways(a.from, a.exit, choices, offers, records));
+            (ending.id.as_str(), suggestion(&ways.collect::<Vec<_>>()))
+        })
+        .collect()
+}
+
+fn term(meaning: Meaning) -> String {
+    format!("{} ({})", meaning.as_str(), meaning.words())
+}
+
+/// Endings that a version would save as "not stated".
+pub(super) fn unconfirmed(
+    choices: &Choices,
+    offers: &Offers,
+    records: &Records,
+) -> Vec<Diagnostic> {
+    let suggested = suggestions(choices, offers, records);
+    let endings = choices.endings.iter().enumerate();
+    endings
+        .filter(|(_, ending)| ending.meaning.is_none())
+        .map(|(index, ending)| {
+            let id = &ending.id;
+            let proposal = match &suggested[id.as_str()] {
+                Suggestion::One(meaning) => {
+                    format!("The results that lead there suggest {}.", term(*meaning))
+                }
+                Suggestion::Open(why) => why.clone(),
+                Suggestion::Nothing => "The results that lead there suggest none.".to_owned(),
+            };
+            warning(
+                "procedure.ending.meaning-not-confirmed",
+                &format!("/endings/{index}"),
+                format!("Nobody has confirmed what {id} means for the applicant, so this version does not state it. {proposal}"),
+                &format!(
+                    "Set meaning (what this ending means) to one of {}.",
+                    located::listed(Meaning::ALL.map(term))
+                ),
+            )
+        })
+        .collect()
+}
+
+/// A result that says something else than the ending it leads to, and an
+/// ending after which nobody has the work of telling the applicant.
+fn meanings(
+    (index, ending): (usize, &Ending),
+    arrivals: &[Arrival],
+    shared: bool,
+    choices: &Choices,
+    offers: &Offers,
+    records: &Records,
+) -> Vec<Diagnostic> {
+    let ways = arrivals
+        .iter()
+        .map(|a| ways(a.from, a.exit, choices, offers, records))
+        .collect::<Vec<_>>();
+    let proposed = match suggestion(&ways.iter().flatten().cloned().collect::<Vec<_>>()) {
+        Suggestion::One(meaning) => Some(meaning),
+        _ => None,
+    };
+    let Some(meaning) = ending.meaning.or(proposed) else {
+        return Vec::new();
+    };
+    let id = &ending.id;
+    let means = match ending.meaning {
+        Some(_) => format!("means {}", term(meaning)),
+        None => format!("would mean {}", term(meaning)),
+    };
+    let mut found = Vec::new();
+    // "Something else" can be right for results that differ among themselves.
+    let comparable = meaning != Meaning::Other || proposed.is_some();
+    for (arrival, ways) in arrivals.iter().zip(&ways).filter(|_| comparable) {
+        // The warning about a shared ending already says what to do here.
+        if shared && arrival.awaited(choices).is_some() {
+            continue;
+        }
+        let differs = ways
+            .iter()
+            .filter(|way| !way.fits(meaning))
+            .filter_map(|way| {
+                let result = result_of(way.exit, way.from, choices, offers);
+                let says = format!("the {result} is {}", term(way.says?));
+                let earlier = located::listed(way.earlier.iter().map(|m| term(*m)));
+                Some(match way.earlier.len() {
+                    0 => says,
+                    _ => format!("{says} after an earlier decision that is {earlier}"),
+                })
+            })
+            .collect::<BTreeSet<_>>();
+        if !differs.is_empty() {
+            found.push(warning(
+                "procedure.ending.meaning-differs",
+                &arrival.path,
+                format!(
+                    "{id} {means}, but another meaning fits what leads there: {}.",
+                    located::listed(differs)
+                ),
+                "Give this result an ending of its own, or correct meaning (what this ending means).",
+            ));
+        }
+    }
+    // The words of the remaining work are the author's own and are not judged.
+    let told = !matches!(meaning, Meaning::Refused | Meaning::ClosedWithoutDecision)
+        || ending.follow_up.is_some();
+    // Without an answer in time, the missing office is already pointed out.
+    if !told && arrivals.iter().all(|a| a.awaited(choices).is_none()) {
+        found.push(warning(
+            "procedure.ending.applicant-not-told",
+            &format!("/endings/{index}"),
+            format!("{id} {means}, and no office has the work of telling the applicant."),
+            "Add followUp (an office with the work of telling the applicant) to this ending.",
+        ));
+    }
+    found
+}
+
 fn warning(code: &str, path: &str, message: String, action: &str) -> Diagnostic {
     let mut warning = Diagnostic::warning(code, path, message, action);
     warning.source = Some(Source {
@@ -53,26 +367,11 @@ fn warning(code: &str, path: &str, message: String, action: &str) -> Diagnostic 
 
 /// A wait that ran out must not look like an answer, and somebody has to look
 /// into it. The words of an ending are the author's own and are not judged.
-pub(super) fn check(choices: &Choices, offers: &Offers) -> Vec<Diagnostic> {
+pub(super) fn check(choices: &Choices, offers: &Offers, records: &Records) -> Vec<Diagnostic> {
     let mut found = Vec::new();
     for (index, ending) in choices.endings.iter().enumerate() {
         let id = &ending.id;
-        let first = Arrival {
-            path: format!("/endings/{index}"),
-            from: &ending.from,
-            exit: &ending.exit,
-        };
-        let joined = choices
-            .joins
-            .iter()
-            .enumerate()
-            .filter(|(_, join)| join.to == *id)
-            .map(|(index, join)| Arrival {
-                path: format!("/joins/{index}"),
-                from: &join.from,
-                exit: &join.exit,
-            });
-        let arrivals = std::iter::once(first).chain(joined).collect::<Vec<_>>();
+        let arrivals = arrivals(index, ending, choices);
         let answers = arrivals
             .iter()
             .filter(|arrival| !arrival.unanswered(choices))
@@ -106,6 +405,15 @@ pub(super) fn check(choices: &Choices, offers: &Offers) -> Vec<Diagnostic> {
                 ));
             }
         }
+        let shared = !answers.is_empty();
+        found.extend(meanings(
+            (index, ending),
+            &arrivals,
+            shared,
+            choices,
+            offers,
+            records,
+        ));
     }
     found
 }

@@ -362,6 +362,7 @@ pub(crate) fn workflow_findings(workflow: &Workflow) -> Vec<CoordinatorError> {
             Step::Finish {
                 finish: "event-input".into(),
                 output: Some(trigger.input.clone()),
+                meaning: None,
             },
         )]);
         mapping.outcomes = BTreeMap::from([("event-input".into(), workflow.input.clone())]);
@@ -493,6 +494,7 @@ pub(crate) fn mapping_findings(workflow: &Workflow) -> Vec<CoordinatorError> {
                 Step::Finish {
                     finish: "event-input".into(),
                     output: Some(trigger.input.clone()),
+                    meaning: None,
                 },
             )]);
             mapping.outcomes = BTreeMap::from([("event-input".into(), workflow.input.clone())]);

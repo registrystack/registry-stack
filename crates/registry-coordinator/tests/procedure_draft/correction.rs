@@ -40,6 +40,7 @@ fn ending(id: &str, from: &str, exit: &str, label: &str, office: &str) -> Value 
         "from": from,
         "exit": exit,
         "label": label,
+        "meaning": super::meaning(exit),
         "followUp": {"office": office, "work": "Follow up the copy request."}
     })
 }
@@ -1131,9 +1132,9 @@ fn ordinary_get_result_named_correction_overdue_is_not_treated_as_a_correction_t
             {"id": "work-3", "offer": "copies.status-check", "from": "work-1", "exit": "clear"}
         ],
         "endings": [
-            {"id": "end-1", "from": "work-2", "exit": "clear", "label": "Recovered"},
-            {"id": "end-2", "from": "work-3", "exit": "clear", "label": "Clear"},
-            {"id": "end-3", "from": "work-3", "exit": "correction-overdue", "label": "Still overdue"}
+            {"id": "end-1", "from": "work-2", "exit": "clear", "label": "Recovered", "meaning": "other"},
+            {"id": "end-2", "from": "work-3", "exit": "clear", "label": "Clear", "meaning": "other"},
+            {"id": "end-3", "from": "work-3", "exit": "correction-overdue", "label": "Still overdue", "meaning": "other"}
         ],
         "joins": [
             {"from": "work-2", "exit": "correction-overdue", "to": "end-3"}

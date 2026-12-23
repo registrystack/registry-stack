@@ -29,13 +29,14 @@ fn choices() -> Value {
             {"id":"work-3","offer":"archive.entry","from":"work-2","exit":"accepted"}
         ],
         "endings":[
-            {"id":"end-1","from":"work-1","exit":"withdrawn","label":"Offer withdrawn"},
-            {"id":"end-2","from":"work-2","exit":"return","label":"Return to sender",
+            {"id":"end-1","from":"work-1","exit":"withdrawn","label":"Offer withdrawn","meaning":"closed-without-decision",
+             "followUp":{"office":"intake","work":"Confirm the withdrawal to the sender."}},
+            {"id":"end-2","from":"work-2","exit":"return","label":"Return to sender","meaning":"refused",
              "followUp":{"office":"intake","work":"Explain the appraisal to the sender."}},
-            {"id":"end-3","from":"work-2","exit":"pending-at-limit","label":"Appraisal overdue",
+            {"id":"end-3","from":"work-2","exit":"pending-at-limit","label":"Appraisal overdue","meaning":"closed-without-decision",
              "followUp":{"office":"liaison","work":"Ask the archives for an update."}},
-            {"id":"end-4","from":"work-3","exit":"listed","label":"Entry confirmed"},
-            {"id":"end-5","from":"work-3","exit":"missing","label":"Entry missing",
+            {"id":"end-4","from":"work-3","exit":"listed","label":"Entry confirmed","meaning":"granted"},
+            {"id":"end-5","from":"work-3","exit":"missing","label":"Entry missing","meaning":"other",
              "followUp":{"office":"indexing","work":"Find the missing entry."}}
         ]
     })
@@ -46,7 +47,7 @@ fn predictions() -> Vec<Value> {
     let request = json!({"transferRef":"TR-48"});
     let packet = json!({"lot":"L-19","issue":"5"});
     let mut examples = vec![json!({
-        "id":"withdrawn", "start":start,"events":{"archive.offered":{"/subject/proposalReference":"TR-48","/data/agency":"parks"}}, "ending":"end-1",
+        "id":"withdrawn", "start":start,"events":{"archive.offered":{"/subject/proposalReference":"TR-48","/data/agency":"parks"}}, "ending":"end-1","office":"intake",
         "reads":[{"id":"work-1","query":request,"result":"withdrawn"}]
     })];
     for (name, verdict, entry, ending, office) in [

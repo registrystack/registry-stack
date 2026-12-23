@@ -10,7 +10,7 @@ use super::{
     located::{MEMBERS, RESULTS},
     valid_id, Choices, Installation, Offers,
 };
-use crate::{CoordinatorError, Result};
+use crate::{definition::Meaning, CoordinatorError, Result};
 use registry_platform_yaml::Related;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(in super::super) struct Titles {
     /// Each identifier with the name of its service and its title.
     steps: BTreeMap<String, (String, String)>,
-    /// Each result, office and service activity with its words. A result can be
+    /// Each result, meaning, office and service activity with its words. A result can be
     /// an ordinary word, so it counts only when these words follow it.
     words: BTreeSet<(String, String)>,
 }
@@ -44,6 +44,7 @@ impl Titles {
             words: RESULTS
                 .iter()
                 .map(|(id, words)| pair(id, words))
+                .chain(Meaning::ALL.map(|m| pair(m.as_str(), m.words())))
                 .chain(
                     asks.flat_map(|ask| {
                         ask.labels().map(|(id, l)| pair(id, l)).collect::<Vec<_>>()

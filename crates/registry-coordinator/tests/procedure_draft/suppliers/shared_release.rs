@@ -138,7 +138,7 @@ impl Office {
                 let result = route.last().unwrap();
                 json!({"id":format!("end-{}", index + 1),"from":format!("work-{}", route.len()),
                 "exit":result,"label":format!("{} {result} {}", self.name, route.len()),
-                "followUp":{"office":"transport","work":"Review the journey."}})
+                "meaning":meaning(result),"followUp":{"office":"transport","work":"Review the journey."}})
             })
             .collect::<Vec<_>>();
         json!({"start":self.event,"limitSeconds":432_000,"placements":placements,"endings":endings,
