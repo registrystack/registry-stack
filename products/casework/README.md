@@ -19,6 +19,8 @@ history while offering different decisions at local and final review.
 The [applicant asks example](examples/applicant-asks/README.md) shows how stages
 offer asks with and without an answer deadline, and how a stage can require an
 answer before approval.
+The [laboratory results example](examples/laboratory-results/README.md) returns
+findings, a measurement and a date with an answer.
 
 ## Start a development run
 

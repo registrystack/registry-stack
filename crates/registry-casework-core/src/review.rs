@@ -2913,8 +2913,11 @@ fn validate_display(schema: &Value, display: &Value) -> Result<(), ReviewValidat
 
 fn validate_result(schema: &Value, result: &Value) -> Result<(), ReviewValidationError> {
     check_review_json(result, RESULT_PATH, MAXIMUM_REVIEW_RESULT_BYTES, true)?;
+    // Draft 2020-12 ignores `format` unless asked, and the producer relies on
+    // a declared date being one.
     let compiled = JSONSchema::options()
         .with_draft(Draft::Draft202012)
+        .should_validate_formats(true)
         .compile(schema)
         .map_err(|_| {
             ReviewValidationError::result_error(RESULT_PATH, ReviewValidationReason::SchemaMismatch)
@@ -2982,6 +2985,7 @@ fn validate_result_constraints(
     }
     let compiled = JSONSchema::options()
         .with_draft(Draft::Draft202012)
+        .should_validate_formats(true)
         .compile(&relaxed)
         .map_err(|_| constraint_invalid(RESULT_CONSTRAINTS_PATH))?;
     for (field, constraint) in constraints.as_object().expect("checked as an object above") {
@@ -4394,6 +4398,170 @@ mod tests {
             invalid_result(Some(json!({"code": 4})))
         )
         .is_ok());
+    }
+
+    fn dated_answer_policy() -> ReviewPolicy {
+        let mut policy = answer_policy();
+        policy.result_schema = Some(json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["testedOn"],
+            "properties": {"testedOn": {"type": "string", "format": "date"}}
+        }));
+        policy
+    }
+
+    #[test]
+    fn a_result_field_declared_as_a_date_refuses_anything_else() {
+        let snapshot = dated_answer_policy()
+            .closure_with(crate::ReviewPolicyDependencies::default())
+            .unwrap();
+        let request_id = Uuid::from_u128(100);
+        let task = task(request_id, 0, "answer", 1, "answerer");
+        let answer = |tested_on: &str| Decision {
+            task_id: task.task_id,
+            request_id,
+            stage_id: "answer".to_owned(),
+            reviewer: person("answerer"),
+            profile_id: "reviewer".to_owned(),
+            decision: DecisionKind::Answer {
+                outcome: "approved".to_owned(),
+                reason: None,
+                public_reason: None,
+                result: Some(json!({"testedOn": tested_on})),
+            },
+        };
+
+        for invalid in ["21/12/2026", "2026-02-30", "soon"] {
+            let mut progress = ReviewProgress::new(request_id, None, None, &snapshot).unwrap();
+            let error = record_review_decision(&snapshot, &mut progress, &task, answer(invalid))
+                .expect_err("a declared date refuses text that is not a calendar date");
+            let ReviewDecisionError::Validation(ReviewDecisionValidationError::Structured(error)) =
+                error
+            else {
+                panic!("expected a structured result validation failure for {invalid}");
+            };
+            assert_eq!(error.path, "$.result/testedOn");
+            assert_eq!(error.reason, ReviewValidationReason::SchemaMismatch);
+            assert!(!error.to_string().contains(invalid));
+            assert!(progress.decisions.is_empty());
+            assert!(progress.settlement.is_none());
+        }
+
+        let mut progress = ReviewProgress::new(request_id, None, None, &snapshot).unwrap();
+        record_review_decision(&snapshot, &mut progress, &task, answer("2026-12-21"))
+            .expect("a calendar date is accepted");
+        assert!(progress.settlement.is_some());
+    }
+
+    #[test]
+    fn a_result_constraint_cannot_offer_a_choice_the_declared_date_refuses() {
+        let snapshot = dated_answer_policy()
+            .closure_with(crate::ReviewPolicyDependencies::default())
+            .unwrap();
+        assert_eq!(
+            snapshot.validate_result_constraints(&json!({
+                "testedOn": {"enum": ["2026-12-21", "2026-12-22"]}
+            })),
+            Ok(())
+        );
+        for constraints in [
+            json!({"testedOn": {"enum": ["2026-12-21", "22/12/2026"]}}),
+            json!({"testedOn": {"oneOf": [{"const": "22/12/2026", "title": "Tuesday"}]}}),
+        ] {
+            let error = snapshot
+                .validate_result_constraints(&constraints)
+                .expect_err("a reviewer could never submit the offered choice");
+            let ReviewDecisionValidationError::Structured(error) = error else {
+                panic!("expected a structured constraint validation failure");
+            };
+            assert_eq!(error.path, "$.resultConstraints/testedOn");
+            assert_eq!(error.reason, ReviewValidationReason::ConstraintInvalid);
+        }
+    }
+
+    #[test]
+    fn the_laboratory_example_returns_complete_results_and_names_the_field_at_fault() {
+        let project = crate::CaseworkProject::load(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../products/casework/examples/laboratory-results/casework.yaml"),
+        )
+        .unwrap();
+        let snapshot = project.compile_policy("seed-tests").unwrap();
+        let request_id = Uuid::from_u128(100);
+        let mut task = task(request_id, 0, "test", 1, "technician");
+        task.queue = "laboratory".to_owned();
+        task.eligible_profiles = vec!["laboratory-staff".to_owned()];
+        let decide = |outcome: &str, public_reason: Option<&str>, result: Option<Value>| {
+            let mut progress = ReviewProgress::new(request_id, None, None, &snapshot).unwrap();
+            record_review_decision(
+                &snapshot,
+                &mut progress,
+                &task,
+                Decision {
+                    task_id: task.task_id,
+                    request_id,
+                    stage_id: "test".to_owned(),
+                    reviewer: person("technician"),
+                    profile_id: "laboratory-staff".to_owned(),
+                    decision: DecisionKind::Answer {
+                        outcome: outcome.to_owned(),
+                        reason: None,
+                        public_reason: public_reason.map(str::to_owned),
+                        result,
+                    },
+                },
+            )
+        };
+        let complete = json!({
+            "cleaning": "passed",
+            "germination": "failed",
+            "moisturePercent": 11.4,
+            "testedOn": "2026-12-21",
+            "reportNumber": "L-2041"
+        });
+
+        decide("tested", None, Some(complete.clone())).expect("a complete result settles");
+        decide("could-not-test", Some("The sample arrived wet."), None)
+            .expect("a laboratory that could not test gives a reason instead of values");
+
+        for (field, value, path) in [
+            ("testedOn", json!("21/12/2026"), "$.result/testedOn"),
+            ("moisturePercent", json!(101), "$.result/moisturePercent"),
+            ("germination", json!("maybe"), "$.result/germination"),
+            ("reportNumber", Value::Null, "$.result/reportNumber"),
+        ] {
+            let mut result = complete.clone();
+            result[field] = value;
+            let error =
+                decide("tested", None, Some(result)).expect_err("the declared field is refused");
+            let ReviewDecisionError::Validation(ReviewDecisionValidationError::Structured(error)) =
+                error
+            else {
+                panic!("expected a structured refusal for {field}");
+            };
+            assert_eq!(error.path, path);
+            assert_eq!(error.reason, ReviewValidationReason::SchemaMismatch);
+        }
+
+        let mut incomplete = complete;
+        incomplete
+            .as_object_mut()
+            .expect("the result is an object")
+            .remove("reportNumber");
+        for (result, reason) in [
+            (Some(incomplete), ReviewValidationReason::SchemaMismatch),
+            (None, ReviewValidationReason::ResultRequired),
+        ] {
+            let error = decide("tested", None, result).expect_err("every value is required");
+            let ReviewDecisionError::Validation(ReviewDecisionValidationError::Structured(error)) =
+                error
+            else {
+                panic!("expected a structured refusal of an incomplete result");
+            };
+            assert_eq!(error.path, "$.result");
+            assert_eq!(error.reason, reason);
+        }
     }
 
     #[test]

@@ -1,0 +1,11 @@
+apiVersion: id.registrystack.org/formats/casework/fixture/v1
+kind: CaseworkFixture
+id: seed-tests-offline
+review:
+  policy: seed-tests
+  display:
+    lot: lot-0008
+    samplingVisit: visit-2
+expect:
+  queue: laboratory
+  outcomes: [could-not-test, tested]
