@@ -447,6 +447,16 @@
   where one exists, never the token or a claim value. The answer is still a
   `401 session.refused` that does not name the reason.
 
+- BREAKING: The reference Helm chart refuses to render shared Secrets and
+  storage claims once you set `functions.connections`,
+  `functions.provided.secretName`, `functions.provided.operation.adminSecretName`,
+  `functions.secretName` or `serviceRuntime`. Two services cannot use the same
+  Secret or claim, and one service cannot use it twice, for example for its
+  runtime and its migration. A Functions Secret must serve nothing else. Several connections can share one
+  Secret, and several ingresses one TLS Secret. v0.60.0 accepted shared ones.
+  Run `helm template` with your values before the upgrade and give each one
+  named by `Use a separate secret` or `Use a separate storage claim` its own.
+
 ## 0.60.0
 
 - BREAKING: Before upgrading, [configure `session.store`](../../docs/site/src/content/docs/configure/session.mdx#set-up-the-session-database)
