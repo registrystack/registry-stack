@@ -363,10 +363,14 @@ fn own_question() -> CallRequest {
     request
 }
 
-fn refused_at(answer: ResponseTemplate, path: &str) -> ResponseTemplate {
+fn refused_for(answer: ResponseTemplate, path: &str, reason: &str) -> ResponseTemplate {
     answer
         .insert_header("registry-review-validation-path", path)
-        .insert_header("registry-review-validation-reason", "schema-mismatch")
+        .insert_header("registry-review-validation-reason", reason)
+}
+
+fn refused_at(answer: ResponseTemplate, path: &str) -> ResponseTemplate {
+    refused_for(answer, path, "schema-mismatch")
 }
 
 #[tokio::test]
@@ -409,7 +413,12 @@ async fn a_refused_question_of_the_owner_names_what_a_person_has_to_put_right() 
             "casework-too-old",
             None,
         ),
-        // Only exactly this member says that Casework is too old.
+        // Only exactly this member and reason say that Casework is too old.
+        (
+            refused_for(unprocessable(), "$.work", "text-invalid"),
+            "product-refused",
+            None,
+        ),
         (
             refused_at(unprocessable(), "$.work.round"),
             "product-refused",
