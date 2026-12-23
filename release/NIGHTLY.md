@@ -122,7 +122,8 @@ numbered releases.
 From v0.44.0 every runtime and operator CLI has Linux amd64, Linux arm64 and
 macOS arm64 assets. Scheduling installs its runtime and CLI on all three.
 macOS binaries that use FIPS include their libraries in checksum-covered
-archives; Manifest has no crypto dependency and ships as a plain executable.
+archives. Manifest links AWS-LC statically, without FIPS, and ships as a plain
+executable.
 Coordinator's binary distribution does not release its separately held image.
 
 The additional installer sources are generated from the transactional Casework
