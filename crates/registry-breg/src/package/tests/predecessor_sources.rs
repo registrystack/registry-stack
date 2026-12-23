@@ -588,6 +588,31 @@ pub(super) fn project_sealed_by(
     root
 }
 
+/// Whether this release refuses the v0.60.x package at `root` for its release.
+/// Only v0.61.0 reads a v0.60.x seal that no later release reproduces.
+#[cfg(feature = "tooling")]
+pub(super) fn refuses_v060_seal(root: &Path) -> bool {
+    if env!("CARGO_PKG_VERSION") == "0.61.0" {
+        return false;
+    }
+    let context = PackageLoadContext {
+        posture: registry_platform_config::Posture::Production,
+    };
+    let refusal = load_predecessor_package(root, &context).err();
+    assert!(
+        matches!(
+            refusal,
+            Some(PackageError::PredecessorReleaseUnsupported {
+                major: 0,
+                minor: 60,
+                ..
+            })
+        ),
+        "{refusal:?}"
+    );
+    true
+}
+
 #[test]
 fn retired_program_assets_require_a_successor_before_the_upgrade() {
     let context = PackageLoadContext {
@@ -595,7 +620,8 @@ fn retired_program_assets_require_a_successor_before_the_upgrade() {
     };
     for module in [false, true] {
         let parent = tempfile::tempdir().unwrap();
-        let root = package_sealed_by(parent.path(), "0.60.0", |prepared| {
+        // A release this reader accepts, so that the assets decide the refusal.
+        let root = package_sealed_by(parent.path(), env!("CARGO_PKG_VERSION"), |prepared| {
             let mut capture = |path: &str, role: PackageFileRole, bytes: &[u8]| {
                 prepared
                     .manifest

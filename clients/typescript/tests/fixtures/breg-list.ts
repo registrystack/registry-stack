@@ -1,4 +1,4 @@
-// Generated for Stack version 0.61.0, client version 0.61.0.
+// Generated for Stack version 0.62.0, client version 0.62.0.
 // Source SHA-256 a3a59e434edbc2bafde202e62a4e7a30609fbf978c8437e7636a58b5c64434e1
 import { assertClientVersion, type Transport, type Answer, type CallOptions, type JsonValue, type Operation, type Page, type RequestValues, type ResponseVariant, type WireBytes, type WireText } from "../../core.ts"
 import { validator } from "../../schema.ts"
@@ -77,7 +77,7 @@ export class Client {
   static readonly registryMetadataProblems = Object.freeze({ ...routes.getRegistryMetadata?.problemValidators })
   readonly #transport: Pick<Transport, "call" | "profile">
   constructor(transport: Pick<Transport, "call" | "profile">) {
-    assertClientVersion("0.61.0")
+    assertClientVersion("0.62.0")
     this.#transport = transport
   }
   async call<K extends keyof Operations>(operation: K, ...args: Operations[K]["required"] extends true ? [Operations[K]["input"]] : [Operations[K]["input"]?]): Promise<Answer<Operations[K]["output"]>> {

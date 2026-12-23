@@ -206,28 +206,31 @@ fn edited(project: &str, edits: &[(&str, &str)]) -> String {
         })
 }
 
-/// The codes of a plan from the patterned project, sealed by `release` with
-/// the revisions v0.60.0 seals for it, to `candidate`.
+/// The revision v0.60.0 seals for the `activate` timer of the patterned
+/// project, read from the package its released `bregctl` seals.
 #[cfg(feature = "tooling")]
-fn changes_from_unsealed_pattern(release: &str, candidate: &str) -> Vec<String> {
+const UNSEALED_PATTERN_TIMER: &str =
+    "sha256:db7dbc9474c5354d29e7db79447ed823898b676644fd0349b3d2f630d0719885";
+
+/// The patterned project, sealed by `release` with the revisions v0.60.0 seals
+/// for it.
+#[cfg(feature = "tooling")]
+fn seal_unsealed_pattern(parent: &std::path::Path, release: &str) -> std::path::PathBuf {
     // Read from the package the released v0.60.0 `bregctl` seals. Its Action
     // revision, which the other two cover, leaves out the pattern.
     const ACTION: &str = "sha256:f5fa2ca1e0537b9c9c5f4f93c8e54b1fc9cba59d3e9172755089992b04ea91b8";
     const GRANT: &str = "sha256:3c16a0bfeefaa60f82c9e843eec5b6739ba13026d38ab20ab2723b2d68567f8c";
-    const TIMER: &str = "sha256:db7dbc9474c5354d29e7db79447ed823898b676644fd0349b3d2f630d0719885";
 
-    let parent = tempfile::tempdir().expect("temporary directory creates");
-    let project = patterned_project();
-    let root = super::predecessor_source_tests::project_sealed_by(
-        parent.path(),
+    super::predecessor_source_tests::project_sealed_by(
+        parent,
         release,
-        project.as_bytes(),
+        patterned_project().as_bytes(),
         |prepared| {
             let timer = prepared.registry.entities()["service"].timers["activate"].clone();
             let revisions = [
                 (timer.action_revision, ACTION),
                 (timer.system_grant.revision, GRANT),
-                (timer.definition_revision, TIMER),
+                (timer.definition_revision, UNSEALED_PATTERN_TIMER),
             ];
             for entry in &mut prepared.manifest.files {
                 let mut text = String::from_utf8(prepared.files[&entry.path].clone())
@@ -240,13 +243,20 @@ fn changes_from_unsealed_pattern(release: &str, candidate: &str) -> Vec<String> 
                 prepared.files.insert(entry.path.clone(), text.into_bytes());
             }
         },
-    );
+    )
+}
+
+/// The codes of a plan from that package to `candidate`.
+#[cfg(feature = "tooling")]
+fn changes_from_unsealed_pattern(release: &str, candidate: &str) -> Vec<String> {
+    let parent = tempfile::tempdir().expect("temporary directory creates");
+    let root = seal_unsealed_pattern(parent.path(), release);
     let context = PackageLoadContext {
         posture: registry_platform_config::Posture::Production,
     };
     let predecessor = load_predecessor_package(&root, &context).expect("the predecessor loads");
     let timer = &predecessor.migration_baseline().entities["service"].timers["activate"];
-    assert_eq!(timer.definition_revision, TIMER);
+    assert_eq!(timer.definition_revision, UNSEALED_PATTERN_TIMER);
 
     let candidate = crate::parse_project_yaml(candidate.as_bytes()).expect("the project parses");
     let candidate =
@@ -274,6 +284,11 @@ fn changes_from_unsealed_pattern(release: &str, candidate: &str) -> Vec<String> 
 #[cfg(feature = "tooling")]
 #[test]
 fn an_upgrade_from_v060_reports_a_timer_with_a_patterned_input_only_when_it_changed() {
+    let parent = tempfile::tempdir().expect("temporary directory creates");
+    let sealed = seal_unsealed_pattern(parent.path(), "0.60.0");
+    if super::predecessor_source_tests::refuses_v060_seal(&sealed) {
+        return;
+    }
     let project = patterned_project();
     let none: [&str; 0] = [];
     assert_eq!(changes_from_unsealed_pattern("0.60.0", &project), none);
