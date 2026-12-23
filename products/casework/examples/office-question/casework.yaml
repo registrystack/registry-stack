@@ -63,16 +63,16 @@ reviewPolicies:
           title: Answer
           minLength: 1
           maxLength: 128
-    # A public reason leaves Casework, so the labels say who reads it.
+    # A public reason leaves Casework, so the labels warn about it.
     outcomes:
       done:
-        label: Done. The office that runs the procedure, and anyone it shows this to, reads your public reason
+        label: Done (a reason you give can be read outside this office)
         settlement: answered
         reasonRequired: false
         publicReason: optional
         resultRequired: true
       could-not-do:
-        label: Could not do it. The office that runs the procedure, and anyone it shows this to, reads your public reason
+        label: Could not do it (your reason can be read outside this office)
         settlement: answered
         reasonRequired: false
         publicReason: required
