@@ -2446,6 +2446,7 @@ pub(crate) async fn enqueue_submission(
         initiator: initiator.cloned(),
         changed_inputs,
         compared_submission_digest,
+        work: None,
         context: registry_review_client::ReviewContext::CurrentSource {
             binding: SourceContextBinding {
                 reference: source_reference,
@@ -4141,6 +4142,7 @@ mod tests {
             initiator: None,
             changed_inputs: None,
             compared_submission_digest: None,
+            work: None,
             context: registry_review_client::ReviewContext::CurrentSource {
                 binding: SourceContextBinding {
                     reference: format!("breg:registry-id:correct-name:{proposal_id}:1"),

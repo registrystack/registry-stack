@@ -533,6 +533,7 @@ fn request(subject_id: &str, requester_reference: &str) -> ReviewCreateRequest {
         }),
         changed_inputs: None,
         compared_submission_digest: None,
+        work: None,
         context: ReviewContext::Submitted {
             snapshot: json!({"summary": format!("Review {subject_id}")}),
         },

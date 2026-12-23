@@ -453,6 +453,7 @@ fn review_request_for_subject(
         }),
         changed_inputs: None,
         compared_submission_digest: None,
+        work: None,
         context: ReviewContext::CurrentSource {
             binding: SourceContextBinding {
                 reference: format!("registry:record:{subject_id}"),

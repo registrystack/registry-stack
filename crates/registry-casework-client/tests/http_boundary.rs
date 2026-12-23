@@ -514,6 +514,7 @@ async fn review_create_refuses_an_accepted_binding_for_another_policy() {
         initiator: None,
         changed_inputs: None,
         compared_submission_digest: None,
+        work: None,
         context: ReviewContext::CurrentSource {
             binding: SourceContextBinding {
                 reference: "proposal-7".to_owned(),
