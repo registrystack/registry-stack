@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Verify and optionally smoke a local, single-platform service runtime image."""
+"""Verify and optionally smoke a local, single-platform shared process image."""
 
 import argparse
 import gzip
@@ -18,11 +18,9 @@ import tempfile
 layouts = import_module("compare-release-image-layouts")
 labels = import_module("check-release-image-oci-labels")
 ROOT = Path(__file__).resolve().parents[2]
-NAME = "registry-service-runtime"
-BINARY = f"usr/local/bin/{NAME}"
+SERVICE_RUNTIME = "registry-service-runtime"
+COMPACT = "registry-compact"
 SOURCE = "https://github.com/registrystack/registry-stack"
-STATE = PurePosixPath(f"var/lib/{NAME}")
-SETTINGS = PurePosixPath(f"etc/{NAME}")
 RUNTIME_ENV = [
     "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
     "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt",
@@ -40,13 +38,15 @@ def diff_id(layer):
     return f"sha256:{digest.hexdigest()}"
 
 
-def verify_files(layers, binary_sha256):
+def verify_files(name, layers, binary_sha256):
     # Read the tar members in place. Never unpack image paths on the host.
-    expected = {BINARY: (binary_sha256, 0o755)}
+    state = PurePosixPath(f"var/lib/{name}")
+    settings = PurePosixPath(f"etc/{name}")
+    expected = {f"usr/local/bin/{name}": (binary_sha256, 0o755)}
     state_found = False
     for notice in ("LICENSE", "THIRD_PARTY_NOTICES"):
         digest = hashlib.sha256((ROOT / notice).read_bytes()).hexdigest()
-        expected[f"licenses/{NAME}/{notice}"] = (digest, 0o644)
+        expected[f"licenses/{name}/{notice}"] = (digest, 0o644)
     for layer in layers:
         with tarfile.open(layer, "r|*") as archive:
             for member in archive:
@@ -55,7 +55,7 @@ def verify_files(layers, binary_sha256):
                     raise ValueError("unexpected absolute or parent path in OCI layer")
                 if any(part.startswith(".wh.") for part in path.parts):
                     raise ValueError("unexpected whiteout in runtime image")
-                if path == STATE:
+                if path == state:
                     if not member.isdir() or (member.uid, member.gid, member.mode) != (
                         65532,
                         65532,
@@ -66,13 +66,13 @@ def verify_files(layers, binary_sha256):
                         )
                     state_found = True
                     continue
-                if path == SETTINGS and member.isdir():
+                if path == settings and member.isdir():
                     continue
-                if path.is_relative_to(STATE) or path.is_relative_to(SETTINGS):
+                if path.is_relative_to(state) or path.is_relative_to(settings):
                     raise ValueError(f"expected empty runtime directories: {path}")
                 if not (
                     path.is_relative_to("usr/local/bin")
-                    or path.is_relative_to(f"licenses/{NAME}")
+                    or path.is_relative_to(f"licenses/{name}")
                 ):
                     continue
                 if member.isdir():
@@ -95,10 +95,10 @@ def verify_files(layers, binary_sha256):
     if expected:
         raise ValueError(f"missing runtime files: {', '.join(expected)}")
     if not state_found:
-        raise ValueError(f"missing runtime directory: {STATE}")
+        raise ValueError(f"missing runtime directory: {state}")
 
 
-def smoke(application, media_type, config, layers, version):
+def smoke(name, application, media_type, config, layers, version):
     # Preserve the verified application manifest for containerd. Classic Docker
     # reads manifest.json and addresses the same layers by the config digest.
     def path(blob):
@@ -124,8 +124,8 @@ def smoke(application, media_type, config, layers, version):
     }
     with tempfile.TemporaryFile() as stream:
         with tarfile.open(fileobj=stream, mode="w") as archive:
-            for name, value in entries.items():
-                entry = tarfile.TarInfo(name)
+            for path_name, value in entries.items():
+                entry = tarfile.TarInfo(path_name)
                 data = json.dumps(value).encode()
                 entry.size = len(data)
                 archive.addfile(entry, io.BytesIO(data))
@@ -164,8 +164,17 @@ def smoke(application, media_type, config, layers, version):
         )
 
     result = run("--version")
-    if result.returncode != 0 or result.stdout != f"{NAME} {version}\n":
-        raise ValueError("service runtime failed version smoke")
+    if result.returncode != 0 or result.stdout != f"{name} {version}\n":
+        raise ValueError(f"{name} failed version smoke")
+    if name == COMPACT:
+        for args, status, text in (
+            ((), 2, "see --help"),
+            (("/missing/service.yaml",), 1, f"{COMPACT} stopped: "),
+        ):
+            result = run(*args)
+            if result.returncode != status or text not in result.stderr:
+                raise ValueError(f"expected refusal for {args}")
+        return
     for args in (
         (),
         ("--development",),
@@ -181,6 +190,7 @@ def smoke(application, media_type, config, layers, version):
 
 
 def verify(args):
+    state = f"/var/lib/{args.name}"
     if not re.fullmatch(r"[0-9a-f]{64}", args.binary_sha256):
         raise ValueError("expected one staged executable SHA-256")
     metadata = layouts.read_json(args.metadata)
@@ -204,12 +214,12 @@ def verify(args):
         {"source": SOURCE, "revision": args.revision, "version": args.version},
         {},
     )
-    if config.get("Entrypoint") != [f"/{BINARY}"] or config.get("Cmd") not in (
+    if config.get("Entrypoint") != [f"/usr/local/bin/{args.name}"] or config.get("Cmd") not in (
         None,
         [],
     ):
         raise ValueError("expected only the runtime Entrypoint and no default Cmd")
-    if config.get("WorkingDir") != f"/{STATE}":
+    if config.get("WorkingDir") != state:
         raise ValueError("expected the private runtime WorkingDir")
     if "Healthcheck" in config:
         raise ValueError("the deployment owns probes, expected no Healthcheck")
@@ -225,20 +235,24 @@ def verify(args):
         or rootfs.get("diff_ids") != [diff_id(layer) for layer in layers]
     ):
         raise ValueError("OCI rootfs diff_ids do not match the ordered layers")
-    verify_files(layers, args.binary_sha256)
+    verify_files(args.name, layers, args.binary_sha256)
     if args.smoke:
         smoke(
+            args.name,
             layouts.digest_blob(args.layout, context["application_manifest_digest"]),
             context["topology"]["application_descriptor"]["media_type"],
             config_path,
             layers,
             args.version,
         )
-    print(f"Verified {NAME} {digest}, config {image_id}")
+    print(f"Verified {args.name} {digest}, config {image_id}")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--name", default=SERVICE_RUNTIME, choices=[SERVICE_RUNTIME, COMPACT]
+    )
     parser.add_argument("--layout", type=Path, required=True)
     parser.add_argument("--metadata", type=Path, required=True)
     parser.add_argument("--revision", required=True)
@@ -264,7 +278,7 @@ def main():
         subprocess.SubprocessError,
         labels.CheckError,
     ) as error:
-        print(f"Service runtime image verification failed: {error}", file=sys.stderr)
+        print(f"Shared process image verification failed: {error}", file=sys.stderr)
         return 1
     return 0
 
