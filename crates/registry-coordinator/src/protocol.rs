@@ -208,6 +208,55 @@ pub enum ReconciliationOutcome {
     Unresolved { code: String },
 }
 
+/// What a lookup of an original receipt found.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ReceiptCheckResult {
+    /// The original receipt matched, and the step is settled.
+    Confirmed,
+    /// The service answered that it cannot match a receipt, or that it expired.
+    NotConfirmed,
+    /// The service has the request and does not know how it ended.
+    StillUnknown,
+    /// The lookup gave no usable answer.
+    Unavailable,
+}
+
+/// The answer of one receipt check. It never permits a retry: only the
+/// recovery status of the run does.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReceiptCheck {
+    pub result: ReceiptCheckResult,
+    /// The lookup is unavailable and stays so until somebody changes the
+    /// deployment or the service.
+    pub lasting: bool,
+}
+
+impl ReceiptCheck {
+    /// No answer arrived in time.
+    pub(crate) const UNANSWERED: Self = Self::new(ReceiptCheckResult::Unavailable, false);
+
+    const fn new(result: ReceiptCheckResult, lasting: bool) -> Self {
+        Self { result, lasting }
+    }
+}
+
+impl ReconciliationOutcome {
+    pub(crate) fn receipt_check(&self) -> ReceiptCheck {
+        let Self::Unresolved { code } = self else {
+            return ReceiptCheck::new(ReceiptCheckResult::Confirmed, false);
+        };
+        match code.as_str() {
+            "receipt-unresolved" => ReceiptCheck::new(ReceiptCheckResult::NotConfirmed, false),
+            "outcome-unknown" => ReceiptCheck::new(ReceiptCheckResult::StillUnknown, false),
+            "observation-unavailable" => ReceiptCheck::UNANSWERED,
+            // Every other code names a cause that a later lookup meets again.
+            _ => ReceiptCheck::new(ReceiptCheckResult::Unavailable, true),
+        }
+    }
+}
+
 /// Prepared operation. Exact requests are persisted before dispatch.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -854,5 +903,42 @@ mod tests {
             CallOutcome::Refused { code } if code == "operation-unbound"
         ));
         assert_eq!(adapters.0.load(Ordering::SeqCst), 4);
+    }
+
+    #[test]
+    fn a_receipt_check_has_four_answers_and_says_when_asking_again_cannot_help() {
+        use serde_json::json;
+        let check = |code: &str| {
+            serde_json::to_value(
+                ReconciliationOutcome::Unresolved { code: code.into() }.receipt_check(),
+            )
+            .unwrap()
+        };
+        let answer = |result: &str, lasting: bool| json!({"result":result,"lasting":lasting});
+        assert_eq!(
+            serde_json::to_value(ReconciliationOutcome::Confirmed(json!({})).receipt_check())
+                .unwrap(),
+            answer("confirmed", false)
+        );
+        assert_eq!(check("receipt-unresolved"), answer("not-confirmed", false));
+        assert_eq!(check("outcome-unknown"), answer("still-unknown", false));
+        assert_eq!(
+            check("observation-unavailable"),
+            answer("unavailable", false)
+        );
+        assert_eq!(
+            serde_json::to_value(ReceiptCheck::UNANSWERED).unwrap(),
+            answer("unavailable", false)
+        );
+        for lasting in [
+            "invalid-command",
+            "operation-unbound",
+            "observation-unbound",
+            "observation-refused",
+            "invalid-observation",
+            "reconciliation-unavailable",
+        ] {
+            assert_eq!(check(lasting), answer("unavailable", true), "{lasting}");
+        }
     }
 }

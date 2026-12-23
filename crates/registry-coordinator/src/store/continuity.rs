@@ -527,7 +527,10 @@ impl Store {
             let value = match observation {
                 Ok(ReconciliationOutcome::Confirmed(value)) => value,
                 Ok(ReconciliationOutcome::Unresolved { code })
-                    if code != "observation-unavailable" =>
+                    if !matches!(
+                        code.as_str(),
+                        "observation-unavailable" | "observation-refused"
+                    ) =>
                 {
                     return Err(refused(
                         "reminder-uncertain",

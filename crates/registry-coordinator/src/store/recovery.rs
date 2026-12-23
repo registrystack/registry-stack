@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     access::invalid_context,
     definition::{ActingFor, PartyInput, Workflow},
-    protocol::{AdapterSet, ReconciliationOutcome},
+    protocol::{AdapterSet, ReceiptCheck, ReconciliationOutcome},
     reason::{validate_reason, CoordinatorReason, OperatorReference},
     runtime::{ConnectionConfig, RuntimeConfig},
 };
@@ -567,7 +567,9 @@ impl Store {
     /// Only operators see which office holds a run, as on the office lists.
     fn visible_to(actor: &Actor, mut status: RunStatus) -> RunStatus {
         status.office = status.office.filter(|_| actor.operator);
+        status.office_label = status.office_label.filter(|_| actor.operator);
         status.follow_up_resolved_by = status.follow_up_resolved_by.filter(|_| actor.operator);
+        status.follow_up_recorded_at = status.follow_up_recorded_at.filter(|_| actor.operator);
         status
     }
 
@@ -1207,6 +1209,7 @@ impl Store {
                     adapters.reconcile(command.request(),outputs.get(&step)).await
                 }
             }).await;
+            let check=observation.as_ref().map_or(ReceiptCheck::UNANSWERED,ReconciliationOutcome::receipt_check);
             if let Ok(ReconciliationOutcome::Confirmed(value))=observation {
                 // Recovery settles the same pinned Operation as normal dispatch.
                 // Invalid evidence cannot clear uncertainty or release downstream work.
@@ -1267,7 +1270,9 @@ impl Store {
                 if let Some(stopped)=&stopped { self.stops.write(stopped); }
             }
             // Missing, expired or unavailable receipts never prove no effect.
-            self.inspect(run,binding).await
+            let mut inspection=self.inspect(run,binding).await?;
+            inspection.receipt_check=Some(check);
+            Ok(inspection)
         }).await
     }
     // Failed dead letters remain recoverable. A delivered current step or a

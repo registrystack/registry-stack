@@ -7788,7 +7788,7 @@
       "description": "Registry Coordinator portable project authoring JSON Schema.",
       "source": {
         "path": "crates/registry-coordinator/src/authoring.rs",
-        "sha256": "8e614bf729ce0432919c651faa466395057663c4ed424e1d7833534b66d993e8"
+        "sha256": "99f728474457c7575321c0546607ae5142663c55460c9f8d0efdb941c7a9285f"
       },
       "artifact": {
         "path": "products/coordinator/generated/project/project.schema.json",

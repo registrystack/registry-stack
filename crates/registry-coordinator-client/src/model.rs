@@ -121,6 +121,9 @@ pub struct WorkflowContract {
 pub struct RunStatus {
     pub run_id: Uuid,
     pub workflow: String,
+    /// The authored title of the workflow this run was admitted on. It is
+    /// absent when the workflow has no title and after erasure.
+    pub workflow_label: Option<String>,
     pub workflow_revision: String,
 
     pub binding_digest: String,
@@ -145,6 +148,9 @@ pub struct RunStatus {
     /// The office that must act on this run now, for operators only. A named
     /// office does not settle an uncertain call or make it safe to repeat.
     pub office: Option<String>,
+    /// The name of `office`, for operators only. A package built before v0.62.0
+    /// has none, so show the identifier then.
+    pub office_label: Option<String>,
     /// Why the newer revision that a correction last read answers nothing:
     /// `revision-unrecognized` or `revision-before-request`. The run keeps
     /// waiting, and the code remains after the correction is overdue.
@@ -152,6 +158,9 @@ pub struct RunStatus {
     /// Who closed this run's follow-up work, for operators only. It is absent
     /// while the work is open, when there is none, and after erasure.
     pub follow_up_resolved_by: Option<ResolvedBy>,
+    /// When this run's follow-up work was handed to its office, for operators
+    /// only.
+    pub follow_up_recorded_at: Option<DateTime<Utc>>,
     /// When the run entered the stop that `state` shows. A run that stops again
     /// after a retry has the time of the last stop. It is absent while the run
     /// goes on.
@@ -165,6 +174,8 @@ struct RunStatusDocument {
     #[serde(deserialize_with = "run_id")]
     run_id: Uuid,
     workflow: String,
+    #[serde(default)]
+    workflow_label: Option<String>,
     #[serde(deserialize_with = "revision")]
     workflow_revision: String,
 
@@ -189,9 +200,13 @@ struct RunStatusDocument {
     #[serde(default)]
     office: Option<String>,
     #[serde(default)]
+    office_label: Option<String>,
+    #[serde(default)]
     revision_finding: Option<String>,
     #[serde(default)]
     follow_up_resolved_by: Option<ResolvedBy>,
+    #[serde(default)]
+    follow_up_recorded_at: Option<DateTime<Utc>>,
     #[serde(default)]
     stopped_at: Option<DateTime<Utc>>,
 }
@@ -215,6 +230,7 @@ impl TryFrom<RunStatusDocument> for RunStatus {
         Ok(Self {
             run_id: document.run_id,
             workflow: document.workflow,
+            workflow_label: document.workflow_label,
             workflow_revision: document.workflow_revision,
             binding_digest: document.binding_digest,
             step: document.step,
@@ -232,8 +248,10 @@ impl TryFrom<RunStatusDocument> for RunStatus {
             cancel_requested: document.cancel_requested,
             authored_cancel_requested: document.authored_cancel_requested,
             office: document.office,
+            office_label: document.office_label,
             revision_finding: document.revision_finding,
             follow_up_resolved_by: document.follow_up_resolved_by,
+            follow_up_recorded_at: document.follow_up_recorded_at,
             stopped_at: document.stopped_at,
         })
     }
@@ -260,6 +278,12 @@ pub struct StepStatus {
     /// two records in force and the date.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hold_detail: Option<HoldDetail>,
+    /// The configured name of the connection this step calls. For a wait it is
+    /// the connection of the step it observes. It is absent for a step that
+    /// calls nothing, when the run's definition cannot be read, and from an
+    /// older Coordinator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection: Option<String>,
 }
 
 /// The records and date behind a held step.
@@ -343,6 +367,9 @@ pub struct RecoveryStatus {
     pub operation: Option<OperationIdentity>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_action: Option<RecoveryAction>,
+    /// The connection of the current step, as on its `StepStatus`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connection: Option<String>,
 }
 // Validate the runtime's one recovery decision before exposing it.
 #[derive(Deserialize)]
@@ -355,6 +382,8 @@ struct RecoveryStatusDocument {
     operation: Option<OperationIdentity>,
     #[serde(default, deserialize_with = "present")]
     next_action: Option<RecoveryAction>,
+    #[serde(default)]
+    connection: Option<String>,
 }
 
 impl TryFrom<RecoveryStatusDocument> for RecoveryStatus {
@@ -372,6 +401,7 @@ impl TryFrom<RecoveryStatusDocument> for RecoveryStatus {
             reason: document.reason,
             operation: document.operation,
             next_action: document.next_action,
+            connection: document.connection,
         })
     }
 }
@@ -398,6 +428,10 @@ pub struct EffectStatus {
     pub operation: OperationIdentity,
     #[serde(deserialize_with = "revision")]
     pub operation_revision: String,
+    /// The configured name of the connection this step calls. It is absent from
+    /// an older Coordinator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection: Option<String>,
     pub state: EffectState,
 }
 
@@ -579,6 +613,38 @@ pub struct RunInspection {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub reminders: Vec<ReminderStatus>,
     pub recovery: RecoveryStatus,
+    /// What the lookup of the original receipt found. Only the answer of
+    /// `reconcile` has it, and an older Coordinator never sends it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub receipt_check: Option<ReceiptCheck>,
+}
+
+/// What a lookup of an original receipt found.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum ReceiptCheckResult {
+    /// The original receipt matched and the step is settled.
+    Confirmed,
+    /// The service cannot match a receipt, or it expired. This does not show
+    /// that the request never arrived.
+    NotConfirmed,
+    /// The payment service has this request and does not know how it ended.
+    /// Money may have moved.
+    StillUnknown,
+    /// The lookup gave no usable answer, which says nothing about the request.
+    Unavailable,
+}
+
+/// The answer of one receipt check. It never permits anything: offer a retry
+/// only when `retry_allowed` and `retry_authorized` of the recovery status are
+/// true.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ReceiptCheck {
+    pub result: ReceiptCheckResult,
+    /// True only with `Unavailable`, when a later lookup meets the same cause
+    /// and an administrator has to look at the connection or the service.
+    pub lasting: bool,
 }
 
 // The runtime reads one step row per run step and builds each effect and wait
@@ -595,6 +661,8 @@ struct RunInspectionDocument {
     #[serde(default, deserialize_with = "present")]
     follow_up: Option<FollowUpStatus>,
     recovery: RecoveryStatus,
+    #[serde(default, deserialize_with = "present")]
+    receipt_check: Option<ReceiptCheck>,
 }
 
 // An optional property may be absent. If present, its value cannot be null.
@@ -656,6 +724,7 @@ impl TryFrom<RunInspectionDocument> for RunInspection {
             effects: document.effects,
             waits: document.waits,
             recovery: document.recovery,
+            receipt_check: document.receipt_check,
         })
     }
 }

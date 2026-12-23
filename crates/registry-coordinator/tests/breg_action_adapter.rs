@@ -665,13 +665,17 @@ async fn metadata_reads_of_a_party_step_carry_no_statement_and_no_run_header() {
 }
 
 fn forbidden_problem(code: &str, detail: &str) -> ResponseTemplate {
-    ResponseTemplate::new(403)
+    problem_answer(403, "Forbidden", code, detail)
+}
+
+fn problem_answer(status: u16, title: &str, code: &str, detail: &str) -> ResponseTemplate {
+    ResponseTemplate::new(status)
         .insert_header("traceparent", TRACE)
         .insert_header("cache-control", "no-store")
         .set_body_raw(
             json!({
                 "type":format!("https://id.registrystack.org/problems/registry-breg/{}", code.replace('.', "/")),
-                "title":"Forbidden", "status":403, "code":code,
+                "title":title, "status":status, "code":code,
                 "detail":detail, "traceId":"4bf92f3577b34da6a3ce929d0e0e4736"
             }).to_string(),
             "application/problem+json",
@@ -764,6 +768,86 @@ async fn lookup_uses_the_frozen_action_without_refreshing_target_conditions_or_i
             .count(),
         2,
         "one preparation and one lookup"
+    );
+    issuer.stop().await;
+}
+
+fn unresolved_code(outcome: ReconciliationOutcome) -> String {
+    match outcome {
+        ReconciliationOutcome::Unresolved { code } => code,
+        ReconciliationOutcome::Confirmed(_) => panic!("no receipt was returned"),
+    }
+}
+
+#[tokio::test]
+async fn only_the_register_itself_says_that_it_cannot_match_a_receipt() {
+    use BRegProblemCode::{
+        IdempotencyConflict, IdempotencyExpired, MutationConflict, ProfileNotAuthorized,
+        ServiceUnavailable,
+    };
+    let typed = |code: BRegProblemCode, title: &str| {
+        problem_answer(code.status(), title, code.code(), code.detail())
+    };
+    for (answer, expected) in [
+        (typed(MutationConflict, "Conflict"), "receipt-unresolved"),
+        (typed(IdempotencyConflict, "Conflict"), "receipt-unresolved"),
+        (typed(IdempotencyExpired, "Gone"), "receipt-unresolved"),
+        (
+            typed(ServiceUnavailable, "Service Unavailable"),
+            "observation-unavailable",
+        ),
+        (ResponseTemplate::new(502), "observation-unavailable"),
+        (
+            typed(ProfileNotAuthorized, "Forbidden"),
+            "observation-refused",
+        ),
+        (response(json!({"unexpected": true})), "observation-refused"),
+    ] {
+        let server = MockServer::start().await;
+        authority(&server).await;
+        let (adapters, issuer) = action_adapters(&server).await;
+        let command = request();
+        let prepared = adapters.prepare(&command).await.ok().flatten().unwrap();
+        Mock::given(method("POST"))
+            .and(path("/tenant/base/v1/actions/update-item"))
+            .respond_with(answer)
+            .expect(1)
+            .mount(&server)
+            .await;
+        let outcome = adapters.reviewed_action_receipt(&command, &prepared).await;
+        assert_eq!(unresolved_code(outcome), expected);
+        issuer.stop().await;
+    }
+}
+
+#[tokio::test]
+async fn a_receipt_check_during_an_outage_of_the_register_is_not_an_answer_about_the_receipt() {
+    let server = MockServer::start().await;
+    authority(&server).await;
+    let (adapters, issuer) = action_adapters(&server).await;
+    let command = request();
+    let prepared = adapters.prepare(&command).await.ok().flatten().unwrap();
+    assert_eq!(
+        unresolved_code(adapters.reviewed_action_receipt(&command, b"damaged").await),
+        "invalid-command"
+    );
+    let prepared_calls = server.received_requests().await.unwrap().len();
+    Mock::given(method("GET"))
+        .and(path("/tenant/base/v1/registry"))
+        .respond_with(ResponseTemplate::new(503))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    assert_eq!(
+        unresolved_code(adapters.reviewed_action_receipt(&command, &prepared).await),
+        "observation-unavailable"
+    );
+    let requests = server.received_requests().await.unwrap();
+    assert!(
+        requests[prepared_calls..]
+            .iter()
+            .all(|request| request.method.as_str() == "GET"),
+        "an outage sends nothing to the action"
     );
     issuer.stop().await;
 }

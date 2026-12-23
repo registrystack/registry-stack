@@ -157,6 +157,20 @@
 - The run status and list show `stoppedAt`: when the run entered `attention`,
   `failed` or its end state. A run that stops again after a retry has the time
   of the last stop. The Rust, Node.js and Python clients return it too.
+- The answer of `reconcile` has `receiptCheck`, which says what the lookup of the
+  original receipt found: `confirmed`, `not-confirmed`, `still-unknown` or
+  `unavailable`. `lasting` is true when a later check meets the same cause. A
+  payment service that has the request and does not know how it ended is
+  `still-unknown`. Before, the answer was an unchanged inspection. It never
+  permits a retry: only `recovery.retryAllowed` and `recovery.retryAuthorized`
+  do.
+- Inspection names the configured `connection` of each step and effect, and of
+  the current step in `recovery`. For a wait it is the connection of the step it
+  observes.
+- The run status and list show `workflowLabel`, and for operators `officeLabel`
+  and `followUpRecordedAt`, the time of the handover to the office. A package
+  keeps its office names outside the workflow revision. Build a package again
+  to add them. Coordinator v0.61.0 and earlier refuse a package that has them.
 
 ## 0.61.0
 

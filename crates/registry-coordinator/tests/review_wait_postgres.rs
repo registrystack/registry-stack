@@ -668,6 +668,7 @@ async fn unknown_reminder_reserved_before_a_worker_crash_is_listed_without_redis
     for (code, expected) in [
         ("receipt-unresolved", "reminder-uncertain"),
         ("observation-unavailable", "observation-unavailable"),
+        ("observation-refused", "observation-unavailable"),
         ("private-adapter-detail", "reminder-uncertain"),
     ] {
         let lookup = Fake {
@@ -2382,6 +2383,86 @@ async fn a_held_open_review_is_handed_over_only_once_the_run_deadline_passes() {
     assert_eq!(cancel_open_review(&h, run).await.unwrap(), "expired");
 }
 
+#[tokio::test]
+async fn an_operator_reads_the_names_and_the_handover_time_of_a_case_in_the_list() {
+    let h = conditional_wait().await.edited(|flow| {
+        flow["presentation"]["label"] = json!("Permit application");
+        flow["presentation"]["offices"] = json!({"permits":"Permit office"});
+    });
+    let mut requester = operator();
+    requester.operator = false;
+    let input = json!({
+        "applicationId": APPLICATION,
+        "applicationVersion": "1",
+        "applicationDigest": format!("sha256:{}", "a".repeat(64)),
+        "email": "applicant@example.invalid",
+    });
+    let run = h
+        .store
+        .admit_owned(&h.definition, input, &requester, "named-run", "binding-a")
+        .await
+        .unwrap();
+    let worker = Worker::new(h.store.clone(), Fake::new(vec![]));
+    h.drain(&worker).await;
+    let flows = vec![h.definition.workflow.id.clone()];
+    let listed = |actor: Actor| {
+        let (store, flows) = (h.store.clone(), flows.clone());
+        async move {
+            let page = store
+                .list_owned_page(10, None, RunListFilter::default(), &actor, &flows)
+                .await
+                .unwrap();
+            page.runs.into_iter().next().unwrap()
+        }
+    };
+    let waiting = listed(operator()).await;
+    assert_eq!(
+        waiting.workflow_label.as_deref(),
+        Some("Permit application")
+    );
+    assert_eq!((waiting.office, waiting.office_label), (None, None));
+    assert_eq!(waiting.follow_up_recorded_at, None);
+
+    // A wait has the connection of the request that it observes.
+    let inspection = h.store.inspect(run, "binding-a").await.unwrap();
+    let connections: std::collections::BTreeMap<_, _> = inspection
+        .steps
+        .iter()
+        .map(|step| (step.step.as_str(), step.connection.as_deref()))
+        .collect();
+    assert_eq!(inspection.run.step, "await-review");
+    assert_eq!(connections["await-review"], Some("review"));
+    assert_eq!(connections["submit-review"], Some("review"));
+    assert_eq!(inspection.recovery.connection.as_deref(), Some("review"));
+    assert_eq!(inspection.effects[0].connection, "review");
+    assert_eq!(inspection.receipt_check, None);
+
+    h.sql("UPDATE {schema}.completion_waits SET timeout_at=clock_timestamp()-interval '1 second',started_at=clock_timestamp()-interval '15 days'")
+        .await;
+    h.make_due(run).await;
+    h.drain(&worker).await;
+    let inspection = h.store.inspect(run, "binding-a").await.unwrap();
+    assert_eq!(inspection.run.outcome.as_deref(), Some("overdue"));
+    let handed_over = listed(operator()).await;
+    assert_eq!(handed_over.office.as_deref(), Some("permits"));
+    assert_eq!(handed_over.office_label.as_deref(), Some("Permit office"));
+    assert_eq!(
+        handed_over.follow_up_recorded_at,
+        Some(inspection.follow_up.unwrap().recorded_at)
+    );
+    let seen = h.store.status_owned(run, &operator()).await.unwrap();
+    assert_eq!(
+        seen.follow_up_recorded_at,
+        handed_over.follow_up_recorded_at
+    );
+
+    // The requester reads the title of the case, and nothing about the office.
+    let own = listed(requester).await;
+    assert_eq!(own.workflow_label.as_deref(), Some("Permit application"));
+    assert_eq!((own.office, own.office_label), (None, None));
+    assert_eq!(own.follow_up_recorded_at, None);
+}
+
 impl Harness {
     /// Name the office that gets a case that reaches its limit.
     fn handed_over_at_the_limit(self) -> Self {
@@ -2551,6 +2632,9 @@ async fn a_held_run_names_the_deadline_office_until_it_resumes() {
     assert_eq!(h.office(run).await.as_deref(), Some(LIMIT_OFFICE));
     assert_eq!(h.permits_list().await, [run]);
     let held = h.store.inspect(run, "binding-a").await.unwrap();
+    // This package names no office, and nobody has taken the work over.
+    assert_eq!(held.run.office_label, None);
+    assert_eq!(held.run.follow_up_recorded_at, None);
     assert!(
         held.follow_up.is_none(),
         "a held run has not been handed over"

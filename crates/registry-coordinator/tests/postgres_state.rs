@@ -3526,6 +3526,94 @@ async fn invalid_original_receipt_preserves_unknown_command_until_valid_evidence
     );
 }
 
+/// A receipt lookup that finds no receipt, or never answers.
+struct NoReceipt(Option<&'static str>);
+#[async_trait]
+impl AdapterSet for NoReceipt {
+    fn binding_digest(&self) -> &str {
+        "binding-a"
+    }
+    async fn call(&self, _: &CallRequest) -> CallOutcome {
+        panic!("receipt observation must not send a new command")
+    }
+    async fn reconcile(
+        &self,
+        _: &CallRequest,
+        _: Option<&Value>,
+    ) -> registry_coordinator::protocol::ReconciliationOutcome {
+        match self.0 {
+            Some(code) => registry_coordinator::protocol::ReconciliationOutcome::Unresolved {
+                code: code.into(),
+            },
+            None => std::future::pending().await,
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_receipt_check_says_what_it_found_and_only_a_match_settles_the_step() {
+    use registry_coordinator::protocol::{
+        ReceiptCheck,
+        ReceiptCheckResult::{self, Confirmed, NotConfirmed, StillUnknown, Unavailable},
+    };
+    let h = harness().await;
+    let owner = actor("owner", false);
+    let run = h
+        .store
+        .admit_owned(
+            &h.definition,
+            input(Utc::now() - Duration::seconds(1)),
+            &owner,
+            "receipt-check",
+            "binding-a",
+        )
+        .await
+        .unwrap();
+    let fake = Fake::new(vec![uncertain()]);
+    let worker = Worker::new(h.store.clone(), fake.clone());
+    reach_message(&worker).await;
+    assert!(worker.tick().await.unwrap());
+    let before = h.durable_rows(run).await;
+    let why = attested_reason(CoordinatorReasonCode::ResponseLost, "check-the-receipt");
+    let check = |result: ReceiptCheckResult, lasting: bool| Some(ReceiptCheck { result, lasting });
+    for (answer, expected) in [
+        (Some("receipt-unresolved"), check(NotConfirmed, false)),
+        (Some("outcome-unknown"), check(StillUnknown, false)),
+        (Some("observation-unavailable"), check(Unavailable, false)),
+        (Some("observation-refused"), check(Unavailable, true)),
+        (Some("operation-unbound"), check(Unavailable, true)),
+        // The time limit of ten seconds ends a lookup without an answer.
+        (None, check(Unavailable, false)),
+    ] {
+        let inspection = h
+            .store
+            .reconcile_owned(run, "binding-a", &owner, &why, &NoReceipt(answer))
+            .await
+            .unwrap();
+        assert_eq!(inspection.receipt_check, expected, "{answer:?}");
+        assert_eq!(inspection.run.state, "attention", "{answer:?}");
+        assert!(inspection.run.uncertain, "{answer:?}");
+        assert_eq!(h.durable_rows(run).await, before, "{answer:?}");
+    }
+    let held = h.store.inspect(run, "binding-a").await.unwrap();
+    assert_eq!(held.receipt_check, None, "only the check itself answers");
+    assert_eq!(held.recovery.connection.as_deref(), Some("messages"));
+    assert_eq!(held.effects[0].connection, "messages");
+    for (step, connection) in [("wait", None), ("message", Some("messages"))] {
+        let step = held.steps.iter().find(|entry| entry.step == step).unwrap();
+        assert_eq!(step.connection.as_deref(), connection);
+    }
+
+    let found = OriginalReceiptObservation::new(&fake, false);
+    let inspection = h
+        .store
+        .reconcile_owned(run, "binding-a", &owner, &why, found.as_ref())
+        .await
+        .unwrap();
+    assert_eq!(inspection.receipt_check, check(Confirmed, false));
+    assert!(!inspection.run.uncertain);
+}
+
 #[tokio::test]
 async fn expired_leased_original_receipt_settles_under_restore_hold_without_worker_polling() {
     for cancelled in [false, true] {

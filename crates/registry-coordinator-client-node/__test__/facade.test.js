@@ -30,6 +30,9 @@ const STATUS = {
   revisionFinding: null,
   followUpResolvedBy: null,
   stoppedAt: null,
+  workflowLabel: null,
+  officeLabel: null,
+  followUpRecordedAt: null,
 };
 const INSPECTION = {
   run: STATUS,
@@ -346,6 +349,29 @@ test('every run response rejects a nil identity with an unknown outcome and one 
       return true;
     });
     assert.equal(requests.length, before + 1);
+  }
+});
+
+test('reconcile returns what the receipt check found', async (context) => {
+  let document;
+  const { baseUrl } = await serve(context, () => ({ status: 200, document }));
+  const { CoordinatorClient } = require('../client');
+  const client = new CoordinatorClient({ baseUrl });
+  for (const receiptCheck of [
+    { result: 'confirmed', lasting: false },
+    { result: 'not-confirmed', lasting: false },
+    { result: 'still-unknown', lasting: false },
+    { result: 'unavailable', lasting: true },
+  ]) {
+    document = {
+      ...INSPECTION,
+      steps: [{ ...INSPECTION.steps[0], connection: 'notices' }],
+      receiptCheck,
+    };
+    assert.deepEqual(
+      await client.reconcile('token-canary', RUN_ID, REASON_LOST),
+      { kind: 'complete', value: document },
+    );
   }
 });
 

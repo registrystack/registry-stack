@@ -14,9 +14,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::{
-    adapters::{refused, retryable, token_failure},
+    adapters::{refused, retryable, token_failure, unresolved},
     definition::{CallAs, MANDATE_NOT_HELD},
-    protocol::{CallOutcome, CallRequest, DeclaredRefusal, Operation},
+    protocol::{CallOutcome, CallRequest, DeclaredRefusal, Operation, ReconciliationOutcome},
 };
 
 /// Package-pinned specialization exported by the owning BReg compiler.
@@ -259,32 +259,62 @@ pub(crate) async fn prepare_action(
         .map_err(|error| failure(error, false, call_as))
 }
 
+/// Why a receipt lookup gave nothing usable. An outage or a missing token can
+/// pass. Every other refusal comes again.
+fn lookup_failure(outcome: &CallOutcome) -> ReconciliationOutcome {
+    unresolved(match outcome {
+        CallOutcome::Retryable { .. } => "observation-unavailable",
+        CallOutcome::Refused { code } if code == "credential-refused" => "observation-unavailable",
+        _ => "observation-refused",
+    })
+}
+
 /// Lookup only. The prepared bytes bind the exact target conditions and
-/// key. Never prepare again and never fall back to invoking on a miss.
+/// key. Never prepare again and never fall back to invoking on a miss. Only
+/// BReg's own answer about the receipt says that it cannot be matched.
 pub(crate) async fn receipt(
     client: &BaseRegistryClient,
     profile: &str,
     request: &CallRequest,
     prepared: &[u8],
-) -> Option<Value> {
+) -> ReconciliationOutcome {
     if request.operation != Operation::InvokeBregAction {
-        return None;
+        return unresolved("invalid-command");
     }
-    let (input, key) = input(request).ok()?;
-    let original = BRegPreparedAction::from_slice(prepared).ok()?;
-    let action = binding(
-        client,
-        profile,
-        request.operation,
-        request.operation_contract.as_ref()?,
-    )
-    .await
-    .ok()?;
-    let answer = client
+    let (Ok((input, key)), Ok(original), Some(expected)) = (
+        input(request),
+        BRegPreparedAction::from_slice(prepared),
+        request.operation_contract.as_ref(),
+    ) else {
+        return unresolved("invalid-command");
+    };
+    let action = match binding(client, profile, request.operation, expected).await {
+        Ok(action) => action,
+        Err(outcome) => return lookup_failure(&outcome),
+    };
+    match client
         .lookup_action_receipt(&action, &original, &input.input, &key)
         .await
-        .ok()?;
-    serde_json::to_value(answer.value).ok()
+    {
+        Ok(answer) => match serde_json::to_value(answer.value) {
+            Ok(value) => ReconciliationOutcome::Confirmed(value),
+            Err(_) => unresolved("invalid-observation"),
+        },
+        // BReg answers a lookup that finds no receipt with a mutation conflict.
+        Err(error)
+            if matches!(
+                error.problem_code(),
+                Some(
+                    BRegProblemCode::MutationConflict
+                        | BRegProblemCode::IdempotencyConflict
+                        | BRegProblemCode::IdempotencyExpired
+                )
+            ) =>
+        {
+            unresolved("receipt-unresolved")
+        }
+        Err(error) => lookup_failure(&failure(error, false, CallAs::Service)),
+    }
 }
 
 /// Rebind saved evidence to fresh caller-filtered metadata and perform exactly

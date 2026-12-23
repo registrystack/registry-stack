@@ -298,6 +298,10 @@
       "EffectStatus": {
         "additionalProperties": false,
         "properties": {
+          "connection": {
+            "description": "The configured name of the connection this step calls.",
+            "type": "string"
+          },
           "operation": {
             "$ref": "#/components/schemas/OperationIdentity"
           },
@@ -1245,6 +1249,31 @@
             ],
             "type": "object"
           },
+          "receiptCheck": {
+            "additionalProperties": false,
+            "description": "Only in the answer of reconcile: what the lookup of the original receipt found. It never permits anything: offer a retry only when retryAllowed and retryAuthorized are true.",
+            "properties": {
+              "lasting": {
+                "description": "True only with unavailable, when a later lookup meets the same cause. An administrator has to look at the connection or the service. False with unavailable means that a later lookup can succeed.",
+                "type": "boolean"
+              },
+              "result": {
+                "description": "confirmed: the original receipt matched and the step is settled. not-confirmed: the service cannot match a receipt, or it expired. This does not show that the request never arrived. still-unknown: the payment service has this request and does not know how it ended. Money may have moved. unavailable: the lookup gave no usable answer, which says nothing about the request.",
+                "enum": [
+                  "confirmed",
+                  "not-confirmed",
+                  "still-unknown",
+                  "unavailable"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "result",
+              "lasting"
+            ],
+            "type": "object"
+          },
           "recovery": {
             "allOf": [
               {
@@ -1278,6 +1307,10 @@
               }
             ],
             "properties": {
+              "connection": {
+                "description": "The connection of the current step, as on its entry in steps.",
+                "type": "string"
+              },
               "nextAction": {
                 "const": "reconcile",
                 "description": "Check the original Action receipt without resending the command."
@@ -1518,6 +1551,14 @@
               "null"
             ]
           },
+          "followUpRecordedAt": {
+            "description": "For operators only: when this run's follow-up work was handed to its office. Null when there is none. A stopped run that no office has taken over yet has only stoppedAt.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "followUpResolvedBy": {
             "description": "For operators only: who closed this run's follow-up work. With service, the owning service confirmed the outcome. With person, an authorized operator recorded a reference and no service confirmed it. Null while the work is open, when there is none, and after erasure.",
             "enum": [
@@ -1539,6 +1580,13 @@
           },
           "office": {
             "description": "For operators only: the office that must act on this run now. An open handover names it, or the run deadline's follow-up while the run is stopped in attention or failed. It does not settle an uncertain call or make one safe to repeat.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "officeLabel": {
+            "description": "For operators only: the name of the office in the definition this run was admitted on. Null when there is no office, and for a package built before v0.62.0. Show the office identifier then.",
             "type": [
               "string",
               "null"
@@ -1607,6 +1655,13 @@
           "workflow": {
             "type": "string"
           },
+          "workflowLabel": {
+            "description": "The authored title of the workflow, as packaged in the definition this run was admitted on. Null when the workflow has no title or retention erased the run payload.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "workflowRevision": {
             "type": "string"
           }
@@ -1670,6 +1725,10 @@
           },
           "commandPrepared": {
             "type": "boolean"
+          },
+          "connection": {
+            "description": "The configured name of the connection this step calls. For a wait it is the connection of the step it observes. Absent for a step that calls nothing, and when the run's definition cannot be read. It never names an address, identity, scope or credential.",
+            "type": "string"
           },
           "failureCode": {
             "type": [

@@ -295,6 +295,59 @@ async fn ambiguous_mutation_response_holds_until_read_only_recovery_resolves() {
     ));
 }
 
+/// The receipt lookups of the two payment requests, with a command for each.
+fn receipt_lookups() -> [(&'static str, CallRequest); 2] {
+    [
+        (
+            "/v1/payments/service-fees/collections/receipt",
+            request(Uuid::new_v4()),
+        ),
+        (
+            "/v1/payments/service-fees/disbursements/receipt",
+            disbursement_request(Uuid::new_v4()),
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn a_receipt_lookup_keeps_what_the_payment_service_answered() {
+    use PaymentProblemCode::{
+        Forbidden, NotFound, OutcomeUnknown, ReceiptExpired, ReceiptUnresolved, RecoveryHeld,
+        Unavailable,
+    };
+    for (lookup, command) in receipt_lookups() {
+        for (answer, expected) in [
+            (problem(ReceiptUnresolved), "receipt-unresolved"),
+            (problem(ReceiptExpired), "receipt-unresolved"),
+            (problem(RecoveryHeld), "outcome-unknown"),
+            (problem(OutcomeUnknown), "outcome-unknown"),
+            (problem(Unavailable), "observation-unavailable"),
+            (ResponseTemplate::new(502), "observation-unavailable"),
+            // The Adapter has no record of the request. Asking again never helps.
+            (problem(NotFound), "observation-refused"),
+            (problem(Forbidden), "observation-refused"),
+            (
+                json_answer(200, json!({"unexpected": true})),
+                "observation-refused",
+            ),
+        ] {
+            let fixture = fixture().await;
+            Mock::given(method("POST"))
+                .and(path(lookup))
+                .respond_with(answer)
+                .expect(1)
+                .mount(&fixture.payment)
+                .await;
+            match fixture.adapters.reconcile(&command, None).await {
+                ReconciliationOutcome::Unresolved { code } => {
+                    assert_eq!(code, expected, "{lookup}");
+                }
+                ReconciliationOutcome::Confirmed(_) => panic!("{lookup}: {expected}"),
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn payment_authentication_failure_is_a_value_free_refusal() {
     let fixture = fixture().await;

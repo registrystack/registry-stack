@@ -467,6 +467,9 @@ pub struct Presentation {
     pub description: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub steps: BTreeMap<String, Value>,
+    /// The name of each office with a prepared work list, by its identifier.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub offices: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub calendar_triggers: BTreeMap<String, TriggerPresentation>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -794,16 +797,27 @@ struct Snapshot {
     operation_identities: Vec<OperationIdentity>,
 }
 
-/// The authored label of `step` in a sealed workflow snapshot, or `None` when
-/// the step has none, and the office that a stopped run belongs to: the one of
-/// the run limit, or of `ending` for a run that continues that ending. It reads only the presentation metadata and never
-/// compiles the snapshot, so status stays readable for a run whose definition
-/// this version refuses.
+/// The names a person reads in a run's status, from its sealed snapshot.
+#[derive(Default)]
+pub(crate) struct SnapshotSummary {
+    pub workflow_label: Option<String>,
+    pub step_label: Option<String>,
+    /// The office that a stopped run belongs to: the one of the run limit, or
+    /// of the ending that the run continues.
+    pub office: Option<String>,
+    /// Office names by identifier.
+    pub offices: BTreeMap<String, String>,
+}
+
+/// The authored labels of a sealed workflow snapshot for a run at `step`, which
+/// continues `ending` if one is named. It reads only the presentation metadata
+/// and never compiles the snapshot, so status stays readable for a run whose
+/// definition this version refuses.
 pub(crate) fn snapshot_summary(
     snapshot: &str,
     step: &str,
     ending: Option<&str>,
-) -> Result<(Option<String>, Option<String>)> {
+) -> Result<SnapshotSummary> {
     #[derive(Deserialize)]
     struct Frozen {
         workflow: FrozenWorkflow,
@@ -824,11 +838,15 @@ pub(crate) fn snapshot_summary(
     #[derive(Default, Deserialize)]
     struct FrozenPresentation {
         #[serde(default)]
+        label: Option<String>,
+        #[serde(default)]
         steps: BTreeMap<String, Value>,
+        #[serde(default)]
+        offices: BTreeMap<String, String>,
     }
     let mut frozen: Frozen =
         serde_json::from_str(snapshot).map_err(|_| fail("definition.snapshot"))?;
-    let label = frozen
+    let step_label = frozen
         .workflow
         .presentation
         .steps
@@ -840,7 +858,12 @@ pub(crate) fn snapshot_summary(
         Some(ending) => frozen.workflow.follow_up.remove(ending),
         None => frozen.workflow.deadline_follow_up,
     };
-    Ok((label, work.map(|work| work.office)))
+    Ok(SnapshotSummary {
+        workflow_label: frozen.workflow.presentation.label,
+        step_label,
+        office: work.map(|work| work.office),
+        offices: frozen.workflow.presentation.offices,
+    })
 }
 
 /// The first operation a snapshot names that the catalog no longer registers,
@@ -2902,6 +2925,18 @@ impl Workflow {
             crate::own_work::authored_input(&operation.input, operation.own_work).map(Cow::Owned)
         } else {
             Ok(Cow::Borrowed(&operation.input))
+        }
+    }
+    /// The configured connection that a step calls. A wait observes the request
+    /// of an earlier call, so it has the connection of that call.
+    pub(crate) fn connection_of(&self, step: &str) -> Option<&str> {
+        let caller = match self.steps.get(step)? {
+            Step::WaitFor { wait_for, .. } => self.steps.get(&wait_for.step)?,
+            step => step,
+        };
+        match caller {
+            Step::Call { call, .. } => Some(call.connection.as_str()),
+            _ => None,
         }
     }
     pub fn completion(&self, reference: &CompletionReference) -> Option<&CompletionDefinition> {

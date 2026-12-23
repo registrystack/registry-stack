@@ -20,7 +20,7 @@ use registry_payment_client::{
 };
 use registry_platform_crypto::PrivateJwk;
 use registry_platform_httputil::{
-    client::{PrivateKeyJwt, PrivateKeyJwtConfig, TokenError, TokenProvider},
+    client::{PrivateKeyJwt, PrivateKeyJwtConfig, TokenError, TokenProvider, TransportKind},
     ExchangeAuthorization, ExchangeContext, FetchUrlPolicy, PeerPolicy,
 };
 use registry_scheduling_client::{
@@ -1135,12 +1135,7 @@ impl AdapterSet for HttpAdapters {
         else {
             return unresolved("operation-unbound");
         };
-        crate::breg_action::receipt(client, profile, request, prepared)
-            .await
-            .map_or_else(
-                || unresolved("receipt-unresolved"),
-                ReconciliationOutcome::Confirmed,
-            )
+        crate::breg_action::receipt(client, profile, request, prepared).await
     }
 
     fn late_decision_grant(
@@ -1745,7 +1740,12 @@ impl AdapterSet for HttpAdapters {
                         code: ProblemCode::IdempotencyExpired | ProblemCode::ReceiptUnresolved,
                         ..
                     }) => unresolved("receipt-unresolved"),
-                    Err(_) => unresolved("observation-unavailable"),
+                    Err(MessagingClientError::Transport { kind }) => lookup_broken(kind),
+                    Err(
+                        MessagingClientError::Problem { status, .. }
+                        | MessagingClientError::Protocol { status, .. },
+                    ) => lookup_refused(status),
+                    Err(_) => unresolved("observation-refused"),
                 }
             }
             (Some(Connection::Payments(connection)), Operation::RequestCollection) => {
@@ -1766,15 +1766,7 @@ impl AdapterSet for HttpAdapters {
                         Ok(value) => ReconciliationOutcome::Confirmed(value),
                         Err(_) => unresolved("invalid-observation"),
                     },
-                    Err(PaymentClientError::Problem {
-                        code:
-                            PaymentProblemCode::ReceiptUnresolved
-                            | PaymentProblemCode::ReceiptExpired
-                            | PaymentProblemCode::RecoveryHeld
-                            | PaymentProblemCode::OutcomeUnknown,
-                        ..
-                    }) => unresolved("receipt-unresolved"),
-                    Err(_) => unresolved("observation-unavailable"),
+                    Err(error) => payment_receipt_failure(&error),
                 }
             }
             (Some(Connection::Payments(connection)), Operation::RequestDisbursement) => {
@@ -1796,15 +1788,7 @@ impl AdapterSet for HttpAdapters {
                         Ok(value) => ReconciliationOutcome::Confirmed(value),
                         Err(_) => unresolved("invalid-observation"),
                     },
-                    Err(PaymentClientError::Problem {
-                        code:
-                            PaymentProblemCode::ReceiptUnresolved
-                            | PaymentProblemCode::ReceiptExpired
-                            | PaymentProblemCode::RecoveryHeld
-                            | PaymentProblemCode::OutcomeUnknown,
-                        ..
-                    }) => unresolved("receipt-unresolved"),
-                    Err(_) => unresolved("observation-unavailable"),
+                    Err(error) => payment_receipt_failure(&error),
                 }
             }
             (
@@ -1830,7 +1814,7 @@ impl AdapterSet for HttpAdapters {
                 // This separately configured read identity can observe only its
                 // original issuer/subject receipt. It is never used by dispatch.
                 let Some(observation) = observation else {
-                    return unresolved("observation-unavailable");
+                    return unresolved("observation-unbound");
                 };
                 let token = match observation.bearer_token().await {
                     Ok(token) => token,
@@ -1854,7 +1838,12 @@ impl AdapterSet for HttpAdapters {
                             | SchedulingProblemCode::ReceiptUnresolved,
                         ..
                     }) => unresolved("receipt-unresolved"),
-                    Err(_) => unresolved("observation-unavailable"),
+                    Err(SchedulingClientError::Transport { kind }) => lookup_broken(kind),
+                    Err(
+                        SchedulingClientError::Problem { status, .. }
+                        | SchedulingClientError::Protocol { status, .. },
+                    ) => lookup_refused(status),
+                    Err(_) => unresolved("observation-refused"),
                 }
             }
             _ => unresolved("operation-unbound"),
@@ -2325,8 +2314,45 @@ pub(crate) fn valid_key(key: &str) -> bool {
     !key.is_empty() && key.len() <= 128 && key.bytes().all(|byte| (0x21..=0x7e).contains(&byte))
 }
 
-fn unresolved(code: &str) -> ReconciliationOutcome {
+pub(crate) fn unresolved(code: &str) -> ReconciliationOutcome {
     ReconciliationOutcome::Unresolved { code: code.into() }
+}
+
+/// A receipt lookup that ended with this HTTP status. An outage or a rate limit
+/// can pass. The same lookup gets any other refusal again.
+fn lookup_refused(status: u16) -> ReconciliationOutcome {
+    unresolved(match status {
+        408 | 429 | 500..=599 => "observation-unavailable",
+        _ => "observation-refused",
+    })
+}
+
+/// A receipt lookup without a complete answer. A receipt above the size limit
+/// is above it again.
+fn lookup_broken(kind: TransportKind) -> ReconciliationOutcome {
+    unresolved(match kind {
+        TransportKind::ResponseTooLarge => "observation-refused",
+        _ => "observation-unavailable",
+    })
+}
+
+/// Recovery held and outcome unknown mean that the Adapter has the attempt and
+/// may have sent it, so they stay apart from a receipt that it cannot match.
+fn payment_receipt_failure(error: &PaymentClientError) -> ReconciliationOutcome {
+    match error {
+        PaymentClientError::Problem {
+            code: PaymentProblemCode::ReceiptUnresolved | PaymentProblemCode::ReceiptExpired,
+            ..
+        } => unresolved("receipt-unresolved"),
+        PaymentClientError::Problem {
+            code: PaymentProblemCode::RecoveryHeld | PaymentProblemCode::OutcomeUnknown,
+            ..
+        } => unresolved("outcome-unknown"),
+        PaymentClientError::Transport { kind } => lookup_broken(*kind),
+        PaymentClientError::Problem { status, .. }
+        | PaymentClientError::Protocol { status, .. } => lookup_refused(*status),
+        _ => unresolved("observation-refused"),
+    }
 }
 
 #[cfg(test)]

@@ -184,6 +184,23 @@ fn definition(service_deadline: Option<i64>) -> Definition {
     load(&workflow, &procedure(service_deadline)).unwrap()
 }
 
+#[test]
+fn a_package_keeps_the_office_names_outside_the_revision() {
+    let named = definition(None);
+    let mut project = workflow_without_service_deadline();
+    // An office without open work is still an office of this workflow.
+    project["workflow"]["workLists"] =
+        json!({"intake":{"label":"Front desk"},"archive":{"label":"Archive"}});
+    let renamed = load(&project.to_string(), &procedure(None)).unwrap();
+    let offices = |definition: &Definition| json!(definition.workflow.presentation.offices);
+    assert_eq!(offices(&named), json!({"intake":"Intake office"}));
+    assert_eq!(
+        offices(&renamed),
+        json!({"archive":"Archive","intake":"Front desk"})
+    );
+    assert_eq!(named.digest, renamed.digest);
+}
+
 fn digest(character: char) -> String {
     format!("sha256:{}", character.to_string().repeat(64))
 }

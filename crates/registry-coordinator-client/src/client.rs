@@ -327,6 +327,7 @@ impl CoordinatorClient {
     /// Observe the original receipt using the runtime's saved command. Requires
     /// independently authorized reconciliation and operator recovery access.
     /// This is never a command resubmission. Unknown receipts remain uncertain.
+    /// `receipt_check` says what the lookup found. It never permits a retry.
     pub async fn reconcile(
         &self,
         token: &BearerToken,

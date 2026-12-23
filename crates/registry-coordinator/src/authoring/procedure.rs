@@ -44,7 +44,7 @@ const MAX_BYTES: u64 = 1024 * 1024;
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub(super) struct WorkList {
     /// Office name shown to the workflow's operators.
-    label: DisplayText,
+    pub(super) label: DisplayText,
     /// The default keeps work open for confirmation by the owning service.
     #[serde(default)]
     resolution: WorkResolution,

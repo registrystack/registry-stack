@@ -9,7 +9,7 @@ use crate::{
     },
     metrics::{DispatchDepth, Metrics, RunHolds, RunOutcome},
     protected_state::StateKeys,
-    protocol::{CallRequest, HoldDetail, ProposalObservation},
+    protocol::{CallRequest, HoldDetail, ProposalObservation, ReceiptCheck},
     stop_log::{StopLog, StoppedRun},
     CoordinatorError, Result,
 };
@@ -269,6 +269,9 @@ pub enum CalendarCheck {
 pub struct RunStatus {
     pub run_id: Uuid,
     pub workflow: String,
+    /// The authored title of the workflow in the snapshot this run was admitted
+    /// on. `None` under the same conditions as `step_label`.
+    pub workflow_label: Option<String>,
     pub workflow_revision: String,
     pub binding_digest: String,
     pub step: String,
@@ -297,6 +300,9 @@ pub struct RunStatus {
     /// names, or the run deadline's while the run is stopped. Operators only.
     /// It says nothing about whether an earlier effect happened.
     pub office: Option<String>,
+    /// The name of `office` in the snapshot this run was admitted on. A package
+    /// built before office names were kept has none. Operators only.
+    pub office_label: Option<String>,
     /// What the last read of a revision wait found when a newer revision does
     /// not answer the correction: `revision-unrecognized` or
     /// `revision-before-request`. The run keeps waiting, and the code stays
@@ -305,6 +311,9 @@ pub struct RunStatus {
     /// Who closed this run's follow-up work, while its payload is kept. `None`
     /// while the work is open or when the run left none. Operators only.
     pub follow_up_resolved_by: Option<ResolvedBy>,
+    /// When the follow-up work of this run was handed to its office. Operators
+    /// only.
+    pub follow_up_recorded_at: Option<DateTime<Utc>>,
     /// When the run entered the stop that `state` shows. A run that stops again
     /// after a retry has the time of the last stop. `None` while it goes on.
     pub stopped_at: Option<DateTime<Utc>>,
@@ -436,6 +445,11 @@ pub struct StepStatus {
     /// two records in force and the date.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hold_detail: Option<HoldDetail>,
+    /// The configured name of the connection this step calls. For a wait it is
+    /// the connection of the step it observes. `None` for a step that calls
+    /// nothing, and when the run's definition cannot be read.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connection: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
@@ -470,6 +484,9 @@ pub struct RecoveryStatus {
     /// Pinned public contract, not proof of current downstream authority.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub operation: Option<crate::operations::OperationIdentity>,
+    /// The connection of the current step, as on its `StepStatus`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connection: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -491,6 +508,9 @@ pub struct RunInspection {
     pub effects: Vec<EffectStatus>,
     pub waits: Vec<WaitStatus>,
     pub recovery: RecoveryStatus,
+    /// What the receipt check found that this inspection answers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub receipt_check: Option<ReceiptCheck>,
 }
 
 /// Known acceptance or dispatch ambiguity, without product inputs or receipts.
@@ -500,6 +520,7 @@ pub struct EffectStatus {
     pub step: String,
     pub operation: crate::operations::OperationIdentity,
     pub operation_revision: String,
+    pub connection: String,
     pub state: EffectState,
 }
 
@@ -2398,7 +2419,7 @@ impl Store {
 
     fn status_select(&self) -> String {
         format!(
-            "SELECT r.workflow_id,r.workflow_version,r.definition_digest,r.binding_digest,r.step,{},r.outcome,r.failure_code,r.admitted_at,r.deadline_at,j.next_attempt_at,j.uncertain,r.terminal_output,r.run_id,r.restore_review_required,r.cancel_requested,r.failure_path,r.authored_cancel_requested,r.snapshot,r.stop_office IS NOT NULL AND {},(SELECT jsonb_build_object('step',w.step,'body',w.body) FROM {ns}.run_work w WHERE w.run_id=r.run_id AND w.visit=0 AND w.state='open'),r.revision_finding,(SELECT w.resolved_by FROM {ns}.run_work w WHERE w.run_id=r.run_id AND w.visit=0),CASE WHEN {state} IN ({STOP_STATES}) THEN r.state_since END FROM {ns}.runs r JOIN {ns}.jobs j ON j.run_id=r.run_id AND j.step=r.step",
+            "SELECT r.workflow_id,r.workflow_version,r.definition_digest,r.binding_digest,r.step,{},r.outcome,r.failure_code,r.admitted_at,r.deadline_at,j.next_attempt_at,j.uncertain,r.terminal_output,r.run_id,r.restore_review_required,r.cancel_requested,r.failure_path,r.authored_cancel_requested,r.snapshot,r.stop_office IS NOT NULL AND {},(SELECT jsonb_build_object('step',w.step,'body',w.body) FROM {ns}.run_work w WHERE w.run_id=r.run_id AND w.visit=0 AND w.state='open'),r.revision_finding,(SELECT w.resolved_by FROM {ns}.run_work w WHERE w.run_id=r.run_id AND w.visit=0),CASE WHEN {state} IN ({STOP_STATES}) THEN r.state_since END,(SELECT w.recorded_at FROM {ns}.run_work w WHERE w.run_id=r.run_id AND w.visit=0) FROM {ns}.runs r JOIN {ns}.jobs j ON j.run_id=r.run_id AND j.step=r.step",
             Self::status_state(), self.stopped_predicate(), state = Self::status_state(), ns = self.namespace
         )
     }
@@ -2582,7 +2603,7 @@ impl Store {
                 "durable step state exceeds the workflow bound",
             ));
         }
-        let steps = rows
+        let mut steps = rows
             .iter()
             .map(|row| {
                 let step: String = row.get(0);
@@ -2606,6 +2627,7 @@ impl Store {
                     failure_code: row.get(9),
                     failure_path: row.get(10),
                     hold_detail,
+                    connection: None,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
@@ -2650,6 +2672,14 @@ impl Store {
             .and_then(|snapshot| self.definition(snapshot).ok());
         let receipt_only = restored.as_ref().zip(definition.as_ref()).is_some_and(|(snapshot,definition)|
             matches!(definition.workflow.steps.get(&status.step), Some(Step::Call {call,..}) if snapshot.receipt_only(call.operation)));
+        let connection_of = |step: &str| {
+            let definition = definition.as_ref()?;
+            definition.workflow.connection_of(step).map(str::to_owned)
+        };
+        for step in &mut steps {
+            step.connection = connection_of(&step.step);
+        }
+        let connection = connection_of(&status.step);
         let operation = definition.as_ref().and_then(|definition| {
             match definition.workflow.steps.get(&status.step) {
                 Some(Step::Call { call, .. }) => Some(call.operation.identity()),
@@ -2706,6 +2736,7 @@ impl Store {
                         step: step.step.clone(),
                         operation: call.operation.identity(),
                         operation_revision: definition.workflow.operation(call).revision.clone(),
+                        connection: call.connection.clone(),
                         state,
                     });
                 }
@@ -2956,7 +2987,9 @@ impl Store {
                 retry_authorized: None,
                 reason,
                 operation,
+                connection,
             },
+            receipt_check: None,
         })
     }
 
@@ -4017,6 +4050,7 @@ fn admitted_run_status(
     RunStatus {
         run_id,
         workflow: definition.workflow.id.clone(),
+        workflow_label: definition.workflow.presentation.label.clone(),
         workflow_revision: definition.digest.clone(),
         binding_digest: binding_digest.to_owned(),
         step,
@@ -4034,8 +4068,10 @@ fn admitted_run_status(
         cancel_requested: false,
         authored_cancel_requested: false,
         office: None,
+        office_label: None,
         revision_finding: None,
         follow_up_resolved_by: None,
+        follow_up_recorded_at: None,
         stopped_at: None,
     }
 }
@@ -4044,10 +4080,10 @@ impl Store {
     fn status_from_row(&self, row: &Row) -> Result<RunStatus> {
         let run_id: Uuid = row.get(13);
         let step: String = row.get(4);
-        // The label is presentation only. Status stays the recovery view of a
+        // The labels are presentation only. Status stays the recovery view of a
         // run whose snapshot cannot be opened, so that failure is logged and the
-        // label is omitted; the paths that act on the snapshot still refuse it.
-        let (step_label, limit_office) = match row
+        // labels are omitted; the paths that act on the snapshot still refuse it.
+        let mut summary = match row
             .get::<_, Option<Value>>(18)
             .as_ref()
             .map(|sealed| {
@@ -4061,9 +4097,9 @@ impl Store {
                 tracing::warn!(
                     run = %run_id,
                     code = %error.code,
-                    "the run's workflow snapshot could not be read, so its status carries no step label or stopped-work office"
+                    "the run's workflow snapshot could not be read, so its status carries no labels or stopped-work office"
                 );
-                (None, None)
+                crate::definition::SnapshotSummary::default()
             }
         };
         let office = match row.get::<_, Option<Value>>(20) {
@@ -4075,15 +4111,19 @@ impl Store {
                 )?;
                 Some(work.office)
             }
-            None => limit_office.filter(|_| row.get(19)),
+            None => summary.office.take().filter(|_| row.get(19)),
         };
+        let office_label = office
+            .as_ref()
+            .and_then(|office| summary.offices.remove(office));
         Ok(RunStatus {
             run_id,
             workflow: row.get(0),
+            workflow_label: summary.workflow_label,
             workflow_revision: row.get(2),
             binding_digest: row.get(3),
             step,
-            step_label,
+            step_label: summary.step_label,
             state: row.get(5),
             outcome: row.get(6),
             failure_code: row.get(7),
@@ -4096,11 +4136,13 @@ impl Store {
             cancel_requested: row.get(15),
             authored_cancel_requested: row.get(17),
             office,
+            office_label,
             revision_finding: row.get(21),
             follow_up_resolved_by: row
                 .get::<_, Option<&str>>(22)
                 .map(ResolvedBy::parse)
                 .transpose()?,
+            follow_up_recorded_at: row.get(24),
             stopped_at: row.get(23),
             output: row
                 .get::<_, Option<Value>>(12)
@@ -5477,6 +5519,7 @@ kind: CoordinatorProject
 project:
   id: fresh-status-check
   version: "1"
+  label: Check a fresh status
 workflow:
   deadlineSeconds: 3600
   input:
@@ -5509,6 +5552,10 @@ workflow:
         );
         assert_eq!(status.run_id, run_id);
         assert_eq!(status.workflow, "fresh-status-check");
+        assert_eq!(
+            status.workflow_label.as_deref(),
+            Some("Check a fresh status")
+        );
         assert_eq!(status.workflow_revision, definition.digest);
         assert_eq!(status.binding_digest, "sha256:binding");
         assert_eq!(status.step, "complete");
@@ -5516,7 +5563,7 @@ workflow:
             status.step_label,
             crate::definition::snapshot_summary(&snapshot, "complete", None)
                 .unwrap()
-                .0
+                .step_label
         );
         assert_eq!(status.step_label.as_deref(), Some("Complete immediately"));
         assert_eq!(status.state, "running");

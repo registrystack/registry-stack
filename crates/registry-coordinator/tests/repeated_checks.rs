@@ -1096,8 +1096,15 @@ fn a_correction_without_result_of_keeps_its_digest_and_snapshot() {
         definition.digest,
         "sha256:4427687dc1f580d00ab16a21498622465525c59c4212f64277023b26d061236d"
     );
+    // The snapshot also names the offices. Without them its bytes keep this digest.
+    let frozen: Value = serde_json::from_str(&snapshot).unwrap();
+    let offices = format!(
+        r#""offices":{},"#,
+        frozen["workflow"]["presentation"]["offices"]
+    );
+    assert_eq!(snapshot.matches(&offices).count(), 1, "{offices}");
     assert_eq!(
-        registry_platform_config::sha256_uri(snapshot.as_bytes()),
+        registry_platform_config::sha256_uri(snapshot.replace(&offices, "").as_bytes()),
         "sha256:2da89767f0d5d32f518aaf0e5cb92252cba322bf6883551bd40962903574acf9"
     );
 }
