@@ -425,6 +425,9 @@ pub struct MutationPlan {
     route: CompiledRoute,
     entity: CompiledEntity,
     event_deliveries: Vec<CompiledEventDelivery>,
+    /// The deliveries the contract reference covers, which include those of
+    /// other Record types the timers of this one write.
+    contract_deliveries: Vec<CompiledEventDelivery>,
     constraint_names: BTreeMap<String, String>,
     temporal_exclusion_constraints: Vec<String>,
     /// A create item of an `import` route. Change control does not count it
@@ -517,6 +520,7 @@ impl MutationPlan {
             route: route.clone(),
             entity: entity.clone(),
             event_deliveries,
+            contract_deliveries: crate::record_contract::contract_deliveries(registry, entity),
             constraint_names: inventory.constraints.clone(),
             temporal_exclusion_constraints,
             imported_item: false,
@@ -530,7 +534,7 @@ impl MutationPlan {
     #[doc(hidden)]
     #[must_use]
     pub fn contract_reference(&self, profile_id: &str) -> String {
-        crate::record_contract::record_contract(&self.entity, &self.event_deliveries, profile_id)
+        crate::record_contract::record_contract(&self.entity, &self.contract_deliveries, profile_id)
     }
 
     #[must_use]
@@ -589,6 +593,7 @@ impl MutationPlan {
             },
             entity: self.entity.clone(),
             event_deliveries: self.event_deliveries.clone(),
+            contract_deliveries: self.contract_deliveries.clone(),
             constraint_names: self.constraint_names.clone(),
             temporal_exclusion_constraints: self.temporal_exclusion_constraints.clone(),
             imported_item: self.route.operation == Operation::Import,
