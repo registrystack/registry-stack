@@ -891,8 +891,9 @@ fn a_question_needs_a_record_that_it_is_about() {
     );
 }
 
-/// Let the service read another record, and say what the offices call it.
-fn reads(service: &mut Value, source: &str, kind: &str) {
+/// Let the service read a record by this field of the application, and say what
+/// the offices call it. `events.again` reads the record of that reading again.
+fn reads(service: &mut Value, by: &str, source: &str, kind: &str) {
     let record = json!({"title":"Record","type":"string","format":"uuid"});
     let text = json!({"title":"Name","type":"string","minLength":1,"maxLength":128});
     let mut add = |fields: &str| {
@@ -905,35 +906,54 @@ fn reads(service: &mut Value, source: &str, kind: &str) {
     add("/starts/submitted/event/properties/data");
     service["starts"]["submitted"]["input"]["fields"]["record"] =
         json!({"type":"input","path":"/data/record"});
-    service["types"]["reading"] = json!({"title":"Record of the register","type":"object",
-        "additionalProperties":false,"required":["record","revision","name"],
-        "properties":{"record":record,"revision":text,"name":text}});
+    // A register reads a record by its stable identifier.
+    for application in [
+        "/types/event-application/properties/application",
+        "/starts/submitted/event/properties/subject/properties/recordReference",
+    ] {
+        service.pointer_mut(application).unwrap()["format"] = json!("uuid");
+    }
     service["operations"]["read"] = json!({"uses":"breg.read-record/v1","connection":"register"});
-    service["offers"]["read"] = json!({
-        "label":"Read the record","kind":"action","operation":"read",
-        "inputs":{"application":"event-application"},
-        "record":{"collection":"records",
-            "idFrom":{"slot":"application","field":"record"},
-            "facts":{"record":"/data/recordId","revision":"/data/revisionId",
-                "name":"/data/domainData/name"},
-            "produces":"reading",
-            "subject":{"source":source,"type":kind,"reference":"name"}}});
+    let mut offer = |id: &str, slot: &str, role: &str, field: &str, produces: &str| {
+        service["types"][produces] = json!({"title":"Record of the register","type":"object",
+            "additionalProperties":false,"required":["record","revision","name"],
+            "properties":{"record":record,"revision":text,"name":text}});
+        service["offers"][id] = json!({
+            "label":"Read the record","kind":"action","operation":"read",
+            "inputs":{slot:role},
+            "record":{"collection":"records",
+                "idFrom":{"slot":slot,"field":field},
+                "facts":{"record":"/data/recordId","revision":"/data/revisionId",
+                    "name":"/data/domainData/name"},
+                "produces":produces,
+                "subject":{"source":source,"type":kind,"reference":"name"}}});
+    };
+    offer("read", "application", "event-application", by, "reading");
+    offer("again", "earlier", "reading", "record", "later-reading");
 }
 
-/// The question about the place, after a step that reads a record.
-fn after_a_reading() -> Value {
+/// The question about the place, after steps that each read a record.
+fn after_readings(offers: &[&str]) -> Value {
     let mut choices = journey();
     let mut question = choices["placements"][0].clone();
-    question["id"] = json!("work-2");
-    question["from"] = json!("work-1");
-    choices["placements"] = json!([
-        {"id":"work-1","offer":"events.read","from":"start","exit":"next"}, question]);
+    let mut from = "start".to_owned();
+    let mut placements = Vec::new();
+    for (index, offer) in offers.iter().enumerate() {
+        let id = format!("work-{}", index + 1);
+        placements.push(json!({"id":id,"offer":offer,"from":from,"exit":"next"}));
+        from = id;
+    }
+    let id = format!("work-{}", offers.len() + 1);
+    question["id"] = json!(id);
+    question["from"] = json!(from);
+    placements.push(question);
+    choices["placements"] = json!(placements);
     let endings = choices["endings"].as_array_mut().unwrap();
     endings.retain(|end| end["from"] == "work-1");
     for end in endings.iter_mut() {
-        end["from"] = json!("work-2");
+        end["from"] = json!(id);
     }
-    endings.insert(0, ending("end-1", "work-2", "free", "Place free", "other"));
+    endings.insert(0, ending("end-1", &id, "free", "Place free", "other"));
     choices
 }
 
@@ -942,68 +962,96 @@ fn after_a_reading() -> Value {
 #[test]
 fn a_question_is_about_the_record_that_the_case_started_with() {
     const SHARED: &str = "Every case about this version of this record gets the same answer.";
-    let start = |field: &str| json!({"type":"input","path":format!("/{field}")});
-    let read = |path: &str| json!({"type":"step","step":"work-1","path":path});
-    let of_start = [start("application"), start("version"), start("application")];
-    let of_read = [
-        read("/data/recordId"),
-        read("/data/revisionId"),
-        read("/data/domainData/name"),
-    ];
-    for (named, (source, kind), about, record, shared) in [
-        (
-            true,
-            ("places", "place"),
-            "event-application",
-            &of_start,
-            false,
-        ),
+    const APPLICATION: (&str, &str) = ("events", "event-application");
+    let once: &[&str] = &["events.read"];
+    let twice: &[&str] = &["events.read", "events.again"];
+    // Which reading the question is about, or none for the start.
+    for (named, by, (source, kind), offers, reading) in [
+        (true, "record", ("places", "place"), once, None),
         // Only one of the two names is not enough to be the same record type.
-        (
-            true,
-            ("places", "event-application"),
-            "event-application",
-            &of_start,
-            false,
-        ),
-        (
-            true,
-            ("events", "place"),
-            "event-application",
-            &of_start,
-            false,
-        ),
-        // A newer reading of the same type of record replaces the start.
-        (
-            true,
-            ("events", "event-application"),
-            "event-application",
-            &of_read,
-            false,
-        ),
-        (false, ("places", "place"), "place", &of_read, true),
+        (true, "application", ("places", APPLICATION.1), once, None),
+        (true, "application", (APPLICATION.0, "place"), once, None),
+        // The application itself, in a version that can be newer.
+        (true, "application", APPLICATION, once, Some("work-1")),
+        (true, "application", APPLICATION, twice, Some("work-2")),
+        // Another record of the same type, such as the guardian of a person.
+        (true, "record", APPLICATION, once, None),
+        (true, "record", APPLICATION, twice, None),
+        (false, "record", ("places", "place"), once, Some("work-1")),
+        (false, "record", ("places", "place"), twice, Some("work-2")),
     ] {
-        let case = format!("start names a record: {named}, read {source}/{kind}");
+        let case = format!("start names a record: {named}, {offers:?} by {by}, {source}/{kind}");
         let temp = installation();
         vary(temp.path(), |service| {
-            reads(service, source, kind);
+            reads(service, by, source, kind);
             if !named {
                 let start = service["starts"]["submitted"].as_object_mut().unwrap();
                 start.remove("subject");
             }
         });
-        let report = plan(temp.path(), &after_a_reading(), true);
-        let request = &workflow_file(&report)["workflow"]["bindings"]["work-2"]["input"]["fields"];
+        let report = plan(temp.path(), &after_readings(offers), true);
+        let step = format!("work-{}", offers.len() + 1);
+        let request = &workflow_file(&report)["workflow"]["bindings"][&step]["input"]["fields"];
         let subject = &request["subject"]["fields"];
+        let (about, record) = match reading {
+            None => (
+                APPLICATION.1,
+                ["/application", "/version", "/application"]
+                    .map(|path| json!({"type":"input","path":path})),
+            ),
+            Some(read) => (
+                kind,
+                [
+                    "/data/recordId",
+                    "/data/revisionId",
+                    "/data/domainData/name",
+                ]
+                .map(|path| json!({"type":"step","step":read,"path":path})),
+            ),
+        };
         assert_eq!(subject["type"]["value"], about, "{case}");
         let [id, version, reference] = record;
-        assert_eq!(subject["id"], *id, "{case}");
-        assert_eq!(subject["version"], *version, "{case}");
-        assert_eq!(request["requesterReference"], *reference, "{case}");
-        let said = &activity(&report, "work-2")["question"]["sharedAnswer"];
-        let expected = if shared { json!(SHARED) } else { Value::Null };
+        assert_eq!(subject["id"], id, "{case}");
+        assert_eq!(subject["version"], version, "{case}");
+        assert_eq!(request["requesterReference"], reference, "{case}");
+        let said = &activity(&report, &step)["question"]["sharedAnswer"];
+        let expected = if named { Value::Null } else { json!(SHARED) };
         assert_eq!(*said, expected, "{case}: {report}");
     }
+}
+
+// The owner can place one reading twice and choose the record of each. A
+// question that could take either record stays about the one of the start.
+#[test]
+fn a_question_follows_a_reading_only_when_it_is_sure_of_the_record() {
+    let temp = installation();
+    let root = temp.path();
+    vary(root, |service| {
+        reads(service, "application", "events", "event-application");
+        // A second type of reading that starts from the other record.
+        let mut other = service["offers"]["read"].clone();
+        other["record"]["idFrom"]["field"] = json!("record");
+        service["offers"]["other"] = other;
+    });
+    let subject = |choices: &Value| {
+        let report = plan(root, choices, true);
+        let bindings = &workflow_file(&report)["workflow"]["bindings"];
+        bindings["work-3"]["input"]["fields"]["subject"]["fields"]["id"].clone()
+    };
+    let of_start = json!({"type":"input","path":"/application"});
+    for offers in [
+        ["events.read", "events.other"],
+        ["events.other", "events.read"],
+    ] {
+        assert_eq!(subject(&after_readings(&offers)), of_start, "{offers:?}");
+    }
+    let mut chosen = after_readings(&["events.read", "events.other"]);
+    chosen["placements"][2]["sources"] = json!([
+        {"pack":"events","role":"reading","from":"work-1"}]);
+    assert_eq!(
+        subject(&chosen),
+        json!({"type":"step","step":"work-1","path":"/data/recordId"})
+    );
 }
 
 #[test]

@@ -1000,6 +1000,24 @@ pub(crate) fn build_connections_with_messaging(
                 );
                 messaging_connection = Some(conn.to_owned());
             }
+            "breg.read-record/v1" => {
+                connections.insert(
+                    conn.to_owned(),
+                    json!({
+                        "type": "breg",
+                        "baseUrl": services_origin,
+                        "profile": "coordinator",
+                        "authorization": {
+                            "tokenEndpoint": issuer.token_endpoint(),
+                            "clientId": CASEWORK_PRODUCER_CLIENT,
+                            "clientAssertionAudience": issuer.issuer(),
+                            "signingKeyRef": "secret:file/client-key",
+                            "resource": "urn:example:register",
+                            "scopes": ["records:read"]
+                        }
+                    }),
+                );
+            }
             other => panic!("unsupported operation contract in office_answer harness: {other}"),
         }
     }

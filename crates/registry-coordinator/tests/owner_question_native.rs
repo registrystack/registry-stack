@@ -19,6 +19,7 @@ use office_answer::{
     DISTRICT_ISSUER, EVENT_SOURCE_ID, PRIVATE_CANARY,
 };
 use registry_casework_client::{DecisionKind, ReviewTask, ReviewTaskContextData, ReviewTaskState};
+use registry_platform_config::sha256_uri;
 use serde_json::{json, Value};
 use std::{
     ffi::OsStr,
@@ -27,11 +28,18 @@ use std::{
     time::{Duration, Instant},
 };
 use uuid::Uuid;
+use wiremock::{
+    matchers::{method, path},
+    Mock, MockServer, ResponseTemplate,
+};
 
 const DIGEST: &str = "sha256:0000000000000000000000000000000000000000000000000000000000000001";
 const DAY: u64 = 86_400;
 const PLACES: &str = "public-places";
 const SAFETY: &str = "fire-safety";
+/// The notice of a step needs an address. Without Messaging nothing listens
+/// here, and no test lets the notice become due.
+const NOBODY: &str = "http://127.0.0.1:1";
 const SOON: Duration = Duration::from_secs(20);
 
 const OFFICES: [CaseworkOfficeProfile; 2] = [
@@ -67,6 +75,22 @@ fn install(dest: &Path) {
         "template":{"id":"check-current-reviews","version":"1"}
     });
     fs::write(dest.join("dependencies.yaml"), all.to_string()).unwrap();
+}
+
+/// Install a changed service under its own verified pins.
+fn vary(root: &Path, edit: &dyn Fn(&mut Value)) {
+    let dir = root.join("packs/events");
+    let mut service = read_yaml(&dir.join("service.yaml"));
+    edit(&mut service);
+    let service = service.to_string();
+    let mut pack = read_yaml(&dir.join("pack.yaml"));
+    pack["members"]["service.yaml"] = json!(sha256_uri(service.as_bytes()));
+    let pack = pack.to_string();
+    let mut all = read_yaml(&root.join("dependencies.yaml"));
+    all["releases"]["events"]["digest"] = json!(sha256_uri(pack.as_bytes()));
+    fs::write(dir.join("service.yaml"), service).unwrap();
+    fs::write(dir.join("pack.yaml"), pack).unwrap();
+    fs::write(root.join("dependencies.yaml"), all.to_string()).unwrap();
 }
 
 fn author(root: &Path, args: &[&str]) -> Value {
@@ -191,9 +215,19 @@ struct Procedure {
 
 impl Procedure {
     fn new(id: &str, choices: &Value, examples: &[Value]) -> Self {
+        Self::with_service(id, choices, examples, &|_| {})
+    }
+
+    fn with_service(
+        id: &str,
+        choices: &Value,
+        examples: &[Value],
+        edit: &dyn Fn(&mut Value),
+    ) -> Self {
         let root = EphemeralRoot::new("owner-question-");
         let draft = root.path().join("draft");
         install(&draft);
+        vary(&draft, edit);
         fs::write(draft.join("choices.json"), choices.to_string()).unwrap();
         let planned = author(&draft, &["--plan"]);
         write(&draft.join("draft"), &planned["files"]);
@@ -203,6 +237,7 @@ impl Procedure {
         let checked = author(&draft, &["--promote"]);
         let dir = root.path().join("checked");
         install(&dir);
+        vary(&dir, edit);
         write(&dir, &checked["files"]);
         Self {
             workflow: read_yaml(&dir.join("workflow.yaml")),
@@ -222,10 +257,18 @@ impl Procedure {
         casework: &NativeCasework,
         messaging: Option<&NativeMessaging>,
     ) -> NativeCoordinator {
-        // The notice of a step needs an address. Without Messaging nothing
-        // listens there, and no test lets the notice become due.
-        let nobody = "http://127.0.0.1:1";
-        let notices = messaging.map_or(nobody, |messaging| messaging.origin.as_str());
+        self.start_beside(NOBODY, issuer, casework, messaging).await
+    }
+
+    /// Start with a register that the procedure reads from.
+    async fn start_beside(
+        &self,
+        register: &str,
+        issuer: &LocalDistrictIssuer,
+        casework: &NativeCasework,
+        messaging: Option<&NativeMessaging>,
+    ) -> NativeCoordinator {
+        let notices = messaging.map_or(NOBODY, |messaging| messaging.origin.as_str());
         let trigger = &self.workflow["workflow"]["eventTriggers"]["start"];
         let spec = CoordinatorSpec {
             workflow_id: self.workflow["project"]["id"].as_str().unwrap().into(),
@@ -237,7 +280,7 @@ impl Procedure {
             project_dir: self.dir.clone(),
             connections: build_connections_with_messaging(
                 &self.workflow,
-                nobody,
+                register,
                 &casework.origin,
                 Some(notices),
                 issuer,
@@ -248,10 +291,22 @@ impl Procedure {
 }
 
 async fn submit(coordinator: &NativeCoordinator, application: &str, version: u64) -> Uuid {
+    submit_data(coordinator, application, version, submitted(version)).await
+}
+
+fn submitted(version: u64) -> Value {
+    json!({"version":version.to_string(),"contentDigest":DIGEST,
+        "event":"Harbour concert","place":"Harbour square","date":"2027-05-08"})
+}
+
+async fn submit_data(
+    coordinator: &NativeCoordinator,
+    application: &str,
+    version: u64,
+    data: Value,
+) -> Uuid {
     // Each submission is its own event, also when the record is the same.
     let event = Uuid::new_v4().to_string();
-    let data = json!({"version":version.to_string(),"contentDigest":DIGEST,
-        "event":"Harbour concert","place":"Harbour square","date":"2027-05-08"});
     coordinator
         .admit_signed_event_with_data(&event, application, version, data)
         .await
@@ -390,6 +445,122 @@ async fn each_application_has_its_own_answer_and_a_case_started_again_finds_it()
     // Only the two answered tasks. The list keeps them.
     assert_eq!(casework.supervisory_tasks(Some(PLACES)).await.len(), 2);
     drop((coordinator, casework));
+    issuer.stop().await;
+}
+
+const GUARDIAN: &str = "00000000-0000-4000-8000-000000000009";
+
+/// The start names the applicant. A step then reads the guardian, who is a
+/// person of the same register.
+fn read_the_guardian(service: &mut Value) {
+    let id = json!({"title":"Guardian","type":"string","format":"uuid"});
+    let text = json!({"title":"Name","type":"string","minLength":1,"maxLength":128});
+    for fields in [
+        "/types/event-application",
+        "/starts/submitted/event/properties/data",
+    ] {
+        let fields = service.pointer_mut(fields).unwrap();
+        fields["properties"]["guardian"] = id.clone();
+        let required = fields["required"].as_array_mut().unwrap();
+        required.push(json!("guardian"));
+    }
+    let start = &mut service["starts"]["submitted"];
+    start["input"]["fields"]["guardian"] = json!({"type":"input","path":"/data/guardian"});
+    start["subject"]["type"] = json!("person");
+    service["types"]["guardian"] = json!({"title":"Guardian","type":"object",
+        "additionalProperties":false,"required":["record","revision","name"],
+        "properties":{"record":id,"revision":text,"name":text}});
+    service["operations"]["read-person"] =
+        json!({"uses":"breg.read-record/v1","connection":"register"});
+    service["offers"]["guardian"] = json!({
+        "label":"Read the guardian","kind":"action","operation":"read-person",
+        "inputs":{"application":"event-application"},
+        "record":{"collection":"people",
+            "idFrom":{"slot":"application","field":"guardian"},
+            "facts":{"record":"/data/recordId","revision":"/data/revisionId",
+                "name":"/data/domainData/name"},
+            "produces":"guardian",
+            "subject":{"source":"events","type":"person","reference":"name"}}});
+}
+
+/// A register that holds the guardian.
+async fn register_of_people() -> MockServer {
+    let register = MockServer::start().await;
+    let person = json!({
+        "data":{"recordId":GUARDIAN,"revisionId":"5","domainData":{"name":"Synthetic Guardian"}},
+        "meta":{"registryId":"registry","datasetId":"dataset","recordTypeId":"person"}
+    });
+    Mock::given(method("GET"))
+        .and(path(format!("/v1/records/people/{GUARDIAN}")))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header(
+                    "traceparent",
+                    "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+                )
+                .insert_header("link", "<https://id.registrystack.org/profiles/registry-record/v1>; rel=\"profile\", </v1/schemas/person>; rel=\"describedby\"")
+                .insert_header("etag", "\"breg-record-000000000001\"")
+                .set_body_json(person),
+        )
+        .mount(&register)
+        .await;
+    register
+}
+
+// Two applicants have one guardian, and the procedure reads the guardian before
+// it asks. Both records are persons, but the question stays about the applicant.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires built Casework binaries and disposable databases; run products/coordinator/scripts/test-office-answer.sh"]
+async fn two_applicants_with_one_guardian_have_their_own_answers() {
+    require_distinct_databases();
+    let issuer = LocalDistrictIssuer::start().await;
+    let casework = NativeCasework::start_custom(&issuer, &casework_project(|_| {}), &OFFICES).await;
+    let register = register_of_people().await;
+    let mut choices = one_question("work-2", "Is the place free?");
+    choices["placements"][0]["from"] = json!("work-1");
+    choices["placements"].as_array_mut().unwrap().insert(
+        0,
+        json!({"id":"work-1","offer":"events.guardian","from":"start","exit":"next"}),
+    );
+    let mut examples = one_question_examples("work-2");
+    for example in &mut examples {
+        example["start"]["guardian"] = json!(GUARDIAN);
+        example["events"]["events.submitted"]["/data/guardian"] = json!(GUARDIAN);
+        example["reads"].as_array_mut().unwrap().insert(
+            0,
+            json!({"id":"work-1","query":{"recordId":GUARDIAN},"result":"next",
+                "output":{"record":GUARDIAN,"revision":"5","name":"Synthetic Guardian"}}),
+        );
+    }
+    let procedure =
+        Procedure::with_service("event-permission", &choices, &examples, &read_the_guardian);
+    let coordinator = procedure
+        .start_beside(&register.uri(), &issuer, &casework, None)
+        .await;
+
+    let applicants = [
+        ("applicant-7", "taken", "end-2"),
+        ("applicant-8", "free", "end-1"),
+    ];
+    let mut waiting = Vec::new();
+    for (applicant, ..) in applicants {
+        let mut data = submitted(3);
+        data["guardian"] = json!(GUARDIAN);
+        let run = submit_data(&coordinator, applicant, 3, data).await;
+        coordinator
+            .wait_for_active_wait(run, "wait-work-2", SOON)
+            .await;
+        waiting.push(run);
+    }
+    assert_eq!(casework.supervisory_tasks(Some(PLACES)).await.len(), 2);
+    for (run, (applicant, result, end)) in waiting.into_iter().zip(applicants) {
+        let task = casework
+            .wait_for_open_task_in_queue(PLACES, applicant, SOON)
+            .await;
+        office_answers(&casework, PLACES, &task, done(result)).await;
+        assert_eq!(finished(&coordinator, run, "wait-work-2").await, end);
+    }
+    drop((coordinator, casework, register));
     issuer.stop().await;
 }
 
