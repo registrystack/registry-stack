@@ -1178,6 +1178,192 @@ async fn an_approval_that_arrives_through_the_withdrawal_changes_the_register_on
     issuer.stop().await;
 }
 
+/// The officer decides while the withdrawal is on its way to Casework.
+async fn decide_first(casework: &NativeCasework, task: &ReviewTask, decision: DecisionKind) {
+    let key = task.task_id;
+    let claimed = casework
+        .claim(
+            CENTRAL_OFFICE_QUEUE,
+            key,
+            task.revision,
+            &format!("claim-{key}"),
+        )
+        .await;
+    casework
+        .decide(
+            CENTRAL_OFFICE_QUEUE,
+            claimed.task_id,
+            claimed.revision,
+            &format!("decide-{key}"),
+            decision,
+        )
+        .await
+        .expect("the office decides before the withdrawal arrives");
+}
+
+/// The office asks for a correction and then decides on the new version. Both
+/// answers come after the time limit and before the withdrawal. The register
+/// changes once, under the condition of the version of the second visit, and
+/// not at all if that version changed or the second withdrawal came first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires built BReg, Casework, and Coordinator executables and disposable local PostgreSQL 18 databases"]
+async fn an_approval_after_a_correction_changes_the_register_once() {
+    let (coordinator_db, _casework_db) = require_distinct_databases();
+    let issuer = start_district_issuer().await;
+    let breg = DispositionBreg::start(&issuer, &coordinator_db).await;
+    let casework = start_casework(&issuer).await;
+    let project = AuthoredDispositionProject::author_from_empty_project(
+        casework.policy_for_office(CENTRAL_OFFICE_QUEUE),
+        &breg.action_contracts_bytes(),
+        &breg.submitted_event(),
+    )
+    .withdrawing_after(35)
+    .accepting_corrections();
+    let mut breg_proxy = LostResponse::observe_action_for_profile(
+        &breg.base_url,
+        COPY_APPROVAL_ACTION_ID,
+        BREG_APPROVER_PROFILE,
+    );
+    let casework_proxy = CaseworkProxy::start(casework.origin.clone()).await;
+    let spec = project.coordinator_spec(&breg_proxy.base_url, &casework_proxy.origin, &issuer);
+    let coordinator = NativeCoordinator::start_packaged(
+        &issuer,
+        spec,
+        project.package_dir.clone(),
+        project.package_digest.clone(),
+    )
+    .await;
+    breg.deliver_events_to(&coordinator);
+
+    let digests = [b"%PDF-1.4 first".as_slice(), b"%PDF-1.4 corrected"].map(copy_bytes_digest);
+    let first = ReviewTuple {
+        proposed_copy: "Certified extract",
+        document_id: DOC_ID_V1,
+        version_id: VERSION_ID_V1,
+        content_digest: &digests[0],
+        grantee_subject: "citizen-recipient-42",
+        grantee_kind: GRANTEE_KIND_HUMAN,
+    };
+    let corrected = ReviewTuple {
+        proposed_copy: "Corrected extract",
+        version_id: VERSION_ID_V2,
+        content_digest: &digests[1],
+        ..first
+    };
+    for name in ["approved", "changed", "withdrawn"] {
+        let seeded = breg
+            .seed_copy_request(&issuer, &first, PRIVATE_CANARY, &format!("seed-{name}"))
+            .await;
+        let run = breg.started_run(&seeded.record_id).await;
+        let mut sent = || {
+            let observed = breg_proxy.observations();
+            observed["commands"].as_array().unwrap().len()
+        };
+        let sent_before = sent();
+        let held = async |version: &CopyRequestSnapshot| {
+            let task = casework
+                .wait_for_open_task_for_version(
+                    CENTRAL_OFFICE_QUEUE,
+                    &version.record_id,
+                    &version.revision_id,
+                    Duration::from_secs(90),
+                )
+                .await;
+            casework_proxy.hold_withdrawal(task.request_id);
+            casework_proxy
+                .wait_for_held_withdrawal(Duration::from_secs(60))
+                .await;
+            task
+        };
+
+        let task = held(&seeded).await;
+        let changes = DecisionKind::ChangesRequested {
+            outcome: "amend".to_owned(),
+            reason: Some("The extract has an error.".to_owned()),
+            public_reason: None,
+            result: None,
+        };
+        decide_first(&casework, &task, changes).await;
+        let submitted_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let edit = Map::from_iter([
+            ("proposedCopy".to_owned(), json!(corrected.proposed_copy)),
+            ("versionId".to_owned(), json!(corrected.version_id)),
+            ("contentDigest".to_owned(), json!(corrected.content_digest)),
+            (
+                "fingerprint".to_owned(),
+                json!(review_content_digest(&corrected)),
+            ),
+            ("submittedAt".to_owned(), json!(submitted_at)),
+        ]);
+        let second = breg
+            .patch_copy_request(&issuer, &seeded.record_id, edit, &format!("correct-{name}"))
+            .await;
+        casework_proxy.release_withdrawal();
+
+        let again = held(&second).await;
+        assert_ne!(again.request_id, task.request_id);
+        assert_eq!(sent(), sent_before, "nothing is written before a decision");
+        if name != "withdrawn" {
+            let approve = DecisionKind::Approve {
+                outcome: "approve".to_owned(),
+                public_reason: None,
+            };
+            decide_first(&casework, &again, approve).await;
+        }
+        if name == "changed" {
+            let edit = Map::from_iter([("proposedCopy".to_owned(), json!("Another copy"))]);
+            breg.patch_copy_request(&issuer, &seeded.record_id, edit, "edit-changed")
+                .await;
+        }
+        let before = breg.get_copy_request(&issuer, &seeded.record_id).await;
+        casework_proxy.release_withdrawal();
+
+        let expected = match name {
+            "changed" => "attention",
+            _ => "finished",
+        };
+        let status = coordinator
+            .wait_for_state(run, expected, Duration::from_secs(60))
+            .await;
+        let after = breg.get_copy_request(&issuer, &seeded.record_id).await;
+        let commands = sent() - sent_before;
+        let written = after.revision_number() - before.revision_number();
+        println!("REGISTER_AFTER_CORRECTION {name}: state={expected} outcome={} commands={commands} written={written}", status["outcome"]);
+        assert_no_canary(name, &coordinator.inspect(run).await);
+        let old = casework.review_request(task.request_id).await;
+        assert_eq!(old.lifecycle, ReviewRequestLifecycle::ChangesRequested);
+        let latest = casework.review_request(again.request_id).await;
+        match name {
+            "approved" => {
+                assert_eq!(status["outcome"], "end-1");
+                assert_eq!((commands, written), (1, 1));
+                assert_eq!(after.disposition, APPROVED_DISPOSITION);
+                assert_eq!(after.version_id, VERSION_ID_V2);
+                assert_eq!(latest.lifecycle, ReviewRequestLifecycle::Approved);
+            }
+            "changed" => {
+                assert_eq!(status["step"], "work-3");
+                assert_eq!(status["failureCode"], "target-conditions-mismatch");
+                assert_eq!((commands, written), (0, 0));
+                assert_eq!(after.disposition, INITIAL_DISPOSITION);
+            }
+            _ => {
+                assert_eq!(status["outcome"], "end-6");
+                assert_eq!((commands, written), (0, 0));
+                assert_eq!(after.disposition, INITIAL_DISPOSITION);
+                assert_eq!(latest.lifecycle, ReviewRequestLifecycle::Cancelled);
+            }
+        }
+    }
+
+    drop(coordinator);
+    drop(casework_proxy);
+    drop(breg_proxy);
+    drop(casework);
+    drop(breg);
+    issuer.stop().await;
+}
+
 async fn assert_http_profile_not_authorized(label: &str, response: reqwest::Response) {
     assert_eq!(
         response.status(),

@@ -916,48 +916,109 @@ impl AuthoredDispositionProject {
     /// The same procedure, which takes the request back after `seconds` and
     /// still uses an answer that came first. The planner does not draw this,
     /// so the step is added to the promoted files.
-    pub fn withdrawing_after(mut self, seconds: u32) -> Self {
+    pub fn withdrawing_after(self, seconds: u32) -> Self {
+        self.redrawn(
+            "withdrawing",
+            |project| {
+                project["operations"]["withdraw-copy-request"] =
+                    json!({"uses": "casework.cancel-review-request/v1", "connection": "review"});
+                project["workflow"]["bindings"]["withdraw-work-2"] = json!({
+                    "type": "call",
+                    "operation": "withdraw-copy-request",
+                    "input": {"type": "fields", "fields": {
+                        "request": {"type": "step", "step": "work-2"},
+                        "reason": {"type": "literal", "value": "No decision in time."}
+                    }},
+                    "resultOf": "wait-work-2"
+                });
+            },
+            &[
+                (
+                    "<timeDuration>P14D</timeDuration>",
+                    &format!("<timeDuration>PT{seconds}S</timeDuration>"),
+                ),
+                (
+                    r#"sourceRef="limit-work-2" targetRef="end-6"/>"#,
+                    r#"sourceRef="limit-work-2" targetRef="withdraw-work-2"/>
+    <serviceTask id="withdraw-work-2" name="Take the request back"/>
+    <sequenceFlow id="withdrawn-work-2" sourceRef="withdraw-work-2" targetRef="end-6"/>"#,
+                ),
+            ],
+        )
+    }
+
+    /// The same procedure, which also waits for the correction that the office
+    /// requests, and then asks the office about the new version.
+    pub fn accepting_corrections(self) -> Self {
+        self.redrawn(
+            "correcting",
+            |project| {
+                project["workflow"]["bindings"]["revision-work-2"] = json!({
+                    "type": "wait-for-revision",
+                    "read": "work-1",
+                    "request": "work-2",
+                    "statusField": "disposition",
+                    "submittedAtField": "submittedAt"
+                });
+            },
+            &[
+                (
+                    "<definitions ",
+                    r#"<definitions xmlns:rs="https://id.registrystack.org/formats/coordinator/procedure/v1" "#,
+                ),
+                (
+                    r#"<message id="work-2.result"/>"#,
+                    r#"<message id="work-2.result"/>
+  <message id="work-1.revision"/>"#,
+                ),
+                (
+                    r#"<sequenceFlow id="to-end-3" sourceRef="result-work-2" targetRef="end-3" name="changes-requested"><conditionExpression>changes-requested</conditionExpression></sequenceFlow>"#,
+                    r#"<subProcess id="revision-work-2" name="Wait for a newer submitted record">
+      <startEvent id="rev-listen-work-2"/>
+      <intermediateCatchEvent id="rev-observe-work-2"><messageEventDefinition messageRef="work-1.revision"/></intermediateCatchEvent>
+      <endEvent id="rev-received-work-2"/>
+      <sequenceFlow id="rev-catch-work-2" sourceRef="rev-listen-work-2" targetRef="rev-observe-work-2"/>
+      <sequenceFlow id="rev-resume-work-2" sourceRef="rev-observe-work-2" targetRef="rev-received-work-2"/>
+    </subProcess>
+    <boundaryEvent id="correction-limit-work-2" attachedToRef="revision-work-2" cancelActivity="true">
+      <timerEventDefinition><timeDuration>P7D</timeDuration></timerEventDefinition>
+    </boundaryEvent>
+    <sequenceFlow id="to-revision-work-2" sourceRef="result-work-2" targetRef="revision-work-2" name="changes-requested" rs:correction="true"><conditionExpression>changes-requested</conditionExpression></sequenceFlow>
+    <sequenceFlow id="return-work-2" sourceRef="revision-work-2" targetRef="work-1"/>
+    <sequenceFlow id="to-end-3" sourceRef="correction-limit-work-2" targetRef="end-3"/>"#,
+                ),
+            ],
+        )
+    }
+
+    /// The project with other bindings and a changed drawing, checked and
+    /// packaged under `name`. Its promoted examples no longer fit and are left
+    /// out.
+    fn redrawn(
+        mut self,
+        name: &str,
+        bind: impl FnOnce(&mut Value),
+        drawn: &[(&str, &str)],
+    ) -> Self {
         let mut workflow = registry_platform_yaml::Reader::new("workflow.yaml")
             .scan(self.files["workflow.yaml"].as_str().unwrap().as_bytes())
             .expect("scan promoted workflow.yaml")
             .expect("promoted workflow.yaml is non-empty")
             .to_json_value();
-        workflow["operations"]["withdraw-copy-request"] =
-            json!({"uses": "casework.cancel-review-request/v1", "connection": "review"});
-        workflow["workflow"]["bindings"]["withdraw-work-2"] = json!({
-            "type": "call",
-            "operation": "withdraw-copy-request",
-            "input": {"type": "fields", "fields": {
-                "request": {"type": "step", "step": "work-2"},
-                "reason": {"type": "literal", "value": "No decision in time."}
-            }},
-            "resultOf": "wait-work-2"
-        });
+        bind(&mut workflow);
         let mut drawing = self.files["procedure.bpmn"].as_str().unwrap().to_owned();
-        for (from, to) in [
-            (
-                "<timeDuration>P14D</timeDuration>",
-                format!("<timeDuration>PT{seconds}S</timeDuration>"),
-            ),
-            (
-                r#"sourceRef="limit-work-2" targetRef="end-6"/>"#,
-                r#"sourceRef="limit-work-2" targetRef="withdraw-work-2"/>
-    <serviceTask id="withdraw-work-2" name="Take the request back"/>
-    <sequenceFlow id="withdrawn-work-2" sourceRef="withdraw-work-2" targetRef="end-6"/>"#
-                    .to_owned(),
-            ),
-        ] {
+        for (from, to) in drawn {
             assert_eq!(drawing.matches(from).count(), 1, "{from}");
-            drawing = drawing.replace(from, &to);
+            drawing = drawing.replace(from, to);
         }
         let files = self.files.as_object_mut().unwrap();
         files.retain(|name, _| !name.starts_with("fixtures/"));
         files.insert("workflow.yaml".into(), json!(workflow.to_string()));
         files.insert("procedure.bpmn".into(), json!(drawing));
 
-        self.project_dir = self._root.path().join("withdrawing");
-        self.package_dir = self._root.path().join("withdrawing-packaged");
-        write_file_map(&self.project_dir, &self.files, "add the withdrawal");
+        self.project_dir = self._root.path().join(name);
+        self.package_dir = self._root.path().join(format!("{name}-packaged"));
+        write_file_map(&self.project_dir, &self.files, name);
         for arguments in [
             vec![OsStr::new("check"), self.project_dir.as_os_str()],
             vec![
