@@ -107,7 +107,9 @@
     the audit journal.
   - An import run and an import authority go on when no rule they use changed.
     When one did, the activation blocks the run and records it in the audit
-    trail at once, and `ingestion.run-blocked` names the reason. Runs and
+    trail at once, and `ingestion.run-blocked` names the reason. Every
+    activation blocks an open run that patches Records, because each `ETag` in
+    its file belongs to the activation that returned it. Runs and
     authorities opened with an earlier release stop at the first activation of
     another package. A restored copy still admits no import until an operator
     opens one.
