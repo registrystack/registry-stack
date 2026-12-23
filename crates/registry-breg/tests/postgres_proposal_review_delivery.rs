@@ -2686,6 +2686,7 @@ async fn review_status_reports_the_handoff_state_before_and_after_acceptance() {
         ("pending", None),
         ("submitting", None),
         ("uncertain", Some("remote-uncertain")),
+        ("uncertain", Some("remote-outdated")),
     ] {
         set_submission(&fixture, id, state, code, false).await;
         let status = review_status(&fixture, id).await;
@@ -2813,6 +2814,9 @@ async fn review_status_reports_the_handoff_state_before_and_after_acceptance() {
 
 #[path = "support/review_uncertain_log.rs"]
 mod review_uncertain_log;
+
+#[path = "support/review_outdated_authority.rs"]
+mod review_outdated_authority;
 
 #[cfg(feature = "tooling")]
 #[path = "support/proposal_activation.rs"]

@@ -966,6 +966,7 @@ mod tests {
             ("failed", Some("result-expired")),
             ("pending", None),
             ("uncertain", Some("remote-uncertain")),
+            ("uncertain", Some("remote-outdated")),
             ("cancelling", None),
             ("cancelled", None),
         ] {

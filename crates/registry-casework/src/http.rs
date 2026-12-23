@@ -3883,6 +3883,47 @@ mod tests {
         server.abort();
     }
 
+    /// Producers test how they wait for an upgrade against this recorded
+    /// answer, so it is the one the service gives.
+    #[tokio::test]
+    async fn an_unknown_member_refusal_is_the_recorded_one() {
+        let recorded: serde_json::Value = serde_json::from_str(include_str!(
+            "../../registry-review-client/tests/fixtures/unknown-member-refusal.json"
+        ))
+        .unwrap();
+        let response = contract_edge(
+            Router::new().route(
+                "/v1/review-requests",
+                post(|_: StrictJson<EarlierCreateRequest>| async { StatusCode::CREATED }),
+            ),
+            HttpContract::Review,
+            None,
+            crate::metrics::refusal_recorder(),
+        )
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1/review-requests")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    r#"{"policy":{},"subject":{},"requesterReference":"event-7","context":{},"firstSubmittedAt":"2026-12-01T00:00:00Z"}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(u64::from(response.status().as_u16()), recorded["status"]);
+        for (name, value) in recorded["headers"].as_object().unwrap() {
+            if name != "traceparent" {
+                assert_eq!(response.headers()[name.as_str()], value.as_str().unwrap());
+            }
+        }
+        let body = to_bytes(response.into_body(), 16 * 1024).await.unwrap();
+        let mut problem: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        problem["traceId"] = recorded["body"]["traceId"].clone();
+        assert_eq!(problem, recorded["body"]);
+    }
+
     /// An outcome refusal lists the declared outcomes the reviewer may send,
     /// so the fix is in the response.
     #[test]
