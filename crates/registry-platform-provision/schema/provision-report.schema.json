@@ -243,7 +243,7 @@
     },
     "RetiredPolicyRole": {
       "additionalProperties": false,
-      "description": "One retired derived policy role still granted to the runtime role, with a\nready-to-review `DROP ROLE` statement. Provision never drops roles.",
+      "description": "One retired derived policy role still granted to the runtime role, with\nready-to-review SQL that drops it, run in the product database. Provision\nnever drops roles.",
       "properties": {
         "dropSql": {
           "type": "string"

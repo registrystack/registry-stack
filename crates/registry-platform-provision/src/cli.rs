@@ -546,6 +546,14 @@ fn execution_refusal(
             ReportStatus::DomainRefusal,
             "Provision a PostgreSQL 17 or newer server, then run provision again.".to_owned(),
         ),
+        E::StatementNeedsPrivilege {
+            step: "role.policy-grant",
+            ..
+        } => (
+            ReportStatus::DomainRefusal,
+            "Run provision again as the role that created the policy role, or as a superuser."
+                .to_owned(),
+        ),
         E::StatementNeedsPrivilege { .. } => (
             ReportStatus::DomainRefusal,
             if let Some(tool) = product_tool {
@@ -587,14 +595,6 @@ fn execution_refusal(
              its creator's ADMIN-only entry, then run provision again. REVOKE takes back only \
              your own grants unless it names the grantor with GRANTED BY. Provision issues the \
              grant to the runtime login."
-                .to_owned(),
-        ),
-        E::StatementNeedsPrivilege {
-            step: "role.policy-grant",
-            ..
-        } => (
-            ReportStatus::DomainRefusal,
-            "Run provision again as the role that created the policy role, or as a superuser."
                 .to_owned(),
         ),
         E::RoleAttributesDiffer { .. } => (
@@ -2503,6 +2503,20 @@ mod tests {
             diagnostic["suggestedAction"],
             "run this statement as a role that has it, or run \"casectl provision --print-sql\" \
              and give the script to the database administrator, then run provision again"
+        );
+    }
+
+    #[test]
+    fn the_refused_policy_role_grant_names_who_may_issue_it() {
+        let (_, report) = refusal_json(ProvisionError::StatementNeedsPrivilege {
+            step: "role.policy-grant",
+            needs: Needs::CreateRole,
+            scope: Scope::Server,
+            database: "app".to_owned(),
+        });
+        assert_eq!(
+            report["diagnostics"][0]["suggestedAction"],
+            "Run provision again as the role that created the policy role, or as a superuser."
         );
     }
 
