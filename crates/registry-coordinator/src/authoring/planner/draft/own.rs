@@ -206,7 +206,20 @@ fn question<'a>(
             "Place the question after a step that reads a record with a subject. Or ask the person who maintains the service to declare subject on the start or on the read.",
         )
     })?;
-    let offer = question.offer(label.clone(), (office, questions), (about, record), shown)?;
+    let late = (placement.when_late.clone(), placement.late_after());
+    let offer = question
+        .offer(
+            label.clone(),
+            (office, questions),
+            (about, record),
+            shown,
+            late,
+        )
+        .map_err(|error| {
+            let member = error.field.as_deref().unwrap_or_default();
+            let field = format!("{place}/ask{member}");
+            error.at(located::CHOICES, field)
+        })?;
     Ok((office, offer, sources))
 }
 

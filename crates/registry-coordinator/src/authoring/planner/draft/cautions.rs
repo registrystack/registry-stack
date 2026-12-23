@@ -2,6 +2,7 @@
 //! Routes that the planner allows although they are easy to choose by mistake.
 //! Each finding is a warning. The author may have a good reason.
 use super::{
+    super::lines,
     super::question::{Purpose, CLOSED_EXIT, COULD_NOT_DO},
     corrections::{asked, between},
     joins::ReadTarget,
@@ -481,6 +482,52 @@ pub(super) fn check(
             offers,
             records,
         ));
+    }
+    found.extend(late(choices, offers));
+    found
+}
+
+/// Each request that can stay open while its case closes, and each step that
+/// waits for an office without telling anybody.
+fn late(choices: &Choices, offers: &Offers) -> Vec<Diagnostic> {
+    let mut found = Vec::new();
+    for (index, placement) in choices.placements.iter().enumerate() {
+        let id = placement.id.as_str();
+        let who = named(id, choices, offers);
+        if placement.keeps_waiting() {
+            if placement.told().is_none() {
+                found.push(warning(
+                    "procedure.late.nobody-told",
+                    &format!("/placements/{index}/whenLate"),
+                    format!("{} {who} waits until the case ends.", lines::NOBODY_TOLD),
+                    "Set tell (the office that gets the notice) and reminderAfterSeconds (the time until the notice). Keep it if it is intended.",
+                ));
+            }
+            continue;
+        }
+        let asks = offered(id, choices, offers).is_some_and(|offer| offer.ask().is_some());
+        let Some(wait) = placement.wait_seconds.as_ref().filter(|_| asks) else {
+            continue;
+        };
+        let leaves = |from: &str, exit: &str| from == id && exit == PENDING_EXIT;
+        let joined = choices.joins.iter().find(|j| leaves(&j.from, &j.exit));
+        let ending = choices
+            .endings
+            .iter()
+            .find(|end| leaves(&end.from, &end.exit) || joined.is_some_and(|j| j.to == end.id));
+        if let Some(ending) = ending {
+            found.push(warning(
+                "procedure.late.closes-case",
+                &format!("/placements/{index}/waitSeconds"),
+                format!(
+                    "If {who} gets no answer within {}, the case ends at {}. {}",
+                    lines::elapsed(wait.get()),
+                    ending.id,
+                    lines::CASE_CLOSED
+                ),
+                "Allow more time, or keep the case open if this is a question of your own. Keep it if it is intended.",
+            ));
+        }
     }
     found
 }

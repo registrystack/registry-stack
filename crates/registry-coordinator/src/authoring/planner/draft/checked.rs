@@ -2,8 +2,8 @@
 //! A checked procedure remains executable on its own. To revise it, verify
 //! its local service selection, checked sources and complete BPMN structure.
 use super::{
-    calculate, examples, refusal, rehearsal, reopen, Choices, Files, Installation, Offers, Release,
-    SourceChoice, Starts, Titles,
+    calculate, examples, refusal, rehearsal, reopen, Choices, Files, Installation, Offers,
+    Placement, Release, SourceChoice, Starts, Titles,
 };
 use crate::{CoordinatorError, Result};
 use registry_platform_config::sha256_uri;
@@ -48,6 +48,9 @@ struct Selection {
     /// The office chosen for this question or decision.
     #[serde(skip_serializing_if = "Option::is_none")]
     office: Option<LocalId>,
+    /// What happens when the office does not answer an owner's question in time.
+    #[serde(rename = "whenLate", skip_serializing_if = "Option::is_none")]
+    when_late: Option<super::WhenLate>,
     /// Explicit producer choices for inputs with more than one possible source.
     #[serde(skip_serializing_if = "Option::is_none")]
     sources: Option<Vec<SourceChoice>>,
@@ -148,6 +151,7 @@ pub(super) fn references(
                 copied_from: placement.copied_from.clone(),
                 provider: placement.provider.clone(),
                 office: placement.office.clone(),
+                when_late: placement.when_late.clone(),
                 sources: placement.sources.clone(),
                 rule: placement.rule.clone(),
             },
@@ -181,29 +185,31 @@ pub(super) fn references(
             .filter_map(|end| end.follow_up.as_ref()),
     );
     let asked = choices.placements.iter().filter_map(|p| p.office.as_ref());
+    let told = |p: &Placement| p.reminder_after_seconds.as_ref().and(p.told()).cloned();
+    let notices = choices.placements.iter().filter_map(told);
     let offices = duties
         .map(|duty| &duty.office)
         .chain(asked)
+        .cloned()
+        .chain(notices)
         .map(|office| {
-            let list = &installation.work_lists[office];
+            let list = &installation.work_lists[&office];
             let mut sent = choices
                 .placements
                 .iter()
-                .filter(|p| p.office.as_ref() == Some(office));
+                .filter(|p| p.office.as_ref() == Some(&office));
             let mut entry = json!({"label":list.label});
             // An owner's question follows everything that the office may be
             // asked and shown. Other procedures do not depend on it.
-            if sent.clone().any(|p| p.ask.is_some()) {
+            if sent.any(|p| p.ask.is_some()) {
                 entry["connection"] = json!(list.connection);
                 entry["facts"] = json!(list.facts);
                 entry["questions"] = json!(list.questions);
             }
             // A local address is only part of the checked procedure if the
             // author actually chose to remind this office.
-            if let (true, Some(notice)) = (
-                sent.any(|p| p.reminder_after_seconds.is_some()),
-                &list.reminder,
-            ) {
+            let mut reminded = choices.placements.iter().filter_map(told);
+            if let (true, Some(notice)) = (reminded.any(|id| id == office), &list.reminder) {
                 entry["reminder"] = json!(notice);
             }
             (office, entry)
@@ -274,7 +280,8 @@ fn recover(workflow: &Value, bpmn: &str, origin: &Authoring) -> Result<Choices> 
         }
     }
     for (id, binding) in bindings {
-        if binding["type"] == "finish" {
+        // The planner adds its own ending to a step that keeps waiting.
+        if binding["type"] == "finish" && super::valid_id(id, "end-") {
             selected[id] = binding.clone();
         }
     }

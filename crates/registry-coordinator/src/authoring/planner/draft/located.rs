@@ -170,7 +170,7 @@ pub(super) fn result_of(exit: &str, from: &str, choices: &Choices, offers: &Offe
 
 /// Members of the choices that a text names. The words for the owner follow in
 /// parentheses, because they differ with the sentence.
-pub(super) const MEMBERS: [&str; 16] = [
+pub(super) const MEMBERS: [&str; 19] = [
     "afterSeconds",
     "comparisonReads",
     "confirmation.receipt",
@@ -185,8 +185,11 @@ pub(super) const MEMBERS: [&str; 16] = [
     "output",
     "pending",
     "refusalCode",
+    "reminderAfterSeconds",
     "sources",
+    "tell",
     "waitSeconds",
+    "whenLate",
 ];
 
 /// A member of an example with its words, as a text names it.

@@ -19,6 +19,7 @@ pub(super) use draft::{Authoring, DRAFT_FORMAT};
 mod event;
 mod identity;
 pub(crate) mod installation_check;
+mod lines;
 mod question;
 mod record_read;
 mod releases;

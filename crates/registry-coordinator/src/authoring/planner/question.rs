@@ -21,7 +21,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod late;
 mod own;
+pub(super) use late::WhenLate;
 pub(super) use own::{
     part, supplier, Own, OwnQuestion, COULD_NOT_DO, DONE, REASON_FIELD, RESULT_FIELD,
 };
@@ -299,11 +301,15 @@ impl<'a> Ask<'a> {
         declared.map(|(_, label)| label.as_str())
     }
 
-    /// Whether an office can record this status at a time of its own. The
-    /// sample answer to a question always arrives at once.
+    /// Whether an example can say when the office answers. The sample answer
+    /// to the question of a service always arrives at once.
+    pub(super) fn timed(&self) -> bool {
+        self.purpose == Purpose::Approval || self.own.is_some()
+    }
+
+    /// Whether an office can record this status at a time of its own.
     pub(super) fn records(&self, status: &str) -> bool {
-        self.purpose == Purpose::Approval
-            && (self.results().any(|id| id == status) || self.closed().contains(&status))
+        self.timed() && (self.results().any(|id| id == status) || self.closed().contains(&status))
     }
 
     /// Results for a request that ended without an answer or a decision.

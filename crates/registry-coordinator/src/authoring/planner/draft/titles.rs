@@ -8,7 +8,7 @@ use super::{
     diagram,
     joins::name,
     located::{MEMBERS, RESULTS},
-    valid_id, Choices, Installation, Offers,
+    valid_id, Choices, Installation, Offers, WhenLate,
 };
 use crate::{definition::Meaning, CoordinatorError, Result};
 use registry_platform_yaml::Related;
@@ -45,6 +45,7 @@ impl Titles {
                 .iter()
                 .map(|(id, words)| pair(id, words))
                 .chain(Meaning::ALL.map(|m| pair(m.as_str(), m.words())))
+                .chain(WhenLate::WORDS.map(|(id, words)| pair(id, words)))
                 .chain(
                     asks.flat_map(|ask| {
                         ask.labels().map(|(id, l)| pair(id, l)).collect::<Vec<_>>()

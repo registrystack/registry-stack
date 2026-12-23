@@ -6,13 +6,22 @@ use super::*;
 const SHARED: &str = "procedure.no-answer.shared-ending";
 const NO_OFFICE: &str = "procedure.no-answer.no-office";
 
+pub(super) const CLOSES_CASE: &str = "procedure.late.closes-case";
+
+/// Every warning except the one that each request to an office brings as soon
+/// as its limit closes the case. `late` returns that one.
 pub(super) fn cautions(report: &Value) -> Vec<&Value> {
     let found = report["diagnostics"].as_array().unwrap();
     assert!(
         found.iter().all(|d| d["severity"] == "warning"),
         "{found:?}"
     );
-    found.iter().collect()
+    found.iter().filter(|d| d["code"] != CLOSES_CASE).collect()
+}
+
+pub(super) fn late(report: &Value) -> Vec<&Value> {
+    let found = report["diagnostics"].as_array().unwrap();
+    found.iter().filter(|d| d["code"] == CLOSES_CASE).collect()
 }
 
 fn caution(warning: &Value, code: &str, path: &str, parts: &[&str]) {

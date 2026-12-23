@@ -22,6 +22,8 @@ mod endings;
 mod examples;
 #[path = "procedure_draft/installation_check.rs"]
 mod installation_check;
+#[path = "procedure_draft/late_steps.rs"]
+mod late_steps;
 #[path = "procedure_draft/lost_reply.rs"]
 mod lost_reply;
 #[path = "procedure_draft/observations.rs"]

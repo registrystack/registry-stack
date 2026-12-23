@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Reopen a generated fixture without running the procedure to infer a prediction.
 use super::{
-    asked, destination, invalid, predicted_exits, tabled, validate_collection, Choices, Clock,
-    Example, Offers, Prediction, Starts, Values, CORRECTION_OVERDUE_EXIT, DEADLINE_RESULT,
-    PENDING_EXIT,
+    asked, destination, invalid, is_late_ending, predicted_exits, tabled, validate_collection,
+    Choices, Clock, Example, Offers, Prediction, Starts, Values, CORRECTION_OVERDUE_EXIT,
+    DEADLINE_RESULT, PENDING_EXIT,
 };
 use crate::{
     authoring::planner::{event::SAMPLE_TIME, record_read::NEXT_EXIT},
@@ -181,9 +181,12 @@ pub(in crate::authoring::planner::draft) fn restore(
             .map(Vec::deserialize)
             .transpose()
             .map_err(|_| invalid())?,
-        ending: (expect["state"] != "deadline-exceeded")
-            .then(|| id(&expect["outcome"]["value"]))
-            .transpose()?,
+        ending: (expect["state"] != "deadline-exceeded"
+            && !expect["outcome"]["value"]
+                .as_str()
+                .is_some_and(is_late_ending))
+        .then(|| id(&expect["outcome"]["value"]))
+        .transpose()?,
         office: expect.get("followUp").map(id).transpose()?,
     };
     validate_collection(std::slice::from_ref(&example))?;
