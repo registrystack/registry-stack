@@ -42,7 +42,8 @@ pub const MAXIMUM_REVIEW_DRAFT_BYTES: usize = 16 * 1024;
 const MAXIMUM_REVIEW_RESULT_BYTES: usize = 16 * 1024;
 const MAXIMUM_REVIEW_RESULT_CONSTRAINTS_BYTES: usize = 16 * 1024;
 const MAXIMUM_REVIEW_CONSTRAINT_CHOICES: usize = 64;
-const MAXIMUM_REVIEW_CONSTRAINT_TITLE_CHARS: usize = 120;
+/// The most characters the title of a constrained result choice holds.
+pub const MAXIMUM_REVIEW_CONSTRAINT_TITLE_CHARS: usize = 120;
 
 const RESULT_PATH: &str = "$.result";
 const PUBLIC_REASON_PATH: &str = "$.publicReason";
