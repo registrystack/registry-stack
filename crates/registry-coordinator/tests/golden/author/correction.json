@@ -136,7 +136,7 @@
         "pendingExit": "pending-at-limit"
       },
       "whenLate": {
-        "text": "The case is closed. Nobody is told. Your support can see what is left to do. The office's task stays open, but an answer no longer changes anything.",
+        "text": "The case closes. No notice is sent. Records intake desk has this work left: Follow up the copy request. The task of the office that was asked stays open, but an answer no longer changes anything.",
         "type": "close-case"
       }
     },
@@ -249,7 +249,7 @@
         "pendingExit": "pending-at-limit"
       },
       "whenLate": {
-        "text": "The case is closed. Nobody is told. Your support can see what is left to do. The office's task stays open, but an answer no longer changes anything.",
+        "text": "The case closes. No notice is sent. Only an office that the ending names has work after that. The task of the office that was asked stays open, but an answer no longer changes anything.",
         "type": "close-case"
       }
     },
@@ -501,7 +501,7 @@
         "pendingExit": "pending-at-limit"
       },
       "whenLate": {
-        "text": "The case is closed. Nobody is told. Your support can see what is left to do. The office's task stays open, but an answer no longer changes anything.",
+        "text": "The case closes. No notice is sent. Records intake desk has this work left: Follow up the copy request. The task of the office that was asked stays open, but an answer no longer changes anything.",
         "type": "close-case"
       }
     },

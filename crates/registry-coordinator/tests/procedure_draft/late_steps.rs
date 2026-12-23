@@ -15,7 +15,7 @@ use std::path::Path;
 
 const DAY: u64 = 86_400;
 const LINE: &str = "Please answer within 10 days of the date of this request.";
-const CASE_CLOSED: &str = "The case is closed. Nobody is told. Your support can see what is left to do. The office's task stays open, but an answer no longer changes anything.";
+const CASE_CLOSES: &str = "The case closes. No notice is sent. Permits office has this work left: Tell the applicant. The task of the office that was asked stays open, but an answer no longer changes anything.";
 
 /// Give an office a prepared notice.
 fn notice(root: &Path, office: &str, recipient: &str) {
@@ -367,11 +367,12 @@ fn each_step_that_closes_the_case_is_pointed_out() {
     assert_eq!(found[0]["code"], CLOSES_CASE);
     assert_eq!(found[0]["path"], "/placements/0/waitSeconds");
     let message = found[0]["message"].as_str().unwrap();
-    for part in ["Check the place", "10 days", CASE_CLOSED] {
+    let ends = "the case ends with \"No answer in time\"";
+    for part in ["Check the place", "10 days", ends, CASE_CLOSES] {
         assert!(message.contains(part), "{part}: {message}");
     }
     // The report says the same about the decision of the service.
-    let closes = json!({"type":"close-case","text":CASE_CLOSED});
+    let closes = json!({"type":"close-case","text":CASE_CLOSES});
     for step in ["work-1", "events.decision"] {
         assert_eq!(activity(&report, step)["whenLate"], closes, "{step}");
     }
@@ -421,7 +422,34 @@ fn the_report_says_what_each_choice_and_the_limit_of_the_case_do() {
     let report = plan(root, &journey(), true);
     assert_eq!(
         activity(&report, "work-1")["whenLate"],
-        json!({"type":"close-case","text":CASE_CLOSED})
+        json!({"type":"close-case","text":CASE_CLOSES})
+    );
+}
+
+#[test]
+fn a_closed_case_without_an_office_says_that_nobody_has_the_work() {
+    let temp = installed();
+    let root = temp.path();
+    let mut choices = journey();
+    let late = choices["endings"][5].as_object_mut().unwrap();
+    assert_eq!(late["exit"], "pending-at-limit");
+    late.remove("followUp");
+    let report = plan(root, &choices, true);
+    let text = |report: &Value| {
+        let entry = &activity(report, "work-1")["whenLate"];
+        entry["text"].as_str().unwrap().to_owned()
+    };
+    let nobody = "No office has the work after that.";
+    assert!(text(&report).contains(nobody), "{report}");
+    let found = cautions(&report);
+    let closes = found.iter().find(|c| c["code"] == CLOSES_CASE).unwrap();
+    assert!(words(closes).contains(nobody), "{closes}");
+    // Nothing is known about an ending that the owner has not chosen yet.
+    choices["endings"].as_array_mut().unwrap().remove(5);
+    let open = text(&plan(root, &choices, true));
+    assert!(
+        open.contains("Only an office that the ending names"),
+        "{open}"
     );
 }
 

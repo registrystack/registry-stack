@@ -94,6 +94,51 @@ pub(super) fn version(report: &Value) -> String {
     out + &changed(report)
 }
 
+/// The entry with this identifier in a list of the report.
+fn entry<'a>(report: &'a Value, list: &str, id: &Value) -> Option<&'a Value> {
+    let mut entries = report[list].as_array().into_iter().flatten();
+    entries.find(|entry| entry["id"] == *id)
+}
+
+/// One step of a draft and the result that leads to it. Titles stand first,
+/// and the identifiers of the choices file stand behind them in brackets.
+pub(super) fn route(placement: &Value, report: &Value) -> String {
+    let choices = &report["choices"];
+    let activity = |step: &Value| {
+        // An owner's question has the identifier of its step.
+        let id = step.get("offer").unwrap_or(&step["id"]);
+        entry(report, "activities", id).cloned().unwrap_or_default()
+    };
+    let titled = |step: &Value| {
+        let label = step.get("label").cloned();
+        let label = label.unwrap_or_else(|| activity(step)["label"].clone());
+        format!("{} ({})", text(&label), text(&step["id"]))
+    };
+    let (from, exit) = (&placement["from"], &placement["exit"]);
+    let before = match entry(choices, "placements", from) {
+        Some(step) => {
+            let activity = activity(step);
+            let answers = activity["question"]["answers"].as_array();
+            let answered = answers
+                .into_iter()
+                .flatten()
+                .any(|answer| answer["exit"] == *exit);
+            let kind = if answered { "answer" } else { "result" };
+            let label = &activity["exitLabels"][exit.as_str().unwrap_or_default()];
+            let result = format!(", {kind} \"{}\" ({})", text(label), text(exit));
+            // A step with one result needs no name for it.
+            let one = activity["exits"].as_array().is_some_and(|e| e.len() == 1);
+            titled(step) + if one { "" } else { result.as_str() }
+        }
+        None => {
+            let start = entry(report, "starts", &choices["start"]);
+            let label = start.map_or(&Value::Null, |start| &start["label"]);
+            format!("{} ({})", text(label), text(&choices["start"]))
+        }
+    };
+    format!("  {before} → {}\n", titled(placement))
+}
+
 /// The general policies of the offices, and what was compared.
 pub(super) fn policies(report: &Value) -> String {
     let mut out = String::from("General policies of the offices\n");

@@ -136,7 +136,7 @@
         "pendingExit": "pending-at-limit"
       },
       "whenLate": {
-        "text": "The case is closed. Nobody is told. Your support can see what is left to do. The office's task stays open, but an answer no longer changes anything.",
+        "text": "The case closes. No notice is sent. Only an office that the ending names has work after that. The task of the office that was asked stays open, but an answer no longer changes anything.",
         "type": "close-case"
       }
     },
@@ -297,7 +297,7 @@
         "pendingExit": "pending-at-limit"
       },
       "whenLate": {
-        "text": "The case is closed. Nobody is told. Your support can see what is left to do. The office's task stays open, but an answer no longer changes anything.",
+        "text": "The case closes. No notice is sent. Only an office that the ending names has work after that. The task of the office that was asked stays open, but an answer no longer changes anything.",
         "type": "close-case"
       }
     },
@@ -632,7 +632,7 @@
         "pendingExit": "pending-at-limit"
       },
       "whenLate": {
-        "text": "The case is closed. Nobody is told. Your support can see what is left to do. The office's task stays open, but an answer no longer changes anything.",
+        "text": "The case closes. No notice is sent. Only an office that the ending names has work after that. The task of the office that was asked stays open, but an answer no longer changes anything.",
         "type": "close-case"
       }
     },
@@ -833,7 +833,7 @@
   "diagnostics": [
     {
       "code": "procedure.no-answer.shared-ending",
-      "message": "Without an answer in time from \"Decide on the proposed copy request\", the procedure ends at \"Copy refused\". These results end there too: the result \"Copy refused\" of \"Decide on the proposed copy request\".",
+      "message": "Without an answer in time from \"Decide on the proposed copy request\", the case ends with \"Copy refused\". These results end there too: the result \"Copy refused\" of \"Decide on the proposed copy request\".",
       "path": "/joins/0",
       "related": [
         {
@@ -860,7 +860,7 @@
     },
     {
       "code": "procedure.no-answer.no-office",
-      "message": "Without an answer in time from \"Decide on the proposed copy request\", the procedure ends at \"Copy refused\", which names no office.",
+      "message": "Without an answer in time from \"Decide on the proposed copy request\", the case ends with \"Copy refused\", which names no office.",
       "path": "/joins/0",
       "related": [
         {
@@ -887,19 +887,9 @@
     },
     {
       "code": "procedure.ending.meaning-differs",
-      "message": "\"Copy refused\" would mean \"Refused\", but another meaning fits what leads there: the result \"Replaced by a newer request\" of \"Decide on the proposed copy request\" is \"Closed without a decision\".",
+      "message": "The result \"Replaced by a newer request\" of \"Decide on the proposed copy request\" leads to \"Copy refused\", which would say \"Refused\". It fits \"Closed without a decision\".",
       "path": "/joins/1",
       "related": [
-        {
-          "file": "choices.json",
-          "message": "end-1",
-          "path": ""
-        },
-        {
-          "file": "choices.json",
-          "message": "refused",
-          "path": ""
-        },
         {
           "file": "choices.json",
           "message": "superseded",
@@ -908,6 +898,16 @@
         {
           "file": "choices.json",
           "message": "work-5",
+          "path": ""
+        },
+        {
+          "file": "choices.json",
+          "message": "end-1",
+          "path": ""
+        },
+        {
+          "file": "choices.json",
+          "message": "refused",
           "path": ""
         },
         {
@@ -929,7 +929,7 @@
     },
     {
       "code": "procedure.ending.applicant-not-told",
-      "message": "\"Correction refused\" would mean \"Refused\", and no office has the work of telling the applicant.",
+      "message": "\"Correction refused\" would say \"Refused\", and no office has the work of telling the applicant.",
       "path": "/endings/1",
       "related": [
         {
@@ -3078,7 +3078,7 @@
       "suggestedAction": "Name the office that follows up the open request when no answer or decision arrives in time."
     },
     {
-      "message": "Before you can try a case, every result needs a destination. \"Check the site of the application\" has none for \"No answer in time\", unclear.",
+      "message": "Say what happens after each result. \"Check the site of the application\" has no next step or ending after \"No answer in time\", unclear.",
       "path": "/placements/1",
       "reason": "open-result",
       "related": [
@@ -3106,7 +3106,7 @@
       "suggestedAction": "Give each result an activity or an ending. The result \"No answer in time\" also needs a time limit on the activity."
     },
     {
-      "message": "Before you can try a case, every result needs a destination. \"Check the site\" has none for \"No answer in time\", unclear.",
+      "message": "Say what happens after each result. \"Check the site\" has no next step or ending after \"No answer in time\", unclear.",
       "path": "/placements/3",
       "reason": "open-result",
       "related": [
@@ -3134,7 +3134,7 @@
       "suggestedAction": "Give each result an activity or an ending. The result \"No answer in time\" also needs a time limit on the activity."
     },
     {
-      "message": "Before you can try a case, every result needs a destination. \"Decide on the proposed copy request\" has none for \"Copy approved\", \"Cancelled\".",
+      "message": "Say what happens after each result. \"Decide on the proposed copy request\" has no next step or ending after \"Copy approved\", \"Cancelled\".",
       "path": "/placements/4",
       "reason": "open-result",
       "related": [
@@ -3172,7 +3172,7 @@
       "suggestedAction": "Give each result an activity or an ending. The result \"No answer in time\" also needs a time limit on the activity."
     },
     {
-      "message": "Before you can try a case, every result needs a destination. \"Decide on the proposed copy request · 2\" has none for \"Corrections requested\", \"Cancelled\", \"Replaced by a newer request\", \"No answer in time\".",
+      "message": "Say what happens after each result. \"Decide on the proposed copy request · 2\" has no next step or ending after \"Corrections requested\", \"Cancelled\", \"Replaced by a newer request\", \"No answer in time\".",
       "path": "/placements/6",
       "reason": "open-result",
       "related": [
@@ -3217,7 +3217,7 @@
       "suggestedAction": "Give each result an activity or an ending. The result \"No answer in time\" also needs a time limit on the activity."
     },
     {
-      "message": "Before you can try a case, every result needs a destination. \"Decide on the proposed copy request · 3\" has none for \"Copy refused\", \"Corrections requested\", \"Cancelled\", \"Replaced by a newer request\", \"No answer in time\".",
+      "message": "Say what happens after each result. \"Decide on the proposed copy request · 3\" has no next step or ending after \"Copy refused\", \"Corrections requested\", \"Cancelled\", \"Replaced by a newer request\", \"No answer in time\".",
       "path": "/placements/8",
       "reason": "open-result",
       "related": [
@@ -3268,7 +3268,7 @@
       "suggestedAction": "Give each result an activity or an ending. The result \"No answer in time\" also needs a time limit on the activity."
     },
     {
-      "message": "Before you can try a case, every result needs a destination. \"Record approved disposition\" has none.",
+      "message": "Say what happens after each result. \"Record approved disposition\" has no next step or ending.",
       "path": "/placements/9",
       "reason": "open-result",
       "related": [

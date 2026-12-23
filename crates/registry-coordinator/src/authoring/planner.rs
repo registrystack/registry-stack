@@ -14,7 +14,7 @@ use std::{
 mod classification;
 mod disposition;
 mod draft;
-pub(crate) use draft::owner_pointer;
+pub(crate) use draft::{owner_pointer, Identifiers};
 pub(super) use draft::{Authoring, DRAFT_FORMAT};
 mod event;
 mod identity;
@@ -1046,14 +1046,14 @@ pub(crate) fn office_policies(
     Ok(report)
 }
 
-/// With `titled`, texts name steps by title and list the identifiers beside them.
+/// Texts name steps by title, and `identifiers` says where their identifiers go.
 pub(crate) fn describe(
     root: &Path,
     start: Option<&str>,
     after: &[String],
     deny_warnings: bool,
     mode: Mode,
-    titled: bool,
+    identifiers: Identifiers,
 ) -> Result<Value> {
     let read = crate::project_read::ProjectRead::start(root, true)?;
     let mut diagnostics = registry_platform_yaml::Report::default();
@@ -1082,11 +1082,7 @@ pub(crate) fn describe(
             deny_warnings,
             &mut titles,
         );
-        let report = if titled {
-            titles.apply(report)?
-        } else {
-            report?
-        };
+        let report = titles.apply(report, identifiers)?;
         read.finish()?;
         return Ok(report);
     }

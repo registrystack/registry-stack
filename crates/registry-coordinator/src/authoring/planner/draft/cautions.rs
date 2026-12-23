@@ -2,7 +2,7 @@
 //! Routes that the planner allows although they are easy to choose by mistake.
 //! Each finding is a warning. The author may have a good reason.
 use super::{
-    super::lines,
+    super::lines::{self, WorkLeft},
     super::question::{Purpose, CLOSED_EXIT, COULD_NOT_DO},
     corrections::{asked, between},
     joins::ReadTarget,
@@ -304,9 +304,9 @@ fn meanings(
         return Vec::new();
     };
     let id = &ending.id;
-    let means = match ending.meaning {
-        Some(_) => format!("means {}", term(meaning)),
-        None => format!("would mean {}", term(meaning)),
+    let says = match ending.meaning {
+        Some(_) => format!("says {}", term(meaning)),
+        None => format!("would say {}", term(meaning)),
     };
     let mut found = Vec::new();
     // "Something else" can be right for results that differ among themselves.
@@ -321,22 +321,22 @@ fn meanings(
             .filter(|way| !way.fits(meaning))
             .filter_map(|way| {
                 let result = result_of(way.exit, way.from, choices, offers);
-                let says = format!("the {result} is {}", term(way.says?));
+                let fits = term(way.says?);
                 let earlier = located::listed(way.earlier.iter().map(|m| term(*m)));
-                Some(match way.earlier.len() {
-                    0 => says,
-                    _ => format!("{says} after an earlier decision that is {earlier}"),
-                })
+                let after = match way.earlier.len() {
+                    0 => String::new(),
+                    _ => format!(" after an earlier decision that fits {earlier}"),
+                };
+                Some(format!(
+                    "The {result} leads to {id}, which {says}. It fits {fits}{after}."
+                ))
             })
             .collect::<BTreeSet<_>>();
         if !differs.is_empty() {
             found.push(warning(
                 "procedure.ending.meaning-differs",
                 &arrival.path,
-                format!(
-                    "{id} {means}, but another meaning fits what leads there: {}.",
-                    located::listed(differs)
-                ),
+                differs.into_iter().collect::<Vec<_>>().join(" "),
                 "Give this result an ending of its own, or correct meaning (what this ending means).",
             ));
         }
@@ -349,7 +349,7 @@ fn meanings(
         found.push(warning(
             "procedure.ending.applicant-not-told",
             &format!("/endings/{index}"),
-            format!("{id} {means}, and no office has the work of telling the applicant."),
+            format!("{id} {says}, and no office has the work of telling the applicant."),
             "Add followUp (an office with the work of telling the applicant) to this ending.",
         ));
     }
@@ -457,7 +457,7 @@ pub(super) fn check(
                 found.push(warning(
                     "procedure.no-answer.shared-ending",
                     &silent.path,
-                    format!("Without {awaited} in time from {activity}, the procedure ends at {id}. These results end there too: {answers}."),
+                    format!("Without {awaited} in time from {activity}, the case ends with {id}. These results end there too: {answers}."),
                     "Give this result an ending of its own, so that nobody takes silence for an answer.",
                 ));
             }
@@ -465,7 +465,7 @@ pub(super) fn check(
                 found.push(warning(
                     "procedure.no-answer.no-office",
                     &silent.path,
-                    format!("Without {awaited} in time from {activity}, the procedure ends at {id}, which names no office."),
+                    format!("Without {awaited} in time from {activity}, the case ends with {id}, which names no office."),
                     "Add followUp (the office that looks into it) to this ending.",
                 ));
             }
@@ -483,15 +483,55 @@ pub(super) fn check(
             records,
         ));
     }
-    found.extend(late(choices, offers));
+    found.extend(late(choices, offers, offices));
     found
+}
+
+/// The ending of a case in which this step got no answer in time.
+fn silent_ending<'a>(id: &str, choices: &'a Choices) -> Option<&'a Ending> {
+    let leaves = |from: &str, exit: &str| from == id && exit == PENDING_EXIT;
+    let joined = choices.joins.iter().find(|j| leaves(&j.from, &j.exit));
+    choices
+        .endings
+        .iter()
+        .find(|end| leaves(&end.from, &end.exit) || joined.is_some_and(|j| j.to == end.id))
+}
+
+fn work_left<'a>(ending: &'a Ending, offices: &'a BTreeMap<LocalId, Office>) -> WorkLeft<'a> {
+    match &ending.follow_up {
+        Some(next) => WorkLeft::With {
+            office: offices
+                .get(&next.office)
+                .map_or(next.office.as_str(), |office| office.label.as_str()),
+            work: next.work.as_str(),
+        },
+        None => WorkLeft::Nobody,
+    }
+}
+
+/// The work after a case that closed because this activity was late. An
+/// activity in more than one place can lead to more than one ending.
+pub(super) fn left_when_late<'a>(
+    offer: &str,
+    choices: &'a Choices,
+    offices: &'a BTreeMap<LocalId, Office>,
+) -> WorkLeft<'a> {
+    let mut placed = choices.placements.iter().filter(|p| p.offer == offer);
+    let (Some(step), None) = (placed.next(), placed.next()) else {
+        return WorkLeft::Unknown;
+    };
+    silent_ending(&step.id, choices).map_or(WorkLeft::Unknown, |end| work_left(end, offices))
 }
 
 /// Each question of the owner that can stay open while its case closes, and
 /// each one that waits for an office without telling anybody. The report says
 /// what a late office means for the work of a service, where the owner has no
 /// choice.
-fn late(choices: &Choices, offers: &Offers) -> Vec<Diagnostic> {
+fn late(
+    choices: &Choices,
+    offers: &Offers,
+    offices: &BTreeMap<LocalId, Office>,
+) -> Vec<Diagnostic> {
     let mut found = Vec::new();
     for (index, placement) in choices.placements.iter().enumerate() {
         let id = placement.id.as_str();
@@ -516,21 +556,15 @@ fn late(choices: &Choices, offers: &Offers) -> Vec<Diagnostic> {
         } else {
             "waitSeconds"
         };
-        let leaves = |from: &str, exit: &str| from == id && exit == PENDING_EXIT;
-        let joined = choices.joins.iter().find(|j| leaves(&j.from, &j.exit));
-        let ending = choices
-            .endings
-            .iter()
-            .find(|end| leaves(&end.from, &end.exit) || joined.is_some_and(|j| j.to == end.id));
-        if let Some(ending) = ending {
+        if let Some(ending) = silent_ending(id, choices) {
             found.push(warning(
                 "procedure.late.closes-case",
                 &format!("/placements/{index}/{member}"),
                 format!(
-                    "If {who} gets no answer within {}, the case ends at {}. {}",
+                    "If {who} gets no answer within {}, the case ends with {}. {}",
                     lines::elapsed(wait),
                     ending.id,
-                    lines::CASE_CLOSED
+                    lines::case_closes(work_left(ending, offices))
                 ),
                 "Allow more time, or choose keep-waiting (keep the case open) in whenLate (what happens when this step is late). Keep it if it is intended.",
             ));

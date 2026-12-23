@@ -25,6 +25,7 @@ use crate::{
 };
 use clock::Clock;
 use registry_platform_yaml::{LocalId, Report};
+use registry_review_protocol::MAXIMUM_PUBLIC_REASON_BYTES;
 pub(super) use restore::restore;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -200,24 +201,38 @@ fn shown_name(name: &str) -> &str {
     }
 }
 
+/// Bytes that a sample value holds.
+const MAXIMUM_VALUE: usize = 256;
+
 fn line(value: &str) -> bool {
+    line_within(value, MAXIMUM_VALUE)
+}
+
+fn line_within(value: &str, most: usize) -> bool {
     !value.trim().is_empty()
-        && value.len() <= 256
+        && value.len() <= most
         && !value.chars().any(crate::scenarios::unsafe_in_line)
 }
 
 /// Every value is one readable line.
 fn lines(values: &Values, member: &str) -> Result<()> {
-    let bad = values.iter().find(|(_, value)| !line(value));
+    lines_within(values, member, |_| MAXIMUM_VALUE)
+}
+
+/// Every value is one readable line of at most as many bytes as `most` gives
+/// for its name.
+fn lines_within(values: &Values, member: &str, most: impl Fn(&str) -> usize) -> Result<()> {
+    let mut bounded = values.iter().map(|(name, value)| (name, value, most(name)));
+    let bad = bounded.find(|(_, value, most)| !line_within(value, *most));
     match bad {
         None => Ok(()),
-        Some((name, _)) => Err(wrong(
+        Some((name, _, most)) => Err(wrong(
             format!(
                 "{member}/{}",
                 registry_platform_yaml::escape_pointer_segment(name)
             ),
             format!(
-                "{} is not one nonblank line of at most 256 bytes.",
+                "{} is not one nonblank line of at most {most} bytes.",
                 shown_name(name)
             ),
             "Give this field one short line of text.",
@@ -227,6 +242,16 @@ fn lines(values: &Values, member: &str) -> Result<()> {
 
 /// Exactly these fields, each with one readable line.
 fn verify(values: &Values, names: &[&str], member: &str) -> Result<()> {
+    verify_within(values, names, member, |_| MAXIMUM_VALUE)
+}
+
+/// Exactly these fields, each with a line that `most` allows for its name.
+fn verify_within(
+    values: &Values,
+    names: &[&str],
+    member: &str,
+    most: impl Fn(&str) -> usize,
+) -> Result<()> {
     let missing = names
         .iter()
         .copied()
@@ -239,7 +264,7 @@ fn verify(values: &Values, names: &[&str], member: &str) -> Result<()> {
     let unexpected = listed(unexpected.map(shown_name));
     let title = member.rsplit('/').next().unwrap_or_default();
     let message = match (missing.is_empty(), unexpected.is_empty()) {
-        (true, true) => return lines(values, member),
+        (true, true) => return lines_within(values, member, most),
         (false, true) => format!("{title} is missing {missing}."),
         (true, false) => format!("{title} has the unexpected field {unexpected}."),
         (false, false) => {
@@ -878,7 +903,14 @@ impl Prediction {
                     "Give the fields that the chosen activity declares.",
                 ));
             }
-            lines(values, member)?;
+            // Only the chosen activity says which value is the public reason of
+            // an office. It then holds every other one to the usual length.
+            let most = if allowed {
+                MAXIMUM_PUBLIC_REASON_BYTES
+            } else {
+                MAXIMUM_VALUE
+            };
+            lines_within(values, member, |_| most)?;
         }
         if self
             .refusal_code
@@ -945,8 +977,12 @@ impl Prediction {
 
     /// The information that comes with the predicted result, if any.
     fn supplies(&self, names: Option<&[&str]>) -> Result<()> {
+        self.supplies_within(names, MAXIMUM_VALUE)
+    }
+
+    fn supplies_within(&self, names: Option<&[&str]>, most: usize) -> Result<()> {
         match (names, &self.output) {
-            (Some(names), Some(values)) => verify(values, names, "/output"),
+            (Some(names), Some(values)) => verify_within(values, names, "/output", |_| most),
             (None, None) => Ok(()),
             (Some(names), None) => Err(wrong(
                 "",
@@ -1543,7 +1579,7 @@ impl Example {
                     ),
                 };
                 let found = reached.map_or("the deadline of the whole procedure".into(), name);
-                wrong("", format!("This example predicts {expected}, but it ends at {found}."),
+                wrong("", format!("This example predicts {expected}, but it ends with {found}."),
                     "Correct the ending or a result in this example. If the example is right, change where the result leads in the procedure.")
                 .at("example.json", place)
             }

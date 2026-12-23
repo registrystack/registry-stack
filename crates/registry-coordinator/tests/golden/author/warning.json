@@ -135,7 +135,7 @@
         "pendingExit": "pending-at-limit"
       },
       "whenLate": {
-        "text": "The case is closed. Nobody is told. Your support can see what is left to do. The office's task stays open, but an answer no longer changes anything.",
+        "text": "The case closes. No notice is sent. Central permits has this work left: Follow up the application. The task of the office that was asked stays open, but an answer no longer changes anything.",
         "type": "close-case"
       }
     },
@@ -289,7 +289,7 @@
   "diagnostics": [
     {
       "code": "procedure.no-answer.shared-ending",
-      "message": "Without an answer in time from \"Request a decision on the application\", the procedure ends at \"Refused\". These results end there too: the result \"Permit refused\" of \"Request a decision on the application\".",
+      "message": "Without an answer in time from \"Request a decision on the application\", the case ends with \"Refused\". These results end there too: the result \"Permit refused\" of \"Request a decision on the application\".",
       "path": "/joins/0",
       "related": [
         {

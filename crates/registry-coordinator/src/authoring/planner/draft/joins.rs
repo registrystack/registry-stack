@@ -282,8 +282,8 @@ pub(super) fn open<'a, 'b>(
             .map_or(to, |(id, ..)| id.as_str());
         return Err(route.refuse(
             "exit",
-            format!("The {} already has a destination, {other}.", result_of(exit, from, choices, offers)),
-            format!("Keep one destination for each result. Remove {other} or {to} from this result, or choose another result."),
+            format!("The {} already leads to {other}.", result_of(exit, from, choices, offers)),
+            format!("Keep one next step or ending for each result. Remove {other} or {to} from this result, or choose another result."),
         ));
     }
     Ok(facts)
@@ -406,7 +406,7 @@ impl<'a> Routes<'a> {
         match self.joins.values().flatten().next() {
             Some((index, _)) => Err(at(
                 *index,
-                "This route names a destination that is not in the procedure.",
+                "This route leads to an activity or ending that is not in the procedure.",
                 "Choose an activity or ending already in the procedure.",
             )),
             None => Ok(()),

@@ -628,7 +628,7 @@ fn only_forward_routes_to_an_existing_destination_can_join() {
             "end-1",
             "does not start at an open result",
         ),
-        ("work-2", "served", "end-4", "already has a destination"),
+        ("work-2", "served", "end-4", "already leads to"),
         ("start", "next", "end-1", "does not start at an open result"),
     ] {
         let mut edit = journey();

@@ -1,4 +1,4 @@
-# An empty installation where owners write their own questions
+# Write your own question for an office
 
 A town gives a free permission for a small event in a public place. This
 installation supplies the event that starts a case, one decision for the
@@ -67,9 +67,12 @@ every version of the procedure.
 
 The question stays open when the public places office is late. A late answer
 counts if it arrives before the whole case reaches `limitSeconds`, here 30 days.
-Coordinator checks from time to time, so an answer in the last minutes can be
-missed. After the limit the case closes, and the permits office gets the work in
-`deadlineFollowUp`.
+The system looks for an answer from time to time. An answer in the last minutes
+can be missed. After the limit the case closes, and the permits office gets the
+work in `deadlineFollowUp`.
+
+While the question is open, an operator cannot cancel the case. The office can
+close its task, and the case then goes on at `closed-without-answer`.
 
 Nobody is told about the delay. To tell an office, first prepare a `reminder`
 for that office in `dependencies.yaml`. Then add its ID as `tell` to `whenLate`
@@ -77,7 +80,9 @@ and set `reminderAfterSeconds`. The public places office then also reads
 "Please answer within 10 days of the date of this request.", with the time that
 you set.
 To close the case after a time instead, use `"whenLate":{"type":"close-case"}`
-with `waitSeconds`, and add an ending and an example for `pending-at-limit`.
+with `waitSeconds`, and add an ending and an example for `pending-at-limit`. No
+notice is sent then. The office in `followUp` of that ending has the work after
+the case closed.
 
 Known limit: `keep-waiting` needs `limitSeconds` for the whole procedure.
 `author` refuses it in a procedure with a calendar `limit`. Use `close-case`
@@ -136,19 +141,20 @@ Expect eight passing examples. The plan and the new version each bring one
 warning, `procedure.late.nobody-told`, because no office is told when the public
 places office is late.
 
-## Prepare Casework
+## For the person who runs the installation: prepare Casework
 
 Each office needs one general policy in Casework, whatever its owners ask. The
 [office question project](../../../casework/examples/office-question/casework.yaml)
-is a model. The policy needs a display schema that knows every fact of the
-office. This command writes one for each office to a new directory:
+is a model, also for `resultSchema` and the two outcomes. The policy needs a
+display schema that knows every fact of the office. This command writes one for each office to a new directory:
 
 ```sh
 coordinatorctl author . --office-policies --output schemas
 ```
 
 Refer to each file from the `displaySchema` of its policy. Then compare the
-policies with this installation, giving the directory of your Casework project:
+policies with this installation, giving the directory of your Casework project.
+Each difference names the policy, the member and what to write:
 
 ```sh
 coordinatorctl author . --office-policies --casework ../casework

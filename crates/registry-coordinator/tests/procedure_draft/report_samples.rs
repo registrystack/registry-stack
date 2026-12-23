@@ -410,9 +410,9 @@ fn a_refused_identifier_does_not_replace_a_word() {
     assert!(message.starts_with("Each activity needs"), "{message}");
 }
 
-// Someone who edits the choices file needs the identifier in the text.
+// Someone who edits the choices file needs the identifier in the text too.
 #[test]
-fn the_terminal_shows_identifiers_beside_the_titles() {
+fn the_terminal_shows_identifiers_behind_the_titles() {
     let temp = copies::started_with_a_version();
     let root = temp.path();
     let shown = |edit: &Value| {
@@ -423,23 +423,61 @@ fn the_terminal_shows_identifiers_beside_the_titles() {
     };
     let text = shown(&doubtful());
     assert!(
-        text.contains("work-3 (Read the proposed copy request)"),
+        text.contains("\"Read the proposed copy request · 2\" (work-3)"),
         "{text}"
     );
-    assert!(text.contains("ends at end-1"), "{text}");
-    assert!(text.contains("result rejected (Copy refused) of"), "{text}");
-    assert!(text.contains("Add followUp (the office"), "{text}");
     assert!(
-        text.contains("the office central (Central records office)"),
+        text.contains("the case ends with \"Copy refused\" (end-1)"),
+        "{text}"
+    );
+    assert!(
+        text.contains("result \"Copy refused\" (rejected) of"),
+        "{text}"
+    );
+    assert!(
+        text.contains("Add the office that looks into it (followUp) to"),
+        "{text}"
+    );
+    let differs = "leads to \"Copy refused\" (end-1), which would say \"Refused\" (refused). It fits \"Closed without a decision\" (closed-without-decision).";
+    assert!(text.contains(differs), "{text}");
+    assert!(
+        text.contains("the office \"Central records office\" (central)"),
         "{text}"
     );
     let mut edit = doubtful();
     edit["placements"][1]["offer"] = json!("copies.unknown");
     let text = shown(&edit);
     assert!(
-        text.contains("work-2 uses an activity that is not installed"),
+        text.contains("\"Activity 2\" (work-2) uses an activity that is not installed"),
         "{text}"
     );
+}
+
+// Titles stand first here as well, also for the result that leads to a step.
+#[test]
+fn the_terminal_shows_the_route_in_the_words_of_the_owner() {
+    let temp = late_steps::installed();
+    let root = temp.path();
+    let shown = |edit: &Value| {
+        fs::write(root.join("choices.json"), edit.to_string()).unwrap();
+        let mut command = Command::new(env!("CARGO_BIN_EXE_coordinatorctl"));
+        let ran = command.arg("author").arg(root).arg("--plan").output();
+        String::from_utf8(ran.unwrap().stdout).unwrap()
+    };
+    let mut edit = owner_question::journey();
+    let text = shown(&edit);
+    for line in [
+        " (events.submitted) → Check the place (work-1)\n",
+        "  Check the place (work-1), answer \"Yes, it is free\" (free) → Decide on the event (work-2)\n",
+        "  Permitted (end-1): Granted\n",
+    ] {
+        assert!(text.contains(line), "{line}: {text}");
+    }
+    edit["placements"][1]["exit"] = json!("could-not-do");
+    edit["endings"][3]["exit"] = json!("free");
+    let line = "(work-1), result \"Could not do it\" (could-not-do) → Decide on";
+    let text = shown(&edit);
+    assert!(text.contains(line), "{text}");
 }
 
 #[test]
@@ -583,6 +621,6 @@ fn a_missing_decision_is_named_with_its_service() {
     let mut command = Command::new(env!("CARGO_BIN_EXE_coordinatorctl"));
     let ran = command.arg("author").arg(root).arg("--plan").output();
     let text = String::from_utf8(ran.unwrap().stderr).unwrap();
-    let named = "copies.decision (Decide on the proposed copy request)";
+    let named = "\"Decide on the proposed copy request\" (copies.decision)";
     assert!(text.contains(named), "{text}");
 }

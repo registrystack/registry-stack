@@ -6,8 +6,9 @@ use super::{Answer, Ask, Office, Policy, Purpose, Source, Subject, WhenLate, CLO
 use crate::{
     authoring::{
         planner::{
-            identity::Record, lines, valid_line, CoordinatorService, Fact, Offer, Read, Supply,
-            Uses, Work, PENDING_EXIT,
+            identity::Record,
+            lines::{self, WorkLeft},
+            valid_line, CoordinatorService, Fact, Offer, Read, Supply, Uses, Work, PENDING_EXIT,
         },
         procedure::packs::{Part, QuestionOutcome, Questions, INSTRUCTIONS, MAXIMUM_INSTRUCTIONS},
         FieldName, Schema,
@@ -432,9 +433,10 @@ impl Own {
         (!parts.is_empty()).then(|| (INSTRUCTIONS, parts.join(" ")))
     }
 
-    /// The owner's choice for a late step, with what it does.
-    pub(in crate::authoring::planner) fn late(&self) -> Option<serde_json::Value> {
-        self.when_late.as_ref().map(WhenLate::describe)
+    /// The owner's choice for a late step, with what it does. `left` is the work
+    /// after a closed case.
+    pub(in crate::authoring::planner) fn late(&self, left: WorkLeft) -> Option<serde_json::Value> {
+        self.when_late.as_ref().map(|late| late.describe(left))
     }
 
     /// Add what an owner's question has beyond that of a service. A public

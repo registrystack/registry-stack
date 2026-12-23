@@ -264,9 +264,9 @@ fn a_person_reads_which_meaning_is_only_proposed() {
     let ran = command.arg("author").arg(root).arg("--plan").output();
     let text = String::from_utf8(ran.unwrap().stdout).unwrap();
     for line in [
-        "end-3 Refused: Refused (suggested, not confirmed)\n",
-        "end-5 Request cancelled: Closed without a decision\n",
-        "end-1 Ready to issue: meaning not stated\n",
+        "  Refused (end-3): Refused (suggested, not confirmed)\n",
+        "  Request cancelled (end-5): Closed without a decision\n",
+        "  Ready to issue (end-1): meaning not stated\n",
     ] {
         assert!(text.contains(line), "{line}: {text}");
     }

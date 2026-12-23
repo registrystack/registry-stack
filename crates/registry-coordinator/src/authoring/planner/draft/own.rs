@@ -46,8 +46,8 @@ pub(super) fn services(
             (Some(_), true) => {
                 return Err(misplaced(
                     format!("/placements/{index}/ask"),
-                    "This step names installed work and a question of your own.",
-                    "Keep offer for installed work, or ask for your own question.",
+                    "This step has a ready-made activity and a question of your own. Keep one.",
+                    "Keep offer (the ready-made activity) or ask (the question of your own).",
                 ));
             }
             (None, _) if placement.offer.is_empty() => {

@@ -656,6 +656,52 @@ fn a_later_office_reads_the_words_and_the_public_reason_of_an_earlier_one() {
     }
 }
 
+// Casework takes a public reason of 2000 bytes, so an example takes it too.
+#[test]
+fn an_example_takes_a_public_reason_as_long_as_a_running_case() {
+    let temp = installation();
+    let root = temp.path();
+    save(root, &plan(root, &two_offices(), true));
+    let tried = |reason: &str, shown: &str, success: bool| {
+        let query = json!({"place":shown,"place-answer":"Yes, it is free","place-reason":reason});
+        let reads = vec![
+            place("free", Some(reason)),
+            asked("work-2", query, "wide", None),
+        ];
+        try_example(root, &example("long", reads, "end-1"), success)
+    };
+    let most = "é".repeat(1000);
+    // The JSON report keeps the paths of the generated fixture, under /expect.
+    let report = tried(&most, "Harbour square", true);
+    assert_eq!(report["case"]["outcome"], "end-1", "{report}");
+    for (reason, shown, path, limit) in [
+        (
+            format!("{most}x"),
+            "Harbour square",
+            "/expect/reads/0/output/publicReason",
+            "at most 2000 bytes",
+        ),
+        // Every other value keeps its usual length.
+        (
+            most.clone(),
+            "p".repeat(257).as_str(),
+            "/expect/reads/1/query/place",
+            "at most 256 bytes",
+        ),
+        (
+            "Two\nlines".to_owned(),
+            "Harbour square",
+            "/expect/reads/0/output/publicReason",
+            "one nonblank line",
+        ),
+    ] {
+        let report = tried(&reason, shown, false);
+        let finding = &report["diagnostics"][0];
+        assert_eq!(finding["path"], path, "{report}");
+        assert!(words(finding).contains(limit), "{report}");
+    }
+}
+
 #[test]
 fn a_fact_from_an_office_that_did_not_answer_yet_is_missing() {
     let temp = installation();
@@ -675,6 +721,8 @@ fn a_fact_from_an_office_that_did_not_answer_yet_is_missing() {
         .unwrap();
     assert_eq!(missing["step"], "work-2", "{missing}");
     assert_eq!(missing["roles"], json!(["@public-places.answer"]));
+    let repair = missing["suggestedAction"].as_str().unwrap();
+    assert!(repair.contains("Ask that office first"), "{missing}");
 }
 
 #[test]
@@ -711,7 +759,7 @@ fn a_question_that_cannot_be_asked_is_refused_where_it_is_written() {
         (
             "/placements/0/ask",
             |step| step["offer"] = json!("events.decision"),
-            "question of your own",
+            "question of your own. Keep one.",
         ),
         (
             "/placements/0",

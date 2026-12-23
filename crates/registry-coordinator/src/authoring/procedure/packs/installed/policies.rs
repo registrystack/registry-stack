@@ -4,7 +4,7 @@
 //! writes the display schema for it and compares both with a Casework project.
 //! It reads nothing else there and connects to no service.
 use super::{
-    offices::{Questions, INSTRUCTIONS, MAXIMUM_INSTRUCTIONS},
+    offices::{QuestionOutcome, Questions, INSTRUCTIONS, MAXIMUM_INSTRUCTIONS},
     Document, Installation, LocalId, Office, Path, Release, Report, Result, Severity,
 };
 use crate::CoordinatorError;
@@ -14,6 +14,9 @@ use std::{collections::BTreeSet, path::Component};
 const CASEWORK_FILE: &str = "casework.yaml";
 const CASEWORK_KIND: &str = "CaseworkProject";
 const CASEWORK_VERSION: &str = "id.registrystack.org/formats/casework/project/v1";
+
+/// The field of the policy's result that holds the ID of the chosen answer.
+const RESULT_FIELD: &str = "result";
 
 /// Every fact that this office may see, with the words staff read. A question
 /// sends only some of them, so none is required.
@@ -31,6 +34,22 @@ fn display_schema(office: &Office) -> Value {
     }
     json!({"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object",
         "additionalProperties":false,"properties":properties})
+}
+
+/// Whether an office can record any answer of an owner under this schema. An
+/// owner chooses the IDs of the answers later, so the shortest and the longest
+/// one that a project accepts stand in for them.
+fn holds_every_answer(schema: &Value) -> bool {
+    if schema["properties"][RESULT_FIELD]["type"] != "string" {
+        return false;
+    }
+    let Ok(validator) = crate::definition::compile_schema(schema) else {
+        return false;
+    };
+    let longest = format!("a-b_{}", "0".repeat(60));
+    [String::from("a"), longest]
+        .iter()
+        .all(|id| validator.is_valid(&json!({(RESULT_FIELD):id})))
 }
 
 /// Describe the general policy of each office that answers questions.
@@ -150,6 +169,33 @@ impl Casework {
                 "Give the policy exactly the two outcomes that dependencies.yaml lists for this office. For other outcomes write another policy with an id of its own.",
             );
         }
+        if !holds_every_answer(&policy["resultSchema"]) {
+            report(
+                Severity::Error,
+                &format!("{at}/resultSchema"),
+                format!("The result of {id} has no text field {RESULT_FIELD} that can hold every answer of an owner, so Casework would refuse a question or an answer."),
+                "Write resultSchema with one required property result of type string, minLength 1 and maxLength 64 or more. Leave out pattern and enum, and require no other property.",
+            );
+        }
+        // An outcome that the policy does not have is reported above.
+        let done = &policy["outcomes"][QuestionOutcome::Done.id()];
+        if done.is_object() && done["resultRequired"] != true {
+            report(
+                Severity::Error,
+                &format!("{at}/outcomes/{}/resultRequired", QuestionOutcome::Done.id()),
+                format!("The outcome {} of {id} does not require a result, so an office could finish without an answer and stop the case.", QuestionOutcome::Done.id()),
+                "Write resultRequired: true for this outcome.",
+            );
+        }
+        let unable = &policy["outcomes"][QuestionOutcome::CouldNotDo.id()];
+        if unable.is_object() && unable["publicReason"] != "required" {
+            report(
+                Severity::Error,
+                &format!("{at}/outcomes/{}/publicReason", QuestionOutcome::CouldNotDo.id()),
+                format!("The outcome {} of {id} does not require a public reason, so nobody would learn why the office could not answer.", QuestionOutcome::CouldNotDo.id()),
+                "Write publicReason: required for this outcome.",
+            );
+        }
         if self.display_schema(policy, &at)?.as_ref() != Some(expected) {
             report(
                 Severity::Error,
@@ -179,7 +225,7 @@ impl Casework {
         let Some((file, folders)) = parts.split_last() else {
             return Ok(None);
         };
-        let unreadable = |_| {
+        let unreadable = || {
             CoordinatorError::from_diagnostics(&[self.document.diagnostic_at_value(
                 Severity::Error,
                 "coordinator.casework.office-policy",
@@ -191,10 +237,11 @@ impl Casework {
         let mut inner: Option<Release> = None;
         for folder in folders {
             let directory = inner.as_ref().unwrap_or(&self.directory);
-            inner = Some(directory.child(folder).map_err(unreadable)?);
+            inner = Some(directory.child(folder).map_err(|_| unreadable())?);
         }
         let directory = inner.as_ref().unwrap_or(&self.directory);
-        let bytes = directory.read_bytes(file).map_err(unreadable)?;
-        Ok(serde_json::from_slice(&bytes).ok())
+        let bytes = directory.read_bytes(file).map_err(|_| unreadable())?;
+        let schema = serde_json::from_slice(&bytes).map_err(|_| unreadable())?;
+        Ok(Some(schema))
     }
 }

@@ -3,8 +3,8 @@
 //! example. The saved request supplies every value sent. Nothing here decides
 //! a route.
 use super::{
-    invalid, late_ending, verify, worded, wrong, Clock, Elapsed, Placement, Prediction, Response,
-    Values, DEADLINE_RESULT, PENDING_EXIT,
+    invalid, late_ending, verify_within, worded, wrong, Clock, Elapsed, Placement, Prediction,
+    Response, Values, DEADLINE_RESULT, MAXIMUM_PUBLIC_REASON_BYTES, MAXIMUM_VALUE, PENDING_EXIT,
 };
 use crate::{
     authoring::planner::draft::located::listed,
@@ -146,12 +146,20 @@ impl Prediction {
         let given = given.filter(|name| {
             ask.own.is_none_or(|own| !own.optional(name)) || query.contains_key(*name)
         });
-        verify(query, &given.collect::<Vec<_>>(), "/query")?;
+        // An office reads the whole public reason of an earlier one.
+        verify_within(query, &given.collect::<Vec<_>>(), "/query", |name| {
+            if ask.own.is_some_and(|own| own.optional(name)) {
+                MAXIMUM_PUBLIC_REASON_BYTES
+            } else {
+                MAXIMUM_VALUE
+            }
+        })?;
         if ask.own.is_some() {
             // The office has to say why it could not answer. With an answer it can.
             let settled = !matches!(result, PENDING_EXIT | CLOSED_EXIT | DEADLINE_RESULT);
             let needed = result == COULD_NOT_DO || (settled && self.output.is_some());
-            return self.supplies(needed.then_some(&[REASON_FIELD][..]));
+            let names = needed.then_some(&[REASON_FIELD][..]);
+            return self.supplies_within(names, MAXIMUM_PUBLIC_REASON_BYTES);
         }
         let expose = installed.work.expose.as_ref();
         let names = expose

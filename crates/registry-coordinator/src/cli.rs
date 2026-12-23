@@ -1420,7 +1420,7 @@ async fn execute(
             deny_warnings,
             output,
         } => {
-            use crate::authoring::planner::{self, Mode};
+            use crate::authoring::planner::{self, Identifiers, Mode};
             if cli.runtime_config.is_some() {
                 return Err(CoordinatorError::new(
                     "coordinator.command.usage",
@@ -1451,7 +1451,10 @@ async fn execute(
             } else {
                 Mode::Discover
             };
-            let titled = matches!(cli.format, Format::Json);
+            let identifiers = match cli.format {
+                Format::Json => Identifiers::Beside,
+                Format::Human => Identifiers::Behind,
+            };
             output.save(project, *promote, || {
                 planner::describe(
                     project,
@@ -1459,7 +1462,7 @@ async fn execute(
                     after,
                     *deny_warnings,
                     mode,
-                    titled,
+                    identifiers,
                 )
             })
         }
@@ -2504,14 +2507,8 @@ fn render_human(cli: &Cli, value: &Value) -> String {
             }
             if let Some(placements) = value["choices"]["placements"].as_array() {
                 let mut out = format!("Unfinished procedure, {} activities.\n", placements.len());
-                for p in placements {
-                    out.push_str(&format!(
-                        "  {} via {} → {} ({})\n",
-                        text(&p["from"]),
-                        text(&p["exit"]),
-                        text(p.get("offer").unwrap_or(&p["ask"]["question"])),
-                        text(&p["id"])
-                    ));
+                for placement in placements {
+                    out.push_str(&author_output::route(placement, value));
                 }
                 for end in value["choices"]["endings"].as_array().into_iter().flatten() {
                     let id = text(&end["id"]);
@@ -2524,7 +2521,7 @@ fn render_human(cli: &Cli, value: &Value) -> String {
                             None => "meaning not stated".to_owned(),
                         },
                     };
-                    out.push_str(&format!("  {id} {}: {meaning}\n", text(&end["label"])));
+                    out.push_str(&format!("  {} ({id}): {meaning}\n", text(&end["label"])));
                 }
                 out.push_str("Use --format json for the proposed files and missing inputs. ");
                 out.push_str(&author_output::changed(value));

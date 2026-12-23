@@ -44,6 +44,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
 };
+pub(crate) use titles::Identifiers;
 use titles::Titles;
 
 /// Exit opened when a changes-requested correction wait expires without a
@@ -2480,10 +2481,11 @@ pub(super) fn render(
             }
             let closes = installed.ask().is_some()
                 && installed.exits.iter().any(|exit| exit == PENDING_EXIT);
+            let left = cautions::left_when_late(id, &choices, &installation.work_lists);
             let late = match &installed.work.own {
-                Some(own) => own.late(),
+                Some(own) => own.late(left),
                 // The work of a service always closes the case when it is late.
-                None => closes.then(|| WhenLate::CloseCase {}.describe()),
+                None => closes.then(|| WhenLate::CloseCase {}.describe(left)),
             };
             if let Some(late) = late {
                 entry["whenLate"] = late;
