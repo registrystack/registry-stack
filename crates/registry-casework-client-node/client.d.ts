@@ -247,6 +247,8 @@ export interface HumanIdentity { issuer: string; principalClaim: string; subject
 export type ReviewContext =
   | { mode: 'submitted'; snapshot: Readonly<Record<string, JsonValue>> }
   | { mode: 'current-source'; binding: { reference: string } }
+/** The step of a procedure a request is for, and the round it is asked in. Leaving `round` out means 1. */
+export interface ReviewWork { procedure: string; step: string; round?: number }
 export interface ReviewCreateRequest {
   policy: PolicySelection
   subject: SubjectBinding
@@ -259,6 +261,8 @@ export interface ReviewCreateRequest {
   changedInputs?: ReadonlyArray<string>
   /** The submission digest accepted for the earlier version `changedInputs` compares with. Send it only beside that list. */
   comparedSubmissionDigest?: ContentDigest
+  /** Keeps requests of procedures that share a policy apart. Send identifiers, never personal data. */
+  work?: ReviewWork
   context: ReviewContext
   resultConstraints?: JsonObject | null
 }
