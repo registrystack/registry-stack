@@ -1652,8 +1652,13 @@ async fn a_second_decision_and_a_withdrawal_at_once_have_one_outcome() {
     let mut h = Journey::taking_back(Some(offices.adapters.clone())).await;
     let mut approved = 0;
     for round in 0..ROUNDS {
-        let record = Uuid::new_v4().to_string();
-        h.apply_for(&record).await;
+        // The journey starts with the case of the first round. No other case
+        // may be open: the helpers move every wait and job that is due.
+        let mut record = RECORD.to_owned();
+        if round > 0 {
+            record = Uuid::new_v4().to_string();
+            h.apply_for(&record).await;
+        }
         h.clear_reports();
         h.drain().await;
         let claim = async |version: &str| {
