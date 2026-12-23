@@ -1513,6 +1513,9 @@ fn write_check_report(
         if let Some(rules) = &service.rules_without_refusal_step {
             payload["rulesWithoutRefusalStep"] = json!(rules);
         }
+        if !service.action_contracts.is_empty() {
+            payload["actionContracts"] = json!(service.action_contracts);
+        }
         write_check_json(stdout, payload)
             .map_err(io::Error::other)
             .and_then(|()| writeln!(stdout))
@@ -1537,6 +1540,9 @@ fn write_check_report(
                 for function in access.functions() {
                     writeln!(stdout, "  {}", function.summary())?;
                 }
+            }
+            for action in &service.action_contracts {
+                writeln!(stdout, "  {action}")?;
             }
             write!(stdout, "{}", report.render_human())?;
             if let Some(rules) = &service.rules_without_refusal_step {
@@ -1599,6 +1605,20 @@ fn lock_released_project(root: &Path, key: &str, wait: Duration) -> Result<Optio
         }
         thread::sleep(POLL);
     }
+}
+
+/// Refuse outdated workflow Action contracts before anything starts, and say
+/// on stderr which ones could not be compared.
+fn require_current_action_contracts(
+    project: &Path,
+    plan: &plan::Plan,
+    signals: &AtomicBool,
+) -> Result<()> {
+    let contracts = products::check_action_contracts(project, plan, signals)?;
+    if !contracts.warnings.is_empty() {
+        eprint!("{}", Report::new(contracts.warnings).render_human());
+    }
+    Ok(())
 }
 
 fn try_lock_project(root: &Path, key: &str) -> Result<Option<File>> {
@@ -1725,6 +1745,7 @@ fn start(
             .check_authored_review_source(inspection.preview_review_source.is_some())?;
     }
     plan::validate_application_authority(&plan, &inspection)?;
+    require_current_action_contracts(&project, &plan, &signals)?;
     plan.order_products_for_start();
     let named = |variable| env::var_os(variable).is_some_and(|value| !value.is_empty());
     let needs_database = plan
@@ -1911,6 +1932,7 @@ fn export_preview(project: &Path, output: &Path) -> Result<Value> {
         .verify_preview_projects(&preview.plan)?;
     let inspection = inspection?;
     plan::validate_application_authority(&plan, &inspection)?;
+    require_current_action_contracts(&project, &plan, &signals)?;
     // An export runs only each product's tool; no runtime is started.
     let binaries = plan
         .products

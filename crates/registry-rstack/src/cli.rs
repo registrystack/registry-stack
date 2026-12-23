@@ -1334,7 +1334,24 @@ fn execute(cli: Cli, format_supplied: bool, forward_junit: bool) -> Result<(), C
                     Ok(functions) => functions,
                     Err(report) => return refuse_service(report, format),
                 };
-                let warnings = Report::new(plan.warnings);
+                let projects: Vec<_> = plan
+                    .products
+                    .iter()
+                    .map(|product| service_plan::NamedProject {
+                        name: product.id.as_str(),
+                        product: product.product,
+                        root: &product.project,
+                    })
+                    .collect();
+                let contracts =
+                    match service_plan::check_action_contracts(&projects, |product, args| {
+                        service_review_tool(&cli, product, args, &terminate)
+                    }) {
+                        Ok(contracts) => contracts,
+                        Err(report) => return refuse_service(report, format),
+                    };
+                let mut warnings = Report::new(plan.warnings);
+                warnings.extend(Report::new(contracts.warnings));
                 if *deny_warnings
                     && registry_platform_config::has_denied_warnings(warnings.diagnostics())
                 {
@@ -1354,12 +1371,17 @@ fn execute(cli: Cli, format_supplied: bool, forward_junit: bool) -> Result<(), C
                         if let Some(pages) = &pages {
                             public_functions::print_pages(pages)?;
                         }
+                        for action in &contracts.compared {
+                            reportln!("{action}");
+                        }
                     }
                     ReportFormat::Json => {
-                        reportln!(
-                            "{}",
-                            public_functions::check_report(&warnings, &functions, pages.as_deref())
-                        )
+                        let mut report =
+                            public_functions::check_report(&warnings, &functions, pages.as_deref());
+                        if !contracts.compared.is_empty() {
+                            report["actionContracts"] = json!(contracts.compared);
+                        }
+                        reportln!("{report}")
                     }
                 }
             }

@@ -4,6 +4,10 @@
 use anyhow::{bail, ensure, Context, Result};
 use registry_platform_config::{
     identity_facts::{ActorKind, ACTOR_KIND_CLAIM},
+    service_authoring::{
+        self, review_tool_failure, run_review_tool, ActionContracts, NamedProject,
+        ReviewToolFailure,
+    },
     session_functions::{FUNCTIONS_PREFIX, MACHINE_FUNCTIONS_PREFIX},
     DatabaseTransport,
 };
@@ -6186,6 +6190,43 @@ pub(super) fn inspect_with(
         breg_projects,
         casework_principals,
         rules,
+    })
+}
+
+/// Compare the Action contracts the plan's workflows pin with the contracts
+/// its BReg projects generate.
+pub(super) fn check_action_contracts(
+    root: &Path,
+    plan: &Plan,
+    terminate: &AtomicBool,
+) -> Result<ActionContracts> {
+    let mut roots = Vec::new();
+    for (index, entry) in plan.products.iter().enumerate() {
+        if matches!(entry.product, Product::Breg | Product::Coordinator) {
+            roots.push((entry, select_product_root(root, index, entry)?.root));
+        }
+    }
+    let projects: Vec<_> = roots
+        .iter()
+        .map(|(entry, root)| NamedProject {
+            name: entry.key(),
+            product: entry.product.name(),
+            root,
+        })
+        .collect();
+    service_authoring::check_action_contracts(&projects, |product, args| {
+        let product = match product {
+            "breg" => Product::Breg,
+            _ => Product::Coordinator,
+        };
+        let tool = super::product_tool(product).map_err(|_| ReviewToolFailure::Unavailable)?;
+        run_review_tool(&tool, args, terminate)
+    })
+    .map_err(|report| match review_tool_failure(&report) {
+        Some(item) => {
+            InspectionUnavailable::new(&item.path, &item.message, &item.suggested_action).into()
+        }
+        None => report.into(),
     })
 }
 

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- `rstack service check`, `rstack dev check` and `rstack dev start` compare the
+  BReg Action contracts that a workflow holds with the ones the BReg project of
+  the same service generates. A contract that differs is refused with
+  `rstack.service.action-contract-outdated`, which names the Action, the file
+  and the command that writes the current contract. A contract that cannot be
+  compared is the warning `rstack.service.action-contracts-not-compared`, which
+  `--deny-warnings` refuses. The JSON reports list the equal contracts under
+  `actionContracts`.
+
 ## 0.61.0
 
 - The `list_my_review_tasks` tool of `registry-mcp` now tells an assistant to
