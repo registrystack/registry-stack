@@ -2107,6 +2107,9 @@ impl MutationTransaction {
                 let previous = i64::try_from(workflow.workflow_revision().get())
                     .map_err(|_| MutationError::Unavailable)?;
                 let context = transition_context(&actor)?;
+                // A poll of this function reserves stack for the locals of all
+                // its branches. The large ones are futures of their own, so an
+                // operation takes the stack of its own branch only.
                 let (workflow, transition) = match operation {
                     ProposalOperation::Answer => {
                         if workflow.state() != ProposalState::Submitted {
@@ -2241,464 +2244,480 @@ impl MutationTransaction {
                         (workflow, "added")
                     }
                     ProposalOperation::Submit => {
-                        if workflow.state() != ProposalState::Draft {
-                            return Err(MutationError::PreconditionFailed);
-                        }
-                        let values = document
-                            .input
-                            .as_ref()
-                            .ok_or(MutationError::PreconditionFailed)?;
-                        proposal_prepare::validate_inputs(registry, action, values)?;
-                        // Activation moves a draft to the active Action's
-                        // revision without reading its input, so Submit runs
-                        // the checks that admitted the input again. The fixed
-                        // inputs of `writableInputs` are not among them:
-                        // Submit writes no input, and another role may have
-                        // set one the submitter cannot write.
-                        let trusted_now = input.correlation.request_instant();
-                        super::check_action_input_constraints(tx, action, values).await?;
-                        super::check_action_input_field_rules(
-                            action,
-                            registry,
-                            values,
-                            trusted_now,
-                            super::action_profile_discloses_derived_rules(
-                                registry,
-                                action,
-                                input.authority.common.access_profile(),
-                            ),
-                        )?;
-                        let document = &bind_input_targets(tx, action, id, values).await?;
-                        self.authorize_start_inputs(
-                            tx,
-                            registry,
-                            action,
-                            document,
-                            input.authority,
-                        )
-                        .await
-                        .map_err(submit_start_error)?;
-                        let CompiledActionExecution::Proposal { proposal: policy } =
-                            &action.execution
-                        else {
-                            return Err(MutationError::InvalidRequest);
-                        };
-                        self.verify_proposal_attachment_binding(tx).await?;
-                        let attachments = crate::attachment_store::submission_manifest(
-                            tx,
-                            &action.id,
-                            id,
-                            document.header.submission_version,
-                            &policy.attachments,
-                        )
-                        .await?;
-
-                        let values = values.clone();
-                        let evaluation_date = crate::action_handler::trusted_evaluation_date(
-                            action,
-                            registry,
-                            trusted_now,
-                        )
-                        .map_err(MutationError::ActionHandlerFailure)?;
-                        let candidate =
-                            evaluate_submission_plan(action, &values, evaluation_date, deadline)
-                                .await?;
-                        let effects = match candidate {
-                            crate::action_handler::ActionHandlerOutcome::Effects(effects) => {
-                                effects
-                            }
-                            crate::action_handler::ActionHandlerOutcome::Refusal(mut refusal) => {
-                                refusal.field = refusal.field.and_then(|id| {
-                                    action
-                                        .inputs
-                                        .iter()
-                                        .find(|input| input.id == id)
-                                        .map(|input| input.api_name.clone())
-                                });
-                                return Err(MutationError::ActionRefusal(refusal));
-                            }
-                        };
-                        let creates = effects
-                            .iter()
-                            .filter(|effect| effect.operation == Operation::Create)
-                            .map(|effect| (effect.id.clone(), Uuid::new_v4()))
-                            .collect();
-                        let resolved = proposal_prepare::resolve_targets(
-                            registry, action, &values, effects, &creates,
-                        )?;
-                        let (mut bases, guards, subject_field) = self
-                            .load_submission_bases(
-                                tx,
-                                registry,
-                                action,
-                                document,
-                                input.authority,
-                                &resolved,
-                                &values,
-                                trusted_now,
-                            )
-                            .await?;
-                        bound_subject = self
-                            .bind_proposal_subject(
-                                tx,
-                                action,
-                                document,
-                                input.authority,
-                                &values,
-                                subject_field,
-                            )
-                            .await?;
-                        // Exact-command replay has already run. Both timings freeze the
-                        // same UUIDs and scope inputs, but only Submit freezes issued values.
-                        let mut create_fields = proposal_prepare::materialize_create_fields(
-                            registry, &values, &resolved,
-                        )?;
-                        let patches = proposal_prepare::authorize_candidates_before_allocation(
-                            tx,
-                            registry,
-                            input.authority,
-                            &values,
-                            &resolved,
-                            &create_fields,
-                            &bases,
-                        )
-                        .await?;
-                        check_party_scope(
-                            registry,
-                            document.header.acting_for_party,
-                            document.header.party_scope.as_ref(),
-                            bases
-                                .iter()
-                                .map(|((kind, id), (_, data))| (kind.as_str(), *id, data)),
-                            create_fields
-                                .iter()
-                                .chain(&patches)
-                                .map(|((kind, id), data)| (kind.as_str(), *id, data)),
-                        )?;
-                        bases.retain(|key, _| resolved.records.get(key) == Some(&Operation::Patch));
-                        if policy.allocate_identifiers
-                            == crate::contract::IdentifierAllocation::Submit
-                        {
-                            for effect in resolved
-                                .effects
-                                .iter()
-                                .filter(|effect| effect.operation == Operation::Create)
-                            {
-                                let record_id = *resolved
-                                    .effect_records
-                                    .get(&effect.id)
-                                    .ok_or(MutationError::InvalidRequest)?;
-                                let fields = create_fields
-                                    .get_mut(&(effect.target.entity_id.clone(), record_id))
-                                    .ok_or(MutationError::InvalidRequest)?;
-                                let entity = registry
-                                    .entities()
-                                    .get(&effect.target.entity_id)
-                                    .ok_or(MutationError::InvalidRequest)?;
-                                crate::generated_identifiers::reserve_for_create(
-                                    tx, entity, fields,
-                                )
-                                .await?;
-                            }
-                        }
-                        let mut prepared = proposal_prepare::prepare_with_reserved_create_fields(
-                            registry,
-                            action,
-                            &values,
-                            previous,
-                            &self.expected.activation_id,
-                            &resolved,
-                            create_fields,
-                            bases,
-                            guards,
-                        )?;
-                        prepared.proposal = prepared
-                            .proposal
-                            .with_attachments(attachments)
-                            .and_then(|proposal| proposal.with_submit_guards(submit_guards))
-                            .map_err(workflow_error)?;
-                        for target in &prepared.targets {
-                            let entity = registry
-                                .entities()
-                                .get(&target.entity_id)
-                                .ok_or(MutationError::InvalidRequest)?;
-                            if !input
-                                .authority
-                                .authorizes_snapshot(entity, target.record_id, &target.after)
-                                .map_err(|_| MutationError::PreconditionFailed)?
-                            {
+                        let submit = async {
+                            if workflow.state() != ProposalState::Draft {
                                 return Err(MutationError::PreconditionFailed);
                             }
-                            check_proposal_candidate_field_rules(
-                                tx,
-                                entity,
-                                action,
-                                &resolved,
-                                target.record_id,
-                                &target.after,
-                                input.authority.common.access_profile(),
-                            )
-                            .await?;
-                            for (field, value) in &target.after {
-                                if target.before.as_ref().and_then(|before| before.get(field))
-                                    != Some(value)
-                                {
-                                    let field = entity
-                                        .fields
-                                        .get(field)
-                                        .ok_or(MutationError::InvalidRequest)?;
-                                    super::validate_polygon_topology(
-                                        tx,
-                                        &field.field_type,
-                                        value,
-                                        || MutationError::InvalidRequest,
-                                    )
-                                    .await?;
-                                }
-                            }
-                        }
-                        // The submitting profile is frozen with the version, so
-                        // an automatic application is checked against it.
-                        let context = context
-                            .with_access_profile(input.authority.common.access_profile())
-                            .map_err(workflow_error)?;
-                        let workflow = workflow
-                            .submit(context, prepared.proposal)
-                            .map_err(workflow_error)?
-                            .into_workflow();
-                        proposal_store::save(tx, &action.id, id, previous, &workflow).await?;
-                        proposal_store::save_targets(
-                            tx,
-                            &action.id,
-                            id,
-                            i64::from(workflow.current_version().get()),
-                            &prepared.targets,
-                        )
-                        .await?;
-                        if let Some(binding) = &input.authority.task_grant {
-                            proposal_store::save_task_authority(
-                                tx,
-                                &action.id,
-                                id,
-                                i64::from(workflow.current_version().get()),
-                                binding,
-                            )
-                            .await?;
-                        }
-                        let frozen = workflow
-                            .current_proposal()
-                            .ok_or(MutationError::Unavailable)?;
-                        if matches!(
-                            frozen.review_requirement(),
-                            CompiledProposalReview::Required { .. }
-                        ) {
-                            let CompiledProposalReview::Required { authority, .. } =
-                                frozen.review_requirement()
-                            else {
-                                unreachable!()
-                            };
-                            if !self
-                                .review_authorities
-                                .as_ref()
-                                .is_some_and(|bindings| bindings.contains(authority))
-                            {
-                                tracing::warn!(review_authority = %authority, phase = "submit", "Proposal Submit needs an unbound review authority; configure reviewAuthorities for this logical authority");
-                                return Err(MutationError::Unavailable);
-                            }
-                            let authorities = self
-                                .review_authorities
-                                .as_ref()
-                                .ok_or(MutationError::Unavailable)?;
-                            crate::review_store::enqueue_submission(
-                                tx,
-                                registry,
-                                &action.id,
-                                id,
-                                frozen,
-                                document.action_title.as_deref(),
-                                &actor,
-                                input.human_identity,
-                                authorities,
-                            )
-                            .await?;
-                        } else if frozen.application_policy().is_automatic() {
-                            crate::review_store::enqueue_automatic_application(
-                                tx, &action.id, id, frozen,
-                            )
-                            .await?;
-                        }
-                        (workflow, "submitted")
-                    }
-                    ProposalOperation::Edit
-                    | ProposalOperation::Revise
-                    | ProposalOperation::Rebase => {
-                        if let Some(attachment) = &input.attachment {
-                            if operation != ProposalOperation::Edit {
-                                return Err(MutationError::InvalidRequest);
-                            }
-                            validate_attachment_authority(action, input.authority, attachment)?;
-                        }
-                        let values = validate_proposal_input(
-                            action,
-                            input
+                            let values = document
                                 .input
                                 .as_ref()
-                                .or(document.input.as_ref())
-                                .ok_or(MutationError::InvalidRequest)?,
-                        )?;
-                        super::check_action_input_constraints(tx, action, &values).await?;
-                        validate_input_write_authority(
-                            action,
-                            input.authority,
-                            &values,
-                            document.input.as_ref(),
-                        )?;
-                        validate_bound_subject_input(action, document, &values)?;
-                        changed_inputs = action
-                            .inputs
-                            .iter()
-                            .filter(|declared| {
-                                values.get(&declared.id)
-                                    != document
-                                        .input
-                                        .as_ref()
-                                        .and_then(|prior| prior.get(&declared.id))
-                            })
-                            .map(|declared| declared.id.clone())
-                            .collect();
-                        let workflow = match operation {
-                            ProposalOperation::Edit => workflow.edit_draft(context),
-                            ProposalOperation::Revise => workflow.revise(context),
-                            ProposalOperation::Rebase => workflow.rebase(context),
-                            _ => unreachable!(),
-                        }
-                        .map_err(workflow_error)?
-                        .into_workflow();
-                        if document.header.state == "submitted" {
-                            crate::review_store::schedule_cancellation(
+                                .ok_or(MutationError::PreconditionFailed)?;
+                            proposal_prepare::validate_inputs(registry, action, values)?;
+                            // Activation moves a draft to the active Action's
+                            // revision without reading its input, so Submit runs
+                            // the checks that admitted the input again. The fixed
+                            // inputs of `writableInputs` are not among them:
+                            // Submit writes no input, and another role may have
+                            // set one the submitter cannot write.
+                            let trusted_now = input.correlation.request_instant();
+                            super::check_action_input_constraints(tx, action, values).await?;
+                            super::check_action_input_field_rules(
+                                action,
+                                registry,
+                                values,
+                                trusted_now,
+                                super::action_profile_discloses_derived_rules(
+                                    registry,
+                                    action,
+                                    input.authority.common.access_profile(),
+                                ),
+                            )?;
+                            let document = &bind_input_targets(tx, action, id, values).await?;
+                            self.authorize_start_inputs(
+                                tx,
+                                registry,
+                                action,
+                                document,
+                                input.authority,
+                            )
+                            .await
+                            .map_err(submit_start_error)?;
+                            let CompiledActionExecution::Proposal { proposal: policy } =
+                                &action.execution
+                            else {
+                                return Err(MutationError::InvalidRequest);
+                            };
+                            self.verify_proposal_attachment_binding(tx).await?;
+                            let attachments = crate::attachment_store::submission_manifest(
                                 tx,
                                 &action.id,
                                 id,
                                 document.header.submission_version,
+                                &policy.attachments,
                             )
                             .await?;
-                            crate::review_store::close_application_jobs(tx, &action.id, id).await?;
-                        }
-                        proposal_store::save(tx, &action.id, id, previous, &workflow).await?;
-                        if operation == ProposalOperation::Revise && revisable_block(document) {
-                            proposal_store::clear_rebase_block(tx, &action.id, id).await?;
-                        }
-                        if operation == ProposalOperation::Rebase {
-                            let start = input
-                                .rebase_start_authority
-                                .ok_or(MutationError::PreconditionFailed)?;
-                            if start.operation != ProposalAuthorityOperation::Start
-                                || start.common.action_id() != action.id
+
+                            let values = values.clone();
+                            let evaluation_date = crate::action_handler::trusted_evaluation_date(
+                                action,
+                                registry,
+                                trusted_now,
+                            )
+                            .map_err(MutationError::ActionHandlerFailure)?;
+                            let candidate = evaluate_submission_plan(
+                                action,
+                                &values,
+                                evaluation_date,
+                                deadline,
+                            )
+                            .await?;
+                            let effects = match candidate {
+                                crate::action_handler::ActionHandlerOutcome::Effects(effects) => {
+                                    effects
+                                }
+                                crate::action_handler::ActionHandlerOutcome::Refusal(
+                                    mut refusal,
+                                ) => {
+                                    refusal.field = refusal.field.and_then(|id| {
+                                        action
+                                            .inputs
+                                            .iter()
+                                            .find(|input| input.id == id)
+                                            .map(|input| input.api_name.clone())
+                                    });
+                                    return Err(MutationError::ActionRefusal(refusal));
+                                }
+                            };
+                            let creates = effects
+                                .iter()
+                                .filter(|effect| effect.operation == Operation::Create)
+                                .map(|effect| (effect.id.clone(), Uuid::new_v4()))
+                                .collect();
+                            let resolved = proposal_prepare::resolve_targets(
+                                registry, action, &values, effects, &creates,
+                            )?;
+                            let (mut bases, guards, subject_field) = self
+                                .load_submission_bases(
+                                    tx,
+                                    registry,
+                                    action,
+                                    document,
+                                    input.authority,
+                                    &resolved,
+                                    &values,
+                                    trusted_now,
+                                )
+                                .await?;
+                            bound_subject = self
+                                .bind_proposal_subject(
+                                    tx,
+                                    action,
+                                    document,
+                                    input.authority,
+                                    &values,
+                                    subject_field,
+                                )
+                                .await?;
+                            // Exact-command replay has already run. Both timings freeze the
+                            // same UUIDs and scope inputs, but only Submit freezes issued values.
+                            let mut create_fields = proposal_prepare::materialize_create_fields(
+                                registry, &values, &resolved,
+                            )?;
+                            let patches = proposal_prepare::authorize_candidates_before_allocation(
+                                tx,
+                                registry,
+                                input.authority,
+                                &values,
+                                &resolved,
+                                &create_fields,
+                                &bases,
+                            )
+                            .await?;
+                            check_party_scope(
+                                registry,
+                                document.header.acting_for_party,
+                                document.header.party_scope.as_ref(),
+                                bases
+                                    .iter()
+                                    .map(|((kind, id), (_, data))| (kind.as_str(), *id, data)),
+                                create_fields
+                                    .iter()
+                                    .chain(&patches)
+                                    .map(|((kind, id), data)| (kind.as_str(), *id, data)),
+                            )?;
+                            bases.retain(|key, _| {
+                                resolved.records.get(key) == Some(&Operation::Patch)
+                            });
+                            if policy.allocate_identifiers
+                                == crate::contract::IdentifierAllocation::Submit
                             {
-                                return Err(MutationError::PreconditionFailed);
-                            }
-                            // The Start authority admits the replacement
-                            // targets, so it answers to the recorded party.
-                            if let Some(error) = proposal_party_mismatch(document, start) {
-                                return Err(error);
-                            }
-                            check_current_proposal_grant(start)?;
-                            proposal_store::clear_rebase_block(tx, &action.id, id).await?;
-                        }
-                        let replacement = bind_input_targets(tx, action, id, &values).await?;
-                        self.authorize_start_inputs(
-                            tx,
-                            registry,
-                            action,
-                            &replacement,
-                            input.rebase_start_authority.unwrap_or(input.authority),
-                        )
-                        .await?;
-                        proposal_store::save_draft_input(
-                            tx,
-                            &action.id,
-                            id,
-                            &action.definition_revision,
-                            action.display.label.as_deref(),
-                            &values,
-                        )
-                        .await?;
-                        if let Some(attachment) = &input.attachment {
-                            if let (Some(content_type), Some(bytes)) =
-                                (&attachment.content_type, &attachment.bytes)
-                            {
-                                if let crate::attachment_storage::AttachmentStorage::S3(store) =
-                                    &self.attachment_storage
+                                for effect in resolved
+                                    .effects
+                                    .iter()
+                                    .filter(|effect| effect.operation == Operation::Create)
                                 {
-                                    let hash = crate::attachment_store::content_hash(bytes);
-                                    crate::attachment_store::lock_for_put(
+                                    let record_id = *resolved
+                                        .effect_records
+                                        .get(&effect.id)
+                                        .ok_or(MutationError::InvalidRequest)?;
+                                    let fields = create_fields
+                                        .get_mut(&(effect.target.entity_id.clone(), record_id))
+                                        .ok_or(MutationError::InvalidRequest)?;
+                                    let entity = registry
+                                        .entities()
+                                        .get(&effect.target.entity_id)
+                                        .ok_or(MutationError::InvalidRequest)?;
+                                    crate::generated_identifiers::reserve_for_create(
+                                        tx, entity, fields,
+                                    )
+                                    .await?;
+                                }
+                            }
+                            let mut prepared =
+                                proposal_prepare::prepare_with_reserved_create_fields(
+                                    registry,
+                                    action,
+                                    &values,
+                                    previous,
+                                    &self.expected.activation_id,
+                                    &resolved,
+                                    create_fields,
+                                    bases,
+                                    guards,
+                                )?;
+                            prepared.proposal = prepared
+                                .proposal
+                                .with_attachments(attachments)
+                                .and_then(|proposal| proposal.with_submit_guards(submit_guards))
+                                .map_err(workflow_error)?;
+                            for target in &prepared.targets {
+                                let entity = registry
+                                    .entities()
+                                    .get(&target.entity_id)
+                                    .ok_or(MutationError::InvalidRequest)?;
+                                if !input
+                                    .authority
+                                    .authorizes_snapshot(entity, target.record_id, &target.after)
+                                    .map_err(|_| MutationError::PreconditionFailed)?
+                                {
+                                    return Err(MutationError::PreconditionFailed);
+                                }
+                                check_proposal_candidate_field_rules(
+                                    tx,
+                                    entity,
+                                    action,
+                                    &resolved,
+                                    target.record_id,
+                                    &target.after,
+                                    input.authority.common.access_profile(),
+                                )
+                                .await?;
+                                for (field, value) in &target.after {
+                                    if target.before.as_ref().and_then(|before| before.get(field))
+                                        != Some(value)
+                                    {
+                                        let field = entity
+                                            .fields
+                                            .get(field)
+                                            .ok_or(MutationError::InvalidRequest)?;
+                                        super::validate_polygon_topology(
+                                            tx,
+                                            &field.field_type,
+                                            value,
+                                            || MutationError::InvalidRequest,
+                                        )
+                                        .await?;
+                                    }
+                                }
+                            }
+                            // The submitting profile is frozen with the version, so
+                            // an automatic application is checked against it.
+                            let context = context
+                                .with_access_profile(input.authority.common.access_profile())
+                                .map_err(workflow_error)?;
+                            let workflow = workflow
+                                .submit(context, prepared.proposal)
+                                .map_err(workflow_error)?
+                                .into_workflow();
+                            proposal_store::save(tx, &action.id, id, previous, &workflow).await?;
+                            proposal_store::save_targets(
+                                tx,
+                                &action.id,
+                                id,
+                                i64::from(workflow.current_version().get()),
+                                &prepared.targets,
+                            )
+                            .await?;
+                            if let Some(binding) = &input.authority.task_grant {
+                                proposal_store::save_task_authority(
+                                    tx,
+                                    &action.id,
+                                    id,
+                                    i64::from(workflow.current_version().get()),
+                                    binding,
+                                )
+                                .await?;
+                            }
+                            let frozen = workflow
+                                .current_proposal()
+                                .ok_or(MutationError::Unavailable)?;
+                            if matches!(
+                                frozen.review_requirement(),
+                                CompiledProposalReview::Required { .. }
+                            ) {
+                                let CompiledProposalReview::Required { authority, .. } =
+                                    frozen.review_requirement()
+                                else {
+                                    unreachable!()
+                                };
+                                if !self
+                                    .review_authorities
+                                    .as_ref()
+                                    .is_some_and(|bindings| bindings.contains(authority))
+                                {
+                                    tracing::warn!(review_authority = %authority, phase = "submit", "Proposal Submit needs an unbound review authority; configure reviewAuthorities for this logical authority");
+                                    return Err(MutationError::Unavailable);
+                                }
+                                let authorities = self
+                                    .review_authorities
+                                    .as_ref()
+                                    .ok_or(MutationError::Unavailable)?;
+                                crate::review_store::enqueue_submission(
+                                    tx,
+                                    registry,
+                                    &action.id,
+                                    id,
+                                    frozen,
+                                    document.action_title.as_deref(),
+                                    &actor,
+                                    input.human_identity,
+                                    authorities,
+                                )
+                                .await?;
+                            } else if frozen.application_policy().is_automatic() {
+                                crate::review_store::enqueue_automatic_application(
+                                    tx, &action.id, id, frozen,
+                                )
+                                .await?;
+                            }
+                            Ok::<_, MutationError>((workflow, "submitted"))
+                        };
+                        Box::pin(submit).await?
+                    }
+                    ProposalOperation::Edit
+                    | ProposalOperation::Revise
+                    | ProposalOperation::Rebase => {
+                        let edit = async {
+                            if let Some(attachment) = &input.attachment {
+                                if operation != ProposalOperation::Edit {
+                                    return Err(MutationError::InvalidRequest);
+                                }
+                                validate_attachment_authority(action, input.authority, attachment)?;
+                            }
+                            let values = validate_proposal_input(
+                                action,
+                                input
+                                    .input
+                                    .as_ref()
+                                    .or(document.input.as_ref())
+                                    .ok_or(MutationError::InvalidRequest)?,
+                            )?;
+                            super::check_action_input_constraints(tx, action, &values).await?;
+                            validate_input_write_authority(
+                                action,
+                                input.authority,
+                                &values,
+                                document.input.as_ref(),
+                            )?;
+                            validate_bound_subject_input(action, document, &values)?;
+                            changed_inputs = action
+                                .inputs
+                                .iter()
+                                .filter(|declared| {
+                                    values.get(&declared.id)
+                                        != document
+                                            .input
+                                            .as_ref()
+                                            .and_then(|prior| prior.get(&declared.id))
+                                })
+                                .map(|declared| declared.id.clone())
+                                .collect();
+                            let workflow = match operation {
+                                ProposalOperation::Edit => workflow.edit_draft(context),
+                                ProposalOperation::Revise => workflow.revise(context),
+                                ProposalOperation::Rebase => workflow.rebase(context),
+                                _ => unreachable!(),
+                            }
+                            .map_err(workflow_error)?
+                            .into_workflow();
+                            if document.header.state == "submitted" {
+                                crate::review_store::schedule_cancellation(
+                                    tx,
+                                    &action.id,
+                                    id,
+                                    document.header.submission_version,
+                                )
+                                .await?;
+                                crate::review_store::close_application_jobs(tx, &action.id, id)
+                                    .await?;
+                            }
+                            proposal_store::save(tx, &action.id, id, previous, &workflow).await?;
+                            if operation == ProposalOperation::Revise && revisable_block(document) {
+                                proposal_store::clear_rebase_block(tx, &action.id, id).await?;
+                            }
+                            if operation == ProposalOperation::Rebase {
+                                let start = input
+                                    .rebase_start_authority
+                                    .ok_or(MutationError::PreconditionFailed)?;
+                                if start.operation != ProposalAuthorityOperation::Start
+                                    || start.common.action_id() != action.id
+                                {
+                                    return Err(MutationError::PreconditionFailed);
+                                }
+                                // The Start authority admits the replacement
+                                // targets, so it answers to the recorded party.
+                                if let Some(error) = proposal_party_mismatch(document, start) {
+                                    return Err(error);
+                                }
+                                check_current_proposal_grant(start)?;
+                                proposal_store::clear_rebase_block(tx, &action.id, id).await?;
+                            }
+                            let replacement = bind_input_targets(tx, action, id, &values).await?;
+                            self.authorize_start_inputs(
+                                tx,
+                                registry,
+                                action,
+                                &replacement,
+                                input.rebase_start_authority.unwrap_or(input.authority),
+                            )
+                            .await?;
+                            proposal_store::save_draft_input(
+                                tx,
+                                &action.id,
+                                id,
+                                &action.definition_revision,
+                                action.display.label.as_deref(),
+                                &values,
+                            )
+                            .await?;
+                            if let Some(attachment) = &input.attachment {
+                                if let (Some(content_type), Some(bytes)) =
+                                    (&attachment.content_type, &attachment.bytes)
+                                {
+                                    if let crate::attachment_storage::AttachmentStorage::S3(store) =
+                                        &self.attachment_storage
+                                    {
+                                        let hash = crate::attachment_store::content_hash(bytes);
+                                        crate::attachment_store::lock_for_put(
+                                            tx,
+                                            &action.id,
+                                            id,
+                                            document.header.submission_version,
+                                            &attachment.slot_id,
+                                            &hash,
+                                        )
+                                        .await?;
+                                        crate::attachment_store::require_backend(
+                                            tx,
+                                            &hash,
+                                            &self.attachment_storage.binding_digest(),
+                                            bytes.len() as u64,
+                                        )
+                                        .await?;
+                                        check_current_proposal_grant(input.authority)?;
+                                        store
+                                            .put(&hash, bytes.clone())
+                                            .await
+                                            .map_err(|_| MutationError::Unavailable)?;
+                                    }
+                                    crate::attachment_store::put(
                                         tx,
                                         &action.id,
                                         id,
                                         document.header.submission_version,
                                         &attachment.slot_id,
-                                        &hash,
-                                    )
-                                    .await?;
-                                    crate::attachment_store::require_backend(
-                                        tx,
-                                        &hash,
+                                        content_type,
+                                        bytes,
+                                        &actor,
+                                        stated_actor.as_deref(),
                                         &self.attachment_storage.binding_digest(),
-                                        bytes.len() as u64,
+                                        &self.attachment_verification.binding_digest(),
                                     )
                                     .await?;
-                                    check_current_proposal_grant(input.authority)?;
-                                    store
-                                        .put(&hash, bytes.clone())
-                                        .await
-                                        .map_err(|_| MutationError::Unavailable)?;
+                                } else {
+                                    crate::attachment_store::remove(
+                                        tx,
+                                        &action.id,
+                                        id,
+                                        document.header.submission_version,
+                                        &attachment.slot_id,
+                                    )
+                                    .await?;
                                 }
-                                crate::attachment_store::put(
+                            }
+                            if workflow.current_version().get()
+                                != u32::try_from(document.header.submission_version)
+                                    .map_err(|_| MutationError::Unavailable)?
+                            {
+                                crate::attachment_store::carry_forward(
                                     tx,
                                     &action.id,
                                     id,
                                     document.header.submission_version,
-                                    &attachment.slot_id,
-                                    content_type,
-                                    bytes,
-                                    &actor,
-                                    stated_actor.as_deref(),
-                                    &self.attachment_storage.binding_digest(),
-                                    &self.attachment_verification.binding_digest(),
-                                )
-                                .await?;
-                            } else {
-                                crate::attachment_store::remove(
-                                    tx,
-                                    &action.id,
-                                    id,
-                                    document.header.submission_version,
-                                    &attachment.slot_id,
+                                    i64::from(workflow.current_version().get()),
                                 )
                                 .await?;
                             }
-                        }
-                        if workflow.current_version().get()
-                            != u32::try_from(document.header.submission_version)
-                                .map_err(|_| MutationError::Unavailable)?
-                        {
-                            crate::attachment_store::carry_forward(
-                                tx,
-                                &action.id,
-                                id,
-                                document.header.submission_version,
-                                i64::from(workflow.current_version().get()),
-                            )
-                            .await?;
-                        }
-                        (
-                            workflow,
-                            match operation {
-                                ProposalOperation::Edit => "edited",
-                                ProposalOperation::Rebase => "rebased",
-                                _ => "revised",
-                            },
-                        )
+                            Ok::<_, MutationError>((
+                                workflow,
+                                match operation {
+                                    ProposalOperation::Edit => "edited",
+                                    ProposalOperation::Rebase => "rebased",
+                                    _ => "revised",
+                                },
+                            ))
+                        };
+                        Box::pin(edit).await?
                     }
                     ProposalOperation::Retry => {
                         let frozen = workflow
@@ -2735,245 +2754,268 @@ impl MutationTransaction {
                         proposal_store::save(tx, &action.id, id, previous, &workflow).await?;
                         (workflow, "cancelled")
                     }
-                    ProposalOperation::Apply => 'apply: {
-                        let frozen = workflow
-                            .current_proposal()
-                            .ok_or(MutationError::PreconditionFailed)?;
-                        verify_apply_binding(&input, frozen)?;
-                        let checked_task_authority =
-                            checked_task_authority.ok_or(MutationError::Unavailable)?;
-                        let retained_task_authority = proposal_store::load_task_authority(
-                            tx,
-                            &action.id,
-                            id,
-                            document.header.submission_version,
-                        )
-                        .await?;
-                        checked_task_authority.verify_binding(retained_task_authority.as_ref())?;
-                        if !input.authority.is_system()
-                            && !crate::api::proposals::external_recovery_actor_allowed(
-                                frozen.application_policy(),
-                                input.claims,
-                            )
-                        {
-                            return Err(MutationError::PreconditionFailed);
-                        }
-                        let evidence = match evidence_failure.take() {
-                            Some(error) => Err(error),
-                            None => {
-                                verify_proposal_evidence(action, frozen, admission, commit_evidence)
-                            }
-                        };
-                        let evidence_refusal = match evidence {
-                            Ok(()) => None,
-                            Err(error) => match automatic_evidence_refusal(&input, &error) {
-                                Some(refusal) => Some((error, refusal)),
-                                None => {
-                                    if !holds_manual_application(frozen, &error)
-                                        || !proposal_store::hold_manual_application(
-                                            tx, &action.id, id, previous,
-                                        )
-                                        .await?
-                                    {
-                                        return Err(error);
+                    ProposalOperation::Apply => {
+                        let apply = async {
+                            let applied = 'apply: {
+                                let frozen = workflow
+                                    .current_proposal()
+                                    .ok_or(MutationError::PreconditionFailed)?;
+                                verify_apply_binding(&input, frozen)?;
+                                let checked_task_authority =
+                                    checked_task_authority.ok_or(MutationError::Unavailable)?;
+                                let retained_task_authority = proposal_store::load_task_authority(
+                                    tx,
+                                    &action.id,
+                                    id,
+                                    document.header.submission_version,
+                                )
+                                .await?;
+                                checked_task_authority
+                                    .verify_binding(retained_task_authority.as_ref())?;
+                                if !input.authority.is_system()
+                                    && !crate::api::proposals::external_recovery_actor_allowed(
+                                        frozen.application_policy(),
+                                        input.claims,
+                                    )
+                                {
+                                    return Err(MutationError::PreconditionFailed);
+                                }
+                                let evidence = match evidence_failure.take() {
+                                    Some(error) => Err(error),
+                                    None => verify_proposal_evidence(
+                                        action,
+                                        frozen,
+                                        admission,
+                                        commit_evidence,
+                                    ),
+                                };
+                                let evidence_refusal = match evidence {
+                                    Ok(()) => None,
+                                    Err(error) => {
+                                        match automatic_evidence_refusal(&input, &error) {
+                                            Some(refusal) => Some((error, refusal)),
+                                            None => {
+                                                if !holds_manual_application(frozen, &error)
+                                                    || !proposal_store::hold_manual_application(
+                                                        tx, &action.id, id, previous,
+                                                    )
+                                                    .await?
+                                                {
+                                                    return Err(error);
+                                                }
+                                                let held =
+                                                    proposal_store::load(tx, &action.id, id, false)
+                                                        .await?;
+                                                self.record_submission_event(
+                                                    tx, registry, action, &held, "blocked",
+                                                    "system",
+                                                )
+                                                .await?;
+                                                terminal_error = Some(error);
+                                                break 'apply (workflow, "blocked");
+                                            }
+                                        }
                                     }
-                                    let held =
-                                        proposal_store::load(tx, &action.id, id, false).await?;
-                                    self.record_submission_event(
-                                        tx, registry, action, &held, "blocked", "system",
+                                };
+                                self.verify_proposal_attachment_binding(tx).await?;
+                                let manifest = crate::attachment_store::manifest(
+                                    tx,
+                                    &action.id,
+                                    id,
+                                    document.header.submission_version,
+                                )
+                                .await?;
+                                if &manifest != frozen.attachments() {
+                                    return Err(MutationError::PreconditionFailed);
+                                }
+                                self.verify_executor_lease(tx, &input, frozen).await?;
+                                // An Evidence answer no retry can change refuses the
+                                // leased automatic Apply as a refused effect does.
+                                if let Some((error, refusal)) = evidence_refusal {
+                                    proposal_store::block_application_refusal(
+                                        tx, &action.id, id, previous, refusal, None,
                                     )
                                     .await?;
                                     terminal_error = Some(error);
-                                    break 'apply (workflow, "blocked");
+                                    break 'apply (workflow, "application-refused");
                                 }
-                            },
-                        };
-                        self.verify_proposal_attachment_binding(tx).await?;
-                        let manifest = crate::attachment_store::manifest(
-                            tx,
-                            &action.id,
-                            id,
-                            document.header.submission_version,
-                        )
-                        .await?;
-                        if &manifest != frozen.attachments() {
-                            return Err(MutationError::PreconditionFailed);
-                        }
-                        self.verify_executor_lease(tx, &input, frozen).await?;
-                        // An Evidence answer no retry can change refuses the
-                        // leased automatic Apply as a refused effect does.
-                        if let Some((error, refusal)) = evidence_refusal {
-                            proposal_store::block_application_refusal(
-                                tx, &action.id, id, previous, refusal, None,
-                            )
-                            .await?;
-                            terminal_error = Some(error);
-                            break 'apply (workflow, "application-refused");
-                        }
-                        let targets = proposal_store::load_targets(
-                            tx,
-                            &action.id,
-                            id,
-                            document.header.submission_version,
-                        )
-                        .await?;
-                        proposal_prepare::validate_frozen_targets(
-                            registry, action, frozen, &targets,
-                        )?;
-                        let application_id = Uuid::new_v4();
-                        tx.batch_execute("SAVEPOINT proposal_application_effects")
-                            .await
-                            .map_err(map_database_error)?;
-                        let application = async {
-                            let current = self
-                                .lock_frozen_scope(
+                                let targets = proposal_store::load_targets(
                                     tx,
-                                    registry,
-                                    action,
-                                    document,
-                                    input.authority,
-                                    frozen,
-                                    membership.as_ref(),
-                                    &targets,
+                                    &action.id,
+                                    id,
+                                    document.header.submission_version,
                                 )
                                 .await?;
-                            self.verify_frozen_guards(
-                                tx,
-                                registry,
-                                action,
-                                document,
-                                input.authority,
-                                frozen,
-                                admission,
-                                input.correlation.request_instant(),
-                            )
-                            .await?;
-                            if let Some(error) = membership
-                                .as_ref()
-                                .and_then(|locks| locks.candidate_refusal.as_ref())
-                            {
-                                return Err(error.clone());
-                            }
-                            check_party_scope(
-                                registry,
-                                document.header.acting_for_party,
-                                document.header.party_scope.as_ref(),
-                                current
-                                    .iter()
-                                    .map(|((kind, id), (_, data))| (kind.as_str(), *id, data)),
-                                targets.iter().map(|target| {
-                                    (target.entity_id.as_str(), target.record_id, &target.after)
-                                }),
-                            )?;
-                            // A fresh provider result may expire while locks or guards
-                            // are pending. Check before allocating and again at commit.
-                            verify_current_approval(id, frozen, review_evidence)?;
-                            self.apply_frozen_proposal(
-                                tx,
-                                registry,
-                                document,
-                                input.authority,
-                                frozen,
-                                &targets,
-                                &binding,
-                                application_id,
-                                timer_staging.as_ref(),
-                                membership.as_ref(),
-                            )
-                            .await
-                        }
-                        .await;
-                        match application {
-                            Ok((observed, links, moved)) => {
-                                hierarchy_moves = moved;
-                                applied_records = Some(
-                                    links
-                                        .iter()
-                                        .map(|link| {
-                                            (
-                                                link.entity_id().as_str().to_owned(),
-                                                link.record_id().as_str().to_owned(),
-                                            )
-                                        })
-                                        .collect::<Vec<_>>(),
-                                );
-                                tx.batch_execute("RELEASE SAVEPOINT proposal_application_effects")
+                                proposal_prepare::validate_frozen_targets(
+                                    registry, action, frozen, &targets,
+                                )?;
+                                let application_id = Uuid::new_v4();
+                                tx.batch_execute("SAVEPOINT proposal_application_effects")
                                     .await
                                     .map_err(map_database_error)?;
-                                result_count = u16::try_from(links.len())
-                                    .map_err(|_| MutationError::Unavailable)?;
-                                let application = PreparedApplication::new(
-                                    ApplicationId::new(application_id.to_string())
-                                        .map_err(workflow_error)?,
-                                    links,
-                                )
-                                .map_err(workflow_error)?;
-                                let applied_contract = workflow
-                                    .current_proposal()
-                                    .ok_or(MutationError::PreconditionFailed)?
-                                    .contract_fingerprint()
-                                    .clone();
-                                let workflow = workflow
-                                    .apply(
-                                        transition_context(&actor)?,
-                                        crate::proposal_workflow::SubmissionVersion::new(
-                                            input
-                                                .submission_version
-                                                .ok_or(MutationError::InvalidRequest)?,
+                                let application = async {
+                                    let current = self
+                                        .lock_frozen_scope(
+                                            tx,
+                                            registry,
+                                            action,
+                                            document,
+                                            input.authority,
+                                            frozen,
+                                            membership.as_ref(),
+                                            &targets,
                                         )
-                                        .map_err(workflow_error)?,
-                                        &ProposalDigest::new(
-                                            input
-                                                .effect_digest
-                                                .ok_or(MutationError::InvalidRequest)?,
-                                        )
-                                        .map_err(workflow_error)?,
-                                        &applied_contract,
-                                        review_evidence,
-                                        observed,
-                                        application,
-                                        input.reason.map(str::to_owned),
-                                    )
-                                    .map_err(workflow_error)?
-                                    .into_workflow();
-                                proposal_store::save(tx, &action.id, id, previous, &workflow)
-                                    .await?;
-                                proposal_store::retain_evidence(
-                                    tx,
-                                    application_id,
-                                    commit_evidence,
-                                )
-                                .await?;
-                                (workflow, "applied")
-                            }
-                            Err(error) => {
-                                tx.batch_execute(
-                                    "ROLLBACK TO SAVEPOINT proposal_application_effects;
-                                     RELEASE SAVEPOINT proposal_application_effects",
-                                )
-                                .await
-                                .map_err(map_database_error)?;
-                                // A manual Apply and the automatic worker block
-                                // the Proposal alike; Retry cannot cure it.
-                                if let Some(refusal) = ApplicationRefusal::for_error(&error) {
-                                    proposal_store::block_application_refusal(
+                                        .await?;
+                                    self.verify_frozen_guards(
                                         tx,
-                                        &action.id,
-                                        id,
-                                        previous,
-                                        refusal,
-                                        refusal
-                                            .party_error()
-                                            .map(|_| party_refusal_binding(&binding)),
+                                        registry,
+                                        action,
+                                        document,
+                                        input.authority,
+                                        frozen,
+                                        admission,
+                                        input.correlation.request_instant(),
                                     )
                                     .await?;
-                                    terminal_error = Some(error);
-                                    (workflow, "application-refused")
-                                } else {
-                                    return Err(error);
+                                    if let Some(error) = membership
+                                        .as_ref()
+                                        .and_then(|locks| locks.candidate_refusal.as_ref())
+                                    {
+                                        return Err(error.clone());
+                                    }
+                                    check_party_scope(
+                                        registry,
+                                        document.header.acting_for_party,
+                                        document.header.party_scope.as_ref(),
+                                        current.iter().map(|((kind, id), (_, data))| {
+                                            (kind.as_str(), *id, data)
+                                        }),
+                                        targets.iter().map(|target| {
+                                            (
+                                                target.entity_id.as_str(),
+                                                target.record_id,
+                                                &target.after,
+                                            )
+                                        }),
+                                    )?;
+                                    // A fresh provider result may expire while locks or guards
+                                    // are pending. Check before allocating and again at commit.
+                                    verify_current_approval(id, frozen, review_evidence)?;
+                                    self.apply_frozen_proposal(
+                                        tx,
+                                        registry,
+                                        document,
+                                        input.authority,
+                                        frozen,
+                                        &targets,
+                                        &binding,
+                                        application_id,
+                                        timer_staging.as_ref(),
+                                        membership.as_ref(),
+                                    )
+                                    .await
                                 }
-                            }
-                        }
+                                .await;
+                                match application {
+                                    Ok((observed, links, moved)) => {
+                                        hierarchy_moves = moved;
+                                        applied_records = Some(
+                                            links
+                                                .iter()
+                                                .map(|link| {
+                                                    (
+                                                        link.entity_id().as_str().to_owned(),
+                                                        link.record_id().as_str().to_owned(),
+                                                    )
+                                                })
+                                                .collect::<Vec<_>>(),
+                                        );
+                                        tx.batch_execute(
+                                            "RELEASE SAVEPOINT proposal_application_effects",
+                                        )
+                                        .await
+                                        .map_err(map_database_error)?;
+                                        result_count = u16::try_from(links.len())
+                                            .map_err(|_| MutationError::Unavailable)?;
+                                        let application = PreparedApplication::new(
+                                            ApplicationId::new(application_id.to_string())
+                                                .map_err(workflow_error)?,
+                                            links,
+                                        )
+                                        .map_err(workflow_error)?;
+                                        let applied_contract = workflow
+                                            .current_proposal()
+                                            .ok_or(MutationError::PreconditionFailed)?
+                                            .contract_fingerprint()
+                                            .clone();
+                                        let workflow = workflow
+                                            .apply(
+                                                transition_context(&actor)?,
+                                                crate::proposal_workflow::SubmissionVersion::new(
+                                                    input
+                                                        .submission_version
+                                                        .ok_or(MutationError::InvalidRequest)?,
+                                                )
+                                                .map_err(workflow_error)?,
+                                                &ProposalDigest::new(
+                                                    input
+                                                        .effect_digest
+                                                        .ok_or(MutationError::InvalidRequest)?,
+                                                )
+                                                .map_err(workflow_error)?,
+                                                &applied_contract,
+                                                review_evidence,
+                                                observed,
+                                                application,
+                                                input.reason.map(str::to_owned),
+                                            )
+                                            .map_err(workflow_error)?
+                                            .into_workflow();
+                                        proposal_store::save(
+                                            tx, &action.id, id, previous, &workflow,
+                                        )
+                                        .await?;
+                                        proposal_store::retain_evidence(
+                                            tx,
+                                            application_id,
+                                            commit_evidence,
+                                        )
+                                        .await?;
+                                        (workflow, "applied")
+                                    }
+                                    Err(error) => {
+                                        tx.batch_execute(
+                                            "ROLLBACK TO SAVEPOINT proposal_application_effects;
+                                     RELEASE SAVEPOINT proposal_application_effects",
+                                        )
+                                        .await
+                                        .map_err(map_database_error)?;
+                                        // A manual Apply and the automatic worker block
+                                        // the Proposal alike; Retry cannot cure it.
+                                        if let Some(refusal) = ApplicationRefusal::for_error(&error)
+                                        {
+                                            proposal_store::block_application_refusal(
+                                                tx,
+                                                &action.id,
+                                                id,
+                                                previous,
+                                                refusal,
+                                                refusal
+                                                    .party_error()
+                                                    .map(|_| party_refusal_binding(&binding)),
+                                            )
+                                            .await?;
+                                            terminal_error = Some(error);
+                                            (workflow, "application-refused")
+                                        } else {
+                                            return Err(error);
+                                        }
+                                    }
+                                }
+                            };
+                            Ok::<_, MutationError>(applied)
+                        };
+                        Box::pin(apply).await?
                     }
                     _ => return Err(MutationError::InvalidRequest),
                 };
