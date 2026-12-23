@@ -1,0 +1,90 @@
+apiVersion: id.registrystack.org/formats/coordinator/service/v1
+kind: CoordinatorService
+types:
+  event-application:
+    title: Event application
+    type: object
+    additionalProperties: false
+    required: [application, version, contentDigest, event, place, date]
+    properties:
+      application: {title: Application reference, type: string, minLength: 1, maxLength: 64}
+      version: {title: Submitted version, type: string, minLength: 1, maxLength: 64}
+      contentDigest:
+        title: Content fingerprint
+        type: string
+        pattern: '^sha256:[0-9a-f]{64}$'
+      event: {title: Event, type: string, minLength: 1, maxLength: 128}
+      place: {title: Place, type: string, minLength: 1, maxLength: 128}
+      date: {title: Date, type: string, minLength: 1, maxLength: 64}
+starts:
+  submitted:
+    label: Application submitted
+    source: events
+    eventType: event-application-submitted-v1
+    dataSchema: urn:example:events:application-submitted:v1
+    event:
+      type: object
+      required: [subject, data]
+      properties:
+        subject:
+          type: object
+          required: [recordReference]
+          properties:
+            recordReference: {title: Application reference, type: string, minLength: 1, maxLength: 64}
+        data:
+          type: object
+          required: [version, contentDigest, event, place, date]
+          properties:
+            version: {title: Submitted version, type: string, minLength: 1, maxLength: 64}
+            contentDigest:
+              title: Content fingerprint
+              type: string
+              pattern: '^sha256:[0-9a-f]{64}$'
+            event: {title: Event, type: string, minLength: 1, maxLength: 128}
+            place: {title: Place, type: string, minLength: 1, maxLength: 128}
+            date: {title: Date, type: string, minLength: 1, maxLength: 64}
+    input:
+      type: fields
+      fields:
+        application: {type: input, path: /subject/recordReference}
+        version: {type: input, path: /data/version}
+        contentDigest: {type: input, path: /data/contentDigest}
+        event: {type: input, path: /data/event}
+        place: {type: input, path: /data/place}
+        date: {type: input, path: /data/date}
+    produces: event-application
+    subject:
+      source: events
+      type: event-application
+      id: application
+      version: version
+      reference: application
+operations:
+  request-decision:
+    uses: casework.submit-review-request/v1
+    connection: casework
+offers:
+  decision:
+    label: Decide on the event
+    kind: ask-for-decision
+    operation: request-decision
+    inputs: {application: event-application}
+    review:
+      text: Should this event be permitted?
+      show:
+        event: {slot: application, field: event}
+        place: {slot: application, field: place}
+        date: {slot: application, field: date}
+      reference: {slot: application, field: application}
+      subject:
+        source: events
+        type: event-application
+        idFrom: {slot: application, field: application}
+        versionFrom: {slot: application, field: version}
+        digestFrom: {slot: application, field: contentDigest}
+      decisions:
+        approved: {label: Event permitted}
+        rejected: {label: Event refused}
+      offices:
+        permits:
+          policy: {id: event-decision, version: "1", digest: sha256:6f69cd555304acb8c59a59c21e9f17d930dc8f5436b19e49b393afb6437e9178}

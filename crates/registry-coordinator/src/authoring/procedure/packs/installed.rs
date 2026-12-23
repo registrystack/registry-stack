@@ -2,9 +2,11 @@
 //! Only the selected local aliases participate. A digest identifies reviewed
 //! bytes. It does not establish a publisher's identity or grant any authority.
 mod lock;
+mod offices;
 use super::{valid_version, BTreeMap, CoordinatorError, Digest, LocalId, Path, Release, Result};
 use crate::authoring::planner::{CoordinatorService, SERVICE_VERSION};
 pub(crate) use lock::lock;
+use offices::{OfficeFact, Questions};
 use registry_platform_yaml::{
     local_id_collision_diagnostics, AuthoredId, Decoded, Document, ExternalId, Report, Severity,
 };
@@ -46,6 +48,15 @@ struct CoordinatorDependencies {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub(in crate::authoring) struct Office {
     pub label: super::DisplayText,
+    /// Logical Casework connection that reaches this office with an owner's question.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection: Option<LocalId>,
+    /// Everything that an owner's question may show this office, in this order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub facts: Vec<OfficeFact>,
+    /// Lets an owner ask this office questions of their own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub questions: Option<Questions>,
     /// Optional local address and approved template for pending decisions.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reminder: Option<OfficeReminder>,
@@ -98,6 +109,12 @@ impl Installation {
                 let mut entry = serde_json::json!({"id":id,"label":office.label});
                 if office.reminder.is_some() {
                     entry["reminderAvailable"] = true.into();
+                }
+                if !office.facts.is_empty() {
+                    entry["facts"] = serde_json::json!(office.facts);
+                }
+                if let Some(questions) = &office.questions {
+                    entry["questions"] = serde_json::json!(questions);
                 }
                 entry
             })
@@ -283,6 +300,7 @@ pub(in crate::authoring) fn installed_services(
             ));
         }
     }
+    offices::check(document, &work_lists)?;
     let mut installation = Installation {
         services: BTreeMap::new(),
         activities: BTreeMap::new(),

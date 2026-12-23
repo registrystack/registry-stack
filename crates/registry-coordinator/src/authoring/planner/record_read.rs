@@ -86,6 +86,10 @@ pub(super) struct RecordRead {
     /// changes-requested decision on this record read.
     #[serde(default)]
     pub revision: Option<RevisionEvidence>,
+    /// What the review service calls this record, for questions that an owner
+    /// writes. The identifier and the version are those of the read.
+    #[serde(default)]
+    pub subject: Option<super::identity::Identity>,
 }
 
 fn refused(message: &'static str, action: &'static str, field: &str) -> CoordinatorError {
@@ -265,6 +269,7 @@ impl CoordinatorService {
                 }
             }
         }
+        self.check_read_identity(read)?;
         Ok(vec![NEXT_EXIT.to_owned()])
     }
 }

@@ -474,6 +474,36 @@ fn a_service_must_describe_the_whole_record_it_supplies() {
 // The step that uses a record checks its facts. Until there is one, the owner
 // can keep the draft but not rehearse or share it.
 #[test]
+fn a_read_names_the_very_record_and_revision_it_returned() {
+    let subject = json!({"source":"permits","type":"permit-application","reference":"location"});
+    for (member, field, accepted) in [
+        ("id", None, true),
+        ("id", Some("application"), true),
+        ("version", Some("version"), true),
+        ("id", Some("location"), false),
+        ("version", Some("activity"), false),
+        ("reference", Some("caretaker"), false),
+    ] {
+        let temp = registered();
+        vary(temp.path(), |service| {
+            let record = &mut service["offers"]["application"]["record"];
+            record["subject"] = subject.clone();
+            if let Some(field) = field {
+                record["subject"][member] = json!(field);
+            }
+        });
+        let report = run(temp.path(), "author", &["--draft"], accepted);
+        if !accepted {
+            assert_eq!(
+                report["diagnostics"][0]["path"],
+                format!("/offers/application/record/subject/{member}"),
+                "{report}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_record_that_nothing_uses_stays_a_draft() {
     let temp = registered();
     let root = temp.path();
