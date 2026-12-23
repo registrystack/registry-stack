@@ -286,6 +286,14 @@ impl Admin {
             self.tls_rejected = true;
             return;
         };
+        assert_eq!(
+            tls.get_ref()
+                .1
+                .negotiated_key_exchange_group()
+                .unwrap()
+                .name(),
+            registry_platform_crypto::tls::PREFERRED_KEY_EXCHANGE_GROUP
+        );
         self.requests += 1;
         let mut io = BufReader::new(tls);
         let mut request = String::new();
