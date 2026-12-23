@@ -6,6 +6,7 @@ use super::{
     cautions, late_steps, observations, officer_decision as permits, owner_question,
     repeated_checks as copies, *,
 };
+use registry_platform_config::sha256_uri;
 use std::collections::BTreeSet;
 
 /// The version of the tool changes with each release and the reports do not.
@@ -144,6 +145,40 @@ fn a_draft_with_a_warning() {
     let open = open.filter(|case| !covered(case)).collect::<Vec<_>>();
     assert_eq!(open.len(), 1);
     assert_eq!(open[0]["result"], "pending-at-limit");
+}
+
+// Test 39. These are the files that the tool wrote before an owner could ask an
+// office, so a change here makes every saved procedure of a service stale.
+#[test]
+fn a_draft_with_activities_of_services_only_is_written_as_before() {
+    let mut findings = assigned();
+    findings["endings"].as_array_mut().unwrap().remove(2);
+    for (temp, edit, digest) in [
+        (
+            permits::installation(),
+            permits::journey(),
+            "sha256:1b1b172dfb65a97c114993e9f7342b4bf3884f477fb2ab4f7c08b95f64134f68",
+        ),
+        (
+            copies::installation(),
+            copies::journey(),
+            "sha256:cef3024eaad7740da0f3c6f4d16890cb8f99cc1fa139c039c1d783f58ab9be76",
+        ),
+        (
+            observations::district(),
+            findings,
+            "sha256:d596d25a8eec3acb5493e133f1bdb655734df4d480b567e9e4deeb4226492f45",
+        ),
+    ] {
+        let root = temp.path();
+        let planned = plan(root, &edit, true);
+        let written = planned["files"].to_string();
+        assert_eq!(sha256_uri(written.as_bytes()), digest);
+        save(root, &planned);
+        let opened = run(root, "author", &["--draft"], true);
+        assert_eq!(opened["choices"], planned["choices"]);
+        assert_eq!(opened["files"], planned["files"]);
+    }
 }
 
 /// An owner's question that stays open after the notice, and then a decision.
