@@ -683,7 +683,8 @@ warnings:
   - breg
   - coordinator
   detail: blockedReason names every block of an open Proposal and later releases can add codes. Earlier
-    clients and an earlier Coordinator refuse every reason except package-changed.
+    clients and an earlier Coordinator refuse every reason except package-changed. Earlier clients also
+    refuse that one when its recovery is cancel.
   action: Upgrade BReg clients together with BReg, and Coordinator in the order of the upgrade guide.
     Treat an unknown reason as blocked, never as a decision.
   notes: Base Registry Engine API and clients
