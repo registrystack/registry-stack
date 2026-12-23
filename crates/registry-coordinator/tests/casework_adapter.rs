@@ -355,6 +355,104 @@ async fn review_refusals_are_value_free_and_ambiguous_submissions_are_held() {
     }
 }
 
+/// A question that the procedure's owner wrote names its piece of work.
+fn own_question() -> CallRequest {
+    let mut request = submit("review-key");
+    request.input["policy"] = json!({"id":"public-places-answer"});
+    request.input["work"] = json!({"procedure":"small-event","step":"work-2","round":1});
+    request
+}
+
+fn refused_at(answer: ResponseTemplate, path: &str) -> ResponseTemplate {
+    answer
+        .insert_header("registry-review-validation-path", path)
+        .insert_header("registry-review-validation-reason", "schema-mismatch")
+}
+
+#[tokio::test]
+async fn a_refused_question_of_the_owner_names_what_a_person_has_to_put_right() {
+    let unprocessable = || {
+        problem(
+            422,
+            "request.unprocessable",
+            "Request could not be processed",
+            "The request body does not match the Casework contract.",
+        )
+    };
+    let invalid = || {
+        problem(
+            400,
+            "request.invalid",
+            "Invalid request",
+            "The request is invalid.",
+        )
+    };
+    let forbidden = || {
+        problem(
+            403,
+            "operation.not-authorized",
+            "Operation not authorized",
+            CANARY,
+        )
+    };
+    let conflict = || {
+        problem(
+            409,
+            "review.submission-conflict",
+            "Review submission conflict",
+            CANARY,
+        )
+    };
+    let cases = [
+        (
+            refused_at(unprocessable(), "$.work"),
+            "casework-too-old",
+            None,
+        ),
+        // Only exactly this member says that Casework is too old.
+        (
+            refused_at(unprocessable(), "$.work.round"),
+            "product-refused",
+            None,
+        ),
+        (
+            refused_at(unprocessable(), "$.title"),
+            "product-refused",
+            None,
+        ),
+        (unprocessable(), "product-refused", None),
+        (
+            refused_at(invalid(), "$.resultConstraints.result"),
+            "office-policy-changed",
+            Some("product-refused"),
+        ),
+        (
+            forbidden(),
+            "office-policy-changed",
+            Some("product-forbidden"),
+        ),
+        (conflict(), "question-changed", Some("product-refused")),
+    ];
+    for (answer, own, other) in cases {
+        for (request, expected) in [
+            (own_question(), Some(own)),
+            // A request without `work` keeps its outcome.
+            (submit("review-key"), other),
+        ] {
+            let Some(expected) = expected else { continue };
+            let fixture = fixture().await;
+            Mock::given(method("POST"))
+                .and(path("/v1/review-requests"))
+                .respond_with(answer.clone())
+                .expect(1)
+                .mount(&fixture.casework)
+                .await;
+            let outcome = fixture.adapters.call(&request).await;
+            assert_eq!(describe(&outcome), format!("refused {expected}"));
+        }
+    }
+}
+
 #[tokio::test]
 async fn only_an_unclear_reply_to_a_withdrawal_may_be_sent_again() {
     let mut other_request = result("approved");

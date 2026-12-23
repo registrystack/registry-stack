@@ -17,6 +17,7 @@ use serde_json::Value;
 
 use crate::{
     adapters::{refused, retryable, token_failure, valid_key},
+    own_work::{CASEWORK_TOO_OLD, OFFICE_POLICY_CHANGED, QUESTION_CHANGED},
     protocol::{CallOutcome, CallRequest, CompletionObservation, Operation},
 };
 
@@ -161,7 +162,10 @@ impl CaseworkConnection {
                     .await
                 {
                     Ok(answer) => success(answer.value),
-                    Err(error) => failure(error),
+                    Err(error) => match own_work_refusal(&input, &error) {
+                        Some(reason) => refused(reason),
+                        None => failure(error),
+                    },
                 }
             }
             Operation::CancelReviewRequest => {
@@ -269,6 +273,40 @@ fn unclear(code: &str) -> CallOutcome {
     CallOutcome::UncertainRetryable {
         code: code.to_owned(),
         retry_after: None,
+    }
+}
+
+/// Why Casework refused a question that the procedure's owner wrote. A person
+/// can remove each of these reasons, so the run is held for them. A request
+/// without `work` keeps the outcome of [`failure`].
+fn own_work_refusal(
+    request: &ReviewCreateRequest,
+    error: &CaseworkClientError,
+) -> Option<&'static str> {
+    request.work.as_ref()?;
+    let CaseworkClientError::Problem {
+        code, validation, ..
+    } = error
+    else {
+        return None;
+    };
+    match code {
+        // A Casework from before `work` refuses exactly this member.
+        CaseworkProblemCode::RequestUnprocessable
+            if validation
+                .as_ref()
+                .is_some_and(|refused| refused.path == "$.work") =>
+        {
+            Some(CASEWORK_TOO_OLD)
+        }
+        CaseworkProblemCode::ReviewSubmissionConflict => Some(QUESTION_CHANGED),
+        // The request fits the contract, so what it refuses is a value or the
+        // policy itself. A policy that was removed or taken from this producer
+        // is refused as an operation it may not perform.
+        CaseworkProblemCode::RequestInvalid
+        | CaseworkProblemCode::OperationNotAuthorized
+        | CaseworkProblemCode::ReviewPolicyMismatch => Some(OFFICE_POLICY_CHANGED),
+        _ => None,
     }
 }
 

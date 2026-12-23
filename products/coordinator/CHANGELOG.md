@@ -115,6 +115,14 @@
   code that starts from `RunListQuery::new` still compiles. `RunStatus`,
   `RecoveryStatus` and `RunInspection` gain public fields, so a test double that
   builds one itself must set them.
+- A `casework.submit-review-request/v1` operation accepts `ownWork: true` for a
+  question that the owner of the procedure wrote. Coordinator then names the
+  procedure and step in `work` and computes the subject digest over the subject,
+  the title and the submitted values. A request that sets either itself is
+  refused. Two such steps may ask under one general policy about one version of
+  a record. A run holds with `office-policy-changed`, `question-changed` or
+  `casework-too-old` when a person has to act first, and `retry-same` then sends
+  the same request. Operations without the mark keep their revision.
 - HTTP run inspection reports the caller's workflow permission as
   `recovery.retryAuthorized` separately from the run's `recovery.retryAllowed`.
   To confirm the inspected job, send its `step` and `generation` together in

@@ -2381,6 +2381,13 @@ async fn a_held_open_review_is_handed_over_only_once_the_run_deadline_passes() {
 }
 
 impl Harness {
+    /// Name the office that gets a case that reaches its limit.
+    fn handed_over_at_the_limit(self) -> Self {
+        self.edited(|flow| {
+            flow["deadlineFollowUp"] = json!({"office":LIMIT_OFFICE,"work":"Check the case and any earlier effects","resolution":"recorded-reference"});
+        })
+    }
+
     /// Use this harness's workflow with `edit` applied to its snapshot.
     fn edited(mut self, edit: impl FnOnce(&mut Value)) -> Self {
         let mut snapshot: Value =
@@ -2435,9 +2442,7 @@ const LIMIT_OFFICE: &str = "permits";
 
 /// A review whose timeout has no route, with an office for the run limit.
 async fn unrouted_wait() -> Harness {
-    harness(false).await.edited(|flow| {
-        flow["deadlineFollowUp"] = json!({"office":LIMIT_OFFICE,"work":"Check the case and any earlier effects","resolution":"recorded-reference"});
-    })
+    harness(false).await.handed_over_at_the_limit()
 }
 
 #[tokio::test]
@@ -2622,6 +2627,152 @@ impl Harness {
         assert_eq!(self.office(run).await, None, "{case}");
         assert!(self.permits_list().await.is_empty(), "{case}");
     }
+}
+
+/// The review of this fixture as a question that the procedure's owner wrote.
+async fn own_question() -> Harness {
+    let mut h = harness(false).await;
+    let mut authored = registry_platform_yaml::Reader::new("workflow.yaml")
+        .scan(workflow_with_cancel(false, false, false).as_bytes())
+        .unwrap()
+        .unwrap()
+        .to_json_value();
+    authored["operations"]["submit-review-request"]["ownWork"] = json!(true);
+    let transforms = authored["transforms"].as_object_mut().unwrap();
+    transforms.remove("review-request").unwrap();
+    authored["workflow"]["steps"]["submit-review"]["input"] = json!({"type":"fields","fields":{
+        "policy":{"type":"literal","value":{"id":"public-places-answer"}},
+        "subject":{"type":"fields","fields":{
+            "source":{"type":"literal","value":"applications"},
+            "type":{"type":"literal","value":"application"},
+            "id":{"type":"input","path":"/applicationId"},
+            "version":{"type":"input","path":"/applicationVersion"}}},
+        "requesterReference":{"type":"input","path":"/applicationId"},
+        "title":{"type":"literal","value":"Is the place free on this day?"},
+        "context":{"type":"literal","value":{"mode":"submitted","snapshot":{}}}
+    }});
+    std::fs::write(
+        h._project.path().join("workflow.yaml"),
+        authored.to_string(),
+    )
+    .unwrap();
+    h.definition = Definition::load(h._project.path()).unwrap();
+    // A drawn question always has a limit that a late answer cannot pass.
+    h.handed_over_at_the_limit().edited(|flow| {
+        flow["steps"]["await-review"]["onTimeout"] = json!("overdue");
+        flow["steps"]["overdue"] = json!({"type":"finish","outcome":"overdue"});
+        flow["outcomes"]["overdue"] = json!({"type":"null"});
+        flow["completionCutoffs"] = json!(["await-review"]);
+    })
+}
+
+#[tokio::test]
+async fn a_refused_question_of_the_owner_is_repeated_as_it_was_or_cancelled() {
+    for code in [
+        "office-policy-changed",
+        "question-changed",
+        "casework-too-old",
+    ] {
+        for lost_reply in [false, true] {
+            let case = format!("{code}, lost reply: {lost_reply}");
+            let refused = || CallOutcome::Refused { code: code.into() };
+            let mut answers = vec![refused(), refused()];
+            if lost_reply {
+                answers.insert(
+                    0,
+                    CallOutcome::Uncertain {
+                        code: "transport-uncertain".into(),
+                    },
+                );
+            }
+            let h = own_question().await;
+            let fake = Fake::with_submit(answers, vec![], None);
+            let worker = Worker::new(h.store.clone(), fake.clone());
+            let run = h.admit().await;
+            h.drain(&worker).await;
+            if lost_reply {
+                h.store.retry_same(run, "binding-a").await.unwrap();
+                h.drain(&worker).await;
+            }
+            assert_eq!(
+                status(&h, run).await,
+                ("attention".into(), None, Some(code.into())),
+                "{case}"
+            );
+            // A refusal says nothing about an earlier attempt without a reply.
+            let held = h.store.inspect(run, "binding-a").await.unwrap();
+            assert_eq!(held.run.uncertain, lost_reply, "{case}");
+            assert!(held.recovery.retry_allowed, "{case}");
+
+            // Held again, then accepted: the same request and the same key.
+            h.store.retry_same(run, "binding-a").await.unwrap();
+            h.drain(&worker).await;
+            assert_eq!(status(&h, run).await.0, "attention", "{case}");
+            h.store.retry_same(run, "binding-a").await.unwrap();
+            h.drain(&worker).await;
+            assert_eq!(status(&h, run).await.0, "running", "{case}");
+            let sent = fake.requests();
+            assert_eq!(sent.len(), 3 + usize::from(lost_reply), "{case}");
+            assert!(sent[0].idempotency_key.is_some());
+            for request in &sent {
+                assert_eq!(request.input, sent[0].input, "{case}");
+                assert_eq!(request.idempotency_key, sent[0].idempotency_key, "{case}");
+            }
+            assert_eq!(
+                sent[0].input["work"],
+                json!({"procedure":"reviewed-notice","step":"submit-review","round":1})
+            );
+        }
+
+        // A person can end the case instead, and the open duty stays.
+        let h = own_question().await;
+        let refused = CallOutcome::Refused { code: code.into() };
+        let worker = Worker::new(
+            h.store.clone(),
+            Fake::with_submit(vec![refused], vec![], None),
+        );
+        let run = h.admit().await;
+        h.drain(&worker).await;
+        assert_eq!(cancel_open_review(&h, run).await.unwrap(), "cancelled");
+        h.assert_cancelled_with_one_duty(run, "cancelled", code)
+            .await;
+    }
+}
+
+#[tokio::test]
+async fn an_answer_that_this_version_does_not_know_holds_the_case_until_it_is_cancelled() {
+    let h = own_question().await.edited(|flow| {
+        let cases = flow["steps"]["decide"]["cases"].as_object_mut().unwrap();
+        let next = cases.remove("rejected").unwrap();
+        cases["changes-requested"] = next;
+    });
+    let read = CompletionObservation::Settled(result("rejected"));
+    let fake = Fake::new(vec![read]);
+    let worker = Worker::new(h.store.clone(), fake.clone());
+    let run = h.admit().await;
+    h.drain(&worker).await;
+    assert_eq!(
+        status(&h, run).await,
+        (
+            "attention".into(),
+            None,
+            Some("office-policy-changed".into())
+        )
+    );
+    let held = h.store.inspect(run, "binding-a").await.unwrap();
+    assert_eq!(held.run.step, "decide");
+    assert!(!held.run.uncertain);
+    // The answer is saved, so a repeat is neither offered nor taken.
+    assert!(!held.recovery.retry_allowed);
+    let refused = h.store.retry_same(run, "binding-a").await.unwrap_err();
+    assert!(refused.to_string().contains("the office's answer is saved"));
+    h.drain(&worker).await;
+    assert_eq!(status(&h, run).await.0, "attention");
+    assert_eq!(fake.requests().len(), 1);
+
+    assert_eq!(cancel_open_review(&h, run).await.unwrap(), "cancelled");
+    h.assert_cancelled_with_one_duty(run, "cancelled", "unknown answer")
+        .await;
 }
 
 #[tokio::test]

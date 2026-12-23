@@ -194,6 +194,12 @@ struct AuthoredOperation {
     /// credential, and the workflow supplies neither.
     #[serde(default)]
     service_function: Option<LocalId>,
+    /// Marks a question that the owner of this procedure wrote, on
+    /// `casework.submit-review-request/v1` only. The engine then sends the
+    /// procedure and step it is for and the digest of its subject. The request
+    /// names neither.
+    #[serde(default)]
+    own_work: bool,
     /// An optional typed response specialization for the bounded external GET
     /// or external command Operation, or the service function Operation.
     #[serde(default)]
@@ -1669,6 +1675,12 @@ fn compile(
             }
             _ => {}
         }
+        if operation.own_work && uses != Operation::SubmitReviewRequest {
+            return Err(schema_error(
+                format!("/operations/{id}/ownWork"),
+                "only casework.submit-review-request/v1 accepts ownWork",
+            ));
+        }
         if operation.response_schema.is_some()
             && !matches!(
                 uses,
@@ -1759,6 +1771,7 @@ fn compile(
                 response: None,
                 evidence: operation.evidence,
                 service_function: operation.service_function.map(LocalId::into_string),
+                own_work: operation.own_work,
                 action: contract.action,
                 label: operation.label,
                 description: operation.description,
@@ -1783,7 +1796,7 @@ fn compile(
             .map(|schema| resolver.resolve(schema, &format!("/operations/{id}/refusal")))
             .transpose()?;
     }
-    let base = operations.clone();
+    let base = authored_operations(&operations)?;
     // Interpretation Transforms can see only resolved base Operation schemas
     // and host-owned completions. Downstream Transforms resolve after bounded
     // completion bindings, so ordinary mappings can consume their typed output.
@@ -1890,9 +1903,10 @@ fn compile(
             );
         }
     }
+    let authored = authored_operations(&operations)?;
     let resolver = Schemas {
         types: &raw_types,
-        operations: &operations,
+        operations: &authored,
         completions: true,
     };
     for (id, function) in downstream {
@@ -2483,6 +2497,21 @@ fn reference_sites(document: &Document) -> BTreeMap<String, definition::SourceRe
 fn schema_error(field: String, message: &str) -> CoordinatorError {
     CoordinatorError::new("definition.schema-reference", message).at("workflow.yaml", field)
         .suggest("Use one declared whole-schema reference, or write one valid inline JSON Schema without reference markers.")
+}
+
+/// The Operations as Transforms see them. A Transform that builds a question
+/// of the owner declares what the author writes, not what the engine sends.
+fn authored_operations(
+    operations: &BTreeMap<String, ResolvedOperation>,
+) -> Result<BTreeMap<String, ResolvedOperation>> {
+    let mut authored = operations.clone();
+    for (id, operation) in &mut authored {
+        if operation.own_work {
+            operation.input = crate::own_work::authored_input(&operation.input)
+                .map_err(|error| error.at("workflow.yaml", format!("/operations/{id}/ownWork")))?;
+        }
+    }
+    Ok(authored)
 }
 
 struct Schemas<'a> {

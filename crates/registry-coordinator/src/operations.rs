@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     definition::MANDATE_NOT_HELD,
+    own_work::{CASEWORK_TOO_OLD, OFFICE_POLICY_CHANGED, QUESTION_CHANGED},
     protocol::{Operation, RecoverySemantics},
 };
 
@@ -439,6 +440,9 @@ pub fn failure_code(code: &str) -> Option<&'static str> {
         "decision-uncertain" => Some("decision-uncertain"),
         "decision-refused" => Some("decision-refused"),
         "in-force-ambiguous" => Some("in-force-ambiguous"),
+        OFFICE_POLICY_CHANGED => Some(OFFICE_POLICY_CHANGED),
+        QUESTION_CHANGED => Some(QUESTION_CHANGED),
+        CASEWORK_TOO_OLD => Some(CASEWORK_TOO_OLD),
         MANDATE_NOT_HELD => Some(MANDATE_NOT_HELD),
         "proposal-unreadable" => Some("proposal-unreadable"),
         "proposal-handoff-refused" => Some("proposal-handoff-refused"),
