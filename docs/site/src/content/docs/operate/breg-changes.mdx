@@ -293,7 +293,8 @@ An administrator may own a view, materialized view, function or rule in another 
 them. If the activation drops something it depends on, `plan` and `apply` refuse with
 `apply.database.dependent-objects` before the registry enters maintenance, and name it.
 Save its definition, drop it, apply, then create it again. BReg never drops it and never uses
-`CASCADE`.
+`CASCADE`. When you repeat an apply that already began maintenance, this refusal changes nothing
+either, and the registry stays in maintenance until an apply succeeds.
 
 {/* Evidence: crates/registry-breg/src/postgres/dropped_dependents.rs, OUTSIDE_DEPENDENTS_SQL;
     crates/registry-breg/src/migration.rs, refuse_outside_dependents;

@@ -9423,7 +9423,7 @@ fn lifecycle_failure(command: &'static str, error: ApplyLifecycleError) -> Failu
                         "apply.database.dependent-objects",
                         "database",
                         &format!(
-                            "{error}. Nothing was changed. BReg never drops them. Save their definitions, drop them yourself, run the same command again, and create them again after the apply"
+                            "{error}. Nothing was changed by this command. If an earlier apply left the registry in maintenance, it stays there until an apply succeeds. BReg never drops them. Save their definitions, drop them yourself, run the same command again, and create them again after the apply"
                         ),
                     ),
                     DiagnosticArtifact::DatabaseMigration,
@@ -23464,7 +23464,7 @@ fn apply_names_each_refusal_before_maintenance() {
             "database",
             DiagnosticArtifact::DatabaseMigration,
             SuggestedAction::VerifyMigrationAuthority,
-            "this activation drops: view reporting.assets and 2 more. Nothing was changed. BReg never drops them.",
+            "this activation drops: view reporting.assets and 2 more. Nothing was changed by this command. If an earlier apply left the registry in maintenance, it stays there until an apply succeeds. BReg never drops them.",
         ),
         (
             MigrationError::CatalogRefused(
