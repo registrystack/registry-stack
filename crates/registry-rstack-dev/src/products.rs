@@ -1354,9 +1354,9 @@ impl<'a> ProductRunner<'a> {
         let mut breg_package = None;
         // A BReg that feeds the run's Coordinator starts right before it, once
         // every slower product is up. It resumes kept deliveries as it starts,
-        // and each has only a few attempts, which last longer than a product
-        // has to become ready. It starts first because Coordinator resumes
-        // kept workflows, whose calls BReg must answer.
+        // and waits longer after each failed attempt, so an earlier start would
+        // only delay them. It starts first because Coordinator resumes kept
+        // workflows, whose calls BReg must answer.
         let feeds_coordinator = self
             .breg_event_triggers
             .as_ref()

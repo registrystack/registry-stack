@@ -83,10 +83,10 @@ profile must grant review status. The response shows the handoff and result
 status and, after acceptance, the provider's request ID. Review context and
 initiator details stay private.
 
-Upgrade Casework before or with the producers that submit reviews to it. From
-v0.61.0, BReg says when each application was first submitted, which inputs a
-resubmission changed, and which submission it compared them with. An earlier
-Casework refuses every such request. BReg keeps the review and sends it again
+Upgrade Casework before the producers that submit reviews to it, and start it
+while BReg is stopped. From v0.61.0, BReg says when each application was first
+submitted, which inputs a resubmission changed, and which submission it
+compared them with. An earlier Casework refuses every such request. BReg keeps the review and sends it again
 until the deadline that [`recoveryDays`](../../../configure/breg-actions/#review-authorities-declared-twice)
 sets, so Casework accepts it once it is upgraded and nobody has to submit again.
 If the deadline has passed, an operator
@@ -270,6 +270,8 @@ Then use the v0.61.0 tools for each service you run.
 1. [Check the active seal](#upgrade-a-retained-breg-database) and run `bregctl check PROJECT`.
    Rewrite each condition it refuses in the [predicate grammar](../../../reference/breg-configuration/#unified-predicates).
    Keep the active package unchanged. `bregctl` reads the old conditions in it.
+   Change hooks in a package of their own, before or after this upgrade. If a timer causes the events of a hook you change, the plan of this upgrade shows the hook, but not the timer.
+   The plan does not list a Record hook whose local script changed only in content. This holds for every release. Compare the script files of the two package directories before `apply`.
    Give consent-gated and ungated readers of the same Record type separate clients.
    Match the membership boundaries on Proposal Start and owner grants.
    Check access to party validity fields and to every target of another person's attachment.
@@ -293,8 +295,9 @@ Then use the v0.61.0 tools for each service you run.
    [test on it](../../breg-changes/#test-and-package-the-successor).
    Package with that receipt and the same `--baseline-package`.
    Only pass `--reviewed-migrations` to `test` and `package` if you have a reviewed migration. Use the same directory for both.
-   Time the `index-added` changes on the restored copy. This activation builds every added index while it stops reads and writes across the registry.
-   BReg v0.61.0 can build indexes before activation, but only in a database that already ran a v0.61.0 activation. `bregctl plan` lists each index as `in activation` for this upgrade.
+   Time the `index-added` changes and the whole activation on the restored copy. This activation builds every added index while it stops reads and writes across the registry.
+   BReg v0.61.0 can build indexes before activation, but only in a database that already ran a v0.61.0 activation. `bregctl plan` lists each index as `in activation` for this upgrade, also the one it adds for waiting events.
+   The activation also reads the two event delivery tables to raise their attempt limits, for some packages twice. The plan does not list this.
    Raise `operationalTimeouts.migrationStatementMilliseconds` above the longest statement if 60 seconds is too short.
 
 ### Create the policy roles
@@ -402,6 +405,40 @@ Skip this step if you don't run Coordinator. Otherwise do it before you stop v0.
 
 ### Stop services and activate the successor
 
+:::caution[A reviewed migration can leave no way back to v0.60.x]
+This applies if the `plan kind` in `bregctl plan` is `reviewed`, as it is for every registry with statistics.
+`apply` then commits each new table, column or index in a step of its own, and at the latest drops the read views in one.
+If it stops after it has committed its first step, v0.60.x cannot start again and `bregctl migration reconcile` answers `unresolvable`.
+Only two ways remain, in this order:
+
+1. Correct the cause and run the same `apply` again. You can then correct data only with SQL.
+2. Restore the backup.
+
+:::
+
+If this applies to you, prepare for it while BReg v0.60.x still runs:
+
+- Run the whole upgrade once on a [restored copy](../back-up-and-restore/#run-a-disaster-recovery-drill) of the real data, including `apply`.
+  Neither `bregctl plan` nor `bregctl test` finds data that breaks a new constraint. `plan` does not check the rows against it, and `test` works on an empty database.
+- For each unique constraint the package adds, look for double values. Find the names of the table and columns in the successor package:
+
+  ```sh test-skip="needs the reader's successor package"
+  jq '.entities["<record type>"] | {table, fields}' SUCCESSOR_PACKAGE/inventories/physical-names.json
+  ```
+
+  Run the query as a PostgreSQL superuser or a role with `BYPASSRLS`. The first line makes any other login fail. Without it, the migration login sees no rows and reports no error:
+
+  ```sql
+  SET row_security = off;
+  SELECT <column>, count(*) FROM registry_data.<table>
+   WHERE num_nulls(<column>) = 0
+   GROUP BY <column> HAVING count(*) > 1;
+  ```
+
+  Name every column of the constraint in all three places. For a constraint with `activeOnly`, add `AND record_lifecycle = 'active'`. Without it, tombstoned Records count too. For a constraint with `when`, add that condition.
+- Correct the data through the API now. After a failed `apply` only SQL is left. It needs the same login and bypasses the Record history and the audit.
+- End long reports and other long queries on the database before `apply`, and take a fresh backup after the last write.
+
 [Pause callers and drain services](#upgrade-in-this-order).
 While BReg v0.60.x still runs, check that no submitted Proposal is left. Use the v0.60.x `bregctl` and the active runtime file:
 
@@ -414,7 +451,8 @@ If `nextCursor` is not null, repeat the command with `--after-cursor` and that v
 Apply or cancel each Proposal you find, then run the check again.
 Do not rely on `GET /v1/proposals`, which shows only what its caller may read.
 If a `url` hook [answers with a change](../../breg-webhooks/#settle-local-hooks-before-go-live), also wait until `bregctl hook list` shows none of its events.
-BReg refuses an answer that arrives after the activation (`hook.proposal.package-unavailable`).
+If its receiver is down, repair it and replay its dead letters now. You can leave a dead letter that you no longer need.
+BReg refuses an answer that arrives after the activation (`hook.proposal.package-unavailable`), also after a replay, and somebody must then make that change again.
 Such an answer writes to the database, so refresh your backups after the last one and when no submitted Proposal is left.
 
 Stop the old Session process. The first v0.61.0 start signs everyone out and ends pending sign-ins.
@@ -435,24 +473,32 @@ If a client or test expects 400 `request.invalid` when a direct write needs a Pr
 
 1. Check that the live server has the [policy roles](#create-the-policy-roles). Stop every v0.60.x `breg` and start none again.
    Keep the BReg runtime file on the original package through [plan and apply](../../breg-changes/#activate-the-successor).
+   Leave each hook destination's `maximumAttempts` in the file. v0.60.x needs it if you have to go back.
+   Activation raises the database limit from 20 to 100 attempts, adds an index for waiting deliveries, and leaves those deliveries on their original schedule.
    Pass the successor **package digest** from `bregctl package` as `--expected-digest` to both commands.
    This upgrade rebuilds the read views. If `plan` answers `apply.database.dependent-objects`, [drop your own views on them](../../breg-changes/#keep-your-own-reports-out-of-the-way) and create them again after `apply`.
    Look for **Open submitted Proposals by Action** in `bregctl plan`. The command omits this section when nothing is affected.
    `bregctl apply` refuses to block open work until you accept the count. `plan` prints the command, which ends in `--accept-blocked <count>`.
    Only `bregctl apply` checks live targets, so it can find more blocks.
    If `apply` fails with `apply.migration.failed`, fix the cause and run the same `apply` again. Do this even when `bregctl migration reconcile` answers `unresolvable` and suggests another reconcile.
-   If you cannot fix the cause, [restore the backup](../../breg-changes/#recover-a-failed-activation).
+   If you cannot fix the cause, [recover the activation](../../breg-changes/#recover-a-failed-activation) before you continue. When `migration reconcile` reports `revertible`, `--apply` abandons the new package, and you can restart v0.60.x with the unchanged runtime file.
+   With a reviewed migration this is possible only until `apply` has committed its first step. Otherwise, restore the backup.
 2. If BReg submits reviews to Casework, [apply Casework's database changes](#apply-the-database-changes-before-restarting) and start Casework v0.61.0 now, while BReg is stopped. It starts without BReg.
    Keep callers paused until both run v0.61.0. A v0.60.x Casework refuses every review request from BReg v0.61.0.
    BReg sends the request again until the [deadline for the review](#upgrade-workflows-that-submit-reviews), so the review is late but not lost.
 3. If BReg hooks start Coordinator workflows, start Coordinator v0.61.0 now too. It also starts without BReg.
-   If BReg starts first, an event that finds no Coordinator is tried up to 5 times in about 15 seconds and then becomes a dead letter. Its case opens only when you replay the event.
+   If BReg starts first, an event saved by v0.60.x that finds no Coordinator is tried up to 5 times in about 15 seconds and then becomes a dead letter. Its case opens only when you replay the event.
+   BReg v0.61.0 tries an event it saves itself for 88 hours, once you remove `maximumAttempts` in step 4. Its case then opens late, up to an hour after Coordinator is back.
    Coordinator tries a call to a service that isn't up yet 10 times over several minutes. After that, [settle the held step](../../coordinator/#recover-a-run).
-4. Switch the package path and digest, run `bregctl verify --runtime-config FILE` and start BReg.
+4. In one edit, switch the package path and digest and remove `maximumAttempts` from each hook destination. Then run `bregctl verify --runtime-config FILE` and start BReg.
+   Files from v0.60.x state 1 to 5. Without the number, BReg retries new events for 88 hours. Keep it only if a late event is worse than a missing one.
    Confirm the active digest with `bregctl status --runtime-config FILE` and read a retained Record.
    Before reopening statistics, call `GET /v1/statistics/<dataset>/releases:definitions` for each dataset. Add `?accessProfile=<profile>` if several profiles qualify.
    Readers can now see earlier series. [Withdraw](../../../configure/breg-statistics/#publish-read-and-withdraw-releases) releases that must stay hidden and those published with `minimumCount: 2`.
    Republish the periods you still need under the new definition.
+   Before you let callers back in, run `bregctl doctor --runtime-config FILE`. It warns with `hooks.retries.earlier-limit` while a destination keeps its number.
+   Events that waited during the upgrade are still sent, with their old limit, also after a replay.
+   A receiver that is down does not hold up the upgrade, unless its hook answers with a change. [Replay its dead letters](../../breg-webhooks/#inspect-and-recover-deliveries) once it is repaired.
    After these checks pass, review any `DROP ROLE` statements `bregctl provision` printed for profiles the successor removes, and run them yourself.
    To go back, [restore the backup](#roll-back). Never start v0.60.x on the activated database.
 
@@ -460,6 +506,7 @@ If a client or test expects 400 `request.invalid` when a direct write needs a Pr
     crates/registry-breg/src/api/{acting_for,proposals}.rs, crates/registry-breg/src/compiler.rs, boundary_field_sets,
     crates/registry-breg/src/{compiler,postgres,api}/statistics.rs, crates/registry-bregctl/src/lib.rs, push_open_proposals,
     crates/registry-breg/src/migration_reconcile.rs, UNRESOLVABLE_CATALOG_UNMATCHED,
+    crates/registry-breg/src/postgres/interlock.rs, execute_reviewed_package_plan, drop_managed_read_views,
     crates/registry-breg/src/migration_plan/open_work.rs, crates/registry-breg/src/{open_work_report,proposal_retention}.rs,
     crates/registry-breg/src/proposal_retention.rs, ProposalRetentionListItem,
     crates/registry-breg/src/proposal_workflow.rs, evaluable,
@@ -533,7 +580,7 @@ Handle `409 booking.duplicate-active` when confirming an arrival-window hold. Th
    Direct `coordinatorctl apply` keeps the reference optional.
    Confirm the active workflows with `coordinatorctl --runtime-config FILE deployment-status`.
    Unless you started it before BReg, start `coordinator --runtime-config FILE` once BReg and the other services that your workflows call are ready.
-   Then reopen its callers and event sources. If BReg hooks start its workflows, run [`bregctl hook list`](../../breg-webhooks/#inspect-and-recover-deliveries) and replay the dead letters that opened no case.
+   Then reopen its callers and event sources. If BReg hooks start its workflows, run [`bregctl hook list`](../../breg-webhooks/#inspect-and-recover-deliveries) and replay the dead letters that opened no case, neither in the old Coordinator nor in the new one.
 4. Update Casework dashboards and alerts that watch `failed_check=visibility` or `casework_request_refusals_total{check="visibility"}`.
    A task the source refuses or hides from a reviewer now counts under `source-authority`. Keep `visibility` for the other cases.
 5. Start `registry-session --runtime-config FILE`. Migration 2 clears sessions and pending sign-ins once.

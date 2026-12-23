@@ -423,6 +423,10 @@ catalogue and checkpoints complete), `revertible` (catalogue still matches prede
 committed reviewed step or first encryption key binding), or `unresolvable` (fix findings and retry
 exact `apply`, or restore the pre-activation backup).
 
+With a reviewed migration, `apply` commits its steps one by one: each new table, column or index, and
+the removal of the read views if the plan rebuilds them. Once `apply` has committed its first step, the
+active package cannot serve again, so only the same `apply` or the backup is left.
+
 Run with `--apply` only for `completable` (activates target, update `runtime.yaml`, verify, and
 restart) or `revertible` (abandons target as `reverted`, keeping active package):
 

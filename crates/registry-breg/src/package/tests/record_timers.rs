@@ -268,7 +268,9 @@ fn changes_from_unsealed_pattern(release: &str, candidate: &str) -> Vec<String> 
 }
 
 /// v0.61.0 counts the pattern of an Action input in the revision of the Action.
-/// An upgrade may look past that difference and past nothing an author wrote.
+/// An upgrade looks past that difference and still reports a changed pattern,
+/// input, timer mapping or hook declaration. The content of a hook's local script
+/// is in the revision of the timer alone, so a change of it is not reported here.
 #[cfg(feature = "tooling")]
 #[test]
 fn an_upgrade_from_v060_reports_a_timer_with_a_patterned_input_only_when_it_changed() {

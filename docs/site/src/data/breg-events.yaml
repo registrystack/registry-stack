@@ -56,14 +56,14 @@
   title: Delivery limits and outcomes
   columns: [Property, Contract]
   rows:
-    - ['Delivery mode', 'Asynchronous, after commit, at least once.']
+    - ['Delivery mode', 'Asynchronous, after commit, at least once. Each BReg process sends one event at a time to a destination, independently of the other destinations. A new event waits at most about one second for an idle destination.']
     - ['Acknowledgement', 'Any `2xx` response.']
     - ['Failed attempt', 'Redirect, other non-`2xx` response, timeout, or transport failure. Redirects are not followed.']
-    - ['Total attempts', 'Compiled ceiling: 5 per generation, including the first attempt. Runtime may lower it.']
+    - ['Total attempts', '100 per generation for a destination, including the first attempt. `deliveryCeilings.maximumAttempts` may lower it for events saved later. A local handler gets 5.']
     - ['Attempt timeout', 'Compiled ceiling: 5,000 ms. Runtime may lower it to a minimum of 100 ms.']
-    - ['Retry delays', '1, 2, 4, then 8 seconds, stopping at the deployed attempt limit.']
+    - ['Retry delays', 'For a destination, doubling from 1 second to 1 hour and then every hour: 88 hours in all, stopping at the deployed attempt limit. For a local handler, 1, 2, 4, then 8 seconds.']
     - ['Payload size', 'Event-specific compiled bound, at most 1 MiB.']
-    - ['Payload retention', '`retention.hookPayloadRetentionDays`: default 7, range 1 to 30 days, measured from capture. Replay does not extend expiry.']
+    - ['Payload retention', '`retention.hookPayloadRetentionDays`: default 7, range 1 to 30 days, measured from capture. Replay does not extend expiry. An event whose payload expires is not sent again, and 4 days cover the 88 hours of retries only. Keep 7 to leave three days for a replay.']
     - ['Successful payload', 'Erased when the successful terminal state commits.']
     - ['Ordering', 'No global or per-record ordering guarantee.']
 - id: retry-replay
@@ -82,7 +82,7 @@
   columns: [State, Meaning, Shown by hook list, Replay eligible]
   rows:
     - ['`pending`', 'Waiting for an attempt or retry.', 'Yes', 'No']
-    - ['`leased`', 'An attempt is in progress.', 'No', 'No']
+    - ['`leased`', 'An attempt is in progress.', 'Yes', 'No']
     - ['`delivered`', 'Acknowledged successfully; payload erased.', 'No', 'No']
     - ['`dead-lettered`', 'Attempt limit exhausted.', 'Yes', 'Only with unexpired retained payload and matching generation and destination binding.']
     - ['`expired`', 'Payload retention ended.', 'Yes', 'No']
@@ -93,10 +93,12 @@
     - ['`eventId`', 'UUID string', 'Captured event ID. Matches `webhook-id`.']
     - ['`deliveryId`', 'String', 'Compiled delivery identifier used for replay.']
     - ['`generation`', 'Positive integer', 'Current generation used as `--expected-generation`.']
-    - ['`state`', '`pending`, `dead-lettered`, or `expired`', 'Reported delivery state.']
+    - ['`state`', '`pending`, `leased`, `dead-lettered`, or `expired`', 'Reported delivery state.']
     - ['`attempt`', 'Nonnegative integer', 'Attempt count; `0` before the first send of a generation.']
     - ['`payloadAvailable`', 'Boolean', 'Payload is retained and unexpired.']
     - ['`payloadExpiresAt`', 'RFC 3339 timestamp', 'Capture-based payload expiry.']
+    - ['`lastFailureReason`', 'String, only on a `pending` or `expired` entry after a failed attempt', 'Why the last attempt failed, such as `http-non-success` or `destination-timeout`. It does not give the HTTP status. A permanent refusal is retried like any other.']
+    - ['`deadLetterReason`', 'String, only on a `dead-lettered` entry', 'Why the delivery ended, from the same list of reasons.']
     - ['`replayEligible`', 'Boolean', 'Dead letter with an available payload; replay also validates generation and destination binding.']
 - id: commands
   title: Event and webhook commands
