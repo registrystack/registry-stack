@@ -54,7 +54,13 @@ def ctl(binary, command, *args, refusal=None):
     else:
         assert result.returncode == 1 and not document["ok"], (command, codes)
         assert refusal in codes, (command, codes)
-    assert not result.stderr, command
+    # Tools name each explicit production setting of the runtime file on stderr.
+    unexpected = [
+        line
+        for line in result.stderr.decode().splitlines()
+        if not line.startswith("Explicit production setting ")
+    ]
+    assert not unexpected, (command, unexpected)
     return document
 
 
