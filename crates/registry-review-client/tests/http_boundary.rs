@@ -1622,6 +1622,10 @@ async fn malformed_media_oversize_and_header_excess_are_refused() {
         .route("/problem/v1/review-requests/{id}", get(malformed_problem))
         .route("/unpaired/v1/review-requests/{id}", get(unpaired_problem))
         .route(
+            "/unrelated-path/v1/review-requests/{id}",
+            get(unrelated_problem_with_a_path),
+        )
+        .route(
             "/provider-namespace/v1/review-requests/{id}",
             get(provider_specific_problem),
         )
@@ -1651,6 +1655,7 @@ async fn malformed_media_oversize_and_header_excess_are_refused() {
         ("media", ReviewProtocolFailure::MediaType),
         ("problem", ReviewProtocolFailure::Problem),
         ("unpaired", ReviewProtocolFailure::Problem),
+        ("unrelated-path", ReviewProtocolFailure::Problem),
         ("invalid-uri", ReviewProtocolFailure::Problem),
     ] {
         let client = ReviewClient::new(ReviewClientConfig::new_without_peer_policy(
@@ -1842,8 +1847,16 @@ async fn unpaired_problem() -> Response<Body> {
     response
 }
 
+/// Only a refusal of the request's own shape or value names a path.
+async fn unrelated_problem_with_a_path() -> Response<Body> {
+    with_validation(provider_specific_problem().await)
+}
+
 async fn valid_problem() -> Response<Body> {
-    let mut response = problem_response();
+    with_validation(problem_response())
+}
+
+fn with_validation(mut response: Response<Body>) -> Response<Body> {
     response.headers_mut().insert(
         "registry-review-validation-path",
         HeaderValue::from_static("$.context.snapshot"),

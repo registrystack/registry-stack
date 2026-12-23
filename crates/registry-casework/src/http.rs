@@ -3765,6 +3765,124 @@ mod tests {
         );
     }
 
+    /// A create request as a release without `work` declares it.
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase", deny_unknown_fields)]
+    #[allow(dead_code)]
+    struct EarlierCreateRequest {
+        policy: serde::de::IgnoredAny,
+        subject: serde::de::IgnoredAny,
+        requester_reference: serde::de::IgnoredAny,
+        context: serde::de::IgnoredAny,
+    }
+
+    /// A decision request whose one member this service does not know.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct EarlierDecisionRequest {}
+
+    /// Both clients read which member this service refused, from the answer it
+    /// really sends. Read as anything else, a producer could not tell a request
+    /// that stored nothing from one with an unknown outcome.
+    #[tokio::test]
+    async fn the_clients_read_which_member_the_service_does_not_know() {
+        let app: Router = http_edge(
+            Router::new().route(
+                "/v1/review-tasks/{task_id}/decisions",
+                post(|_: StrictJson<EarlierDecisionRequest>| async { StatusCode::NO_CONTENT }),
+            ),
+            None,
+        )
+        .merge(contract_edge(
+            Router::new().route(
+                "/v1/review-requests",
+                post(|_: StrictJson<EarlierCreateRequest>| async { StatusCode::CREATED }),
+            ),
+            HttpContract::Review,
+            None,
+            crate::metrics::refusal_recorder(),
+        ));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base =
+            reqwest::Url::parse(&format!("http://{}/", listener.local_addr().unwrap())).unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let token = registry_casework_client::BearerToken::new("one-call-secret").unwrap();
+
+        let request: ReviewCreateRequest = serde_json::from_value(serde_json::json!({
+            "policy": {"id": "office-question"},
+            "subject": {
+                "source": "events", "type": "event", "id": "event-7", "version": "1",
+                "digest": ContentDigest::for_bytes(b"event-7"),
+            },
+            "requesterReference": "event-7",
+            "work": {"procedure": "small-event-permit", "step": "check-place"},
+            "context": {"mode": "submitted", "snapshot": {}},
+        }))
+        .unwrap();
+        let digest = submission_digest("coordinator", "events", &request).unwrap();
+        let refused = registry_review_client::ReviewClient::new(
+            registry_review_client::ReviewClientConfig::new_without_peer_policy(base.clone()),
+        )
+        .unwrap()
+        .create_or_recover_request(
+            registry_review_client::ReviewAuth::new(&token, "producer"),
+            "ask-check-place",
+            &request,
+            &digest,
+        )
+        .await
+        .expect_err("a member the service does not know");
+        assert_eq!(
+            refused.mutation_class(),
+            registry_review_client::ReviewMutationErrorClass::Deterministic
+        );
+        let registry_review_client::ReviewClientError::Problem { status, problem } = refused else {
+            panic!("the refusal is a problem: {refused:?}");
+        };
+        assert_eq!(
+            (status, problem.code.as_str()),
+            (422, "request.unprocessable")
+        );
+        let validation = problem.validation.expect("the refused member");
+        assert_eq!(validation.path, "$.work");
+        assert_eq!(
+            validation.reason,
+            registry_review_client::ReviewValidationReason::SchemaMismatch
+        );
+
+        let refused = registry_casework_client::CaseworkClient::new(
+            registry_casework_client::CaseworkClientConfig::new_without_peer_policy(base),
+        )
+        .unwrap()
+        .decide_review_task(
+            registry_casework_client::CaseworkAuth::new(&token, "staff"),
+            Uuid::nil(),
+            1,
+            "decide-check-place",
+            &ReviewTaskDecisionRequest {
+                decision: DecisionKind::Approve {
+                    outcome: "approved".to_owned(),
+                    public_reason: None,
+                },
+            },
+        )
+        .await
+        .expect_err("a member the service does not know");
+        let registry_casework_client::CaseworkClientError::Problem {
+            status: 422,
+            code: registry_casework_client::CaseworkProblemCode::RequestUnprocessable,
+            validation: Some(validation),
+            ..
+        } = refused
+        else {
+            panic!("the refusal names the member: {refused:?}");
+        };
+        assert_eq!(validation.path, "$.decision");
+        assert_eq!(validation.reason, ReviewValidationReason::SchemaMismatch);
+        assert!(validation.allowed.is_empty());
+        server.abort();
+    }
+
     /// An outcome refusal lists the declared outcomes the reviewer may send,
     /// so the fix is in the response.
     #[test]
