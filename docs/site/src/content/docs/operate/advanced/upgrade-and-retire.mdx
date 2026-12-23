@@ -31,9 +31,9 @@ runtime release by default. Follow any wider server compatibility range declared
 - **Pair Casework with BReg when it supplies review context.** The read-only provider checks the exact registry
   revision, context contract, and Proposal identity. If the contract changes, pair the services again. See
   [plan, apply, and serve](../../casework/#plan-apply-and-serve).
-- **Upgrade `registry-mcp` with Casework.** An earlier `registry-mcp` does not know the Casework code
-  `source.unavailable`. It reports a slow source as `casework-response-invalid` instead of asking the caller to
-  try again.
+- **Upgrade `registry-mcp` with Casework.** Stop `registry-mcp` before you stop Casework, and start the new version
+  after the new Casework. Do not mix the versions: work lists and case contexts can answer
+  `casework-response-invalid`.
 - **Adopter tooling is checked.** `evidencectl` refuses an `evidence` or `bregctl` binary of
   another version.
 - **Client version pairing is a deployment decision.** Pre-1.0 client and wire contracts can
@@ -49,6 +49,7 @@ Keep the original database untouched when a fresh installation is required.
 {/* Evidence: Cargo.toml, [workspace.package] version (every crate uses version.workspace);
     crates/registry-casework-breg/src/lib.rs, BregContextProvider and ReviewContextError::ContractChanged;
     crates/registry-mcp/src/casework.rs, casework_failure and CaseworkFailureClass;
+    crates/registry-casework-client/src/client.rs, valid_staffing_page;
     docs/site/src/content/docs/reference/api-stability.mdx, "Upgrades and state";
     docs/site/src/content/docs/operate/breg-changes.mdx, "Activate the successor";
     release/scripts/rehearse-upgrade.py, FORWARD_PATH_FLOOR (v0.60.0);
@@ -242,6 +243,10 @@ Then use the v0.61.0 tools for each service you run.
     Pair before you copy the digest, because pairing changes it. Then update the pin and package BReg again. The pin is not part of the context contract.
     Casework answers a pin with the old digest with `409 review.policy-mismatch`. BReg ends that review as refused, and the requester must revise and submit it again.
     A producer that names only the policy `id` needs no change.
+12. If a Casework `resultSchema` declares a `format`, such as `date`, check what your clients send for it.
+    v0.61.0 refuses a value that does not match, such as a `date` that is not written as `2026-12-21`, with `400 request.invalid`.
+    The check also covers answers to open reviews. Correct these clients **before you upgrade**.
+    If a producer's `resultConstraints` offer such a value on an open review, reviewers can still decide with another choice.
 
 {/* Evidence: crates/registry-platform-oidc/src/authorization_claims.rs, ClaimNames,
     crates/registry-platform-oidc/src/lib.rs, fetch_discovery_for_issuer,
@@ -462,6 +467,7 @@ Such an answer writes to the database, so refresh your backups after the last on
 Stop the old Session process. The first v0.61.0 start signs everyone out and ends pending sign-ins.
 If you run BReg, activate it before starting its callers.
 Start v0.61.0 Casework before BReg and any other service that submits reviews to it. Step 2 says when.
+If you run `registry-mcp`, stop it before Casework and start v0.61.0 of it after Casework.
 Upgrade the Adapter job host and other BReg clients to v0.61.0 before you resume them.
 The Adapter job host sends Actions and Proposals, not direct writes, so it does not meet the new 409 `mutation.proposal-required`.
 Code that calls the v0.60.x connector library to write Records directly stops its pass on that 409 instead of refusing the item.
@@ -530,6 +536,7 @@ If a client or test expects 400 `request.invalid` when a direct write needs a Pr
 In Document Store, give each operator profile `actorKind: human` and a person's sign-in.
 Run `documentsctl check PROJECT` and [repackage changed projects](../../documents/#change-the-project).
 
+Stop the old Casework process before its row. It does not know the tables that v0.61.0 adds for files of results.
 Drain Document Store before its backfill. One apply runs migrations 103 and 104.
 Run each applicable row with the migration credential available **even if the package digest is unchanged**.
 Allow a quiet window for the indexes. The five-second timeout applies to each lock wait while running the migration SQL.
@@ -539,7 +546,7 @@ If BReg submits reviews to Casework, you do the Casework row [before you start B
 
 | Service | Apply | Check | Schema field | Version |
 | --- | --- | --- | --- | --- |
-| [Casework](../../casework/#plan-apply-and-serve) | `caseworkctl apply --runtime-config FILE` | `caseworkctl status --runtime-config FILE` | `activation.schemaVersion` | 206 |
+| [Casework](../../casework/#plan-apply-and-serve) | `caseworkctl apply --runtime-config FILE` | `caseworkctl status --runtime-config FILE` | `activation.schemaVersion` | 207 |
 | [Document Store](../../documents/#check-apply-and-start) | `documentsctl apply --runtime-config FILE` | `documentsctl status --runtime-config FILE` | `schema version` | 104 |
 | [Messaging](../../messaging/#record-and-serve-the-package) | `messagingctl apply --runtime-config FILE` | `messagingctl status --runtime-config FILE` | `schema version` | 104 |
 
@@ -587,6 +594,8 @@ Handle `409 booking.duplicate-active` when confirming an arrival-window hold. Th
    Then reopen its callers and event sources. If BReg hooks start its workflows, run [`bregctl hook list`](../../breg-webhooks/#inspect-and-recover-deliveries) and replay the dead letters that opened no case, neither in the old Coordinator nor in the new one.
 4. Update Casework dashboards and alerts that watch `failed_check=visibility` or `casework_request_refusals_total{check="visibility"}`.
    A task the source refuses or hides from a reviewer now counts under `source-authority`. Keep `visibility` for the other cases.
+   In clients and alerts that match the Casework code `service.unavailable`, add `source.unavailable`.
+   Casework now answers it, also with `503`, when a source does not complete its checks in time. Treat both as "try again".
 5. Start `registry-session --runtime-config FILE`. Migration 2 clears sessions and pending sign-ins once.
    If startup cannot find or read the tables in the migration schema, correct grants or `search_path` and retry.
    Test a fresh sign-in and a request to each service before resuming traffic.

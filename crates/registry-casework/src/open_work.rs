@@ -8,9 +8,9 @@
 use crate::{PostgresStore, ReviewRuntimeError, StoreError};
 use chrono::{DateTime, Utc};
 use registry_casework_core::{
-    CaseworkActsAs, CaseworkProject, ClockPolicy, ContentDigest, PolicyBinding,
-    ReviewContextPolicy, ReviewContextProvider, ReviewPolicyClosure, ReviewProgressCode,
-    StoredClosureError,
+    declared_result_file, CaseworkActsAs, CaseworkProject, ClockPolicy, ContentDigest,
+    PolicyBinding, ResultFileRule, ReviewContextPolicy, ReviewContextProvider, ReviewPolicyClosure,
+    ReviewProgressCode, StoredClosureError,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -93,6 +93,17 @@ impl PolicyDocument {
 
     pub(crate) fn context_provider(&self) -> Option<&str> {
         self.0.get("context")?.get("provider")?.as_str()
+    }
+
+    /// The file a result under this policy may name. A settled result keeps
+    /// its file for as long as it is kept, whichever release reads it.
+    pub(crate) fn result_file(&self) -> Option<ResultFileRule> {
+        declared_result_file(self.0.get("resultSchema"))
+    }
+
+    /// Whether reviews under this policy hold or show a file.
+    pub(crate) fn uses_files(&self) -> bool {
+        self.result_file().is_some() || declared_result_file(self.0.get("displaySchema")).is_some()
     }
 
     /// Terminal and accountability retention, in days.

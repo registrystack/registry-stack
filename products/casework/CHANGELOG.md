@@ -25,10 +25,52 @@
   storage and services. Add the code to clients and alerts that match
   `service.unavailable`, and treat both as "try again". The Registry Stack
   clients, Coordinator, and the Base Registry Engine decide that by the `503`
-  status, so they need no change. Upgrade `registry-mcp` with Casework: an
-  earlier one reports the new code as an invalid response.
+  status, so they need no change for it.
 - `review.query-too-broad` now says what to do when a filter or sort by
   reference covers too many cases.
+- BREAKING: Casework now refuses a result that does not match a `format` its
+  `resultSchema` declares, such as a `date` that is not a calendar date
+  written as `2026-12-21`. The refusal is `400` `request.invalid` with
+  `schema-mismatch` at the field, and the reviewer keeps the task. It also
+  refuses `resultConstraints` that offer a choice the declared format
+  refuses. Before, Casework recorded such a result and the producer had to
+  find the problem. The check applies to the next answer on an open review,
+  so correct any client that sends dates in another form before you upgrade.
+  An open review that already offers a choice its format refuses stays open
+  and can be decided: with another of its choices, or with an outcome that
+  needs no result. If neither exists, the producer cancels it.
+- An answer can return one file, such as a laboratory report. Mark a
+  `resultSchema` property with `x-registry-file` and connect a Document Store
+  with the new `documentStore` runtime block. The reviewer attaches the file
+  to the task they hold, and the producer opens that exact version with the
+  result. The producer can also show the file on a later case, in a
+  `displaySchema` property with the same marker, and the person who holds that
+  case opens it for as long as the producer can. Nobody else can. Policies
+  without a file need no Document Store. Production also needs a content
+  verifier, which Registry Stack does not ship. The new routes are
+  `/v1/review-tasks/{taskId}/file`, `/v1/review-tasks/{taskId}/file/content`,
+  `/v1/review-tasks/{taskId}/context/file` and
+  `/v1/review-requests/{requestId}/result/file`, and the Rust, Node.js, Python and
+  TypeScript clients cover them. Sending the same file again after a lost
+  reply finds the earlier reservation, under a key derived with the
+  `audit.hashKeyRef` secret. Casework removes a reservation that a case did not
+  take. See `products/casework/examples/laboratory-report`.
+- BREAKING: Apply the database changes of this release once, even with an
+  unchanged package. Stop the old Casework process first: it does not know the
+  new tables, so it cannot erase a case that has a file. If you run
+  `registry-mcp`, stop it before Casework. Then run
+  `caseworkctl apply --runtime-config FILE`, which runs migrations `0204` to
+  `0207` in order, and confirm schema version `207` with
+  `caseworkctl status --runtime-config FILE`. Start the new Casework, then the
+  new `registry-mcp`. Mixed versions refuse each other's work lists, and an
+  earlier `registry-mcp` cannot read a case under a policy of this release or
+  the code `source.unavailable`. Migrations `0204` and `0206` build indexes, so choose
+  a quiet window. Migration `0207_review_files.sql` adds two empty tables.
+- A blocked review takes no new file and answers `409 review.blocked`. Its
+  holder can still open or remove the file it has, when the review carries its
+  own context. The file is removed when an operator cancels the review. A
+  settled result keeps its file, also when this release cannot run its stored
+  policy.
 - `caseworkctl check` warns with
   `casework.review-policy.undeclared-initiator-exclusion` at each review stage
   that leaves out `excludeInitiator`. Such a stage lets the person who asked
@@ -46,14 +88,6 @@
 - The human output of `caseworkctl provider add` says what each created file
   is for, and which files a run with the Base Registry Engine (BReg) project
   does not need.
-- BREAKING: Casework now refuses a result that does not match a `format` its
-  `resultSchema` declares, such as a `date` that is not a calendar date
-  written as `2026-12-21`. The refusal is `400` `request.invalid` with
-  `schema-mismatch` at the field, and the reviewer keeps the task. It also
-  refuses `resultConstraints` that offer a choice the declared format
-  refuses. Before, Casework recorded such a result and the producer had to
-  find the problem. The check applies to the next answer on an open review,
-  so correct any client that sends dates in another form before you upgrade.
 - BREAKING: `resubmission: resume-at-returning-stage` now resumes at the
   returning stage, and carries the earlier stages' approvals, only when every
   input the producer names as changed is in the policy's new `correctable`
@@ -69,10 +103,8 @@
   `correctable` and refuses `correctable` without the resume setting.
 - Each carried approval is recorded with the request it was given on, the
   digest approved and the digest carried to. Migration
-  `0205_review_carried_approvals.sql` adds the table that records them. Run
-  `caseworkctl apply --runtime-config FILE` to apply it, and confirm schema
-  version `206` with `caseworkctl status --runtime-config FILE` before
-  restarting. A returned review resumes only under the policy revision it
+  `0205_review_carried_approvals.sql` adds the table that records them. A
+  returned review resumes only under the policy revision it
   was returned under. Any revision restarts it once, so a tighter rule takes
   effect at once. An approval is not carried to a request its own approver
   initiated on a stage that excludes the initiator: that review starts at
@@ -127,10 +159,7 @@
 - BREAKING: review tasks carry `receivedAt`, and `firstSubmittedAt` when the
   producer gives the time an application was first submitted. Lists put the
   earliest first. Migration `0206_review_waiting_since.sql` adds the
-  columns and rebuilds two indexes. Run
-  `caseworkctl apply --runtime-config FILE` and confirm schema version `206`
-  with `caseworkctl status --runtime-config FILE` before restarting. Upgrade
-  clients with the service.
+  columns and rebuilds two indexes. Upgrade clients with the service.
 - `caseworkctl explain` reports each policy's correctable inputs, what a
   change to each does, and the separation of duties it relaxes.
 - Review requests accept an optional `changedInputs` list of input names,
@@ -171,16 +200,12 @@
   precedence. Migration and activation connections keep socket bounds only, a
   pool of `2`, and set a 5-second transaction `lock_timeout` before applying
   schema migrations.
-- BREAKING: Apply the pending schema versions even with an unchanged package.
-  Migration `0204_performance_indexes.sql` adds indexes for
+- Migration `0204_performance_indexes.sql` adds indexes for
   review accountability, submission reservations, completion outbox, review
   asks, cursors, clock occurrences, and active/erased requests (with a 5-second
   transaction `lock_timeout`). The 5-second `lock_timeout` bounds the wait for
   each lock, not the upgrade. Writes to these tables wait while the indexes
-  build, so apply in a quiet window. On upgrade, run
-  `caseworkctl apply --runtime-config FILE`. Confirm schema version `206`, this
-  release's latest, with `caseworkctl status --runtime-config FILE` before
-  restarting.
+  build.
 - Casework write transactions no longer run a full-table scan of
   `casework_review_history` before commit, and `create_review` scopes its
   history lookup and subject match to existing indexes.

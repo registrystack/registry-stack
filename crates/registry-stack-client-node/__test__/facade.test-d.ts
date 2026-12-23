@@ -139,6 +139,9 @@ void caseworkClient.saveReviewTaskDraft(
 void caseworkClient.deleteReviewTaskDraft(
   'header.payload.signature', 'staff', 'task-1', 2, 'draft-2', 'source-reviewer',
 )
+void caseworkClient.attachReviewTaskFile(
+  'header.payload.signature', 'staff', 'task-1', 'application/pdf', Buffer.from('report'),
+)
 void messagingClient.submit('header.payload.signature', 'reminder-1', {
   senderProfile: 'reminders-sms',
   to: { phone: '+15550100' },

@@ -1086,6 +1086,7 @@ async fn configured_completion_worker_retries_a_development_response() {
                 project: package.project(),
                 providers: &[],
                 completion_destinations: &[],
+                document_store: false,
             },
             &registry_casework::ApplyRequest::default(),
         )

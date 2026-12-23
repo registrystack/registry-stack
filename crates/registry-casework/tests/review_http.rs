@@ -10313,6 +10313,11 @@ async fn session_mode_serves_every_source_pair_shape_with_one_bearer() {
         "saveReviewDecisionDraft" => 2,
         "getReviewDecisionDraft" => 3,
         "deleteReviewDecisionDraft" => 4,
+        "attachReviewTaskFile"
+        | "getReviewTaskFile"
+        | "openReviewTaskFile"
+        | "openReviewTaskContextFile"
+        | "removeReviewTaskFile" => 5,
         "previewReviewTaskTemplates" | "previewReviewClockRecompute" => 5,
         "approveReviewTaskGrant" | "applyReviewClockRecompute" => 6,
         "listReviewTaskGrants" | "previewReviewCaseload" => 7,
@@ -10511,9 +10516,14 @@ async fn session_mode_serves_every_source_pair_shape_with_one_bearer() {
             "decideReviewTask" => {
                 Some(json!({"decision": {"type": "approve", "outcome": "approved"}}))
             }
+            "attachReviewTaskFile" => Some(json!({})),
             _ => shape.json_body.then(|| json!({})),
         };
-        assert_eq!(body.is_some(), shape.json_body, "{operation}");
+        assert_eq!(
+            body.is_some(),
+            shape.json_body || operation == "attachReviewTaskFile",
+            "{operation}"
+        );
         let route = shape
             .path
             .replace("{requestId}", &created.request_id.to_string())
@@ -10523,6 +10533,10 @@ async fn session_mode_serves_every_source_pair_shape_with_one_bearer() {
             ("authorization", bearer.to_str().unwrap().to_owned()),
             (ACCESS_PROFILE_QUERY_PARAM, profile.to_owned()),
         ];
+        if operation == "attachReviewTaskFile" {
+            // An HTTP client sends the length itself; this call has no client.
+            headers.push(("content-length", "2".into()));
+        }
         for header in &shape.headers {
             match header.as_str() {
                 "traceparent" => headers.push((
@@ -10530,6 +10544,10 @@ async fn session_mode_serves_every_source_pair_shape_with_one_bearer() {
                     "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01".into(),
                 )),
                 "idempotency-key" => headers.push(("idempotency-key", operation.to_owned())),
+                "registry-content-digest" => headers.push((
+                    "registry-content-digest",
+                    ContentDigest::for_bytes(b"{}").as_str().to_owned(),
+                )),
                 "if-match" => {
                     let revision: i64 = database
                         .query_one(
@@ -10546,7 +10564,17 @@ async fn session_mode_serves_every_source_pair_shape_with_one_bearer() {
         }
         let (status, response) =
             pair_call(&app, &shape.method, &route, &headers, body.as_ref()).await;
-        assert!(status.is_success(), "{operation}: {status} {response}");
+        // This approval policy takes no file, so past the source read there is
+        // none to attach or open.
+        match operation {
+            "attachReviewTaskFile" => {
+                assert_eq!(response["code"], "review.file-not-accepted", "{operation}")
+            }
+            "getReviewTaskFile" | "openReviewTaskFile" | "openReviewTaskContextFile" => {
+                assert_eq!(response["code"], "request.not-found", "{operation}")
+            }
+            _ => assert!(status.is_success(), "{operation}: {status} {response}"),
+        }
         match operation {
             "previewReviewCaseload" => caseload_preview = response["previewId"].clone(),
             "previewReviewClockRecompute" => clock_preview = response["previewId"].clone(),

@@ -688,6 +688,7 @@ impl PostgresStore {
                     &[&now, &selected],
                 )
                 .await?;
+            files::release_expired_files(&transaction, now, &selected).await?;
             transaction
                 .execute(
                     "DELETE FROM casework_review_tasks t USING casework_review_requests r

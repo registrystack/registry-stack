@@ -664,6 +664,7 @@ async fn development_runtime_marks_probes_audit_and_task_assertions() {
                 project: verified.project(),
                 providers: &[],
                 completion_destinations: &[],
+                document_store: false,
             },
             &ApplyRequest::default(),
         )

@@ -706,6 +706,22 @@ response_wire!(ReviewTaskDraftWire => registry_casework_core::ReviewTaskDraft {
     updated_at: chrono::DateTime<chrono::Utc>,
 });
 
+response_wire!(ReviewTaskFileWire => registry_casework_core::ReviewTaskFile {
+    file: ReviewResultFileWire,
+    #[serde(deserialize_with = "deserialize_string_enum")]
+    status: registry_casework_core::ReviewTaskFileStatus,
+});
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewResultFileWire {
+    document_id: uuid::Uuid,
+    version_id: uuid::Uuid,
+    digest: String,
+    media_type: String,
+    length: u64,
+}
+
 response_wire!(ReviewHistoryEntryWire => registry_casework_core::ReviewHistoryEntry {
     event_id: uuid::Uuid,
     request_id: uuid::Uuid,

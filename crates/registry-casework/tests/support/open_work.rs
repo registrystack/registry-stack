@@ -27,6 +27,7 @@ fn candidate<'a>(project: &'a CaseworkProject, digest: &'a str) -> ActivationCan
         project,
         providers: &[],
         completion_destinations: &[],
+        document_store: false,
     }
 }
 
