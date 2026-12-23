@@ -157,4 +157,34 @@ if (switchProducts) {
   check('confirmed-same-result-on-common', { milliseconds })
 }
 
+if (process.env.REFERENCE_COMPACT_IMAGE) {
+  // Messaging may not log in to its database while the shared process starts.
+  const messagingLogin = attribute => compose('exec', '-T', '--user', 'postgres', 'postgres', 'psql', '--username', 'postgres',
+    '--dbname', 'postgres', '--set', 'ON_ERROR_STOP=1', '--command', 'ALTER ROLE notice_messaging_runtime ' + attribute)
+  const ready = (...ports) => JSON.parse(inProducts(`
+    import { setTimeout as pause } from 'node:timers/promises'
+    const ready = port => fetch('http://127.0.0.1:' + port + '/ready', { signal: AbortSignal.timeout(2000) })
+      .then(response => response.ok, () => false)
+    const deadline = performance.now() + 90_000
+    for (const port of ${JSON.stringify(ports)}) {
+      while (!await ready(port)) {
+        if (performance.now() >= deadline) throw new Error('Product not ready on port ' + port)
+        await pause(250)
+      }
+    }
+    console.log(await ready(8107))
+  `))
+  messagingLogin('NOLOGIN')
+  compose('restart', 'compact')
+  assert.equal(ready(8100, 8500, 8108), false, 'Messaging served without its database.')
+  assert.equal(intake('status', started.runId).state, 'finished')
+  const refused = compose('logs', '--no-color', '--no-log-prefix', 'compact').split('\n')
+    .filter(line => line.includes('failed to start and is not serving'))
+  assert.ok(refused.length > 0 && refused.every(line => line.includes('"product":"messaging"')),
+    'The log does not name Messaging as the only product that failed to start.')
+  messagingLogin('LOGIN')
+  assert.equal(ready(8107), true)
+  check('others-serve-while-one-product-has-no-database')
+}
+
 console.log(JSON.stringify(proof, null, 2))
