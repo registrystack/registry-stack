@@ -1025,7 +1025,7 @@ fn an_example_refuses_a_withdrawal_reply_that_a_run_refuses() {
         change(&mut wrong["replies"]["take-back-review"]);
         let error = rehearse_in(&definition, &wrong).unwrap_err();
         assert_eq!(error.code, "scenario.reply", "{error}");
-        let place = format!("/replies/take-back-review/1/value/result/{member}");
+        let place = format!("/replies/take-back-review/1/value/result{member}");
         assert_eq!(error.field.as_deref(), Some(place.as_str()), "{error}");
     };
     // The request of the first visit.
@@ -1034,7 +1034,7 @@ fn an_example_refuses_a_withdrawal_reply_that_a_run_refuses() {
             let first = replies[0]["value"]["result"]["requestId"].clone();
             replies[1]["value"]["result"]["requestId"] = first;
         },
-        "requestId",
+        "/requestId",
     );
     // An approval that the reply calls a withdrawal.
     refused(
@@ -1042,7 +1042,26 @@ fn an_example_refuses_a_withdrawal_reply_that_a_run_refuses() {
             replies[1]["value"]["result"]["status"] = json!("approved");
             replies[1]["value"]["result"]["outcome"] = json!("approved");
         },
-        "status",
+        "/status",
+    );
+    // A result without an identity, and one that nobody could still read.
+    refused(
+        &|replies| {
+            replies[1]["value"]["result"]["resultId"] = json!(uuid::Uuid::nil());
+        },
+        "",
+    );
+    refused(
+        &|replies| {
+            let completed = replies[1]["value"]["result"]["completedAt"].clone();
+            replies[1]["value"]["result"]["availableUntil"] = completed;
+        },
+        "",
+    );
+    // A withdrawn request has no answer.
+    refused(
+        &|replies| replies[1]["value"]["result"]["outcome"] = json!("approved"),
+        "",
     );
 }
 

@@ -4372,7 +4372,8 @@ fn check_review_receipt(step: &str, input: &Value, at: &str, value: &Value) -> R
 }
 
 /// As the review client requires: the reply names the request that the step
-/// withdraws, and `cancelled` holds no other ending.
+/// withdraws, `cancelled` holds no other ending, and the result is one that the
+/// review protocol accepts.
 fn check_withdrawal_reply(step: &str, request: &Value, at: &str, value: &Value) -> Result<()> {
     let accepted = ReviewRequestAccepted::deserialize(request);
     let reply = ReviewCancelResponse::deserialize(value);
@@ -4404,7 +4405,14 @@ fn check_withdrawal_reply(step: &str, request: &Value, at: &str, value: &Value) 
             "Use status cancelled, or outcome already-terminal for a request that ended before.",
         ));
     }
-    Ok(())
+    result.check().map_err(|rule| {
+        error(
+            "scenario.reply",
+            format!("{at}/value/result"),
+            format!("The reply to {step} has a result that breaks a review protocol rule: {rule}"),
+            "Correct the stated result so the review protocol accepts it.",
+        )
+    })
 }
 
 /// The first member that shows that a result answers another request.
