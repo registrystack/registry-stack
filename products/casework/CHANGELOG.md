@@ -10,9 +10,14 @@
   request without `work` behaves as before and keeps its submission digest.
   Migration `0208_review_work.sql` adds the columns: run `caseworkctl apply
   --runtime-config FILE` and confirm schema version `208` with `caseworkctl
-  status --runtime-config FILE` before restarting. Upgrade Casework before a
-  producer that sends `work`: an earlier Casework refuses such a request with
-  `422 request.unprocessable` and stores nothing. These identifiers stay with
+  status --runtime-config FILE` before restarting. The migration blocks
+  Casework while it rebuilds indexes, so apply it in a quiet window. Upgrade
+  Casework before a producer that sends `work`: an earlier Casework refuses
+  such a request with `422 request.unprocessable` and stores nothing. Stop
+  every older Casework instance before a producer sends `work`. An older
+  instance that still runs can close such a request when one without `work`
+  arrives for the same subject and policy: the open question then reads
+  `superseded`, although nobody asked it again. These identifiers stay with
   the erased request, so put no personal data in them.
 - `products/casework/examples/office-question` is a general review policy for
   every question a procedure asks an office. The office answers `done` with

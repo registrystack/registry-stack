@@ -477,6 +477,9 @@ work in each request, so that Casework keeps them apart:
 - v0.61.0 and earlier don't know `work`. They refuse the request with `422 request.unprocessable`,
   name `$.work` in `Registry-Review-Validation-Path`, and store nothing. Upgrade Casework before the
   producer.
+- Stop every older Casework instance before a producer sends `work`. An older instance that still
+  runs can close such a request when one without `work` arrives for the same subject and policy. The
+  open question then reads `superseded`, although nobody asked it again.
 
 When you change the policy, an open request keeps the version it was accepted under. A new request
 uses the current one. The request, the task context and the result name that version. The review
