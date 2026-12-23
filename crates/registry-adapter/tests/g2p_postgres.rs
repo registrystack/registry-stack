@@ -2,12 +2,14 @@
 #![cfg(feature = "postgres-test")]
 
 use async_trait::async_trait;
+use futures::future::BoxFuture;
 use registry_adapter::payments::{
     g2p_model::{
         DisbursementInstruction, G2pAttempt, G2pAttemptState, G2pConnectionSnapshot, G2pError,
-        G2pHttpAuth, G2pProviderBinding, G2pRegistryBinding, PreparedG2pRegistryAction,
+        G2pHttpAuth, G2pObservationState, G2pProviderBinding, G2pProviderObservation,
+        G2pRegistryBinding, PreparedG2pRegistryAction,
     },
-    g2p_registry::{G2pInstructionView, G2pRegistryPort},
+    g2p_registry::{G2pInstructionState, G2pInstructionView, G2pRegistryPort},
     g2p_service::{G2pMappingPort, G2pProviderError, G2pProviderPort, G2pService, PreparedG2pSend},
     g2p_store::{migrate_g2p, DispatchAuthorization, G2pStore},
     pack::ProviderPackPin,
@@ -20,9 +22,10 @@ use registry_platform_yaml::SecretReference;
 use serde_json::{json, Map};
 use std::{
     collections::BTreeMap,
+    future::Future,
     sync::{
         atomic::{AtomicUsize, Ordering},
-        Arc,
+        Arc, Mutex,
     },
 };
 use uuid::Uuid;
@@ -256,6 +259,254 @@ async fn an_accepted_send_that_cannot_be_saved_is_an_unknown_outcome_and_never_s
     assert_eq!(sends.load(Ordering::SeqCst), 1);
 }
 
+/// Another request goes on while this one waits for its first answer from the
+/// register. This one has read the unbound attempt before (`read`), or it has
+/// found no attempt at all.
+#[tokio::test]
+async fn a_second_request_that_was_overtaken_is_answered_from_the_saved_attempt() {
+    for read in [true, false] {
+        second_request_is_answered_from_the_saved_attempt(read).await;
+    }
+}
+
+async fn second_request_is_answered_from_the_saved_attempt(read: bool) {
+    use G2pAttemptState::*;
+
+    for (serial, reached) in (0..).zip([
+        BindPrepared,
+        Bound,
+        DispatchStarted,
+        ProviderAccepted,
+        ProviderPending,
+        ProviderConfirmed,
+        ProviderFailed,
+        ConfirmationPrepared,
+        ConfirmationRecorded,
+    ]) {
+        let deployment = format!("g2p-test-{}", Uuid::new_v4());
+        let database = pool().await;
+        let store = store_in(database.clone(), &deployment);
+        let candidate = attempt(
+            Uuid::from_u128(0x4000_8000_0000_0000_0300 + serial * 2),
+            Uuid::from_u128(0x4000_8000_0000_0000_0301 + serial * 2),
+        );
+        let id = candidate.id;
+        if read {
+            store
+                .reserve(&candidate, "initial-command", "initial-digest")
+                .await
+                .unwrap();
+        }
+        let sends = Arc::new(AtomicUsize::new(0));
+
+        let first = {
+            let (store, candidate, sends) = (store.clone(), candidate.clone(), sends.clone());
+            async move {
+                store
+                    .reserve(&candidate, "initial-command", "initial-digest")
+                    .await
+                    .unwrap();
+                if reached == BindPrepared {
+                    return;
+                }
+                if reached == Bound {
+                    store.record_bound("g2p", "coordinator", id).await.unwrap();
+                    return;
+                }
+                let database = pool().await;
+                let recovery = if reached == DispatchStarted {
+                    Recovery::Database(database.clone())
+                } else {
+                    Recovery::Absent
+                };
+                let answer = request_disbursement(
+                    store_in(database, &deployment),
+                    InstructionRegistry::new(&candidate, Ok(G2pInstructionState::AttemptBound)),
+                    AcceptingProvider { sends, recovery },
+                    "first-command",
+                    &candidate,
+                )
+                .await;
+                if reached == DispatchStarted {
+                    assert_eq!(answer.err(), Some(G2pError::OutcomeUnknown));
+                } else {
+                    assert_eq!(answer.unwrap().state, ProviderAccepted);
+                    advance_accepted(&store, &candidate, reached).await;
+                }
+            }
+        };
+        let register = if reached == ConfirmationRecorded {
+            G2pInstructionState::ProviderConfirmed
+        } else {
+            G2pInstructionState::AttemptBound
+        };
+        let second = request_disbursement(
+            store.clone(),
+            InstructionRegistry::new(&candidate, Ok(register)).overtaken_by(first),
+            AcceptingProvider {
+                sends: sends.clone(),
+                recovery: Recovery::Absent,
+            },
+            "second-command",
+            &candidate,
+        )
+        .await;
+
+        // Only a first request that stopped before the send leaves it to the
+        // second one.
+        let expected = if matches!(reached, BindPrepared | Bound) {
+            ProviderAccepted
+        } else {
+            reached
+        };
+        let answer = match second {
+            Ok(answer) => answer,
+            Err(error) => panic!("read {read}, {reached:?}: {error}"),
+        };
+        assert_eq!(
+            (answer.id, answer.state),
+            (id, expected),
+            "read {read}, {reached:?}"
+        );
+        assert_eq!(sends.load(Ordering::SeqCst), 1, "{reached:?}");
+        let retained = store.get_scoped("g2p", "coordinator", id).await.unwrap();
+        assert_eq!(retained.state, expected, "{reached:?}");
+        let bound: i64 = database
+            .get()
+            .await
+            .unwrap()
+            .query_one(
+                "SELECT count(*) FROM adapter_g2p_events
+                 WHERE attempt_id = $1 AND kind = 'g2p.instruction-bound'",
+                &[&id],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(bound, 1, "{reached:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_second_request_is_refused_when_the_register_shows_another_binding() {
+    let another_revision = |view: &mut G2pInstructionView| {
+        view.provider_binding_revision = Some("another-revision".to_owned());
+    };
+    let another_attempt = |view: &mut G2pInstructionView| {
+        view.payout_attempt_id = Some(Uuid::new_v4());
+    };
+    let changes: [(u128, bool, &ViewChange); 4] = [
+        (0, true, &another_revision),
+        (1, true, &another_attempt),
+        // The attempt is saved only after this request has looked for it.
+        (2, false, &another_revision),
+        (3, false, &another_attempt),
+    ];
+    for (serial, read, change) in changes {
+        let store = store().await;
+        let candidate = attempt(
+            Uuid::from_u128(0x4000_8000_0000_0000_0340 + serial * 2),
+            Uuid::from_u128(0x4000_8000_0000_0000_0341 + serial * 2),
+        );
+        let id = candidate.id;
+        if read {
+            store
+                .reserve(&candidate, "initial-command", "initial-digest")
+                .await
+                .unwrap();
+        }
+        let mut register =
+            InstructionRegistry::new(&candidate, Ok(G2pInstructionState::AttemptBound));
+        change(register.view.as_mut().unwrap());
+        let first = {
+            let (store, candidate) = (store.clone(), candidate.clone());
+            async move {
+                if read {
+                    store.record_bound("g2p", "coordinator", id).await.unwrap();
+                } else {
+                    store
+                        .reserve(&candidate, "initial-command", "initial-digest")
+                        .await
+                        .unwrap();
+                }
+            }
+        };
+        let sends = Arc::new(AtomicUsize::new(0));
+        let answer = request_disbursement(
+            store.clone(),
+            register.overtaken_by(first),
+            AcceptingProvider {
+                sends: sends.clone(),
+                recovery: Recovery::Absent,
+            },
+            "second-command",
+            &candidate,
+        )
+        .await;
+
+        assert_eq!(answer.err(), Some(G2pError::Conflict), "case {serial}");
+        assert_eq!(sends.load(Ordering::SeqCst), 0, "case {serial}");
+        let retained = store.get_scoped("g2p", "coordinator", id).await.unwrap();
+        let expected = if read {
+            G2pAttemptState::Bound
+        } else {
+            G2pAttemptState::BindPrepared
+        };
+        assert_eq!(retained.state, expected, "case {serial}");
+        // The saved attempt is found only under its own connection and caller.
+        for (connection, principal) in [("g2p-other", "coordinator"), ("g2p", "another-caller")] {
+            let answer = store.record_bound(connection, principal, id).await;
+            assert_eq!(answer.err(), Some(G2pError::NotFound), "case {serial}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_request_without_a_saved_attempt_is_refused_when_the_instruction_is_not_ready() {
+    let another_version = |view: &mut G2pInstructionView| {
+        view.state = G2pInstructionState::InstructionReady;
+        view.instruction.instruction_version = 2;
+    };
+    // The register shows an attempt that this service does not know.
+    let unknown_attempt = |_: &mut G2pInstructionView| {};
+    let changes: [&ViewChange; 2] = [&another_version, &unknown_attempt];
+    for (serial, change) in (0..).zip(changes) {
+        let store = store().await;
+        let candidate = attempt(
+            Uuid::from_u128(0x4000_8000_0000_0000_0360 + serial * 2),
+            Uuid::from_u128(0x4000_8000_0000_0000_0361 + serial * 2),
+        );
+        let mut register =
+            InstructionRegistry::new(&candidate, Ok(G2pInstructionState::AttemptBound));
+        change(register.view.as_mut().unwrap());
+        let sends = Arc::new(AtomicUsize::new(0));
+        let answer = request_disbursement(
+            store.clone(),
+            register,
+            AcceptingProvider {
+                sends: sends.clone(),
+                recovery: Recovery::Absent,
+            },
+            "only-command",
+            &candidate,
+        )
+        .await;
+
+        assert_eq!(answer.err(), Some(G2pError::Conflict), "case {serial}");
+        assert_eq!(sends.load(Ordering::SeqCst), 0, "case {serial}");
+        let saved = store
+            .find_instruction(
+                "coordinator",
+                &candidate.source_namespace,
+                candidate.instruction.record_id,
+                candidate.instruction.instruction_version,
+            )
+            .await
+            .unwrap();
+        assert!(saved.is_none(), "case {serial}");
+    }
+}
+
 #[tokio::test]
 async fn source_instruction_identity_is_unique_across_distinct_record_ids() {
     let store = store().await;
@@ -461,6 +712,77 @@ async fn confirmation_key_is_bound_to_its_operation_scope_and_disbursement() {
         .claim_existing_command(&first_saved, "confirmation-key", "request-operation-digest",)
         .await
         .is_err());
+}
+
+/// One disbursement request for the instruction of `candidate`.
+async fn request_disbursement(
+    store: G2pStore,
+    register: InstructionRegistry,
+    provider: AcceptingProvider,
+    command: &str,
+    candidate: &G2pAttempt,
+) -> Result<G2pAttempt, G2pError> {
+    G2pService::new(store, Arc::new(register), Arc::new(provider))
+        .with_mapping(Arc::new(AvailableMapping))
+        .request_disbursement(
+            "g2p",
+            "coordinator",
+            command,
+            candidate.instruction.record_id,
+            candidate.instruction.instruction_version,
+            candidate.binding.clone(),
+            1_800_000_000,
+        )
+        .await
+}
+
+/// Take an accepted attempt to a later state, as its status reads and its
+/// confirmation do.
+async fn advance_accepted(store: &G2pStore, candidate: &G2pAttempt, state: G2pAttemptState) {
+    use G2pAttemptState::*;
+
+    let observed = match state {
+        ProviderAccepted => return,
+        ProviderPending => G2pObservationState::Pending,
+        ProviderFailed => G2pObservationState::ProviderRejected,
+        ProviderConfirmed | ConfirmationPrepared | ConfirmationRecorded => {
+            G2pObservationState::ProviderConfirmed
+        }
+        BindPrepared | Bound | DispatchStarted | ProviderUnknown => {
+            panic!("{state:?} does not follow an acceptance")
+        }
+    };
+    let (id, intent) = (candidate.id, &candidate.provider_intent);
+    let observation = G2pProviderObservation {
+        correlation_id: intent.correlation_id.clone(),
+        provider_reference: Some("provider-reference".to_owned()),
+        state: observed,
+        money: intent.money.clone(),
+        funding: intent.funding.clone(),
+        recipient: intent.recipient.clone(),
+    };
+    store
+        .record_observation("g2p", "coordinator", id, observation)
+        .await
+        .unwrap();
+    if matches!(state, ConfirmationPrepared | ConfirmationRecorded) {
+        let action = PreparedG2pRegistryAction {
+            action: "record-provider-confirmation".to_owned(),
+            key: "g2p-confirm-test".to_owned(),
+            inputs: Map::new(),
+            evidence: "prepared".to_owned(),
+        };
+        store
+            .prepare_confirmation("g2p", "coordinator", id, action)
+            .await
+            .unwrap();
+    }
+    if state == ConfirmationRecorded {
+        store
+            .record_confirmation("g2p", "coordinator", id)
+            .await
+            .unwrap();
+    }
 }
 
 async fn store() -> G2pStore {
@@ -757,6 +1079,97 @@ impl G2pMappingPort for AvailableMapping {
         Ok(MappedProviderResponse::Acceptance(acceptance(
             intent["correlationId"].as_str().unwrap(),
         )))
+    }
+}
+
+/// What a register shows instead of the instruction of the attempt.
+type ViewChange = dyn Fn(&mut G2pInstructionView);
+
+/// A register that holds the instruction of one attempt in a fixed state.
+struct InstructionRegistry {
+    view: Result<G2pInstructionView, G2pError>,
+    /// Another request, which runs to its end before the first answer.
+    overtaken_by: Mutex<Option<BoxFuture<'static, ()>>>,
+}
+
+impl InstructionRegistry {
+    fn new(attempt: &G2pAttempt, state: Result<G2pInstructionState, G2pError>) -> Self {
+        Self {
+            view: state.map(|state| {
+                let bound = state != G2pInstructionState::InstructionReady;
+                G2pInstructionView {
+                    instruction: attempt.instruction.clone(),
+                    state,
+                    payout_attempt_id: bound.then_some(attempt.id),
+                    provider_binding_revision: bound.then(|| attempt.binding_revision.clone()),
+                    provider_status: None,
+                    provider_reference: None,
+                    provider_result_digest: None,
+                }
+            }),
+            overtaken_by: Mutex::default(),
+        }
+    }
+
+    fn overtaken_by(self, other: impl Future<Output = ()> + Send + 'static) -> Self {
+        Self {
+            overtaken_by: Mutex::new(Some(Box::pin(other))),
+            ..self
+        }
+    }
+
+    async fn let_the_other_request_finish(&self) {
+        let other = self.overtaken_by.lock().unwrap().take();
+        if let Some(other) = other {
+            other.await;
+        }
+    }
+}
+
+#[async_trait]
+impl G2pRegistryPort for InstructionRegistry {
+    async fn read_instruction(
+        &self,
+        _binding: &G2pRegistryBinding,
+        _record_id: Uuid,
+    ) -> Result<G2pInstructionView, G2pError> {
+        self.let_the_other_request_finish().await;
+        self.view.clone()
+    }
+
+    async fn prepare_bind(
+        &self,
+        _binding: &G2pRegistryBinding,
+        _key: &str,
+        _inputs: Map<String, serde_json::Value>,
+    ) -> Result<PreparedG2pRegistryAction, G2pError> {
+        panic!("a saved attempt must not prepare another BReg bind")
+    }
+
+    async fn invoke_bind(
+        &self,
+        _binding: &G2pRegistryBinding,
+        _prepared: &PreparedG2pRegistryAction,
+    ) -> Result<(), G2pError> {
+        self.let_the_other_request_finish().await;
+        Ok(())
+    }
+
+    async fn prepare_confirmation(
+        &self,
+        _binding: &G2pRegistryBinding,
+        _key: &str,
+        _inputs: Map<String, serde_json::Value>,
+    ) -> Result<PreparedG2pRegistryAction, G2pError> {
+        panic!("a disbursement request must not prepare a confirmation")
+    }
+
+    async fn invoke_confirmation(
+        &self,
+        _binding: &G2pRegistryBinding,
+        _prepared: &PreparedG2pRegistryAction,
+    ) -> Result<(), G2pError> {
+        panic!("a disbursement request must not invoke a confirmation")
     }
 }
 
