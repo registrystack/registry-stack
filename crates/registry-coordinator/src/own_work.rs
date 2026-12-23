@@ -11,9 +11,19 @@ use serde_json::{json, Map, Value};
 /// The office's policy no longer fits this procedure. Restore the policy, then
 /// repeat the same request.
 pub(crate) const OFFICE_POLICY_CHANGED: &str = "office-policy-changed";
-/// This question was changed after it was asked about this version of the
-/// record. Casework keeps the first one.
+/// Casework holds this question about this version of the record with another
+/// text or other facts. A new version of the record is a new question.
+///
+/// Casework compares the content first and repeats its acceptance of ours, also
+/// for a request that a newer version superseded. It erases a request only some
+/// time after it ended. So this refusal proves that Casework holds no open
+/// request of this run: ours never arrived, or it ended and was erased. An
+/// earlier attempt without a reply left nothing open, and the step is no longer
+/// uncertain.
 pub(crate) const QUESTION_CHANGED: &str = "question-changed";
+/// The office answered this question about this version of the record, and the
+/// answer can no longer be read. The answered request can be ours.
+pub(crate) const ANSWER_EXPIRED: &str = "review-result-expired";
 /// This Casework does not know which piece of work a request is for. Upgrade
 /// it, then repeat the same request.
 pub(crate) const CASEWORK_TOO_OLD: &str = "casework-too-old";

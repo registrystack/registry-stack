@@ -644,6 +644,52 @@ impl NativeCasework {
         }
     }
 
+    /// Let every retention time of the stored requests pass, and wait until
+    /// Casework erased the ones that ended. An open request has no such time.
+    #[allow(dead_code)]
+    pub async fn pass_retention(&self) {
+        let schema = &self._owned_schema.schema;
+        let (admin, connection) =
+            tokio_postgres::connect(&self._owned_schema.database, tokio_postgres::NoTls)
+                .await
+                .expect("connect Casework test database");
+        let task = tokio::spawn(connection);
+        admin
+            .batch_execute(&format!(
+                "UPDATE {schema}.casework_review_requests
+                    SET terminal_at=now()-interval '3 days',
+                        result_available_until=now()-interval '2 days',
+                        accountability_retained_until=now()-interval '1 day'
+                  WHERE lifecycle<>'reviewing';
+                 UPDATE {schema}.casework_review_submission_reservations
+                    SET recovery_deadline=now()-interval '2 days',
+                        retained_until=now()-interval '1 day'"
+            ))
+            .await
+            .expect("let the retention times pass");
+        // Casework looks for expired requests once a minute.
+        let deadline = Instant::now() + Duration::from_secs(150);
+        loop {
+            let ended: i64 = admin
+                .query_one(
+                    &format!(
+                        "SELECT count(*) FROM {schema}.casework_review_requests WHERE lifecycle<>'reviewing'"
+                    ),
+                    &[],
+                )
+                .await
+                .expect("count the ended requests")
+                .get(0);
+            if ended == 0 {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{ended} requests are not erased");
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        drop(admin);
+        task.await.expect("connection task").expect("connection");
+    }
+
     pub async fn wait_for_open_task_in_queue(
         &self,
         queue: &str,

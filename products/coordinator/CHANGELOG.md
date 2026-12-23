@@ -120,9 +120,11 @@
   procedure and step in `work` and computes the subject digest over the subject,
   the title and the submitted values. A request that sets either itself is
   refused. Two such steps may ask under one general policy about one version of
-  a record. A run holds with `office-policy-changed`, `question-changed` or
-  `casework-too-old` when a person has to act first, and `retry-same` then sends
-  the same request. Operations without the mark keep their revision. No request
+  a record. A run holds with `office-policy-changed`, `question-changed`,
+  `review-result-expired` or `casework-too-old` when a person has to act first,
+  and `retry-same` then sends the same request. After `question-changed` a step
+  is no longer uncertain, also when an earlier attempt got no reply, because the
+  run then has no open request in Casework. Operations without the mark keep their revision. No request
   can name `work` itself, with the mark or without.
 - The owner of a procedure can write a question for an office, with `ask` in
   place of `offer` in `choices.json`: the question, the instructions, the facts

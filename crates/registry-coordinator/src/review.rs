@@ -19,7 +19,8 @@ use serde_json::Value;
 use crate::{
     adapters::{refused, retryable, token_failure, valid_key},
     own_work::{
-        CASEWORK_CONTRACT_DIFFERS, CASEWORK_TOO_OLD, OFFICE_POLICY_CHANGED, QUESTION_CHANGED,
+        ANSWER_EXPIRED, CASEWORK_CONTRACT_DIFFERS, CASEWORK_TOO_OLD, OFFICE_POLICY_CHANGED,
+        QUESTION_CHANGED,
     },
     protocol::{CallOutcome, CallRequest, CompletionObservation, Operation},
 };
@@ -303,6 +304,7 @@ fn own_work_refusal(
             Some(CASEWORK_TOO_OLD)
         }
         CaseworkProblemCode::ReviewSubmissionConflict => Some(QUESTION_CHANGED),
+        CaseworkProblemCode::ReviewResultExpired => Some(ANSWER_EXPIRED),
         // The request fits the contract, so what it refuses is a value or the
         // policy itself. A policy that was removed or taken from this producer
         // is refused as an operation it may not perform.

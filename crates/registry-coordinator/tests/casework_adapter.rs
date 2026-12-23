@@ -407,6 +407,14 @@ async fn a_refused_question_of_the_owner_names_what_a_person_has_to_put_right() 
             CANARY,
         )
     };
+    let expired = || {
+        problem(
+            410,
+            "review.result-expired",
+            "Review result expired",
+            CANARY,
+        )
+    };
     let cases = [
         (
             refused_at(unprocessable(), "$.work"),
@@ -452,6 +460,7 @@ async fn a_refused_question_of_the_owner_names_what_a_person_has_to_put_right() 
             Some("product-forbidden"),
         ),
         (conflict(), "question-changed", Some("product-refused")),
+        (expired(), "review-result-expired", Some("product-refused")),
     ];
     for (answer, own, other) in cases {
         for (request, expected) in [

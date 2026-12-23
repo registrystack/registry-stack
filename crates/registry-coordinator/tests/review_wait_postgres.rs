@@ -2671,6 +2671,7 @@ async fn a_refused_question_of_the_owner_is_repeated_as_it_was_or_cancelled() {
     for code in [
         "office-policy-changed",
         "question-changed",
+        "review-result-expired",
         "casework-too-old",
         "casework-contract-differs",
     ] {
@@ -2701,8 +2702,11 @@ async fn a_refused_question_of_the_owner_is_repeated_as_it_was_or_cancelled() {
                 "{case}"
             );
             // A refusal says nothing about an earlier attempt without a reply.
+            // Only the conflict proves that this run has no open request.
+            let unknown = lost_reply && code != "question-changed";
             let held = h.store.inspect(run, "binding-a").await.unwrap();
-            assert_eq!(held.run.uncertain, lost_reply, "{case}");
+            assert_eq!(held.run.uncertain, unknown, "{case}");
+            assert_eq!(held.effects.len(), usize::from(unknown), "{case}");
             assert!(held.recovery.retry_allowed, "{case}");
 
             // Held again, then accepted: the same request and the same key.
@@ -2726,17 +2730,52 @@ async fn a_refused_question_of_the_owner_is_repeated_as_it_was_or_cancelled() {
         }
 
         // A person can end the case instead, and the open duty stays.
-        let h = own_question().await;
-        let refused = CallOutcome::Refused { code: code.into() };
-        let worker = Worker::new(
-            h.store.clone(),
-            Fake::with_submit(vec![refused], vec![], None),
-        );
-        let run = h.admit().await;
-        h.drain(&worker).await;
-        assert_eq!(cancel_open_review(&h, run).await.unwrap(), "cancelled");
-        h.assert_cancelled_with_one_duty(run, "cancelled", code)
-            .await;
+        for lost_reply in [false, true] {
+            let case = format!("{code}, lost reply: {lost_reply}");
+            let h = own_question().await;
+            let mut answers = vec![CallOutcome::Refused { code: code.into() }];
+            if lost_reply {
+                let code = "transport-uncertain".into();
+                answers.insert(0, CallOutcome::Uncertain { code });
+            }
+            let worker = Worker::new(h.store.clone(), Fake::with_submit(answers, vec![], None));
+            let run = h.admit().await;
+            h.drain(&worker).await;
+            if lost_reply {
+                h.store.retry_same(run, "binding-a").await.unwrap();
+                h.drain(&worker).await;
+            }
+            if !lost_reply || code == "question-changed" {
+                assert_eq!(
+                    cancel_open_review(&h, run).await.unwrap(),
+                    "cancelled",
+                    "{case}"
+                );
+                // The step still names the reason, and claims no effect.
+                let ended = h.inspected(run).await;
+                assert_eq!(ended["effects"], json!([]), "{case}");
+                let mut steps = ended["steps"].as_array().unwrap().iter();
+                let asked = steps.find(|step| step["step"] == "submit-review").unwrap();
+                assert_eq!(asked["failureCode"], code, "{case}: {ended}");
+                // The office can close the work.
+                h.assert_cancelled_with_one_duty(run, "cancelled", &case)
+                    .await;
+                continue;
+            }
+            // The first attempt may have left a request open at the office.
+            let refusal = cancel_open_review(&h, run).await.unwrap_err();
+            assert_eq!(refusal.code, "cancel-refused", "{case}: {refusal}");
+            h.sql("UPDATE {schema}.runs SET deadline_at=clock_timestamp()")
+                .await;
+            assert_eq!(
+                cancel_open_review(&h, run).await.unwrap(),
+                "expired",
+                "{case}"
+            );
+            assert_eq!(h.handovers(run).await, 1, "{case}");
+            let refusal = h.close(run, "OFFICE-1").await.unwrap_err();
+            assert!(refusal.contains("submit-review"), "{case}: {refusal}");
+        }
     }
 }
 

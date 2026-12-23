@@ -1237,8 +1237,10 @@ Coordinator adds it after the instructions, so leave room for it. The owner can'
 
 These are warnings, so you can still save and promote unless you pass `--deny-warnings`.
 
-Casework keeps the first text of a question about a version of a record.
-If you correct a question after it was asked, a new case about the same version stops with [`question-changed`](../../operate/coordinator/#recover-a-run).
+Casework keeps the first question of a step about a version of a record.
+If a new case asks the same question about the same version, it gets the earlier answer at once, also when that was "Could not do it". The office isn't asked again.
+If it asks with another text or other facts, the new case stops with [`question-changed`](../../operate/coordinator/#recover-a-run).
+To ask again, save the record so that it gets a new version.
 The [event permission starter](https://github.com/registrystack/registry-stack/tree/main/products/coordinator/starters/event-permission) contains a complete procedure to try.
 
 {/* Evidence: products/coordinator/starters/event-permission/dependencies.yaml;
@@ -1253,7 +1255,8 @@ The [event permission starter](https://github.com/registrystack/registry-stack/t
     crates/registry-coordinator/tests/procedure_draft/owner_question.rs;
     crates/registry-coordinator/tests/procedure_draft/late_steps.rs;
     crates/registry-coordinator/tests/procedure_draft/office_policies.rs;
-    crates/registry-coordinator/tests/owner_question_native.rs. */}
+    crates/registry-coordinator/tests/owner_question_native.rs a_corrected_question_needs_another_record_version_or_another_step,
+    each_application_has_its_own_answer_and_a_case_started_again_finds_it. */}
 
 ### Activity packs
 
