@@ -710,6 +710,28 @@ async fn a_role_change_moves_spatial_candidate_views_to_the_serving_bbox_role() 
 /// privilege.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_role_change_between_split_runtime_roles_retires_the_former_role() {
+    assert_role_change_retires_the_former_role(FormerLogin::Kept).await;
+}
+
+/// An administrator drops the former login before the role change. Its bbox
+/// role still owns the candidate views and its policy roles still hold their
+/// grants, so the role change has to move the views and retire those roles
+/// without the login.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_role_change_on_a_bbox_registry_retires_the_policy_roles_of_a_dropped_runtime_role() {
+    assert_role_change_retires_the_former_role(FormerLogin::Dropped).await;
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum FormerLogin {
+    Kept,
+    Dropped,
+}
+
+/// Activates a bbox registry for one runtime role, then changes it to another
+/// separate runtime role, and holds the former role, its bbox role, and its
+/// policy roles to no privilege.
+async fn assert_role_change_retires_the_former_role(former_login: FormerLogin) {
     let database = TestDatabase::create(2).await;
     let spatial = compile_variant(Variant::WithBbox);
     let former_bbox = provision_postgis_prerequisites(
@@ -761,6 +783,32 @@ async fn a_role_change_between_split_runtime_roles_retires_the_former_role() {
     )
     .await
     .expect("administrator provisions the next runtime role's policy roles");
+    let former_policy_roles = registry_breg::postgres::required_policy_roles(
+        package.verified.registry(),
+        &database.runtime_role,
+    );
+    let former_login_name = quote(database.runtime_role.as_str());
+    if former_login == FormerLogin::Dropped {
+        database
+            .admin
+            .batch_execute(&format!(
+                "DROP OWNED BY {former_login_name}; DROP ROLE {former_login_name}"
+            ))
+            .await
+            .expect("administrator drops the former runtime role");
+    }
+    assert_eq!(
+        candidate_view_owners(&database, &spatial).await,
+        vec![former_bbox.as_str().to_owned()],
+        "the former bbox role owns every candidate view until the role change"
+    );
+    for role in former_policy_roles.values() {
+        assert!(
+            !role_privileges(&database, role).await.is_empty(),
+            "{} holds its grants until the role change",
+            role.as_str()
+        );
+    }
 
     apply_verified_package(ApplyVerifiedPackageRequest::new(
         &database.migration_config,
@@ -780,10 +828,13 @@ async fn a_role_change_between_split_runtime_roles_retires_the_former_role() {
         vec![next_bbox.as_str().to_owned()],
         "every candidate view belongs to the serving runtime role's bbox role"
     );
-    let former_policy_roles = registry_breg::postgres::required_policy_roles(
-        package.verified.registry(),
-        &database.runtime_role,
-    );
+    for role in next_policy_roles.values() {
+        assert!(
+            !role_privileges(&database, role).await.is_empty(),
+            "{} serves with its grants",
+            role.as_str()
+        );
+    }
     for retired in [&database.runtime_role, &former_bbox]
         .into_iter()
         .chain(former_policy_roles.values())
@@ -796,6 +847,13 @@ async fn a_role_change_between_split_runtime_roles_retires_the_former_role() {
         );
     }
 
+    if former_login == FormerLogin::Dropped {
+        database
+            .admin
+            .batch_execute(&format!("CREATE ROLE {former_login_name} NOLOGIN"))
+            .await
+            .expect("administrator restores the role the fixture removes");
+    }
     cleanup_bbox_role(&database, &former_bbox).await;
     cleanup_bbox_role(&database, &next_bbox).await;
     for role in next_policy_roles.values().chain([&next_role]) {
