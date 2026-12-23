@@ -414,9 +414,8 @@ impl G2pStore {
             "g2p.provider-accepted",
             |attempt| {
                 attempt.validate_acceptance(&accepted)?;
-                if attempt.state == G2pAttemptState::ProviderAccepted
-                    && attempt.provider_acceptance.as_ref() == Some(&accepted)
-                {
+                // Another request can have saved it already and gone on.
+                if attempt.provider_acceptance.as_ref() == Some(&accepted) {
                     return Ok(());
                 }
                 if attempt.state != G2pAttemptState::DispatchStarted {
@@ -457,7 +456,11 @@ impl G2pStore {
                         | G2pAttemptState::ConfirmationPrepared
                         | G2pAttemptState::ConfirmationRecorded
                 ) {
-                    if attempt.provider_observation.as_ref() == Some(&observation) {
+                    // A pending answer can have been read before the saved final
+                    // one. The final one stays.
+                    if observation.state == G2pObservationState::Pending
+                        || attempt.provider_observation.as_ref() == Some(&observation)
+                    {
                         return Ok(());
                     }
                     return Err(G2pError::Conflict);
@@ -484,6 +487,9 @@ impl G2pStore {
         .await
     }
 
+    /// Save the prepared confirmation before it is invoked. When another request
+    /// has saved the same confirmation already, the attempt is returned as it is
+    /// saved. Two preparations of it can differ in their evidence only.
     pub async fn prepare_confirmation(
         &self,
         connection: &str,
@@ -497,9 +503,11 @@ impl G2pStore {
             id,
             "g2p.confirmation-prepared",
             |attempt| {
-                if attempt.state == G2pAttemptState::ConfirmationPrepared
-                    && attempt.confirmation_action.as_ref() == Some(&action)
-                {
+                if attempt.confirmation_action.as_ref().is_some_and(|saved| {
+                    saved.action == action.action
+                        && saved.key == action.key
+                        && saved.inputs == action.inputs
+                }) {
                     return Ok(());
                 }
                 if attempt.state != G2pAttemptState::ProviderConfirmed
