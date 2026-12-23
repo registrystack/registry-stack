@@ -3141,6 +3141,7 @@ impl PostgresStore {
         let transaction = client.transaction().await?;
         let resource = format!("review-producer:{}", producer.id);
         let binding_digest = review_submission_binding_digest(&producer.id, &request);
+        let (work_procedure, work_step, work_round) = stored_work(&request);
         let subject_lock = format!(
             "{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
             producer.id,
@@ -3332,10 +3333,14 @@ impl PostgresStore {
         // is the one that settled a changes-requested request. The reviewers of
         // the stages up to and including it stay excluded from the stages above
         // the one they decided, where a stage asks for it.
+        // A round belongs to one piece of work, the request's procedure and
+        // step. A round of any other work, or of none, is never this one's
+        // earlier round: resuming it would skip stages this work never passed.
         // Erasure removes a later round's subject, so a later round erased
         // first (a revision with shorter retention) would no longer match. Any
-        // later erased request of this producer and policy may be that round,
-        // so it stops the resumption and the request starts at the first stage.
+        // later erased request of this producer, policy and work may be that
+        // round, so it stops the resumption and the request starts at the first
+        // stage. Erasure keeps the procedure and step for this check.
         // The request resumes only under the earlier round's exact policy
         // revision: its approvals met that revision's stages, thresholds and
         // correctable inputs, which another revision may have tightened. It
@@ -3365,7 +3370,7 @@ impl PostgresStore {
                      WHERE producer_id=$1 AND producer_issuer=$2 AND producer_subject=$3
                        AND source_namespace=$4
                        AND subject_source=$4 AND subject_type=$5 AND subject_id=$6
-                       AND policy_id=$7
+                       AND policy_id=$7 AND work_procedure=$8 AND work_step=$9
                      ORDER BY created_at DESC,request_id DESC LIMIT 1
                      FOR UPDATE",
                     &[
@@ -3376,6 +3381,8 @@ impl PostgresStore {
                         &request.subject.subject_type,
                         &request.subject.id,
                         &request.policy.id,
+                        &work_procedure,
+                        &work_step,
                     ],
                 )
                 .await?
@@ -3394,6 +3401,8 @@ impl PostgresStore {
                        AND r.result_erased_at IS NULL AND r.result_available_until>$2
                        AND NOT EXISTS(SELECT 1 FROM casework_review_requests later
                          WHERE later.producer_id=r.producer_id AND later.policy_id=r.policy_id
+                           AND later.work_procedure=r.work_procedure
+                           AND later.work_step=r.work_step
                            AND later.result_erased_at IS NOT NULL
                            AND (later.created_at,later.request_id)>(r.created_at,r.request_id))
                        AND r.policy_digest=$3 AND r.submission_digest=$4
@@ -3472,8 +3481,8 @@ impl PostgresStore {
                 "INSERT INTO casework_review_submission_reservations(
                     binding_digest,producer_id,source_namespace,subject_source,subject_type,subject_id,
                     subject_version,policy_id,submission_digest,request_id,recovery_deadline,
-                    retained_until,created_at)
-                 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,NULL,$10,$11,$12)",
+                    retained_until,created_at,work_procedure,work_step,work_round)
+                 VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,NULL,$10,$11,$12,$13,$14,$15)",
                 &[
                     &binding_digest,
                     &producer.id,
@@ -3487,6 +3496,9 @@ impl PostgresStore {
                     &recovery_deadline,
                     &retained_until,
                     &now,
+                    &work_procedure,
+                    &work_step,
+                    &work_round,
                 ],
             )
             .await?;
@@ -3495,7 +3507,8 @@ impl PostgresStore {
                 "SELECT request_id FROM casework_review_requests
                  WHERE producer_id=$1 AND producer_issuer=$2 AND producer_subject=$3
                    AND source_namespace=$4 AND subject_source=$4 AND subject_type=$5
-                   AND subject_id=$6 AND policy_id=$7 AND lifecycle='reviewing'
+                   AND subject_id=$6 AND policy_id=$7
+                   AND work_procedure=$8 AND work_step=$9 AND lifecycle='reviewing'
                  ORDER BY request_id FOR UPDATE",
                 &[
                     &producer.id,
@@ -3505,6 +3518,8 @@ impl PostgresStore {
                     &request.subject.subject_type,
                     &request.subject.id,
                     &request.policy.id,
+                    &work_procedure,
+                    &work_step,
                 ],
             )
             .await?;
@@ -3566,9 +3581,11 @@ impl PostgresStore {
                     policy_id,policy_version,policy_digest,policy_snapshot,submission_digest,
                     completion_destination,completion_recipient_binding,lifecycle,
                     active_stage_index,revision,created_at,updated_at,terminal_at,
-                    result_available_until,accountability_retained_until,title,first_submitted_at)
+                    result_available_until,accountability_retained_until,title,first_submitted_at,
+                    work_procedure,work_step,work_round)
                  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,
-                        $19,$20,$21,$22,$23,'reviewing',$25,1,$24,$24,NULL,NULL,NULL,$26,$27)",
+                        $19,$20,$21,$22,$23,'reviewing',$25,1,$24,$24,NULL,NULL,NULL,$26,$27,
+                        $28,$29,$30)",
                 &[
                     &request_id,
                     &producer.id,
@@ -3597,6 +3614,9 @@ impl PostgresStore {
                     &i32::from(initial_stage),
                     &request.title,
                     &first_submitted_at,
+                    &work_procedure,
+                    &work_step,
+                    &work_round,
                 ],
             )
             .await?;
@@ -7054,20 +7074,35 @@ fn policy_binding(policy: &ReviewPolicyClosure) -> PolicyBinding {
 // fresh reviews for settled proposals and the source's pinned correlation,
 // not this gate, refuses their results.
 
+/// The procedure, step and round a request is stored with. One that names no
+/// work has an empty procedure and step, which the protocol refuses in one
+/// that does, so the two never match.
+fn stored_work(request: &ReviewCreateRequest) -> (&str, &str, i64) {
+    request.work.as_ref().map_or(("", "", 1), |work| {
+        (&work.procedure, &work.step, i64::from(work.round))
+    })
+}
+
+/// The digest a stored request is found by. The text of a request without
+/// `work` never changes, or the requests stored before could not be recovered.
+/// No part can hold the separator: the protocol refuses control characters.
 fn review_submission_binding_digest(producer_id: &str, request: &ReviewCreateRequest) -> String {
-    ContentDigest::for_bytes(
-        format!(
-            "{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
-            producer_id,
-            request.subject.source,
-            request.subject.subject_type,
-            request.subject.id,
-            request.subject.version,
-            request.policy.id
-        )
-        .as_bytes(),
-    )
-    .to_string()
+    let mut binding = format!(
+        "{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}\u{1f}{}",
+        producer_id,
+        request.subject.source,
+        request.subject.subject_type,
+        request.subject.id,
+        request.subject.version,
+        request.policy.id
+    );
+    if let Some(work) = &request.work {
+        binding = format!(
+            "{binding}\u{1f}{}\u{1f}{}\u{1f}{}",
+            work.procedure, work.step, work.round
+        );
+    }
+    ContentDigest::for_bytes(binding.as_bytes()).to_string()
 }
 
 fn review_producer_tombstone(
