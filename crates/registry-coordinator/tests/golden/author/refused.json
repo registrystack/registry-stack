@@ -15,7 +15,7 @@
       ],
       "severity": "error",
       "source": {
-        "column": 1326,
+        "column": 1510,
         "file": "choices.json",
         "line": 1
       },

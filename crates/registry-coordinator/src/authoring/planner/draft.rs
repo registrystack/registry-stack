@@ -23,7 +23,11 @@ use super::{
     suppliers::Facts,
     valid_line, Fact, InstalledOffer, Mode, Start, PENDING_EXIT,
 };
-use crate::{definition::Confirmation, CoordinatorError, Result};
+use crate::{
+    definition::{Confirmation, Meaning},
+    CoordinatorError, Result,
+};
+use cautions::Suggestion;
 use corrections::Correction;
 use located::{listed, misplaced, named};
 use registry_platform_yaml::{
@@ -79,6 +83,9 @@ struct Ending {
     from: String,
     exit: String,
     label: DisplayText,
+    /// What the owner confirmed. A proposal is only ever part of the report.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    meaning: Option<Meaning>,
     #[serde(skip_serializing_if = "Option::is_none")]
     follow_up: Option<Duty>,
 }
@@ -340,6 +347,7 @@ fn decode_choices(doc: &Document, diagram: &str) -> Result<Choices> {
         Finish {
             #[serde(rename = "outcome")]
             _outcome: LocalId,
+            meaning: Option<Meaning>,
             #[serde(rename = "followUp")]
             follow_up: Option<Duty>,
         },
@@ -539,12 +547,15 @@ fn decode_choices(doc: &Document, diagram: &str) -> Result<Choices> {
                 reminder_after_seconds: reminders.remove(id),
                 correction_wait_seconds: corrections.remove(id),
             }),
-            Binding::Finish { follow_up, .. } => endings.push(Ending {
+            Binding::Finish {
+                meaning, follow_up, ..
+            } => endings.push(Ending {
                 id: id.to_owned(),
                 from: from.to_owned(),
                 exit: exit.to_owned(),
                 label: DisplayText::new(*labels.get(id).ok_or_else(invalid)?)
                     .map_err(|_| invalid())?,
+                meaning,
                 follow_up,
             }),
         }
@@ -1485,6 +1496,7 @@ fn calculate(
             from,
             exit,
             label,
+            meaning,
             follow_up,
         } = ending;
         let place = format!("/endings/{index}");
@@ -1527,6 +1539,9 @@ fn calculate(
         }
         workflow["bindings"][id] = json!({"type":"finish","outcome":id});
         workflow["outcomes"][id] = json!({"type":"null"});
+        if let Some(meaning) = meaning {
+            workflow["bindings"][id]["meaning"] = json!(meaning);
+        }
         if let Some(duty) = follow_up {
             let path = format!("{place}/followUp");
             duty.declare((&path, id), &mut workflow, installation)?;
@@ -1914,11 +1929,16 @@ pub(super) fn render(
         {
             return Err(rehearsal::unguided());
         }
-        for caution in cautions::check(&choices, offers)
+        for caution in cautions::check(&choices, offers, &preview.disposition_links)
             .into_iter()
             .chain(preview.readings.iter().cloned())
         {
             diagnostics.push(caution);
+        }
+        if mode == Mode::Promote {
+            for caution in cautions::unconfirmed(&choices, offers, &preview.disposition_links) {
+                diagnostics.push(caution);
+            }
         }
         let candidate = rehearsal::prepare(&choices, preview, installation, starts, offers)
             .map_err(|error| located::in_choices(&project, &choices, error))?;
@@ -2023,7 +2043,7 @@ pub(super) fn render(
         // Do not offer a working copy the same reader would refuse to edit.
         reopen(&preview.files)?;
     }
-    for caution in cautions::check(&choices, offers)
+    for caution in cautions::check(&choices, offers, &preview.disposition_links)
         .into_iter()
         .chain(preview.readings.iter().cloned())
     {
@@ -2152,6 +2172,20 @@ pub(super) fn render(
         "offices":installation.offices(),"activities":activities,"points":preview.points,
         "suppliers":preview.suppliers,"maxPoints":preview.max_points,
         "files":preview.files,"diagnostics":diagnostics.to_json_value()});
+    if !choices.endings.is_empty() {
+        let words = Meaning::ALL.map(|m| json!({"id":m,"label":m.words()}));
+        report["meanings"] = json!(words);
+        // The confirmed meanings are in the choices.
+        report["proposedMeanings"] = json!({});
+        for (id, suggestion) in cautions::suggestions(&choices, offers, &preview.disposition_links)
+        {
+            match suggestion {
+                Suggestion::One(meaning) => report["proposedMeanings"][id] = json!(meaning),
+                Suggestion::Open(why) => report["openMeanings"][id] = json!(why),
+                Suggestion::Nothing => {}
+            }
+        }
+    }
     if !preview.reasons.is_empty() {
         report["unavailableReasons"] = json!(preview.reasons);
     }

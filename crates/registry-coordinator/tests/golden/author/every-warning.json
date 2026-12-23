@@ -689,11 +689,22 @@
         "from": "work-5",
         "id": "end-1",
         "label": "Copy refused"
+      },
+      {
+        "exit": "rejected",
+        "from": "work-7",
+        "id": "end-2",
+        "label": "Correction refused"
       }
     ],
     "joins": [
       {
         "exit": "pending-at-limit",
+        "from": "work-5",
+        "to": "end-1"
+      },
+      {
+        "exit": "superseded",
         "from": "work-5",
         "to": "end-1"
       }
@@ -857,6 +868,75 @@
         "file": "choices.json"
       },
       "suggestedAction": "Add the office that looks into it to this ending."
+    },
+    {
+      "code": "procedure.ending.meaning-differs",
+      "message": "\"Copy refused\" would mean \"Refused\", but another meaning fits what leads there: the result \"Replaced by a newer request\" of \"Decide on the proposed copy request\" is \"Closed without a decision\".",
+      "path": "/joins/1",
+      "related": [
+        {
+          "file": "choices.json",
+          "message": "end-1",
+          "path": ""
+        },
+        {
+          "file": "choices.json",
+          "message": "refused",
+          "path": ""
+        },
+        {
+          "file": "choices.json",
+          "message": "superseded",
+          "path": ""
+        },
+        {
+          "file": "choices.json",
+          "message": "work-5",
+          "path": ""
+        },
+        {
+          "file": "choices.json",
+          "message": "closed-without-decision",
+          "path": ""
+        },
+        {
+          "file": "choices.json",
+          "message": "meaning",
+          "path": ""
+        }
+      ],
+      "severity": "warning",
+      "source": {
+        "file": "choices.json"
+      },
+      "suggestedAction": "Give this result an ending of its own, or correct what this ending means."
+    },
+    {
+      "code": "procedure.ending.applicant-not-told",
+      "message": "\"Correction refused\" would mean \"Refused\", and no office has the work of telling the applicant.",
+      "path": "/endings/1",
+      "related": [
+        {
+          "file": "choices.json",
+          "message": "end-2",
+          "path": ""
+        },
+        {
+          "file": "choices.json",
+          "message": "refused",
+          "path": ""
+        },
+        {
+          "file": "choices.json",
+          "message": "followUp",
+          "path": ""
+        }
+      ],
+      "severity": "warning",
+      "source": {
+        "file": "choices.json"
+      },
+      "suggestedAction": "Add an office with the work of telling the applicant to this ending."
     },
     {
       "code": "procedure.decision.earlier-reading",
@@ -1214,11 +1294,29 @@
     ]
   },
   "files": {
-    "procedure.bpmn": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<definitions xmlns=\"http://www.omg.org/spec/BPMN/20100524/MODEL\" xmlns:bpmndi=\"http://www.omg.org/spec/BPMN/20100524/DI\" xmlns:dc=\"http://www.omg.org/spec/DD/20100524/DC\" xmlns:di=\"http://www.omg.org/spec/DD/20100524/DI\" xmlns:rs=\"https://id.registrystack.org/formats/coordinator/procedure/v1\" targetNamespace=\"https://id.registrystack.org/formats/coordinator/procedure/v1\">\n  <message id=\"work-2.report\"/>\n  <message id=\"work-4.report\"/>\n  <message id=\"work-5.result\"/>\n  <message id=\"work-1.revision\"/>\n  <message id=\"work-7.result\"/>\n  <message id=\"work-9.result\"/>\n  <process id=\"procedure\" isExecutable=\"false\">\n    <startEvent id=\"start\"/>\n    <serviceTask id=\"work-1\" name=\"Read the proposed copy request\"/>\n    <serviceTask id=\"work-2\" name=\"Check the site of the application\"/>\n    <exclusiveGateway id=\"result-work-2\"/>\n    <subProcess id=\"wait-work-2\" name=\"Wait for report\">\n      <startEvent id=\"listen-work-2\"/>\n      <intermediateCatchEvent id=\"observe-work-2\"><messageEventDefinition messageRef=\"work-2.report\"/></intermediateCatchEvent>\n      <endEvent id=\"received-work-2\"/>\n      <sequenceFlow id=\"catch-work-2\" sourceRef=\"listen-work-2\" targetRef=\"observe-work-2\"/>\n      <sequenceFlow id=\"resume-work-2\" sourceRef=\"observe-work-2\" targetRef=\"received-work-2\"/>\n    </subProcess>\n    <boundaryEvent id=\"limit-work-2\" attachedToRef=\"wait-work-2\" cancelActivity=\"true\">\n      <timerEventDefinition><timeDuration>P1D</timeDuration></timerEventDefinition>\n    </boundaryEvent>\n    <sequenceFlow id=\"to-wait-work-2\" sourceRef=\"work-2\" targetRef=\"wait-work-2\"/>\n    <sequenceFlow id=\"to-result-work-2\" sourceRef=\"wait-work-2\" targetRef=\"result-work-2\"/>\n    <serviceTask id=\"work-3\" name=\"Read the proposed copy request · 2\"/>\n    <serviceTask id=\"work-4\" name=\"Check the site\"/>\n    <exclusiveGateway id=\"result-work-4\"/>\n    <subProcess id=\"wait-work-4\" name=\"Wait for report · 2\">\n      <startEvent id=\"listen-work-4\"/>\n      <intermediateCatchEvent id=\"observe-work-4\"><messageEventDefinition messageRef=\"work-4.report\"/></intermediateCatchEvent>\n      <endEvent id=\"received-work-4\"/>\n      <sequenceFlow id=\"catch-work-4\" sourceRef=\"listen-work-4\" targetRef=\"observe-work-4\"/>\n      <sequenceFlow id=\"resume-work-4\" sourceRef=\"observe-work-4\" targetRef=\"received-work-4\"/>\n    </subProcess>\n    <boundaryEvent id=\"limit-work-4\" attachedToRef=\"wait-work-4\" cancelActivity=\"true\">\n      <timerEventDefinition><timeDuration>P1D</timeDuration></timerEventDefinition>\n    </boundaryEvent>\n    <sequenceFlow id=\"to-wait-work-4\" sourceRef=\"work-4\" targetRef=\"wait-work-4\"/>\n    <sequenceFlow id=\"to-result-work-4\" sourceRef=\"wait-work-4\" targetRef=\"result-work-4\"/>\n    <serviceTask id=\"work-5\" name=\"Decide on the proposed copy request\"/>\n    <exclusiveGateway id=\"result-work-5\"/>\n    <subProcess id=\"wait-work-5\" name=\"Wait for the decision\">\n      <startEvent id=\"listen-work-5\"/>\n      <intermediateCatchEvent id=\"observe-work-5\"><messageEventDefinition messageRef=\"work-5.result\"/></intermediateCatchEvent>\n      <endEvent id=\"received-work-5\"/>\n      <sequenceFlow id=\"catch-work-5\" sourceRef=\"listen-work-5\" targetRef=\"observe-work-5\"/>\n      <sequenceFlow id=\"resume-work-5\" sourceRef=\"observe-work-5\" targetRef=\"received-work-5\"/>\n    </subProcess>\n    <boundaryEvent id=\"limit-work-5\" attachedToRef=\"wait-work-5\" cancelActivity=\"true\">\n      <timerEventDefinition><timeDuration>P1D</timeDuration></timerEventDefinition>\n    </boundaryEvent>\n    <sequenceFlow id=\"to-wait-work-5\" sourceRef=\"work-5\" targetRef=\"wait-work-5\"/>\n    <sequenceFlow id=\"to-result-work-5\" sourceRef=\"wait-work-5\" targetRef=\"result-work-5\"/>\n    <subProcess id=\"revision-work-5\" name=\"Wait for a newer submitted record\">\n      <startEvent id=\"rev-listen-work-5\"/>\n      <intermediateCatchEvent id=\"rev-observe-work-5\"><messageEventDefinition messageRef=\"work-1.revision\"/></intermediateCatchEvent>\n      <endEvent id=\"rev-received-work-5\"/>\n      <sequenceFlow id=\"rev-catch-work-5\" sourceRef=\"rev-listen-work-5\" targetRef=\"rev-observe-work-5\"/>\n      <sequenceFlow id=\"rev-resume-work-5\" sourceRef=\"rev-observe-work-5\" targetRef=\"rev-received-work-5\"/>\n    </subProcess>\n    <boundaryEvent id=\"correction-limit-work-5\" attachedToRef=\"revision-work-5\" cancelActivity=\"true\">\n      <timerEventDefinition><timeDuration>P1D</timeDuration></timerEventDefinition>\n    </boundaryEvent>\n    <sequenceFlow id=\"to-revision-work-5\" sourceRef=\"result-work-5\" targetRef=\"revision-work-5\" name=\"changes-requested\" rs:correction=\"true\"><conditionExpression>changes-requested</conditionExpression></sequenceFlow>\n    <sequenceFlow id=\"return-work-5\" sourceRef=\"revision-work-5\" targetRef=\"work-1\"/>\n    <serviceTask id=\"work-6\" name=\"Read the proposed copy request · 3\"/>\n    <serviceTask id=\"work-7\" name=\"Decide on the proposed copy request · 2\"/>\n    <exclusiveGateway id=\"result-work-7\"/>\n    <subProcess id=\"wait-work-7\" name=\"Wait for the decision · 2\">\n      <startEvent id=\"listen-work-7\"/>\n      <intermediateCatchEvent id=\"observe-work-7\"><messageEventDefinition messageRef=\"work-7.result\"/></intermediateCatchEvent>\n      <endEvent id=\"received-work-7\"/>\n      <sequenceFlow id=\"catch-work-7\" sourceRef=\"listen-work-7\" targetRef=\"observe-work-7\"/>\n      <sequenceFlow id=\"resume-work-7\" sourceRef=\"observe-work-7\" targetRef=\"received-work-7\"/>\n    </subProcess>\n    <boundaryEvent id=\"limit-work-7\" attachedToRef=\"wait-work-7\" cancelActivity=\"true\">\n      <timerEventDefinition><timeDuration>P1D</timeDuration></timerEventDefinition>\n    </boundaryEvent>\n    <sequenceFlow id=\"to-wait-work-7\" sourceRef=\"work-7\" targetRef=\"wait-work-7\"/>\n    <sequenceFlow id=\"to-result-work-7\" sourceRef=\"wait-work-7\" targetRef=\"result-work-7\"/>\n    <serviceTask id=\"work-8\" name=\"Read the neighbour's request\"/>\n    <serviceTask id=\"work-9\" name=\"Decide on the proposed copy request · 3\"/>\n    <exclusiveGateway id=\"result-work-9\"/>\n    <subProcess id=\"wait-work-9\" name=\"Wait for the decision · 3\">\n      <startEvent id=\"listen-work-9\"/>\n      <intermediateCatchEvent id=\"observe-work-9\"><messageEventDefinition messageRef=\"work-9.result\"/></intermediateCatchEvent>\n      <endEvent id=\"received-work-9\"/>\n      <sequenceFlow id=\"catch-work-9\" sourceRef=\"listen-work-9\" targetRef=\"observe-work-9\"/>\n      <sequenceFlow id=\"resume-work-9\" sourceRef=\"observe-work-9\" targetRef=\"received-work-9\"/>\n    </subProcess>\n    <boundaryEvent id=\"limit-work-9\" attachedToRef=\"wait-work-9\" cancelActivity=\"true\">\n      <timerEventDefinition><timeDuration>P1D</timeDuration></timerEventDefinition>\n    </boundaryEvent>\n    <sequenceFlow id=\"to-wait-work-9\" sourceRef=\"work-9\" targetRef=\"wait-work-9\"/>\n    <sequenceFlow id=\"to-result-work-9\" sourceRef=\"wait-work-9\" targetRef=\"result-work-9\"/>\n    <serviceTask id=\"work-10\" name=\"Record approved disposition\"/>\n    <endEvent id=\"end-1\" name=\"Copy refused\"/>\n    <sequenceFlow id=\"to-work-1\" sourceRef=\"start\" targetRef=\"work-1\"/>\n    <sequenceFlow id=\"to-work-2\" sourceRef=\"work-1\" targetRef=\"work-2\"/>\n    <sequenceFlow id=\"to-work-3\" sourceRef=\"result-work-2\" targetRef=\"work-3\" name=\"clear\"><conditionExpression>clear</conditionExpression></sequenceFlow>\n    <sequenceFlow id=\"to-work-4\" sourceRef=\"work-3\" targetRef=\"work-4\"/>\n    <sequenceFlow id=\"to-work-5\" sourceRef=\"result-work-4\" targetRef=\"work-5\" name=\"clear\"><conditionExpression>clear</conditionExpression></sequenceFlow>\n    <sequenceFlow id=\"to-work-6\" sourceRef=\"correction-limit-work-5\" targetRef=\"work-6\"/>\n    <sequenceFlow id=\"to-work-7\" sourceRef=\"work-6\" targetRef=\"work-7\"/>\n    <sequenceFlow id=\"to-work-8\" sourceRef=\"result-work-7\" targetRef=\"work-8\" name=\"approved\"><conditionExpression>approved</conditionExpression></sequenceFlow>\n    <sequenceFlow id=\"to-work-9\" sourceRef=\"work-8\" targetRef=\"work-9\"/>\n    <sequenceFlow id=\"to-work-10\" sourceRef=\"result-work-9\" targetRef=\"work-10\" name=\"approved\"><conditionExpression>approved</conditionExpression></sequenceFlow>\n    <sequenceFlow id=\"to-end-1\" sourceRef=\"result-work-5\" targetRef=\"end-1\" name=\"rejected\"><conditionExpression>rejected</conditionExpression></sequenceFlow>\n    <sequenceFlow id=\"to-end-1-from-work-5-pending-at-limit\" sourceRef=\"limit-work-5\" targetRef=\"end-1\"/>\n  </process>\n  <bpmndi:BPMNDiagram id=\"diagram\">\n    <bpmndi:BPMNPlane id=\"plane\" bpmnElement=\"procedure\">\n      <bpmndi:BPMNShape id=\"start_di\" bpmnElement=\"start\"><dc:Bounds x=\"40\" y=\"72\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"work-1_di\" bpmnElement=\"work-1\"><dc:Bounds x=\"140\" y=\"50\" width=\"160\" height=\"80\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"work-2_di\" bpmnElement=\"work-2\"><dc:Bounds x=\"350\" y=\"50\" width=\"160\" height=\"80\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"wait-work-2_di\" bpmnElement=\"wait-work-2\"><dc:Bounds x=\"560\" y=\"50\" width=\"140\" height=\"80\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"limit-work-2_di\" bpmnElement=\"limit-work-2\"><dc:Bounds x=\"612\" y=\"112\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"result-work-2_di\" bpmnElement=\"result-work-2\"><dc:Bounds x=\"750\" y=\"65\" width=\"50\" height=\"50\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"work-3_di\" bpmnElement=\"work-3\"><dc:Bounds x=\"900\" y=\"50\" width=\"160\" height=\"80\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"work-4_di\" bpmnElement=\"work-4\"><dc:Bounds x=\"1110\" y=\"50\" width=\"160\" height=\"80\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"wait-work-4_di\" bpmnElement=\"wait-work-4\"><dc:Bounds x=\"1320\" y=\"50\" width=\"140\" height=\"80\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"limit-work-4_di\" bpmnElement=\"limit-work-4\"><dc:Bounds x=\"1372\" y=\"112\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"result-work-4_di\" bpmnElement=\"result-work-4\"><dc:Bounds x=\"1510\" y=\"65\" width=\"50\" height=\"50\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"work-5_di\" bpmnElement=\"work-5\"><dc:Bounds x=\"1660\" y=\"50\" width=\"160\" height=\"80\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"wait-work-5_di\" bpmnElement=\"wait-work-5\"><dc:Bounds x=\"1870\" y=\"50\" width=\"140\" height=\"80\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"limit-work-5_di\" bpmnElement=\"limit-work-5\"><dc:Bounds x=\"1922\" y=\"112\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"revision-work-5_di\" bpmnElement=\"revision-work-5\"><dc:Bounds x=\"1120\" y=\"210\" width=\"140\" height=\"80\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"correction-limit-work-5_di\" bpmnElement=\"correction-limit-work-5\"><dc:Bounds x=\"1242\" y=\"232\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"result-work-5_di\" bpmnElement=\"result-work-5\"><dc:Bounds x=\"2060\" y=\"65\" width=\"50\" height=\"50\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"work-6_di\" bpmnElement=\"work-6\"><dc:Bounds x=\"2210\" y=\"50\" width=\"160\" height=\"80\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"work-7_di\" bpmnElement=\"work-7\"><dc:Bounds x=\"2420\" y=\"50\" width=\"160\" height=\"80\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"wait-work-7_di\" bpmnElement=\"wait-work-7\"><dc:Bounds x=\"2630\" y=\"50\" width=\"140\" height=\"80\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"limit-work-7_di\" bpmnElement=\"limit-work-7\"><dc:Bounds x=\"2682\" y=\"112\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"result-work-7_di\" bpmnElement=\"result-work-7\"><dc:Bounds x=\"2820\" y=\"65\" width=\"50\" height=\"50\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"work-8_di\" bpmnElement=\"work-8\"><dc:Bounds x=\"2970\" y=\"50\" width=\"160\" height=\"80\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"work-9_di\" bpmnElement=\"work-9\"><dc:Bounds x=\"3180\" y=\"50\" width=\"160\" height=\"80\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"wait-work-9_di\" bpmnElement=\"wait-work-9\"><dc:Bounds x=\"3390\" y=\"50\" width=\"140\" height=\"80\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"limit-work-9_di\" bpmnElement=\"limit-work-9\"><dc:Bounds x=\"3442\" y=\"112\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"result-work-9_di\" bpmnElement=\"result-work-9\"><dc:Bounds x=\"3580\" y=\"65\" width=\"50\" height=\"50\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"work-10_di\" bpmnElement=\"work-10\"><dc:Bounds x=\"3730\" y=\"50\" width=\"160\" height=\"80\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"end-1_di\" bpmnElement=\"end-1\"><dc:Bounds x=\"2210\" y=\"232\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNEdge id=\"to-wait-work-2_di\" bpmnElement=\"to-wait-work-2\"><di:waypoint x=\"510\" y=\"90\"/><di:waypoint x=\"560\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-result-work-2_di\" bpmnElement=\"to-result-work-2\"><di:waypoint x=\"700\" y=\"90\"/><di:waypoint x=\"750\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-wait-work-4_di\" bpmnElement=\"to-wait-work-4\"><di:waypoint x=\"1270\" y=\"90\"/><di:waypoint x=\"1320\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-result-work-4_di\" bpmnElement=\"to-result-work-4\"><di:waypoint x=\"1460\" y=\"90\"/><di:waypoint x=\"1510\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-wait-work-5_di\" bpmnElement=\"to-wait-work-5\"><di:waypoint x=\"1820\" y=\"90\"/><di:waypoint x=\"1870\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-result-work-5_di\" bpmnElement=\"to-result-work-5\"><di:waypoint x=\"2010\" y=\"90\"/><di:waypoint x=\"2060\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-revision-work-5_di\" bpmnElement=\"to-revision-work-5\"><di:waypoint x=\"2085\" y=\"115\"/><di:waypoint x=\"2085\" y=\"250\"/><di:waypoint x=\"1260\" y=\"250\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"return-work-5_di\" bpmnElement=\"return-work-5\"><di:waypoint x=\"1120\" y=\"250\"/><di:waypoint x=\"220\" y=\"250\"/><di:waypoint x=\"220\" y=\"130\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-wait-work-7_di\" bpmnElement=\"to-wait-work-7\"><di:waypoint x=\"2580\" y=\"90\"/><di:waypoint x=\"2630\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-result-work-7_di\" bpmnElement=\"to-result-work-7\"><di:waypoint x=\"2770\" y=\"90\"/><di:waypoint x=\"2820\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-wait-work-9_di\" bpmnElement=\"to-wait-work-9\"><di:waypoint x=\"3340\" y=\"90\"/><di:waypoint x=\"3390\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-result-work-9_di\" bpmnElement=\"to-result-work-9\"><di:waypoint x=\"3530\" y=\"90\"/><di:waypoint x=\"3580\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-work-1_di\" bpmnElement=\"to-work-1\"><di:waypoint x=\"76\" y=\"90\"/><di:waypoint x=\"140\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-work-2_di\" bpmnElement=\"to-work-2\"><di:waypoint x=\"300\" y=\"90\"/><di:waypoint x=\"350\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-work-3_di\" bpmnElement=\"to-work-3\"><di:waypoint x=\"800\" y=\"90\"/><di:waypoint x=\"900\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-work-4_di\" bpmnElement=\"to-work-4\"><di:waypoint x=\"1060\" y=\"90\"/><di:waypoint x=\"1110\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-work-5_di\" bpmnElement=\"to-work-5\"><di:waypoint x=\"1560\" y=\"90\"/><di:waypoint x=\"1660\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-work-6_di\" bpmnElement=\"to-work-6\"><di:waypoint x=\"1278\" y=\"250\"/><di:waypoint x=\"2168\" y=\"250\"/><di:waypoint x=\"2168\" y=\"90\"/><di:waypoint x=\"2210\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-work-7_di\" bpmnElement=\"to-work-7\"><di:waypoint x=\"2370\" y=\"90\"/><di:waypoint x=\"2420\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-work-8_di\" bpmnElement=\"to-work-8\"><di:waypoint x=\"2870\" y=\"90\"/><di:waypoint x=\"2970\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-work-9_di\" bpmnElement=\"to-work-9\"><di:waypoint x=\"3130\" y=\"90\"/><di:waypoint x=\"3180\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-work-10_di\" bpmnElement=\"to-work-10\"><di:waypoint x=\"3630\" y=\"90\"/><di:waypoint x=\"3730\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-end-1_di\" bpmnElement=\"to-end-1\"><di:waypoint x=\"2085\" y=\"115\"/><di:waypoint x=\"2085\" y=\"250\"/><di:waypoint x=\"2210\" y=\"250\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-end-1-from-work-5-pending-at-limit_di\" bpmnElement=\"to-end-1-from-work-5-pending-at-limit\"><di:waypoint x=\"1940\" y=\"148\"/><di:waypoint x=\"1940\" y=\"164\"/><di:waypoint x=\"2190\" y=\"164\"/><di:waypoint x=\"2190\" y=\"250\"/><di:waypoint x=\"2210\" y=\"250\"/></bpmndi:BPMNEdge>\n    </bpmndi:BPMNPlane>\n  </bpmndi:BPMNDiagram>\n</definitions>\n",
-    "workflow.yaml": "apiVersion: id.registrystack.org/formats/coordinator/draft/v1\ndraft:\n  base: empty\n  dependencies: sha256:a8f59c102971aecb2756658a2c4a8a8b4f046b2c50e96b4e8b094d1ac016faa3\nkind: CoordinatorDraft\nworkflow:\n  bindings:\n    end-1:\n      outcome: end-1\n      type: finish\n    work-1:\n      input:\n        fields:\n          collection:\n            type: literal\n            value: copy-requests\n          recordId:\n            path: /requestId\n            type: input\n        type: fields\n      offer: copies.read-request\n      type: call\n    work-10:\n      ifUnchanged: work-6\n      input:\n        fields:\n          input:\n            fields:\n              disposition:\n                type: literal\n                value: approved\n              proposedCopy:\n                path: /data/domainData/proposedCopy\n                step: work-6\n                type: step\n              recipient:\n                path: /data/domainData/recipient\n                step: work-6\n                type: step\n              requestId:\n                path: /data/recordId\n                step: work-6\n                type: step\n            type: fields\n        type: fields\n      offer: copies.record-approval\n      sources:\n      - from: work-6\n        role: copy-request\n      type: call\n    work-2:\n      input:\n        fields:\n          path:\n            type: literal\n            value: reports/site\n          query:\n            fields:\n              requestId:\n                path: /requestId\n                type: input\n              version:\n                path: /version\n                type: input\n            type: fields\n        type: fields\n      offer: copies.early-report\n      type: call\n    work-3:\n      input:\n        fields:\n          collection:\n            type: literal\n            value: copy-requests\n          recordId:\n            path: /requestId\n            type: input\n        type: fields\n      offer: copies.read-request\n      type: call\n    work-4:\n      input:\n        fields:\n          path:\n            type: literal\n            value: reports/site\n          query:\n            fields:\n              requestId:\n                path: /data/recordId\n                step: work-3\n                type: step\n              version:\n                path: /data/revisionId\n                step: work-3\n                type: step\n            type: fields\n        type: fields\n      offer: copies.site-report\n      sources:\n      - from: work-3\n        role: copy-request\n      type: call\n    work-5:\n      input:\n        fields:\n          context:\n            fields:\n              mode:\n                type: literal\n                value: submitted\n              snapshot:\n                fields:\n                  proposedCopy:\n                    path: /data/domainData/proposedCopy\n                    step: work-1\n                    type: step\n                  recipient:\n                    path: /data/domainData/recipient\n                    step: work-1\n                    type: step\n                type: fields\n            type: fields\n          policy:\n            type: literal\n            value:\n              digest: sha256:1111111111111111111111111111111111111111111111111111111111111111\n              id: central-copy-decision\n              version: '1'\n          requesterReference:\n            path: /data/recordId\n            step: work-1\n            type: step\n          subject:\n            fields:\n              digest:\n                path: /data/domainData/fingerprint\n                step: work-1\n                type: step\n              id:\n                path: /data/recordId\n                step: work-1\n                type: step\n              source:\n                type: literal\n                value: copies\n              type:\n                type: literal\n                value: copy-request\n              version:\n                path: /data/revisionId\n                step: work-1\n                type: step\n            type: fields\n          title:\n            type: literal\n            value: Decide whether to approve this proposed copy for the named recipient.\n        type: fields\n      offer: copies.decision\n      office: central\n      sources:\n      - from: work-1\n        role: copy-request\n      type: call\n    work-6:\n      input:\n        fields:\n          collection:\n            type: literal\n            value: copy-requests\n          recordId:\n            path: /requestId\n            type: input\n        type: fields\n      offer: copies.read-request\n      type: call\n    work-7:\n      input:\n        fields:\n          context:\n            fields:\n              mode:\n                type: literal\n                value: submitted\n              snapshot:\n                fields:\n                  proposedCopy:\n                    path: /data/domainData/proposedCopy\n                    step: work-6\n                    type: step\n                  recipient:\n                    path: /data/domainData/recipient\n                    step: work-6\n                    type: step\n                type: fields\n            type: fields\n          policy:\n            type: literal\n            value:\n              digest: sha256:1111111111111111111111111111111111111111111111111111111111111111\n              id: central-copy-decision\n              version: '1'\n          requesterReference:\n            path: /data/recordId\n            step: work-6\n            type: step\n          subject:\n            fields:\n              digest:\n                path: /data/domainData/fingerprint\n                step: work-6\n                type: step\n              id:\n                path: /data/recordId\n                step: work-6\n                type: step\n              source:\n                type: literal\n                value: copies\n              type:\n                type: literal\n                value: copy-request\n              version:\n                path: /data/revisionId\n                step: work-6\n                type: step\n            type: fields\n          title:\n            type: literal\n            value: Decide whether to approve this proposed copy for the named recipient.\n        type: fields\n      offer: copies.decision\n      office: central\n      sources:\n      - from: work-6\n        role: copy-request\n      type: call\n    work-8:\n      input:\n        fields:\n          collection:\n            type: literal\n            value: copy-requests\n          recordId:\n            path: /otherRequestId\n            type: input\n        type: fields\n      offer: copies.read-other-request\n      type: call\n    work-9:\n      input:\n        fields:\n          context:\n            fields:\n              mode:\n                type: literal\n                value: submitted\n              snapshot:\n                fields:\n                  proposedCopy:\n                    path: /data/domainData/proposedCopy\n                    step: work-8\n                    type: step\n                  recipient:\n                    path: /data/domainData/recipient\n                    step: work-8\n                    type: step\n                type: fields\n            type: fields\n          policy:\n            type: literal\n            value:\n              digest: sha256:1111111111111111111111111111111111111111111111111111111111111111\n              id: central-copy-decision\n              version: '1'\n          requesterReference:\n            path: /data/recordId\n            step: work-8\n            type: step\n          subject:\n            fields:\n              digest:\n                path: /data/domainData/fingerprint\n                step: work-8\n                type: step\n              id:\n                path: /data/recordId\n                step: work-8\n                type: step\n              source:\n                type: literal\n                value: copies\n              type:\n                type: literal\n                value: copy-request\n              version:\n                path: /data/revisionId\n                step: work-8\n                type: step\n            type: fields\n          title:\n            type: literal\n            value: Decide whether to approve this proposed copy for the named recipient.\n        type: fields\n      offer: copies.decision\n      office: central\n      sources:\n      - from: work-8\n        role: copy-request\n      type: call\n  deadlineFollowUp:\n    office: intake\n    work: Review the unfinished copy request.\n  deadlineSeconds: 7776000\n  outcomes:\n    end-1:\n      type: 'null'\n  procedure: procedure.bpmn\n  processId: procedure\n  start: copies.submitted\n  workLists:\n    intake:\n      label: Records intake desk\n"
+    "procedure.bpmn": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<definitions xmlns=\"http://www.omg.org/spec/BPMN/20100524/MODEL\" xmlns:bpmndi=\"http://www.omg.org/spec/BPMN/20100524/DI\" xmlns:dc=\"http://www.omg.org/spec/DD/20100524/DC\" xmlns:di=\"http://www.omg.org/spec/DD/20100524/DI\" xmlns:rs=\"https://id.registrystack.org/formats/coordinator/procedure/v1\" targetNamespace=\"https://id.registrystack.org/formats/coordinator/procedure/v1\">\n  <message id=\"work-2.report\"/>\n  <message id=\"work-4.report\"/>\n  <message id=\"work-5.result\"/>\n  <message id=\"work-1.revision\"/>\n  <message id=\"work-7.result\"/>\n  <message id=\"work-9.result\"/>\n  <process id=\"procedure\" isExecutable=\"false\">\n    <startEvent id=\"start\"/>\n    <serviceTask id=\"work-1\" name=\"Read the proposed copy request\"/>\n    <serviceTask id=\"work-2\" name=\"Check the site of the application\"/>\n    <exclusiveGateway id=\"result-work-2\"/>\n    <subProcess id=\"wait-work-2\" name=\"Wait for report\">\n      <startEvent id=\"listen-work-2\"/>\n      <intermediateCatchEvent id=\"observe-work-2\"><messageEventDefinition messageRef=\"work-2.report\"/></intermediateCatchEvent>\n      <endEvent id=\"received-work-2\"/>\n      <sequenceFlow id=\"catch-work-2\" sourceRef=\"listen-work-2\" targetRef=\"observe-work-2\"/>\n      <sequenceFlow id=\"resume-work-2\" sourceRef=\"observe-work-2\" targetRef=\"received-work-2\"/>\n    </subProcess>\n    <boundaryEvent id=\"limit-work-2\" attachedToRef=\"wait-work-2\" cancelActivity=\"true\">\n      <timerEventDefinition><timeDuration>P1D</timeDuration></timerEventDefinition>\n    </boundaryEvent>\n    <sequenceFlow id=\"to-wait-work-2\" sourceRef=\"work-2\" targetRef=\"wait-work-2\"/>\n    <sequenceFlow id=\"to-result-work-2\" sourceRef=\"wait-work-2\" targetRef=\"result-work-2\"/>\n    <serviceTask id=\"work-3\" name=\"Read the proposed copy request · 2\"/>\n    <serviceTask id=\"work-4\" name=\"Check the site\"/>\n    <exclusiveGateway id=\"result-work-4\"/>\n    <subProcess id=\"wait-work-4\" name=\"Wait for report · 2\">\n      <startEvent id=\"listen-work-4\"/>\n      <intermediateCatchEvent id=\"observe-work-4\"><messageEventDefinition messageRef=\"work-4.report\"/></intermediateCatchEvent>\n      <endEvent id=\"received-work-4\"/>\n      <sequenceFlow id=\"catch-work-4\" sourceRef=\"listen-work-4\" targetRef=\"observe-work-4\"/>\n      <sequenceFlow id=\"resume-work-4\" sourceRef=\"observe-work-4\" targetRef=\"received-work-4\"/>\n    </subProcess>\n    <boundaryEvent id=\"limit-work-4\" attachedToRef=\"wait-work-4\" cancelActivity=\"true\">\n      <timerEventDefinition><timeDuration>P1D</timeDuration></timerEventDefinition>\n    </boundaryEvent>\n    <sequenceFlow id=\"to-wait-work-4\" sourceRef=\"work-4\" targetRef=\"wait-work-4\"/>\n    <sequenceFlow id=\"to-result-work-4\" sourceRef=\"wait-work-4\" targetRef=\"result-work-4\"/>\n    <serviceTask id=\"work-5\" name=\"Decide on the proposed copy request\"/>\n    <exclusiveGateway id=\"result-work-5\"/>\n    <subProcess id=\"wait-work-5\" name=\"Wait for the decision\">\n      <startEvent id=\"listen-work-5\"/>\n      <intermediateCatchEvent id=\"observe-work-5\"><messageEventDefinition messageRef=\"work-5.result\"/></intermediateCatchEvent>\n      <endEvent id=\"received-work-5\"/>\n      <sequenceFlow id=\"catch-work-5\" sourceRef=\"listen-work-5\" targetRef=\"observe-work-5\"/>\n      <sequenceFlow id=\"resume-work-5\" sourceRef=\"observe-work-5\" targetRef=\"received-work-5\"/>\n    </subProcess>\n    <boundaryEvent id=\"limit-work-5\" attachedToRef=\"wait-work-5\" cancelActivity=\"true\">\n      <timerEventDefinition><timeDuration>P1D</timeDuration></timerEventDefinition>\n    </boundaryEvent>\n    <sequenceFlow id=\"to-wait-work-5\" sourceRef=\"work-5\" targetRef=\"wait-work-5\"/>\n    <sequenceFlow id=\"to-result-work-5\" sourceRef=\"wait-work-5\" targetRef=\"result-work-5\"/>\n    <subProcess id=\"revision-work-5\" name=\"Wait for a newer submitted record\">\n      <startEvent id=\"rev-listen-work-5\"/>\n      <intermediateCatchEvent id=\"rev-observe-work-5\"><messageEventDefinition messageRef=\"work-1.revision\"/></intermediateCatchEvent>\n      <endEvent id=\"rev-received-work-5\"/>\n      <sequenceFlow id=\"rev-catch-work-5\" sourceRef=\"rev-listen-work-5\" targetRef=\"rev-observe-work-5\"/>\n      <sequenceFlow id=\"rev-resume-work-5\" sourceRef=\"rev-observe-work-5\" targetRef=\"rev-received-work-5\"/>\n    </subProcess>\n    <boundaryEvent id=\"correction-limit-work-5\" attachedToRef=\"revision-work-5\" cancelActivity=\"true\">\n      <timerEventDefinition><timeDuration>P1D</timeDuration></timerEventDefinition>\n    </boundaryEvent>\n    <sequenceFlow id=\"to-revision-work-5\" sourceRef=\"result-work-5\" targetRef=\"revision-work-5\" name=\"changes-requested\" rs:correction=\"true\"><conditionExpression>changes-requested</conditionExpression></sequenceFlow>\n    <sequenceFlow id=\"return-work-5\" sourceRef=\"revision-work-5\" targetRef=\"work-1\"/>\n    <serviceTask id=\"work-6\" name=\"Read the proposed copy request · 3\"/>\n    <serviceTask id=\"work-7\" name=\"Decide on the proposed copy request · 2\"/>\n    <exclusiveGateway id=\"result-work-7\"/>\n    <subProcess id=\"wait-work-7\" name=\"Wait for the decision · 2\">\n      <startEvent id=\"listen-work-7\"/>\n      <intermediateCatchEvent id=\"observe-work-7\"><messageEventDefinition messageRef=\"work-7.result\"/></intermediateCatchEvent>\n      <endEvent id=\"received-work-7\"/>\n      <sequenceFlow id=\"catch-work-7\" sourceRef=\"listen-work-7\" targetRef=\"observe-work-7\"/>\n      <sequenceFlow id=\"resume-work-7\" sourceRef=\"observe-work-7\" targetRef=\"received-work-7\"/>\n    </subProcess>\n    <boundaryEvent id=\"limit-work-7\" attachedToRef=\"wait-work-7\" cancelActivity=\"true\">\n      <timerEventDefinition><timeDuration>P1D</timeDuration></timerEventDefinition>\n    </boundaryEvent>\n    <sequenceFlow id=\"to-wait-work-7\" sourceRef=\"work-7\" targetRef=\"wait-work-7\"/>\n    <sequenceFlow id=\"to-result-work-7\" sourceRef=\"wait-work-7\" targetRef=\"result-work-7\"/>\n    <serviceTask id=\"work-8\" name=\"Read the neighbour's request\"/>\n    <serviceTask id=\"work-9\" name=\"Decide on the proposed copy request · 3\"/>\n    <exclusiveGateway id=\"result-work-9\"/>\n    <subProcess id=\"wait-work-9\" name=\"Wait for the decision · 3\">\n      <startEvent id=\"listen-work-9\"/>\n      <intermediateCatchEvent id=\"observe-work-9\"><messageEventDefinition messageRef=\"work-9.result\"/></intermediateCatchEvent>\n      <endEvent id=\"received-work-9\"/>\n      <sequenceFlow id=\"catch-work-9\" sourceRef=\"listen-work-9\" targetRef=\"observe-work-9\"/>\n      <sequenceFlow id=\"resume-work-9\" sourceRef=\"observe-work-9\" targetRef=\"received-work-9\"/>\n    </subProcess>\n    <boundaryEvent id=\"limit-work-9\" attachedToRef=\"wait-work-9\" cancelActivity=\"true\">\n      <timerEventDefinition><timeDuration>P1D</timeDuration></timerEventDefinition>\n    </boundaryEvent>\n    <sequenceFlow id=\"to-wait-work-9\" sourceRef=\"work-9\" targetRef=\"wait-work-9\"/>\n    <sequenceFlow id=\"to-result-work-9\" sourceRef=\"wait-work-9\" targetRef=\"result-work-9\"/>\n    <serviceTask id=\"work-10\" name=\"Record approved disposition\"/>\n    <endEvent id=\"end-1\" name=\"Copy refused\"/>\n    <endEvent id=\"end-2\" name=\"Correction refused\"/>\n    <sequenceFlow id=\"to-work-1\" sourceRef=\"start\" targetRef=\"work-1\"/>\n    <sequenceFlow id=\"to-work-2\" sourceRef=\"work-1\" targetRef=\"work-2\"/>\n    <sequenceFlow id=\"to-work-3\" sourceRef=\"result-work-2\" targetRef=\"work-3\" name=\"clear\"><conditionExpression>clear</conditionExpression></sequenceFlow>\n    <sequenceFlow id=\"to-work-4\" sourceRef=\"work-3\" targetRef=\"work-4\"/>\n    <sequenceFlow id=\"to-work-5\" sourceRef=\"result-work-4\" targetRef=\"work-5\" name=\"clear\"><conditionExpression>clear</conditionExpression></sequenceFlow>\n    <sequenceFlow id=\"to-work-6\" sourceRef=\"correction-limit-work-5\" targetRef=\"work-6\"/>\n    <sequenceFlow id=\"to-work-7\" sourceRef=\"work-6\" targetRef=\"work-7\"/>\n    <sequenceFlow id=\"to-work-8\" sourceRef=\"result-work-7\" targetRef=\"work-8\" name=\"approved\"><conditionExpression>approved</conditionExpression></sequenceFlow>\n    <sequenceFlow id=\"to-work-9\" sourceRef=\"work-8\" targetRef=\"work-9\"/>\n    <sequenceFlow id=\"to-work-10\" sourceRef=\"result-work-9\" targetRef=\"work-10\" name=\"approved\"><conditionExpression>approved</conditionExpression></sequenceFlow>\n    <sequenceFlow id=\"to-end-1\" sourceRef=\"result-work-5\" targetRef=\"end-1\" name=\"rejected\"><conditionExpression>rejected</conditionExpression></sequenceFlow>\n    <sequenceFlow id=\"to-end-2\" sourceRef=\"result-work-7\" targetRef=\"end-2\" name=\"rejected\"><conditionExpression>rejected</conditionExpression></sequenceFlow>\n    <sequenceFlow id=\"to-end-1-from-work-5-pending-at-limit\" sourceRef=\"limit-work-5\" targetRef=\"end-1\"/>\n    <sequenceFlow id=\"to-end-1-from-work-5-superseded\" sourceRef=\"result-work-5\" targetRef=\"end-1\" name=\"superseded\"><conditionExpression>superseded</conditionExpression></sequenceFlow>\n  </process>\n  <bpmndi:BPMNDiagram id=\"diagram\">\n    <bpmndi:BPMNPlane id=\"plane\" bpmnElement=\"procedure\">\n      <bpmndi:BPMNShape id=\"start_di\" bpmnElement=\"start\"><dc:Bounds x=\"40\" y=\"72\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"work-1_di\" bpmnElement=\"work-1\"><dc:Bounds x=\"140\" y=\"50\" width=\"160\" height=\"80\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"work-2_di\" bpmnElement=\"work-2\"><dc:Bounds x=\"350\" y=\"50\" width=\"160\" height=\"80\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"wait-work-2_di\" bpmnElement=\"wait-work-2\"><dc:Bounds x=\"560\" y=\"50\" width=\"140\" height=\"80\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"limit-work-2_di\" bpmnElement=\"limit-work-2\"><dc:Bounds x=\"612\" y=\"112\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"result-work-2_di\" bpmnElement=\"result-work-2\"><dc:Bounds x=\"750\" y=\"65\" width=\"50\" height=\"50\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"work-3_di\" bpmnElement=\"work-3\"><dc:Bounds x=\"900\" y=\"50\" width=\"160\" height=\"80\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"work-4_di\" bpmnElement=\"work-4\"><dc:Bounds x=\"1110\" y=\"50\" width=\"160\" height=\"80\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"wait-work-4_di\" bpmnElement=\"wait-work-4\"><dc:Bounds x=\"1320\" y=\"50\" width=\"140\" height=\"80\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"limit-work-4_di\" bpmnElement=\"limit-work-4\"><dc:Bounds x=\"1372\" y=\"112\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"result-work-4_di\" bpmnElement=\"result-work-4\"><dc:Bounds x=\"1510\" y=\"65\" width=\"50\" height=\"50\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"work-5_di\" bpmnElement=\"work-5\"><dc:Bounds x=\"1660\" y=\"50\" width=\"160\" height=\"80\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"wait-work-5_di\" bpmnElement=\"wait-work-5\"><dc:Bounds x=\"1870\" y=\"50\" width=\"140\" height=\"80\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"limit-work-5_di\" bpmnElement=\"limit-work-5\"><dc:Bounds x=\"1922\" y=\"112\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"revision-work-5_di\" bpmnElement=\"revision-work-5\"><dc:Bounds x=\"1120\" y=\"210\" width=\"140\" height=\"80\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"correction-limit-work-5_di\" bpmnElement=\"correction-limit-work-5\"><dc:Bounds x=\"1242\" y=\"232\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"result-work-5_di\" bpmnElement=\"result-work-5\"><dc:Bounds x=\"2060\" y=\"65\" width=\"50\" height=\"50\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"work-6_di\" bpmnElement=\"work-6\"><dc:Bounds x=\"2210\" y=\"50\" width=\"160\" height=\"80\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"work-7_di\" bpmnElement=\"work-7\"><dc:Bounds x=\"2420\" y=\"50\" width=\"160\" height=\"80\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"wait-work-7_di\" bpmnElement=\"wait-work-7\"><dc:Bounds x=\"2630\" y=\"50\" width=\"140\" height=\"80\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"limit-work-7_di\" bpmnElement=\"limit-work-7\"><dc:Bounds x=\"2682\" y=\"112\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"result-work-7_di\" bpmnElement=\"result-work-7\"><dc:Bounds x=\"2820\" y=\"65\" width=\"50\" height=\"50\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"work-8_di\" bpmnElement=\"work-8\"><dc:Bounds x=\"2970\" y=\"50\" width=\"160\" height=\"80\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"work-9_di\" bpmnElement=\"work-9\"><dc:Bounds x=\"3180\" y=\"50\" width=\"160\" height=\"80\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"wait-work-9_di\" bpmnElement=\"wait-work-9\"><dc:Bounds x=\"3390\" y=\"50\" width=\"140\" height=\"80\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"limit-work-9_di\" bpmnElement=\"limit-work-9\"><dc:Bounds x=\"3442\" y=\"112\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"result-work-9_di\" bpmnElement=\"result-work-9\"><dc:Bounds x=\"3580\" y=\"65\" width=\"50\" height=\"50\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"work-10_di\" bpmnElement=\"work-10\"><dc:Bounds x=\"3730\" y=\"50\" width=\"160\" height=\"80\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"end-1_di\" bpmnElement=\"end-1\"><dc:Bounds x=\"2210\" y=\"392\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"end-2_di\" bpmnElement=\"end-2\"><dc:Bounds x=\"2970\" y=\"232\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNEdge id=\"to-wait-work-2_di\" bpmnElement=\"to-wait-work-2\"><di:waypoint x=\"510\" y=\"90\"/><di:waypoint x=\"560\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-result-work-2_di\" bpmnElement=\"to-result-work-2\"><di:waypoint x=\"700\" y=\"90\"/><di:waypoint x=\"750\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-wait-work-4_di\" bpmnElement=\"to-wait-work-4\"><di:waypoint x=\"1270\" y=\"90\"/><di:waypoint x=\"1320\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-result-work-4_di\" bpmnElement=\"to-result-work-4\"><di:waypoint x=\"1460\" y=\"90\"/><di:waypoint x=\"1510\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-wait-work-5_di\" bpmnElement=\"to-wait-work-5\"><di:waypoint x=\"1820\" y=\"90\"/><di:waypoint x=\"1870\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-result-work-5_di\" bpmnElement=\"to-result-work-5\"><di:waypoint x=\"2010\" y=\"90\"/><di:waypoint x=\"2060\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-revision-work-5_di\" bpmnElement=\"to-revision-work-5\"><di:waypoint x=\"2085\" y=\"115\"/><di:waypoint x=\"2085\" y=\"250\"/><di:waypoint x=\"1260\" y=\"250\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"return-work-5_di\" bpmnElement=\"return-work-5\"><di:waypoint x=\"1120\" y=\"250\"/><di:waypoint x=\"220\" y=\"250\"/><di:waypoint x=\"220\" y=\"130\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-wait-work-7_di\" bpmnElement=\"to-wait-work-7\"><di:waypoint x=\"2580\" y=\"90\"/><di:waypoint x=\"2630\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-result-work-7_di\" bpmnElement=\"to-result-work-7\"><di:waypoint x=\"2770\" y=\"90\"/><di:waypoint x=\"2820\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-wait-work-9_di\" bpmnElement=\"to-wait-work-9\"><di:waypoint x=\"3340\" y=\"90\"/><di:waypoint x=\"3390\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-result-work-9_di\" bpmnElement=\"to-result-work-9\"><di:waypoint x=\"3530\" y=\"90\"/><di:waypoint x=\"3580\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-work-1_di\" bpmnElement=\"to-work-1\"><di:waypoint x=\"76\" y=\"90\"/><di:waypoint x=\"140\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-work-2_di\" bpmnElement=\"to-work-2\"><di:waypoint x=\"300\" y=\"90\"/><di:waypoint x=\"350\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-work-3_di\" bpmnElement=\"to-work-3\"><di:waypoint x=\"800\" y=\"90\"/><di:waypoint x=\"900\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-work-4_di\" bpmnElement=\"to-work-4\"><di:waypoint x=\"1060\" y=\"90\"/><di:waypoint x=\"1110\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-work-5_di\" bpmnElement=\"to-work-5\"><di:waypoint x=\"1560\" y=\"90\"/><di:waypoint x=\"1660\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-work-6_di\" bpmnElement=\"to-work-6\"><di:waypoint x=\"1278\" y=\"250\"/><di:waypoint x=\"2168\" y=\"250\"/><di:waypoint x=\"2168\" y=\"90\"/><di:waypoint x=\"2210\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-work-7_di\" bpmnElement=\"to-work-7\"><di:waypoint x=\"2370\" y=\"90\"/><di:waypoint x=\"2420\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-work-8_di\" bpmnElement=\"to-work-8\"><di:waypoint x=\"2870\" y=\"90\"/><di:waypoint x=\"2970\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-work-9_di\" bpmnElement=\"to-work-9\"><di:waypoint x=\"3130\" y=\"90\"/><di:waypoint x=\"3180\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-work-10_di\" bpmnElement=\"to-work-10\"><di:waypoint x=\"3630\" y=\"90\"/><di:waypoint x=\"3730\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-end-1_di\" bpmnElement=\"to-end-1\"><di:waypoint x=\"2085\" y=\"115\"/><di:waypoint x=\"2085\" y=\"410\"/><di:waypoint x=\"2210\" y=\"410\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-end-2_di\" bpmnElement=\"to-end-2\"><di:waypoint x=\"2845\" y=\"115\"/><di:waypoint x=\"2845\" y=\"250\"/><di:waypoint x=\"2970\" y=\"250\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-end-1-from-work-5-pending-at-limit_di\" bpmnElement=\"to-end-1-from-work-5-pending-at-limit\"><di:waypoint x=\"1940\" y=\"148\"/><di:waypoint x=\"1940\" y=\"164\"/><di:waypoint x=\"2190\" y=\"164\"/><di:waypoint x=\"2190\" y=\"410\"/><di:waypoint x=\"2210\" y=\"410\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-end-1-from-work-5-superseded_di\" bpmnElement=\"to-end-1-from-work-5-superseded\"><di:waypoint x=\"2085\" y=\"65\"/><di:waypoint x=\"2085\" y=\"30\"/><di:waypoint x=\"2190\" y=\"30\"/><di:waypoint x=\"2190\" y=\"410\"/><di:waypoint x=\"2210\" y=\"410\"/></bpmndi:BPMNEdge>\n    </bpmndi:BPMNPlane>\n  </bpmndi:BPMNDiagram>\n</definitions>\n",
+    "workflow.yaml": "apiVersion: id.registrystack.org/formats/coordinator/draft/v1\ndraft:\n  base: empty\n  dependencies: sha256:a8f59c102971aecb2756658a2c4a8a8b4f046b2c50e96b4e8b094d1ac016faa3\nkind: CoordinatorDraft\nworkflow:\n  bindings:\n    end-1:\n      outcome: end-1\n      type: finish\n    end-2:\n      outcome: end-2\n      type: finish\n    work-1:\n      input:\n        fields:\n          collection:\n            type: literal\n            value: copy-requests\n          recordId:\n            path: /requestId\n            type: input\n        type: fields\n      offer: copies.read-request\n      type: call\n    work-10:\n      ifUnchanged: work-6\n      input:\n        fields:\n          input:\n            fields:\n              disposition:\n                type: literal\n                value: approved\n              proposedCopy:\n                path: /data/domainData/proposedCopy\n                step: work-6\n                type: step\n              recipient:\n                path: /data/domainData/recipient\n                step: work-6\n                type: step\n              requestId:\n                path: /data/recordId\n                step: work-6\n                type: step\n            type: fields\n        type: fields\n      offer: copies.record-approval\n      sources:\n      - from: work-6\n        role: copy-request\n      type: call\n    work-2:\n      input:\n        fields:\n          path:\n            type: literal\n            value: reports/site\n          query:\n            fields:\n              requestId:\n                path: /requestId\n                type: input\n              version:\n                path: /version\n                type: input\n            type: fields\n        type: fields\n      offer: copies.early-report\n      type: call\n    work-3:\n      input:\n        fields:\n          collection:\n            type: literal\n            value: copy-requests\n          recordId:\n            path: /requestId\n            type: input\n        type: fields\n      offer: copies.read-request\n      type: call\n    work-4:\n      input:\n        fields:\n          path:\n            type: literal\n            value: reports/site\n          query:\n            fields:\n              requestId:\n                path: /data/recordId\n                step: work-3\n                type: step\n              version:\n                path: /data/revisionId\n                step: work-3\n                type: step\n            type: fields\n        type: fields\n      offer: copies.site-report\n      sources:\n      - from: work-3\n        role: copy-request\n      type: call\n    work-5:\n      input:\n        fields:\n          context:\n            fields:\n              mode:\n                type: literal\n                value: submitted\n              snapshot:\n                fields:\n                  proposedCopy:\n                    path: /data/domainData/proposedCopy\n                    step: work-1\n                    type: step\n                  recipient:\n                    path: /data/domainData/recipient\n                    step: work-1\n                    type: step\n                type: fields\n            type: fields\n          policy:\n            type: literal\n            value:\n              digest: sha256:1111111111111111111111111111111111111111111111111111111111111111\n              id: central-copy-decision\n              version: '1'\n          requesterReference:\n            path: /data/recordId\n            step: work-1\n            type: step\n          subject:\n            fields:\n              digest:\n                path: /data/domainData/fingerprint\n                step: work-1\n                type: step\n              id:\n                path: /data/recordId\n                step: work-1\n                type: step\n              source:\n                type: literal\n                value: copies\n              type:\n                type: literal\n                value: copy-request\n              version:\n                path: /data/revisionId\n                step: work-1\n                type: step\n            type: fields\n          title:\n            type: literal\n            value: Decide whether to approve this proposed copy for the named recipient.\n        type: fields\n      offer: copies.decision\n      office: central\n      sources:\n      - from: work-1\n        role: copy-request\n      type: call\n    work-6:\n      input:\n        fields:\n          collection:\n            type: literal\n            value: copy-requests\n          recordId:\n            path: /requestId\n            type: input\n        type: fields\n      offer: copies.read-request\n      type: call\n    work-7:\n      input:\n        fields:\n          context:\n            fields:\n              mode:\n                type: literal\n                value: submitted\n              snapshot:\n                fields:\n                  proposedCopy:\n                    path: /data/domainData/proposedCopy\n                    step: work-6\n                    type: step\n                  recipient:\n                    path: /data/domainData/recipient\n                    step: work-6\n                    type: step\n                type: fields\n            type: fields\n          policy:\n            type: literal\n            value:\n              digest: sha256:1111111111111111111111111111111111111111111111111111111111111111\n              id: central-copy-decision\n              version: '1'\n          requesterReference:\n            path: /data/recordId\n            step: work-6\n            type: step\n          subject:\n            fields:\n              digest:\n                path: /data/domainData/fingerprint\n                step: work-6\n                type: step\n              id:\n                path: /data/recordId\n                step: work-6\n                type: step\n              source:\n                type: literal\n                value: copies\n              type:\n                type: literal\n                value: copy-request\n              version:\n                path: /data/revisionId\n                step: work-6\n                type: step\n            type: fields\n          title:\n            type: literal\n            value: Decide whether to approve this proposed copy for the named recipient.\n        type: fields\n      offer: copies.decision\n      office: central\n      sources:\n      - from: work-6\n        role: copy-request\n      type: call\n    work-8:\n      input:\n        fields:\n          collection:\n            type: literal\n            value: copy-requests\n          recordId:\n            path: /otherRequestId\n            type: input\n        type: fields\n      offer: copies.read-other-request\n      type: call\n    work-9:\n      input:\n        fields:\n          context:\n            fields:\n              mode:\n                type: literal\n                value: submitted\n              snapshot:\n                fields:\n                  proposedCopy:\n                    path: /data/domainData/proposedCopy\n                    step: work-8\n                    type: step\n                  recipient:\n                    path: /data/domainData/recipient\n                    step: work-8\n                    type: step\n                type: fields\n            type: fields\n          policy:\n            type: literal\n            value:\n              digest: sha256:1111111111111111111111111111111111111111111111111111111111111111\n              id: central-copy-decision\n              version: '1'\n          requesterReference:\n            path: /data/recordId\n            step: work-8\n            type: step\n          subject:\n            fields:\n              digest:\n                path: /data/domainData/fingerprint\n                step: work-8\n                type: step\n              id:\n                path: /data/recordId\n                step: work-8\n                type: step\n              source:\n                type: literal\n                value: copies\n              type:\n                type: literal\n                value: copy-request\n              version:\n                path: /data/revisionId\n                step: work-8\n                type: step\n            type: fields\n          title:\n            type: literal\n            value: Decide whether to approve this proposed copy for the named recipient.\n        type: fields\n      offer: copies.decision\n      office: central\n      sources:\n      - from: work-8\n        role: copy-request\n      type: call\n  deadlineFollowUp:\n    office: intake\n    work: Review the unfinished copy request.\n  deadlineSeconds: 7776000\n  outcomes:\n    end-1:\n      type: 'null'\n    end-2:\n      type: 'null'\n  procedure: procedure.bpmn\n  processId: procedure\n  start: copies.submitted\n  workLists:\n    intake:\n      label: Records intake desk\n"
   },
   "kind": "CoordinatorCtlReport",
   "maxPoints": 2672,
+  "meanings": [
+    {
+      "id": "granted",
+      "label": "Granted"
+    },
+    {
+      "id": "refused",
+      "label": "Refused"
+    },
+    {
+      "id": "closed-without-decision",
+      "label": "Closed without a decision"
+    },
+    {
+      "id": "other",
+      "label": "Something else"
+    }
+  ],
   "offices": [
     {
       "id": "central",
@@ -1358,6 +1456,9 @@
       "destinations": [
         {
           "id": "end-1"
+        },
+        {
+          "id": "end-2"
         }
       ],
       "exit": "next",
@@ -1500,6 +1601,9 @@
         },
         {
           "id": "end-1"
+        },
+        {
+          "id": "end-2"
         }
       ],
       "exit": "pending-at-limit",
@@ -1599,6 +1703,9 @@
         },
         {
           "id": "end-1"
+        },
+        {
+          "id": "end-2"
         }
       ],
       "exit": "unclear",
@@ -1765,6 +1872,9 @@
         },
         {
           "id": "end-1"
+        },
+        {
+          "id": "end-2"
         }
       ],
       "exit": "pending-at-limit",
@@ -1853,6 +1963,9 @@
         },
         {
           "id": "end-1"
+        },
+        {
+          "id": "end-2"
         }
       ],
       "exit": "unclear",
@@ -1936,6 +2049,9 @@
         },
         {
           "id": "end-1"
+        },
+        {
+          "id": "end-2"
         }
       ],
       "exit": "approved",
@@ -2022,6 +2138,9 @@
         },
         {
           "id": "end-1"
+        },
+        {
+          "id": "end-2"
         }
       ],
       "exit": "cancelled",
@@ -2183,54 +2302,8 @@
           "missing": []
         }
       ],
-      "destinations": [
-        {
-          "id": "work-6"
-        },
-        {
-          "id": "work-7",
-          "missing": [
-            {
-              "from": [
-                "work-1",
-                "work-3"
-              ],
-              "id": "work-7",
-              "role": "copy-request"
-            },
-            {
-              "from": [
-                "work-1",
-                "work-3",
-                "work-8"
-              ],
-              "id": "work-10",
-              "role": "copy-request"
-            }
-          ]
-        },
-        {
-          "id": "end-1"
-        }
-      ],
       "exit": "superseded",
-      "from": "work-5",
-      "unavailable": {
-        "approval": [
-          "work-8",
-          "work-9",
-          "work-10"
-        ],
-        "earlier": [
-          "work-1",
-          "work-2",
-          "work-3",
-          "work-4"
-        ],
-        "same": [
-          "work-5"
-        ]
-      }
+      "from": "work-5"
     },
     {
       "available": [
@@ -2350,6 +2423,9 @@
       "destinations": [
         {
           "id": "end-1"
+        },
+        {
+          "id": "end-2"
         }
       ],
       "exit": "cancelled",
@@ -2425,6 +2501,9 @@
       "destinations": [
         {
           "id": "end-1"
+        },
+        {
+          "id": "end-2"
         }
       ],
       "exit": "changes-requested",
@@ -2453,6 +2532,9 @@
       "destinations": [
         {
           "id": "end-1"
+        },
+        {
+          "id": "end-2"
         }
       ],
       "endingOnly": true,
@@ -2514,31 +2596,8 @@
           "missing": []
         }
       ],
-      "destinations": [
-        {
-          "id": "end-1"
-        }
-      ],
       "exit": "rejected",
-      "from": "work-7",
-      "unavailable": {
-        "approval": [
-          "work-8",
-          "work-9",
-          "work-10"
-        ],
-        "earlier": [
-          "work-1",
-          "work-2",
-          "work-3",
-          "work-4",
-          "work-5",
-          "work-6"
-        ],
-        "same": [
-          "work-7"
-        ]
-      }
+      "from": "work-7"
     },
     {
       "available": [
@@ -2580,6 +2639,9 @@
       "destinations": [
         {
           "id": "end-1"
+        },
+        {
+          "id": "end-2"
         }
       ],
       "exit": "superseded",
@@ -2720,6 +2782,9 @@
         },
         {
           "id": "end-1"
+        },
+        {
+          "id": "end-2"
         }
       ],
       "exit": "cancelled",
@@ -2793,6 +2858,9 @@
         },
         {
           "id": "end-1"
+        },
+        {
+          "id": "end-2"
         }
       ],
       "exit": "changes-requested",
@@ -2818,6 +2886,9 @@
       "destinations": [
         {
           "id": "end-1"
+        },
+        {
+          "id": "end-2"
         }
       ],
       "endingOnly": true,
@@ -2883,6 +2954,9 @@
         },
         {
           "id": "end-1"
+        },
+        {
+          "id": "end-2"
         }
       ],
       "exit": "rejected",
@@ -2944,6 +3018,9 @@
         },
         {
           "id": "end-1"
+        },
+        {
+          "id": "end-2"
         }
       ],
       "exit": "superseded",
@@ -3041,7 +3118,7 @@
       "suggestedAction": "Give each result an activity or an ending. The result \"No answer in time\" also needs a time limit on the activity."
     },
     {
-      "message": "Before you can try a case, every result needs a destination. \"Decide on the proposed copy request\" has none for \"Copy approved\", \"Cancelled\", \"Replaced by a newer request\".",
+      "message": "Before you can try a case, every result needs a destination. \"Decide on the proposed copy request\" has none for \"Copy approved\", \"Cancelled\".",
       "path": "/placements/4",
       "reason": "open-result",
       "related": [
@@ -3062,11 +3139,6 @@
         },
         {
           "file": "choices.json",
-          "message": "superseded",
-          "path": ""
-        },
-        {
-          "file": "choices.json",
           "message": "pending-at-limit",
           "path": ""
         },
@@ -3078,25 +3150,19 @@
       ],
       "results": [
         "approved",
-        "cancelled",
-        "superseded"
+        "cancelled"
       ],
       "step": "work-5",
       "suggestedAction": "Give each result an activity or an ending. The result \"No answer in time\" also needs a time limit on the activity."
     },
     {
-      "message": "Before you can try a case, every result needs a destination. \"Decide on the proposed copy request · 2\" has none for \"Copy refused\", \"Corrections requested\", \"Cancelled\", \"Replaced by a newer request\", \"No answer in time\".",
+      "message": "Before you can try a case, every result needs a destination. \"Decide on the proposed copy request · 2\" has none for \"Corrections requested\", \"Cancelled\", \"Replaced by a newer request\", \"No answer in time\".",
       "path": "/placements/6",
       "reason": "open-result",
       "related": [
         {
           "file": "choices.json",
           "message": "work-7",
-          "path": ""
-        },
-        {
-          "file": "choices.json",
-          "message": "rejected",
           "path": ""
         },
         {
@@ -3126,7 +3192,6 @@
         }
       ],
       "results": [
-        "rejected",
         "changes-requested",
         "cancelled",
         "superseded",
@@ -3214,6 +3279,10 @@
       "suggestedAction": "Give each result an activity or an ending. The result \"No answer in time\" also needs a time limit on the activity."
     }
   ],
+  "proposedMeanings": {
+    "end-1": "refused",
+    "end-2": "refused"
+  },
   "rehearsalBlocker": "question-follow-up",
   "requiredCases": [
     {
@@ -3334,6 +3403,11 @@
       "coveredBy": [],
       "kind": "ending",
       "step": "end-1"
+    },
+    {
+      "coveredBy": [],
+      "kind": "ending",
+      "step": "end-2"
     }
   ],
   "starts": [

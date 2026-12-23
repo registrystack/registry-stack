@@ -888,7 +888,7 @@ impl Worker {
                 };
                 Ok(accepted(advance(next.clone(), None)))
             }
-            Step::Finish { finish, output } => {
+            Step::Finish { finish, output, .. } => {
                 let value = match output {
                     Some(_) => match evaluate() {
                         Ok(value) => value,

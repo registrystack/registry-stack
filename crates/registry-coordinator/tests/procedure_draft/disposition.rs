@@ -343,6 +343,7 @@ fn ending(id: &str, from: &str, exit: &str, label: &str) -> Value {
         "from": from,
         "exit": exit,
         "label": label,
+        "meaning": super::meaning(exit),
         "followUp": {"office": "intake", "work": "Follow up the copy request."}
     })
 }
@@ -2102,6 +2103,39 @@ fn aliased_different_input_fields_cannot_reuse_earlier_approval_after_same_decis
     let same_root = same_temp.path();
     let same_plan = plan(same_root, &journey_for("copies.decision"), true);
     save(same_root, &same_plan);
+    // The first approval is recorded after the second request was refused. The
+    // applicant got one thing and not the other, so only the owner can say.
+    assert_eq!(same_plan["proposedMeanings"].get("end-1"), None);
+    let why = same_plan["openMeanings"]["end-1"].as_str().unwrap();
+    assert!(why.contains("One request was granted and another one refused"));
+    assert!(why.ends_with("These fit: \"Granted\", \"Refused\", \"Something else\"."));
+    for (meaning, fits) in [
+        ("granted", true),
+        ("refused", true),
+        ("other", true),
+        ("closed-without-decision", false),
+    ] {
+        let mut edit = journey_for("copies.decision");
+        edit["endings"][0]["meaning"] = json!(meaning);
+        let report = plan(same_root, &edit, true);
+        let differs = report["diagnostics"].as_array().unwrap().iter();
+        let mut differs = differs.filter(|d| d["code"] == "procedure.ending.meaning-differs");
+        assert_eq!(differs.next().is_none(), fits, "{meaning}");
+    }
+    // An approval of a third request in between hides nothing of the refusal.
+    let mut edit = journey_for("copies.decision");
+    let steps = edit["placements"].as_array_mut().unwrap();
+    let mut third = steps[3].clone();
+    third["id"] = json!("work-6");
+    third["offer"] = json!("copies.other-decision");
+    third["from"] = json!("work-4");
+    third["exit"] = json!("rejected");
+    steps[4]["from"] = json!("work-6");
+    steps[4]["exit"] = json!("approved");
+    steps.insert(4, third);
+    let report = plan(same_root, &edit, true);
+    assert_eq!(report["proposedMeanings"].get("end-1"), None);
+    assert_eq!(report["openMeanings"]["end-1"], why);
 
     let distinct_examples = full_examples(OTHER);
     for input in &distinct_examples {

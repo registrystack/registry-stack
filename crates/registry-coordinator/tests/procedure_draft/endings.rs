@@ -37,7 +37,7 @@ fn six_office_duties_and_a_separate_deadline_reopen_without_a_second_graph() {
         assert_eq!(end.attribute("name"), Some(name));
         assert_eq!(
             workflow["bindings"][id],
-            json!({"type":"finish","outcome":id,"followUp":ending["followUp"]})
+            json!({"type":"finish","outcome":id,"meaning":ending["meaning"],"followUp":ending["followUp"]})
         );
         assert_eq!(workflow["outcomes"][id], json!({"type":"null"}));
         assert!(!doc

@@ -332,6 +332,17 @@
 - Try signed Evidence requests with the maintained client and a controlled
   loopback provider in development. The operation stays disabled for live
   deployments.
+- An ending can say what it means for the applicant: `meaning` on a finish
+  binding, or on an ending in the choices, is `granted`, `refused`,
+  `closed-without-decision` or `other`. `author` suggests one from the results
+  that lead there, in `proposedMeanings`, and never saves a suggestion. When an
+  earlier decision and a later result differ, it suggests none and says why in
+  `openMeanings`. It warns
+  when a cancelled, replaced or late case ends as refused or granted, when nobody
+  has the work of telling the applicant, and when a version is made with an
+  ending that states no meaning. A script that uses `--deny-warnings` can stop on
+  these. A version without a meaning keeps its revision. An earlier Coordinator
+  refuses a version that has one.
 
 ## 0.60.0
 

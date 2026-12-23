@@ -50,7 +50,7 @@ pub(super) fn vary(root: &Path, edit: impl FnOnce(&mut Value)) {
 }
 
 fn ending(id: &str, from: &str, exit: &str, label: &str, office: &str) -> Value {
-    json!({"id":id,"from":from,"exit":exit,"label":label,
+    json!({"id":id,"from":from,"exit":exit,"label":label,"meaning":super::meaning(exit),
         "followUp":{"office":office,"work":"Follow up the application."}})
 }
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-use super::{assigned, installation, plan, run, save};
+use super::{assigned, installation, meaning, plan, run, save};
 use serde_json::{json, Value};
 use std::{fs, path::Path};
 
@@ -412,6 +412,7 @@ fn promote_repeated_reports() -> Value {
             format!("Final check {i}")
         });
         end["exit"] = json!(result);
+        end["meaning"] = json!(meaning(result));
         choice["endings"].as_array_mut().unwrap().push(end);
         let mut case = first.clone();
         case["id"] = json!(format!("follow-{i}"));

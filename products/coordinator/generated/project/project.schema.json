@@ -666,6 +666,10 @@
               "$ref": "#/$defs/DisplayText",
               "description": "An optional human label; it changes neither stable identity nor behavior revision."
             },
+            "meaning": {
+              "$ref": "#/$defs/Meaning",
+              "description": "What this ending means for the person whose case it is. It never\nchanges what a run does and is no proof of a decision."
+            },
             "outcome": {
               "$ref": "#/$defs/LocalId",
               "description": "One declared terminal outcome name."
@@ -1142,6 +1146,10 @@
               "$ref": "#/$defs/Handover",
               "description": "Work that survives this ending in the designated operator list."
             },
+            "meaning": {
+              "$ref": "#/$defs/Meaning",
+              "description": "What this ending means for the person whose case it is. It never\nchanges what a run does and is no proof of a decision."
+            },
             "outcome": {
               "$ref": "#/$defs/LocalId",
               "description": "Declared terminal outcome name."
@@ -1347,6 +1355,31 @@
       "description": "A local identifier: a lowercase letter, then up to 63 lowercase letters, digits, `_`, or `-`.",
       "pattern": "^[a-z][a-z0-9_-]{0,63}$",
       "type": "string"
+    },
+    "Meaning": {
+      "description": "What an ending means for the person whose case it is. It is a label for\npeople: it never changes what a run does and is no proof of a decision.",
+      "oneOf": [
+        {
+          "const": "granted",
+          "description": "The person received what the case was about.",
+          "type": "string"
+        },
+        {
+          "const": "refused",
+          "description": "Somebody decided against it.",
+          "type": "string"
+        },
+        {
+          "const": "closed-without-decision",
+          "description": "Nobody decided: the request was taken back, cancelled, replaced or too late.",
+          "type": "string"
+        },
+        {
+          "const": "other",
+          "description": "None of the other three.",
+          "type": "string"
+        }
+      ]
     },
     "Member": {
       "oneOf": [

@@ -12,6 +12,8 @@ mod correction;
 mod disposition;
 #[path = "procedure_draft/editor_facts.rs"]
 mod editor_facts;
+#[path = "procedure_draft/ending_meanings.rs"]
+mod ending_meanings;
 #[path = "procedure_draft/endings.rs"]
 mod endings;
 #[path = "procedure_draft/examples.rs"]
@@ -376,6 +378,20 @@ fn a_wide_inventory_advertises_the_limit_before_an_edit_can_exceed_it() {
     );
 }
 
+/// The meaning that the owner of these procedures confirms for an ending.
+fn meaning(exit: &str) -> &'static str {
+    match exit {
+        "approved" | "next" | "paid" | "served" => "granted",
+        "not-acceptable" | "rejected" => "refused",
+        "cancelled"
+        | "closed-without-answer"
+        | "correction-overdue"
+        | "pending-at-limit"
+        | "superseded" => "closed-without-decision",
+        _ => "other",
+    }
+}
+
 fn assigned() -> Value {
     let mut edit = choices();
     edit["limitSeconds"] = json!(432000);
@@ -383,12 +399,12 @@ fn assigned() -> Value {
         json!({"office":"transport","work":"Check the outstanding journey."});
     edit["placements"][1]["waitSeconds"] = json!(86400);
     edit["endings"] = json!([
-        {"id":"end-1","from":"work-1","exit":"incomplete","label":"Incomplete selection","followUp":{"office":"transport","work":"Ask the family to complete their selection."}},
-        {"id":"end-2","from":"work-2","exit":"served","label":"Seat review","followUp":{"office":"placements","work":"Review available seats."}},
-        {"id":"end-3","from":"work-2","exit":"conditional","label":"Access & seat <review>","followUp":{"office":"accessibility","work":"Check access before seat review."}},
-        {"id":"end-4","from":"work-2","exit":"unserved","label":"Change stop","followUp":{"office":"transport","work":"Arrange a different journey."}},
-        {"id":"end-5","from":"work-2","exit":"withheld","label":"Check publication","followUp":{"office":"transport","work":"Check publication with the source."}},
-        {"id":"end-6","from":"work-2","exit":"pending-at-limit","label":"Still pending","followUp":{"office":"transport","work":"Check the outstanding report."}}
+        {"id":"end-1","from":"work-1","exit":"incomplete","label":"Incomplete selection","meaning":"other","followUp":{"office":"transport","work":"Ask the family to complete their selection."}},
+        {"id":"end-2","from":"work-2","exit":"served","label":"Seat review","meaning":"granted","followUp":{"office":"placements","work":"Review available seats."}},
+        {"id":"end-3","from":"work-2","exit":"conditional","label":"Access & seat <review>","meaning":"other","followUp":{"office":"accessibility","work":"Check access before seat review."}},
+        {"id":"end-4","from":"work-2","exit":"unserved","label":"Change stop","meaning":"other","followUp":{"office":"transport","work":"Arrange a different journey."}},
+        {"id":"end-5","from":"work-2","exit":"withheld","label":"Check publication","meaning":"other","followUp":{"office":"transport","work":"Check publication with the source."}},
+        {"id":"end-6","from":"work-2","exit":"pending-at-limit","label":"Still pending","meaning":"closed-without-decision","followUp":{"office":"transport","work":"Check the outstanding report."}}
     ]);
     edit
 }

@@ -111,6 +111,7 @@ pub(super) fn grant_journey() -> Value {
         "from": "work-4",
         "exit": "refused",
         "label": "Grant refused",
+        "meaning": "refused",
         "followUp": {"office": "intake", "work": "Follow up the refused disclosure grant."}
     }));
     choices
