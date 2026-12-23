@@ -2625,6 +2625,7 @@ async fn real_postgres_each_activation_audits_its_request_and_its_applied_respon
         "posture": "development",
         "instanceId": INSTANCE,
         "roleMode": "split",
+        "acceptedBlocks": 0,
         "operatorReference": reference_hash,
     });
     assert_eq!(
@@ -2636,7 +2637,7 @@ async fn real_postgres_each_activation_audits_its_request_and_its_applied_respon
             ),
             (
                 "response".to_owned(),
-                with_outcome(&initial_record, "terminal", "applied")
+                with_blocked_nothing(with_outcome(&initial_record, "terminal", "applied"))
             ),
         ]
     );
@@ -2653,6 +2654,7 @@ async fn real_postgres_each_activation_audits_its_request_and_its_applied_respon
         "posture": "development",
         "instanceId": INSTANCE,
         "roleMode": "single",
+        "acceptedBlocks": 0,
         "operatorReference": null,
     });
     assert_eq!(
@@ -2664,7 +2666,7 @@ async fn real_postgres_each_activation_audits_its_request_and_its_applied_respon
             ),
             (
                 "response".to_owned(),
-                with_outcome(&single_record, "terminal", "applied")
+                with_blocked_nothing(with_outcome(&single_record, "terminal", "applied"))
             ),
         ]
     );
@@ -2809,6 +2811,12 @@ fn with_outcome(record: &serde_json::Value, phase: &str, outcome: &str) -> serde
     let mut record = record.clone();
     record["phase"] = phase.into();
     record["outcome"] = outcome.into();
+    record
+}
+
+/// The applied response of an activation that ended no open work.
+fn with_blocked_nothing(mut record: serde_json::Value) -> serde_json::Value {
+    record["blockedOpenWork"] = serde_json::json!({"importRuns": 0, "proposals": {}});
     record
 }
 
