@@ -288,8 +288,12 @@ Nothing runs for it, and `retry-same`, `reconcile`, and `cancel` answer `409 run
 Preserve its original definition and bindings until the definition can be restored.
 A pinned package that fails restore still stops startup in every mode.
 
+A workflow with a [calendar limit](../../reference/coordinator-configuration/#calendar-limits) names a time zone.
+If a later release no longer knows that name, it holds every open case that uses it and refuses its package.
+Go back to the earlier release to finish these cases.
+
 {/* Evidence: crates/registry-coordinator/src/store/recovery.rs held_runs, HELD_RUN_ADVICE;
-    crates/registry-coordinator/src/definition.rs DEFINITION_REFUSED, HELD_RUN_ADVICE. */}
+    crates/registry-coordinator/src/definition.rs DEFINITION_REFUSED, HELD_RUN_ADVICE, timezone_finding. */}
 
 ### Calendar checks
 
