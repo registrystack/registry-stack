@@ -64,7 +64,7 @@ impl Prediction {
         let action = installed.resolved_action()?;
         let mut names = vec![action.target.as_str()];
         names.extend(disp.fields.keys().map(|key| key.0.as_str()));
-        verify(&self.query, &names, "/query")
+        verify(self.query()?, &names, "/query")
     }
 
     /// Build the synthetic BReg Action receipt for this disposition step after
@@ -79,15 +79,16 @@ impl Prediction {
     ) -> Result<Value> {
         self.disposed_fits(installed, disp)?;
         let expected = values(&request["input"])?;
-        if self.query != expected {
-            let fields = super::differing(&self.query, &expected);
+        let query = self.query()?;
+        if query != &expected {
+            let fields = super::differing(query, &expected);
             return Err(CoordinatorError::new(
                 "scenario.expectation",
                 format!("The prepared disposition differs from the expected disposition in {fields}."),
             )
             .at("example.json", format!("/expect/reads/{index}"))
             .suggest(
-                "Check the record identifier, visible facts and fixed fields sent to the BReg Action.",
+                "Check the record, the facts shown to the office and the fixed values that this step sends.",
             ));
         }
         let action = installed.resolved_action()?;
@@ -125,7 +126,7 @@ impl Prediction {
         let query = values(&request["input"])?;
         let predicted = Self {
             id,
-            query,
+            query: Some(query),
             result: LocalId::new(NEXT_EXIT).map_err(|_| invalid())?,
             output: None,
             refusal_code: None,

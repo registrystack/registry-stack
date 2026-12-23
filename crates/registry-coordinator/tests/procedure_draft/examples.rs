@@ -38,7 +38,7 @@ fn a_preview_must_be_readable_before_an_office_can_save_it() {
     }
 }
 
-fn examples() -> Vec<Value> {
+pub(super) fn examples() -> Vec<Value> {
     let journey = json!({"route":"R11","stop":"S7","planRevision":"2"});
     let mut examples = vec![json!({
         "id":"missing","start":{"application":"application-21"},

@@ -674,8 +674,12 @@ fn an_example_without_the_reading_is_refused_where_the_check_repeats() {
     let root = temp.path();
     save(root, &plan(root, &journey(), true));
     let twice = [site(1, "clear", None), site(1, "clear", None)];
-    let report = try_example(root, &example("no-reading", &twice, "end-1"), false);
-    refused(&report, "/expect/reads/1", &["work-2"]);
+    let unread = example("no-reading", &twice, "end-1");
+    let report = promote(root, std::slice::from_ref(&unread), false);
+    refused(&report, "/examples/0/reads/1", &["work-2"]);
+    // Trying it asks first what the check sends, and nothing has been read.
+    let report = try_example(root, &unread, false);
+    refused(&report, "/expect/reads/0", &["work-2", "work-1"]);
 }
 
 #[test]

@@ -120,9 +120,9 @@
   DIR` to `coordinatorctl author` with `--plan`, `--draft`, `--promote`,
   `--export-activity` or `--place-activity`. It writes only inside `DIR`, puts
   every file back after an error, and refuses a file with other content unless
-  you add `--force`. It never writes to the root of the project it reads. A
-  promotion never replaces a working draft or the procedure beside one, and it
-  also refuses an unused file in `generated` or `fixtures`. The run
+  you add `--force`. Only a reviewed version goes to the root of the project it
+  reads. In any other directory, a promotion never replaces a working draft or
+  the procedure beside one, and it also refuses an unused file in `generated` or `fixtures`. The run
   after an interruption names the working files that were left. Without
   `--output` these steps stay a preview.
 - Read what each step does from its label in the starters. The reviewed copy
@@ -139,6 +139,30 @@
   check before the decision used another reading.
   Another warning names a decision where the case would stop because two
   readings from different places turn out to hold the same record.
+- Save a version into the project itself. `coordinatorctl author PROJECT
+  --promote --output PROJECT --reviewed VALUE` replaces the checked files and
+  uses up the draft. `VALUE` is `review` in the report of `--promote`, so only
+  the version that a person looked at is saved. A save that was stopped leaves
+  the version from before, the new one, or a project that `author`, `check`,
+  `test` and `package` refuse until the same command finishes the save.
+  `save.state` in the JSON report says whether the version is saved. The
+  command keeps no copy of the version before.
+- Show a draft without making words of its identifiers. The JSON report of
+  `coordinatorctl author --plan` and `--draft` names what an activity lacks in
+  `needs`, says in `unavailable` why a result cannot continue at an activity,
+  and gives the name and limits of each field of a case in `about`. An input
+  with more than one possible source is listed under `problems` as
+  `source-choice`, before a case is tried. `coveredBy` now also counts the
+  examples of the draft when the project has an `examples.json`, and
+  `otherExamples` names those that only that file has.
+- See what a step sends before you confirm it. `coordinatorctl author --example`
+  accepts an entry in `reads` without `query`. It answers
+  `case.status: not-confirmed` and lists each value in `case.sent`, with the
+  step it comes from. The command never confirms a value itself, and
+  `--promote` still needs every `query`. An example that ends elsewhere is now
+  refused first, with the code `coordinator.example.ends-elsewhere` and the end
+  it reached in `case.outcome`. An example that reaches no end has
+  `case.status: not-playable`.
 - Show each result by name. The JSON report of `coordinatorctl author` gives
   the names in `exitLabels`, and a superseded request is called "Replaced by a
   newer request", as in Casework.
@@ -151,6 +175,10 @@
   digest that does not match is shown as it is now. `choices.json`,
   `example.json`, `examples.json`, `place.json` and `export.json` refuse
   repeated keys and environment expressions, like the YAML files.
+- See which value at the start of an example is not allowed. `coordinatorctl
+  author --example` and `--promote` name each such field with its label, its
+  place and what is allowed. Before, they only said that the event does not
+  match. Other messages of `author` now also say in words what to change.
 - See a warning when silence could pass for an answer. `coordinatorctl author`
   points out a `pending-at-limit` or `correction-overdue` result that shares
   an ending with a given answer, or that leads to an ending with no office.

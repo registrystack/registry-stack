@@ -34,6 +34,9 @@
       ],
       "kind": "ask-for-decision",
       "label": "Request a decision on the application",
+      "needs": {
+        "submitted-application": "Submitted application"
+      },
       "review": {
         "alsoSent": [
           {
@@ -157,6 +160,9 @@
       ],
       "kind": "action",
       "label": "Check whether the fee is paid",
+      "needs": {
+        "submitted-application": "Submitted application"
+      },
       "request": {
         "path": "applications/fee",
         "query": [
@@ -245,6 +251,42 @@
   "command": "author",
   "diagnostics": [],
   "exampleFields": {
+    "about": {
+      "activity": {
+        "label": "Activity",
+        "limits": {
+          "maxLength": 64,
+          "minLength": 1
+        }
+      },
+      "application": {
+        "label": "Application reference",
+        "limits": {
+          "maxLength": 64,
+          "minLength": 1
+        }
+      },
+      "contentDigest": {
+        "label": "Content fingerprint",
+        "limits": {
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        }
+      },
+      "location": {
+        "label": "Location",
+        "limits": {
+          "maxLength": 64,
+          "minLength": 1
+        }
+      },
+      "version": {
+        "label": "Submitted version",
+        "limits": {
+          "maxLength": 64,
+          "minLength": 1
+        }
+      }
+    },
     "activities": [
       {
         "echo": false,
@@ -292,6 +334,13 @@
     }
   ],
   "ok": true,
+  "otherExamples": {
+    "file": "examples.json",
+    "ids": [
+      "changes",
+      "cancelled"
+    ]
+  },
   "points": [
     {
       "available": [
@@ -387,7 +436,12 @@
         }
       ],
       "exit": "rejected",
-      "from": "work-1"
+      "from": "work-1",
+      "unavailable": {
+        "same": [
+          "work-1"
+        ]
+      }
     },
     {
       "available": [
@@ -432,7 +486,15 @@
         }
       ],
       "exit": "paid",
-      "from": "work-2"
+      "from": "work-2",
+      "unavailable": {
+        "earlier": [
+          "work-1"
+        ],
+        "same": [
+          "work-2"
+        ]
+      }
     },
     {
       "available": [
@@ -650,5 +712,9 @@
       "role": "submitted-application"
     }
   ],
+  "unavailableReasons": {
+    "earlier": "This activity already comes before the result.",
+    "same": "This is the activity itself."
+  },
   "version": "0.0.0"
 }

@@ -35,6 +35,9 @@
       ],
       "kind": "ask-for-decision",
       "label": "Decide on the proposed copy request",
+      "needs": {
+        "copy-request": "Proposed copy request"
+      },
       "review": {
         "alsoSent": [
           {
@@ -163,6 +166,9 @@
       ],
       "kind": "ask-for-answer",
       "label": "Was there a valid reason for the delay?",
+      "needs": {
+        "copy-request": "Proposed copy request"
+      },
       "question": {
         "alsoSent": [
           {
@@ -258,6 +264,9 @@
       ],
       "kind": "action",
       "label": "Read the proposed copy request",
+      "needs": {
+        "copy-request-reference": "Copy request reference"
+      },
       "request": {
         "collection": "copy-requests",
         "query": [
@@ -369,6 +378,10 @@
       ],
       "kind": "action",
       "label": "Record approved disposition",
+      "needs": {
+        "copy-request": "Proposed copy request",
+        "decision.approved": "The result \"Copy approved\" of \"Decide on the proposed copy request\""
+      },
       "wait": null
     },
     {
@@ -401,6 +414,9 @@
       ],
       "kind": "ask-for-answer",
       "label": "Is the site plan acceptable?",
+      "needs": {
+        "copy-request": "Proposed copy request"
+      },
       "question": {
         "alsoSent": [
           {
@@ -505,6 +521,9 @@
       ],
       "kind": "check-report",
       "label": "Check the site",
+      "needs": {
+        "copy-request": "Proposed copy request"
+      },
       "request": {
         "path": "reports/site",
         "query": [
@@ -686,6 +705,14 @@
   "command": "author",
   "diagnostics": [],
   "exampleFields": {
+    "about": {
+      "requestId": {
+        "label": "Copy request reference",
+        "limits": {
+          "format": "uuid"
+        }
+      }
+    },
     "activities": [
       {
         "echo": false,
@@ -696,6 +723,47 @@
         "echo": false,
         "id": "copies.read-request",
         "output": {
+          "about": {
+            "contentDigest": {
+              "label": "Content digest",
+              "limits": {
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              }
+            },
+            "internalNote": {
+              "label": "Internal note",
+              "limits": {
+                "maxLength": 256,
+                "minLength": 1
+              }
+            },
+            "proposedCopy": {
+              "label": "Proposed copy",
+              "limits": {
+                "maxLength": 256,
+                "minLength": 1
+              }
+            },
+            "recipient": {
+              "label": "Recipient",
+              "limits": {
+                "maxLength": 256,
+                "minLength": 1
+              }
+            },
+            "requestId": {
+              "label": "Copy request reference",
+              "limits": {
+                "format": "uuid"
+              }
+            },
+            "version": {
+              "label": "Revision",
+              "limits": {
+                "pattern": "^[1-9][0-9]*$"
+              }
+            }
+          },
           "exit": "next",
           "fields": [
             "contentDigest",
@@ -755,6 +823,21 @@
     }
   ],
   "ok": true,
+  "otherExamples": {
+    "file": "examples.json",
+    "ids": [
+      "no-report",
+      "question-closed",
+      "question-open",
+      "rejected",
+      "cancelled",
+      "superseded",
+      "pending-at-limit",
+      "corrected-after-a-question",
+      "asked-twice",
+      "overdue"
+    ]
+  },
   "points": [
     {
       "available": [

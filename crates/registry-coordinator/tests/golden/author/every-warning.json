@@ -35,6 +35,9 @@
       ],
       "kind": "ask-for-decision",
       "label": "Decide on the proposed copy request",
+      "needs": {
+        "copy-request": "Proposed copy request"
+      },
       "review": {
         "alsoSent": [
           {
@@ -158,6 +161,9 @@
       ],
       "kind": "check-report",
       "label": "Check the site of the application",
+      "needs": {
+        "copy-request-reference": "Copy request reference"
+      },
       "request": {
         "path": "reports/site",
         "query": [
@@ -208,6 +214,9 @@
       ],
       "kind": "ask-for-answer",
       "label": "Was there a valid reason for the delay?",
+      "needs": {
+        "copy-request": "Proposed copy request"
+      },
       "question": {
         "alsoSent": [
           {
@@ -305,6 +314,9 @@
       ],
       "kind": "action",
       "label": "Read the neighbour's request",
+      "needs": {
+        "copy-request-reference": "Copy request reference"
+      },
       "request": {
         "collection": "copy-requests",
         "query": [
@@ -383,6 +395,9 @@
       ],
       "kind": "action",
       "label": "Read the proposed copy request",
+      "needs": {
+        "copy-request-reference": "Copy request reference"
+      },
       "request": {
         "collection": "copy-requests",
         "query": [
@@ -494,6 +509,10 @@
       ],
       "kind": "action",
       "label": "Record approved disposition",
+      "needs": {
+        "copy-request": "Proposed copy request",
+        "decision.approved": "The result \"Copy approved\" of \"Decide on the proposed copy request\""
+      },
       "wait": null
     },
     {
@@ -526,6 +545,9 @@
       ],
       "kind": "ask-for-answer",
       "label": "Is the site plan acceptable?",
+      "needs": {
+        "copy-request": "Proposed copy request"
+      },
       "question": {
         "alsoSent": [
           {
@@ -630,6 +652,9 @@
       ],
       "kind": "check-report",
       "label": "Check the site",
+      "needs": {
+        "copy-request": "Proposed copy request"
+      },
       "request": {
         "path": "reports/site",
         "query": [
@@ -1007,6 +1032,26 @@
     }
   ],
   "exampleFields": {
+    "about": {
+      "otherRequestId": {
+        "label": "Copy request reference",
+        "limits": {
+          "format": "uuid"
+        }
+      },
+      "requestId": {
+        "label": "Copy request reference",
+        "limits": {
+          "format": "uuid"
+        }
+      },
+      "version": {
+        "label": "Revision",
+        "limits": {
+          "pattern": "^[1-9][0-9]*$"
+        }
+      }
+    },
     "activities": [
       {
         "echo": false,
@@ -1021,6 +1066,47 @@
         "echo": false,
         "id": "copies.read-other-request",
         "output": {
+          "about": {
+            "contentDigest": {
+              "label": "Content digest",
+              "limits": {
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              }
+            },
+            "internalNote": {
+              "label": "Internal note",
+              "limits": {
+                "maxLength": 256,
+                "minLength": 1
+              }
+            },
+            "proposedCopy": {
+              "label": "Proposed copy",
+              "limits": {
+                "maxLength": 256,
+                "minLength": 1
+              }
+            },
+            "recipient": {
+              "label": "Recipient",
+              "limits": {
+                "maxLength": 256,
+                "minLength": 1
+              }
+            },
+            "requestId": {
+              "label": "Copy request reference",
+              "limits": {
+                "format": "uuid"
+              }
+            },
+            "version": {
+              "label": "Revision",
+              "limits": {
+                "pattern": "^[1-9][0-9]*$"
+              }
+            }
+          },
           "exit": "next",
           "fields": [
             "contentDigest",
@@ -1045,6 +1131,47 @@
         "echo": false,
         "id": "copies.read-request",
         "output": {
+          "about": {
+            "contentDigest": {
+              "label": "Content digest",
+              "limits": {
+                "pattern": "^sha256:[0-9a-f]{64}$"
+              }
+            },
+            "internalNote": {
+              "label": "Internal note",
+              "limits": {
+                "maxLength": 256,
+                "minLength": 1
+              }
+            },
+            "proposedCopy": {
+              "label": "Proposed copy",
+              "limits": {
+                "maxLength": 256,
+                "minLength": 1
+              }
+            },
+            "recipient": {
+              "label": "Recipient",
+              "limits": {
+                "maxLength": 256,
+                "minLength": 1
+              }
+            },
+            "requestId": {
+              "label": "Copy request reference",
+              "limits": {
+                "format": "uuid"
+              }
+            },
+            "version": {
+              "label": "Revision",
+              "limits": {
+                "pattern": "^[1-9][0-9]*$"
+              }
+            }
+          },
           "exit": "next",
           "fields": [
             "contentDigest",
@@ -1234,7 +1361,23 @@
         }
       ],
       "exit": "next",
-      "from": "work-10"
+      "from": "work-10",
+      "unavailable": {
+        "earlier": [
+          "work-1",
+          "work-2",
+          "work-3",
+          "work-4",
+          "work-5",
+          "work-6",
+          "work-7",
+          "work-8",
+          "work-9"
+        ],
+        "same": [
+          "work-10"
+        ]
+      }
     },
     {
       "available": [
@@ -1360,7 +1503,20 @@
         }
       ],
       "exit": "pending-at-limit",
-      "from": "work-2"
+      "from": "work-2",
+      "unavailable": {
+        "approval": [
+          "work-8",
+          "work-9",
+          "work-10"
+        ],
+        "earlier": [
+          "work-1"
+        ],
+        "same": [
+          "work-2"
+        ]
+      }
     },
     {
       "available": [
@@ -1446,7 +1602,20 @@
         }
       ],
       "exit": "unclear",
-      "from": "work-2"
+      "from": "work-2",
+      "unavailable": {
+        "approval": [
+          "work-8",
+          "work-9",
+          "work-10"
+        ],
+        "earlier": [
+          "work-1"
+        ],
+        "same": [
+          "work-2"
+        ]
+      }
     },
     {
       "available": [
@@ -1599,7 +1768,22 @@
         }
       ],
       "exit": "pending-at-limit",
-      "from": "work-4"
+      "from": "work-4",
+      "unavailable": {
+        "approval": [
+          "work-8",
+          "work-9",
+          "work-10"
+        ],
+        "earlier": [
+          "work-1",
+          "work-2",
+          "work-3"
+        ],
+        "same": [
+          "work-4"
+        ]
+      }
     },
     {
       "available": [
@@ -1672,7 +1856,22 @@
         }
       ],
       "exit": "unclear",
-      "from": "work-4"
+      "from": "work-4",
+      "unavailable": {
+        "approval": [
+          "work-8",
+          "work-9",
+          "work-10"
+        ],
+        "earlier": [
+          "work-1",
+          "work-2",
+          "work-3"
+        ],
+        "same": [
+          "work-4"
+        ]
+      }
     },
     {
       "available": [
@@ -1740,7 +1939,23 @@
         }
       ],
       "exit": "approved",
-      "from": "work-5"
+      "from": "work-5",
+      "unavailable": {
+        "approval": [
+          "work-8",
+          "work-9",
+          "work-10"
+        ],
+        "earlier": [
+          "work-1",
+          "work-2",
+          "work-3",
+          "work-4"
+        ],
+        "same": [
+          "work-5"
+        ]
+      }
     },
     {
       "available": [
@@ -1810,7 +2025,23 @@
         }
       ],
       "exit": "cancelled",
-      "from": "work-5"
+      "from": "work-5",
+      "unavailable": {
+        "approval": [
+          "work-8",
+          "work-9",
+          "work-10"
+        ],
+        "earlier": [
+          "work-1",
+          "work-2",
+          "work-3",
+          "work-4"
+        ],
+        "same": [
+          "work-5"
+        ]
+      }
     },
     {
       "available": [
@@ -1983,7 +2214,23 @@
         }
       ],
       "exit": "superseded",
-      "from": "work-5"
+      "from": "work-5",
+      "unavailable": {
+        "approval": [
+          "work-8",
+          "work-9",
+          "work-10"
+        ],
+        "earlier": [
+          "work-1",
+          "work-2",
+          "work-3",
+          "work-4"
+        ],
+        "same": [
+          "work-5"
+        ]
+      }
     },
     {
       "available": [
@@ -2106,7 +2353,25 @@
         }
       ],
       "exit": "cancelled",
-      "from": "work-7"
+      "from": "work-7",
+      "unavailable": {
+        "approval": [
+          "work-8",
+          "work-9",
+          "work-10"
+        ],
+        "earlier": [
+          "work-1",
+          "work-2",
+          "work-3",
+          "work-4",
+          "work-5",
+          "work-6"
+        ],
+        "same": [
+          "work-7"
+        ]
+      }
     },
     {
       "available": [
@@ -2163,7 +2428,25 @@
         }
       ],
       "exit": "changes-requested",
-      "from": "work-7"
+      "from": "work-7",
+      "unavailable": {
+        "approval": [
+          "work-8",
+          "work-9",
+          "work-10"
+        ],
+        "earlier": [
+          "work-1",
+          "work-2",
+          "work-3",
+          "work-4",
+          "work-5",
+          "work-6"
+        ],
+        "same": [
+          "work-7"
+        ]
+      }
     },
     {
       "available": [],
@@ -2174,7 +2457,25 @@
       ],
       "endingOnly": true,
       "exit": "pending-at-limit",
-      "from": "work-7"
+      "from": "work-7",
+      "unavailable": {
+        "earlier": [
+          "work-1",
+          "work-2",
+          "work-3",
+          "work-4",
+          "work-5",
+          "work-6"
+        ],
+        "open-request": [
+          "work-8",
+          "work-9",
+          "work-10"
+        ],
+        "same": [
+          "work-7"
+        ]
+      }
     },
     {
       "available": [
@@ -2219,7 +2520,25 @@
         }
       ],
       "exit": "rejected",
-      "from": "work-7"
+      "from": "work-7",
+      "unavailable": {
+        "approval": [
+          "work-8",
+          "work-9",
+          "work-10"
+        ],
+        "earlier": [
+          "work-1",
+          "work-2",
+          "work-3",
+          "work-4",
+          "work-5",
+          "work-6"
+        ],
+        "same": [
+          "work-7"
+        ]
+      }
     },
     {
       "available": [
@@ -2264,7 +2583,25 @@
         }
       ],
       "exit": "superseded",
-      "from": "work-7"
+      "from": "work-7",
+      "unavailable": {
+        "approval": [
+          "work-8",
+          "work-9",
+          "work-10"
+        ],
+        "earlier": [
+          "work-1",
+          "work-2",
+          "work-3",
+          "work-4",
+          "work-5",
+          "work-6"
+        ],
+        "same": [
+          "work-7"
+        ]
+      }
     },
     {
       "available": [
@@ -2386,7 +2723,22 @@
         }
       ],
       "exit": "cancelled",
-      "from": "work-9"
+      "from": "work-9",
+      "unavailable": {
+        "earlier": [
+          "work-1",
+          "work-2",
+          "work-3",
+          "work-4",
+          "work-5",
+          "work-6",
+          "work-7",
+          "work-8"
+        ],
+        "same": [
+          "work-9"
+        ]
+      }
     },
     {
       "available": [
@@ -2444,7 +2796,22 @@
         }
       ],
       "exit": "changes-requested",
-      "from": "work-9"
+      "from": "work-9",
+      "unavailable": {
+        "earlier": [
+          "work-1",
+          "work-2",
+          "work-3",
+          "work-4",
+          "work-5",
+          "work-6",
+          "work-7",
+          "work-8"
+        ],
+        "same": [
+          "work-9"
+        ]
+      }
     },
     {
       "available": [],
@@ -2455,7 +2822,25 @@
       ],
       "endingOnly": true,
       "exit": "pending-at-limit",
-      "from": "work-9"
+      "from": "work-9",
+      "unavailable": {
+        "earlier": [
+          "work-1",
+          "work-2",
+          "work-3",
+          "work-4",
+          "work-5",
+          "work-6",
+          "work-7",
+          "work-8"
+        ],
+        "open-request": [
+          "work-10"
+        ],
+        "same": [
+          "work-9"
+        ]
+      }
     },
     {
       "available": [
@@ -2501,7 +2886,22 @@
         }
       ],
       "exit": "rejected",
-      "from": "work-9"
+      "from": "work-9",
+      "unavailable": {
+        "earlier": [
+          "work-1",
+          "work-2",
+          "work-3",
+          "work-4",
+          "work-5",
+          "work-6",
+          "work-7",
+          "work-8"
+        ],
+        "same": [
+          "work-9"
+        ]
+      }
     },
     {
       "available": [
@@ -2547,7 +2947,22 @@
         }
       ],
       "exit": "superseded",
-      "from": "work-9"
+      "from": "work-9",
+      "unavailable": {
+        "earlier": [
+          "work-1",
+          "work-2",
+          "work-3",
+          "work-4",
+          "work-5",
+          "work-6",
+          "work-7",
+          "work-8"
+        ],
+        "same": [
+          "work-9"
+        ]
+      }
     }
   ],
   "posture": {
@@ -3011,5 +3426,11 @@
       "role": "copy-request"
     }
   ],
+  "unavailableReasons": {
+    "approval": "A change of a record after this point needs an approval that this result does not bring.",
+    "earlier": "This activity already comes before the result.",
+    "open-request": "The request is still open with the office, so only an ending can follow.",
+    "same": "This is the activity itself."
+  },
   "version": "0.0.0"
 }

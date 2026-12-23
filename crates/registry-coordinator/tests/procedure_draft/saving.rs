@@ -218,10 +218,10 @@ fn a_linked_directory_is_never_written_through() {
     assert_eq!(files(outside.path()), json!({}));
 }
 
-/// A draft here would be read as a checked procedure. A new checked procedure
-/// would leave the draft beside it based on one that is gone.
+/// A draft in the root would be read as a checked procedure. A version goes
+/// there only after a review, and then it uses up the draft.
 #[test]
-fn nothing_is_written_over_the_project_itself() {
+fn only_a_reviewed_version_is_written_over_the_project_itself() {
     let temp = installation();
     let root = temp.path();
     fs::write(root.join("choices.json"), assigned().to_string()).unwrap();
@@ -247,18 +247,15 @@ fn nothing_is_written_over_the_project_itself() {
     // The same directory under another name is still the project.
     let same = root.join("draft").join("..");
     for project in [root, same.as_path()] {
-        let step = [
-            "--promote",
-            "--force",
-            "--output",
-            project.to_str().unwrap(),
-        ];
-        let report = run(root, "author", &step, false);
-        let error = &report["diagnostics"][0];
-        assert_eq!(error["code"], "coordinator.output.project", "{error}");
-        let repair = error["suggestedAction"].as_str().unwrap();
-        assert!(repair.contains("new directory"), "{error}");
-        assert_eq!(files(root), before);
+        for force in [&[][..], &["--force"]] {
+            let step = ["--promote", "--output", project.to_str().unwrap()];
+            let report = run(root, "author", &[&step[..], force].concat(), false);
+            let error = &report["diagnostics"][0];
+            assert_eq!(error["code"], "coordinator.output.reviewed", "{error}");
+            let repair = error["suggestedAction"].as_str().unwrap();
+            assert!(repair.contains("--reviewed"), "{error}");
+            assert_eq!(files(root), before);
+        }
     }
     let checked = tempfile::tempdir().unwrap();
     let directory = checked.path().join("checked");
@@ -298,4 +295,264 @@ fn nothing_is_written_over_the_project_itself() {
     let ordinary = checked.path().join("draft").join("permit");
     fs::create_dir(checked.path().join("draft")).unwrap();
     write(root, "--promote", &ordinary);
+}
+
+fn permits_with_draft() -> tempfile::TempDir {
+    let temp = permits::installation();
+    let root = temp.path();
+    save(root, &plan(root, &permits::journey(), true));
+    let examples = json!({"project":{"id":"permit-review","label":"Decide"},
+        "examples":permits::examples()});
+    fs::write(root.join("examples.json"), examples.to_string()).unwrap();
+    temp
+}
+
+/// Save the version that this review value stands for into the project.
+fn save_version(root: &Path, review: &Value, ok: bool) -> Value {
+    let step = [
+        "--promote",
+        "--output",
+        root.to_str().unwrap(),
+        "--reviewed",
+        review.as_str().unwrap(),
+    ];
+    run(root, "author", &step, ok)
+}
+
+#[test]
+fn a_reviewed_version_replaces_the_procedure_and_uses_up_the_draft() {
+    let temp = permits_with_draft();
+    let root = temp.path();
+    let own = files(root);
+    let mut versions = Vec::new();
+    for version in ["1", "2", "3"] {
+        if version != "1" {
+            // The next draft starts from the version that was just saved.
+            let draft = root.join("draft");
+            let step = ["--draft", "--output", draft.to_str().unwrap()];
+            let opened = run(root, "author", &step, true);
+            assert_eq!(
+                opened["checkedBase"]["version"],
+                versions[versions.len() - 1]
+            );
+        }
+        let shown = run(root, "author", &["--promote"], true);
+        assert_eq!(
+            shown["procedure"],
+            json!({"id":"permit-review","label":"Decide","version":version})
+        );
+        let before = version.parse::<u32>().unwrap() - 1;
+        if before == 0 {
+            assert!(shown.get("replaces").is_none());
+        } else {
+            assert_eq!(shown["replaces"]["version"], before.to_string());
+            let replaced = shown["replaces"]["files"].as_array().unwrap();
+            assert_eq!(replaced.len(), shown["files"].as_object().unwrap().len());
+        }
+        let saved = save_version(root, &shown["review"], true);
+        let names = shown["files"].as_object().unwrap().keys();
+        assert_eq!(saved["written"], json!(names.collect::<Vec<_>>()));
+        assert_eq!(saved["procedure"], shown["procedure"]);
+        assert_eq!(saved["save"], json!({"version":version,"state":"saved"}));
+        assert!(shown.get("save").is_none());
+        assert!(saved.get("resumed").is_none());
+
+        let mut expected = shown["files"].clone();
+        for (name, text) in own.as_object().unwrap() {
+            if !name.starts_with("draft/") {
+                expected[name] = text.clone();
+            }
+        }
+        assert_eq!(files(root), expected);
+        assert!(!root.join("draft").exists());
+        run(root, "check", &["--deny-warnings"], true);
+        run(root, "test", &[], true);
+        versions.push(version);
+    }
+}
+
+#[test]
+fn a_version_is_saved_only_as_it_was_reviewed() {
+    let temp = permits_with_draft();
+    let root = temp.path();
+    let first = run(root, "author", &["--promote"], true);
+    // The draft is another one now, although both could be saved.
+    let mut other = permits::journey();
+    other["limitSeconds"] = json!(2_592_001);
+    save(root, &plan(root, &other, true));
+    let before = files(root);
+    let report = save_version(root, &first["review"], false);
+    let error = &report["diagnostics"][0];
+    assert_eq!(error["code"], "coordinator.output.reviewed", "{error}");
+    assert_eq!(files(root), before);
+    let second = run(root, "author", &["--promote"], true);
+    assert_ne!(first["review"], second["review"]);
+    save_version(root, &second["review"], true);
+
+    // A checked file that was changed by hand is named and kept.
+    run(
+        root,
+        "author",
+        &["--draft", "--output", root.join("draft").to_str().unwrap()],
+        true,
+    );
+    let third = run(root, "author", &["--promote"], true);
+    let fixture = root.join("fixtures/approved.yaml");
+    let mut text = fs::read_to_string(&fixture).unwrap();
+    text.push_str("# my own note\n");
+    fs::write(&fixture, text).unwrap();
+    let before = files(root);
+    let report = save_version(root, &third["review"], false);
+    assert_eq!(
+        report["diagnostics"][0]["source"]["file"],
+        "fixtures/approved.yaml"
+    );
+    assert_eq!(files(root), before);
+}
+
+#[test]
+fn a_review_value_is_only_for_the_project_itself() {
+    let temp = permits_with_draft();
+    let root = temp.path();
+    let review = run(root, "author", &["--promote"], true)["review"].clone();
+    let review = review.as_str().unwrap();
+    let other = root.join("other");
+    let (project, other) = (root.to_str().unwrap(), other.to_str().unwrap());
+    let before = files(root);
+    for step in [
+        &["--promote", "--output", other, "--reviewed", review][..],
+        &["--promote", "--reviewed", review],
+        &["--draft", "--output", project, "--reviewed", review],
+        &[
+            "--promote",
+            "--force",
+            "--output",
+            project,
+            "--reviewed",
+            review,
+        ],
+    ] {
+        let report = run(root, "author", step, false);
+        assert_eq!(report["status"], "usage-error", "{report}");
+        assert_eq!(files(root), before);
+    }
+}
+
+/// The disk after a crash between the old and the new files.
+#[test]
+fn an_unfinished_save_says_how_it_ends_and_the_same_command_finishes_it() {
+    let temp = permits_with_draft();
+    let root = temp.path();
+    let shown = run(root, "author", &["--promote"], true);
+    let marker = root.join(".coordinator-recovery");
+    fs::create_dir_all(marker.join("new/fixtures")).unwrap();
+    fs::create_dir(marker.join("old")).unwrap();
+    let digest = |text: &str| json!(registry_platform_config::sha256_uri(text.as_bytes()));
+    let mut record = json!({"format":"registry-coordinator/promotion/v1","version":"1",
+        "old":{},"new":{}});
+    for (name, text) in shown["files"].as_object().unwrap() {
+        fs::write(marker.join("new").join(name), text.as_str().unwrap()).unwrap();
+        record["new"][name] = digest(text.as_str().unwrap());
+    }
+    for name in ["draft/workflow.yaml", "draft/procedure.bpmn"] {
+        record["old"][name] = digest(&fs::read_to_string(root.join(name)).unwrap());
+    }
+    fs::write(marker.join("record.json"), record.to_string()).unwrap();
+    fs::rename(root.join("draft"), marker.join("old/draft")).unwrap();
+
+    let package = root.join("package");
+    for (command, arguments) in [
+        ("author", &["--draft"][..]),
+        ("author", &["--promote"]),
+        ("check", &[]),
+        ("test", &[]),
+        ("package", &["--output", package.to_str().unwrap()]),
+    ] {
+        let report = run(root, command, arguments, false);
+        let error = &report["diagnostics"][0];
+        assert_eq!(error["code"], "coordinator.output.unfinished", "{command}");
+        let expected = json!({"version":"1","state":"unfinished","finishedBy":"promote",
+            "result":"saved"});
+        assert_eq!(report["save"], expected, "{command}");
+    }
+    let step = ["--promote", "--output", root.to_str().unwrap()];
+    let saved = run(root, "author", &step, true);
+    assert_eq!(saved["resumed"], true);
+    assert_eq!(saved["procedure"], json!({"version":"1"}));
+    assert_eq!(saved["save"], json!({"version":"1","state":"saved"}));
+    for (name, text) in shown["files"].as_object().unwrap() {
+        assert_eq!(&files(root)[name], text);
+    }
+    assert!(!root.join("draft").exists() && !marker.exists());
+    // Once it is finished, the same command starts nothing.
+    let again = run(root, "author", &step, false);
+    assert_eq!(
+        again["diagnostics"][0]["code"],
+        "coordinator.output.reviewed"
+    );
+}
+
+/// However the directory is named, a draft waits for a save in this project.
+#[test]
+fn a_draft_is_never_written_beside_a_running_save() {
+    let temp = permits_with_draft();
+    let root = temp.path();
+    let absolute = root.join("draft");
+    let before = files(root);
+    let draft = |directory: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_coordinatorctl"))
+            .args(["--format", "json", "author", ".", "--draft", "--output"])
+            .arg(directory)
+            .current_dir(root)
+            .output()
+            .unwrap();
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let spellings = ["draft", "./draft", absolute.to_str().unwrap()];
+    let save = fs::File::open(root).unwrap();
+    save.lock().unwrap();
+    for directory in spellings {
+        let report = draft(directory);
+        assert_eq!(report["ok"], false, "{directory}");
+        assert_eq!(report["diagnostics"][0]["code"], "coordinator.output.busy");
+        assert_eq!(files(root), before);
+    }
+    drop(save);
+    for directory in spellings {
+        assert_eq!(draft(directory)["ok"], true, "{directory}");
+    }
+}
+
+#[test]
+fn a_person_reads_which_version_is_replaced_and_how_to_save_it() {
+    let temp = permits_with_draft();
+    let root = temp.path();
+    let shown = run(root, "author", &["--promote"], true);
+    let text = |arguments: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_coordinatorctl"))
+            .args(["author", "--promote"])
+            .args(arguments)
+            .arg(root)
+            .output()
+            .unwrap();
+        assert!(output.status.success() && output.stderr.is_empty());
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let first = text(&[]);
+    for part in [
+        "Version 1 is the first version.",
+        shown["review"].as_str().unwrap(),
+    ] {
+        assert!(first.contains(part), "{first}");
+    }
+    save_version(root, &shown["review"], true);
+    run(
+        root,
+        "author",
+        &["--draft", "--output", root.join("draft").to_str().unwrap()],
+        true,
+    );
+    let second = text(&[]);
+    let words = "Version 2 replaces version 1. The tool keeps no copy of version 1.";
+    assert!(second.contains(words), "{second}");
 }

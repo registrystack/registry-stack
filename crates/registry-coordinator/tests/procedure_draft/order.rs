@@ -16,7 +16,7 @@ const RECEIPT: &str = "00000000-0004-4000-8000-000000000001";
 const OTHER_RECEIPT: &str = "00000000-0004-4000-8000-000000000002";
 const FIELDS: [&str; 5] = ["application", "revision", "assignment", "lot", "visit"];
 
-fn laboratory() -> tempfile::TempDir {
+pub(super) fn laboratory() -> tempfile::TempDir {
     let source = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../products/coordinator/starters/laboratory-order");
     let temp = tempfile::tempdir().unwrap();
@@ -49,7 +49,7 @@ fn vary(root: &Path, edit: impl FnOnce(&mut Value)) {
     fs::write(root.join("dependencies.yaml"), dependencies.to_string()).unwrap();
 }
 
-fn json_file(root: &Path, name: &str) -> Value {
+pub(super) fn json_file(root: &Path, name: &str) -> Value {
     serde_json::from_slice(&fs::read(root.join(name)).unwrap()).unwrap()
 }
 

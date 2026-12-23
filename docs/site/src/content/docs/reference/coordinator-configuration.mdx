@@ -610,6 +610,15 @@ Without that file, the path points at the binding in `draft/workflow.yaml`.
 | An example has missing or unexpected fields | Give exactly the fields listed for that activity. A disposition names its record as the BReg action does |
 | `pack.digest` | Restore the file. If you made and reviewed the change yourself, run [`coordinatorctl project lock`](#renew-digests-after-a-change) |
 | A checked file was changed by hand | Restore it, or change `choices.json` and promote again |
+| `coordinator.output.unfinished` | Run the save again: see [Save a version into the project](#save-a-version-into-the-project) |
+| `coordinator.output.occupied` | Move the named file out of the project, then run the save again to finish it |
+| `coordinator.output.reviewed` | Show the version with `--promote` alone, review it, then save it with the `review` value of that report |
+| `coordinator.output.changed` | Look at the named file. Then review the version again |
+| `coordinator.output.busy` | Wait until the other run ends |
+| `coordinator.output.unused` | Look at the named file and move it out of `generated` or `fixtures` |
+| `coordinator.output.write` | Give yourself permission to change the named file or folder, and check the free space |
+| `coordinator.output.file-system` | Work on a copy of the project on a local disk, or save the version to a new directory |
+| `coordinator.output.left` | An earlier save left the named file. Move it out of the project if you need it, or remove it. Beside a saved version, this is a warning |
 
 The JSON files use the same strict reader as the YAML files, so an unknown or repeated key is refused at its line.
 
@@ -627,7 +636,7 @@ coordinatorctl author PROJECT --promote --output CHECKED
 ```
 
 Save a draft in the `draft` directory of the project, and any other result in a new directory.
-The command refuses to write to the root of the project itself. The checked procedure there is the one that the draft is based on.
+Only a reviewed version can go to the root of the project itself: see [Save a version into the project](#save-a-version-into-the-project).
 `--promote` also refuses a directory named `draft` and any directory that contains one, with or without `--force`.
 This protects the project that you copied, if it has a draft. The command can't recognize an original without one, so check the directory before you add `--force`.
 
@@ -651,6 +660,71 @@ The directory can't be a symbolic link, and the command follows no link inside i
 
 {/* Evidence: crates/registry-coordinator/src/cli/author_output.rs AuthorOutput;
     crates/registry-coordinator/src/authoring/output.rs save;
+    crates/registry-coordinator/tests/procedure_draft/saving.rs. */}
+
+### Save a version into the project
+
+`--promote` can replace the checked procedure in the project and use up the draft.
+Look at the version first, then save exactly that one:
+
+```sh
+coordinatorctl --format json author PROJECT --promote
+coordinatorctl author PROJECT --promote --output PROJECT --reviewed VALUE
+```
+
+`VALUE` is `review` in the first report. It stands for the checked files, the draft and the proposed files.
+If one of them changed since, the command refuses and changes nothing. Look at the version again.
+
+| Member of the first report | Content |
+|---|---|
+| `reviewedFiles` | The checked files and draft files that the version was made from, each with its SHA-256 digest |
+| `procedure` | The `id`, `label` and `version` of the proposed procedure |
+| `replaces` | The `version` that is replaced and its `files`. Absent for a first version |
+| `review` | The value for `--reviewed` |
+| `files` | The proposed files |
+
+:::caution
+The command keeps no copy of the version that it replaces.
+Commit the project to Git before you save if you want to keep that version.
+:::
+
+The command replaces `workflow.yaml`, `procedure.bpmn`, `functions.rhai`, `generated` and `fixtures`, and removes `draft`.
+It leaves `choices.json`, `examples.json` and every other file alone. The next draft starts from the saved version and gets the next number.
+It refuses a file in `generated` or `fixtures` that no version uses, a link, a read-only file and a file of another user.
+Nothing has changed at that point.
+
+If you change one of these files while the command runs, it returns every file to its place, keeps your change and names the file.
+Only one run can save at a time.
+
+A power cut or Ctrl-C can stop the command.
+The project then holds the version from before, the new version or an unfinished save.
+Beside an unfinished save, `author`, `check`, `test` and `package` refuse with `coordinator.output.unfinished`.
+Run the save again without `--reviewed`. It finishes the save and needs no new review.
+If there is nothing to finish, it refuses and starts no new save.
+Before it ends the save, it compares the files in the project with the version.
+If somebody changed or restored a file meanwhile, it returns the files from before and the draft, and says that the version is not saved.
+
+Once a save began to replace files, every JSON report about it has `save`, also when the report is a refusal.
+A report without `save` replaced nothing, but an earlier run may have if its `.coordinator-recovery` can't be read.
+
+| Member of `save` | Content |
+|---|---|
+| `version` | The version that was being saved |
+| `state` | `saved`: the project holds this version. `not-saved`: it holds the version from before and the draft. `unfinished`: the save has to be finished first |
+| `finishedBy` | Only when `unfinished`: `promote`, the step that finishes the save |
+| `result` | Only when `unfinished`: the state to expect then, `saved` or `not-saved` |
+
+A file that an editor still wrote to during the save is kept in `.coordinator-promoted`.
+The report names it, or the folder when all of it has to stay, in a warning with the code `coordinator.output.left`. `save.state` says whether the version is saved.
+
+The report of a save that a later run finished has `resumed: true`.
+
+The project has to be on storage that can lock a directory and rename a file without replacing another one.
+The command checks this first. Some network folders can't, and it then refuses and changes nothing. Use a copy on a local disk.
+Don't put an older `coordinatorctl` to work on an unfinished save. It refuses the project and can't finish the save.
+
+{/* Evidence: crates/registry-coordinator/src/authoring/promotion.rs;
+    crates/registry-coordinator/src/project_read.rs ProjectRead;
     crates/registry-coordinator/tests/procedure_draft/saving.rs. */}
 
 ### Renew digests after a change
@@ -689,7 +763,7 @@ With `--format json`, `problems` lists everything that stops you from trying or 
 | `path` | A JSON pointer into `choices` in the same report. The order there can differ from your `choices.json` |
 | `message`, `suggestedAction` | What is missing and how to repair it |
 | `results` | For `open-result`, each result of the activity without a destination |
-| `roles` | For `missing-input`, the information without a source |
+| `roles` | For `missing-input`, the information without a source. For `source-choice`, the information that more than one earlier activity supplies |
 | `related` | The identifiers and values behind the names in the text. See the following table for its members |
 | `file`, `line` | Only for `examples`: where `examples.json` can't be read. `path` then points into that file |
 
@@ -729,8 +803,25 @@ Warnings stay under `diagnostics` and don't count as problems.
 | `ending` | One ending, named in `step` | none |
 
 `coveredBy` names the examples that try the case. An empty list is still to do.
-The examples come from `examples.json`. Without that file, they are the ones that the checked procedure was saved with.
-An example counts here by what it predicts. `--promote` uses the same list, and it also runs each example and refuses a wrong prediction.
+It counts the examples in `choices` and those in `examples.json`. One that both have counts once, as it is in `choices`.
+`otherExamples` names the `file` and the `ids` of the examples that are not in `choices`. It is absent when there are none.
+An example counts here by what it predicts. `--plan` and `--draft` don't run it, so a listed case can still turn out wrong.
+`--promote` takes its examples from `examples.json` only. It asks for the same cases, runs each example and refuses a wrong prediction.
+`examples.json` needs a `project` with an `id` and a `label`. Without it, none of its examples count, and `problems` has an entry with the reason `examples`.
+
+The report also has the words and rules that an editor needs beside a draft:
+
+| Member | Content |
+|---|---|
+| `activities[].needs` | A label for each identifier that `missing`, `ambiguous` or `roles` can name for this activity |
+| `points[].unavailable` | The activities of the draft at which this result can't continue, grouped by reason |
+| `unavailableReasons` | Each of those reasons in words |
+| `exampleFields.about` | For each field that starts a case, its `label`, its `description` and its `limits` |
+| `exampleFields.activities[].output.about` | The same for each field that the activity returns, such as the number on a receipt |
+
+`limits` holds the rules of the service schema as written there: `minLength`, `maxLength`, `pattern`, `format`, `enum` and `const`.
+`label`, `description` and `limits` are absent when the service doesn't give them.
+To explain a `pattern` to a person, the publisher of the service can add a `description` to the field.
 
 If you build a tool that reads these reports, test it against the [sample reports](https://github.com/registrystack/registry-stack/tree/main/crates/registry-coordinator/tests/golden/author).
 They show a finished draft, a correction, a findings table, a warning, a draft with every warning about its choices, several problems, unreadable examples and refused choices. Their `version` is always `0.0.0`.
@@ -739,6 +830,7 @@ They show a finished draft, a correction, a findings table, a warning, a draft w
     crates/registry-coordinator/src/authoring/planner/draft/titles.rs Titles;
     crates/registry-coordinator/src/authoring/planner/draft/examples.rs required_cases;
     crates/registry-coordinator/tests/procedure_draft/problems.rs;
+    crates/registry-coordinator/tests/procedure_draft/editor_facts.rs;
     crates/registry-coordinator/tests/procedure_draft/required_cases.rs;
     crates/registry-coordinator/tests/procedure_draft/report_samples.rs. */}
 
@@ -752,6 +844,8 @@ Predict the mapped input independently in the example's `start` field.
 In the [journey starter](https://github.com/registrystack/registry-stack/tree/main/products/coordinator/starters/journey-office), both district application events produce `application`.
 If you switch from `district.submitted` to `district.received`, keep the original sample for comparison and add the new one alongside it.
 Only the selected start's sample counts.
+A value that the start doesn't allow, such as one that is too long, is refused with the code `coordinator.scenario.source-event`.
+Each wrong field gets its own finding, with its label, its place and what is allowed. The finding never repeats the value.
 The following fields belong in each example for application 21.
 
 ```json
@@ -774,6 +868,52 @@ A `refused` result can't follow a lost reply, because a refusal doesn't show wha
 
 {/* Evidence: crates/registry-coordinator/src/authoring/planner/draft/examples.rs build;
     crates/registry-coordinator/tests/procedure_draft/lost_reply.rs. */}
+
+### Try one example
+
+`coordinatorctl author PROJECT --example` plays `example.json` against the saved draft and writes nothing.
+With `--format json`, `case.status` says what came of it:
+
+| `case.status` | What it means | What to do |
+|---|---|---|
+| `passed` | The example goes as you predicted, and each `query` matches | Add it to `examples.json` |
+| `not-confirmed` | The example ends as you predicted, but at least one step has no `query` | Check the values in `case.sent` |
+| `ended-elsewhere` | The procedure reaches another end. The report fails with the code `coordinator.example.ends-elsewhere` | Correct the example, or the procedure |
+| `not-playable` | No end can be reached. The report fails, and its finding says why | Correct the entry that the finding names |
+
+`case.outcome` names the ending that was reached. It is absent or `null` when the whole procedure reaches its deadline.
+The end is compared before any `query`. If a `query` or the `office` then differs, the report fails without `case`.
+`not-confirmed` is no failure: `ok` is `true` and the exit code is 0. A script that needs a passed example has to check `case.status`.
+
+`query` holds what a step sends, as a person confirmed it. Leave it out of an entry in `reads` to see the values first.
+`case.sent` then lists every step without one:
+
+```json
+{
+  "read": 0,
+  "id": "work-1",
+  "fields": [
+    {"name": "activity", "label": "Activity", "value": "street-market", "from": "start"}
+  ]
+}
+```
+
+| Member | Content |
+|---|---|
+| `read` | The place of the step in `reads`, from 0. A step can occur more than once after a correction |
+| `id` | The step |
+| `fields[].name`, `fields[].value` | The exact name and value that `query` takes |
+| `fields[].label` | The name for people. Absent when the service gives none |
+| `fields[].from` | The step that supplied the value, or `start`. Absent for a value that the service fixes |
+
+The command never writes a `query`, and an example without one never counts as passed.
+Compare each value with what this step should send, then write it in `query` yourself.
+A tool that fills in `query` has to show the values to a person first.
+`--promote` and the examples in `choices.json` need every `query`.
+
+{/* Evidence: crates/registry-coordinator/src/authoring/planner/draft/examples.rs run;
+    crates/registry-coordinator/src/scenarios.rs ending;
+    crates/registry-coordinator/tests/procedure_draft/unconfirmed.rs. */}
 
 For a `pending-at-limit` ending, round the report wait up to a whole number of polling intervals.
 The final observation, including time spent on earlier waits, must fall strictly before the procedure's overall limit.

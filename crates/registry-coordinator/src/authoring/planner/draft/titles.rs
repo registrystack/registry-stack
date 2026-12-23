@@ -113,14 +113,16 @@ impl Titles {
 
     /// Say the titles in what `author` answers, a report or a refusal.
     pub fn apply(&self, answer: Result<Value>) -> Result<Value> {
-        let mut report = answer.map_err(|error| {
+        let mut report = answer.map_err(|mut error| {
             let mut report = error.report();
             for finding in report.diagnostics_mut() {
                 let named = &mut finding.related;
                 finding.message = self.say(&finding.message, named);
                 finding.suggested_action = self.say(&finding.suggested_action, named);
             }
-            CoordinatorError::from_report(report).with_exit(error.exit_code)
+            let mut said = CoordinatorError::from_report(report).with_exit(error.exit_code);
+            said.refusal_detail = error.refusal_detail.take();
+            said
         })?;
         for list in ["diagnostics", "problems"] {
             let entries = report.get_mut(list).and_then(Value::as_array_mut);

@@ -116,7 +116,7 @@ impl Duty {
             return Err(misplaced(
                 format!("{path}/confirmation/receipt"),
                 "No accepted receipt is certain to exist when this ending is reached.",
-                "Set confirmation.receipt to a service function that follows a disposition and was accepted on every route to this ending.",
+                "Set confirmation.receipt (the receipt to confirm) to a service function that follows a disposition and was accepted on every route to this ending.",
             ));
         }
         Ok(())
@@ -588,6 +588,8 @@ struct Preview {
     labels: BTreeMap<String, String>,
     workflow: Value,
     points: Vec<Value>,
+    /// Each reason that a point gives, in words.
+    reasons: BTreeMap<joins::Unavailable, &'static str>,
     suppliers: Vec<Value>,
     resolved: BTreeMap<String, Vec<SourceChoice>>,
     disposition_links: BTreeMap<String, (String, String)>,
@@ -786,8 +788,8 @@ fn unsupplied(
         place,
         format!("{who} has no single source for {role}. It can come from {offered}."),
         match approved.filter(|read| sources.contains(read)) {
-            Some(read) => format!("Add sources to {id}, with the role {role} and from {read}, the read that was approved."),
-            None => format!("Add sources to {id}, with the role {role} and the one of these activities that it should rely on."),
+            Some(read) => format!("Set sources (the source of the information) for {id}: {role} from {read}, the read that was approved."),
+            None => format!("Set sources (the source of the information) for {id}: {role} from the one of these activities that it should rely on."),
         },
     )
 }
@@ -1339,9 +1341,13 @@ fn calculate(
                             disp_offer == expected_disp && disp_read_id == read_id
                         });
                     let Some((_, _, decision_id)) = direct else {
+                        let before = match offers.get(&expected_disp) {
+                            Some(offer) => format!("{expected_disp} ({})", offer.work.label),
+                            None => expected_disp,
+                        };
                         return Err(misplaced(
                             place,
-                            format!("{who} must directly follow the result next of {expected_disp} for the same record read."),
+                            format!("{who} must directly follow {before} for the same record read, once that has succeeded."),
                             "Place it there, with no step in between and no other route into it. Only one such service function can follow a disposition.",
                         ));
                     };
@@ -1424,7 +1430,7 @@ fn calculate(
             return Err(misplaced(
                 format!("{place}/correctionWaitSeconds"),
                 format!("{who} cannot wait for a correction here."),
-                "A correction wait needs waitSeconds (a time limit for this step) and a decision that can ask for changes. The decision must be about a BReg record read whose service declares revision evidence.",
+                "A correction wait needs waitSeconds (a time limit for this step) and a decision that can ask for changes. The decision must be about a record read whose service declares revision evidence.",
             ));
         }
         if let Some(correction) = correction {
@@ -1602,6 +1608,7 @@ fn calculate(
     // Listing what each destination lacks may not outgrow the same report.
     let mut room = 12 * 1024 * 1024 - points.len() * width;
     let mut continuations = BTreeMap::new();
+    let mut reasons = BTreeMap::new();
     let points = points
         .iter()
         .map(|((from, exit), facts)| {
@@ -1703,7 +1710,7 @@ fn calculate(
                 let supplies = producers
                     .get(from.as_str())
                     .is_some_and(|(_, output)| output.on_exit == exit);
-                let (destinations, size) = continuations
+                let ((destinations, unavailable), size) = continuations
                     .entry((from, supplies, ending_only, point_guard))
                     .or_insert_with(|| {
                         // Another route into a corrected decision runs again with it.
@@ -1742,6 +1749,10 @@ fn calculate(
                     refusal("The proposed route has too many activity choices to display together.")
                 })?;
                 point["destinations"] = json!(destinations);
+                if !unavailable.is_empty() {
+                    point["unavailable"] = json!(unavailable);
+                    reasons.extend(unavailable.keys().map(|reason| (*reason, reason.words())));
+                }
             }
             Ok(point)
         })
@@ -1774,6 +1785,7 @@ fn calculate(
         layout_redrawn,
         files,
         points,
+        reasons,
         suppliers,
         resolved,
         disposition_links,
@@ -1944,6 +1956,21 @@ pub(super) fn render(
             return Err(CoordinatorError::from_report(diagnostics));
         }
         response["diagnostics"] = diagnostics.to_json_value();
+        if mode == Mode::Promote {
+            // Everything that a person decides on: what is replaced, the
+            // draft that is used up and what takes their place.
+            let digest = base.map(|base| &base.digest);
+            let seen = serde_json::to_vec(&(digest, &existing, &response["files"]));
+            let seen = seen.map_err(|_| refusal("The version could not be compared."))?;
+            response["review"] = json!(registry_platform_config::sha256_uri(&seen));
+            // The save compares these with the files that it uses up.
+            let mut read = base.map(|base| base.files.clone()).unwrap_or_default();
+            for (name, text) in existing.iter().flatten() {
+                let digest = registry_platform_config::sha256_uri(text.as_bytes());
+                read.insert(format!("draft/{name}"), digest);
+            }
+            response["reviewedFiles"] = json!(read);
+        }
         return Ok(response);
     }
     if let Some(destination) = destination {
@@ -2056,7 +2083,8 @@ pub(super) fn render(
             let mut entry = json!({"id":id,"label":installed.work.label,"kind":installed.work.kind,
                 "exits":installed.exits,"exitLabels":located::exit_labels(installed),
                 "connection":installed.read().connection,
-                "inputs":inputs,"wait":wait});
+                "inputs":inputs,"needs":located::needs(installed, offers)?,"wait":wait});
+            field_bytes += entry["needs"].to_string().len();
             match (
                 installed.ask(),
                 installed.disposition(),
@@ -2124,6 +2152,9 @@ pub(super) fn render(
         "offices":installation.offices(),"activities":activities,"points":preview.points,
         "suppliers":preview.suppliers,"maxPoints":preview.max_points,
         "files":preview.files,"diagnostics":diagnostics.to_json_value()});
+    if !preview.reasons.is_empty() {
+        report["unavailableReasons"] = json!(preview.reasons);
+    }
     if !installation.activities.is_empty() {
         report["sharedActivities"] = share::library(installation)?;
     }
@@ -2142,14 +2173,20 @@ pub(super) fn render(
     let guided = report.get("exampleFields").is_some();
     let mut problems = rehearsal::problems(&choices, offers, &preview, guided);
     let saved = examples::predicted(&project);
-    let tried = match &saved {
-        Ok(Some(examples)) => examples,
-        Ok(None) => &choices.examples,
-        Err(_) => &Vec::new(),
-    };
+    // The draft holds its own examples. Name the others, which only the file has.
+    let mut tried = choices.examples.iter().collect::<Vec<_>>();
+    let collected = saved.as_ref().ok().and_then(Option::as_deref);
+    let others = collected.unwrap_or_default().iter();
+    let others = others.filter(|other| choices.examples.iter().all(|own| own.id != other.id));
+    let others = others.collect::<Vec<_>>();
+    if !others.is_empty() {
+        let ids = others.iter().map(|example| &example.id).collect::<Vec<_>>();
+        report["otherExamples"] = json!({"file":"examples.json","ids":ids});
+        tried.extend(others);
+    }
     report["requiredCases"] = examples::required_cases(&choices, offers)?
         .iter()
-        .map(|case| case.describe(tried))
+        .map(|case| case.describe(&tried))
         .collect();
     if let Err(error) = saved {
         problems.push(rehearsal::Problem::new("examples", None, error));

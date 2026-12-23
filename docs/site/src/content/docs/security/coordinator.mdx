@@ -66,13 +66,26 @@ The installed service selects logical connections. Its digest identifies
 reviewed bytes. Check the publisher and deployment grants separately.
 
 A draft cannot start work. If a draft save stops partway through, the
-previously checked procedure can still run. During an interrupted promotion,
-retain the project and compare both versions before reopening it.
-Coordinator refuses to package the project while the recovery record is
-present. An existing deployment continues to use its admitted definitions.
+previously checked procedure can still run.
+
+A promotion can replace the checked files in the project and remove the draft.
+It does so only when `--output` names the project and `--reviewed` carries the
+value of the version that was shown. That value proves that no file changed
+since. It doesn't prove who looked at the version, and it is not an approval.
+The command keeps no copy of the version that it replaces. Keep the project in
+Git, and limit who can write to it.
+
+If a promotion is interrupted, run the same command again without `--reviewed`.
+It finishes the save, or returns the earlier version and the draft if a file
+changed meanwhile. Change no file before that.
+Coordinator refuses to check, test or package the project while the recovery
+record is present. If it doesn't know the record, it changes nothing. Then keep
+the project and compare both versions by hand.
+An existing deployment continues to use its admitted definitions.
 
 {/* Evidence: crates/registry-coordinator/src/authoring/planner/draft/examples.rs promote;
     crates/registry-coordinator/src/authoring/planner/draft/checked.rs open;
+    crates/registry-coordinator/src/authoring/promotion.rs promote, a_late_finish_answers_what_is_in_the_project, a_marker_of_another_program_is_never_repaired;
     crates/registry-coordinator/src/project_read.rs ProjectRead;
     crates/registry-coordinator/tests/procedure_draft/revisions.rs an_interrupted_promotion_cannot_be_read_or_packaged_as_one_version;
     crates/registry-coordinator/src/definition.rs from_snapshot. */}

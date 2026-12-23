@@ -1439,15 +1439,16 @@ async fn execute(
                 Mode::Discover
             };
             let titled = matches!(cli.format, Format::Json);
-            let report = planner::describe(
-                project,
-                start.as_deref(),
-                after,
-                *deny_warnings,
-                mode,
-                titled,
-            )?;
-            output.save(project, report)
+            output.save(project, *promote, || {
+                planner::describe(
+                    project,
+                    start.as_deref(),
+                    after,
+                    *deny_warnings,
+                    mode,
+                    titled,
+                )
+            })
         }
         Command::Project { command } => command.run(),
         Command::Init { directory, id } => {
@@ -2449,7 +2450,7 @@ fn render_human(cli: &Cli, value: &Value) -> String {
                 return format!("Activity preview {} {}\nReview the files and synthetic examples with --format json before sharing. {}", text(&value["pin"]["id"]), text(&value["pin"]["version"]), author_output::changed(value));
             }
             if value["capability"] == "procedure-checked/v1" {
-                return format!("Checked procedure preview with {} examples.\nUse --format json to review the proposed files. {}", value["examples"], author_output::changed(value));
+                return author_output::version(value);
             }
             if let Some(case) = value.get("case") {
                 let mut out = format!(
@@ -2464,6 +2465,22 @@ fn render_human(cli: &Cli, value: &Value) -> String {
                 }
                 if let Some(office) = case.get("followUp") {
                     out.push_str(&format!("Follow-up office {}.\n", text(office)));
+                }
+                if let Some(sent) = case["sent"].as_array() {
+                    out.push_str("Nobody has confirmed yet what these steps send:\n");
+                    for step in sent {
+                        for field in step["fields"].as_array().into_iter().flatten() {
+                            let from = field["from"].as_str().unwrap_or("a fixed value");
+                            out.push_str(&format!(
+                                "  reads/{} {}: {} = {} ({from})\n",
+                                step["read"],
+                                text(&step["id"]),
+                                text(&field["name"]),
+                                text(&field["value"])
+                            ));
+                        }
+                    }
+                    out.push_str("Check each value. If it is right, write it in the query of its step in example.json.\n");
                 }
                 out.push_str("No live call, office work or package was created.\n");
                 return out;
@@ -2892,10 +2909,16 @@ fn text(value: &Value) -> String {
 }
 
 fn failure_value(error: &CoordinatorError, exit: u8) -> Value {
-    json!({
+    let mut value = json!({
         "status": registry_cli_report::Status::from_exit(exit).as_str(),
         "diagnostics": error.report().to_json_value(),
-    })
+    });
+    if let Some(crate::error::RefusalDetail::Members(members)) = error.refusal_detail.as_deref() {
+        for (name, member) in members.as_object().into_iter().flatten() {
+            value[name] = member.clone();
+        }
+    }
+    value
 }
 
 fn usage_report(

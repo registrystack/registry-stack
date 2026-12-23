@@ -182,7 +182,7 @@ pub(in crate::authoring::planner::draft) fn restore(
     // intermediate observations, elapsed time, named path and absent follow-up.
     if !starts.contains_key(choices.start.as_ref().ok_or_else(invalid)?)
         || example
-            .fixture(choices, starts, offers, bindings)?
+            .fixture(choices, starts, offers, bindings, None)?
             .as_bytes()
             != bytes
     {
@@ -307,7 +307,7 @@ fn prediction(
     Ok(Prediction {
         id: step,
         echo: (echo != query).then_some(echo),
-        query,
+        query: Some(query),
         output,
         refusal_code: None,
         result,
