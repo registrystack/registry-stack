@@ -232,6 +232,49 @@ A wait takes a calendar limit only for a Casework result with `cutoff: completed
 Any other wait, a correction window, a reminder and the service deadline still take a length in seconds or days of 24 hours.
 You can use them in a case with a calendar limit.
 
+#### Set a calendar limit in a drawn procedure
+
+With the experimental `author` command, IT names the time zone once, in `dependencies.yaml`:
+
+```yaml
+timezone: Africa/Dakar
+```
+
+A saved draft belongs to one exact `dependencies.yaml`, so save or finish open drafts before you change it.
+After that, the owner can write `limit` in `choices.json` in two places, with the same units as above:
+
+| Where | Takes the place of | `anchor.type` |
+| --- | --- | --- |
+| At the top, for the whole procedure | `limitSeconds` | `case-started` |
+| On a question or a decision for an office | `waitSeconds` | `wait-opened` |
+
+`author` refuses both forms in one place, a calendar limit without a time zone, and one on any other activity.
+A report check, a reminder and the wait for a correction still take seconds. You can use them in a procedure with a calendar limit.
+
+To see the last day before you save, give an example a start with `startedAt`, in UTC: `"startedAt": "2027-01-31T09:00:00Z"`.
+Without it, an example starts on 1 January 2026.
+`author PROJECT --example` then lists each calendar limit that the example reaches in `case.lastDays`:
+
+| Member | Content |
+| --- | --- |
+| `step` | The wait, such as `wait-work-1`. Absent for the whole procedure |
+| `lastDay` | The last day, which counts in full |
+| `endsAt` | The first moment after it, in UTC |
+| `timezone` | The time zone of that midnight |
+
+`coordinatorctl test` lists the same dates for each example.
+They hold for that example only. Weekends and holidays count, and the law can say something else, so don't copy one into a letter.
+
+A saved version keeps the time zone it was saved with. If IT changes the time zone, the next version you save uses the changed one.
+An editor can read `calendarLimits` in the report of `--plan` and `--draft`: the time zone, the least and the most of each unit, and the anchor for the whole procedure.
+Each activity that takes a calendar limit has `wait.calendar`. Both are absent while the installation names no time zone.
+
+The [permit installation](https://github.com/registrystack/registry-stack/tree/main/products/coordinator/starters/officer-decision) has a month to try, with one example that ends in February and one that ends on the day the clocks change.
+
+{/* Evidence: crates/registry-coordinator/tests/procedure_draft/calendar.rs;
+    crates/registry-coordinator/src/authoring/planner/draft.rs check_limits;
+    products/coordinator/starters/officer-decision/calendar/examples.json. */}
+
 #### Leave room after the last wait
 
 A wait must end before the case does, whatever the date.
