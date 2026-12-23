@@ -756,6 +756,9 @@
       "dependentRequired": {
         "activities": [
           "processId"
+        ],
+        "limit": [
+          "timezone"
         ]
       },
       "else": {
@@ -799,6 +802,20 @@
           "procedure"
         ]
       },
+      "oneOf": [
+        {
+          "description": "The time for the whole case in elapsed seconds.",
+          "required": [
+            "deadlineSeconds"
+          ]
+        },
+        {
+          "description": "The time for the whole case in calendar dates.",
+          "required": [
+            "limit"
+          ]
+        }
+      ],
       "properties": {
         "actingFor": {
           "$ref": "#/$defs/AuthoredActingFor",
@@ -844,7 +861,7 @@
           "description": "Work remaining at the outer run limit."
         },
         "deadlineSeconds": {
-          "description": "Maximum seconds from Run admission to expiry, from 1 to 31536000.",
+          "description": "Maximum seconds from Run admission to expiry, from 1 to 31536000. Use exactly one of deadlineSeconds and limit.",
           "format": "uint32",
           "maximum": 31536000,
           "minimum": 1,
@@ -865,6 +882,10 @@
         "input": {
           "$ref": "#/$defs/Schema",
           "description": "The typed Workflow start input, or a mapping supplying the called Operation input."
+        },
+        "limit": {
+          "$ref": "#/$defs/RunLimit",
+          "description": "Calendar days, months or years for the whole case, to the end of the last day. Use exactly one of deadlineSeconds and limit."
         },
         "onDeadline": {
           "$ref": "#/$defs/LocalId",
@@ -914,6 +935,10 @@
           },
           "type": "object"
         },
+        "timezone": {
+          "description": "Named IANA time zone of the institution. Every limit in calendar days, months or years ends at midnight there.",
+          "type": "string"
+        },
         "workLists": {
           "additionalProperties": {
             "$ref": "#/$defs/WorkList"
@@ -927,7 +952,6 @@
       },
       "required": [
         "input",
-        "deadlineSeconds",
         "outcomes"
       ],
       "then": {
@@ -1053,6 +1077,10 @@
             "cutoff": {
               "$ref": "#/$defs/Cutoff",
               "description": "Inclusive completion time for a Casework decision."
+            },
+            "limit": {
+              "$ref": "#/$defs/WaitLimit",
+              "description": "Calendar days, months or years for this decision, to the end of the last day. It needs a cutoff, and `limit` as the timeDate of the timer."
             },
             "resultOf": {
               "$ref": "#/$defs/LocalId",
@@ -1182,6 +1210,62 @@
           "required": [
             "type",
             "outcome"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "CalendarAmount": {
+      "description": "An amount of calendar time in exactly one unit, the one its author wrote.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "Calendar days. Each is a local date, whether it lasts 23, 24 or 25 hours.",
+          "properties": {
+            "calendarDays": {
+              "description": "How many calendar days.",
+              "format": "uint32",
+              "maximum": 3650,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "calendarDays"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Calendar months. A month too short for the first day ends on its last day.",
+          "properties": {
+            "months": {
+              "description": "How many calendar months.",
+              "format": "uint32",
+              "maximum": 120,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "months"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Calendar years, each of twelve calendar months.",
+          "properties": {
+            "years": {
+              "description": "How many calendar years.",
+              "format": "uint32",
+              "maximum": 10,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "years"
           ],
           "type": "object"
         }
@@ -1896,6 +1980,45 @@
       ],
       "type": "object"
     },
+    "RunAnchor": {
+      "additionalProperties": false,
+      "description": "The moment the time for the whole case counts from.",
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/RunAnchorType",
+          "description": "The day on which Coordinator accepts the start of the case."
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    },
+    "RunAnchorType": {
+      "enum": [
+        "case-started"
+      ],
+      "type": "string"
+    },
+    "RunLimit": {
+      "additionalProperties": false,
+      "description": "The time for the whole case in calendar dates, such as\n`{after: {months: 6}, anchor: {type: case-started}}`. It ends with its last\nday in workflow.timezone.",
+      "properties": {
+        "after": {
+          "$ref": "#/$defs/CalendarAmount",
+          "description": "The amount, in exactly one unit. The day of the anchor is not counted."
+        },
+        "anchor": {
+          "$ref": "#/$defs/RunAnchor",
+          "description": "The moment the limit counts from."
+        }
+      },
+      "required": [
+        "after",
+        "anchor"
+      ],
+      "type": "object"
+    },
     "Schema": {
       "description": "A whole JSON Schema or one compile-time schema reference. Schema keywords\nretain their independently owned JSON Schema spelling.",
       "x-registry-foreign": "json-schema-2020-12"
@@ -2003,6 +2126,45 @@
         "rhai"
       ],
       "type": "string"
+    },
+    "WaitAnchor": {
+      "additionalProperties": false,
+      "description": "The moment the time for a decision counts from.",
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/WaitAnchorType",
+          "description": "The day on which the case starts to wait."
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    },
+    "WaitAnchorType": {
+      "enum": [
+        "wait-opened"
+      ],
+      "type": "string"
+    },
+    "WaitLimit": {
+      "additionalProperties": false,
+      "description": "The time for an office's decision in calendar dates, such as\n`{after: {months: 1}, anchor: {type: wait-opened}}`. It ends with its last\nday in workflow.timezone.",
+      "properties": {
+        "after": {
+          "$ref": "#/$defs/CalendarAmount",
+          "description": "The amount, in exactly one unit. The day of the anchor is not counted."
+        },
+        "anchor": {
+          "$ref": "#/$defs/WaitAnchor",
+          "description": "The moment the limit counts from."
+        }
+      },
+      "required": [
+        "after",
+        "anchor"
+      ],
+      "type": "object"
     },
     "WorkList": {
       "additionalProperties": false,
