@@ -317,6 +317,7 @@ Nobody can Rebase there, so a blocked Proposal can only be cancelled. To let its
 The count you accept includes them, so it is an upper bound: BReg blocks only the ones whose Record the migration did rewrite.
 
 `openImportRuns` gives the same counts for open import runs.
+Every activation blocks an open run that patches Records, because each `ETag` in its file belongs to the activation that returned it.
 To finish a blocked import, open a new authority and
 [import the remaining lines in a new run](../breg-data/#resume-and-recover-ingestion-runs).
 
@@ -333,9 +334,9 @@ never applies a Proposal to a Record that moved since Submit.
    If activation blocks a submission, [help the requester recover the Proposal](#recover-a-blocked-proposal).
 
 For recovery grants and event destinations, both commands allow for a possible rewrite before it happens.
-On a changed Action, they treat every submitted Patch targeting a Record type a reviewed data step rewrites as potentially blocked.
 
 The audit entry of the activation records the count you accepted (`acceptedBlocks`) and what it blocked (`blockedOpenWork`, by reason).
+On a changed Action, they treat every submitted Patch targeting a Record type a reviewed data step rewrites as potentially blocked.
 Without a recovery grant, both refuse with `apply.proposals.recovery-required`.
 
 Reactivating the same package for a role change blocks only Proposals this BReg release can no longer evaluate, and counts them the same way.
