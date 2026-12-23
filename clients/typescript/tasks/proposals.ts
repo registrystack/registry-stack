@@ -42,6 +42,9 @@ export interface ServedLink {
 
 export interface ServedSlot {
   id: string
+  label?: string
+  description?: string
+  documentTypes?: { id: string; label: string }[]
   required: boolean
   maximumBytes: number
   contentTypes: string[]
@@ -52,6 +55,7 @@ export interface ServedSlot {
     sha256: string
     byteSize: number
     contentType: string
+    documentType?: string
     uploadedAt?: string
     verificationStatus: 'notRequired' | 'pending' | 'approved' | 'rejected'
   }
@@ -112,12 +116,17 @@ export interface Availability { available: boolean; reason?: string; recovery?: 
 
 export interface AttachmentView {
   status: 'empty' | 'attached' | 'pending' | 'approved' | 'rejected'
+  label?: string
+  description?: string
   required: boolean
   canUpload: boolean
   canDownload: boolean
   mediaType?: string
   size?: number
-  accepts: { contentTypes: string[]; maximumBytes: number }
+  /** The document the applicant stated the file is. */
+  documentType?: string
+  /** With `documentTypes`, an upload states one of them. */
+  accepts: { contentTypes: string[]; maximumBytes: number; documentTypes?: { id: string; label: string }[] }
 }
 
 /** Plain JSON-safe data. `served` keeps the links, with their conditions, for the next command. */
@@ -164,6 +173,8 @@ export interface ProposalListFilter {
 
 interface Options { signal?: AbortSignal }
 interface TransferOptions extends Options { onProgress?: ProgressCallback }
+/** Which of the slot's document types the file is. A slot that lists none takes none. */
+interface AttachOptions extends TransferOptions { documentType?: string }
 
 type ProposalPage<Row> = {
   items: Row[]
@@ -177,9 +188,9 @@ export interface ProposalCommands {
   list(filter?: ProposalListFilter, opts?: Options): Promise<ProposalPage<ProposalListRow>>
   edit(p: Proposal, changes: JsonChanges, opts?: Options): Promise<Proposal>
   rebase(p: Proposal, changes?: JsonChanges, opts?: Options): Promise<Proposal>
-  attach(p: Proposal, slot: string, file: Blob, opts?: TransferOptions): Promise<Proposal>
+  attach(p: Proposal, slot: string, file: Blob, opts?: AttachOptions): Promise<Proposal>
   submit(p: Proposal, opts?: Options): Promise<Proposal>
-  resubmit(p: Proposal, opts?: TransferOptions & { changes?: JsonChanges; files?: Record<string, Blob> }): Promise<Proposal>
+  resubmit(p: Proposal, opts?: TransferOptions & { changes?: JsonChanges; files?: Record<string, Blob>; documentTypes?: Record<string, string> }): Promise<Proposal>
   cancel(p: Proposal, opts?: Options): Promise<Proposal>
   download(p: Proposal, slot: string, opts?: TransferOptions): Promise<Blob>
 }
@@ -213,7 +224,7 @@ export type TypedProposalCommands<Actions extends Record<keyof Actions, { input:
     submit<Action extends string>(proposal: Proposal<Action>, opts?: Options): Promise<Proposal<Action>>
     cancel<Action extends string>(proposal: Proposal<Action>, opts?: Options): Promise<Proposal<Action>>
     attach<Action extends keyof Actions & string>(
-      proposal: Proposal<Action>, slot: CommonProposalSlot<Actions, NoInfer<Action>>, file: Blob, opts?: TransferOptions,
+      proposal: Proposal<Action>, slot: CommonProposalSlot<Actions, NoInfer<Action>>, file: Blob, opts?: AttachOptions,
     ): Promise<Proposal<Action>>
     download<Action extends keyof Actions & string>(
       proposal: Proposal<Action>, slot: CommonProposalSlot<Actions, NoInfer<Action>>, opts?: TransferOptions,
@@ -221,7 +232,8 @@ export type TypedProposalCommands<Actions extends Record<keyof Actions, { input:
     resubmit<Action extends keyof Actions & string>(
       proposal: Proposal<Action>,
       opts?: TransferOptions & { changes?: JsonChanges; files?: [CommonProposalSlot<Actions, NoInfer<Action>>] extends [never]
-        ? never : Partial<Record<CommonProposalSlot<Actions, NoInfer<Action>>, Blob>> },
+        ? never : Partial<Record<CommonProposalSlot<Actions, NoInfer<Action>>, Blob>>
+        documentTypes?: Partial<Record<CommonProposalSlot<Actions, NoInfer<Action>>, string>> },
     ): Promise<Proposal<Action>>
   }
 
@@ -303,10 +315,16 @@ function attachmentView(words: Words, slot: ServedSlot): AttachmentView {
     : value.verificationStatus === 'notRequired' ? 'attached' : value.verificationStatus
   return {
     status, required: slot.required,
+    ...(slot.label === undefined ? {} : { label: slot.label }),
+    ...(slot.description === undefined ? {} : { description: slot.description }),
     canUpload: availabilityOf(words, slot.links['upload']).available,
     canDownload: availabilityOf(words, slot.links['download'], false).available,
     ...(value ? { mediaType: value.contentType, size: value.byteSize } : {}),
-    accepts: { contentTypes: [...slot.contentTypes], maximumBytes: slot.maximumBytes },
+    ...(value?.documentType === undefined ? {} : { documentType: value.documentType }),
+    accepts: {
+      contentTypes: [...slot.contentTypes], maximumBytes: slot.maximumBytes,
+      ...(slot.documentTypes === undefined ? {} : { documentTypes: slot.documentTypes.map(type => ({ ...type })) }),
+    },
   }
 }
 
@@ -390,7 +408,7 @@ function slotOf(served: ServedProposal, slot: string): ServedSlot {
   return found
 }
 
-function checkFile(served: ServedProposal, slot: string, file: Blob) {
+function checkFile(served: ServedProposal, slot: string, file: Blob, documentType: string | undefined) {
   const descriptor = slotOf(served, slot)
   const contentType = resolveFileType(file, descriptor.contentTypes)
   if (contentType === undefined) {
@@ -398,6 +416,11 @@ function checkFile(served: ServedProposal, slot: string, file: Blob) {
   }
   if (file.size > descriptor.maximumBytes) {
     throw refuse('client.file-too-large', `The slot "${slot}" accepts files up to ${descriptor.maximumBytes} bytes. This file is ${file.size} bytes.`)
+  }
+  const types = (descriptor.documentTypes ?? []).map(type => type.id)
+  if (types.length ? documentType === undefined || !types.includes(documentType) : documentType !== undefined) {
+    throw refuse('client.document-type', types.length
+      ? `The slot "${slot}" needs one of these document types: ${types.join(', ')}.` : `The slot "${slot}" takes no document type.`)
   }
   return { descriptor, contentType }
 }
@@ -410,17 +433,18 @@ function downloadVersion(link: ServedLink, slot: ServedSlot): number {
 }
 
 /** A file and its digest, read once. */
-interface Prepared { file: Blob; sha256: string }
+interface Prepared { file: Blob; sha256: string; documentType: string | undefined }
 
-async function prepare(file: Blob): Promise<Prepared> {
-  return { file, sha256: await sha256Hex(await file.arrayBuffer()) }
+async function prepare(file: Blob, documentType: string | undefined): Promise<Prepared> {
+  return { file, sha256: await sha256Hex(await file.arrayBuffer()), documentType }
 }
 
 /** Both documents hold the same file in the slot, or none. */
 function slotUnchanged(a: ServedProposal, b: ServedProposal, slot: string): boolean {
   const x = a.attachments?.[slot]?.value
   const y = b.attachments?.[slot]?.value
-  return x === undefined || y === undefined ? x === y : digestOf(x.sha256) === digestOf(y.sha256)
+  return x === undefined || y === undefined ? x === y
+    : digestOf(x.sha256) === digestOf(y.sha256) && x.documentType === y.documentType
 }
 
 /** Sets `key`, newest last, and drops the oldest entry past the cache limit. */
@@ -515,21 +539,22 @@ export function proposalCommands(client: ProposalClient, options: { accessProfil
   }
 
   async function sendFile(served: ServedProposal, slot: string, prepared: Prepared, signal?: AbortSignal, onProgress?: ProgressCallback): Promise<Proposal> {
-    const { file, sha256 } = prepared
-    const { descriptor, contentType } = checkFile(served, slot, file)
+    const { file, sha256, documentType } = prepared
+    const { descriptor, contentType } = checkFile(served, slot, file, documentType)
     const link = requireLink(words, descriptor.links['upload'], 'attach', 'upload')
-    const idempotencyKey = await derivedKey(['attach', served.id, link.ifMatch, { slot, sha256, contentType }])
+    const idempotencyKey = await derivedKey(['attach', served.id, link.ifMatch, { slot, sha256, contentType, ...(documentType === undefined ? {} : { documentType }) }])
     await send(`proposals.attachments.${slot}.patch`, {
       path: { proposal_id: served.id }, query: { accessProfile: link.accessProfile },
-      headers: { 'If-Match': link.ifMatch }, body: file, contentType, idempotencyKey, signal, onProgress,
+      headers: { 'If-Match': link.ifMatch, ...(documentType === undefined ? {} : { 'Registry-Document-Type': documentType }) }, body: file, contentType, idempotencyKey, signal, onProgress,
     })
     return readAfterWrite(served.id, idempotencyKey, signal)
   }
 
-  function holdsFile(served: ServedProposal, slot: string, { file, sha256 }: Prepared): boolean {
+  function holdsFile(served: ServedProposal, slot: string, { file, sha256, documentType }: Prepared): boolean {
     const descriptor = served.attachments?.[slot]
     return descriptor?.value !== undefined && digestOf(descriptor.value.sha256) === sha256
       && descriptor.value.contentType === resolveFileType(file, descriptor.contentTypes)
+      && descriptor.value.documentType === documentType
   }
 
   async function start(actionId: string, input: JsonObject, opts: Options & { idempotencyKey?: string }): Promise<Proposal> {
@@ -591,15 +616,15 @@ export function proposalCommands(client: ProposalClient, options: { accessProfil
 
     attach: (p, slot, file, opts = {}) => serial(p.id, async () => {
       const served = await target(p, opts.signal)
-      checkFile(served, slot, file)
-      return sendFile(served, slot, await prepare(file), opts.signal, opts.onProgress)
+      checkFile(served, slot, file, opts.documentType)
+      return sendFile(served, slot, await prepare(file, opts.documentType), opts.signal, opts.onProgress)
     }),
 
     submit: (p, opts = {}) => serial(p.id, async () => transition('submit', await target(p, opts.signal), {}, opts.signal)),
 
     cancel: (p, opts = {}) => serial(p.id, async () => transition('cancel', await target(p, opts.signal), {}, opts.signal)),
 
-    resubmit: (p, { changes, files = {}, signal, onProgress } = {}) => serial(p.id, async () => {
+    resubmit: (p, { changes, files = {}, documentTypes = {}, signal, onProgress } = {}) => serial(p.id, async () => {
       // The page's copy may be old, or another call or tab may have moved the application, so the
       // register's current document is read and tied to what this call asked for. It is this call's
       // own result, or a draft this call can finish, only when its version is exactly one past the
@@ -609,8 +634,8 @@ export function proposalCommands(client: ProposalClient, options: { accessProfil
       const fresh = view.served
       const expected = p.served.submissionVersion + 1
       const entries = Object.entries(files)
-      for (const [slot, file] of entries) checkFile(fresh, slot, file)
-      const prepared = await Promise.all(entries.map(async ([slot, file]) => [slot, await prepare(file)] as const))
+      for (const [slot, file] of entries) checkFile(fresh, slot, file, documentTypes[slot])
+      const prepared = await Promise.all(entries.map(async ([slot, file]) => [slot, await prepare(file, documentTypes[slot])] as const))
       const holdsChanges = (input: JsonObject | undefined) =>
         changes === undefined || input !== undefined && Object.entries(changes).every(([key, value]) => sameValue(input, key, value))
       let resuming = false

@@ -7,7 +7,7 @@ const {BaseRegistryClient}=process.env.BREG_CLIENT_PACKAGE ? require(process.env
 const fixture=require('../../registry-breg-client/tests/fixtures/attachments.json');
 const slot='supporting-file';
 const bytes=Buffer.from(fixture.content);
-async function harness(mutateReceipt) {
+async function harness(mutateReceipt,prepare=value=>value) {
  const requests=[];
  const server=http.createServer(async(request,response)=>{
   const chunks=[];for await(const chunk of request)chunks.push(chunk);
@@ -16,7 +16,7 @@ async function harness(mutateReceipt) {
   if(request.method==='GET'&&!request.url.startsWith('/v1/registry')) {
    response.setHeader('content-type','application/pdf');response.setHeader('content-disposition','attachment');response.setHeader('x-content-type-options','nosniff');response.setHeader('vary','authorization');return response.end(bytes);
   }
-  const value=structuredClone(request.url.startsWith('/v1/registry')?fixture.metadata:fixture.proposal);
+  const value=structuredClone(request.url.startsWith('/v1/registry')?fixture.metadata:prepare(structuredClone(fixture.proposal)));
   if(['PATCH','DELETE'].includes(request.method)) {
    value.revision++;
    if(request.method==='PATCH')Object.assign(value.attachments[slot].value,{sha256:createHash('sha256').update(Buffer.concat(chunks)).digest('hex'),contentType:request.headers['content-type'],byteSize:Buffer.concat(chunks).length});
@@ -87,4 +87,18 @@ test('attachment receipts bind disclosed selected-slot effects and preserve omit
   await omitted.client.uploadProposalAttachment(omitted.proposal,slot,'application/pdf',replacement,'omitted-upload');
   await omitted.client.deleteProposalAttachment(omitted.proposal,slot,'absent-remove');
  } finally {await omitted.close();}
+});
+
+test('a typed upload states its document in a header and refuses an undeclared one',async()=>{
+ const typed=value=>{Object.assign(value.attachments[slot],{label:'Proof of identity',documentTypes:[{id:'passport',label:'Passport'},{id:'national-id',label:'National ID card'}]});value.attachments[slot].value.documentType='passport';return value;};
+ const h=await harness(value=>{value.attachments[slot].value.documentType='national-id';},typed);try {
+  for(const stated of [undefined,'library-card']) await assert.rejects(h.client.uploadProposalAttachment(h.proposal,slot,'application/pdf',bytes,'bad',stated),error=>error.kind==='invalid-request');
+  assert.equal(h.requests.length,2);
+  const uploaded=JSON.parse((await h.client.uploadProposalAttachment(h.proposal,slot,'application/pdf',bytes,'typed','national-id')).documentJson);
+  assert.equal(h.requests[2].headers['registry-document-type'],'national-id');
+  assert.equal(uploaded.attachments[slot].value.documentType,'national-id');assert.equal(uploaded.attachments[slot].documentTypes[1].label,'National ID card');
+ } finally {await h.close();}
+ const untyped=await harness();try {
+  await assert.rejects(untyped.client.uploadProposalAttachment(untyped.proposal,slot,'application/pdf',bytes,'bad','passport'),error=>error.kind==='invalid-request');assert.equal(untyped.requests.length,2);
+ } finally {await untyped.close();}
 });

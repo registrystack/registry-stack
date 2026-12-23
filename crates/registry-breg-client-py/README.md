@@ -289,7 +289,9 @@ proposal = client.delete_proposal_attachment(
 an empty body, a body larger than `maximumBytes`, and a content type outside
 `contentTypes` before I/O. Uploads and removals use the promoted slot condition
 and caller-chosen idempotency key and return a new Proposal. Downloads check the
-frozen value's size, content type and SHA-256 before returning bytes. Keep the
+frozen value's size, content type and SHA-256 before returning bytes. When the
+slot lists `documentTypes`, pass the id of the one the file is as
+`document_type=` on the upload. Keep the
 returned Proposal for subsequent operations; do not substitute a Record ETag
 or construct an attachment route.
 

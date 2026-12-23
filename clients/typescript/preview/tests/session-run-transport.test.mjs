@@ -34,7 +34,7 @@ test('a checked Session product upload keeps its known length instead of becomin
         [functionCallHeaders.id]: '1'.repeat(32),
         [functionCallHeaders.timeout]: '1000',
       })
-      for (const name of ['content-length', 'content-type', 'transfer-encoding']) {
+      for (const name of ['content-length', 'content-type', 'registry-document-type', 'transfer-encoding']) {
         const value = headers.get(name)
         if (value !== null) checked.set(name, value)
       }
@@ -54,7 +54,8 @@ test('a checked Session product upload keeps its known length instead of becomin
   const door = await listen(t, forward, { capture: false })
   const answer = await fetch(door.origin + '/products/render/v1/render', {
     method: 'POST',
-    headers: { 'content-length': '2', 'content-type': 'application/json', [functionDoorHeaders.authority]: 'caller' },
+    headers: { 'content-length': '2', 'content-type': 'application/json', 'registry-document-type': 'passport',
+      [functionDoorHeaders.authority]: 'caller' },
     body: '{}',
   })
   const empty = await fetch(door.origin + '/products/render/v1/render', {
@@ -89,6 +90,7 @@ test('a checked Session product upload keeps its known length instead of becomin
     { body: '', contentLength: undefined, transferEncoding: undefined },
     { body: '{}', contentLength: undefined, transferEncoding: 'chunked' },
   ])
+  assert.deepEqual(product.calls.map(call => call.headers['registry-document-type']), ['passport', undefined, undefined, undefined])
 })
 
 test('a checked Session product budget can reach 900 seconds without the answer margin', async t => {

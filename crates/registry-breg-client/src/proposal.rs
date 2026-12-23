@@ -69,6 +69,8 @@ pub enum BRegAvailabilityReason {
     LimitReached,
     ApplicationPending,
     AttachmentRequired,
+    AttachmentNotAllowed,
+    AttachmentDocumentType,
     AttachmentPending,
     AskAnswered,
     AskClosed,
@@ -302,6 +304,12 @@ impl fmt::Debug for BRegProposalLink {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BRegProposalAttachment {
     id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    document_types: Vec<BRegAttachmentDocumentType>,
     required: bool,
     maximum_bytes: u64,
     content_types: Vec<String>,
@@ -317,6 +325,9 @@ pub struct BRegProposalAttachmentValue {
     submission_version: u32,
     sha256: String,
     content_type: String,
+    /// The document the applicant stated this file is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    document_type: Option<String>,
     byte_size: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     uploaded_at: Option<String>,
@@ -620,6 +631,20 @@ impl fmt::Debug for BRegProposalSubmission {
 impl BRegProposalAttachment {
     pub fn id(&self) -> &str {
         &self.id
+    }
+    pub fn label(&self) -> Option<&str> {
+        self.label.as_deref()
+    }
+    pub fn description(&self) -> Option<&str> {
+        self.description.as_deref()
+    }
+    /// The documents this slot accepts. Empty when an upload states none.
+    pub fn document_types(&self) -> &[BRegAttachmentDocumentType] {
+        &self.document_types
+    }
+    /// The document the applicant stated the disclosed file is.
+    pub fn stated_document_type(&self) -> Option<&str> {
+        self.value.as_ref()?.document_type.as_deref()
     }
     pub const fn required(&self) -> bool {
         self.required
@@ -965,6 +990,7 @@ impl BRegProposal {
                     .content_types
                     .iter()
                     .any(|media| !crate::attachment::valid_attachment_content_type(media))
+                || !crate::attachment::valid_document_types(&slot.document_types)
             {
                 return Err(refusal());
             }
@@ -1004,6 +1030,11 @@ impl BRegProposal {
                     || value.byte_size > MAX_BREG_ATTACHMENT_BYTES
                     || !crate::attachment::valid_attachment_content_type(&value.content_type)
                     || !valid_verification_status(value.verification_status.as_str())
+                    // A draft keeps a file whose type a new package retired.
+                    || value
+                        .document_type
+                        .as_deref()
+                        .is_some_and(|document_type| !identifier(document_type))
                     || value
                         .uploaded_at
                         .as_deref()
@@ -1825,7 +1856,7 @@ impl BaseRegistryClient {
         // Retained bytes may predate a narrower current upload policy.
         let value = slot.value.as_ref().ok_or_else(refusal)?;
         let response = self
-            .proposal_attachment_exchange(link, None, None, None, value.byte_size, None)
+            .proposal_attachment_exchange(link, None, None, value.byte_size, None)
             .await?;
         crate::attachment::verify_download(
             response,
@@ -1842,6 +1873,20 @@ impl BaseRegistryClient {
         bytes: &[u8],
         key: &BRegIdempotencyKey,
     ) -> Result<BRegComplete<BRegProposal>, BaseRegistryClientError> {
+        self.upload_typed_proposal_attachment(proposal, slot, None, content_type, bytes, key)
+            .await
+    }
+    /// Upload a file and state which of the slot's document types it is. A
+    /// slot with document types needs one, and a slot without any refuses one.
+    pub async fn upload_typed_proposal_attachment(
+        &self,
+        proposal: &BRegProposal,
+        slot: &str,
+        document_type: Option<&str>,
+        content_type: &str,
+        bytes: &[u8],
+        key: &BRegIdempotencyKey,
+    ) -> Result<BRegComplete<BRegProposal>, BaseRegistryClientError> {
         let (slot, link) = self.proposal_slot(proposal, slot, "upload")?;
         if bytes.is_empty()
             || bytes.len() as u64 > slot.maximum_bytes
@@ -1849,14 +1894,21 @@ impl BaseRegistryClient {
                 .content_types
                 .iter()
                 .any(|accepted| accepted == content_type)
+            || match document_type {
+                Some(stated) => !slot.document_types.iter().any(|item| item.id() == stated),
+                None => !slot.document_types.is_empty(),
+            }
         {
             return Err(refusal());
         }
         let response = self
             .proposal_attachment_exchange(
                 link,
-                Some(bytes.to_vec()),
-                Some(content_type),
+                Some(crate::client::AttachmentUpload {
+                    bytes,
+                    content_type,
+                    document_type,
+                }),
                 Some(key),
                 slot.maximum_bytes,
                 None,
@@ -1871,7 +1923,7 @@ impl BaseRegistryClient {
             proposal,
             slot,
             link,
-            Some((&sha256, content_type, bytes.len() as u64)),
+            Some((&sha256, content_type, document_type, bytes.len() as u64)),
             response,
         )
     }
@@ -1883,7 +1935,7 @@ impl BaseRegistryClient {
     ) -> Result<BRegComplete<BRegProposal>, BaseRegistryClientError> {
         let (slot, link) = self.proposal_slot(proposal, slot, "remove")?;
         let response = self
-            .proposal_attachment_exchange(link, None, None, Some(key), slot.maximum_bytes, None)
+            .proposal_attachment_exchange(link, None, Some(key), slot.maximum_bytes, None)
             .await?;
         self.proposal_attachment_response(proposal, slot, link, None, response)
     }
@@ -1892,7 +1944,7 @@ impl BaseRegistryClient {
         prior: &BRegProposal,
         slot: &BRegProposalAttachment,
         link: &BRegProposalLink,
-        expected_upload: Option<(&str, &str, u64)>,
+        expected_upload: Option<(&str, &str, Option<&str>, u64)>,
         response: BRegComplete<BRegRawDocument>,
     ) -> Result<BRegComplete<BRegProposal>, BaseRegistryClientError> {
         let invalid_receipt = || {
@@ -1920,11 +1972,12 @@ impl BaseRegistryClient {
                 .get(&slot.id)
                 .is_some_and(|current_slot| {
                     match expected_upload {
-                        Some((sha256, content_type, byte_size)) => {
+                        Some((sha256, content_type, document_type, byte_size)) => {
                             // Get and readableAttachments are independent from write authority.
                             current_slot.value.as_ref().is_none_or(|value| {
                                 value.sha256 == sha256
                                     && value.content_type == content_type
+                                    && value.document_type.as_deref() == document_type
                                     && value.byte_size == byte_size
                             })
                         }
@@ -2692,7 +2745,12 @@ fn valid_availability_pair(availability: &BRegAvailability, revision: u64) -> bo
                         Reason::InvalidInput,
                         Recovery::Revise | Recovery::CorrectInput
                     )
-                    | (Reason::AttachmentRequired, Recovery::CorrectInput)
+                    | (
+                        Reason::AttachmentRequired
+                            | Reason::AttachmentNotAllowed
+                            | Reason::AttachmentDocumentType,
+                        Recovery::CorrectInput
+                    )
                     | (Reason::AttachmentPending, Recovery::Refresh)
             ),
             (false, _, _) => false,
@@ -2726,9 +2784,15 @@ fn valid_availability(
                     ),
                     _,
                 ) => state == State::Submitted,
-                (Some(Reason::AttachmentRequired | Reason::AttachmentPending), _) => {
-                    state == State::Draft
-                }
+                (
+                    Some(
+                        Reason::AttachmentRequired
+                        | Reason::AttachmentNotAllowed
+                        | Reason::AttachmentDocumentType
+                        | Reason::AttachmentPending,
+                    ),
+                    _,
+                ) => state == State::Draft,
                 (Some(Reason::ReviewRejected), Some(Recovery::ReceiptOnly)) => {
                     state == State::Rejected
                 }
@@ -2963,6 +3027,12 @@ fn unavailable(availability: &BRegAvailability) -> BaseRegistryClientError {
         }
         (Some(Reason::AttachmentRequired), Some(Recovery::CorrectInput)) => {
             named!("attachment-required", "correct-input")
+        }
+        (Some(Reason::AttachmentNotAllowed), Some(Recovery::CorrectInput)) => {
+            named!("attachment-not-allowed", "correct-input")
+        }
+        (Some(Reason::AttachmentDocumentType), Some(Recovery::CorrectInput)) => {
+            named!("attachment-document-type", "correct-input")
         }
         (Some(Reason::AskAnswered), Some(Recovery::ReceiptOnly)) => {
             named!("ask-answered", "receipt-only")

@@ -18,11 +18,12 @@ class AttachmentTests(unittest.TestCase):
   requests=self.requests
   self.mutate_receipt=None
   owner=self
+  self.fixture_proposal=copy.deepcopy(FIXTURE['proposal'])
   class Handler(BaseHTTPRequestHandler):
    def respond(self):
     body=self.rfile.read(int(self.headers.get('content-length','0')));requests.append((self.command,self.path,dict(self.headers),body))
     binary=self.command=='GET' and not self.path.startswith('/v1/registry')
-    value=copy.deepcopy(FIXTURE['metadata'] if self.path.startswith('/v1/registry') else FIXTURE['proposal'])
+    value=copy.deepcopy(FIXTURE['metadata'] if self.path.startswith('/v1/registry') else owner.fixture_proposal)
     if self.command in ('PATCH','DELETE'):
      value['revision']+=1
      if self.command=='PATCH':value['attachments'][SLOT]['value'].update(sha256=hashlib.sha256(body).hexdigest(),contentType=self.headers['content-type'],byteSize=len(body))
@@ -81,6 +82,20 @@ class AttachmentTests(unittest.TestCase):
    self.assertEqual(raised.exception.kind,'protocol');self.assertTrue(raised.exception.outcome_unknown);self.assertEqual(len(self.requests),count+1)
   self.mutate_receipt=lambda receipt:receipt['attachments'].__delitem__(SLOT)
   with self.assertRaises(BaseRegistryClientError):self.client.upload_proposal_attachment(self.proposal,SLOT,'application/pdf',replacement,'missing-slot')
+ def test_typed_upload_states_its_document_in_a_header(self):
+  slot=self.fixture_proposal['attachments'][SLOT]
+  slot.update(label='Proof of identity',documentTypes=[{'id':'passport','label':'Passport'},{'id':'national-id','label':'National ID card'}])
+  slot['value']['documentType']='passport'
+  metadata=self.client.registry_contract('writer');proposal=self.client.start_proposal(metadata.select_action('correct','writer'),{},'typed-start')
+  count=len(self.requests)
+  for stated in [None,'library-card']:
+   with self.assertRaises(BaseRegistryClientError):self.client.upload_proposal_attachment(proposal,SLOT,'application/pdf',CONTENT,'bad',document_type=stated)
+  self.assertEqual(len(self.requests),count)
+  self.mutate_receipt=lambda receipt:receipt['attachments'][SLOT]['value'].__setitem__('documentType','national-id')
+  uploaded=self.client.upload_proposal_attachment(proposal,SLOT,'application/pdf',CONTENT,'typed',document_type='national-id').document
+  self.assertEqual(self.requests[-1][2]['registry-document-type'],'national-id')
+  self.assertEqual(uploaded['attachments'][SLOT]['value']['documentType'],'national-id')
+  with self.assertRaises(BaseRegistryClientError):self.client.upload_proposal_attachment(self.proposal,SLOT,'application/pdf',CONTENT,'bad',document_type='passport')
  def test_omitted_value_metadata_remains_permitted(self):
   self.mutate_receipt=lambda receipt:receipt['attachments'][SLOT].pop('value',None)
   self.client.upload_proposal_attachment(self.proposal,SLOT,'application/pdf',b'replacement','omitted-upload')

@@ -39,6 +39,7 @@ struct CapturedRequest {
     content_type: Option<String>,
     idempotency_key: Option<String>,
     if_match: Option<String>,
+    document_type: Option<String>,
     body: Vec<u8>,
 }
 
@@ -99,6 +100,7 @@ async fn handler(State(state): State<MockState>, request: Request<Body>) -> Resp
         content_type: header(&request, "content-type"),
         idempotency_key: header(&request, "idempotency-key"),
         if_match: header(&request, "if-match"),
+        document_type: header(&request, "registry-document-type"),
         body: to_bytes(request.into_body(), 3 * 1024 * 1024)
             .await
             .expect("bounded request body")
@@ -964,6 +966,114 @@ async fn foreign_sources_missing_slots_and_disallowed_bytes_are_refused_before_i
         .is_err());
     assert_eq!(fixture.requests.lock().unwrap().len(), 2);
     assert!(other.requests.lock().unwrap().is_empty());
+}
+/// A slot that accepts two kinds of document, as BReg describes it.
+fn typed_document() -> Value {
+    let mut document = proposal_document();
+    let slot = &mut document["attachments"][SLOT];
+    slot["label"] = json!("Proof of identity");
+    slot["description"] = json!("A clear scan of one document.");
+    slot["documentTypes"] = json!([
+        {"id":"passport","label":"Passport"},
+        {"id":"national-id","label":"National ID card"}
+    ]);
+    slot["value"]["documentType"] = json!("passport");
+    document
+}
+#[tokio::test]
+async fn a_typed_upload_states_its_document_and_its_receipt_must_repeat_it() {
+    for (receipt_type, accepted) in [("national-id", true), ("passport", false)] {
+        let mut receipt = typed_document();
+        receipt["revision"] = json!(4);
+        receipt["attachments"][SLOT]["value"]["documentType"] = json!(receipt_type);
+        let (fixture, proposal) = selected_with_document(
+            typed_document(),
+            vec![MockResponse::json(StatusCode::OK, receipt)
+                .with_header("cache-control", "no-store")
+                .with_header("vary", "authorization, accept")],
+        )
+        .await;
+        let uploaded = fixture
+            .client
+            .upload_typed_proposal_attachment(
+                &proposal,
+                SLOT,
+                Some("national-id"),
+                "application/pdf",
+                PDF,
+                &key("typed"),
+            )
+            .await;
+        assert_eq!(
+            uploaded.is_ok(),
+            accepted,
+            "{receipt_type}: {:?}",
+            uploaded.err()
+        );
+        let requests = fixture.requests.lock().unwrap();
+        assert_eq!(requests[2].document_type.as_deref(), Some("national-id"));
+        assert_eq!(requests[2].body, PDF);
+    }
+}
+#[tokio::test]
+async fn an_upload_with_the_wrong_statement_is_refused_before_io() {
+    let (typed, proposal) = selected_with_document(typed_document(), vec![]).await;
+    for statement in [None, Some("library-card")] {
+        assert!(typed
+            .client
+            .upload_typed_proposal_attachment(
+                &proposal,
+                SLOT,
+                statement,
+                "application/pdf",
+                PDF,
+                &key("bad")
+            )
+            .await
+            .is_err());
+    }
+    let (untyped, proposal) = selected(vec![]).await;
+    assert!(untyped
+        .client
+        .upload_typed_proposal_attachment(
+            &proposal,
+            SLOT,
+            Some("passport"),
+            "application/pdf",
+            PDF,
+            &key("bad")
+        )
+        .await
+        .is_err());
+    assert_eq!(typed.requests.lock().unwrap().len(), 2);
+    assert_eq!(untyped.requests.lock().unwrap().len(), 2);
+}
+#[test]
+fn slot_descriptions_and_new_submit_reasons_decode_exactly() {
+    let document = typed_document();
+    let proposal = BRegProposal::from_slice(&serde_json::to_vec(&document).unwrap()).unwrap();
+    assert_eq!(serde_json::to_value(&proposal).unwrap(), document);
+    // A draft keeps a file whose type a new package retired.
+    let mut retired = document.clone();
+    retired["attachments"][SLOT]["value"]["documentType"] = json!("retired-card");
+    assert!(BRegProposal::from_slice(&serde_json::to_vec(&retired).unwrap()).is_ok());
+    let mut duplicate = document.clone();
+    duplicate["attachments"][SLOT]["documentTypes"][1]["id"] = json!("passport");
+    assert!(BRegProposal::from_slice(&serde_json::to_vec(&duplicate).unwrap()).is_err());
+    for reason in ["attachment-not-allowed", "attachment-document-type"] {
+        let mut blocked = document.clone();
+        blocked["links"]["submit"] = json!({
+            "method":"POST","path":format!("/v1/proposals/{RECORD_ID}/submit"),
+            "accessProfile":"writer","operation":"submit","ifMatch":SERVER_ETAG,
+            "availability":{"available":false,"observedRevision":blocked["revision"],
+                "reason":reason,"recovery":"correct-input"}});
+        assert!(
+            BRegProposal::from_slice(&serde_json::to_vec(&blocked).unwrap()).is_ok(),
+            "{reason}"
+        );
+        blocked["links"]["submit"]["availability"]["recovery"] = json!("retry");
+        assert!(BRegProposal::from_slice(&serde_json::to_vec(&blocked).unwrap()).is_err());
+    }
 }
 #[tokio::test]
 async fn a_download_response_missing_its_governing_headers_is_refused() {

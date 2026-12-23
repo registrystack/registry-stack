@@ -376,6 +376,41 @@ test('attach sends the bytes with the slot link condition, the file type and a d
   assert.equal(view.attachments['supporting-document']?.status, 'attached')
 })
 
+test('a slot that lists document types needs one, and it travels with the file', async () => {
+  const types = [{ id: 'passport', label: 'Passport' }, { id: 'national-id', label: 'National ID card' }]
+  const typed = (name: string, stated?: string) => {
+    const served = fixture(name)
+    const slot = served.attachments!['supporting-document']!
+    Object.assign(slot, { label: 'Proof of identity', description: 'A clear scan.', documentTypes: types })
+    if (slot.value && stated) slot.value.documentType = stated
+    return served
+  }
+  let doc = typed('proposal-draft-optional')
+  const { seen, commands } = register({
+    [`GET ${P}`]: () => ok(doc),
+    [`PATCH ${P}/attachments/supporting-document`]: ({ headers }) => {
+      doc = typed('proposal-draft-attached', headers.get('registry-document-type')!)
+      return ok(doc)
+    },
+  })
+  const p = await commands.get(proposalId)
+  const offered = p.attachments['supporting-document']!
+  assert.deepEqual([offered.label, offered.description, offered.accepts.documentTypes], ['Proof of identity', 'A clear scan.', types])
+  for (const documentType of [undefined, 'library-card']) {
+    const error = await refusal(commands.attach(p, 'supporting-document', pdf(), documentType ? { documentType } : {}), 'client.document-type')
+    assert.match(error.detail ?? '', /passport, national-id/)
+  }
+  assert.equal(seen.filter(request => request.method === 'PATCH').length, 0)
+  const view = await commands.attach(p, 'supporting-document', pdf(), { documentType: 'national-id' })
+  assert.equal(view.attachments['supporting-document']?.documentType, 'national-id')
+  // The same bytes under another type are another request.
+  await commands.attach(view, 'supporting-document', pdf(), { documentType: 'passport' })
+  const [first, second] = seen.filter(request => request.method === 'PATCH')
+  assert.notEqual(keyOf(first!), keyOf(second!))
+  const untyped = register({ [`GET ${P}`]: () => ok(fixture('proposal-draft-optional')) }).commands
+  await refusal(untyped.attach(await untyped.get(proposalId), 'supporting-document', pdf(), { documentType: 'passport' }), 'client.document-type')
+})
+
 test('attach infers PDF from an untyped filename and sends the resolved content type', async () => {
   const { seen, commands } = register({
     [`GET ${P}`]: () => ok(fixture('proposal-draft-optional')),

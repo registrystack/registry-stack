@@ -115,7 +115,8 @@ class ProposalLookupTests(unittest.TestCase):
                 {'action_id': 'correct', 'access_profile': 'executor', 'party': None, 'operations': ['apply'], 'readable_inputs': [],
                  'writable_inputs': None, 'readable_context_fields': []}])
             self.assertEqual(metadata.actions[0]['attachments'], [{'id': 'supporting-file', 'required': True,
-                                                                  'content_types': ['application/pdf'], 'maximum_bytes': 1024}])
+                                                                  'content_types': ['application/pdf'], 'maximum_bytes': 1024,
+                                                                  'label': None, 'description': None, 'document_types': []}])
             with self.assertRaises(BaseRegistryClientError):
                 metadata.select_action('correct', 'queue')
             document = {'metadataVersion': '1'}

@@ -1325,6 +1325,43 @@ fn proposal_slot_summaries_are_validated_without_creating_byte_authority() {
 }
 
 #[test]
+fn proposal_slots_describe_their_documents_and_the_action_its_submission() {
+    let mut source = proposal_action_metadata();
+    let served = json!({"id":"supporting-file","label":"Proof of identity",
+        "description":"A clear scan.","documentTypes":[{"id":"passport","label":"Passport"}],
+        "required":true,"contentTypes":["application/pdf"],"maximumBytes":1024});
+    let schema = json!({"type":"object","required":["input","attachments"]});
+    source["actions"][0]["attachments"][0] = served.clone();
+    source["actions"][0]["submissionSchema"] = schema.clone();
+    let metadata = parse(&source);
+    let action = &metadata.actions()[0];
+    assert_eq!(
+        serde_json::to_value(&action.attachments()[0]).unwrap(),
+        served
+    );
+    assert_eq!(action.attachments()[0].document_types()[0].id(), "passport");
+    assert_eq!(action.submission_schema(), Some(&schema));
+    assert!(parse(&proposal_action_metadata()).actions()[0]
+        .submission_schema()
+        .is_none());
+    for (pointer, invalid) in [
+        ("/actions/0/submissionSchema", json!("schema")),
+        (
+            "/actions/0/attachments/0/documentTypes",
+            json!([{"id":"passport"}]),
+        ),
+        (
+            "/actions/0/attachments/0/documentTypes",
+            json!([{"id":"passport","label":"A"},{"id":"passport","label":"B"}]),
+        ),
+    ] {
+        let mut malformed = source.clone();
+        *malformed.pointer_mut(pointer).unwrap() = invalid;
+        assert!(BRegMetadata::from_slice(&serde_json::to_vec(&malformed).unwrap()).is_err());
+    }
+}
+
+#[test]
 fn old_metadata_version_and_dishonest_old_shapes_cannot_bind_mutations() {
     // Version refusal precedes interpretation, including a missing required root shape.
     let source = json!({"metadataVersion":"1"});

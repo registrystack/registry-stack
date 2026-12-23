@@ -51,6 +51,7 @@ disallowed-methods = [
   { path = "registry_breg_client::BaseRegistryClient::action_target_conditions", reason = "the gateway offers no governed action" },
   { path = "registry_breg_client::BaseRegistryClient::invoke_action", reason = "the gateway offers no governed action" },
   { path = "registry_breg_client::BaseRegistryClient::upload_proposal_attachment", reason = "the gateway offers no attachment upload" },
+  { path = "registry_breg_client::BaseRegistryClient::upload_typed_proposal_attachment", reason = "the gateway offers no attachment upload" },
   { path = "registry_breg_client::BaseRegistryClient::delete_proposal_attachment", reason = "the gateway offers no attachment removal" },
   { path = "registry_breg_client::BaseRegistryClient::create_ingestion_run", reason = "the gateway offers no ingestion" },
   { path = "registry_breg_client::BaseRegistryClient::create_ingestion_run_with_access_reason", reason = "the gateway offers no ingestion" },

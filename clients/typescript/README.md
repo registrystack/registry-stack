@@ -217,6 +217,10 @@ const draft = await registry.facility.proposals.start('correct-address', { city:
 const updated = await registry.facility.proposals.attach(draft, 'supporting-document', file)
 ```
 
+When a slot's `accepts.documentTypes` lists the documents it takes, ask the
+applicant which one the file is. Pass its `id` as `documentType` to `attach`, or
+under the slot in `documentTypes` to `resubmit`.
+
 Use `can.attach` and `can.resubmit` to decide which controls to offer.
 When the register has one Proposal Action, Proposals from `get()` and
 `list()` already carry that Action's type. If the register has several

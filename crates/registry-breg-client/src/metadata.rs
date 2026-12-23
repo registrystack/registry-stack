@@ -1018,6 +1018,12 @@ impl fmt::Debug for BRegActionApplication {
 #[serde(rename_all = "camelCase")]
 pub struct BRegActionAttachmentDescriptor {
     id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    label: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    description: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    document_types: Vec<crate::BRegAttachmentDocumentType>,
     required: bool,
     content_types: Vec<String>,
     maximum_bytes: u64,
@@ -1027,6 +1033,18 @@ impl BRegActionAttachmentDescriptor {
     pub fn identifier(&self) -> &str {
         &self.id
     }
+    pub fn label(&self) -> Option<&str> {
+        self.label.as_deref()
+    }
+    pub fn description(&self) -> Option<&str> {
+        self.description.as_deref()
+    }
+    /// The documents this slot accepts. Empty when an upload states none.
+    pub fn document_types(&self) -> &[crate::BRegAttachmentDocumentType] {
+        &self.document_types
+    }
+    /// Whether Submit always needs this file. A slot can also be required
+    /// under a condition, which the Action's submission schema states.
     pub const fn required(&self) -> bool {
         self.required
     }
@@ -1142,6 +1160,7 @@ pub struct BRegActionDescriptor {
     additional_forms: BTreeMap<String, Vec<BRegActionInputDescriptor>>,
     maximum_message_count: Option<u16>,
     attachments: Vec<BRegActionAttachmentDescriptor>,
+    submission_schema: Option<Value>,
     reference_inputs: Vec<BRegActionReferenceInputDescriptor>,
     required_condition_keys: Vec<String>,
     subject_input: Option<String>,
@@ -1218,6 +1237,13 @@ impl BRegActionDescriptor {
     #[must_use]
     pub fn attachments(&self) -> &[BRegActionAttachmentDescriptor] {
         &self.attachments
+    }
+    /// The JSON Schema of what Submit requires of a complete Proposal, over
+    /// `{input, attachments}`. `None` for an immediate Action or a server that
+    /// predates the member.
+    #[must_use]
+    pub const fn submission_schema(&self) -> Option<&Value> {
+        self.submission_schema.as_ref()
     }
     #[must_use]
     pub fn reference_inputs(&self) -> &[BRegActionReferenceInputDescriptor] {
@@ -3708,6 +3734,13 @@ fn parse_actions(value: Value) -> Result<Vec<BRegActionDescriptor>, BRegMetadata
         if mode == BRegActionMode::Immediate && !attachments.is_empty() {
             return Err(metadata_error(BRegMetadataErrorKind::Shape));
         }
+        let submission_schema = action.remove("submissionSchema");
+        if submission_schema
+            .as_ref()
+            .is_some_and(|schema| mode == BRegActionMode::Immediate || !schema.is_object())
+        {
+            return Err(metadata_error(BRegMetadataErrorKind::Shape));
+        }
         let inputs = array(required(&mut action, "inputs")?)?
             .into_iter()
             .map(parse_action_input)
@@ -3901,6 +3934,7 @@ fn parse_actions(value: Value) -> Result<Vec<BRegActionDescriptor>, BRegMetadata
             additional_forms,
             maximum_message_count,
             attachments,
+            submission_schema,
             reference_inputs,
             required_condition_keys,
             subject_input,
@@ -4038,9 +4072,24 @@ fn parse_action_attachments(
             {
                 return Err(metadata_error(BRegMetadataErrorKind::Shape));
             }
+            let label = slot.remove("label").map(string).transpose()?;
+            let description = slot.remove("description").map(string).transpose()?;
+            let document_types = slot
+                .remove("documentTypes")
+                .map(|value| {
+                    serde_json::from_value::<Vec<crate::BRegAttachmentDocumentType>>(value)
+                        .ok()
+                        .filter(|types| crate::attachment::valid_document_types(types))
+                        .ok_or_else(|| metadata_error(BRegMetadataErrorKind::Shape))
+                })
+                .transpose()?
+                .unwrap_or_default();
             finish(slot)?;
             Ok(BRegActionAttachmentDescriptor {
                 id,
+                label,
+                description,
+                document_types,
                 required: required_slot,
                 content_types,
                 maximum_bytes,

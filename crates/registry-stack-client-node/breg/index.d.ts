@@ -73,7 +73,7 @@ export declare class BaseRegistryClient {
   addProposalFormEntry(proposal: BRegProposal, formId: string, input: Record<string, unknown>, key: string): Promise<BRegProposal>
   addProposalAddition(proposal: BRegProposal, slot: string, contentType: string, bytes: Buffer, key: string): Promise<BRegProposal>
   downloadProposalAddition(proposal: BRegProposal, addition: string): Promise<RawOutcome>
-  uploadProposalAttachment(proposal: BRegProposal, slot: string, contentType: string, bytes: Buffer, key: string): Promise<BRegProposal>
+  uploadProposalAttachment(proposal: BRegProposal, slot: string, contentType: string, bytes: Buffer, key: string, documentType?: string | undefined | null): Promise<BRegProposal>
   deleteProposalAttachment(proposal: BRegProposal, slot: string, key: string): Promise<BRegProposal>
   listProposals(collection: BRegProposalCollection, query: any, cancellation?: ReadCancellation | undefined | null): Promise<ProposalPage>
   prepareProposal(proposal: BRegProposal, operation: string, body: any, key: string): BRegPreparedProposal

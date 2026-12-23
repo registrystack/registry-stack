@@ -79,11 +79,15 @@ async fn slot_problem(code: &str, status: u16, detail: &str) {
 async fn required_attachment_problems_retain_only_a_valid_slot_location() {
     for code in [
         registry_breg_client::BRegProblemCode::AttachmentRequired,
+        registry_breg_client::BRegProblemCode::AttachmentNotAllowed,
+        registry_breg_client::BRegProblemCode::AttachmentDocumentType,
         registry_breg_client::BRegProblemCode::AttachmentVerificationPending,
         registry_breg_client::BRegProblemCode::AttachmentVerificationRejected,
     ] {
         let detail = match code {
             registry_breg_client::BRegProblemCode::AttachmentRequired => "The required attachment slot is empty.",
+            registry_breg_client::BRegProblemCode::AttachmentNotAllowed => "The attachment slot does not accept a file for the answers given. Remove the file before submitting.",
+            registry_breg_client::BRegProblemCode::AttachmentDocumentType => "The file does not state a document type that its attachment slot accepts. Upload it with one of the slot's document types, or with none when the slot declares none.",
             registry_breg_client::BRegProblemCode::AttachmentVerificationPending => "The attachment is awaiting verification. Refresh the Proposal before submitting.",
             _ => "The attachment was rejected by verification. Replace or remove the file before submitting.",
         };

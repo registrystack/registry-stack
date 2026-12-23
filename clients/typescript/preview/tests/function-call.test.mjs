@@ -1558,7 +1558,7 @@ for (const productCalls of [true, false, undefined]) {
     else limits.stream.productCalls = productCalls
     const { run, clock, pass, timeLeft, permits } = await streamPassRun(t, {}, limits)
     assert.equal(timeLeft, 750)
-    const headers = { [functionDoorHeaders.authority]: 'service' }
+    const headers = { [functionDoorHeaders.authority]: 'service', 'registry-document-type': 'passport' }
     const swap = () => run.internalCall(pass, permitsPath, { headers })
     // Observe the product relay's budget without racing a real one-millisecond timer.
     const timeout = t.mock.method(AbortSignal, 'timeout', () => new AbortController().signal)
@@ -1575,7 +1575,8 @@ for (const productCalls of [true, false, undefined]) {
       statuses: times.map(() => 200), budgets: times.map(at => deadline - at),
     })
     assert.equal(permits.seen.length, times.length)
-    assert.ok(permits.seen.every(call => call.headers.authorization === 'Bearer service.reader'))
+    assert.ok(permits.seen.every(call => call.headers.authorization === 'Bearer service.reader'
+      && call.headers['registry-document-type'] === 'passport'))
     assert.deepEqual(run.logs, [])
   })
 }

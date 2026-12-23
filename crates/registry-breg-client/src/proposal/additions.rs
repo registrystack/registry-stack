@@ -34,8 +34,11 @@ impl BaseRegistryClient {
         let response = self
             .proposal_attachment_exchange(
                 link,
-                Some(bytes.to_vec()),
-                Some(content_type),
+                Some(crate::client::AttachmentUpload {
+                    bytes,
+                    content_type,
+                    document_type: None,
+                }),
                 Some(key),
                 slot.maximum_bytes,
                 None,
@@ -115,7 +118,7 @@ impl BaseRegistryClient {
             .filter(|link| link.availability.as_ref().is_none_or(|a| a.available))
             .ok_or_else(refusal)?;
         let response = self
-            .proposal_attachment_exchange(link, None, None, None, item.byte_size, None)
+            .proposal_attachment_exchange(link, None, None, item.byte_size, None)
             .await?;
         crate::attachment::verify_download(
             response,
