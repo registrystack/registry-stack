@@ -149,6 +149,7 @@ Always set one, because a caller that stops reading an answer can also keep Evid
 Run the same command without `--inspect` to start.
 The log has a `serving` line for each product once it answers HTTP.
 This does not show that its database or other dependencies are ready, so check each product's `/ready` route too.
+Keep checking `/ready` while the products run, because a product can lose a dependency without failing.
 
 If `service.yaml` declares functions, start the Functions host yourself and add `--external-functions`.
 If a project is outside the directory of `service.yaml`, name their common directory with `--workspace-root`.
@@ -228,6 +229,19 @@ Lines from a supporting service have a `product` field.
     a_restarted_instance_that_hangs_is_reported_and_left_alone;
     crates/registry-compact/src/main.rs, check_again, log_targets;
     crates/registry-compact/src/process.rs, relayed_line, become_service. */}
+
+## Upgrade
+
+An upgrade stops every product in the shared process.
+Follow the order for [upgrading a deployment](../advanced/upgrade-and-retire/#upgrade-in-this-order), with these differences:
+
+- Do the work that the old release can serve through first, such as creating the BReg policy roles.
+- Stop `registry-compact` before you apply a change that needs one product to stop. This stops all of them.
+- Take a backup of every product's database while the process is stopped.
+- Apply all changes, then start the new `registry-compact`.
+
+To go back, restore the backups and start the previous `registry-compact`.
+Never start an older one against a database that a newer release has changed.
 
 ## Stop
 
