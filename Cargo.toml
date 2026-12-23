@@ -327,6 +327,7 @@ regex = { version = "1", default-features = false, features = ["std", "unicode"]
 # The `-no-provider` features keep `ring` out of rustls. reqwest 0.12 then
 # uses the process provider, so a client is built only after
 # `registry_platform_crypto::tls::install_default_provider` has run.
+# `registry-manifest` installs rustls's own AWS-LC provider instead.
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-webpki-roots-no-provider", "rustls-tls-native-roots-no-provider"] }
 rmcp = { version = "3.9.0", default-features = false }
 # Keep Rhai strings off smartstring's reported unsound conversion path.

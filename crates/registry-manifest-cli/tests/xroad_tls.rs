@@ -183,18 +183,20 @@ impl Admin {
         }
         pem.push_str("-----END CERTIFICATE-----\n");
         fs::write(dir.path().join("ca.pem"), pem).unwrap();
-        let config = ServerConfig::builder_with_provider(registry_platform_crypto::tls::provider())
-            .with_safe_default_protocol_versions()
-            .unwrap()
-            .with_no_client_auth()
-            .with_single_cert(
-                vec![identity.cert.der().clone()],
-                tokio_rustls::rustls::pki_types::PrivatePkcs8KeyDer::from(
-                    identity.signing_key.serialize_der(),
-                )
-                .into(),
+        let config = ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![identity.cert.der().clone()],
+            tokio_rustls::rustls::pki_types::PrivatePkcs8KeyDer::from(
+                identity.signing_key.serialize_der(),
             )
-            .unwrap();
+            .into(),
+        )
+        .unwrap();
         Self {
             dir,
             listener: TcpListener::bind("127.0.0.1:0").await.unwrap(),
@@ -292,7 +294,7 @@ impl Admin {
                 .negotiated_key_exchange_group()
                 .unwrap()
                 .name(),
-            registry_platform_crypto::tls::PREFERRED_KEY_EXCHANGE_GROUP
+            rustls::NamedGroup::X25519MLKEM768
         );
         self.requests += 1;
         let mut io = BufReader::new(tls);

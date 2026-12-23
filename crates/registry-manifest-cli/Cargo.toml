@@ -50,7 +50,6 @@ zeroize.workspace = true
 base64.workspace = true
 jsonschema = { workspace = true }
 rcgen.workspace = true
-registry-platform-crypto.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util"] }
 tokio-rustls.workspace = true
