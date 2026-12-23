@@ -18,6 +18,12 @@
   to correct each.
 - `provision` plans `USAGE` on the PostGIS schema for policy roles as its own
   step, `role.policy-postgis`.
+- Fixed: `provision` issues the membership of the migration role in the `bbox`
+  role when only that is missing beside an installed PostGIS, as after a
+  restore onto a new server or a changed runtime login. It answered
+  `platform.provision.extension-incomplete` before, also to a superuser. It
+  still answers that when PostGIS is in another schema, or when the
+  administrator may not issue the membership.
 - A signed-in Session page can set `hashedAssetPrefix`, such as
   `/apply/assets/`, so browsers keep files whose names carry a content hash.
   Under the prefix, a `200` answer that is not HTML gets

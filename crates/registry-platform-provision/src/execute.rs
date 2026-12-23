@@ -570,6 +570,26 @@ async fn run_statement(
             .await?;
             return Ok(StatementOutcome::Applied);
         }
+        Found::WithoutMembership { extension } => {
+            let Some((step, sql)) = &statement.present_access else {
+                return Err(ProvisionError::ExtensionIncomplete {
+                    step: statement.step,
+                    extension,
+                });
+            };
+            return match apply(session, plan.database(), statement, step, sql).await {
+                Ok(()) => Ok(StatementOutcome::Applied),
+                // An administrator that may not grant it is told the whole
+                // block to run, as for any other incomplete installation.
+                Err(ProvisionError::StatementNeedsPrivilege { .. }) => {
+                    Err(ProvisionError::ExtensionIncomplete {
+                        step: statement.step,
+                        extension,
+                    })
+                }
+                Err(error) => Err(error),
+            };
+        }
     }
     apply(
         session,
@@ -631,6 +651,11 @@ enum Found {
     /// granted or lost. `sql` issues that one grant.
     WithoutGrant {
         sql: String,
+    },
+    /// An extension in its schema, without the role membership its setup
+    /// needs. The statement's `present_access` issues the membership.
+    WithoutMembership {
+        extension: String,
     },
 }
 
@@ -1031,11 +1056,17 @@ async fn probe_object(
                 .map_err(|failure| call_error(step, failure))?;
                 let in_schema: bool = row.try_get(0).map_err(|_| unreadable(step))?;
                 let can_set: bool = row.try_get(1).map_err(|_| unreadable(step))?;
-                // Reconciliation can restore a missing grant. The role probe
-                // has already refused membership with different options.
-                if !in_schema || (!can_set && mode != Mode::ReconcileAccess) {
+                if !in_schema {
                     return Err(ProvisionError::ExtensionIncomplete {
                         step,
+                        extension: name.clone(),
+                    });
+                }
+                // Reconciliation restores the grants of a present extension
+                // anyway. The role probe has already refused membership with
+                // different options.
+                if !can_set && mode != Mode::ReconcileAccess {
+                    return Ok(Found::WithoutMembership {
                         extension: name.clone(),
                     });
                 }

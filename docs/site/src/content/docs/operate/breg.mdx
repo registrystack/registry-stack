@@ -300,8 +300,10 @@ GRANT USAGE ON SCHEMA registry_spatial_ext
   TO registry_migration, registry_runtime, registry_runtime__spatial_bbox;
 ```
 
-If `provision` reports `platform.provision.extension-incomplete`, drop PostGIS from any schema
-other than `registry_spatial_ext`, run the `extension.postgis` statements from `--print-sql`, and
+If you left out the `__spatial_bbox` role or its membership, run `provision` as a superuser and it
+adds both. If it reports `platform.provision.extension-incomplete`, PostGIS is in another schema or
+your login may not issue the membership. Drop PostGIS from any schema other than
+`registry_spatial_ext`, run the `extension.postgis` statements from `--print-sql` as a superuser, and
 rerun `provision`. Once serving, tune PostgreSQL via
 [Set a PostgreSQL baseline](../breg-monitor/#set-a-postgresql-baseline).
 
