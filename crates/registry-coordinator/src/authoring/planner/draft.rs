@@ -313,6 +313,9 @@ impl Placement {
 
     /// The timer of the wait. The engine needs one that is shorter than the
     /// limit of the case. A step that keeps waiting gets the longest possible.
+    /// That exists only for a limit in seconds: the shortest and the longest
+    /// time until a calendar date differ by days, and an answer on the last of
+    /// them would be lost. `check_late` refuses such a step.
     fn timer(&self, limit: Option<TimeLimit>) -> Option<TimeLimit> {
         if !self.keeps_waiting() {
             return self.wait();
@@ -331,18 +334,26 @@ impl Placement {
         }
     }
 
-    /// The seconds after which the office is late, once the owner chose what
+    /// The time after which the office is late, once the owner chose what
     /// happens then.
-    fn late_after(&self) -> Option<u32> {
-        let after = match self.when_late.as_ref()? {
-            WhenLate::KeepWaiting { .. } => &self.reminder_after_seconds,
-            WhenLate::CloseCase {} => &self.wait_seconds,
-        };
-        after.as_ref().map(|seconds| seconds.get())
+    fn late_after(&self) -> Option<TimeLimit> {
+        match self.when_late.as_ref()? {
+            WhenLate::KeepWaiting { .. } => {
+                let after = self.reminder_after_seconds.as_ref()?;
+                Some(TimeLimit::Seconds(after.get()))
+            }
+            WhenLate::CloseCase {} => self.wait(),
+        }
     }
 
     /// Refuse a time or an office that does not go with the owner's choice.
-    fn check_late(&self, place: &str, who: &str, installation: &Installation) -> Result<()> {
+    fn check_late(
+        &self,
+        place: &str,
+        who: &str,
+        case: Option<TimeLimit>,
+        installation: &Installation,
+    ) -> Result<()> {
         let refused = |member: &str, message: String, action: &str| {
             Err(misplaced(format!("{place}/{member}"), message, action))
         };
@@ -356,12 +367,25 @@ impl Placement {
                 ),
             };
         }
-        if self.keeps_waiting() && self.wait_seconds.is_some() {
-            return refused(
-                "waitSeconds",
-                format!("{who} keeps waiting until the case ends, so it has no time limit of its own."),
-                "Remove waitSeconds (the time limit of this step), or choose close-case (close the case) in whenLate (what happens when this step is late).",
-            );
+        if self.keeps_waiting() {
+            let own = [
+                ("waitSeconds", self.wait_seconds.is_some()),
+                ("limit", self.limit.is_some()),
+            ];
+            if let Some((member, _)) = own.into_iter().find(|(_, set)| *set) {
+                return refused(
+                    member,
+                    format!("{who} keeps waiting until the case ends, so it has no time limit of its own."),
+                    &format!("Remove {member} (the time limit of this step), or choose close-case (close the case) in whenLate (what happens when this step is late)."),
+                );
+            }
+            if case.is_some_and(TimeLimit::is_calendar) {
+                return refused(
+                    "whenLate",
+                    format!("{who} cannot keep waiting in a procedure whose limit is in days, months or years."),
+                    "Give the whole procedure its time in limitSeconds (the longest time for the whole procedure), or choose close-case (close the case) and give this step a limit (the time in days, months or years).",
+                );
+            }
         }
         match (&self.reminder_after_seconds, self.when_late.as_ref().and_then(WhenLate::tell)) {
             (Some(_), None) => refused(
@@ -1229,7 +1253,7 @@ fn calculate(
                 "Remove limit (the time in days, months or years). Set it for the whole procedure, or on a question or a decision for an office. A report check takes waitSeconds (a time in seconds).",
             ));
         }
-        placement.check_late(&place, &who, installation)?;
+        placement.check_late(&place, &who, choices.time_limit(), installation)?;
         if let (Some(after), None) = (reminder_after_seconds, question) {
             if !installed
                 .ask()
@@ -2491,8 +2515,12 @@ pub(super) fn render(
             "anchor":RunAnchorType::CaseStarted,
             "units":CalendarAmount::ranges()});
     }
-    if let Some(limit) = &choices.limit_seconds {
-        report["caseLimit"] = json!({"seconds":limit,"text":lines::CASE_LIMIT_CLOSES});
+    if let Some(limit) = choices.time_limit() {
+        report["caseLimit"] = match limit {
+            TimeLimit::Seconds(seconds) => json!({"seconds":seconds}),
+            TimeLimit::Calendar(after) => json!({"after":after}),
+        };
+        report["caseLimit"]["text"] = json!(lines::CASE_LIMIT_CLOSES);
     }
     if !choices.endings.is_empty() {
         let words = Meaning::ALL.map(|m| json!({"id":m,"label":m.words()}));

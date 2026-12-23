@@ -506,6 +506,86 @@ fn the_line_and_the_instructions_fit_together_or_are_refused() {
     }
 }
 
+/// The place check has a month, and the whole case has two.
+fn a_month(root: &Path) -> Value {
+    prepare(root, |all| all["timezone"] = json!("Africa/Dakar"));
+    let mut choices = journey();
+    choices.as_object_mut().unwrap().remove("limitSeconds");
+    choices["limit"] = json!({"after":{"months":2},"anchor":{"type":"case-started"}});
+    let step = choices["placements"][0].as_object_mut().unwrap();
+    step.remove("waitSeconds");
+    step.insert(
+        "limit".into(),
+        json!({"after":{"months":1},"anchor":{"type":"wait-opened"}}),
+    );
+    choices
+}
+
+#[test]
+fn an_office_can_have_a_month_before_the_case_closes() {
+    let temp = installed();
+    let root = temp.path();
+    let choices = a_month(root);
+    let report = plan(root, &choices, true);
+    assert_eq!(
+        told(&report),
+        "If nobody answers, call the caretaker. Please answer within 1 month of the date of this request."
+    );
+    assert_eq!(report["caseLimit"]["after"], json!({"months":2}));
+    assert!(report["caseLimit"].get("seconds").is_none(), "{report}");
+    let found = cautions(&report);
+    let closes = found.iter().find(|c| c["code"] == CLOSES_CASE).unwrap();
+    assert_eq!(closes["path"], "/placements/0/limit");
+    let message = closes["message"].as_str().unwrap();
+    assert!(message.contains("within 1 month,"), "{message}");
+    save(root, &report);
+
+    // One month from 31 January ends with the last day of February.
+    let mut silent = example("late", vec![place("pending-at-limit", None)], "end-6");
+    silent["startedAt"] = json!("2027-01-31T09:00:00Z");
+    let tried = try_example(root, &silent, true);
+    assert_eq!(tried["case"]["outcome"], "end-6", "{tried}");
+    let days = tried["case"]["lastDays"].as_array().unwrap();
+    let day = days
+        .iter()
+        .find(|day| day["step"] == "wait-work-1")
+        .unwrap();
+    assert_eq!(day["lastDay"], "2027-02-28", "{tried}");
+
+    let promoted = promote(root, &examples(), true);
+    let wait = &workflow_file(&promoted)["workflow"]["bindings"]["wait-work-1"];
+    assert_eq!(wait["limit"], choices["placements"][0]["limit"]);
+    assert_eq!(wait["cutoff"], "completedAt");
+    let checked = install(root, &promoted["files"]);
+    run(checked.path(), "test", &[], true);
+    let reopened = run(checked.path(), "author", &["--draft"], true);
+    let mut expected = choices;
+    expected["examples"] = json!(examples());
+    assert_eq!(reopened["choices"], expected);
+}
+
+#[test]
+fn a_question_that_keeps_waiting_needs_a_case_limit_in_seconds() {
+    let temp = installed();
+    let root = temp.path();
+    let dated = a_month(root);
+    let mut whole = patient(10);
+    whole.as_object_mut().unwrap().remove("limitSeconds");
+    whole["limit"] = dated["limit"].clone();
+    let mut own = patient(10);
+    own["placements"][0]["limit"] = dated["placements"][0]["limit"].clone();
+    for (choices, path, says) in [
+        (whole, "/placements/0/whenLate", "limitSeconds"),
+        (own, "/placements/0/limit", "no time limit of its own"),
+    ] {
+        let report = plan(root, &choices, false);
+        let finding = &report["diagnostics"][0];
+        assert_eq!(finding["path"], path, "{report}");
+        assert!(words(finding).contains(says), "{report}");
+        assert!(words(finding).contains("close the case"), "{report}");
+    }
+}
+
 // Test 40: the answer and the reason after each answer, and after a join.
 #[test]
 fn a_later_step_gets_what_the_office_said_whatever_it_answered() {

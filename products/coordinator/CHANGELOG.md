@@ -28,7 +28,9 @@
 - `whenLate` on such a step says what happens when the office is late.
   `keep-waiting` leaves the step open until the case ends and can `tell` one
   office. `close-case` ends the case. When there is a time, the task says how
-  long the office has.
+  long the office has. `close-case` also takes a calendar `limit` in place of
+  `waitSeconds`. `keep-waiting` needs a whole procedure with `limitSeconds`, and
+  is refused in one with a calendar limit.
 - `author` adds three warnings: `procedure.late.nobody-told`,
   `procedure.late.closes-case` and `procedure.ending.not-checked`. They appear
   only for questions that the owner wrote. For the questions and decisions of

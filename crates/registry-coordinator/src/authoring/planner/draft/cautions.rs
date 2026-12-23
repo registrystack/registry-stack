@@ -508,8 +508,13 @@ fn late(choices: &Choices, offers: &Offers) -> Vec<Diagnostic> {
             continue;
         }
         let own = placement.ask.is_some();
-        let Some(wait) = placement.wait_seconds.as_ref().filter(|_| own) else {
+        let Some(wait) = placement.wait().filter(|_| own) else {
             continue;
+        };
+        let member = if wait.is_calendar() {
+            "limit"
+        } else {
+            "waitSeconds"
         };
         let leaves = |from: &str, exit: &str| from == id && exit == PENDING_EXIT;
         let joined = choices.joins.iter().find(|j| leaves(&j.from, &j.exit));
@@ -520,10 +525,10 @@ fn late(choices: &Choices, offers: &Offers) -> Vec<Diagnostic> {
         if let Some(ending) = ending {
             found.push(warning(
                 "procedure.late.closes-case",
-                &format!("/placements/{index}/waitSeconds"),
+                &format!("/placements/{index}/{member}"),
                 format!(
                     "If {who} gets no answer within {}, the case ends at {}. {}",
-                    lines::elapsed(wait.get()),
+                    lines::elapsed(wait),
                     ending.id,
                     lines::CASE_CLOSED
                 ),
