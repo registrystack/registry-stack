@@ -10,6 +10,8 @@
   compared is the warning `rstack.service.action-contracts-not-compared`, which
   `--deny-warnings` refuses. The JSON reports list the equal contracts under
   `actionContracts`.
+- `registry-compact` names the first file that differs when a package does not
+  match the project in `service.yaml`, and the workflow for Coordinator.
 
 ## 0.61.0
 
