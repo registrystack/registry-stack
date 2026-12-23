@@ -651,7 +651,7 @@ impl Harness {
             Method::POST,
             &format!("/v1/records/{entity_route}/ingestion-runs?accessProfile={profile_id}"),
             json!({
-                "operation": "create",
+                "operation": plan.items[0]["operation"],
                 "profileId": profile_id,
                 "packageRevision": package_digest,
                 "schemaFingerprint": self.identity.schema_fingerprint,
@@ -1067,13 +1067,18 @@ impl Plan {
 }
 
 fn plan(label_prefix: &str, count: usize) -> Plan {
-    let items: Vec<Value> = (0..count)
-        .map(|index| {
-            json!({"operation":"create","data":{
-                "jurisdiction":"zone-a","label":format!("{label_prefix}-{index}")
-            }})
-        })
-        .collect();
+    plan_items(
+        (0..count)
+            .map(|index| {
+                json!({"operation":"create","data":{
+                    "jurisdiction":"zone-a","label":format!("{label_prefix}-{index}")
+                }})
+            })
+            .collect(),
+    )
+}
+
+fn plan_items(items: Vec<Value>) -> Plan {
     let lines: Vec<Vec<u8>> = items
         .iter()
         .map(|item| {
@@ -2006,6 +2011,171 @@ async fn an_import_spans_an_activation_that_changes_none_of_its_rules() {
     harness.database.cleanup().await;
 }
 
+/// Each patch names the state of its Record by an `ETag` of the activation
+/// that answered it, so no later chunk of a patch run could write after another
+/// activation. Every activation blocks an open one and says so, also when it
+/// changes no rule or activates the same package again. A create run beside it
+/// continues.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn every_activation_blocks_an_open_patch_run() {
+    let mut source: Value = serde_json::from_str(FIXTURE).expect("fixture JSON parses");
+    source["package"] = json!({"sourceRevision":"import-authority-fixture"});
+    source["accessProfiles"]["corrector"] = json!({
+        "principalClaim":"registry_principal","requiredScopes":["records:write"],
+        "permissions":{"records":[{
+            "recordType":"ledger","operations":["create","get","patch","batch"],
+            "readableFields":["jurisdiction","label"],"writableFields":["jurisdiction","label"],
+            "rowBoundaries":[{"field":"jurisdiction","claim":"jurisdiction","operator":"equals"}]
+        }]}
+    });
+    let initial = activation_package(&source, None).await;
+    source["recordTypes"]["ledger"]["label"] = json!("Ledger entry");
+    let successor = activation_package(
+        &source,
+        Some((initial.registry(), initial.package_digest())),
+    )
+    .await;
+    let harness = Harness::activated(&initial).await;
+
+    let seed = plan("seed", 6);
+    let seeded = harness
+        .created_run_for_active_package("ledgers", "corrector", &seed)
+        .await;
+    let mut patches = Vec::new();
+    for index in 0..2 {
+        let response = harness
+            .submit("ledgers", "corrector", &seeded, &seed, index)
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        for result in body_json(response).await["receipt"]["batch"]["results"]
+            .as_array()
+            .expect("the receipt names each Record")
+        {
+            patches.push(json!({
+                "operation":"patch",
+                "recordId":result["record"]["recordId"],
+                "ifMatch":result["etag"],
+                "patch":[{"op":"replace","path":"/data/label","value":"corrected"}],
+            }));
+        }
+    }
+    let corrections = plan_items(patches);
+    let correcting = harness
+        .created_run_for_active_package("ledgers", "corrector", &corrections)
+        .await;
+    let response = harness
+        .submit("ledgers", "corrector", &correcting, &corrections, 0)
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let more = plan("more", 6);
+    let creating = harness
+        .created_run_for_active_package("ledgers", "corrector", &more)
+        .await;
+    let response = harness
+        .submit("ledgers", "corrector", &creating, &more, 0)
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let request = |plan| {
+        activation_request(
+            &harness.database,
+            &successor,
+            ApplyPrecondition::Successor {
+                current: &harness.identity,
+            },
+            plan,
+        )
+    };
+    let planned = plan_verified_package(request(true))
+        .await
+        .expect("the successor plans");
+    assert_eq!(
+        (
+            planned.open_import_runs.continues,
+            planned.open_import_runs.blocked
+        ),
+        (1, 1)
+    );
+    let refused = apply_verified_package(request(false).with_accepted_blocks(0)).await;
+    assert!(
+        matches!(&refused, Err(MigrationError::OpenWorkBlocked(refused)) if refused.blocked() == 1),
+        "{refused:?}"
+    );
+
+    let harness = harness.apply(&successor).await;
+    let blocked = |items| {
+        (
+            "blocked".to_owned(),
+            Some("active_package_changed".to_owned()),
+            items,
+        )
+    };
+    assert_eq!(harness.run_state(&correcting).await, blocked(3));
+    let response = harness
+        .submit("ledgers", "corrector", &correcting, &corrections, 1)
+        .await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(body_json(response).await["code"], "ingestion.run-blocked");
+    let response = harness
+        .submit("ledgers", "corrector", &creating, &more, 1)
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let activated = harness
+        .database
+        .activation_audit_entries()
+        .into_iter()
+        .rfind(|entry| {
+            entry["schema"] == registry_breg::migration::ACTIVATION_AUDIT_SCHEMA
+                && entry["phase"] == "response"
+        })
+        .expect("the activation is answered");
+    assert_eq!(
+        activated["record"]["blockedOpenWork"],
+        json!({"proposals": {}, "importRuns": 1})
+    );
+
+    // The same package again, as a role change activates it.
+    let again = harness
+        .created_run_for_active_package("ledgers", "corrector", &corrections)
+        .await;
+    let creating = harness
+        .created_run_for_active_package("ledgers", "corrector", &plan("later", 3))
+        .await;
+    harness
+        .database
+        .admin
+        .batch_execute(&format!(
+            "REVOKE SELECT ON registry_internal.registry_ingestion_runs FROM \"{}\"",
+            harness.database.runtime_role.as_str()
+        ))
+        .await
+        .expect("the runtime role loses a grant the role change restores");
+    let role_change = || {
+        activation_request(
+            &harness.database,
+            &successor,
+            ApplyPrecondition::RoleChange {
+                current: &harness.identity,
+            },
+            false,
+        )
+    };
+    let refused = apply_verified_package(role_change().with_accepted_blocks(0)).await;
+    assert!(
+        matches!(&refused, Err(MigrationError::OpenWorkBlocked(refused)) if refused.blocked() == 1),
+        "{refused:?}"
+    );
+    apply_verified_package(role_change().with_accepted_blocks(1))
+        .await
+        .expect("the accepted count applies");
+    assert_eq!(harness.run_state(&again).await, blocked(0));
+    assert_eq!(
+        harness.run_state(&creating).await,
+        ("open".to_owned(), None, 0)
+    );
+    harness.database.cleanup().await;
+}
+
 /// An activation that changes a rule of the import ends it with a reason: the
 /// authority is superseded, the run is blocked, both in the activation and in
 /// its audit, and only a newly opened authority admits more work.
@@ -2048,6 +2218,7 @@ async fn an_activation_that_changes_an_import_rule_blocks_the_run() {
         Err(MigrationError::OpenWorkBlocked(OpenWorkBlocked {
             accepted: 0,
             proposals: BTreeMap::new(),
+            proposals_that_may_be_blocked: 0,
             import_runs: 1,
         }))
     );

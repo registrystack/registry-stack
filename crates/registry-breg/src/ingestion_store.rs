@@ -897,6 +897,10 @@ pub(crate) async fn record_attempt(
 /// because it changes a rule of the run's Record type or access profile, or
 /// removes one of them. A run from an earlier release names no contract and
 /// continues only under the package it was planned against.
+///
+/// Every activation blocks a patch run, also one of the same package. Its
+/// remaining items name Records by an `ETag` of the activation that answered
+/// it, and the run's input digest fixes them, so none could commit again.
 pub(crate) async fn changed_run_ids(
     client: &impl GenericClient,
     registry: &CompiledRegistry,
@@ -906,10 +910,10 @@ pub(crate) async fn changed_run_ids(
         .query(
             // A plan reads the table as an earlier release may have left it,
             // before this release added the column.
-            "SELECT run_id, entity_id, profile_id,
+            "SELECT run_id, entity_id, profile_id, operation,
                     to_jsonb(run) ->> 'contract_reference' AS contract_reference
                FROM registry_internal.registry_ingestion_runs AS run
-              WHERE status = 'open' AND package_revision <> $1
+              WHERE status = 'open' AND (package_revision <> $1 OR operation = 'patch')
               ORDER BY run_id",
             &[&package_digest],
         )
@@ -918,6 +922,10 @@ pub(crate) async fn changed_run_ids(
     let mut contracts = BTreeMap::new();
     let mut changed = Vec::new();
     for row in &rows {
+        if row.get::<_, &str>("operation") == "patch" {
+            changed.push(row.get("run_id"));
+            continue;
+        }
         let run_contract: Option<String> = row.get("contract_reference");
         let key: (String, String) = (row.get("entity_id"), row.get("profile_id"));
         let current = contracts
