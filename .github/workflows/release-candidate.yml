@@ -647,6 +647,12 @@ jobs:
             test "$("dist/bin/registry-compact-${{ needs.validate.outputs.tag }}-linux-amd64" --version)" = \
               "registry-compact ${{ needs.validate.outputs.version }}"
           fi
+          compact_image_in_release="$(python3 release/scripts/release_roster.py \
+            compact-image-in-release "${{ needs.validate.outputs.version }}")"
+          if [[ "${compact_image_in_release}" == true ]]; then
+            test "$(dist/image-bin/registry-compact --version)" = \
+              "registry-compact ${{ needs.validate.outputs.version }}"
+          fi
           oid4vci_image_in_release="$(python3 release/scripts/release_roster.py \
             evidence-oid4vci-image-in-release "${{ needs.validate.outputs.version }}")"
           if [[ "${oid4vci_image_in_release}" == true ]]; then

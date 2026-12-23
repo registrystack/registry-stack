@@ -361,6 +361,7 @@ def image_names(version: str) -> list[str]:
         release_candidate._candidate_image_names(version)
         - release_candidate.SESSION_RUNTIME_IMAGE_NAMES
         - release_candidate.SERVICE_RUNTIME_IMAGE_NAMES
+        - release_candidate.COMPACT_RUNTIME_IMAGE_NAMES
         - release_candidate.EVIDENCE_OID4VP_RUNTIME_IMAGE_NAMES
         - {"functions-host"}
         - release_candidate.DOCUMENTS_RUNTIME_IMAGE_NAMES

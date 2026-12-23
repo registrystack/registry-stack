@@ -277,6 +277,14 @@ class BuildReleaseImageTest(unittest.TestCase):
         )
         self.assertIn("--platform linux/amd64 ", calls[0])
 
+    def test_compact_is_a_recognised_image(self) -> None:
+        result = self.run_script("registry-compact")
+        self.assertEqual(0, result.returncode, result.stderr)
+        calls = self.build_calls()
+        self.assertEqual(1, len(calls))
+        self.assertIn(f"--file {ROOT}/release/docker/Dockerfile.registry-compact ", calls[0])
+        self.assertIn("--platform linux/amd64 ", calls[0])
+
     def test_documents_is_a_recognised_image(self) -> None:
         result = self.run_script("documents")
         self.assertEqual(0, result.returncode, result.stderr)

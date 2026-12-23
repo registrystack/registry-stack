@@ -162,9 +162,12 @@ def rosters(
                 f"documentsctl-{tag}-linux-amd64",
             ]
         )
-    # Nightlies never carry the shared process binary.
+    # Nightlies carry neither the shared process binary nor its image.
     if nightly_tag is None and release_roster.compact_in_release(parsed):
-        common.append(f"registry-compact-{tag}-linux-amd64")
+        compact = f"registry-compact-{tag}-linux-amd64"
+        common.append(compact)
+        if release_roster.compact_image_in_release(parsed):
+            image_bins.append(("registry-compact", compact))
     core.extend(common)
     historical_images = ["evidence", "mint"]
     if release_roster.relay_in_release(parsed):

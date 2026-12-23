@@ -604,7 +604,7 @@ class ReleaseCandidateTest(TestCase):
             image["final_ref"]: image["digest"]
             for image in verify_public_release.validate_release_manifest(document, **arguments)
         }
-        for name in ("registry-session", "coordinator", "registry-service-runtime"):
+        for name in ("registry-session", "coordinator", "registry-compact", "registry-service-runtime"):
             with self.subTest(name=name):
                 self.assertEqual(IMAGE_DIGEST, refs[f"ghcr.io/registrystack/{name}:v1.2.3"])
                 missing = {
@@ -1291,7 +1291,9 @@ class ReleaseCandidateTest(TestCase):
                     if self.module.release_roster.session_image_in_release(parsed):
                         expected_images |= {"registry-session"}
                     if version == "1.0.0":
-                        expected_images.update({"functions-host", "registry-service-runtime"})
+                        expected_images.update(
+                            {"functions-host", "registry-compact", "registry-service-runtime"}
+                        )
                     if self.module.release_roster.evidence_oid4vp_in_release(parsed):
                         expected_images |= (
                             self.module.EVIDENCE_OID4VP_RUNTIME_IMAGE_NAMES
@@ -1433,7 +1435,7 @@ class ReleaseCandidateTest(TestCase):
                     expected_images = held_images | (
                         {
                             "registry-session", "evidence-oid4vp", "functions-host",
-                            "documents", "registry-service-runtime",
+                            "documents", "registry-compact", "registry-service-runtime",
                         }
                         if version == "1.0.0"
                         else set()
@@ -1798,7 +1800,9 @@ class ReleaseCandidateTest(TestCase):
                     if self.module.release_roster.session_image_in_release(parsed):
                         expected_images |= {"registry-session"}
                     if version == "1.0.0":
-                        expected_images.update({"functions-host", "registry-service-runtime"})
+                        expected_images.update(
+                            {"functions-host", "registry-compact", "registry-service-runtime"}
+                        )
                     if self.module.release_roster.evidence_oid4vp_in_release(parsed):
                         expected_images |= (
                             self.module.EVIDENCE_OID4VP_RUNTIME_IMAGE_NAMES
@@ -2186,7 +2190,7 @@ class ReleaseCandidateTest(TestCase):
         prior = self.module._candidate_image_names("0.60.99")
         self.assertNotIn(name, prior)
         images = self.module._candidate_image_names("0.61.0")
-        self.assertEqual(prior | {name}, images)
+        self.assertEqual(prior | {name, "registry-compact"}, images)
         self.assertNotIn(name, self.module.image_operator_tools("0.61.0"))
         self.assertFalse(
             any(item.startswith(name) for item in self.module._release_payload_inventory("0.61.0"))
@@ -2198,12 +2202,14 @@ class ReleaseCandidateTest(TestCase):
         }
         self.assertEqual(
             evidence,
-            self.module._security_evidence_required_files(images)
+            self.module._security_evidence_required_files(images - {"registry-compact"})
             - self.module._security_evidence_required_files(prior),
         )
         self.assertTrue(evidence.issubset(self.module.SECURITY_EVIDENCE_REQUIRED_FILES))
         with mock.patch.object(self.module.release_roster, "SERVICE_RUNTIME_IMAGE_FIRST_RELEASE", None):
-            self.assertEqual(prior, self.module._candidate_image_names("0.61.0"))
+            self.assertEqual(
+                prior | {"registry-compact"}, self.module._candidate_image_names("0.61.0")
+            )
 
     def test_service_runtime_evidence_permits_only_a_missing_baseline(self) -> None:
         name = "registry-service-runtime"
@@ -2224,19 +2230,49 @@ class ReleaseCandidateTest(TestCase):
             ):
                 self.module.check_image_onboarding(root, "0.61.0", allow_missing_baseline=True)
 
-    def test_compact_adds_one_linux_amd64_binary(self) -> None:
-        def payloads(version: str, *, nightly: bool = False) -> dict[str, str]:
+    def test_compact_adds_one_linux_amd64_binary_and_its_image(self) -> None:
+        name = "registry-compact"
+        asset = f"{name}-v0.61.0-linux-amd64"
+        images = self.module._candidate_image_names("0.61.0")
+        self.assertIn(name, images)
+        self.assertNotIn(name, self.module._candidate_image_names("0.60.99"))
+        self.assertNotIn(name, self.module.image_operator_tools("0.61.0"))
+        self.assertTrue(
+            {
+                f"image-sbom/{name}.spdx.json",
+                f"syft/{name}.syft.json",
+                f"grype/{name}.grype.json",
+            }.issubset(
+                self.module._security_evidence_required_files(images)
+                & self.module.SECURITY_EVIDENCE_REQUIRED_FILES
+            )
+        )
+
+        def payloads(version: str) -> dict[str, str]:
             return {
                 item: kind
-                for item, kind in self.module._release_payload_inventory(
-                    version, nightly=nightly
-                ).items()
-                if item.startswith("registry-compact")
+                for item, kind in self.module._release_payload_inventory(version).items()
+                if item.startswith(name)
             }
 
         self.assertEqual({}, payloads("0.60.99"))
-        self.assertEqual({}, payloads("0.61.0", nightly=True))
-        self.assertEqual({"registry-compact-v0.61.0-linux-amd64": "binary"}, payloads("0.61.0"))
+        self.assertEqual({asset: "binary"}, payloads("0.61.0"))
+        with mock.patch.object(self.module.release_roster, "COMPACT_IMAGE_FIRST_RELEASE", None):
+            self.assertEqual(images - {name}, self.module._candidate_image_names("0.61.0"))
+            self.assertEqual({asset: "binary"}, payloads("0.61.0"))
+            # Holding the image takes no baseline, package or recipe with it.
+            root = Path(__file__).resolve().parents[2]
+            self.assertEqual(
+                images - {name}, self.module.check_image_onboarding(root, "0.61.0")
+            )
+            document = self.module.rstack_components.build_component_manifest(
+                "0.61.0",
+                [
+                    {"name": item, "kind": kind, "size": 1, "sha256": "a" * 64}
+                    for item, kind in self.module._release_payload_inventory("0.61.0").items()
+                ],
+            )
+            self.assertIn("compact", document["components"])
 
     def test_functions_host_is_selected_from_v0561(self) -> None:
         for version in ("0.55.9", "0.56.0"):

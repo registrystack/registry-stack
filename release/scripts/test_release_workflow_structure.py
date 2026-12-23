@@ -457,7 +457,7 @@ class CandidateWorkflowStructureTest(unittest.TestCase):
                 self.assertEqual(
                     (module._candidate_image_names("0.37.0") - ({"relay"} if version == "1.0.0" else set()))
                     | {"registry-render", "evidence-oid4vci", "breg-mcp", "breg-review", "messaging"}
-                    | ({"coordinator", "evidence-oid4vp", "registry-session", "functions-host", "documents", "registry-service-runtime"} if version == "1.0.0" else set()),
+                    | ({"coordinator", "evidence-oid4vp", "registry-session", "functions-host", "documents", "registry-compact", "registry-service-runtime"} if version == "1.0.0" else set()),
                     module._candidate_image_names(version),
                 )
         # Coordinator joins a release only from the one release_roster names.
@@ -674,7 +674,7 @@ class CandidateWorkflowStructureTest(unittest.TestCase):
         ):
             self.assertIn(arg, verify)
 
-    def test_compact_smoke_checks_the_download(self) -> None:
+    def test_compact_smoke_checks_the_download_and_the_image_input(self) -> None:
         for filename, job in (
             ("release-rehearsal.yml", "canonical-linux"),
             ("release-candidate.yml", "build-canonical"),
@@ -686,6 +686,8 @@ class CandidateWorkflowStructureTest(unittest.TestCase):
                 )
                 binary = smoke[smoke.index("compact-in-release"):]
                 self.assertIn('"dist/bin/registry-compact-', binary)
+                image = binary[binary.index("compact-image-in-release"):]
+                self.assertIn("dist/image-bin/registry-compact --version", image)
 
     def test_assembled_messaging_smoke_marks_binaries_executable(self) -> None:
         # Downloaded artifacts lose their execute bit, so each Messaging
@@ -3387,7 +3389,7 @@ class SupportingWorkflowStructureTest(unittest.TestCase):
         cases["v0.56.2"] = list(cases["v0.56.1"])
         cases["v0.57.0"] = sorted([*cases["v0.56.1"], "documents"])
         cases["v0.60.99"] = list(cases["v0.57.0"])
-        cases["v0.61.0"] = sorted([*cases["v0.60.99"], "registry-service-runtime"])
+        cases["v0.61.0"] = sorted([*cases["v0.60.99"], "registry-compact", "registry-service-runtime"])
         cases["v1.0.0"] = list(cases["v0.61.0"])
         manifests = {}
         for tag, image_names in cases.items():
@@ -3536,7 +3538,7 @@ class SupportingWorkflowStructureTest(unittest.TestCase):
                     self.assertNotEqual(0, rejected.returncode)
 
         self.assertIn(
-            "breg|breg-mcp|breg-review|casework|coordinator|discovery|documents|evidence|evidence-oid4vci|evidence-oid4vp|functions-host|messaging|mint|registry-render|registry-service-runtime|registry-session|relay|scheduling)",
+            "breg|breg-mcp|breg-review|casework|coordinator|discovery|documents|evidence|evidence-oid4vci|evidence-oid4vp|functions-host|messaging|mint|registry-compact|registry-render|registry-service-runtime|registry-session|relay|scheduling)",
             verify,
         )
         self.assertIn("Registry Coordinator binaries join", verify)

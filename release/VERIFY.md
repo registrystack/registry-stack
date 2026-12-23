@@ -233,7 +233,9 @@ jq -e --arg tag "${tag}" '
    then ["documents"] else [] end) as $documents_image |
   (if ([$version.major, $version.minor, $version.patch] >= [0, 61, 0])
    then ["registry-service-runtime"] else [] end) as $service_runtime |
-  (($roster + $host_images + $functions_host + $oid4vp_image + $documents_image + $service_runtime - $carried) | sort) as $image_names |
+  (if ([$version.major, $version.minor, $version.patch] >= [0, 61, 0])
+   then ["registry-compact"] else [] end) as $compact |
+  (($roster + $host_images + $functions_host + $oid4vp_image + $documents_image + $service_runtime + $compact - $carried) | sort) as $image_names |
   ((.schema_version == "registry-stack.release-candidate.v2" and
     (has("distribution_components") | not)) or
    (.schema_version == "registry-stack.release-candidate.v3" and
@@ -325,7 +327,9 @@ has no separate download, and nightlies keep their existing image list.
 
 From `v0.61.0`, `COMPACT_FIRST_RELEASE` selects the Linux amd64
 `registry-compact` binary for numbered releases, which `rstack` installs as the
-`compact` component. Nightlies never carry it.
+`compact` component. `COMPACT_IMAGE_FIRST_RELEASE` selects the image
+`ghcr.io/registrystack/registry-compact`, which packages that same executable.
+Nightlies carry neither.
 
 The final release tags recorded in the manifest must resolve to the same digests
 as their candidate bindings:
@@ -333,7 +337,7 @@ as their candidate bindings:
 ```sh
 while IFS=$'\t' read -r name digest final_ref; do
   case "${name}" in
-    breg|breg-mcp|breg-review|casework|coordinator|discovery|documents|evidence|evidence-oid4vci|evidence-oid4vp|functions-host|messaging|mint|registry-render|registry-service-runtime|registry-session|relay|scheduling) ;;
+    breg|breg-mcp|breg-review|casework|coordinator|discovery|documents|evidence|evidence-oid4vci|evidence-oid4vp|functions-host|messaging|mint|registry-compact|registry-render|registry-service-runtime|registry-session|relay|scheduling) ;;
     *) echo "unexpected release image: ${name}" >&2; exit 1 ;;
   esac
   resolved_digest="$(crane digest "${final_ref}")"
@@ -377,7 +381,7 @@ reports and Grype reports for `evidence`, `mint`, and `relay`, joined by
 `breg-review`, `messaging`, `registry-render`, and `evidence-oid4vci` join from
 `v0.38.0`, and `evidence-oid4vp` and `functions-host` join from `v0.56.1`. Reports for `documents` join
 from `v0.57.0`. From `v0.61.0`, expect the SPDX, Syft and Grype reports for
-`registry-service-runtime` too. Coordinator reports join when its runtime publication is enabled in the
+`registry-service-runtime` and `registry-compact` too. Coordinator reports join when its runtime publication is enabled in the
 release roster. Mint reports are excluded from `v0.31.0` onward; `v0.19.x` and
 `v0.20.x` archives contain those reports for `relay`
 only. For a Stack release that carries a unit forward, the archive holds reports

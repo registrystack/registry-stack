@@ -442,6 +442,12 @@ jobs:
             test "$("dist/bin/registry-compact-v${REHEARSAL_VERSION}-linux-amd64" --version)" = \
               "registry-compact ${REHEARSAL_VERSION}"
           fi
+          compact_image_in_release="$(python3 release/scripts/release_roster.py \
+            compact-image-in-release "${REHEARSAL_VERSION}")"
+          if [[ "${compact_image_in_release}" == true ]]; then
+            test "$(dist/image-bin/registry-compact --version)" = \
+              "registry-compact ${REHEARSAL_VERSION}"
+          fi
           coordinator_in_release="$(python3 release/scripts/release_roster.py \
             coordinator-in-release "${REHEARSAL_VERSION}")"
           if [[ "${coordinator_in_release}" == true ]]; then
