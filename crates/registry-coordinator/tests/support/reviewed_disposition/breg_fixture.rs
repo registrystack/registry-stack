@@ -26,6 +26,7 @@ use registry_breg_client::{
 use serde_json::{json, Map, Value};
 use sha2::{Digest as _, Sha256};
 
+use crate::breg_service::drop_policy_roles;
 use crate::office_answer::{
     coordinator::NativeCoordinator, private_file, reserve_loopback_port, LocalDistrictIssuer,
     CASEWORK_PRODUCER_CLIENT, CASEWORK_PRODUCER_SUBJECT, EVENT_SIGNING_KEY,
@@ -339,6 +340,21 @@ impl DispositionBreg {
             &service.runtime_config(issuer, &bind_address.to_string(), 0, &empty_package),
         );
 
+        let admin_url = service.root.join("admin-url");
+        private_file(&admin_url, service.admin_url.as_bytes());
+        operator(
+            &bregctl,
+            &[
+                OsStr::new("provision"),
+                project.as_os_str(),
+                OsStr::new("--runtime-config"),
+                rehearsal.as_os_str(),
+                OsStr::new("--admin-url-file"),
+                admin_url.as_os_str(),
+            ],
+            &service.root.join("provision-rehearsal.log"),
+        );
+
         let receipt = service.root.join("receipt.json");
         operator(
             &bregctl,
@@ -376,6 +392,19 @@ impl DispositionBreg {
             &service.runtime_config(issuer, &bind_address.to_string(), 1, &package),
         );
 
+        operator(
+            &bregctl,
+            &[
+                OsStr::new("provision"),
+                OsStr::new("--package"),
+                package.as_os_str(),
+                OsStr::new("--runtime-config"),
+                live.as_os_str(),
+                OsStr::new("--admin-url-file"),
+                admin_url.as_os_str(),
+            ],
+            &service.root.join("provision-live.log"),
+        );
         operator(
             &bregctl,
             &[
@@ -818,6 +847,7 @@ impl Drop for DispositionBreg {
                             ))
                             .await?;
                     }
+                    admin.batch_execute(&drop_policy_roles(&roles[1])).await?;
                     for role in roles {
                         admin
                             .batch_execute(&format!("DROP ROLE IF EXISTS {role}"))
