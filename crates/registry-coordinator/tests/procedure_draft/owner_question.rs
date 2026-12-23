@@ -2,7 +2,9 @@
 //! An owner writes a question for an installed office. The installation says
 //! which offices answer questions, under which policy, and what they may see.
 use super::{
-    cautions::cautions, officer_decision::read_yaml, plan, run, save, words, workflow_file,
+    cautions::{cautions, late},
+    officer_decision::read_yaml,
+    plan, run, save, words, workflow_file,
 };
 use registry_platform_config::sha256_uri;
 use serde_json::{json, Value};
@@ -239,7 +241,8 @@ pub(super) fn journey() -> Value {
                     "facts":["event-name","place","day"],
                     "answers":[{"id":"free","label":"Yes, it is free"},
                         {"id":"taken","label":"No, it is taken"}]},
-                "office":"public-places","waitSeconds":864_000},
+                "office":"public-places","waitSeconds":864_000,
+                "whenLate":{"type":"close-case"}},
             {"id":"work-2","offer":"events.decision","from":"work-1","exit":"free",
                 "office":"permits","waitSeconds":864_000}],
         "endings":[
@@ -255,7 +258,7 @@ pub(super) fn journey() -> Value {
 }
 
 /// The place check, and then a fire safety check that sees its result.
-fn two_offices() -> Value {
+pub(super) fn two_offices() -> Value {
     let mut edit = journey();
     edit["placements"][1] = json!({"id":"work-2","label":"Check the exits","from":"work-1",
         "exit":"free","ask":{"question":"Are the exits wide enough?",
@@ -265,7 +268,7 @@ fn two_offices() -> Value {
             {"pack":"events","role":"event-application","from":"start"},
             {"pack":"@public-places","role":"answer","from":"work-1"},
             {"pack":"@public-places","role":"reason","from":"work-1"}],
-        "office":"fire-safety","waitSeconds":864_000});
+        "office":"fire-safety","waitSeconds":864_000,"whenLate":{"type":"close-case"}});
     edit["endings"] = json!([
         ending("end-1", "work-2", "wide", "Ready to decide", "other"),
         ending(
@@ -316,7 +319,7 @@ fn two_offices() -> Value {
 }
 
 /// What one office is shown and answers. The reason is optional with an answer.
-fn asked(id: &str, query: Value, result: &str, reason: Option<&str>) -> Value {
+pub(super) fn asked(id: &str, query: Value, result: &str, reason: Option<&str>) -> Value {
     let mut read = json!({"id":id,"query":query,"result":result});
     if let Some(reason) = reason {
         read["output"] = json!({"publicReason":reason});
@@ -324,17 +327,17 @@ fn asked(id: &str, query: Value, result: &str, reason: Option<&str>) -> Value {
     read
 }
 
-fn place(result: &str, reason: Option<&str>) -> Value {
+pub(super) fn place(result: &str, reason: Option<&str>) -> Value {
     let query = json!({"event-name":"Harbour concert","place":"Harbour square","day":"2027-05-08"});
     asked("work-1", query, result, reason)
 }
 
-fn decided(result: &str) -> Value {
+pub(super) fn decided(result: &str) -> Value {
     json!({"id":"work-2","result":result,
         "query":{"event":"Harbour concert","place":"Harbour square","date":"2027-05-08"}})
 }
 
-fn example(id: &str, reads: Vec<Value>, end: &str) -> Value {
+pub(super) fn example(id: &str, reads: Vec<Value>, end: &str) -> Value {
     json!({"id":id,
         "start":{"application":"application-7","version":"3","contentDigest":DIGEST,
             "event":"Harbour concert","place":"Harbour square","date":"2027-05-08"},
@@ -344,7 +347,7 @@ fn example(id: &str, reads: Vec<Value>, end: &str) -> Value {
         "reads":reads,"ending":end,"office":"permits"})
 }
 
-fn examples() -> Vec<Value> {
+pub(super) fn examples() -> Vec<Value> {
     let free = |result| vec![place("free", None), decided(result)];
     vec![
         example("permitted", free("approved"), "end-1"),
@@ -371,20 +374,27 @@ fn examples() -> Vec<Value> {
     ]
 }
 
-fn try_example(root: &Path, input: &Value, success: bool) -> Value {
+/// Both offices have a time after which the case closes, and nothing else is
+/// worth a warning.
+fn only_late(report: &Value) {
+    assert!(cautions(report).is_empty(), "{}", report["diagnostics"]);
+    assert_eq!(late(report).len(), 2, "{}", report["diagnostics"]);
+}
+
+pub(super) fn try_example(root: &Path, input: &Value, success: bool) -> Value {
     fs::write(root.join("example.json"), input.to_string()).unwrap();
     run(root, "author", &["--example"], success)
 }
 
-fn promote(root: &Path, examples: &[Value], success: bool) -> Value {
+pub(super) fn promote(root: &Path, examples: &[Value], success: bool) -> Value {
     let project = json!({"id":"event-permission","label":"Permission for an event"});
     let collection = json!({"project":project,"examples":examples});
     fs::write(root.join("examples.json"), collection.to_string()).unwrap();
-    run(root, "author", &["--promote", "--deny-warnings"], success)
+    run(root, "author", &["--promote"], success)
 }
 
 /// The checked files beside the installation they were made with.
-fn install(from: &Path, files: &Value) -> tempfile::TempDir {
+pub(super) fn install(from: &Path, files: &Value) -> tempfile::TempDir {
     let dir = installation();
     for name in [
         "dependencies.yaml",
@@ -400,7 +410,7 @@ fn install(from: &Path, files: &Value) -> tempfile::TempDir {
     dir
 }
 
-fn activity<'a>(report: &'a Value, id: &str) -> &'a Value {
+pub(super) fn activity<'a>(report: &'a Value, id: &str) -> &'a Value {
     let mut all = report["activities"].as_array().unwrap().iter();
     all.find(|activity| activity["id"] == id).unwrap()
 }
@@ -411,7 +421,7 @@ fn a_question_of_the_owner_runs_from_a_draft_to_a_reopened_version() {
     let temp = installation();
     let root = temp.path();
     let report = plan(root, &journey(), true);
-    assert!(cautions(&report).is_empty(), "{}", report["diagnostics"]);
+    only_late(&report);
     assert_eq!(report["choices"]["placements"], journey()["placements"]);
     let step = activity(&report, "work-1");
     assert_eq!(step["label"], "Check the place");
@@ -439,7 +449,7 @@ fn a_question_of_the_owner_runs_from_a_draft_to_a_reopened_version() {
             "event-name":{"type":"input","path":"/event"},
             "place":{"type":"input","path":"/place"},
             "day":{"type":"input","path":"/date"},
-            "instructions":{"type":"literal","value":"If nobody answers, call the caretaker."}
+            "instructions":{"type":"literal","value":"If nobody answers, call the caretaker. Please answer within 10 days of the date of this request."}
         })
     );
     assert_eq!(
@@ -591,7 +601,7 @@ fn a_later_office_reads_the_words_and_the_public_reason_of_an_earlier_one() {
     let temp = installation();
     let root = temp.path();
     let report = plan(root, &two_offices(), true);
-    assert!(cautions(&report).is_empty(), "{}", report["diagnostics"]);
+    only_late(&report);
     save(root, &report);
     let shown = |reason: Option<&str>| {
         let mut query = json!({"place":"Harbour square","place-answer":"Yes, it is free"});

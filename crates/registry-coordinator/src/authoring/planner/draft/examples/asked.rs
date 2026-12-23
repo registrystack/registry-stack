@@ -3,8 +3,8 @@
 //! example. The saved request supplies every value sent. Nothing here decides
 //! a route.
 use super::{
-    invalid, verify, worded, wrong, Clock, Elapsed, Placement, Prediction, Response, Values,
-    DEADLINE_RESULT, PENDING_EXIT,
+    invalid, late_ending, verify, worded, wrong, Clock, Elapsed, Placement, Prediction, Response,
+    Values, DEADLINE_RESULT, PENDING_EXIT,
 };
 use crate::{
     authoring::planner::draft::located::listed,
@@ -100,16 +100,16 @@ impl Prediction {
     /// Whether an office can give this result to such a request.
     pub(super) fn fits(&self, installed: &InstalledOffer, ask: &Ask) -> Result<()> {
         let result = self.result.as_str();
-        let decides = ask.purpose == Purpose::Approval;
+        let timed = ask.timed();
         let mut results = installed
             .exits
             .iter()
             .map(String::as_str)
             .collect::<Vec<_>>();
-        results.extend(decides.then_some(DEADLINE_RESULT));
+        results.extend(timed.then_some(DEADLINE_RESULT));
         self.one_of(&results, Some(installed))?;
         if let Some(response) = &self.response {
-            if ask.purpose == Purpose::Answer {
+            if !timed {
                 return Err(wrong(
                     "/response",
                     "The sample answer to a question arrives at once.",
@@ -130,7 +130,7 @@ impl Prediction {
                 ));
             }
         }
-        self.only(if decides {
+        self.only(if timed {
             &["response", "reminder", "lostReply"]
         } else {
             &["response", "lostReply"]
@@ -149,7 +149,7 @@ impl Prediction {
         verify(query, &given.collect::<Vec<_>>(), "/query")?;
         if ask.own.is_some() {
             // The office has to say why it could not answer. With an answer it can.
-            let settled = !matches!(result, PENDING_EXIT | CLOSED_EXIT);
+            let settled = !matches!(result, PENDING_EXIT | CLOSED_EXIT | DEADLINE_RESULT);
             let needed = result == COULD_NOT_DO || (settled && self.output.is_some());
             return self.supplies(needed.then_some(&[REASON_FIELD][..]));
         }
@@ -217,9 +217,7 @@ impl Prediction {
         }
         let (result, after) = match &self.response {
             Some(response) => (response.status.as_str(), response.after_seconds.get()),
-            None if result == PENDING_EXIT
-                || (ask.purpose == Purpose::Approval && result == DEADLINE_RESULT) =>
-            {
+            None if result == PENDING_EXIT || (ask.timed() && result == DEADLINE_RESULT) => {
                 return Ok((reply, json!({"type":"timeout"})))
             }
             None => (result, 0),
@@ -270,6 +268,7 @@ impl Prediction {
     ) -> Result<(Self, u64)> {
         let ask = installed.ask().ok_or_else(invalid)?;
         let decides = ask.purpose == Purpose::Approval;
+        let timed = ask.timed();
         let wait_id = format!("wait-{id}");
         let wait = &fixture["waits"][&wait_id];
         let reminder = fixture["expect"]["reminders"]
@@ -305,10 +304,10 @@ impl Prediction {
         let gateway = format!("result-{id}");
         let path = fixture["expect"]["path"].as_array().ok_or_else(invalid)?;
         let overtaken =
-            decides && path.get(path_idx + 2).and_then(Value::as_str) != Some(gateway.as_str());
+            timed && path.get(path_idx + 2).and_then(Value::as_str) != Some(gateway.as_str());
         let mut response = None;
         let mut decision_elapsed = elapsed;
-        if decides && wait["type"] != "timeout" {
+        if timed && wait["type"] != "timeout" {
             let recorded = answer["completedAt"]
                 .as_str()
                 .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
@@ -329,7 +328,11 @@ impl Prediction {
         let stopped = fixture["expect"]["state"] == "deadline-exceeded"
             && path_idx + 2 == path.len()
             && path.last().and_then(Value::as_str) == Some(wait_id.as_str());
-        let result = if decides && stopped {
+        // A first step that keeps waiting ends just before the case does.
+        let limit = late_ending(&id);
+        let stopped =
+            stopped || path.get(path_idx + 2).and_then(Value::as_str) == Some(limit.as_str());
+        let result = if timed && stopped {
             DEADLINE_RESULT
         } else if overtaken {
             PENDING_EXIT

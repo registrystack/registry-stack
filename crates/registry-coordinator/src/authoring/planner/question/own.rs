@@ -2,12 +2,12 @@
 //! A question that the owner of a procedure wrote. It becomes the same request
 //! as the question of an installed service. The general policy of the office
 //! has one result field, and the answers narrow it to the owner's choices.
-use super::{Answer, Ask, Office, Policy, Purpose, Source, Subject, CLOSED_EXIT};
+use super::{Answer, Ask, Office, Policy, Purpose, Source, Subject, WhenLate, CLOSED_EXIT};
 use crate::{
     authoring::{
         planner::{
-            identity::Record, valid_line, CoordinatorService, Fact, Offer, Read, Supply, Uses,
-            Work, PENDING_EXIT,
+            identity::Record, lines, valid_line, CoordinatorService, Fact, Offer, Read, Supply,
+            Uses, Work, PENDING_EXIT,
         },
         procedure::packs::{Part, QuestionOutcome, Questions, INSTRUCTIONS, MAXIMUM_INSTRUCTIONS},
         FieldName, Schema,
@@ -23,7 +23,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// The office could not answer and says why. Every question has this result.
 pub(in crate::authoring::planner) const COULD_NOT_DO: &str = QuestionOutcome::CouldNotDo.id();
-const COULD_NOT_DO_LABEL: &str = "Could not do it";
 /// The outcome of the general answer policy for each of the owner's answers.
 pub(in crate::authoring::planner) const DONE: &str = QuestionOutcome::Done.id();
 /// The result field of the general answer policy.
@@ -73,6 +72,9 @@ struct OwnAnswer {
 pub(in crate::authoring::planner) struct Own {
     text: DisplayText,
     instructions: Option<DisplayText>,
+    /// What the tool adds to the instructions about the owner's time.
+    limit_line: Option<String>,
+    when_late: Option<WhenLate>,
     show: BTreeMap<FieldName, Source>,
     reference: Source,
     subject: Subject,
@@ -152,7 +154,10 @@ impl OwnQuestion {
             return Err(refused(
                 "/answers",
                 "A question needs between one and ten answers.",
-                format!("Write the answers that the staff choose from. The result \"{COULD_NOT_DO_LABEL}\" is always there."),
+                format!(
+                    "Write the answers that the staff choose from. The result \"{}\" is always there.",
+                    lines::COULD_NOT_DO
+                ),
             ));
         }
         let mut words = BTreeSet::new();
@@ -208,13 +213,30 @@ impl OwnQuestion {
 
     /// The installed work that this question stands for. `record` names the
     /// version it is about. `shown` holds each chosen fact with its label.
+    /// `late` holds the owner's choice and the seconds after which the office
+    /// is late, if the owner set them.
     pub(in crate::authoring::planner) fn offer(
         &self,
         label: DisplayText,
         (office, questions): (&LocalId, &Questions),
         (about, record): (Fact, Record),
         shown: Vec<(LocalId, DisplayText, (String, LocalId), FieldName)>,
+        late: (Option<WhenLate>, Option<u32>),
     ) -> Result<Offer> {
+        let (when_late, seconds) = late;
+        let limit_line = seconds.map(lines::answer_within);
+        if let (Some(text), Some(line)) = (&self.instructions, &limit_line) {
+            // The owner's text is never cut, and a space stands between them.
+            let needs = line.chars().count() + 1;
+            let extra = (text.chars().count() + needs).saturating_sub(MAXIMUM_INSTRUCTIONS);
+            if extra > 0 {
+                return Err(refused(
+                    "/instructions",
+                    format!("The instructions have {extra} characters too many. The system adds the sentence \"{line}\", which needs room for {needs} characters."),
+                    format!("Use at most {} characters.", MAXIMUM_INSTRUCTIONS - needs),
+                ));
+            }
+        }
         let mut slots = BTreeMap::<(String, LocalId), LocalId>::new();
         let mut slot = |pack: &str, role: &LocalId| -> Result<LocalId> {
             let next = LocalId::new(format!("input-{}", slots.len() + 1))
@@ -246,6 +268,8 @@ impl OwnQuestion {
         let own = Own {
             text: self.question.clone(),
             instructions: self.instructions.clone(),
+            limit_line,
+            when_late,
             show,
             reference: of_record(record.reference),
             subject: Subject {
@@ -265,7 +289,7 @@ impl OwnQuestion {
                 })
                 .collect(),
             could_not_do: Answer {
-                label: DisplayText::new(COULD_NOT_DO_LABEL).expect("a fixed text"),
+                label: DisplayText::new(lines::COULD_NOT_DO).expect("a fixed text"),
             },
             produces: [part(Part::Answer), part(Part::Reason)],
             packs: slots
@@ -314,10 +338,13 @@ impl Own {
         }
     }
 
-    /// Every result of the step, the owner's answers first.
+    /// Every result of the step, the owner's answers first. A step that keeps
+    /// waiting never ends without one of the office.
     pub(in crate::authoring::planner) fn exits(&self) -> Vec<String> {
+        let waits = self.when_late.as_ref().is_some_and(WhenLate::keeps_waiting);
         self.answers()
-            .chain([COULD_NOT_DO, CLOSED_EXIT, PENDING_EXIT])
+            .chain([COULD_NOT_DO, CLOSED_EXIT])
+            .chain((!waits).then_some(PENDING_EXIT))
             .map(str::to_owned)
             .collect()
     }
@@ -381,22 +408,33 @@ impl Own {
         Some(title.as_str())
     }
 
-    /// The display values that no fact supplies.
-    pub(in crate::authoring::planner) fn instructions(&self) -> Option<(&'static str, &str)> {
-        let text = self.instructions.as_ref()?;
-        Some((INSTRUCTIONS, text.as_str()))
+    /// The display value that no fact supplies: the owner's instructions and
+    /// after them the sentence about the time.
+    pub(in crate::authoring::planner) fn instructions(&self) -> Option<(&'static str, String)> {
+        let text = self.instructions.as_ref().map(|text| text.as_str());
+        let parts = text.into_iter().chain(self.limit_line.as_deref());
+        let parts = parts.collect::<Vec<_>>();
+        (!parts.is_empty()).then(|| (INSTRUCTIONS, parts.join(" ")))
+    }
+
+    /// The owner's choice for a late step, with what it does.
+    pub(in crate::authoring::planner) fn late(&self) -> Option<serde_json::Value> {
+        self.when_late.as_ref().map(WhenLate::describe)
     }
 
     /// Add what an owner's question has beyond that of a service. A public
     /// reason is optional with an answer, and always there without one.
     pub(super) fn describe(&self, entry: &mut serde_json::Value) {
-        entry["couldNotDo"] = json!({"exit":COULD_NOT_DO,"label":COULD_NOT_DO_LABEL});
+        entry["couldNotDo"] = json!({"exit":COULD_NOT_DO,"label":lines::COULD_NOT_DO});
         let supplies = self.supplies().into_iter();
         entry["supplies"] = supplies
             .map(|output| json!({"role":output.produces,"exits":output.on_exits}))
             .collect();
         if let Some(text) = &self.instructions {
             entry["instructions"] = json!(text);
+        }
+        if let Some(line) = &self.limit_line {
+            entry["limitLine"] = json!(line);
         }
     }
 

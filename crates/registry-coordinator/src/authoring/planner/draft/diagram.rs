@@ -2,11 +2,12 @@
 //! Initial layout for the first route into each step. Joins cross between rows. Missing destinations have no edge.
 //! Every provider result is exclusive, including on an unfinished branch.
 use super::{
-    corrections::Correction, escaped, joins::Join, refusal, Choices, Offers, Placement,
+    corrections::Correction, escaped, examples, joins::Join, refusal, Choices, Offers, Placement,
     CORRECTION_OVERDUE_EXIT, PENDING_EXIT,
 };
 use crate::{
     authoring::planner::{
+        lines,
         question::{Purpose, CHANGES_REQUESTED_EXIT},
         service_function::REFUSED_EXIT,
         valid_line,
@@ -42,15 +43,16 @@ fn duration(seconds: u32) -> String {
 }
 
 impl Diagram {
-    fn wait(&mut self, id: &str, completion: &str, label: &str, (x, y): Point, limit: TimeLimit) {
+    // A step that keeps waiting has no timer until the case has a limit.
+    fn wait(
+        &mut self,
+        id: &str,
+        completion: &str,
+        label: &str,
+        (x, y): Point,
+        limit: Option<TimeLimit>,
+    ) {
         let wait = format!("wait-{id}");
-        let timer = match limit {
-            TimeLimit::Seconds(seconds) => {
-                format!("<timeDuration>{}</timeDuration>", duration(seconds))
-            }
-            // The binding holds the length, so the drawing cannot show another.
-            TimeLimit::Calendar(_) => "<timeDate>limit</timeDate>".to_owned(),
-        };
         writeln!(self.messages, r#"  <message id="{id}.{completion}"/>"#).unwrap();
         writeln!(self.body, r#"    <subProcess id="{wait}" name="{label}">
       <startEvent id="listen-{id}"/>
@@ -58,12 +60,25 @@ impl Diagram {
       <endEvent id="received-{id}"/>
       <sequenceFlow id="catch-{id}" sourceRef="listen-{id}" targetRef="observe-{id}"/>
       <sequenceFlow id="resume-{id}" sourceRef="observe-{id}" targetRef="received-{id}"/>
-    </subProcess>
-    <boundaryEvent id="limit-{id}" attachedToRef="{wait}" cancelActivity="true">
-      <timerEventDefinition>{timer}</timerEventDefinition>
-    </boundaryEvent>"#).unwrap();
+    </subProcess>"#).unwrap();
         self.shape(&wait, (x + 210, y - 40), (140, 80));
-        self.shape(&format!("limit-{id}"), (x + 262, y + 22), (36, 36));
+        if let Some(limit) = limit {
+            let timer = match limit {
+                TimeLimit::Seconds(seconds) => {
+                    format!("<timeDuration>{}</timeDuration>", duration(seconds))
+                }
+                // The binding holds the length, so the drawing cannot show another.
+                TimeLimit::Calendar(_) => "<timeDate>limit</timeDate>".to_owned(),
+            };
+            writeln!(
+                self.body,
+                r#"    <boundaryEvent id="limit-{id}" attachedToRef="{wait}" cancelActivity="true">
+      <timerEventDefinition>{timer}</timerEventDefinition>
+    </boundaryEvent>"#
+            )
+            .unwrap();
+            self.shape(&format!("limit-{id}"), (x + 262, y + 22), (36, 36));
+        }
         self.flow(id, &wait, None, (x + 160, y), (x + 210, y));
         self.flow(
             &wait,
@@ -71,6 +86,21 @@ impl Diagram {
             None,
             (x + 350, y),
             (x + 400, y),
+        );
+    }
+
+    // The engine ends every wait with a timer. The end of a step that keeps
+    // waiting stands just below it and belongs to the limit of the case.
+    fn late(&mut self, id: &str, label: &str, (x, y): Point) {
+        let end = examples::late_ending(id);
+        writeln!(self.body, r#"    <endEvent id="{end}" name="{label}"/>"#).unwrap();
+        self.shape(&end, (x + 262, y + 76), (36, 36));
+        self.flow(
+            &format!("limit-{id}"),
+            &end,
+            None,
+            (x + 280, y + 58),
+            (x + 280, y + 76),
         );
     }
 
@@ -292,7 +322,7 @@ impl Leaves {
             Self::TaskWithRefusal
         } else if !installed.chooses() {
             Self::Task
-        } else if placement.wait().is_some() {
+        } else if placement.waits() {
             Self::TimedChoice
         } else {
             Self::Choice
@@ -458,7 +488,7 @@ pub(super) fn labels(choices: &Choices, offers: &Offers) -> BTreeMap<String, Str
         let unknown = format!("Activity {}", index + 1);
         let service = offer.map_or(unknown.as_str(), |offer| offer.work.label.as_str());
         assign(placement.id.clone(), service, placement.label.as_ref());
-        if placement.wait().is_some() {
+        if placement.waits() {
             let ask = offer.and_then(|offer| offer.ask());
             let label = match ask.map(|ask| ask.purpose) {
                 Some(Purpose::Answer) => "Wait for the answer",
@@ -467,9 +497,17 @@ pub(super) fn labels(choices: &Choices, offers: &Offers) -> BTreeMap<String, Str
             };
             assign(format!("wait-{}", placement.id), label, None);
             if placement.reminder_after_seconds.is_some() {
+                let label = if placement.keeps_waiting() {
+                    lines::TELL
+                } else {
+                    "Remind the office to check pending decisions"
+                };
+                assign(format!("notify-{}", placement.id), label, None);
+            }
+            if placement.keeps_waiting() {
                 assign(
-                    format!("notify-{}", placement.id),
-                    "Remind the office to check pending decisions",
+                    examples::late_ending(&placement.id),
+                    lines::CASE_LIMIT,
                     None,
                 );
             }
@@ -540,16 +578,18 @@ pub(super) fn draw(
             continue;
         }
         writeln!(diagram.body, r#"    <exclusiveGateway id="{gateway}"/>"#).unwrap();
-        let offset = if let (Some(limit), Some(completion)) =
-            (p.wait(), offers[&p.offer].completion())
-        {
+        let offset = if let (true, Some(completion)) = (p.waits(), offers[&p.offer].completion()) {
+            let timer = p.timer(choices.time_limit());
             diagram.wait(
                 id,
                 completion,
                 &escaped(&labels[&format!("wait-{id}")]),
                 (x, y),
-                limit,
+                timer,
             );
+            if p.keeps_waiting() && timer.is_some() {
+                diagram.late(id, &escaped(&labels[&examples::late_ending(id)]), (x, y));
+            }
             if let Some(after) = &p.reminder_after_seconds {
                 diagram.reminder(
                     id,

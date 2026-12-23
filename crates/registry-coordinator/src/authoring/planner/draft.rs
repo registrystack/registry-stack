@@ -18,8 +18,9 @@ pub(super) mod share;
 pub(super) mod titles;
 use super::super::procedure::{seconds, Timeout};
 use super::{
+    lines,
     packs::{Installation, Release},
-    question::{OwnQuestion, Purpose, CHANGES_REQUESTED_EXIT},
+    question::{Own, OwnQuestion, Purpose, WhenLate, CHANGES_REQUESTED_EXIT},
     record_read::NEXT_EXIT,
     suppliers::Facts,
     valid_line, Fact, InstalledOffer, Mode, Start, PENDING_EXIT,
@@ -246,12 +247,16 @@ struct Placement {
     /// The office chosen for a question or a decision.
     #[serde(skip_serializing_if = "Option::is_none")]
     office: Option<LocalId>,
+    /// What happens when an owner's question gets no answer in time.
+    #[serde(rename = "whenLate", skip_serializing_if = "Option::is_none")]
+    when_late: Option<WhenLate>,
     #[serde(rename = "waitSeconds", skip_serializing_if = "Option::is_none")]
     wait_seconds: Option<Timeout>,
     /// The time for an answer or a decision in calendar dates, instead of seconds.
     #[serde(skip_serializing_if = "Option::is_none")]
     limit: Option<WaitLimit>,
-    /// Elapsed time from entering this decision wait. The notice comes from its office.
+    /// Elapsed time from entering this wait. The notice of a decision goes to
+    /// its own office, and that of an owner's question to the office in tell.
     #[serde(
         rename = "reminderAfterSeconds",
         skip_serializing_if = "Option::is_none"
@@ -294,6 +299,104 @@ impl Placement {
             self.wait_seconds.as_ref(),
             self.limit.map(|limit| limit.after),
         )
+    }
+
+    /// Whether the owner keeps the step open until the limit of the case.
+    fn keeps_waiting(&self) -> bool {
+        self.when_late.as_ref().is_some_and(WhenLate::keeps_waiting)
+    }
+
+    /// Whether the drawing has a wait of its own for this step.
+    fn waits(&self) -> bool {
+        self.wait().is_some() || self.keeps_waiting()
+    }
+
+    /// The timer of the wait. The engine needs one that is shorter than the
+    /// limit of the case. A step that keeps waiting gets the longest possible.
+    fn timer(&self, limit: Option<TimeLimit>) -> Option<TimeLimit> {
+        if !self.keeps_waiting() {
+            return self.wait();
+        }
+        match limit? {
+            TimeLimit::Seconds(limit) => Some(TimeLimit::Seconds(limit.saturating_sub(1).max(1))),
+            TimeLimit::Calendar(_) => None,
+        }
+    }
+
+    /// The office that gets the notice of this step.
+    fn told(&self) -> Option<&LocalId> {
+        match &self.when_late {
+            Some(late) => late.tell(),
+            None => self.office.as_ref(),
+        }
+    }
+
+    /// The seconds after which the office is late, once the owner chose what
+    /// happens then.
+    fn late_after(&self) -> Option<u32> {
+        let after = match self.when_late.as_ref()? {
+            WhenLate::KeepWaiting { .. } => &self.reminder_after_seconds,
+            WhenLate::CloseCase {} => &self.wait_seconds,
+        };
+        after.as_ref().map(|seconds| seconds.get())
+    }
+
+    /// Refuse a time or an office that does not go with the owner's choice.
+    fn check_late(&self, place: &str, who: &str, installation: &Installation) -> Result<()> {
+        let refused = |member: &str, message: String, action: &str| {
+            Err(misplaced(format!("{place}/{member}"), message, action))
+        };
+        if self.ask.is_none() {
+            return match &self.when_late {
+                None => Ok(()),
+                Some(_) => refused(
+                    "whenLate",
+                    format!("{who} is not a question of your own."),
+                    "Remove whenLate (what happens when this step is late). The work of a service has waitSeconds (a time limit).",
+                ),
+            };
+        }
+        if self.keeps_waiting() && self.wait_seconds.is_some() {
+            return refused(
+                "waitSeconds",
+                format!("{who} keeps waiting until the case ends, so it has no time limit of its own."),
+                "Remove waitSeconds (the time limit of this step), or choose close-case (close the case) in whenLate (what happens when this step is late).",
+            );
+        }
+        match (&self.reminder_after_seconds, self.when_late.as_ref().and_then(WhenLate::tell)) {
+            (Some(_), None) => refused(
+                "reminderAfterSeconds",
+                format!("The notice about {who} goes to no office."),
+                "Choose keep-waiting (keep the case open) in whenLate (what happens when this step is late) and name an office in tell (the office that gets the notice), or remove reminderAfterSeconds (the time until the notice).",
+            ),
+            (None, Some(_)) => refused(
+                "whenLate/tell",
+                format!("Nothing says when this office is told that {who} is late."),
+                "Set reminderAfterSeconds (the time until the notice), or remove tell (the office that gets the notice).",
+            ),
+            (Some(_), Some(office))
+                if installation
+                    .work_lists
+                    .get(office)
+                    .is_none_or(|list| list.reminder.is_none()) =>
+            {
+                let prepared = installation.work_lists.iter();
+                let prepared = prepared.filter(|(_, list)| list.reminder.is_some());
+                let prepared =
+                    listed(prepared.map(|(id, _)| located::office(id, &installation.work_lists)));
+                let action = if prepared.is_empty() {
+                    "Ask the person who runs the installation to prepare a reminder for an office in dependencies.yaml.".to_owned()
+                } else {
+                    format!("Choose one of {prepared}.")
+                };
+                refused(
+                    "whenLate/tell",
+                    format!("The office that should be told about {who} has no prepared notice."),
+                    &action,
+                )
+            }
+            _ => Ok(()),
+        }
     }
 }
 
@@ -421,6 +524,8 @@ fn decode_choices(doc: &Document, diagram: &str) -> Result<Choices> {
             copied_from: Option<Origin>,
             provider: Option<String>,
             office: Option<LocalId>,
+            #[serde(rename = "whenLate")]
+            when_late: Option<WhenLate>,
             #[serde(rename = "ifUnchanged")]
             _if_unchanged: Option<LocalId>,
             #[serde(rename = "input")]
@@ -584,6 +689,7 @@ fn decode_choices(doc: &Document, diagram: &str) -> Result<Choices> {
             || id.starts_with("pending-")
             || id.starts_with("notify-")
             || id.starts_with("notified-")
+            || id.starts_with("late-")
             || edge.parent().is_some_and(|n| n.has_tag_name("subProcess"))
         {
             // Internal edges of one activity are verified by the canonical
@@ -633,6 +739,7 @@ fn decode_choices(doc: &Document, diagram: &str) -> Result<Choices> {
                 copied_from,
                 provider,
                 office,
+                when_late,
                 sources,
                 rule,
                 limit,
@@ -643,6 +750,12 @@ fn decode_choices(doc: &Document, diagram: &str) -> Result<Choices> {
                 } else {
                     return Err(refusal("The timer of a wait and its limit in the bindings do not match. Restore the diagram, and change the limit in choices.json."));
                 },
+                // The timer of a step that keeps waiting follows from the limit
+                // of the case and is not a choice.
+                wait_seconds: waits
+                    .remove(id)
+                    .filter(|_| !when_late.as_ref().is_some_and(WhenLate::keeps_waiting)),
+                when_late,
                 label: None,
                 copied_from,
                 provider,
@@ -654,7 +767,6 @@ fn decode_choices(doc: &Document, diagram: &str) -> Result<Choices> {
                 ask: ask.map(|question| *question),
                 from: from.to_owned(),
                 exit: exit.to_owned(),
-                wait_seconds: waits.remove(id),
                 reminder_after_seconds: reminders.remove(id),
                 correction_wait_seconds: corrections.remove(id),
             }),
@@ -1060,6 +1172,7 @@ fn calculate(
             copied_from,
             provider,
             office,
+            when_late,
             wait_seconds,
             limit,
             reminder_after_seconds,
@@ -1116,7 +1229,8 @@ fn calculate(
                 "Remove limit (the time in days, months or years). Set it for the whole procedure, or on a question or a decision for an office. A report check takes waitSeconds (a time in seconds).",
             ));
         }
-        if let Some(after) = reminder_after_seconds {
+        placement.check_late(&place, &who, installation)?;
+        if let (Some(after), None) = (reminder_after_seconds, question) {
             if !installed
                 .ask()
                 .is_some_and(|ask| ask.purpose == Purpose::Approval)
@@ -1225,6 +1339,9 @@ fn calculate(
                 return Err(misplaced(format!("{place}/office"), message, action));
             }
             workflow["bindings"][id]["office"] = json!(office);
+        }
+        if let Some(late) = when_late {
+            workflow["bindings"][id]["whenLate"] = json!(late);
         }
         let selected = if let Some(other) = provider {
             let proposed = offers.get(other)
@@ -2276,9 +2393,13 @@ pub(super) fn render(
                     installed
                         .ask()
                         .map(|_| {
-                            let mut wait = json!({"minimumSeconds":1,"pendingExit":PENDING_EXIT});
-                            if installation.timezone.is_some() {
-                                wait["calendar"] = json!({"anchor":WaitAnchorType::WaitOpened});
+                            let mut wait = json!({"minimumSeconds":1});
+                            // Only a step that can end by itself has a limit.
+                            if installed.exits.iter().any(|exit| exit == PENDING_EXIT) {
+                                wait["pendingExit"] = json!(PENDING_EXIT);
+                                if installation.timezone.is_some() {
+                                    wait["calendar"] = json!({"anchor":WaitAnchorType::WaitOpened});
+                                }
                             }
                             wait
                         })
@@ -2333,6 +2454,9 @@ pub(super) fn render(
                     }
                 }
             }
+            if let Some(late) = installed.work.own.as_ref().and_then(Own::late) {
+                entry["whenLate"] = late;
+            }
             if let Some(table) = &installed.work.classification {
                 entry["classification"] = json!(table);
                 entry["release"] = installed.release();
@@ -2359,6 +2483,9 @@ pub(super) fn render(
         report["calendarLimits"] = json!({"timezone":timezone,
             "anchor":RunAnchorType::CaseStarted,
             "units":CalendarAmount::ranges()});
+    }
+    if let Some(limit) = &choices.limit_seconds {
+        report["caseLimit"] = json!({"seconds":limit,"text":lines::CASE_LIMIT_CLOSES});
     }
     if !choices.endings.is_empty() {
         let words = Meaning::ALL.map(|m| json!({"id":m,"label":m.words()}));

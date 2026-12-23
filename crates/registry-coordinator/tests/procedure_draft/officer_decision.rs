@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! An office decides on the exact submitted version under a reviewed approval
 //! policy. The recorded status, never an outcome's name, selects the route.
-use super::{plan, run, save, workflow_file};
+use super::{cautions::cautions, plan, run, save, workflow_file};
 use registry_platform_config::sha256_uri;
 use registry_platform_yaml::Reader;
 use serde_json::{json, Value};
@@ -115,7 +115,11 @@ pub(super) fn promote(root: &Path, examples: &[Value], success: bool) -> Value {
             .to_string(),
     )
     .unwrap();
-    run(root, "author", &["--promote", "--deny-warnings"], success)
+    let report = run(root, "author", &["--promote"], success);
+    if success {
+        assert!(cautions(&report).is_empty(), "{}", report["diagnostics"]);
+    }
+    report
 }
 
 pub(super) fn install(files: &Value) -> tempfile::TempDir {

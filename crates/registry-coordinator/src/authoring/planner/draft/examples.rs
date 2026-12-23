@@ -34,6 +34,19 @@ use std::collections::{BTreeMap, BTreeSet};
 /// still open. It is not a result of the decision, so it covers none.
 pub(super) const DEADLINE_RESULT: &str = "procedure-deadline";
 
+const LATE_ENDING: &str = "late-";
+
+/// The ending of a step that kept waiting until the limit of the case. The
+/// planner adds it, and to the owner it is the deadline of the procedure.
+pub(super) fn late_ending(step: &str) -> String {
+    format!("{LATE_ENDING}{step}")
+}
+
+fn is_late_ending(id: &str) -> bool {
+    id.strip_prefix(LATE_ENDING)
+        .is_some_and(|step| super::valid_id(step, "work-"))
+}
+
 const COLLECTION: &str = "examples.json";
 
 type Values = BTreeMap<String, String>;
@@ -1255,7 +1268,7 @@ fn repeated() -> CoordinatorError {
 }
 
 fn only_last_decision() -> CoordinatorError {
-    refusal("Predict procedure-deadline (Procedure deadline reached) only for the last activity, when it asks for a decision or waits for a correction.")
+    refusal("Predict procedure-deadline (Procedure deadline reached) only for the last activity, when it asks a question of your own, asks for a decision or waits for a correction.")
 }
 
 fn deadline_ending() -> CoordinatorError {
@@ -1504,7 +1517,7 @@ impl Example {
         offers: &Offers,
     ) -> Result<()> {
         let predicted = self.ending.as_ref().map(LocalId::as_str);
-        let reached = ended.outcome.as_deref();
+        let reached = ended.outcome.as_deref().filter(|id| !is_late_ending(id));
         // Any other state is no end that an example can predict.
         if reached == predicted
             || !matches!(ended.state.as_str(), "completed" | "deadline-exceeded")
@@ -1613,6 +1626,8 @@ impl Example {
         let mut path = Vec::new();
         let mut elapsed = 0u64;
         let mut decision_elapsed = 0u64;
+        // The step whose own timer ends the case, and when.
+        let mut own_limit = None;
         let corrections = corrections(choices, bindings);
         let correction_by_read = corrections
             .iter()
@@ -1679,10 +1694,7 @@ impl Example {
             let is_correction_read = visit > 1 && correction_by_read.contains_key(id);
             // Other providers may legitimately declare this exact result code.
             let expires = result == DEADLINE_RESULT
-                && (installed
-                    .ask()
-                    .is_some_and(|ask| ask.purpose == Purpose::Approval)
-                    || is_correction_read);
+                && (installed.ask().is_some_and(|ask| ask.timed()) || is_correction_read);
             let last = index + 1 == self.reads.len();
             if self.reads[..=index]
                 .iter()
@@ -1762,6 +1774,19 @@ impl Example {
                             .as_ref()
                             .map_or(0, |r| r.after_seconds.get()),
                     );
+                if expires && placement.keeps_waiting() {
+                    let limit = choices.time_limit().ok_or_else(invalid)?;
+                    let timer = placement.timer(Some(limit)).ok_or_else(invalid)?;
+                    let reminded = placement.reminder_after_seconds.as_ref();
+                    let due = reminded.filter(|_| prediction.reminder.is_some());
+                    let read = reminded.map_or(0, |_| {
+                        crate::scenarios::next_review_read(due.map(|seconds| seconds.get()))
+                    });
+                    let ends = elapsed + u64::from(clock.lasts(timer, elapsed)?).max(read);
+                    if ends < clock.lasts(limit, 0)?.into() {
+                        own_limit = Some((late_ending(id), ends));
+                    }
+                }
                 elapsed += prediction.elapsed(placement, installed, &clock, elapsed)?;
                 return Ok(());
             }
@@ -1905,12 +1930,17 @@ impl Example {
                 waits[&wait_id] = json!({"type": "events", "values": values});
             }
         }
-        let (state, outcome) = match &self.ending {
-            Some(ending) => {
+        let (state, outcome) = match (&self.ending, own_limit) {
+            (Some(ending), _) => {
                 path.push(ending.to_string());
                 ("completed", json!({"type":"named","value":ending}))
             }
-            None => {
+            (None, Some((ending, ends))) => {
+                elapsed = ends;
+                path.push(ending.clone());
+                ("completed", json!({"type":"named","value":ending}))
+            }
+            (None, None) => {
                 // The procedure stops exactly at its own limit, whatever the
                 // sample times add up to.
                 let limit = choices.time_limit().ok_or_else(invalid)?;
@@ -2147,6 +2177,10 @@ pub(super) fn run(
     let mut case = candidate
         .try_fixture(fixture.as_bytes(), diagnostics)
         .map_err(|error| locate(&example, error))?;
+    if case["outcome"].as_str().is_some_and(is_late_ending) {
+        case["outcome"] = Value::Null;
+        case["state"] = json!("deadline-exceeded");
+    }
     if !sent.is_empty() {
         case["status"] = json!("not-confirmed");
         case["sent"] = json!(sent);

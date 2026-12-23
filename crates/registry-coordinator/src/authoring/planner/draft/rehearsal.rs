@@ -4,8 +4,8 @@
 use super::super::{question::CHANGES_REQUESTED_EXIT, AuthoredMapping, Member};
 use super::{
     located::{listed, misplaced, named, offered, only_result, results, worded},
-    refusal, Choices, Installation, Offers, Placement, Preview, Starts, CORRECTION_OVERDUE_EXIT,
-    PENDING_EXIT,
+    refusal, Choices, Installation, Offers, Placement, Preview, Starts, WhenLate,
+    CORRECTION_OVERDUE_EXIT, PENDING_EXIT,
 };
 use crate::{
     authoring::{API_VERSION, KIND},
@@ -198,6 +198,22 @@ pub(super) fn blockers<'a>(
             limit.is_some_and(|limit| start < limit.into() && ends >= limit.into())
         };
         let mut final_read = start;
+        // A step that keeps waiting ends with the case. Only its notice has to
+        // come before that.
+        let notice = placement
+            .reminder_after_seconds
+            .as_ref()
+            .filter(|_| placement.keeps_waiting());
+        if let Some(after) = notice {
+            let due = u64::from(crate::scenarios::reminder_read(after.get()));
+            let ends = start + due.max(u64::from(after.get()) + 1);
+            if late(ends) {
+                found.push(here(Blocker::DeadlineConflict(Late {
+                    member: "reminderAfterSeconds",
+                    ends,
+                })));
+            }
+        }
         if let (Some(wait), Some(_)) = (placement.wait(), offer.ask()) {
             final_read += u64::from(wait.most_seconds());
             if let Some(after) = &placement.reminder_after_seconds {
@@ -239,11 +255,13 @@ pub(super) fn blockers<'a>(
         }
         times.insert(placement.id.as_str(), (start, final_read, uncorrected));
         steps += usize::from(offer.completion().is_some());
+        steps += usize::from(placement.keeps_waiting());
         if !offer.chooses() {
             steps -= 1;
             continue;
         }
-        let results = offer.exits.len() - usize::from(offer.completion().is_some());
+        let results = offer.exits.len()
+            - usize::from(offer.completion().is_some() && !placement.keeps_waiting());
         if results < 2 {
             found.push(here(Blocker::ResultMinimum));
         }
@@ -465,6 +483,21 @@ fn unfinished<'a>(choices: &'a Choices, offers: &'a Offers, preview: &Preview) -
         .collect::<BTreeSet<_>>();
     for (index, placement) in choices.placements.iter().enumerate() {
         let id = placement.id.as_str();
+        if placement.ask.is_some() && placement.when_late.is_none() {
+            let ways = WhenLate::WORDS.map(|(id, words)| format!("{id} ({words})"));
+            let error = misplaced(
+                format!("/placements/{index}"),
+                format!(
+                    "Nobody has chosen what happens when {} is late.",
+                    named(id, choices, offers)
+                ),
+                format!(
+                    "Set whenLate (what happens when this step is late) to one of {}.",
+                    listed(ways)
+                ),
+            );
+            found.push(Problem::new("late-choice", Some(id), error));
+        }
         let mut open = results(id, choices, offers);
         open.retain(|exit| !routes.contains(&(id, *exit)));
         if !open.is_empty() {
@@ -598,6 +631,13 @@ fn explain(
     let (message, action) = match reason {
         Blocker::MissingInput(missing) => {
             return explain_missing(missing, false, choices, offers);
+        }
+        Blocker::DeadlineConflict(Late { member, ends }) if *member == "reminderAfterSeconds" => {
+            return misplaced(
+                format!("{path}/{member}"),
+                format!("The notice about {who} can come {ends} seconds after the start, when the procedure has already reached its deadline."),
+                format!("Set limitSeconds (the longest time for the whole procedure) to more than {ends} seconds, or shorten reminderAfterSeconds (the time until the notice) or an earlier wait on the same route."),
+            );
         }
         Blocker::DeadlineConflict(Late { member, ends })
             if index.is_some_and(|index| choices.placements[index].limit.is_some())
@@ -831,8 +871,7 @@ pub(super) fn prepare(
         }
         if placement.reminder_after_seconds.is_some() {
             let notice = placement
-                .office
-                .as_ref()
+                .told()
                 .and_then(|id| installation.work_lists.get(id))
                 .and_then(|list| list.reminder.as_ref())
                 .ok_or_else(incomplete)?;
@@ -846,6 +885,16 @@ pub(super) fn prepare(
                     "template":notice.template,"locale":notice.locale,"data":{}
                 }}
             });
+        }
+        if placement.keeps_waiting() {
+            // The engine ends each wait with a timer, so the step gets an
+            // ending of its own with the duty of the limit of the case.
+            let duty = choices.deadline_follow_up.as_ref().ok_or_else(incomplete)?;
+            let end = super::examples::late_ending(&placement.id);
+            let workflow = &mut candidate["workflow"];
+            workflow["bindings"][&end] = json!({"type":"finish","outcome":end,"followUp":duty});
+            workflow["outcomes"][&end] = json!({"type":"null"});
+            workflow["activities"][&end] = json!({"kind":"finish","elements":[end]});
         }
         if placement.correction_wait_seconds.is_some() {
             let correction = preview
