@@ -293,6 +293,21 @@ class GeneratedContractTests(unittest.TestCase):
         self.assertIn("policy-not-allowed",self.schemas["ReviewValidationReason"]["enum"])
         self.assertNotIn("kind-not-allowed",self.schemas["ReviewValidationReason"]["enum"])
 
+    def test_review_file_routes_carry_raw_bytes_and_their_digest(self):
+        upload=self.document["paths"]["/v1/review-tasks/{task_id}/file"]["put"]
+        file_bytes={"*/*":{"schema":{"type":"string","contentMediaType":"application/octet-stream"}}}
+        self.assertEqual(upload["requestBody"]["content"],file_bytes)
+        headers={item["name"]:item["required"] for item in upload["parameters"] if item["in"]=="header"}
+        self.assertTrue(headers["Registry-Content-Digest"])
+        self.assertNotIn("Content-Length", headers, "a browser sets it, and a page cannot")
+        self.assertNotIn("Idempotency-Key",headers)
+        for path in ("/v1/review-tasks/{task_id}/file/content","/v1/review-requests/{request_id}/result/file"):
+            answer=self.document["paths"][path]["get"]["responses"]["200"]
+            self.assertEqual(answer["content"],file_bytes)
+            self.assertEqual(answer["headers"]["Content-Disposition"]["schema"],{"const":"attachment"})
+        producer={item["name"] for item in self.document["paths"]["/v1/review-requests/{request_id}/result/file"]["get"]["parameters"]}
+        self.assertNotIn(GEN.SOURCE_PROFILE,producer)
+
     def test_all_routes_preserve_casework_native_problem_uris(self):
         for endpoint in GEN.ENDPOINTS:
             operation=self.operation(endpoint.path,endpoint.method.lower())

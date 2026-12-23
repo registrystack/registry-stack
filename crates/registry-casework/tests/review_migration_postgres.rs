@@ -15,6 +15,7 @@ use registry_casework::{
 use registry_casework_core::{CaseworkProject, ReviewContextProvider, TaskTemplate};
 use registry_platform_config::{DatabaseTransport, Gated, SecretProvider, SecretResolver};
 use serde_json::json;
+use tokio_postgres::error::SqlState;
 use tokio_postgres::{Client, NoTls};
 use uuid::Uuid;
 
@@ -309,6 +310,7 @@ fn candidate<'a>(
         project,
         providers,
         completion_destinations: &[],
+        document_store: false,
     }
 }
 
@@ -348,7 +350,7 @@ async fn plan_against_an_empty_database_writes_nothing() {
     assert_eq!(plan.schema_version, None);
     assert_eq!(
         plan.pending_schema_versions,
-        vec![200, 201, 202, 203, 204, 205, 206]
+        vec![200, 201, 202, 203, 204, 205, 206, 207]
     );
     assert!(plan.changes_pending, "{:?}", plan.refusals);
     assert!(!plan.applies_unattended);
@@ -424,6 +426,75 @@ async fn the_title_migration_preserves_existing_request_identity() {
     assert_eq!(row.get::<_, Option<String>>(2), None);
 }
 
+/// A release that does not know the file tables cannot erase a case that has a
+/// file, because it would leave the file behind unlisted.
+#[tokio::test]
+async fn a_case_with_a_file_is_not_erased_before_the_file_is() {
+    let fixture = Fixture::single("review_file_erase").await;
+    fixture.migration.migrate().await.unwrap();
+    let (request, task, digest) = (Uuid::new_v4(), Uuid::new_v4(), digest('c'));
+    let client = &fixture.client;
+    client
+        .execute(
+            "INSERT INTO casework_review_requests (
+             request_id,producer_id,producer_issuer,producer_subject,source_namespace,
+             subject_source,subject_type,subject_id,subject_version,subject_digest,
+             requester_reference,context_strategy,context,policy_id,policy_version,
+             policy_digest,policy_snapshot,submission_digest,lifecycle,
+             active_stage_index,revision,created_at,updated_at)
+         VALUES ($1,'producer','issuer','subject','registry','registry','lot','one','1',$2,
+             'lot one','submitted','{}','review','1',$2,'{}',$2,'reviewing',0,1,now(),now())",
+            &[&request, &digest],
+        )
+        .await
+        .unwrap();
+    client
+        .execute(
+            "INSERT INTO casework_review_tasks (
+             task_id,request_id,stage_index,stage_id,slot,queue_id,state,revision,
+             created_at,updated_at,waiting_since)
+         VALUES ($1,$2,0,'test',0,'laboratory','open',1,now(),now(),now())",
+            &[&task, &request],
+        )
+        .await
+        .unwrap();
+    client
+        .execute(
+            "INSERT INTO casework_review_files (
+             file_id,request_id,task_id,document_id,version_id,digest,media_type,length)
+         VALUES ($1,$2,$3,$4,$5,$6,'application/pdf',1)",
+            &[
+                &Uuid::new_v4(),
+                &request,
+                &task,
+                &Uuid::new_v4(),
+                &Uuid::new_v4(),
+                &digest,
+            ],
+        )
+        .await
+        .unwrap();
+
+    // An expired case loses its tasks first.
+    let erase = "DELETE FROM casework_review_requests WHERE request_id=$1";
+    let erase_tasks = "DELETE FROM casework_review_tasks WHERE request_id=$1";
+    for statement in [erase_tasks, erase] {
+        let refused = client.execute(statement, &[&request]).await.unwrap_err();
+        let refused = refused.as_db_error().expect("a database refusal");
+        assert_eq!(refused.code(), &SqlState::FOREIGN_KEY_VIOLATION);
+        assert_eq!(refused.table(), Some("casework_review_files"));
+    }
+
+    client
+        .execute(
+            "DELETE FROM casework_review_files WHERE request_id=$1",
+            &[&request],
+        )
+        .await
+        .unwrap();
+    assert_eq!(client.execute(erase, &[&request]).await.unwrap(), 1);
+}
+
 #[tokio::test]
 async fn initial_apply_records_the_package_and_a_previous_package_reapplies_as_a_new_row() {
     let fixture = Fixture::single("reapply").await;
@@ -437,7 +508,7 @@ async fn initial_apply_records_the_package_and_a_previous_package_reapplies_as_a
     assert_eq!(applied.activation.role_mode, RoleMode::Single);
     assert_eq!(
         applied.schema_versions_applied,
-        vec![200, 201, 202, 203, 204, 205, 206]
+        vec![200, 201, 202, 203, 204, 205, 206, 207]
     );
     fixture
         .apply(&candidate(&project, &second, &[]))

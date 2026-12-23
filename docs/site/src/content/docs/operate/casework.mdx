@@ -147,6 +147,67 @@ If `caseworkctl provider add` reports `casework.provider-add.human-principal-cla
     crates/registry-caseworkctl/src/provider_add.rs, human-principal-claim-ambiguous,
     trustedInitiatorPrincipalClaim, ambiguous_human_claim_refuses_before_writing_a_project. */}
 
+### Connect a Document Store
+
+You need this only when a policy [returns a file with the result](../../configure/casework/#return-a-file-with-the-result) or shows one on a later case.
+It adds real work for your office:
+
+- [Document Store](../documents/), which is Beta, with its own PostgreSQL, S3-compatible storage, secrets, audit and backups.
+- A content verifier, required in production. Registry Stack does not ship one. A verifier you already run for BReg attachments works here if it accepts the same file types.
+- An OAuth client for Casework. Document Store records that service account as the custodian of every file.
+
+```yaml
+documentStore:
+  baseUrl: https://documents.example.test
+  policyId: case-files
+  custodianSubject: casework-service
+  tokenEndpoint: https://identity.example.test/oauth2/token
+  clientAssertionAudience: https://identity.example.test
+  resource: urn:example:documents
+  scopes: [documents:custody]
+  clientIdRef: secret:file/document-store-client-id
+  clientAssertionKeyRef: secret:file/document-store-client-key
+```
+
+Start from the [Document Store project](https://github.com/registrystack/registry-stack/tree/main/products/casework/examples/laboratory-report/document-store)
+in the laboratory report example. Its policy must accept at least the file types and sizes your review policies accept.
+It must also name a person profile. Give that profile's client to no application, because a report has no person recorded.
+
+Casework relays every upload and opening, so no person needs a Document Store login and none receives a grant.
+If Document Store names another custodian, Casework sends no bytes.
+A proxy in front of Casework must allow bodies as large as your files and pass `Registry-Content-Digest` through.
+The gateway of `rstack dev` does neither, so call Casework directly when you try uploads in development.
+
+Casework starts without Document Store, and starts while it is down. Other cases are served, and their due dates, questions and retention run on time.
+A file must reach Casework from Document Store, and then its reader, within 60 seconds plus 8 seconds for every MiB. After that the download is cut off and the person opens the file again.
+Files being opened share 128 MiB of memory, for all readers together. When it is taken, the next reader waits up to 10 seconds and then gets `503`. If that happens often, accept smaller files (`maximumBytes`), or limit how many downloads one person runs at a time at your gateway.
+A case that needs the file answers `503` with `review.file-store-not-configured` or `review.file-store-unavailable` and keeps its draft and its file.
+
+Set `maximumCustodianBytes` in the Document Store policy with room to spare. It covers every file of Casework together:
+
+- files of open cases and of results, for as long as you keep the results
+- deleted files, until `cleanupGraceHours` end
+- uploads that have started, each with the full size of its file
+
+When there is no room, new uploads answer `503` and the Casework log names `custody.quota-exceeded`. Files already attached still open.
+
+`caseworkctl plan` and `apply` refuse a runtime file without `documentStore` while cases or deletions still need it, and state how many.
+
+{/* Evidence: crates/registry-casework/src/document_store.rs, DocumentStoreConfig, reserve;
+    crates/registry-casework/src/activation.rs, documentStore;
+    clients/typescript/preview/gateway.mjs, proxy;
+    crates/registry-casework/tests/review_files_postgres.rs,
+    casework_sends_no_byte_to_a_store_that_names_another_custodian,
+    a_start_without_the_store_serves_every_case_that_needs_no_file,
+    readers_who_stop_reading_leave_room_for_another_reader,
+    an_upload_the_case_did_not_take_gives_its_place_back;
+    crates/registry-documents/tests/postgres_documents.rs,
+    a_removed_document_counts_against_the_quota_only_while_it_has_content;
+    crates/registry-casework/tests/support/stalled_document_store.rs;
+    crates/registry-casework/tests/review_files_postgres.rs,
+    plan_and_apply_refuse_to_drop_the_store_while_a_case_needs_it;
+    products/casework/examples/laboratory-report/{runtime.example.yaml,document-store/documents.yaml}. */}
+
 ## Provision PostgreSQL
 
 Database URLs follow `database.transport`: `verified-tls` (default) accepts omitted/`require`/`verify-full` with optional `database.caBundleRef` and refuses `verify-ca`, while `loopback-plaintext` accepts omitted/`disable` on loopback hosts only and refuses `require`/`verify-full`.
@@ -210,6 +271,7 @@ The audit journal records a keyed hash of the reference you give, which is not a
 
 Staff can still find a blocked review in their lists, release it and add notes. Claiming, deciding or asking on it answers `409 review.blocked`.
 So do drafts when a BReg holds its context.
+So does attaching a [file](../casework-retention/#files-of-a-result). The file a blocked review already has stays with it, and is deleted when the review is cancelled.
 `GET /v1/review-tasks/next` passes over every blocked review and offers the next one that can continue.
 Three kinds of blocked review are in no staff list: the context provider changed, this release cannot read the stored policy, or the provider has no `contextProviders` entry. Only the operator commands and the startup log show them.
 The producer of a blocked review sees it as open and can cancel it while it keeps its identity.
@@ -264,7 +326,8 @@ Find them in `backupReferences`.
     crates/registry-platform-activation/src/lib.rs, Activation. */}
 
 Run `apply` for pending schema versions even when the package digest is unchanged.
-For v0.61.0, allow time for index builds and confirm `schemaVersion` is `206` in `status` before restarting.
+For v0.61.0, stop `registry-mcp` if you run it, then the old Casework process, because it does not know the new tables for files of results.
+One `apply` runs all pending versions. Allow time for index builds and confirm `schemaVersion` is `207` in `status` before you start the new Casework, then the new `registry-mcp`.
 
 {/* Evidence: crates/registry-casework/src/store.rs, MIGRATIONS, crates/registry-casework/src/activation.rs, ActivationStatus. */}
 
@@ -313,6 +376,7 @@ metricsListener:
 | `casework_due_review_tasks` | gauge | none |
 | `casework_completion_deliveries` | gauge | `state`: `pending`, `retrying`, `leased`, `unknown`, `dead-lettered`, `expired` |
 | `casework_completion_oldest_undelivered_age_seconds` | gauge | none |
+| `casework_pending_file_deletions` | gauge | none |
 | `casework_metrics_sample_failures_total` | counter | `sample`: `review`, `completion-backlog` |
 | `casework_request_refusals_total` | counter | `check`: failed check, every value published at zero |
 
@@ -374,6 +438,8 @@ For later edits, send `PUT /v1/directory/teams/{teamId}` with the latest revisio
 The work list reads the source in small groups until the page is full or `pageDeadlineMilliseconds` passes, while filtering or sorting by live source reference reads the whole bounded queue first (narrow with an exact subject or queue selector).
 A slow source makes the work list shorter instead of closing it: the page says `budget-exhausted`, holds the cases confirmed so far without a gap, and goes on from its `nextCursor`.
 A cursor is a place in the order, so a case that is claimed, settled, or hidden between two pages does not stop the list.
+If the source sends a document that Casework cannot read, the list leaves out the whole group it was read in, up to five cases, and can still say `complete`.
+If a case has a value that does not fit the `displaySchema` of its policy, the list answers `source.bad-gateway` for every reviewer who may see that case, until the value is corrected or the case is closed.
 Both `maximumSourceReads` and `maximumCandidateScan` require at least `2`.
 This minimum of `2` is a breaking change: `check`, `package`, `plan`, `apply`, `doctor`, and startup refuse authored or sealed packages (including v0.52 packages) that set either to `1`.
 Update affected projects (for example `defaultPageSize: 1`, `maximumSourceReads: 2`, `maximumCandidateScan: 2`, or remove the overrides), repackage, and activate.
@@ -424,6 +490,9 @@ Startup logs a warning for each kind of blocked work and serves everything else.
 | Current-source task concealed or unavailable | Read the `request refused` log line for the call. `failed_check=source-authority` means the source refused or hid the subject for that reviewer: check the reviewer's source profile and the source's own access rules. `failed_check=visibility` means Casework hid it: check the task's queue, holding, and the reviewer's role. The caller gets the same answer in both cases. Never use the status credential for human display |
 | `review.blocked` | Run `plan` or `doctor` and [resolve the blocked review](#resolve-blocked-open-work) |
 | `review.query-too-broad` | Choose a queue or an exact subject, list by due date or subject without a reference, review `inbox` budgets, or split a caseload move. If many reviews in the queue are in no list, [resolve them](#resolve-blocked-open-work) |
+| `review.file-store-unavailable` or `review.file-store-not-configured` | Check Document Store, its token endpoint and `documentStore`. If the log names `custody.quota-exceeded`, raise `maximumCustodianBytes`. If it says `too many files are being reserved at once`, Document Store or its token endpoint answers slowly, or very many uploads started together. The case and its file are unchanged, so the reviewer can try again. After you correct who holds the files in the Document Store policy, a file that was refused before is accepted after the upload window (`cleanupGraceHours`) at the latest. Another file works at once |
+| `review.file-not-ready` when opening a result's file | The result still names it. After you replace the content verifier, Document Store checks every version again, so wait for that to finish. Otherwise [replay the stuck verification](../documents/#recover-stuck-work) |
+| `casework_pending_file_deletions` stays above zero | Read the Casework log for file deletions that were not accepted. See [Files of a result](../casework-retention/#files-of-a-result) |
 | `precondition.failed` | Re-read the task or directory and take a fresh preview where required |
 | `source.unavailable` | The source did not complete its checks in time. Casework storage is fine. Check the source and its load, then raise `pageDeadlineMilliseconds` if lists still stop early |
 | `service.unavailable` and `/ready` returns `503` | Repair database or audit path, space, or permissions, restart, and retry interrupted writes with the original key |

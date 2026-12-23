@@ -742,6 +742,8 @@ fn published_audit_record(
         ("queueId", "queuePseudonym"),
         ("reviewRequestId", "reviewRequestPseudonym"),
         ("completionEventId", "completionEventPseudonym"),
+        ("documentId", "documentPseudonym"),
+        ("documentVersionId", "documentVersionPseudonym"),
     ] {
         if let Some(value) = raw.get(field) {
             let value = value.as_str().ok_or(())?;
@@ -1057,7 +1059,7 @@ pub(crate) mod tests {
         (audit, capture)
     }
 
-    fn actor() -> ActorContext {
+    pub(crate) fn actor() -> ActorContext {
         ActorContext {
             principal: IssuerPrincipal {
                 issuer: "https://identity.example.test".to_owned(),

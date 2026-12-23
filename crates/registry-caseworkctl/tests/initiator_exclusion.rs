@@ -228,6 +228,8 @@ fn every_maintained_project_declares_its_choice() {
     for project in [
         "products/casework/examples/applicant-asks",
         "products/casework/examples/canonical-review",
+        "products/casework/examples/laboratory-report",
+        "products/casework/examples/laboratory-results",
         "products/casework/examples/multi-stage-routing-clocks",
         "products/casework/examples/stage-outcomes",
         "products/casework/examples/standalone-decision",

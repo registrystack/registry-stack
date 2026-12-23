@@ -166,6 +166,7 @@ async fn activation_plan(
             project: &project,
             providers: &providers,
             completion_destinations: &[],
+            document_store: false,
         })
         .await
         .unwrap()
@@ -185,6 +186,7 @@ async fn assert_activation_blocks(
         project: &project,
         providers: &providers,
         completion_destinations: &[],
+        document_store: false,
     };
     let plan = f.store.plan_activation(&candidate).await.unwrap();
     assert!(plan.refusals.is_empty(), "{:?}", plan.refusals);

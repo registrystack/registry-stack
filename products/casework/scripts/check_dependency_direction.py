@@ -16,6 +16,13 @@ from pathlib import Path
 COORDINATOR_PREFIX = "registry-coordinator"
 CASEWORK_FOR_COORDINATOR = "registry-casework-client"
 
+# The runtime reaches a Document Store through its public client alone, and its
+# operator CLI links the runtime. Every other Casework or review crate stays
+# free of Document Store types, and none reaches its runtime or tooling.
+DOCUMENTS_PREFIX = "registry-documents"
+DOCUMENTS_FOR_CASEWORK = "registry-documents-client"
+DOCUMENTS_CALLERS = ("registry-casework", "registry-caseworkctl")
+
 
 def package_graph(
     metadata: dict,
@@ -110,6 +117,26 @@ def violations(metadata: dict) -> list[str]:
         if forbidden:
             failures.append(
                 f"{breg_name} transitively depends on Casework package(s): {', '.join(forbidden)}"
+            )
+
+    documents_client = frozenset(ids_by_name.get(DOCUMENTS_FOR_CASEWORK, []))
+    for package_id, package_name in sorted(names.items(), key=lambda item: item[1]):
+        if not package_name.startswith(("registry-casework", "registry-review-")):
+            continue
+        # What the Document Store client links is the client's to choose.
+        permitted = {DOCUMENTS_FOR_CASEWORK} if package_name in DOCUMENTS_CALLERS else set()
+        forbidden = sorted(
+            {
+                names[item]
+                for item in closure(package_id, every, linked, documents_client)
+                if names[item].startswith(DOCUMENTS_PREFIX)
+            }
+            - permitted
+        )
+        if forbidden:
+            failures.append(
+                f"{package_name} transitively depends on Document Store package(s): "
+                f"{', '.join(forbidden)}"
             )
 
     for package_id, package_name in sorted(names.items(), key=lambda item: item[1]):

@@ -37,6 +37,8 @@ use crate::{
     router, CaseworkAuthenticator, CaseworkService, HttpState, PostgresStore, RuntimeConfig,
 };
 
+/// How often due clocks and expired questions are handled.
+const MAINTENANCE_PERIOD: Duration = Duration::from_secs(2);
 /// Fixed delay between retry attempts for review completion deliveries.
 const DEFAULT_COMPLETION_RETRY_DELAY: Duration = Duration::from_secs(30);
 /// Allow one full source-status deadline or completion lease to finish.
@@ -736,8 +738,26 @@ pub async fn serve_from_path_until(
                 .next()
                 .expect("completion target refusal")
         })?;
+    let document_store = config
+        .document_store
+        .as_ref()
+        .map(|binding| crate::DocumentStore::from_config(binding, &secrets, declared.posture))
+        .transpose()
+        .map_err(|member| crate::RuntimeConfigError::InvalidDocumentStore {
+            member,
+            reason: "the value it names could not be read or used".to_owned(),
+        })
+        .map_err(configuration_refusal)?;
+    if let Some(missing) = config.missing_document_store(project) {
+        tracing::error!(
+            reason = %missing,
+            "cases that need a file cannot be settled with one, and files cannot be opened, until \
+             documentStore is configured; every other case is served"
+        );
+    }
     let service = CaseworkService::new(store.clone(), project.clone(), providers)?
         .with_task_authority(task_authority)
+        .with_document_store(document_store)
         .with_completion_destinations(targets.keys().cloned());
     let completion_worker = review_completion_worker(store.clone(), targets).await?;
 
@@ -753,66 +773,34 @@ pub async fn serve_from_path_until(
         ),
         None => None,
     };
-    let (finish, mut maintenance_stop) = tokio::sync::watch::channel(false);
+    let (finish, maintenance_stop) = tokio::sync::watch::channel(false);
     let completion_stop = finish.subscribe();
-    let worker_service = service.clone();
-    let maintenance = async move {
-        let mut interval = tokio::time::interval(Duration::from_secs(2));
-        let mut retention_ticks = 0_u8;
-        loop {
-            tokio::select! {
-                biased;
-                _ = maintenance_stop.changed() => return,
-                _ = interval.tick() => {}
-            }
-            let stop = crate::review::MaintenanceStop(Some(&maintenance_stop));
-            if let Err(error) = worker_service
-                .process_due_review_clocks_until(100, stop)
-                .await
-            {
-                tracing::warn!(error = %error, "Casework review clock pass did not complete");
-            }
-            retention_ticks = (retention_ticks + 1) % 30;
-            if retention_ticks == 0 {
-                if stop.requested() {
-                    return;
-                }
-                if let Err(error) = worker_service.erase_expired_reviews().await {
-                    tracing::warn!(error = %error, "Casework review retention pass did not complete");
-                }
-                if stop.requested() {
-                    return;
-                }
-                if let Err(error) = worker_service.erase_expired_review_staffing().await {
-                    tracing::warn!(error = %error, "Casework review staffing retention pass did not complete");
-                }
-                if stop.requested() {
-                    return;
-                }
-                if let Err(error) = worker_service
-                    .erase_expired_directory_target_cursors()
-                    .await
-                {
-                    tracing::warn!(error = %error, "Casework directory target cursor retention pass did not complete");
-                }
-                if stop.requested() {
-                    return;
-                }
-                if let Err(error) = worker_service.erase_expired_absence_cursors().await {
-                    tracing::warn!(error = %error, "Casework absence cursor retention pass did not complete");
-                }
-                if stop.requested() {
-                    return;
-                }
-                if let Err(error) = worker_service
-                    .reconcile_review_absences_until(100, stop)
-                    .await
-                {
-                    tracing::warn!(error = %error, "Casework review absence-cover pass did not complete");
-                }
-            }
-        }
-    };
+    let workers: Vec<Worker> = vec![
+        (
+            "maintenance",
+            Box::pin(case_maintenance(
+                service.clone(),
+                maintenance_stop,
+                MAINTENANCE_PERIOD,
+            )),
+        ),
+        (
+            "file deletion",
+            Box::pin(file_deletion(
+                service.clone(),
+                finish.subscribe(),
+                MAINTENANCE_PERIOD,
+            )),
+        ),
+        (
+            "file reservations",
+            Box::pin(file_reservations(service.clone(), finish.subscribe())),
+        ),
+        (
+            "review completion delivery",
+            Box::pin(completion_worker.run(completion_stop)),
+        ),
+    ];
     let metrics_state = crate::metrics::MetricsState::new(
         store,
         project
@@ -839,22 +827,129 @@ pub async fn serve_from_path_until(
         metrics,
         finish,
         shutdown,
-        maintenance,
-        completion_worker.run(completion_stop),
+        workers,
         SHUTDOWN_GRACE,
     )
     .await
 }
 
+/// The recurring work on cases: due clocks and expired questions on every
+/// `period`, retention and absence cover on every thirtieth.
+async fn case_maintenance(
+    service: CaseworkService,
+    mut stop_signal: tokio::sync::watch::Receiver<bool>,
+    period: Duration,
+) {
+    let mut interval = tokio::time::interval(period);
+    let mut retention_ticks = 0_u8;
+    loop {
+        tokio::select! {
+            biased;
+            _ = stop_signal.changed() => return,
+            _ = interval.tick() => {}
+        }
+        let stop = crate::review::MaintenanceStop(Some(&stop_signal));
+        if let Err(error) = service.process_due_review_clocks_until(100, stop).await {
+            tracing::warn!(error = %error, "Casework review clock pass did not complete");
+        }
+        retention_ticks = (retention_ticks + 1) % 30;
+        if retention_ticks == 0 {
+            if stop.requested() {
+                return;
+            }
+            if let Err(error) = service.erase_expired_reviews().await {
+                tracing::warn!(error = %error, "Casework review retention pass did not complete");
+            }
+            if stop.requested() {
+                return;
+            }
+            if let Err(error) = service.erase_expired_review_staffing().await {
+                tracing::warn!(error = %error, "Casework review staffing retention pass did not complete");
+            }
+            if stop.requested() {
+                return;
+            }
+            if let Err(error) = service.erase_expired_directory_target_cursors().await {
+                tracing::warn!(error = %error, "Casework directory target cursor retention pass did not complete");
+            }
+            if stop.requested() {
+                return;
+            }
+            if let Err(error) = service.erase_expired_absence_cursors().await {
+                tracing::warn!(error = %error, "Casework absence cursor retention pass did not complete");
+            }
+            if stop.requested() {
+                return;
+            }
+            if let Err(error) = service.reconcile_review_absences_until(100, stop).await {
+                tracing::warn!(error = %error, "Casework review absence-cover pass did not complete");
+            }
+        }
+    }
+}
+
+/// The removal of files no case needs, asked of the document store every
+/// `period`. It runs apart from the work on cases, because it waits for
+/// another service.
+async fn file_deletion(
+    service: CaseworkService,
+    mut stop_signal: tokio::sync::watch::Receiver<bool>,
+    period: Duration,
+) {
+    let mut interval = tokio::time::interval(period);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tokio::select! {
+            biased;
+            _ = stop_signal.changed() => return,
+            _ = interval.tick() => {}
+        }
+        let stop = crate::review::MaintenanceStop(Some(&stop_signal));
+        if let Err(error) = service.erase_released_review_files_until(stop).await {
+            tracing::warn!(error = %error, "Casework file deletion pass did not complete");
+        }
+        // Return at once when the pass ended because of the stop.
+        if stop.requested() {
+            return;
+        }
+    }
+}
+
+/// Let the reservations of files end before the process does. They run apart
+/// from their requests, so the draining listener does not wait for them.
+async fn file_reservations(
+    service: CaseworkService,
+    mut stop_signal: tokio::sync::watch::Receiver<bool>,
+) {
+    // A closed channel is a stop as well.
+    let _ = stop_signal.changed().await;
+    service.file_reservations_ended().await;
+}
+
+/// Run the background work of `casework serve` that needs no listener.
+#[cfg(feature = "postgres-test")]
+#[doc(hidden)]
+pub async fn background_work_for_test(
+    service: CaseworkService,
+    stop: tokio::sync::watch::Receiver<bool>,
+    period: Duration,
+) {
+    tokio::join!(
+        case_maintenance(service.clone(), stop.clone(), period),
+        file_deletion(service.clone(), stop.clone(), period),
+        file_reservations(service, stop),
+    );
+}
+
 type Listener = (tokio::net::TcpListener, axum::Router);
+type Worker = (&'static str, futures::future::BoxFuture<'static, ()>);
 
 async fn serve_with_workers(
     (listener, app): Listener,
     metrics: Option<Listener>,
     finish: tokio::sync::watch::Sender<bool>,
     shutdown: impl Future<Output = ()> + Send + 'static,
-    maintenance: impl Future<Output = ()> + Send + 'static,
-    completion: impl Future<Output = ()> + Send + 'static,
+    workers: Vec<Worker>,
     grace: Duration,
 ) -> Result<(), RuntimeError> {
     // A stop may have arrived during startup. Poll it before the first clock
@@ -865,16 +960,19 @@ async fn serve_with_workers(
     }
     let mut stopping = finish.subscribe();
     let (worker_stopped, worker_stops) = mpsc::channel(WORKER_STOP_CAPACITY);
-    // Keep the workers owned by this future. Wait for both, including a
+    // Keep the workers owned by this future. Wait for all, including a
     // pending audit settlement, even if a peer fails while draining.
     let run = async {
-        let (served, maintained, delivered) = tokio::join!(
-            serve_until_worker_stops(listener, app, metrics, worker_stops, finish, shutdown),
-            supervise("maintenance", worker_stopped.clone(), maintenance),
-            supervise("review completion delivery", worker_stopped, completion),
+        let supervised = futures::future::join_all(
+            workers
+                .into_iter()
+                .map(|(name, worker)| supervise(name, worker_stopped.clone(), worker)),
         );
-        maintained?;
-        delivered?;
+        let (served, worked) = tokio::join!(
+            serve_until_worker_stops(listener, app, metrics, worker_stops, finish, shutdown),
+            supervised,
+        );
+        worked.into_iter().collect::<Result<(), _>>()?;
         served
     };
     tokio::pin!(run);
@@ -1684,8 +1782,16 @@ mod tests {
             None,
             tokio::sync::watch::channel(false).0,
             std::future::ready(()),
-            async { panic!("maintenance started after stop") },
-            async { panic!("completion started after stop") },
+            vec![
+                (
+                    "maintenance",
+                    Box::pin(async { panic!("maintenance started after stop") }),
+                ),
+                (
+                    "completion",
+                    Box::pin(async { panic!("completion started after stop") }),
+                ),
+            ],
             Duration::from_secs(1),
         )
         .await;
@@ -1706,12 +1812,20 @@ mod tests {
                 None,
                 finish,
                 async move { shutdown.await.unwrap() },
-                async move {
-                    started.send(()).unwrap();
-                    let _held = held;
-                    std::future::pending().await
-                },
-                async move { stop.changed().await.unwrap() },
+                vec![
+                    (
+                        "maintenance",
+                        Box::pin(async move {
+                            started.send(()).unwrap();
+                            let _held = held;
+                            std::future::pending().await
+                        }),
+                    ),
+                    (
+                        "completion",
+                        Box::pin(async move { stop.changed().await.unwrap() }),
+                    ),
+                ],
                 Duration::from_millis(50),
             ),
         )

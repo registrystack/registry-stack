@@ -209,6 +209,7 @@ async fn accepted_plain_policy_does_not_pin_another_policys_optional_provider_ca
         project: &project,
         providers: &[&provider],
         completion_destinations: &[],
+        document_store: false,
     };
     let plan = f.store.plan_activation(&candidate).await.unwrap();
     assert!(plan.refusals.is_empty(), "{:?}", plan.refusals);
@@ -277,6 +278,7 @@ async fn assignment_follows_what_a_deciding_profile_acts_as_now() {
         project: &changed,
         providers: &[],
         completion_destinations: &[],
+        document_store: false,
     };
     let effects = f
         .store
