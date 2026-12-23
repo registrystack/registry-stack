@@ -100,7 +100,7 @@ pub(super) fn service() -> Value {
 }
 
 pub(super) fn ending(id: &str, from: &str, exit: &str, label: &str) -> Value {
-    json!({"id": id, "from": from, "exit": exit, "label": label,
+    json!({"id": id, "from": from, "exit": exit, "label": label, "meaning": super::meaning(exit),
         "followUp": {"office": "intake", "work": "Follow up the copy request."}})
 }
 

@@ -171,8 +171,14 @@ fn doubtful() -> Value {
             {"id": "work-10", "offer": "copies.record-approval", "from": "work-9",
              "exit": "approved", "sources": from("work-6")}
         ],
-        "joins": [{"from": "work-5", "exit": "pending-at-limit", "to": "end-1"}],
-        "endings": [{"id": "end-1", "from": "work-5", "exit": "rejected", "label": "Copy refused"}]
+        "joins": [
+            {"from": "work-5", "exit": "pending-at-limit", "to": "end-1"},
+            {"from": "work-5", "exit": "superseded", "to": "end-1"}
+        ],
+        "endings": [
+            {"id": "end-1", "from": "work-5", "exit": "rejected", "label": "Copy refused"},
+            {"id": "end-2", "from": "work-7", "exit": "rejected", "label": "Correction refused"}
+        ]
     })
 }
 
@@ -191,6 +197,8 @@ fn a_draft_with_every_warning() {
                 .bytes()
                 .all(|b| b.is_ascii_lowercase() || b".-".contains(&b))
     });
+    // Only a new version needs the owner's word for each ending.
+    let written = written.filter(|code| *code != "procedure.ending.meaning-not-confirmed");
     assert_eq!(
         codes.collect::<BTreeSet<_>>(),
         written.collect::<BTreeSet<_>>()
@@ -276,7 +284,7 @@ fn equal_titles_are_told_apart() {
 
     let mut edit = doubtful();
     let mut second = edit["endings"][0].clone();
-    second["id"] = json!("end-2");
+    second["id"] = json!("end-3");
     second["exit"] = json!("cancelled");
     edit["endings"].as_array_mut().unwrap().push(second);
     let report = plan(root, &edit, true);
@@ -288,7 +296,7 @@ fn equal_titles_are_told_apart() {
         "\"Copy refused · 2\" has the same name as \"Copy refused\"."
     );
     let ids = list(twice, "related").iter().map(|place| &place["message"]);
-    assert_eq!(ids.collect::<Vec<_>>(), ["end-2", "end-1"]);
+    assert_eq!(ids.collect::<Vec<_>>(), ["end-3", "end-1"]);
 }
 
 // The drawing numbers equal titles in route order, which can differ from the

@@ -3543,7 +3543,7 @@ fn play(
                     })?
                     .clone();
             }
-            Step::Finish { finish, output } => {
+            Step::Finish { finish, output, .. } => {
                 let result = match output {
                     Some(_) => definition.evaluate_synthetic(&step, &input, &outputs)?,
                     None => {

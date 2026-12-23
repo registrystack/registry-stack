@@ -2496,6 +2496,19 @@ fn render_human(cli: &Cli, value: &Value) -> String {
                         text(&p["id"])
                     ));
                 }
+                for end in value["choices"]["endings"].as_array().into_iter().flatten() {
+                    let id = text(&end["id"]);
+                    let proposed = meaning_words(&value["proposedMeanings"][&id]);
+                    let meaning = match (meaning_words(&end["meaning"]), proposed) {
+                        (Some(meaning), _) => meaning.to_owned(),
+                        (None, Some(meaning)) => format!("{meaning} (suggested, not confirmed)"),
+                        (None, None) => match value["openMeanings"][&id].as_str() {
+                            Some(why) => format!("meaning not stated. {why}"),
+                            None => "meaning not stated".to_owned(),
+                        },
+                    };
+                    out.push_str(&format!("  {id} {}: {meaning}\n", text(&end["label"])));
+                }
                 out.push_str("Use --format json for the proposed files and missing inputs. ");
                 out.push_str(&author_output::changed(value));
                 return out;
@@ -2673,6 +2686,14 @@ fn render_responsibility(out: &mut String, procedure: &Value) {
     }
 }
 
+/// The term that people read for the stored meaning of an ending.
+fn meaning_words(value: &Value) -> Option<&'static str> {
+    crate::definition::Meaning::ALL
+        .into_iter()
+        .find(|meaning| *value == meaning.as_str())
+        .map(crate::definition::Meaning::words)
+}
+
 /// Steps in graph order with their procedure wording, then triggers and execution bounds.
 fn render_explain(value: &Value) -> String {
     let mut out = format!(
@@ -2758,6 +2779,9 @@ fn render_explain(value: &Value) -> String {
             _ => format!("finish {}", text(&step["outcome"])),
         };
         out.push_str(&format!("  {id}: {line}"));
+        if let Some(meaning) = meaning_words(&step["meaning"]) {
+            out.push_str(&format!(", meaning {meaning}"));
+        }
         if let Some(target) = step["onFailure"].as_str() {
             out.push_str(&format!(", on exhausted availability failure {target}"));
         }

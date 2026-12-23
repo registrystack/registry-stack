@@ -169,7 +169,8 @@
         },
         "from": "work-1",
         "id": "end-1",
-        "label": "Incomplete selection"
+        "label": "Incomplete selection",
+        "meaning": "other"
       },
       {
         "exit": "served",
@@ -179,7 +180,8 @@
         },
         "from": "work-2",
         "id": "end-2",
-        "label": "Seat review"
+        "label": "Seat review",
+        "meaning": "granted"
       },
       {
         "exit": "unserved",
@@ -189,7 +191,8 @@
         },
         "from": "work-2",
         "id": "end-4",
-        "label": "Change stop"
+        "label": "Change stop",
+        "meaning": "other"
       },
       {
         "exit": "withheld",
@@ -199,7 +202,8 @@
         },
         "from": "work-2",
         "id": "end-5",
-        "label": "Check publication"
+        "label": "Check publication",
+        "meaning": "other"
       },
       {
         "exit": "pending-at-limit",
@@ -209,7 +213,8 @@
         },
         "from": "work-2",
         "id": "end-6",
-        "label": "Still pending"
+        "label": "Still pending",
+        "meaning": "closed-without-decision"
       }
     ],
     "limitSeconds": 432000,
@@ -273,10 +278,28 @@
   },
   "files": {
     "procedure.bpmn": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<definitions xmlns=\"http://www.omg.org/spec/BPMN/20100524/MODEL\" xmlns:bpmndi=\"http://www.omg.org/spec/BPMN/20100524/DI\" xmlns:dc=\"http://www.omg.org/spec/DD/20100524/DC\" xmlns:di=\"http://www.omg.org/spec/DD/20100524/DI\" targetNamespace=\"https://id.registrystack.org/formats/coordinator/procedure/v1\">\n  <message id=\"work-2.report\"/>\n  <process id=\"procedure\" isExecutable=\"false\">\n    <startEvent id=\"start\"/>\n    <serviceTask id=\"work-1\" name=\"Find the selected journey\"/>\n    <exclusiveGateway id=\"result-work-1\"/>\n    <sequenceFlow id=\"to-result-work-1\" sourceRef=\"work-1\" targetRef=\"result-work-1\"/>\n    <serviceTask id=\"work-2\" name=\"Check whether the stop is served\"/>\n    <exclusiveGateway id=\"result-work-2\"/>\n    <subProcess id=\"wait-work-2\" name=\"Wait for report\">\n      <startEvent id=\"listen-work-2\"/>\n      <intermediateCatchEvent id=\"observe-work-2\"><messageEventDefinition messageRef=\"work-2.report\"/></intermediateCatchEvent>\n      <endEvent id=\"received-work-2\"/>\n      <sequenceFlow id=\"catch-work-2\" sourceRef=\"listen-work-2\" targetRef=\"observe-work-2\"/>\n      <sequenceFlow id=\"resume-work-2\" sourceRef=\"observe-work-2\" targetRef=\"received-work-2\"/>\n    </subProcess>\n    <boundaryEvent id=\"limit-work-2\" attachedToRef=\"wait-work-2\" cancelActivity=\"true\">\n      <timerEventDefinition><timeDuration>P1D</timeDuration></timerEventDefinition>\n    </boundaryEvent>\n    <sequenceFlow id=\"to-wait-work-2\" sourceRef=\"work-2\" targetRef=\"wait-work-2\"/>\n    <sequenceFlow id=\"to-result-work-2\" sourceRef=\"wait-work-2\" targetRef=\"result-work-2\"/>\n    <endEvent id=\"end-1\" name=\"Incomplete selection\"/>\n    <endEvent id=\"end-2\" name=\"Seat review\"/>\n    <endEvent id=\"end-4\" name=\"Change stop\"/>\n    <endEvent id=\"end-5\" name=\"Check publication\"/>\n    <endEvent id=\"end-6\" name=\"Still pending\"/>\n    <sequenceFlow id=\"to-work-1\" sourceRef=\"start\" targetRef=\"work-1\"/>\n    <sequenceFlow id=\"to-work-2\" sourceRef=\"result-work-1\" targetRef=\"work-2\" name=\"selected\"><conditionExpression>selected</conditionExpression></sequenceFlow>\n    <sequenceFlow id=\"to-end-1\" sourceRef=\"result-work-1\" targetRef=\"end-1\" name=\"incomplete\"><conditionExpression>incomplete</conditionExpression></sequenceFlow>\n    <sequenceFlow id=\"to-end-2\" sourceRef=\"result-work-2\" targetRef=\"end-2\" name=\"served\"><conditionExpression>served</conditionExpression></sequenceFlow>\n    <sequenceFlow id=\"to-end-4\" sourceRef=\"result-work-2\" targetRef=\"end-4\" name=\"unserved\"><conditionExpression>unserved</conditionExpression></sequenceFlow>\n    <sequenceFlow id=\"to-end-5\" sourceRef=\"result-work-2\" targetRef=\"end-5\" name=\"withheld\"><conditionExpression>withheld</conditionExpression></sequenceFlow>\n    <sequenceFlow id=\"to-end-6\" sourceRef=\"limit-work-2\" targetRef=\"end-6\"/>\n  </process>\n  <bpmndi:BPMNDiagram id=\"diagram\">\n    <bpmndi:BPMNPlane id=\"plane\" bpmnElement=\"procedure\">\n      <bpmndi:BPMNShape id=\"start_di\" bpmnElement=\"start\"><dc:Bounds x=\"40\" y=\"72\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"work-1_di\" bpmnElement=\"work-1\"><dc:Bounds x=\"140\" y=\"50\" width=\"160\" height=\"80\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"result-work-1_di\" bpmnElement=\"result-work-1\"><dc:Bounds x=\"350\" y=\"65\" width=\"50\" height=\"50\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"work-2_di\" bpmnElement=\"work-2\"><dc:Bounds x=\"500\" y=\"50\" width=\"160\" height=\"80\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"wait-work-2_di\" bpmnElement=\"wait-work-2\"><dc:Bounds x=\"710\" y=\"50\" width=\"140\" height=\"80\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"limit-work-2_di\" bpmnElement=\"limit-work-2\"><dc:Bounds x=\"762\" y=\"112\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"result-work-2_di\" bpmnElement=\"result-work-2\"><dc:Bounds x=\"900\" y=\"65\" width=\"50\" height=\"50\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"end-1_di\" bpmnElement=\"end-1\"><dc:Bounds x=\"500\" y=\"712\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"end-2_di\" bpmnElement=\"end-2\"><dc:Bounds x=\"1050\" y=\"72\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"end-4_di\" bpmnElement=\"end-4\"><dc:Bounds x=\"1050\" y=\"232\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"end-5_di\" bpmnElement=\"end-5\"><dc:Bounds x=\"1050\" y=\"392\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"end-6_di\" bpmnElement=\"end-6\"><dc:Bounds x=\"1050\" y=\"552\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNEdge id=\"to-result-work-1_di\" bpmnElement=\"to-result-work-1\"><di:waypoint x=\"300\" y=\"90\"/><di:waypoint x=\"350\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-wait-work-2_di\" bpmnElement=\"to-wait-work-2\"><di:waypoint x=\"660\" y=\"90\"/><di:waypoint x=\"710\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-result-work-2_di\" bpmnElement=\"to-result-work-2\"><di:waypoint x=\"850\" y=\"90\"/><di:waypoint x=\"900\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-work-1_di\" bpmnElement=\"to-work-1\"><di:waypoint x=\"76\" y=\"90\"/><di:waypoint x=\"140\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-work-2_di\" bpmnElement=\"to-work-2\"><di:waypoint x=\"400\" y=\"90\"/><di:waypoint x=\"500\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-end-1_di\" bpmnElement=\"to-end-1\"><di:waypoint x=\"375\" y=\"115\"/><di:waypoint x=\"375\" y=\"730\"/><di:waypoint x=\"500\" y=\"730\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-end-2_di\" bpmnElement=\"to-end-2\"><di:waypoint x=\"950\" y=\"90\"/><di:waypoint x=\"1050\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-end-4_di\" bpmnElement=\"to-end-4\"><di:waypoint x=\"925\" y=\"115\"/><di:waypoint x=\"925\" y=\"250\"/><di:waypoint x=\"1050\" y=\"250\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-end-5_di\" bpmnElement=\"to-end-5\"><di:waypoint x=\"925\" y=\"115\"/><di:waypoint x=\"925\" y=\"410\"/><di:waypoint x=\"1050\" y=\"410\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-end-6_di\" bpmnElement=\"to-end-6\"><di:waypoint x=\"780\" y=\"148\"/><di:waypoint x=\"780\" y=\"164\"/><di:waypoint x=\"1008\" y=\"164\"/><di:waypoint x=\"1008\" y=\"570\"/><di:waypoint x=\"1050\" y=\"570\"/></bpmndi:BPMNEdge>\n    </bpmndi:BPMNPlane>\n  </bpmndi:BPMNDiagram>\n</definitions>\n",
-    "workflow.yaml": "apiVersion: id.registrystack.org/formats/coordinator/draft/v1\ndraft:\n  base: empty\n  dependencies: sha256:abeee21179ec26cdf525dabdb1c03dd1d7d3e609a7283260358fb1b71619ee0f\nkind: CoordinatorDraft\nworkflow:\n  bindings:\n    end-1:\n      followUp:\n        office: transport\n        work: Ask the family to complete their selection.\n      outcome: end-1\n      type: finish\n    end-2:\n      followUp:\n        office: placements\n        work: Review available seats.\n      outcome: end-2\n      type: finish\n    end-4:\n      followUp:\n        office: transport\n        work: Arrange a different journey.\n      outcome: end-4\n      type: finish\n    end-5:\n      followUp:\n        office: transport\n        work: Check publication with the source.\n      outcome: end-5\n      type: finish\n    end-6:\n      followUp:\n        office: transport\n        work: Check the outstanding report.\n      outcome: end-6\n      type: finish\n    work-1:\n      input:\n        fields:\n          path:\n            type: literal\n            value: applications/selection\n          query:\n            fields:\n              application:\n                path: /application\n                type: input\n            type: fields\n        type: fields\n      offer: district.selection\n      type: call\n    work-2:\n      input:\n        fields:\n          path:\n            type: literal\n            value: stops/assessment\n          query:\n            fields:\n              planRevision:\n                path: /body/journey/planRevision\n                step: work-1\n                type: step\n              route:\n                path: /body/journey/route\n                step: work-1\n                type: step\n              stop:\n                path: /body/journey/stop\n                step: work-1\n                type: step\n            type: fields\n        type: fields\n      offer: district.assessment\n      type: call\n  deadlineFollowUp:\n    office: transport\n    work: Check the outstanding journey.\n  deadlineSeconds: 432000\n  outcomes:\n    end-1:\n      type: 'null'\n    end-2:\n      type: 'null'\n    end-4:\n      type: 'null'\n    end-5:\n      type: 'null'\n    end-6:\n      type: 'null'\n  procedure: procedure.bpmn\n  processId: procedure\n  start: district.submitted\n  workLists:\n    placements:\n      label: Placements\n    transport:\n      label: Transport\n"
+    "workflow.yaml": "apiVersion: id.registrystack.org/formats/coordinator/draft/v1\ndraft:\n  base: empty\n  dependencies: sha256:abeee21179ec26cdf525dabdb1c03dd1d7d3e609a7283260358fb1b71619ee0f\nkind: CoordinatorDraft\nworkflow:\n  bindings:\n    end-1:\n      followUp:\n        office: transport\n        work: Ask the family to complete their selection.\n      meaning: other\n      outcome: end-1\n      type: finish\n    end-2:\n      followUp:\n        office: placements\n        work: Review available seats.\n      meaning: granted\n      outcome: end-2\n      type: finish\n    end-4:\n      followUp:\n        office: transport\n        work: Arrange a different journey.\n      meaning: other\n      outcome: end-4\n      type: finish\n    end-5:\n      followUp:\n        office: transport\n        work: Check publication with the source.\n      meaning: other\n      outcome: end-5\n      type: finish\n    end-6:\n      followUp:\n        office: transport\n        work: Check the outstanding report.\n      meaning: closed-without-decision\n      outcome: end-6\n      type: finish\n    work-1:\n      input:\n        fields:\n          path:\n            type: literal\n            value: applications/selection\n          query:\n            fields:\n              application:\n                path: /application\n                type: input\n            type: fields\n        type: fields\n      offer: district.selection\n      type: call\n    work-2:\n      input:\n        fields:\n          path:\n            type: literal\n            value: stops/assessment\n          query:\n            fields:\n              planRevision:\n                path: /body/journey/planRevision\n                step: work-1\n                type: step\n              route:\n                path: /body/journey/route\n                step: work-1\n                type: step\n              stop:\n                path: /body/journey/stop\n                step: work-1\n                type: step\n            type: fields\n        type: fields\n      offer: district.assessment\n      type: call\n  deadlineFollowUp:\n    office: transport\n    work: Check the outstanding journey.\n  deadlineSeconds: 432000\n  outcomes:\n    end-1:\n      type: 'null'\n    end-2:\n      type: 'null'\n    end-4:\n      type: 'null'\n    end-5:\n      type: 'null'\n    end-6:\n      type: 'null'\n  procedure: procedure.bpmn\n  processId: procedure\n  start: district.submitted\n  workLists:\n    placements:\n      label: Placements\n    transport:\n      label: Transport\n"
   },
   "kind": "CoordinatorCtlReport",
   "maxPoints": 4085,
+  "meanings": [
+    {
+      "id": "granted",
+      "label": "Granted"
+    },
+    {
+      "id": "refused",
+      "label": "Refused"
+    },
+    {
+      "id": "closed-without-decision",
+      "label": "Closed without a decision"
+    },
+    {
+      "id": "other",
+      "label": "Something else"
+    }
+  ],
   "offices": [
     {
       "id": "accessibility",
@@ -413,6 +436,9 @@
     "value": "production"
   },
   "problems": [],
+  "proposedMeanings": {
+    "end-6": "closed-without-decision"
+  },
   "requiredCases": [
     {
       "coveredBy": [

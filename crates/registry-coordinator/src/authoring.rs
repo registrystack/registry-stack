@@ -17,8 +17,8 @@ pub(crate) use procedure::packs::{lock, retained_release};
 use crate::{
     definition::{
         self, ActingFor, Call, CallAs, CompletionDefinition, CompletionKind, CompletionReference,
-        FunctionDefinition, FunctionLimits, Mapping, Presentation, ResolvedOperation, Step,
-        Workflow,
+        FunctionDefinition, FunctionLimits, Mapping, Meaning, Presentation, ResolvedOperation,
+        Step, Workflow,
     },
     functions::{
         MAXIMUM_FUNCTION_ARRAY_ITEMS, MAXIMUM_FUNCTION_CALL_LEVELS,
@@ -705,6 +705,10 @@ enum AuthoredStep {
         /// The declared result schema or mapping; Transforms and the host enforce it.
         #[serde(default)]
         output: Option<AuthoredMapping>,
+        /// What this ending means for the person whose case it is. It never
+        /// changes what a run does and is no proof of a decision.
+        #[serde(default)]
+        meaning: Option<Meaning>,
         /// An optional human label; it changes neither stable identity nor behavior revision.
         #[serde(default, deserialize_with = "optional_display_text")]
         #[cfg_attr(feature = "schema", schemars(with = "Option<DisplayText>"))]
@@ -2057,12 +2061,14 @@ fn compile(
             AuthoredStep::Finish {
                 outcome,
                 output,
+                meaning,
                 label,
                 description,
             } => (
                 Step::Finish {
                     finish: outcome.into_string(),
                     output: output.map(Into::into),
+                    meaning,
                 },
                 label,
                 description,

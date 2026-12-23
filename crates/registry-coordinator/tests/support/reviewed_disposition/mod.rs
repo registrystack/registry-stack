@@ -474,7 +474,14 @@ fn write_installed_pack(
 }
 
 fn ending(id: &str, from: &str, exit: &str, label: &str) -> Value {
+    let meaning = match exit {
+        "next" => "granted",
+        "rejected" => "refused",
+        "changes-requested" => "other",
+        _ => "closed-without-decision",
+    };
     json!({
+        "meaning": meaning,
         "id": id,
         "from": from,
         "exit": exit,

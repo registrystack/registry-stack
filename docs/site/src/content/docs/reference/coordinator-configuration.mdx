@@ -56,7 +56,7 @@ Keep route targets in the XML.
 | `intermediateCatchEvent` with timer `timeDate` set to `waitUntil` | `wait-until` | An RFC 3339 instant with an offset |
 | `subProcess` containing a start, message catch and end | `wait-for` | Accepted call step and completion name |
 | `subProcess` on a return for changes | `wait-for-revision` | Original record read, review request, status field and submission time field |
-| `endEvent` | `finish` | Declared outcome, optional output mapping and any `followUp` for an office |
+| `endEvent` | `finish` | Declared outcome, optional output mapping, optional [`meaning`](#what-an-ending-means) and any `followUp` for an office |
 
 The Base Registry Engine (BReg) can apply an immediate Action to one record.
 To require the revision from an earlier read, set `ifUnchanged` on the `call` binding to that read step.
@@ -505,6 +505,43 @@ Coordinator doesn't judge the name of an ending.
 
 {/* Evidence: crates/registry-coordinator/src/authoring/planner/draft/cautions.rs check;
     crates/registry-coordinator/tests/procedure_draft/cautions.rs. */}
+
+### What an ending means
+
+Two endings can both close a case, and still tell the applicant different things.
+Set `meaning` on a finish binding, or on an ending in `choices.json`, to say which:
+
+| Value | Term | Use it when |
+| --- | --- | --- |
+| `granted` | Granted | The applicant gets what they asked for |
+| `refused` | Refused | Somebody decided against the request |
+| `closed-without-decision` | Closed without a decision | Nobody decided: the applicant took the request back, or it was cancelled, replaced or too late |
+| `other` | Something else | None of these fits |
+
+The meaning never changes what Coordinator does, and it is no proof that a decision was made.
+It is part of the version, so changing it changes `workflowRevision`.
+A version without it means "not stated", and keeps its revision.
+
+The `author` command suggests a meaning from the results that lead to an ending.
+The report lists the four terms in `meanings` and the suggestions in `proposedMeanings`.
+A suggestion is never saved. Only a `meaning` that you set in the choices is.
+After a refusal or a recorded approval, a later request can end without a decision. A recorded approval can also stand beside the refusal of another request. More than one meaning fits then, so there is no suggestion, and `openMeanings` says why and names the meanings that fit.
+The time limit of the whole procedure (`limitSeconds`) is no ending, so you can't state a meaning for it.
+
+| Code | Meaning | Usual repair |
+| --- | --- | --- |
+| `procedure.ending.meaning-differs` | A result fits another meaning, such as a cancelled request that ends as refused or granted | Give the result its own ending, or correct `meaning` |
+| `procedure.ending.applicant-not-told` | An ending is refused or closed without a decision, and has no `followUp` | Give an office the work of telling the applicant |
+| `procedure.ending.meaning-not-confirmed` | With `--promote`, an ending has no `meaning`, so the version doesn't state one | Set `meaning` |
+
+These are warnings, so you can still save and promote unless you pass `--deny-warnings`.
+The first one can also appear after you change which results lead to an ending with a `meaning`.
+Coordinator doesn't read the text of the remaining work, so any `followUp` counts as telling the applicant.
+
+{/* Evidence: crates/registry-coordinator/src/definition.rs Meaning;
+    crates/registry-coordinator/src/authoring/planner/draft/cautions.rs ways, meanings, unconfirmed;
+    crates/registry-coordinator/tests/ending_meaning.rs;
+    crates/registry-coordinator/tests/procedure_draft/ending_meanings.rs. */}
 
 ### Warnings about two readings of one record
 
