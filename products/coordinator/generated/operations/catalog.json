@@ -1813,6 +1813,14 @@
         "context": {
           "$ref": "#/$defs/ReviewContext"
         },
+        "firstSubmittedAt": {
+          "description": "When the producer's work was first submitted for review. A corrected\nversion keeps it, so the provider can order its queue by it. It is the\nproducer's word: a provider bounds it by its own receipt time and\nstarts no deadline from it.",
+          "format": "date-time",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "initiator": {
           "anyOf": [
             {
