@@ -547,9 +547,10 @@ A correction can repeat a withdrawal with `resultOf`. Each time, it withdraws th
 | The office's answer | `next` of its wait | `next` of its wait. "Changes requested" starts another correction, also after the time limit |
 | The withdrawal | `next` of the withdrawal, for example the review | `next` of the withdrawal, outside the correction |
 
-Only the run deadline limits the number of corrections.
+The run deadline and the limit of 256 reviews for each step end the corrections.
 After a withdrawal, no step can read the result of that wait, because the last decision is about an earlier revision. The checker refuses it (`coordinator.mapping.dominance`).
-In an offline example, give the withdrawal one reply for each time it runs.
+In an offline example, give the withdrawal one reply for each time it runs. Each reply must name the request of that visit, as a real reply does.
+`type: timeout` applies to every visit of a wait, and `type: events` needs a decision for every visit. An example cannot yet show a decision in time in one visit and no decision in the next.
 
 The path of `onDeadline` cannot use the answer either, because it never joins the ordinary path (`coordinator.definition.deadline`).
 At the service deadline, a wait with `cutoff: completedAt` still reads the result once more before the run takes that path.
@@ -567,7 +568,8 @@ An [`ask-for-decision` activity](../../reference/coordinator-configuration/#acti
     a_decision_activity_refuses_a_withdrawal_reached_without_the_wait;
     crates/registry-coordinator/tests/repeated_checks.rs only_the_time_limit_of_its_own_wait_leads_to_a_repeated_withdrawal,
     no_step_after_a_withdrawal_reads_the_result_of_the_wait, a_withdrawn_review_leaves_the_correction_for_good,
-    a_second_wait_in_a_correction_does_not_deliver_a_result, an_example_gives_one_reply_for_each_time_a_withdrawal_runs;
+    a_second_wait_in_a_correction_does_not_deliver_a_result, an_example_gives_one_reply_for_each_time_a_withdrawal_runs,
+    an_example_refuses_a_withdrawal_reply_that_a_run_refuses;
     crates/registry-coordinator/tests/repeated_checks_postgres.rs answers_that_beat_the_withdrawal_correct_and_then_approve_the_case,
     a_withdrawal_in_the_second_visit_ends_the_case_without_a_decision;
     crates/registry-coordinator/tests/reviewed_disposition_native.rs an_approval_that_arrives_through_the_withdrawal_changes_the_register_once. */}

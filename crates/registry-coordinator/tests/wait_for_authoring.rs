@@ -1434,6 +1434,51 @@ fn an_answer_through_a_withdrawal_is_held_to_the_accepted_request() {
     }
 }
 
+/// A run holds such a reply as an invalid response, with and without
+/// `resultOf`.
+#[test]
+fn an_example_holds_every_withdrawal_reply_to_the_request_it_withdraws() {
+    let own = result("cancelled", "");
+    let expect = "  path: [submit-review, await-review, withdraw, confirm-withdrawal, withdrawn]\n  state: completed\n  outcome: {type: named, value: withdrawn}\n";
+    for replacements in [vec![], vec![RESULT_OF]] {
+        let printed = |result: &str, code: i32| {
+            let reply = format!(
+                "  withdraw:\n  - {{type: success, value: {{outcome: cancelled, result: {result}}}}}\n"
+            );
+            let (exit, _, printed) = tested(
+                &replacements,
+                &[case("reply", "{type: timeout}", &reply, expect)],
+            );
+            assert_eq!(exit, Some(code), "{printed}");
+            printed
+        };
+        printed(&own, 0);
+        for (member, from, to) in [
+            (
+                "requestId",
+                "requestId: 00000000-0000-4000-8000-000000000010",
+                "requestId: 00000000-0000-4000-8000-000000000099",
+            ),
+            ("subject", "version: '3'", "version: '4'"),
+            ("policy", "version: '1'", "version: '2'"),
+            (
+                "submissionDigest",
+                digest('c').as_str(),
+                digest('d').as_str(),
+            ),
+            ("status", "status: cancelled", "status: superseded"),
+        ] {
+            let wrong = own.replacen(from, to, 1);
+            assert_ne!(wrong, own);
+            let printed = printed(&wrong, 1);
+            assert!(
+                printed.contains(&format!("/replies/withdraw/0/value/result/{member}")),
+                "{member}: {printed}"
+            );
+        }
+    }
+}
+
 /// The bindings of a drawn procedure take the same member.
 #[test]
 fn a_procedure_binding_names_the_wait_that_takes_the_answer() {
