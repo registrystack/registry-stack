@@ -2,6 +2,7 @@
 #![cfg(feature = "postgres-test")]
 
 use async_trait::async_trait;
+use futures::future::BoxFuture;
 use registry_adapter::{
     payments::{
         config::{PaymentBinding, PaymentsConfig, RegistryOperation},
@@ -22,6 +23,7 @@ use std::sync::{
     atomic::{AtomicBool, AtomicUsize, Ordering},
     Arc, Mutex,
 };
+use tokio::sync::oneshot;
 use uuid::Uuid;
 
 fn config() -> PaymentsConfig {
@@ -98,6 +100,8 @@ struct Registry {
     conflicting_readback: AtomicBool,
     decision_keys: Mutex<Vec<String>>,
     bill: Mutex<BillView>,
+    /// Another request, which runs to its end before the first read returns.
+    overtaken_by: Mutex<Option<BoxFuture<'static, ()>>>,
     fail_read: AtomicBool,
     lose_bind: AtomicBool,
     lose_report: AtomicBool,
@@ -120,6 +124,10 @@ impl Registry {
 #[async_trait]
 impl RegistryPort for Registry {
     async fn read_bill(&self, _: &PaymentBinding, id: Uuid) -> Result<BillView, Error> {
+        let other = self.overtaken_by.lock().unwrap().take();
+        if let Some(other) = other {
+            other.await;
+        }
         if self.fail_read.swap(false, Ordering::SeqCst) {
             return Err(Error::Unavailable);
         }
@@ -233,6 +241,8 @@ struct Provider {
     confirmed: AtomicBool,
     failed: AtomicBool,
     sends: AtomicUsize,
+    /// The next send reports that it has begun and then waits for its answer.
+    pause: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
 }
 #[async_trait]
 impl ProviderPort for Provider {
@@ -247,6 +257,11 @@ impl ProviderPort for Provider {
             "binding must commit before provider dispatch"
         );
         self.sends.fetch_add(1, Ordering::SeqCst);
+        let pause = self.pause.lock().unwrap().take();
+        if let Some((sending, may_answer)) = pause {
+            sending.send(()).unwrap();
+            may_answer.await.unwrap();
+        }
         self.tenants.lock().unwrap().push(provider_tenant(binding));
         if let registry_adapter::payments::config::CollectionProvider::Simulator { connection } =
             binding.provider(development().as_ref()).unwrap()
@@ -338,6 +353,7 @@ async fn setup() -> (PaymentStore, Arc<Registry>, Arc<Provider>) {
         conflicting_readback: AtomicBool::new(false),
         decision_keys: Mutex::new(Vec::new()),
         bill: Mutex::new(bill()),
+        overtaken_by: Mutex::default(),
         fail_read: AtomicBool::new(false),
         lose_bind: AtomicBool::new(false),
         lose_report: AtomicBool::new(false),
@@ -355,6 +371,7 @@ async fn setup() -> (PaymentStore, Arc<Registry>, Arc<Provider>) {
         confirmed: AtomicBool::new(false),
         failed: AtomicBool::new(false),
         sends: AtomicUsize::new(0),
+        pause: Mutex::default(),
     });
     (store, registry, provider)
 }
@@ -397,6 +414,120 @@ async fn a_conflicting_receipt_on_decision_readback_never_completes_the_report()
         decision_events(&registry, accepted.collection_id).await,
         ["decision.prepared"]
     );
+}
+
+/// The other request saves and binds its attempt after this one has found no
+/// attempt and before it reads the bill. It sends the attempt, or it stops after
+/// the bind and leaves the send to this one.
+#[tokio::test]
+async fn an_overtaken_request_continues_with_the_saved_collection() {
+    for stops_after_bind in [false, true] {
+        let (store, registry, provider) = setup().await;
+        let request = RequestCollection {
+            bill_id: registry.bill.lock().unwrap().snapshot.bill_id,
+            bill_version: 1,
+        };
+        let service = || {
+            PaymentService::new(config(), store.clone(), registry.clone(), provider.clone())
+                .unwrap()
+        };
+        registry.lose_bind.store(stops_after_bind, Ordering::SeqCst);
+        let first: BoxFuture<'static, ()> = {
+            let (service, provider) = (service(), provider.clone());
+            let request = request.clone();
+            Box::pin(async move {
+                let answer = service.request("fees", &caller(), "first", &request).await;
+                if stops_after_bind {
+                    assert_eq!(answer.unwrap_err(), Error::OutcomeUnknown);
+                    assert_eq!(provider.sends.load(Ordering::SeqCst), 0);
+                } else {
+                    answer.unwrap();
+                }
+            })
+        };
+        *registry.overtaken_by.lock().unwrap() = Some(first);
+
+        let second = service()
+            .request("fees", &caller(), "second", &request)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            registry.bill.lock().unwrap().attempt_id,
+            Some(second.collection_id)
+        );
+        assert_eq!(registry.binds.load(Ordering::SeqCst), 1);
+        assert_eq!(provider.sends.load(Ordering::SeqCst), 1);
+    }
+}
+
+/// The other request has bound the bill and still waits for the provider, so it
+/// holds the lock of the collection.
+#[tokio::test]
+async fn a_request_that_meets_a_collection_at_work_can_be_repeated() {
+    let (store, registry, provider) = setup().await;
+    let request = RequestCollection {
+        bill_id: registry.bill.lock().unwrap().snapshot.bill_id,
+        bill_version: 1,
+    };
+    let service = || {
+        PaymentService::new(config(), store.clone(), registry.clone(), provider.clone()).unwrap()
+    };
+    let (start, started) = oneshot::channel();
+    let (sending, is_sending) = oneshot::channel();
+    let (go_on, may_answer) = oneshot::channel();
+    *provider.pause.lock().unwrap() = Some((sending, may_answer));
+    *registry.overtaken_by.lock().unwrap() = Some(Box::pin(async move {
+        start.send(()).unwrap();
+        is_sending.await.unwrap();
+    }));
+
+    let (first, second) = (service(), service());
+    let caller = caller();
+    let (first, met) = tokio::join!(
+        async {
+            started.await.unwrap();
+            first.request("fees", &caller, "first", &request).await
+        },
+        async {
+            let answer = second.request("fees", &caller, "second", &request).await;
+            go_on.send(()).unwrap();
+            answer
+        }
+    );
+    assert_eq!(met.unwrap_err(), Error::Unavailable);
+    let repeated = second
+        .request("fees", &caller, "second", &request)
+        .await
+        .unwrap();
+
+    assert_eq!(repeated, first.unwrap());
+    assert_eq!(registry.binds.load(Ordering::SeqCst), 1);
+    assert_eq!(provider.sends.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_bill_bound_to_an_unknown_attempt_is_refused() {
+    let (store, registry, provider) = setup().await;
+    let request = {
+        let mut bill = registry.bill.lock().unwrap();
+        bill.state = BillState::AttemptBound;
+        bill.attempt_id = Some(Uuid::new_v4());
+        bill.binding_revision = Some("another-revision".into());
+        RequestCollection {
+            bill_id: bill.snapshot.bill_id,
+            bill_version: 1,
+        }
+    };
+    let service = PaymentService::new(config(), store, registry.clone(), provider.clone()).unwrap();
+    assert_eq!(
+        service
+            .request("fees", &caller(), "only", &request)
+            .await
+            .unwrap_err(),
+        Error::Conflict
+    );
+    assert_eq!(provider.sends.load(Ordering::SeqCst), 0);
 }
 
 fn decision_config() -> PaymentsConfig {

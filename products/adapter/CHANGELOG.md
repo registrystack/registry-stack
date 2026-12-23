@@ -16,6 +16,11 @@
 - When two status reads or two confirmations of one disbursement overlap, the
   second one is answered from the saved attempt. Before, it could answer
   `adapter.payment.conflict` although the first one had succeeded.
+- When two requests for one bill arrive at the same moment, the second one
+  continues with the saved collection. Before, it could answer
+  `adapter.payment.conflict` although the first one had asked for the payment.
+  While the first one is still at work, the second one answers
+  `adapter.payment.unavailable` and can be repeated.
 
 ## 0.61.0
 

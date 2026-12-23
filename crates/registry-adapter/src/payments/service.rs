@@ -750,20 +750,10 @@ impl PaymentService {
         {
             saved
         } else if let Some(saved) = self
-            .store
-            .find_bill(
-                &connection.institution_id,
-                &connection.service_id,
-                request.bill_id,
-                request.bill_version,
-            )
+            .claim_saved(connection, &principal, key, request, &request_digest)
             .await?
         {
-            Self::authorize(&saved, connection, &principal)?;
-            self.store
-                .claim_command(id, &principal, "request", key, &request_digest, saved.id)
-                .await?;
-            saved.id
+            saved
         } else {
             let view = self
                 .registry
@@ -774,7 +764,13 @@ impl PaymentService {
                 || view.state != BillState::DueUnbound
                 || view.attempt_id.is_some()
             {
-                return Err(Error::Conflict.into());
+                // Another request can have saved and bound its attempt since the
+                // lookup above. Without a saved attempt the refusal is real.
+                let saved = self
+                    .claim_saved(connection, &principal, key, request, &request_digest)
+                    .await?
+                    .ok_or(Error::Conflict)?;
+                return self.continue_request(connection, &principal, saved).await;
             }
             let provider_command = self
                 .provider
@@ -817,6 +813,51 @@ impl PaymentService {
                 .await?
                 .id
         };
+        self.continue_request(connection, &principal, attempt_id)
+            .await
+    }
+
+    /// Find the saved attempt for the bill and bind this request's key to it.
+    async fn claim_saved(
+        &self,
+        connection: &PaymentConnection,
+        principal: &str,
+        key: &str,
+        request: &RequestCollection,
+        request_digest: &str,
+    ) -> Result<Option<Uuid>, PaymentFailure> {
+        let Some(saved) = self
+            .store
+            .find_bill(
+                &connection.institution_id,
+                &connection.service_id,
+                request.bill_id,
+                request.bill_version,
+            )
+            .await?
+        else {
+            return Ok(None);
+        };
+        Self::authorize(&saved, connection, principal)?;
+        self.store
+            .claim_command(
+                &connection.id,
+                principal,
+                "request",
+                key,
+                request_digest,
+                saved.id,
+            )
+            .await?;
+        Ok(Some(saved.id))
+    }
+
+    async fn continue_request(
+        &self,
+        connection: &PaymentConnection,
+        principal: &str,
+        attempt_id: Uuid,
+    ) -> Result<CollectionAccepted, PaymentFailure> {
         let mut lock_client = self
             .store
             .pool
@@ -829,7 +870,7 @@ impl PaymentService {
             .map_err(|_| Error::Unavailable)?;
         self.lock_attempt(&lock, attempt_id).await?;
         let mut attempt = self.store.get(attempt_id).await?;
-        Self::authorize(&attempt, connection, &principal)?;
+        Self::authorize(&attempt, connection, principal)?;
         if attempt.transfer_id.is_some() {
             self.report_payer_decision(&mut attempt).await?;
             return Ok(attempt.acceptance());
