@@ -73,6 +73,10 @@
   that computes its own binding digest keeps its whole binding pinned until it
   calls `UrlDestination::with_digest_for_budget`.
 
+- `rstack dev stop` returns once the run has released its project, so a
+  `start` right after it no longer answers "a live development run holds this
+  project". `stop RUN_ID --clean` waits up to 10 seconds for a run that has
+  just ended by itself.
 - `rstack dev check` lists the declared rules for which no journey step expects
   a refusal: access profiles, Actions with guards, row boundaries or a required
   review, unique constraints, and Casework stages that exclude a person. The

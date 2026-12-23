@@ -108,6 +108,8 @@ const POSTGRES_IDENTITY: &str = "postgres-identity.json";
 const CLEANUP_BUDGET: Duration = Duration::from_secs(60);
 const CLEANUP_PAUSE: Duration = Duration::from_secs(2);
 const POLL: Duration = Duration::from_millis(100);
+/// How long a command waits for a run that has ended to release its project.
+const PROJECT_RELEASE_WAIT: Duration = Duration::from_secs(10);
 // A capture can contain the 1 MiB development plan after JSON escaping,
 // selections derived from a second 1 MiB journeys document, facts selected
 // from the bounded 4 MiB Casework authoring report, and the remaining paths
@@ -1579,7 +1581,27 @@ fn project_key(canonical_project: &Path, canonical_state_root: &Path) -> String 
         .collect()
 }
 
+const PROJECT_HELD: &str = "a live development run holds this project; stop that run first";
+
 fn lock_project(root: &Path, key: &str) -> Result<File> {
+    try_lock_project(root, key)?.context(PROJECT_HELD)
+}
+
+/// The project lock once its holder releases it, or `None` when it is still
+/// held after `wait`. A run removes its directory before it releases its
+/// project, so an ended run can hold the project for a moment longer.
+fn lock_released_project(root: &Path, key: &str, wait: Duration) -> Result<Option<File>> {
+    let deadline = Instant::now() + wait;
+    loop {
+        let lock = try_lock_project(root, key)?;
+        if lock.is_some() || Instant::now() >= deadline {
+            return Ok(lock);
+        }
+        thread::sleep(POLL);
+    }
+}
+
+fn try_lock_project(root: &Path, key: &str) -> Result<Option<File>> {
     let file = OpenOptions::new()
         .write(true)
         .create(true)
@@ -1588,10 +1610,8 @@ fn lock_project(root: &Path, key: &str) -> Result<File> {
         .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
         .open(root.with_file_name(format!("development-project-{key}.lock")))?;
     match flock(&file, FlockOperation::NonBlockingLockExclusive) {
-        Ok(()) => Ok(file),
-        Err(rustix::io::Errno::WOULDBLOCK) => {
-            anyhow::bail!("a live development run holds this project; stop that run first")
-        }
+        Ok(()) => Ok(Some(file)),
+        Err(rustix::io::Errno::WOULDBLOCK) => Ok(None),
         Err(error) => Err(error).context("cannot acquire the development project lock"),
     }
 }
@@ -3570,7 +3590,8 @@ fn stop_with_clean(run_id: &str, clean: bool) -> Result<Value> {
     let Some((key, state)) = project_for_ended_run(&root, run_id)? else {
         return Ok(nothing_to_clean());
     };
-    let _project_lock = lock_project(&root, &key)?;
+    let _project_lock =
+        lock_released_project(&root, &key, PROJECT_RELEASE_WAIT)?.context(PROJECT_HELD)?;
     if !state.exists() {
         return Ok(nothing_to_clean());
     }
@@ -3586,17 +3607,24 @@ fn stop_with_clean(run_id: &str, clean: bool) -> Result<Value> {
 }
 
 fn stop(run_id: &str) -> Result<Value> {
-    let root = run_dir(run_id)?;
+    stop_at(&run_dir(run_id)?, run_id, PROJECT_RELEASE_WAIT)
+}
+
+fn stop_at(root: &Path, run_id: &str, release_wait: Duration) -> Result<Value> {
     if !root.exists() {
         return Ok(simple_report(run_id, "stopped"));
     }
-    if let Err(error) = ensure_private(&root, false) {
+    if let Err(error) = ensure_private(root, false) {
         // The supervisor can finish and remove the run between the checks.
         if !root.exists() {
             return Ok(simple_report(run_id, "stopped"));
         }
         return Err(error);
     }
+    // Read before the run removes it. A run that is still starting may have none.
+    let project_key = captured_input(root)
+        .ok()
+        .and_then(|input| input.project_key);
     match OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -3622,14 +3650,19 @@ fn stop(run_id: &str) -> Result<Value> {
         if !root.exists() {
             break;
         }
-        let gone = supervisor_gone(&root);
+        let gone = supervisor_gone(root);
         if root.exists() && gone? {
             return Err(RecoveryNeeded {
                 run_id: run_id.to_owned(),
-                facts: lost_supervisor_facts(&root, run_id),
+                facts: lost_supervisor_facts(root, run_id),
             }
             .into());
         }
+    }
+    // The next command on this project needs the lock. A run that started
+    // meanwhile may hold it, and this one has stopped either way.
+    if let Some(key) = project_key {
+        drop(lock_released_project(root, &key, release_wait)?);
     }
     Ok(simple_report(run_id, "stopped"))
 }
@@ -6011,6 +6044,62 @@ exit {exit}
             .contains("live development run"));
         drop(held);
         assert!(lock_project(&root, &key).is_ok());
+    }
+
+    #[test]
+    fn an_ended_run_is_waited_for_until_it_releases_its_project() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path().join(RUN_ID);
+        let key = project_key(scratch.path(), scratch.path());
+        let held = lock_project(&root, &key).unwrap();
+        let ending = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(400));
+            drop(held);
+        });
+        let lock = lock_released_project(&root, &key, Duration::from_secs(30)).unwrap();
+        assert!(lock.is_some(), "the ended run released its project");
+        ending.join().unwrap();
+
+        // Held by a run that goes on, the project stays refused after the wait.
+        let started = Instant::now();
+        let wait = Duration::from_millis(300);
+        assert!(lock_released_project(&root, &key, wait).unwrap().is_none());
+        assert!(started.elapsed() >= wait);
+        drop(lock);
+
+        // Stop returns once the directory is gone and the project is free.
+        fs::set_permissions(
+            scratch.path(),
+            std::os::unix::fs::PermissionsExt::from_mode(0o700),
+        )
+        .unwrap();
+        private_directory(&root).unwrap();
+        fake_run(
+            &root,
+            json!([{"product": "breg", "project": ".", "audience": "registry"}]),
+            false,
+        );
+        let input = root.join("input.json");
+        let mut captured: Value = serde_json::from_slice(&fs::read(&input).unwrap()).unwrap();
+        captured["project_key"] = json!(key);
+        fs::write(&input, captured.to_string()).unwrap();
+        let held = lock_project(&root, &key).unwrap();
+        let run = root.clone();
+        let ending = thread::spawn(move || {
+            while !run.join("stop").exists() {
+                thread::sleep(Duration::from_millis(10));
+            }
+            fs::remove_dir_all(&run).unwrap();
+            thread::sleep(Duration::from_millis(400));
+            drop(held);
+        });
+        let report = stop_at(&root, RUN_ID, Duration::from_secs(30)).unwrap();
+        assert_eq!(report["status"], "stopped");
+        assert!(
+            lock_project(&root, &key).is_ok(),
+            "a stopped run holds its project no longer"
+        );
+        ending.join().unwrap();
     }
 
     #[test]
