@@ -102,6 +102,7 @@ not products of their own.
 | `crates/registry-messaging-client-py` | Internal PyO3 binding used to assemble the unified Python client |
 | `crates/registry-record` | Product-neutral Registry Record v1 response DTOs used by the Base Registry Engine clients |
 | `crates/registry-render` | Registry Render: governed, byte-stable PDF documents from registry data, rendered with Typst, and the `registry-render` binary |
+| `crates/registry-compact` | Shared-process host and `registry-compact` binary: several maintained products in one production or development process, each on its own runtime with its own authentication, storage and audit; adds no product authority |
 | `crates/registry-render-client` | Bounded HTTP client for the optional Render serving adapter |
 | `crates/registry-render-client-node`, `crates/registry-render-client-py` | Internal Render bindings for explicit local candidates; release readiness remains held |
 | `crates/registry-stack-client` | Rust facade over the maintained Registry Stack product clients |

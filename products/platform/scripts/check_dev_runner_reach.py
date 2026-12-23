@@ -48,6 +48,9 @@ ALLOWLIST = {
     },
 }
 
+# These serve products and add no tooling of their own.
+SERVING_HOSTS = ("registry-compact", "registry-service-runtime")
+
 # These crates link the runner to read command trees and start no development
 # runs, so CI change routing does not treat them as development run hosts.
 COMMAND_TREE_READERS = frozenset({"registry-cli-docs"})
@@ -60,6 +63,7 @@ RUNNER_REFERENCE = re.compile(
 RUNTIME_REFERENCES = {
     "registry-coordinator": {"cli.rs", "project_check.rs"},
     "registry-render": {"main.rs", "cli.rs", "bundle.rs", "check.rs"},
+    "registry-compact": set(),
     "registry-service-runtime": set(),
 }
 
@@ -92,7 +96,7 @@ def dependency_violations(metadata: dict, *, default_features: bool = False) -> 
                 # Cargo reports coordinatorctl and the server as one package.
                 # Check these CLI edges at their owner. Leave any other route
                 # to the same tooling visible, including direct declarations.
-                if chain == ["registry-service-runtime", "registry-coordinator"] and target in (
+                if chain in ([host, "registry-coordinator"] for host in SERVING_HOSTS) and target in (
                     DEV_RUNNER, "registry-thunderid-tooling"
                 ):
                     continue

@@ -1,6 +1,6 @@
 [workspace]
 members = [
-    "crates/registry-compact-bench",
+    "crates/registry-compact",
     "crates/registry-service-runtime",
     "crates/registry-coordinator",
     "crates/registry-coordinator-client",
