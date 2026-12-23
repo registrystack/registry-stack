@@ -590,10 +590,17 @@ Read this before you choose the overlay.
 Follow [Run a persistent instance](#run-a-persistent-instance) with three
 changes.
 
-**Build the image.** No release publishes this image yet. Build the
-`registry-compact` executable for Linux from the same source as the other
-executables, then build the image from it. Record the image ID. The overlay
-never pulls, so the image must be on the host.
+**Get the image.** Numbered releases publish this image from v0.61.0. Take it
+from the same release as the other executables and
+[pull it by its verified digest](../../../../docs/site/src/content/docs/operate/one-process.mdx#use-the-container-image).
+The overlay never pulls, so the image must be on the host. Record its ID:
+
+```bash
+REFERENCE_COMPACT_IMAGE=$(docker image inspect --format '{{.Id}}' "$compact_image")
+```
+
+To build the image instead, take the `registry-compact` executable for Linux
+from that release or build it from the same source, then run:
 
 ```bash
 context=$(mktemp -d)
@@ -674,7 +681,7 @@ first. No runner rehearses an upgrade of this composition, so try it on a
 restored copy of the instance.
 
 1. Verify the new release's executables. Build the new packages as in steps 3,
-   5 and 6 and the new image as above. Build the BReg package against the
+   5 and 6 and get the new image as above. Build the BReg package against the
    active one, as [Upgrade the release](../README.md#upgrade-the-release)
    describes. Do not change the running instance yet.
 2. Create the PostgreSQL roles that the new BReg package needs, while the old

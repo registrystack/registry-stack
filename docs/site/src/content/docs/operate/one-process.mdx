@@ -15,14 +15,20 @@ If one small team runs all your Registry Stack products on one host, you can ser
 `registry-compact` starts the products your `service.yaml` declares, and you run and update one program.
 In return, the products give up their isolation from each other.
 
-`registry-compact` is not part of a numbered release.
-You [build it from source](#build-from-source).
+From v0.61.0, numbered releases include `registry-compact` for Linux amd64 only.
+[Install a released copy or build it from source](#get-the-program).
+Before you use it in production, read [what was not tested](#what-was-not-tested).
 
 The shared process also uses less memory.
 In a test with Base Registry Engine (BReg), Casework, Coordinator, Messaging and Evidence in production posture, the shared process used about 112 MiB.
 The five separate servers used about 169 MiB together.
 PostgreSQL used about the same in both cases, and its memory is not included.
 The test ran on one Linux machine with little data and short trials, so measure with your own service before you size a host.
+
+With equal numbers of worker threads, response times were about the same as with separate servers.
+With the default number on a machine short of CPU, the shared process answered more slowly in several test runs.
+In the worst run it took several seconds longer.
+Measure your own load before you choose it for a busy server.
 
 {/* Evidence: prototypes/compact/production_bench.py; prototypes/compact/README.md. Medians of six alternated pairs, proportional set size after warm-up. */}
 
@@ -64,7 +70,49 @@ One Coordinator can serve several workflows if you name its runtime file with `-
     crates/registry-compact/src/process.rs, SERVICES;
     crates/registry-compact/src/packages.rs, PAYMENTS_ELSEWHERE. */}
 
-## Build from source
+## Get the program
+
+The program contains only `registry-compact`.
+It has no migration tools and none of the programs you start with `--process`.
+Get those from the same release.
+
+### Use a numbered release
+
+You need `rstack` from v0.61.0 or later.
+[Verify the release and install or update `rstack`](../../configure/run-a-project-with-rstack-dev/#install-or-update-rstack), and stop if a check fails.
+Then add the program:
+
+```bash
+rstack install compact
+rstack components list
+```
+
+The list shows the path of the installed program.
+This path changes with each update, so set it again in your service manager after `rstack update`.
+Check that the program reports the version of your release:
+
+```bash
+/path/from/the/list/registry-compact --version
+```
+
+Then [prepare the products](#prepare-the-products) and [check and start](#check-and-start) with that path.
+
+### Use the container image
+
+From v0.61.0, numbered releases include a container image of `registry-compact`, also for Linux amd64 only.
+Follow [release verification](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md) through the image bindings, and stop if a check fails.
+With `manifest` from that procedure, select the image by its verified digest:
+
+```bash
+compact_image="$(jq -er '.images[] | select(.name == "registry-compact") |
+  "ghcr.io/registrystack/registry-compact@" + .digest' "$manifest")"
+docker pull "$compact_image"
+docker run --rm "$compact_image" --version
+```
+
+You can also [build the image](https://github.com/registrystack/registry-stack/blob/main/deploy/examples/business-registration/reviewed-notice/README.md#first-run).
+
+### Build from source
 
 On Linux, build the program from the same checkout as your other Registry Stack tools:
 
@@ -73,11 +121,11 @@ cargo build --locked --release -p registry-compact
 ```
 
 The program is `target/release/registry-compact`.
-The Compose example shows how to [build an image from it](https://github.com/registrystack/registry-stack/blob/main/deploy/examples/business-registration/reviewed-notice/README.md#first-run).
-That image contains only `registry-compact`.
-It has no migration tools and none of the programs you start with `--process`.
 
-{/* Evidence: crates/registry-compact/Cargo.toml; release/docker/Dockerfile.registry-compact. */}
+{/* Evidence: crates/registry-compact/Cargo.toml; release/docker/Dockerfile.registry-compact;
+    release/scripts/release_roster.py, COMPACT_FIRST_RELEASE, COMPACT_IMAGE_FIRST_RELEASE;
+    release/scripts/rstack_components.py, PRODUCTS;
+    crates/registry-compact/tests/processes.rs, version_and_help_need_no_service_and_no_log. */}
 
 ## Prepare the products
 
@@ -207,12 +255,15 @@ The same rules apply to shared products and supporting services.
 | The shared process crashes or runs out of memory | Everything stops, including supporting services. |
 
 Set your container or service manager to restart `registry-compact` when it exits with an error.
+Exit status 2 means that the arguments are wrong, so a restart does not help.
 
 Your service manager still reports `registry-compact` as running while one product is down, even if that product has never served.
 Raise an alert on these messages, which name the product:
 
 - `failed to start and is not serving` appears at once when a product cannot start, with the reason.
 - `keeps failing and is not serving` appears from the fifth failure in a row, with the reason.
+- `failed; restarting it` appears when a product that served has failed.
+  Raise an alert when it repeats, because a product that serves for more than a minute between failures never reaches `keeps failing`.
 - `started but is not serving` appears every minute while a product neither answers nor stops.
   `registry-compact` does not end a product in this state.
 
@@ -237,6 +288,7 @@ Lines from a supporting service have a `product` field.
 ## Upgrade
 
 An upgrade stops every product in the shared process.
+Take the new `registry-compact` and the tools you migrate with from the same release.
 Follow the order for [upgrading a deployment](../advanced/upgrade-and-retire/#upgrade-in-this-order), with these differences:
 
 - Do the work that the old release can serve through first, such as creating the BReg policy roles.
@@ -272,3 +324,24 @@ Evidence also waits for callers that are still reading an answer, so the stop ti
 {/* Evidence: crates/registry-compact/src/supervisor.rs, supervise, a_slow_member_gets_its_whole_bound_and_no_more,
     a_member_without_a_limit_finishes_its_work_however_long_it_takes, work_cut_off_by_a_requested_stop_is_a_failure;
     crates/registry-compact/src/process.rs, SERVICES; crates/registry-compact/src/log.rs. */}
+
+## What was not tested
+
+All nine products served together in one process in production posture.
+Each accepted an authenticated call, except Discovery, which is public and answered an anonymous read.
+BReg, Scheduling and the Document Store each lost their database connection and recovered while the others served.
+Beside the nine products, `breg-review`, `breg-mcp`, `registry-mcp`, `evidence-oid4vci` and `evidence-oid4vp` started with `--process`, answered a health check and stopped cleanly.
+Those tests used test data, a test issuer with its keys read from a file, and a test signing service on Linux amd64.
+The following was not tested in production posture:
+
+- Session and Render started with `--process`
+- an upgrade from one release of `registry-compact` to the next, or the way back
+- requests to the services started with `--process`
+- heavy or long-lasting load, and large amounts of data
+- the longest stop time of each product.
+
+It was not tested on Linux arm64 or macOS in any posture.
+Try your own combination of products on a copy of your service first.
+
+{/* Evidence: prototypes/compact/production_compact.py; prototypes/compact/README.md, Check the products in production posture;
+    crates/registry-compact/tests/processes.rs, SERVICE. */}
