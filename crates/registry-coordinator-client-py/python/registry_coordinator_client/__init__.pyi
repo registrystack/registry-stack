@@ -57,6 +57,9 @@ class WorkflowContract(TypedDict):
 class RunStatus(TypedDict):
     runId: RunId
     workflow: str
+    # The authored title of the workflow the run was admitted on; None when it
+    # has none.
+    workflowLabel: str | None
     workflowRevision: str
 
     bindingDigest: str
@@ -81,9 +84,15 @@ class RunStatus(TypedDict):
     # The office that must act on this run now, for operators only. It does not
     # settle an uncertain call or make one safe to repeat.
     office: str | None
+    # The name of office, for operators only. A package built before v0.62.0
+    # has none, so show the identifier then.
+    officeLabel: str | None
     # Why the newer revision that a correction last read answers nothing. The run
     # keeps waiting, and the code remains after the correction is overdue.
     revisionFinding: str | None
+    # When this run's follow-up work was handed to its office, for operators
+    # only.
+    followUpRecordedAt: Instant | None
     # Who closed this run's follow-up work, for operators only. With "person",
     # no service confirmed the outcome.
     followUpResolvedBy: ResolvedBy | None
@@ -101,6 +110,10 @@ class _StepStatusOptional(TypedDict, total=False):
     # What a person needs to clear a hold: for in-force-ambiguous, the two
     # records in force and the date.
     holdDetail: HoldDetail
+    # The configured name of the connection this step calls. For a wait it is
+    # the connection of the step it observes. Absent for a step that calls
+    # nothing, and when the run's definition cannot be read.
+    connection: str
 
 class StepStatus(_StepStatusOptional):
     step: str
@@ -152,6 +165,8 @@ class OperationIdentity(TypedDict):
 class _RecoveryStatusOptional(TypedDict, total=False):
     operation: OperationIdentity
     nextAction: Literal["reconcile"]
+    # The connection of the current step, as on its entry in steps.
+    connection: str
     retryAuthorized: bool
 
 class RecoveryStatus(_RecoveryStatusOptional):
@@ -163,6 +178,8 @@ class EffectStatus(TypedDict):
     step: str
     operation: OperationIdentity
     operationRevision: str
+    # The configured name of the connection this step calls.
+    connection: NotRequired[str]
     state: EffectState
 
 class _LastObservationOptional(TypedDict, total=False):
@@ -217,6 +234,22 @@ class ReminderStatus(TypedDict):
     state: ReminderState
     recordedAt: Instant
 
+ReceiptCheckResult: TypeAlias = Literal[
+    "confirmed", "not-confirmed", "still-unknown", "unavailable",
+]
+
+class ReceiptCheck(TypedDict):
+    """What the lookup of an original receipt found. It never permits anything:
+    offer a retry only when retryAllowed and retryAuthorized are true."""
+
+    # not-confirmed does not show that the request never arrived. With
+    # still-unknown the payment service has the request and does not know how it
+    # ended, so money may have moved. unavailable says nothing about the request.
+    result: ReceiptCheckResult
+    # True only with unavailable, when a later lookup meets the same cause and
+    # an administrator has to look at the connection or the service.
+    lasting: bool
+
 class RunInspection(TypedDict):
     run: RunStatus
     steps: list[StepStatus]
@@ -225,6 +258,8 @@ class RunInspection(TypedDict):
     recovery: RecoveryStatus
     followUp: NotRequired[FollowUpStatus]
     reminders: NotRequired[list[ReminderStatus]]
+    # Only in the answer of reconcile.
+    receiptCheck: NotRequired[ReceiptCheck]
 
 RunListState: TypeAlias = Literal[
     "running",

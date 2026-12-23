@@ -2003,6 +2003,12 @@ fn compile(
         label: project.project.label.clone(),
         description: project.project.description.clone(),
         steps: BTreeMap::new(),
+        offices: project
+            .workflow
+            .work_lists
+            .iter()
+            .map(|(id, list)| (id.as_str().to_owned(), list.label.as_str().to_owned()))
+            .collect(),
         calendar_triggers: calendar_trigger_presentation,
         event_triggers: trigger_presentation,
     };

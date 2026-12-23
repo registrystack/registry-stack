@@ -196,6 +196,22 @@ class NativeRequestTests(unittest.TestCase):
                         self.assertIs(error.outcome_unknown, True)
                     self.assertEqual(len(self.observed()), 1)
 
+    def test_reconcile_returns_what_the_receipt_check_found(self) -> None:
+        for check in (
+            {"result": "confirmed", "lasting": False},
+            {"result": "not-confirmed", "lasting": False},
+            {"result": "still-unknown", "lasting": False},
+            {"result": "unavailable", "lasting": True},
+        ):
+            document = {**INSPECTION, "receiptCheck": check}
+            document["steps"] = [{**INSPECTION["steps"][0], "connection": "notices"}]
+            self.service.script(ok(document))
+            self.assertEqual(
+                self.client.reconcile("token", RUN, REASON_LOST),
+                {"kind": "complete", "value": document},
+            )
+            self.assertEqual(len(self.observed()), 1)
+
     def test_inspect_preserves_optional_retry_authority_and_refuses_none(self) -> None:
         for present, retry_authorized in ((False, None), (True, False), (True, True)):
             recovery = dict(INSPECTION["recovery"])

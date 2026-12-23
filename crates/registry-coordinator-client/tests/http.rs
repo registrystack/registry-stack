@@ -27,7 +27,7 @@ const TRACE: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
 const TRACEPARENT: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
 
 fn status() -> Value {
-    json!({"runId":RUN,"workflow":"nursing-notice","workflowRevision":"sha256:0000000000000000000000000000000000000000000000000000000000000000","bindingDigest":"sha256:binding","step":"notify","stepLabel":"Notify the applicant","state":"running","outcome":null,"output":null,"failureCode":null,"failurePath":null,"admittedAt":"2026-10-10T12:00:00Z","deadlineAt":"2026-10-10T12:05:00Z","nextDueAt":null,"uncertain":false,"restoreReviewRequired":false,"cancelRequested":false,"authoredCancelRequested":false,"office":null,"revisionFinding":null,"followUpResolvedBy":null,"stoppedAt":null})
+    json!({"runId":RUN,"workflow":"nursing-notice","workflowRevision":"sha256:0000000000000000000000000000000000000000000000000000000000000000","bindingDigest":"sha256:binding","step":"notify","stepLabel":"Notify the applicant","state":"running","outcome":null,"output":null,"failureCode":null,"failurePath":null,"admittedAt":"2026-10-10T12:00:00Z","deadlineAt":"2026-10-10T12:05:00Z","nextDueAt":null,"uncertain":false,"restoreReviewRequired":false,"cancelRequested":false,"authoredCancelRequested":false,"office":null,"revisionFinding":null,"followUpResolvedBy":null,"stoppedAt":null,"workflowLabel":null,"officeLabel":null,"followUpRecordedAt":null})
 }
 fn inspection() -> Value {
     json!({"run":status(),"effects":[],"waits":[],"steps":[{"step":"notify","state":"unknown","generation":1,"attempt":1,"nextDueAt":null,"leaseExpiresAt":null,"commandPrepared":true,"uncertain":true,"receiptExpired":false,"failureCode":"response-lost","failurePath":null}],"recovery":{"retryAllowed":true,"retryAuthorized":true,"reason":null,"operation":{"id":"submit-message","version":1,"product":"messaging","effect":"mutation","keyRequirement":"required","requiresPreparation":false,"recovery":"same-command-and-receipt","readReceipt":true}}})
@@ -36,6 +36,7 @@ fn inspection_with_work() -> Value {
     let mut data = inspection();
     data["recovery"] = json!({
         "retryAllowed":false, "retryAuthorized":false, "reason":"mutation-uncertain", "nextAction":"reconcile",
+        "connection":"applications",
         "operation":{
             "id":"breg.invoke-action/v1", "version":1, "product":"breg", "effect":"mutation",
             "keyRequirement":"required", "requiresPreparation":true, "recovery":"same-command",
@@ -1221,6 +1222,68 @@ async fn status_inspection_and_receipt_reconciliation_use_only_their_exact_route
         json!({"reasonCode":"response-lost","operatorReference":"INC-4821"})
     );
     assert!(seen.iter().all(|s| s.2.is_none()));
+}
+
+#[tokio::test]
+async fn a_receipt_check_answer_is_typed_and_absent_from_an_older_coordinator() {
+    use registry_coordinator_client::{ReceiptCheck, ReceiptCheckResult};
+    let server = Server::new(status()).await;
+    let client = server.client();
+    let run = Uuid::parse_str(RUN).unwrap();
+    let why = referenced_reason(CoordinatorReasonCode::ResponseLost, "INC-4821");
+    for (check, expected) in [
+        (None, None),
+        (
+            Some(json!({"result":"confirmed","lasting":false})),
+            Some((ReceiptCheckResult::Confirmed, false)),
+        ),
+        (
+            Some(json!({"result":"not-confirmed","lasting":false})),
+            Some((ReceiptCheckResult::NotConfirmed, false)),
+        ),
+        (
+            Some(json!({"result":"still-unknown","lasting":false})),
+            Some((ReceiptCheckResult::StillUnknown, false)),
+        ),
+        (
+            Some(json!({"result":"unavailable","lasting":true})),
+            Some((ReceiptCheckResult::Unavailable, true)),
+        ),
+    ] {
+        let mut document = inspection();
+        if let Some(check) = check {
+            document["receiptCheck"] = check;
+        }
+        server.answer(200, "application/json", &document.to_string());
+        let answer = client.reconcile(&token(), run, &why).await.unwrap().value;
+        assert_eq!(
+            answer.receipt_check,
+            expected.map(|(result, lasting)| ReceiptCheck { result, lasting })
+        );
+        assert_eq!(serde_json::to_value(answer).unwrap(), document);
+    }
+}
+
+#[test]
+fn an_inspection_carries_the_connection_and_the_names_when_the_server_sends_them() {
+    let older: registry_coordinator_client::RunInspection =
+        serde_json::from_value(inspection()).unwrap();
+    assert_eq!(older.steps[0].connection, None);
+    assert_eq!(older.recovery.connection, None);
+    let mut document = inspection();
+    document["steps"][0]["connection"] = json!("notices");
+    document["recovery"]["connection"] = json!("notices");
+    document["run"]["workflowLabel"] = json!("Nursing notice");
+    document["run"]["office"] = json!("wards");
+    document["run"]["officeLabel"] = json!("Ward office");
+    document["run"]["followUpRecordedAt"] = json!("2026-10-10T12:04:00Z");
+    let read: registry_coordinator_client::RunInspection =
+        serde_json::from_value(document.clone()).unwrap();
+    assert_eq!(read.steps[0].connection.as_deref(), Some("notices"));
+    assert_eq!(read.recovery.connection.as_deref(), Some("notices"));
+    assert_eq!(read.run.workflow_label.as_deref(), Some("Nursing notice"));
+    assert_eq!(read.run.office_label.as_deref(), Some("Ward office"));
+    assert_eq!(serde_json::to_value(read).unwrap(), document);
 }
 
 fn resolved_handover() -> Value {
@@ -2627,9 +2690,15 @@ fn dto_contract_tracks_the_runtime_generated_schema() {
     let mut event_problem = problem_document(400, "event.invalid");
     event_problem["pointer"] = json!("/subject");
     event_problem["failedCheck"] = json!("sensitive-canary check");
+    let mut checked = inspection_with_work();
+    checked["receiptCheck"] = json!({"result":"unavailable","lasting":true});
     for (schema, value) in [
         (&schemas["RunStatus"], status()),
-        (&schemas["RunInspection"], inspection_with_work()),
+        (&schemas["RunInspection"], checked.clone()),
+        (
+            &schemas["RunInspection"]["properties"]["receiptCheck"],
+            checked["receiptCheck"].clone(),
+        ),
         (
             &schemas["RunInspection"]["properties"]["followUp"],
             resolved_handover()["followUp"].clone(),
@@ -2698,6 +2767,7 @@ fn dto_contract_tracks_the_runtime_generated_schema() {
 fn held_step() -> Value {
     let mut step = inspection()["steps"][0].clone();
     step["failureCode"] = json!("in-force-ambiguous");
+    step["connection"] = json!("applications");
     step["holdDetail"] = json!({"date":"2026-06-05","recordIds":["licence-a1","licence-a2"]});
     step
 }

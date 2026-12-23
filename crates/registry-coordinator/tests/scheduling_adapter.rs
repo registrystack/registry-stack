@@ -1076,6 +1076,34 @@ async fn unavailable_observation_never_reacquires_task_authority_or_replays_comm
 }
 
 #[tokio::test]
+async fn a_receipt_lookup_without_observation_access_names_a_lasting_cause() {
+    let token = MockServer::start().await;
+    let authority = MockServer::start().await;
+    let product = MockServer::start().await;
+    let root = tempfile::tempdir().unwrap();
+    let deadline = chrono::Utc::now().timestamp() + 120;
+    let adapters = fixture(
+        root.path(),
+        &token,
+        &authority,
+        &product,
+        deadline,
+        FixtureBinding::default(),
+    )
+    .await;
+    let code = registry_scheduling_client::ProblemCode::ProfileNotAuthorized;
+    Mock::given(method("POST")).and(path("/v1/appointments/receipt"))
+        .respond_with(ResponseTemplate::new(code.http_status()).insert_header("traceparent",support::TRACE)
+            .set_body_raw(json!({"type":registry_scheduling_client::type_uri(code.code()),"title":code.title(),
+                "status":code.http_status(),"detail":code.detail(),"code":code.code(),"traceId":"4bf92f3577b34da6a3ce929d0e0e4736"}).to_string(),"application/problem+json"))
+        .expect(1).mount(&product).await;
+    assert!(matches!(adapters.reconcile(&command(deadline), None).await,
+        ReconciliationOutcome::Unresolved { code } if code == "observation-refused"));
+    assert!(authority.received_requests().await.unwrap().is_empty());
+    product.verify().await;
+}
+
+#[tokio::test]
 async fn absent_expired_or_mismatched_receipts_never_become_evidence_of_no_effect() {
     let token = MockServer::start().await;
     let authority = MockServer::start().await;

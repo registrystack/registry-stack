@@ -428,10 +428,12 @@ Discover a workflow's active `workflowRevision` with `coordinatorctl workflow`, 
 `stoppedAt` in the run status is when the run entered the stop that `state` shows. After a retry that stops again, it is the time of the last stop. A run in `attention` that you retry keeps its state and time until the first new attempt ends.
 A restore hold does not change the time of a run that had already stopped.
 A run whose definition the new release refuses gets a new time at the start of that release, also when it had stopped before. Its code is then `definition-refused`.
+`workflowLabel` is the title of the workflow, and `officeLabel` is the name of the office in `office`. Both come from the package that the run was admitted on. Packages built before v0.62.0 have no office names, so an application shows the work list key for them.
 
 Application code should use `registry-coordinator-client` (Rust) or the `coordinator` namespace of `@registrystack/client-node` / `registry-stack-client` (Python) and keep the original admission key through recovery.
 
 `inspect` shows step states, `effects` (`accepted` or `unknown`), `waits`, `lastObservation`, `holdDetail`, and `recovery.operation`, while omitting raw inputs, responses, and prepared command payloads.
+Each step and effect that calls a service has a `connection`: the name of the connection in your runtime configuration. After an outage it shows which service a case depends on. For a wait it is the connection of the step that the wait observes. `recovery.connection` is the one of the current step.
 A step with the failure code `question-changed` is not in `effects`. That means that this run has no open request in Casework. It doesn't mean that nothing was sent.
 To poll a waiting step early (subject to the persistent read floor and budget), run `coordinatorctl check-now --run <run-id> --step <waiting-step> --url ... --token-file ...` (requires `operatorProfiles`).
 
@@ -439,7 +441,8 @@ Each of these commands (`cancel`, `reconcile`, `reconcile-reminder`, `retry-same
 You must supply the ID for `other` and all restore release or attestation actions.
 Pass only an incident or change ticket ID, never personal data, because `reasonCode` and `operatorReference` are written in clear to `registry-coordinator/audit/v2`.
 
-{/* Evidence: crates/registry-coordinator/src/http.rs List, lastObservation, holdDetail, stoppedAt;
+{/* Evidence: crates/registry-coordinator/src/http.rs List, lastObservation, holdDetail, stoppedAt, connection, workflowLabel, officeLabel, followUpRecordedAt;
+    crates/registry-coordinator/tests/review_wait_postgres.rs an_operator_reads_the_names_and_the_handover_time_of_a_case_in_the_list;
     crates/registry-coordinator/tests/support/stopped_runs.rs a_run_that_fails_again_has_the_time_of_its_last_stop, a_restore_hold_keeps_the_time_of_a_run_that_had_stopped;
     crates/registry-coordinator/src/reason.rs CoordinatorReasonCode, OperatorReference, OPERATOR_REFERENCE_PATTERN;
     crates/registry-coordinator/src/store/check_now.rs. */}
@@ -463,6 +466,7 @@ Check the original receipt before taking action. Do not send another reminder.
 
 1. Use `coordinatorctl list --office permits` or `GET /v1/runs?office=permits` to find the runs this office must act on.
    The list holds open handovers, including those on closed runs, and stopped runs.
+   `followUpRecordedAt` is when a handover was recorded. A stopped run without a handover has only `stoppedAt`.
    Replace `permits` with the [work list key](../../reference/coordinator-configuration/#work-lists-and-reminders).
 2. Use `coordinatorctl inspect` on the run and read `run.office`.
    For a handover, read `followUp.work` and check the original task with that office.
@@ -600,6 +604,28 @@ coordinatorctl reconcile --run <run-id> --reason-code response-lost --operator-r
 coordinatorctl retry-same --run <run-id> --reason-code receiver-recovered --operator-reference INC-2026-10-12 \
   --url https://coordinator.example.org --token-file /run/operator-token
 ```
+
+The answer of `reconcile` is the inspection of the run, with one more member. `receiptCheck.result` says what the lookup found:
+
+| `result` | `lasting` | What it means | What to do |
+|---|---|---|---|
+| `confirmed` | `false` | The original receipt matched. The step is settled. | Inspect the run and continue. |
+| `not-confirmed` | `false` | The service cannot match a receipt, or the receipt expired. This does not show that the request never arrived. | Ask the owning service how the request stands. |
+| `still-unknown` | `false` | The payment service has this request, but does not know how it ended. Money may have moved. | Ask the payment service. |
+| `unavailable` | `false` | The service gave no usable answer, for example during an outage or after ten seconds. This says nothing about the request. | Check again later. |
+| `unavailable` | `true` | Coordinator cannot check this receipt, and a later check meets the same cause. For example, the service refuses the lookup or does not know the request, or the connection has no access for receipts. | Check the connection and its access, then ask the owning service. |
+
+For a payment step, every answer except `confirmed` means: do not pay again, and do not start a new case or a new version of the payment instruction.
+
+The step stays uncertain in every row but the first.
+`receiptCheck` never permits anything. Offer a retry only from the two recovery members below.
+A receipt that does not match the pinned operation answers `409 reconcile.refused`, and the run stays held.
+
+{/* Evidence: crates/registry-coordinator/src/protocol.rs ReceiptCheck, receipt_check;
+    crates/registry-coordinator/src/adapters.rs lookup_refused, lookup_broken, payment_receipt_failure;
+    crates/registry-coordinator/src/breg_action.rs receipt, lookup_failure;
+    crates/registry-coordinator/tests/postgres_state.rs a_receipt_check_says_what_it_found_and_only_a_match_settles_the_step;
+    crates/registry-coordinator/tests/payment_adapter.rs a_receipt_lookup_keeps_what_the_payment_service_answered. */}
 
 :::caution[After `retry-same`, let the retry start]
 On v0.61.0 and earlier, one run can stop the worker for every run of this Coordinator.

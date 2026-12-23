@@ -65,11 +65,13 @@ class CapabilityTests(unittest.TestCase):
                     members.update(declared[base.id])
             declared[node.name] = members
         self.assertEqual(declared["RunStatus"], set(STATUS))
-        self.assertEqual(declared["StepStatus"], set(INSPECTION["steps"][0]) | {"holdDetail"})
+        self.assertEqual(declared["StepStatus"], set(INSPECTION["steps"][0]) | {"holdDetail", "connection"})
         self.assertEqual(
             declared["RecoveryStatus"],
-            {"retryAllowed", "retryAuthorized", "reason", "operation", "nextAction"},
+            {"retryAllowed", "retryAuthorized", "reason", "operation", "nextAction", "connection"},
         )
+        self.assertEqual(declared["RunInspection"], {*INSPECTION, "followUp", "reminders", "receiptCheck"})
+        self.assertEqual(declared["ReceiptCheck"], {"result", "lasting"})
 
     def test_the_stub_declares_the_conditional_retry_expectation(self) -> None:
         stub = ast.parse(_STUB.read_text(encoding="utf-8"))

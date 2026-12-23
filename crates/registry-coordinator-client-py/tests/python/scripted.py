@@ -35,6 +35,9 @@ STATUS = {
     "revisionFinding": None,
     "followUpResolvedBy": None,
     "stoppedAt": None,
+    "workflowLabel": None,
+    "officeLabel": None,
+    "followUpRecordedAt": None,
 }
 INSPECTION = {
     "run": STATUS,

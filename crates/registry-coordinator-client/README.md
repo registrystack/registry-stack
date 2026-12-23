@@ -140,7 +140,8 @@ codes and an optional `OperatorReference` (1 to 64 ASCII letters, digits, and
 `. _ : / # -`, starting with a letter or digit; required with `other`), checked
 before sending. `reconcile` observes the original
 supported product receipt from the runtime's saved command. It does not
-resubmit a notice. A missing or expired receipt remains uncertain. A Messaging
+resubmit a notice. `receipt_check` in its answer says what the lookup found, and
+never permits a retry. A missing or expired receipt remains uncertain. A Messaging
 acceptance is never proof of provider delivery. `retry_same` schedules the
 saved command again, unchanged, only when the run's inspection allows it.
 When `recovery.nextAction` is `reconcile`, check the original receipt without

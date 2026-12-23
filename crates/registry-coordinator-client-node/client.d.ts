@@ -68,6 +68,8 @@ export interface WorkflowContract {
 export interface RunStatus {
   runId: RunId
   workflow: string
+  /** The authored title of the workflow the run was admitted on; null when it has none. */
+  workflowLabel?: string | null
   workflowRevision: string
 
   bindingDigest: string
@@ -89,8 +91,12 @@ export interface RunStatus {
   authoredCancelRequested: boolean
   /** The office that must act on this run now, for operators only. It does not settle an uncertain call or make one safe to repeat. */
   office?: string | null
+  /** The name of `office`, for operators only. A package built before v0.62.0 has none, so show the identifier then. */
+  officeLabel?: string | null
   /** Why the newer revision that a correction last read answers nothing. The run keeps waiting, and the code remains after the correction is overdue. */
   revisionFinding?: 'revision-unrecognized' | 'revision-before-request' | null
+  /** When this run's follow-up work was handed to its office, for operators only. */
+  followUpRecordedAt?: Instant | null
   /** Who closed this run's follow-up work, for operators only. With `person`, no service confirmed the outcome. */
   followUpResolvedBy?: ResolvedBy | null
   /** When the run entered the stop that `state` shows. A run that stops again after a retry has the time of the last stop. It is absent while the run goes on. */
@@ -112,6 +118,8 @@ export interface StepStatus {
   failurePath?: string | null
   /** What a person needs to clear a hold: for `in-force-ambiguous`, the two records in force and the date. */
   holdDetail?: HoldDetail
+  /** The configured name of the connection this step calls. For a wait it is the connection of the step it observes. It is absent for a step that calls nothing, and when the run's definition cannot be read. */
+  connection?: string
 }
 
 /** The records and date behind a held step. */
@@ -160,6 +168,8 @@ export interface RecoveryStatus {
   operation?: OperationIdentity
   /** Check the original receipt without resending the linked write. */
   nextAction?: 'reconcile'
+  /** The connection of the current step, as on its entry in `steps`. */
+  connection?: string
 }
 
 export type EffectState = 'accepted' | 'unknown'
@@ -167,6 +177,8 @@ export interface EffectStatus {
   step: string
   operation: OperationIdentity
   operationRevision: string
+  /** The configured name of the connection this step calls. */
+  connection?: string
   state: EffectState
 }
 /**
@@ -229,6 +241,15 @@ export interface ReminderStatus {
   recordedAt: Instant
 }
 
+/** With `not-confirmed`, the request may still have arrived. With `still-unknown`, the payment service has the request and does not know how it ended, so money may have moved. `unavailable` says nothing about the request. */
+export type ReceiptCheckResult = 'confirmed' | 'not-confirmed' | 'still-unknown' | 'unavailable'
+/** What the lookup of an original receipt found. It never permits anything: offer a retry only when `retryAllowed` and `retryAuthorized` are true. */
+export interface ReceiptCheck {
+  result: ReceiptCheckResult
+  /** True only with `unavailable`, when a later lookup meets the same cause and an administrator has to look at the connection or the service. */
+  lasting: boolean
+}
+
 export interface RunInspection {
   run: RunStatus
   steps: ReadonlyArray<StepStatus>
@@ -237,6 +258,8 @@ export interface RunInspection {
   followUp?: FollowUpStatus
   reminders?: ReadonlyArray<ReminderStatus>
   recovery: RecoveryStatus
+  /** Only in the answer of `reconcile`. */
+  receiptCheck?: ReceiptCheck
 }
 
 export type RunListState =
