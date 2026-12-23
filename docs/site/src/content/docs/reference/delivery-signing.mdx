@@ -107,9 +107,11 @@ Coordinator, Base Registry Engine, and the client helpers apply the same window.
 Retries and operator replays reuse `webhook-id`.
 Before acting, store the authenticated sender identity and `webhook-id` with a digest of the body.
 Refuse a different body under a stored ID.
-Keep the IDs for at least the sender's retry span, which can exceed the verification window.
+Keep the IDs for as long as the sender can still send the event, which can exceed the verification window.
 By default, Casework allows eight completion wake attempts 30 seconds apart.
 Set `maximumAttempts` on the destination to allow up to 20 attempts.
+Base Registry Engine retries an event for up to 88 hours, and an operator can replay it under the same ID until its body expires.
+Keep its IDs for as long as the sender's `retention.hookPayloadRetentionDays`: 7 days by default, 30 at most.
 
 You can skip the store when acting twice is harmless, for example when a wake only prompts you to
 read an authoritative result.
@@ -118,6 +120,7 @@ Without a store, the timestamp window bounds how long someone can replay a captu
 {/* Evidence: crates/registry-platform-hooks/src/delivery/service.rs delivery_header_values();
     crates/registry-platform-config/src/blocks.rs DEFAULT_HOOK_MAXIMUM_ATTEMPTS, MAX_HOOK_ATTEMPTS;
     crates/registry-casework/src/runtime.rs DEFAULT_COMPLETION_RETRY_DELAY;
+    crates/registry-breg/src/compiler.rs HookRetrySchedule;
     products/platform/examples/delivery-receiver-go/main_test.go TestRepeatedIDIsProcessedOnce(),
     TestAChangedBodyUnderTheSameIDIsRefused(). */}
 
@@ -170,7 +173,7 @@ Check the library's documentation for a raw-key entry point.
 
 In the [Go receiver example](https://github.com/registrystack/registry-stack/tree/main/products/platform/examples/delivery-receiver-go),
 `main.go` serves `/events` on loopback and keeps seen IDs in memory for ten minutes only.
-For a production receiver, keep the IDs durably for the sender's retry span.
+For a production receiver, [keep the IDs durably](#duplicates) for as long as the sender can still send the event.
 
 ```go
 package main

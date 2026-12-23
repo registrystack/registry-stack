@@ -107,11 +107,19 @@ destinations:
       classificationCeiling: internal
       deliveryCeilings:
         attemptTimeoutMilliseconds: 1000
-        maximumAttempts: 3
 ```
 
 `classificationCeiling` must cover both projected and `when` fields, and `deliveryCeilings` can only narrow [delivery limits](../../reference/breg-api/#delivery-retry-and-replay).
 For HTTPS, list private CIDRs in `allowedPrivateCidrs` and configure optional `tls.caBundleRef`/`tls.clientIdentityRef` (use `loopback-http` without `tls` for local loopback HTTP).
+BReg tries each event up to 100 times over 88 hours, so a receiver can be away for a long weekend.
+Each destination has its own queue. If two destinations lead to the same receiver, it can get events from both at the same time.
+Set `deliveryCeilings.maximumAttempts` (1 to 100) only if a late event is worse than a missing one. A runtime file from v0.60.x or earlier states 1 to 5 and keeps that limit until you [remove it](../advanced/upgrade-and-retire/#upgrade-from-v060x-to-v0610). `doctor` warns with `hooks.retries.earlier-limit`.
+Keep `retention.hookPayloadRetentionDays` at its default of 7. Four days cover the retries only, and the other three leave time to repair the receiver and replay a dead letter. Below 4, `doctor` warns with `hooks.retention.shorter-than-retries`.
+You can change `deliveryCeilings` at any time. The new values apply to events saved after the restart. Events that already wait keep their old ones, also after a replay.
+Change another setting of a destination, or remove it, only when [hook list](#inspect-and-recover-deliveries) shows no `pending` or `leased` delivery for it and no `dead-lettered` one with `payloadAvailable: true`. Replay or discard those first. Otherwise BReg [blocks them](#inspect-and-recover-deliveries), so that an event never reaches another receiver, and refuses the next activation until they are settled. Only `previousHmacSha256KeyRef` may change earlier.
+If you move a hook to another destination while its events wait and another hook still uses the old destination, those events go to the old receiver from the queue of the new one. Repair or drain the old receiver first, or it delays the new one. If no other hook uses the old destination, activation fails with `apply.hooks.retained-bindings` until those events are delivered or discarded.
+Give a hook a new ID when you change it from a destination to a program inside the registry. With the old ID, its waiting events are sent from the queue of the hooks inside the registry, and a receiver that does not answer delays those.
+Events of hooks you removed or renamed share one queue of their own, so a receiver that does not answer there delays only those.
 Verify offline with `rstack breg check <project> --runtime-config runtime.yaml`, then run [startup checks](../breg/#check-every-dependency).
 
 Generate one unique 32-to-64-byte HMAC-SHA-256 key per destination (startup refuses keys reused across destinations or review completions because signatures omit URLs, see [separate keys](../../reference/delivery-signing/#use-a-separate-key-for-each-destination)):

@@ -54,6 +54,14 @@
   before anything changes, for every object an activation drops. Drop them,
   apply, then create them again. BReg never drops them. A registry that an
   earlier apply left in maintenance stays there until an apply succeeds.
+  With a reviewed migration, which every registry with statistics needs for
+  this upgrade, `apply` commits each new table, column or index in a step of
+  its own, and at the latest drops the read views in one. If it stops after it
+  has committed its first step, v0.60.x cannot start again. Correct the data
+  with SQL and run the same `apply` again, or restore the backup. The
+  [upgrade guide](https://docs.registrystack.org/operate/advanced/upgrade-and-retire/#stop-services-and-activate-the-successor)
+  says how to find such data first. `bregctl migration reconcile` now names
+  both ways when it answers `unresolvable` for this reason.
 - Changed: BReg checks row boundaries and `withhold: record` disclosure
   conditions again before a stored write answer is returned, for a direct
   Record write and for `:batch`. It answers `412 precondition.failed` for a
@@ -107,10 +115,14 @@
   fewer attempts, so alert on new `expired` deliveries too.
 - A receiver that does not answer no longer delays events for other
   receivers, nor hooks that run inside the registry. BReg sends to each hook
-  destination from its own loop. Hooks inside the registry have one loop, and
-  events of hooks the package no longer declares have another. All loops
+  destination from its own loop, so a receiver behind two destinations can get
+  events from both at the same time. Hooks inside the registry have one loop,
+  and events of hooks the package no longer declares have another. All loops
   together use at most two database connections. The start log states the
   number of loops.
+- Fixed: `bregctl test` answered `service.unavailable` to every journey step
+  that saves a Record of a type with a timer. A running registry was never
+  affected.
 - Changed: `GET /v1/registry` serves each operation's `fields` in the order
   the project declares them, with derived fields after them by id. They were
   sorted by id, so an application that follows the served order put fields in
@@ -150,9 +162,9 @@
   that creates a Record names changes too: the new Record identifier each
   Submit reserves does not count as a change. Identifiers BReg generates at Submit do count, so set
   `execution.proposal.allocateIdentifiers: apply` on an Action whose
-  corrections should keep earlier approvals. Upgrade Casework before or with
-  BReg: an earlier Casework refuses a review request that names changed
-  inputs or the compared submission.
+  corrections should keep earlier approvals. Upgrade Casework first and start
+  it while BReg is stopped: an earlier Casework refuses a review request that
+  names changed inputs or the compared submission.
 
 - `bregctl plan` and `bregctl apply` report `apply.hooks.retained-bindings`
   when a package or its runtime configuration changes or removes a hook or

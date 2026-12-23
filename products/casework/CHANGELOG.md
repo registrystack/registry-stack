@@ -27,10 +27,10 @@
   each policy that resumes, or accept a full restart. A resubmission resumes
   only when its producer sends `changedInputs` and `comparedSubmissionDigest`.
   BReg sends both from this release. Until the producer is upgraded, every
-  resubmission starts at the first stage. Upgrade Casework before or with its producers: an earlier
-  Casework refuses a request that names changed inputs, the compared
-  submission or the first submission time, so it refuses every request from
-  a BReg of this release. `caseworkctl check` warns about a resuming policy without
+  resubmission starts at the first stage. Upgrade Casework before its producers
+  and start it while BReg is stopped: an earlier Casework refuses a request
+  that names changed inputs, the compared submission or the first submission
+  time, so it refuses every request from a BReg of this release. `caseworkctl check` warns about a resuming policy without
   `correctable` and refuses `correctable` without the resume setting.
 - Each carried approval is recorded with the request it was given on, the
   digest approved and the digest carried to. Migration

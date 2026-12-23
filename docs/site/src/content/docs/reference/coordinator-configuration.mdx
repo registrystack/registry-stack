@@ -588,6 +588,7 @@ The digest at the end of `dataSchema` selects the installed contract.
 Coordinator then compares the `event.data` rules of the start with that contract.
 It refuses a field that the register does not send and a rule that the contract does not promise.
 When the register changes the event, its digest changes. Export the contract again and update both values.
+First let BReg deliver the events that wait (`bregctl hook list`). Coordinator refuses an event with the old digest.
 
 {/* Evidence: crates/registry-coordinator/src/authoring/planner/event.rs check_contract, check_register;
     crates/registry-coordinator/src/event_trigger.rs mapping_findings;
