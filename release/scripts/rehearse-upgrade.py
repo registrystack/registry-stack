@@ -1579,6 +1579,29 @@ def breg_contact_table(package: Path) -> str:
     return table
 
 
+def check_breg_missing_roles_refused(new: Side, plan_args: list[str]) -> None:
+    """`bregctl plan` must name the missing policy roles before anything changes."""
+    result = new.run("bregctl", "plan", *plan_args, "--format", "json", check=False)
+    try:
+        diagnostics = json.loads(result.stdout).get("diagnostics", [])
+    except json.JSONDecodeError as exc:
+        raise command_failure(["bregctl", "plan"], result) from exc
+    if result.returncode == 0 or not any(
+            item.get("code") == "apply.database.prerequisite-missing"
+            and "required policy role is missing" in item.get("message", "")
+            for item in diagnostics):
+        raise RehearsalError("BReg plan did not refuse a database without its policy roles")
+
+
+def breg_policy_role_statements(plan: dict[str, Any]) -> str:
+    """The statements upgrade-and-retire.mdx has the database administrator run."""
+    statements = [item["sql"] + ";" for item in plan["statements"]
+                  if item["step"].startswith("role.policy")]
+    if not statements:
+        raise RehearsalError("BReg provision printed no policy role statements")
+    return "\n".join(statements)
+
+
 def breg_role_isolation_query(contact_table: str) -> str:
     """Return a transaction-local query proving breg_runtime sees zero rows directly."""
     if not re.fullmatch(r"[a-z_][a-z0-9_]*", contact_table):
@@ -1978,9 +2001,13 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
         runtime["identity"]["databaseId"] = database
         runtime["secretProviders"]["file"]["root"] = str(secret_dir)
         runtime["database"]["caBundleRef"] = "secret:file/postgres-ca.pem"
+        # The schema-test databases have their own logins. Policy roles belong to
+        # a runtime login, so testing a package does not create the live ones.
+        login = "breg" if database == "breg_rehearsal" else "breg_test"
         for role, password in passwords.items():
             filename = f"{database}-{role}-url"
-            write_secret(secret_dir / filename, postgres.url(f"breg_{role}", password, database))
+            write_secret(secret_dir / filename, postgres.url(f"{login}_{role}", password, database))
+            runtime["database"]["roles"][role] = f"{login}_{role}"
             runtime["database"][f"{role}UrlRef"] = f"secret:file/{filename}"
         runtime["audit"]["path"] = str(work / f"{database}-audit.jsonl")
         runtime["package"]["root"] = str(package)
@@ -2057,7 +2084,11 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
         draft_migration_id: str | None = None,
     ) -> tuple[Path, str]:
         runtime = runtime_config(name, f"breg_{name}", empty_package)
-        project_args = [str(project)] if (side is new and requires_role_scoped) else []
+        project_args: list[str] = []
+        if side is new and requires_role_scoped:
+            project_args = [str(project)]
+            if baseline is not None:
+                project_args += ["--baseline-package", str(baseline)]
         side.run("bregctl", "provision", "--runtime-config", str(runtime),
                  *project_args, "--admin-url-file", str(admin_url))
         reviewed_args: list[str] = []
@@ -2146,7 +2177,15 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
     new_runtime = ["--runtime-config",
                    str(runtime_config("runtime-to", "breg_rehearsal", successor, digest))]
     new.run("bregctl", "verify", *new_runtime)
-    if requires_role_scoped:
+    target = ["--package", str(successor), "--expected-digest", digest]
+    if crosses_role_scoped:
+        # The path for a database whose administrator creates the roles. The
+        # carried and blocked steps below take the other one, `provision`.
+        check_breg_missing_roles_refused(new, [*old_runtime, *target])
+        postgres.sql("breg_rehearsal", breg_policy_role_statements(new.run_json(
+            "bregctl", "provision", *old_runtime, "--package", str(successor),
+            "--print-sql", "--format", "json")))
+    elif requires_role_scoped:
         new.run("bregctl", "provision", *old_runtime, "--package", str(successor),
                 "--admin-url-file", str(admin_url))
     predecessor_served_after_provision = False
@@ -2163,7 +2202,6 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
             predecessor_served_after_provision = True
         finally:
             predecessor_service.stop()
-    target = ["--package", str(successor), "--expected-digest", digest]
     plan = new.run_json("bregctl", "plan", *old_runtime, *target, "--format", "json")
     if (plan["activePackageDigest"] != old_digest or plan["packageDigest"] != digest
             or plan["activation"] != "successor" or plan["pending"] is not True):

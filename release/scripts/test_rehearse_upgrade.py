@@ -966,6 +966,9 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                 if target_digest != carried_digest:
                     plan["applyCommand"] = "bregctl apply --package '/a b' --accept-blocked 2"
                 return plan
+            if command == "provision":
+                self.assertIn("--print-sql", args)
+                return self.PRINTED_PROVISION
             self.assertEqual(command, "status")
             return {"activePackageDigest": successor_digest, "maintenanceStatus": "ready"}
 
@@ -984,6 +987,8 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                     for proposal in proposals.values():
                         if proposal.get("state") == "submitted":
                             proposal["blockedReason"] = "package-changed"
+            if command == "plan":
+                return self.missing_roles_refusal()
             stderr_text = ""
             if side.label == "to" and command == "test" and "--baseline-package" in args:
                 stderr_text = "advisory: migration.rehearsal.baseline-fingerprint-drift\n"
@@ -1611,6 +1616,38 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                 run["postgres"].sql.assert_called_once_with("breg_rehearsal", MODULE.breg_hook_privilege_query())
                 run["postgres"].remove.assert_called_once()
 
+    PRINTED_PROVISION = {"statements": [
+        {"step": "role.runtime", "sql": "CREATE ROLE login"},
+        {"step": "role.policy", "sql": "CREATE ROLE a"},
+        {"step": "role.policy-grant", "sql": "GRANT a"},
+        {"step": "schema.owned", "sql": "CREATE SCHEMA s"},
+    ]}
+
+    @staticmethod
+    def missing_roles_refusal(code="apply.database.prerequisite-missing",
+                              message="a required policy role is missing (role `r`)", returncode=2):
+        return MODULE.subprocess.CompletedProcess(
+            ["bregctl", "plan"], returncode, stderr="",
+            stdout=json.dumps({"diagnostics": [{"code": code, "message": message}]}))
+
+    def test_missing_policy_roles_must_be_refused_by_name(self) -> None:
+        new = unittest.mock.Mock()
+        new.run.return_value = self.missing_roles_refusal()
+        MODULE.check_breg_missing_roles_refused(new, ["--package", "p"])
+        new.run.assert_called_once_with("bregctl", "plan", "--package", "p", "--format", "json", check=False)
+        for other in (self.missing_roles_refusal(returncode=0),
+                      self.missing_roles_refusal(code="apply.migration.failed"),
+                      self.missing_roles_refusal(message="administrator-installed PostGIS is required")):
+            new.run.return_value = other
+            with self.assertRaisesRegex(MODULE.RehearsalError, "without its policy roles"):
+                MODULE.check_breg_missing_roles_refused(new, [])
+
+    def test_administrator_runs_only_the_printed_policy_role_statements(self) -> None:
+        self.assertEqual(MODULE.breg_policy_role_statements(self.PRINTED_PROVISION),
+                         "CREATE ROLE a;\nGRANT a;")
+        with self.assertRaisesRegex(MODULE.RehearsalError, "no policy role statements"):
+            MODULE.breg_policy_role_statements({"statements": self.PRINTED_PROVISION["statements"][:1]})
+
     def test_role_scoped_first_release_and_release_only_plan_checks(self) -> None:
         self.assertEqual(MODULE.BREG_ROLE_SCOPED_FIRST_RELEASE, (0, 61, 0))
         self.assertFalse(MODULE.breg_requires_role_scoped_policies("bregctl 0.60.0-dev"))
@@ -1738,12 +1775,17 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                 }[target_digest]
                 return {"activePackageDigest": active, "packageDigest": target_digest,
                         "activation": "successor", "pending": True}
+            if command == "provision":
+                self.assertIn("--print-sql", args)
+                return self.PRINTED_PROVISION
             # status
             return {"activePackageDigest": successor_digest, "maintenanceStatus": "ready"}
 
         def bregctl(side, binary, command, *args, **kwargs):
             cli_calls.append((side.label, command, args))
             events.append(("cli", side.label, command, "--package" in args))
+            if command == "plan":
+                return self.missing_roles_refusal()
             return MODULE.subprocess.CompletedProcess([binary, command], 0, stdout="", stderr="")
 
         def serve(side, name, _args, _log, ready_url):
@@ -1819,6 +1861,9 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
             return 201, {}, {"data": rec}
 
         def sql(database, statements):
+            if statements == "CREATE ROLE a;\nGRANT a;":
+                events.append(("administrator creates the policy roles", database))
+                return ""
             events.append(("postgres.sql", database, "SET LOCAL ROLE" in statements))
             if "SET LOCAL ROLE breg_runtime" in statements:
                 return "0\n"
@@ -1879,12 +1924,16 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                 "--to-bin-dir", str(root / "bin"), "--work-dir", str(root / "work"), "--report", str(report),
             ])
             self.assertEqual(status, 0, stderr.getvalue())
-            # 1. new bregctl provision --package runs before predecessor check and successor apply.
-            provision_with_pkg = events.index(("cli", "to", "provision", True))
+            # 1. plan refuses the database without its roles, then the administrator runs the
+            # printed statements before the predecessor check and the successor apply.
+            refused_plan = events.index(("cli", "to", "plan", True))
+            printed = events.index(("cli_json", "to", "provision"), refused_plan)
+            created_roles = events.index(
+                ("administrator creates the policy roles", "breg_rehearsal"), printed)
             successor_apply = events.index(("cli", "to", "apply", True))
-            self.assertLess(provision_with_pkg, successor_apply)
+            self.assertLess(created_roles, successor_apply)
             # 2. old breg still serves the legacy activation after candidate provision and before apply.
-            predecessor_after_provision = events.index(("service_start", "from", "breg"), provision_with_pkg)
+            predecessor_after_provision = events.index(("service_start", "from", "breg"), created_roles)
             self.assertLess(predecessor_after_provision, successor_apply)
             # 3. Both hook privilege and role isolation SQL checks ran after apply.
             self.assertTrue(any(e[0] == "postgres.sql" and e[2] is False for e in events), events)
@@ -1897,6 +1946,8 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
             self.assertTrue(breg["automaticProposalApplied"])
             self.assertTrue(breg["carriedProposalApplied"])
             self.assertTrue(breg["blockedProposalApplyRefused"])
+            # The later successors take the other documented path, `provision` as administrator.
+            self.assertIn(("cli", "to", "provision", True), events[successor_apply:])
             # 5. The submission v0.60.0 froze is blocked, and Rebase brings it to Apply.
             self.assertEqual(breg["retiredProposalsRefused"], 1)
             self.assertEqual(breg["retiredProposalsRebased"], 1)
