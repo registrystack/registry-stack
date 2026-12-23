@@ -655,12 +655,13 @@ waits up to 60 seconds between attempts, while the others serve. This includes
 a product that cannot start because, for example, its database is unavailable.
 It then logs `failed to start and is not serving` at error level. From the
 fifth failure in a row it logs `keeps failing and is not serving`. Both lines
-have the product and the reason. A product that starts but does not answer is not restarted. It logs
-`started but is not serving` at error level every 60 seconds. Raise an alert on
-`is not serving`, because Compose still reports the container as running. When
-you correct the cause of a failure, the next attempt succeeds and the log has a
-new `serving` line. A changed `runtime.yaml` is the exception: it
-needs `"${compose[@]}" restart compact`, which restarts all four products.
+have the product and the reason. A product that starts but does not answer is
+not restarted. It logs `started but is not serving` at error level every 60
+seconds. Raise an alert on `is not serving`, because Compose still reports the
+container as running. When you correct the cause of a failure, the next attempt
+succeeds and the log has a new `serving` line. A changed `runtime.yaml` is the
+exception: it needs `"${compose[@]}" restart compact`, which restarts all four
+products.
 
 Docker restarts the container when the host exits with an error. Like the other
 containers of this recipe, it does not start again after a reboot of the
@@ -673,17 +674,35 @@ first. No runner rehearses an upgrade of this composition, so try it on a
 restored copy of the instance.
 
 1. Verify the new release's executables. Build the new packages as in steps 3,
-   5 and 6 and the new image as above. Do not change the running instance yet.
-2. Stop the instance and take a backup with
+   5 and 6 and the new image as above. Build the BReg package against the
+   active one, as [Upgrade the release](../README.md#upgrade-the-release)
+   describes. Do not change the running instance yet.
+2. Create the PostgreSQL roles that the new BReg package needs, while the old
+   release still serves. BReg runs each access profile under its own roles, and
+   `plan`, `apply` and BReg itself refuse a database that lacks them. This is
+   the command of step 9 with the new `bregctl` and the new package mounted for
+   this one run. It uses the administrator credential, which only the
+   administration container reads. Set `NEW_ARTIFACTS` to the directory of the
+   new executables and `NEW_BREG_PACKAGE` to the new package, both absolute.
+
+   ```bash
+   "${run[@]}" --volume "$NEW_ARTIFACTS/bregctl:/opt/native/bregctl:ro" \
+     --volume "$NEW_BREG_PACKAGE:/run/breg/package:ro" \
+     breg-admin provision --posture production --runtime-config /run/breg/runtime.yaml \
+     --admin-url-file /run/breg/secrets/admin-database-url --package /run/breg/package
+   ```
+
+   If it prints `DROP ROLE` statements, keep them for the last step.
+3. Stop the instance and take a backup with
    [Back up and restore the instance](#back-up-and-restore-the-instance).
    Leave out the last command of the backup, which starts the instance again.
    The host may need up to 90 seconds to finish work in progress.
-3. Point `REFERENCE_ARTIFACTS` in the environment file to the new executables
+4. Point `REFERENCE_ARTIFACTS` in the environment file to the new executables
    and `REFERENCE_COMPACT_IMAGE` to the new image. Move each old
    `<product>/admin/package` aside and put the new package in its place. Set
    `BREG_PACKAGE_DIGEST` to the new BReg package digest, and the new workflow
    digest in `coordinator/admin/runtime.yaml` as step 6 does.
-4. Plan every change and read the plans. Then apply them. `apply` uses the
+5. Plan every change and read the plans. Then apply them. `apply` uses the
    migration role, which only the administration containers can read.
 
    ```bash
@@ -702,11 +721,16 @@ restored copy of the instance.
      --package /run/breg/package --expected-digest "$BREG_PACKAGE_DIGEST"
    ```
 
-5. Move each old `<product>/runtime` directory and `compact/workspace` aside,
+6. Move each old `<product>/runtime` directory and `compact/workspace` aside,
    outside `REFERENCE_CONFIG`. Stage them again with the commands of step 9 and
    the `--workspace` command above.
-6. Start the instance and check the `serving` lines. If the upgrade fails,
-   restore the whole backup with the previous executables and image.
+7. Start the instance and check the `serving` lines. Then review the
+   `DROP ROLE` statements from step 2, if there were any, and run them yourself.
+
+If the upgrade fails, restore the whole backup with the previous executables
+and image. Once `breg-admin apply` has run, never start an older BReg against
+that database, neither in this container nor in its own. Restoring the backup
+is the only way back to the earlier release.
 
 ### Return to separate containers
 
@@ -725,14 +749,16 @@ array from then on, also for backups. To go the other way, stop the four
 product containers and run `up` with the `compose` array and
 `--remove-orphans`.
 
-This changes the layout only. To go back to an earlier release, restore the
-backup you took before the upgrade.
+This changes the layout only, so use executables of the same release. To go
+back to an earlier release, restore the backup you took before the upgrade.
 
 ### Run the journey with this overlay
 
 The runner checks this layout with the local image ID. Add
 `REFERENCE_COMPACT_ROLLBACK=1` to switch to the four native containers while an
-application awaits review, and back after the notice is delivered.
+application awaits review, and back after the notice is delivered. The runner
+then restarts the container while Messaging may not log in to its database. It
+checks that the other three serve and that Messaging serves once it may log in.
 
 ```bash
 REFERENCE_COMPACT_IMAGE="$image" REFERENCE_COMPACT_ROLLBACK=1 \
