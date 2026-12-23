@@ -850,9 +850,6 @@ impl G2pService {
             .claim_confirmation_command(connection, principal, id, command_key, &request_digest)
             .await?;
         let mut attempt = self.disbursement_status(connection, principal, id).await?;
-        if attempt.state == G2pAttemptState::ConfirmationRecorded {
-            return Ok(attempt);
-        }
         if attempt.state == G2pAttemptState::ProviderConfirmed {
             let key = format!("g2p-confirm-{id}");
             let inputs = confirmation_inputs(&attempt)?;
@@ -864,6 +861,9 @@ impl G2pService {
                 .store
                 .prepare_confirmation(connection, principal, id, prepared)
                 .await?;
+        }
+        if attempt.state == G2pAttemptState::ConfirmationRecorded {
+            return Ok(attempt);
         }
         if attempt.state != G2pAttemptState::ConfirmationPrepared {
             return Err(G2pError::RecoveryHeld);
