@@ -3938,9 +3938,6 @@ fn check_mappings(flow: &Workflow) -> Vec<CoordinatorError> {
     crate::mapping_check::check(&checked)
 }
 
-/// A call that changes something, or a wait on another service, can stop with
-/// work outstanding. A stopped read leaves nothing to take over. An open review
-/// already requires an office, so only other work reaches this warning.
 /// Warnings about the time for the whole case. A run that was admitted under
 /// it goes on, so a restored snapshot never comes here.
 fn case_limit_warnings(flow: &Workflow, document: &mut Document) {
@@ -4005,6 +4002,9 @@ fn long_route(flow: &Workflow, case: TimeLimit) -> Option<String> {
     })
 }
 
+/// A call that changes something, or a wait on another service, can stop with
+/// work outstanding. A stopped read leaves nothing to take over. An open review
+/// already requires an office, so only other work reaches this warning.
 fn unowned_stop_warning(flow: &Workflow, document: &mut Document) {
     let can_stop = |step: &Step| match step {
         Step::Call { call, .. } => call.operation.is_mutating(),

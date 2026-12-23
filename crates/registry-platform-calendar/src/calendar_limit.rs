@@ -98,7 +98,9 @@ impl CalendarLimit {
 
     /// The fewest seconds from an anchor to the end, over every anchor and
     /// every timezone: one day less than the shortest span of dates, for a
-    /// clock that moves forward or skips a date.
+    /// clock that moves forward or skips a date. A limit that holds both can
+    /// be up to an hour shorter still. The one known case is Pacific/Apia in
+    /// 2011, which started summer time and then skipped 30 December.
     ///
     /// Limits in different units have no fixed order: 30 days can end before
     /// or after one month. When the [`most_seconds`](Self::most_seconds) of one
