@@ -1,5 +1,8 @@
 [package]
 name = "registry-breg"
+# Every file in tests/ names its program below. check_breg_gated_tests.py refuses
+# a file that no program or two programs own.
+autotests = false
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -839,3 +842,34 @@ required-features = ["runtime"]
 [[test]]
 name = "steward_authoring"
 required-features = ["runtime", "tooling"]
+
+[[test]]
+name = "contract"
+path = "tests/contract/main.rs"
+
+[[test]]
+name = "access_log"
+
+[[test]]
+name = "action_evidence_compiler"
+
+[[test]]
+name = "membership_authoring"
+
+[[test]]
+name = "native_source_conventions"
+
+[[test]]
+name = "problem_code_catalogues"
+
+[[test]]
+name = "proposal_additional_forms"
+
+[[test]]
+name = "proposal_submit_guards"
+
+[[test]]
+name = "refactor_contract"
+
+[[test]]
+name = "value_type_consistency"

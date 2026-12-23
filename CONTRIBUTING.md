@@ -97,6 +97,18 @@ checkpoint still validates them when that job is not selected. CI runs the
 standalone Document Store contracts when their checkpoint is absent, when the
 entry points change and on full sweeps.
 
+Two jobs share a suite only when each runs tests the other cannot. The
+Coordinator PostgreSQL job runs the database tests of the library and the
+procedure drafts, and the package tests run the rest. The Base Registry Engine
+PostgreSQL shards leave the server targets to the package tests whenever CI
+selects them. Name every feature that gates an integration test in the
+`required-features` of its target, so jobs without the feature skip it instead
+of linking an empty program.
+
+A new Base Registry Engine test file in `crates/registry-breg/tests/` that needs
+no database, server or process state joins `tests/contract/main.rs`, where one
+program holds them all. Any other test file declares its own target.
+
 Adapter checks run as three groups for contracts, ingestion and connectors.
 Running `products/adapter/scripts/check-contracts.sh` locally without
 `ADAPTER_CONTRACTS_LANE` keeps the complete local sequence.
