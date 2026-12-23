@@ -346,6 +346,10 @@ impl G2pStore {
         decode(row.get(0))
     }
 
+    /// Record that the register shows the instruction as bound to this attempt.
+    /// Another request for the same instruction can have recorded that already
+    /// and gone on. The attempt is then returned as it is saved, and
+    /// `begin_dispatch` decides what this request may still do.
     pub async fn record_bound(
         &self,
         connection: &str,
@@ -358,10 +362,9 @@ impl G2pStore {
             id,
             "g2p.instruction-bound",
             |attempt| {
-                if attempt.state != G2pAttemptState::BindPrepared {
-                    return Err(G2pError::Conflict);
+                if attempt.state == G2pAttemptState::BindPrepared {
+                    attempt.state = G2pAttemptState::Bound;
                 }
-                attempt.state = G2pAttemptState::Bound;
                 Ok(())
             },
         )

@@ -669,16 +669,19 @@ impl G2pService {
         binding.validate()?;
         let source_namespace = binding.registry.source_namespace()?;
         let request_digest = request_digest(instruction_record_id, instruction_version)?;
-        if let Some(saved) = self
-            .store
-            .find_instruction(
-                principal,
-                &source_namespace,
-                instruction_record_id,
-                instruction_version,
-            )
-            .await?
-        {
+        let resume_saved = || async {
+            let saved = self
+                .store
+                .find_instruction(
+                    principal,
+                    &source_namespace,
+                    instruction_record_id,
+                    instruction_version,
+                )
+                .await?;
+            let Some(saved) = saved else {
+                return Ok(None);
+            };
             if saved.connection != connection {
                 return Err(G2pError::Conflict);
             }
@@ -686,9 +689,12 @@ impl G2pService {
                 .claim_existing_command(&saved, command_key, &request_digest)
                 .await
                 .map_err(|error| known_send_error(saved.state, error))?;
-            return self
-                .resume_request(saved, connection, principal, now_unix_seconds)
-                .await;
+            self.resume_request(saved, connection, principal, now_unix_seconds)
+                .await
+                .map(Some)
+        };
+        if let Some(answer) = resume_saved().await? {
+            return Ok(answer);
         }
 
         let view = self
@@ -698,7 +704,9 @@ impl G2pService {
         if view.instruction.instruction_version != instruction_version
             || view.state != G2pInstructionState::InstructionReady
         {
-            return Err(G2pError::Conflict);
+            // Another request can have saved and bound its attempt since the
+            // lookup above. Without a saved attempt the refusal is real.
+            return resume_saved().await?.ok_or(G2pError::Conflict);
         }
         binding.validate_instruction(&view.instruction)?;
 
