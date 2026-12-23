@@ -684,7 +684,8 @@ impl G2pService {
             }
             self.store
                 .claim_existing_command(&saved, command_key, &request_digest)
-                .await?;
+                .await
+                .map_err(|error| known_send_error(saved.state, error))?;
             return self
                 .resume_request(saved, connection, principal, now_unix_seconds)
                 .await;
@@ -928,10 +929,13 @@ impl G2pService {
         } else {
             None
         };
+        // Once a send was granted, by this request or an earlier one, a failure
+        // cannot say that nothing happened.
         match self
             .store
             .begin_dispatch(connection, principal, attempt.id, now_unix_seconds)
-            .await?
+            .await
+            .map_err(|error| known_send_error(attempt.state, error))?
         {
             DispatchAuthorization::Send(started) => {
                 let response = prepared_send
@@ -961,6 +965,7 @@ impl G2pService {
                 self.store
                     .record_acceptance(connection, principal, started.id, accepted)
                     .await
+                    .map_err(|_| G2pError::OutcomeUnknown)
             }
             DispatchAuthorization::Hold(held) => {
                 if held.state != G2pAttemptState::DispatchStarted {
@@ -974,13 +979,13 @@ impl G2pService {
                         &held.prepared_submit,
                     )
                     .await
-                    .map_err(provider_read_error)?;
+                    .map_err(provider_mutation_error)?;
                 match recovered {
-                    Some(accepted) => {
-                        self.store
-                            .record_acceptance(connection, principal, held.id, accepted)
-                            .await
-                    }
+                    Some(accepted) => self
+                        .store
+                        .record_acceptance(connection, principal, held.id, accepted)
+                        .await
+                        .map_err(|_| G2pError::OutcomeUnknown),
                     None => Ok(held),
                 }
             }
@@ -1031,6 +1036,15 @@ fn confirmation_request_digest(
     })
 }
 
+/// An unavailable store must not hide a send that the attempt already records.
+fn known_send_error(state: G2pAttemptState, error: G2pError) -> G2pError {
+    match (state, error) {
+        (G2pAttemptState::BindPrepared | G2pAttemptState::Bound, error) => error,
+        (_, G2pError::Unavailable) => G2pError::OutcomeUnknown,
+        (_, error) => error,
+    }
+}
+
 fn provider_mutation_error(error: G2pProviderError) -> G2pError {
     match error {
         G2pProviderError::Rejected => G2pError::Conflict,
@@ -1053,8 +1067,34 @@ fn mapping_read_error(_error: PaymentMappingError) -> G2pError {
 
 #[cfg(test)]
 mod tests {
-    use super::confirmation_request_digest;
+    use super::{confirmation_request_digest, known_send_error, G2pAttemptState, G2pError};
     use uuid::Uuid;
+
+    #[test]
+    fn an_unavailable_store_is_an_unknown_outcome_once_a_send_is_recorded() {
+        use G2pAttemptState::*;
+
+        for state in [BindPrepared, Bound] {
+            let error = known_send_error(state, G2pError::Unavailable);
+            assert_eq!(error, G2pError::Unavailable, "{state:?}");
+        }
+        for state in [
+            DispatchStarted,
+            ProviderAccepted,
+            ProviderPending,
+            ProviderUnknown,
+            ProviderConfirmed,
+            ProviderFailed,
+            ConfirmationPrepared,
+            ConfirmationRecorded,
+        ] {
+            let error = known_send_error(state, G2pError::Unavailable);
+            assert_eq!(error, G2pError::OutcomeUnknown, "{state:?}");
+            // A command key that belongs to another request stays a conflict.
+            let error = known_send_error(state, G2pError::Conflict);
+            assert_eq!(error, G2pError::Conflict, "{state:?}");
+        }
+    }
 
     #[test]
     fn confirmation_request_digest_binds_scope_and_disbursement() {
