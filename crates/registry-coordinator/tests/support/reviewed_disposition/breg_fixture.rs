@@ -882,6 +882,7 @@ fn breg_project() -> Value {
         "internal-note",
         "disposition",
         "release-status",
+        "submitted-at",
     ]);
     let approver_readable_fields = json!([
         "owner",
@@ -895,6 +896,7 @@ fn breg_project() -> Value {
         "internal-note",
         "disposition",
         "release-status",
+        "submitted-at",
     ]);
     let custody_readable_fields = json!([
         "document-id",
@@ -1038,6 +1040,12 @@ fn breg_project() -> Value {
                         "required": true,
                         "minimumLength": 1,
                         "maximumLength": 64,
+                        "classification": "internal",
+                    },
+                    {
+                        "id": "submitted-at",
+                        "apiName": "submittedAt",
+                        "type": "timestamp",
                         "classification": "internal",
                     },
                 ],
