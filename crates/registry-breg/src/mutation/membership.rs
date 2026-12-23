@@ -534,24 +534,30 @@ pub(super) fn replayed_record_ids(body: &[u8]) -> Result<Vec<Uuid>, MutationErro
     Ok(vec![json_key(id).ok_or(MutationError::Unavailable)?])
 }
 
-/// A replay returns a stored write only while the caller still holds the
-/// membership each written row needs now. A removed member who resends a
-/// key gets the refusal a fresh request would.
+/// Whether the caller's profile bounds the rows a direct write may touch, so
+/// a replay has to check each written record again.
+pub(super) fn replay_is_bounded(entity: &CompiledEntity, claims: &ClaimContext) -> bool {
+    !claims.row_boundaries().is_empty()
+        || !crate::membership::boundaries(entity, claims.access_profile()).is_empty()
+}
+
+/// A replay returns a stored write only while each written record is inside
+/// the caller's row boundaries, and the caller still holds the membership each
+/// needs now. A removed member who resends a key gets the refusal a fresh
+/// request would.
 ///
-/// The key comes from the record's latest revision, not the live row: a
+/// The values come from the record's latest revision, not the live row: a
 /// tombstoned row, or one a create-only profile cannot read back, still has
-/// its key there. A revision whose snapshot was erased cannot be rechecked,
+/// them there. A revision whose snapshot was erased cannot be rechecked,
 /// so its replay is refused.
-pub(super) async fn recheck_replayed_membership(
+pub(super) async fn recheck_replayed_boundaries(
     guarded: &mut crate::postgres::GuardedTransaction<'_>,
     entity: &CompiledEntity,
-    profile: &str,
+    claims: &ClaimContext,
     record_ids: &[Uuid],
 ) -> Result<(), MutationError> {
+    let profile = claims.access_profile();
     let boundaries = crate::membership::boundaries(entity, profile);
-    if boundaries.is_empty() {
-        return Ok(());
-    }
     let mut snapshots = Vec::with_capacity(record_ids.len());
     for record_id in record_ids {
         let snapshot: Option<String> = guarded
@@ -573,8 +579,21 @@ pub(super) async fn recheck_replayed_membership(
         let snapshot: Map<String, Value> = snapshot
             .as_deref()
             .and_then(|text| serde_json::from_str(text).ok())
-            .ok_or(MutationError::MembershipPreconditionFailed)?;
+            .ok_or(MutationError::PreconditionFailed)?;
+        if !crate::postgres::snapshot_matches_boundaries(
+            entity,
+            &snapshot,
+            *record_id,
+            claims.row_boundaries(),
+        )
+        .map_err(|_| MutationError::Unavailable)?
+        {
+            return Err(MutationError::PreconditionFailed);
+        }
         snapshots.push((*record_id, snapshot));
+    }
+    if boundaries.is_empty() {
+        return Ok(());
     }
     guarded
         .switch_policy_role(crate::generated_ddl::PolicyRoleKind::Record, profile)

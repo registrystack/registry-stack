@@ -5020,6 +5020,160 @@ async fn a_removed_member_cannot_replay_a_stored_record_write_or_batch() {
     fixture.database.cleanup().await;
 }
 
+/// A create-only profile next to the claim-bounded writer, under the same
+/// row boundary.
+fn claimed_intake_project() -> Value {
+    let mut project = membership_write_project::project();
+    let mut intake = project["accessProfiles"][CLAIMED].clone();
+    intake["requiredScopes"] = json!(["records:intake"]);
+    intake["permissions"]
+        .as_object_mut()
+        .unwrap()
+        .retain(|kind, _| kind == "records");
+    let facility = &mut intake["permissions"]["records"][0];
+    facility["operations"] = json!(["create"]);
+    facility["writableFields"] = json!(["organization", "label"]);
+    facility["readableFields"] = json!(["organization", "label"]);
+    project["accessProfiles"]["intake"] = intake;
+    project
+}
+
+#[tokio::test]
+async fn a_stored_record_write_replays_only_while_the_record_is_inside_the_row_boundary() {
+    let fixture = Fixture::configured(
+        Duration::from_secs(2),
+        claimed_intake_project(),
+        Vec::new(),
+        |service| service,
+    )
+    .await;
+    let claimed = fixture.claimed();
+    let intake = mint(
+        &fixture.idp,
+        MEMBER,
+        "records:intake",
+        &[&fixture.keys.allowed],
+    );
+    let steward = fixture.steward();
+    let create = |label: &str| json!({"data":{"organization":fixture.keys.allowed,"label":label}});
+    let batch_path = format!("{RECORDS}:batch");
+    let writes = [
+        (
+            &claimed,
+            CLAIMED,
+            RECORDS,
+            create("claimed-create"),
+            "boundary-create",
+        ),
+        (
+            &claimed,
+            CLAIMED,
+            batch_path.as_str(),
+            json!({"items":[{"operation":"create","data":create("claimed-batch")["data"]}]}),
+            "boundary-batch",
+        ),
+        (
+            &intake,
+            "intake",
+            RECORDS,
+            create("intake-create"),
+            "boundary-intake",
+        ),
+        // The steward reaches every facility.
+        (
+            &steward,
+            MEMBERSHIP_WRITER,
+            RECORDS,
+            create("steward-create"),
+            "boundary-steward",
+        ),
+    ];
+    let mut stored = Vec::new();
+    for (token, profile, path, body, key) in &writes {
+        let send = || {
+            request_with_key(
+                &fixture.app,
+                token,
+                Method::POST,
+                path,
+                profile,
+                body.clone(),
+                None,
+                key,
+            )
+        };
+        let first = send().await;
+        assert!(first.status.is_success(), "{key}: {}", first.body);
+        let replay = send().await.success(first.status);
+        assert_eq!(replay.body, first.body, "{key}");
+        stored.push(first);
+    }
+    let entity = &fixture.registry.entities()["facility"];
+    let rows = fixture
+        .database
+        .admin
+        .query(
+            &format!(
+                "SELECT record_id::text, \"{}\"::text FROM registry_data.\"{}\"
+                  WHERE \"{}\" LIKE '%-create' OR \"{}\" = 'claimed-batch'",
+                entity.fields["label"].physical_name,
+                entity.physical_table,
+                entity.fields["label"].physical_name,
+                entity.fields["label"].physical_name,
+            ),
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), writes.len());
+    for row in rows {
+        let path = record(&row.get::<_, String>(0));
+        let current = request(
+            &fixture.app,
+            &steward,
+            Method::GET,
+            &path,
+            MEMBERSHIP_WRITER,
+            Value::Null,
+            None,
+        )
+        .await
+        .success(StatusCode::OK);
+        request(
+            &fixture.app,
+            &steward,
+            Method::PATCH,
+            &path,
+            MEMBERSHIP_WRITER,
+            patch("organization", fixture.keys.foreign.as_str()),
+            Some(current.etag()),
+        )
+        .await
+        .success(StatusCode::OK);
+    }
+    let before = fixture.durable_state().await;
+    for ((token, profile, path, body, key), first) in writes.iter().zip(&stored) {
+        let replay = request_with_key(
+            &fixture.app,
+            token,
+            Method::POST,
+            path,
+            profile,
+            body.clone(),
+            None,
+            key,
+        )
+        .await;
+        if *profile == MEMBERSHIP_WRITER {
+            assert_eq!(replay.success(first.status).body, first.body);
+        } else {
+            replay.problem(StatusCode::PRECONDITION_FAILED, "precondition.failed");
+        }
+    }
+    assert_eq!(fixture.durable_state().await, before);
+    fixture.database.cleanup().await;
+}
+
 #[tokio::test]
 async fn appoint_member_availability_answers_for_the_stewards_own_organisation() {
     // The organisation target is bounded by its own identifier. Availability
