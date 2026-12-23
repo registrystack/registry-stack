@@ -319,7 +319,7 @@ def transit(work):
             worker.join()
 
 
-def stage(work, binaries, issuer, address, source):
+def stage(work, binaries, issuer, address, source, rate_limits=None):
     def run(binary, *args):
         result = subprocess.run(
             [binaries / binary, *args],
@@ -360,6 +360,7 @@ def stage(work, binaries, issuer, address, source):
             "trustProfiles": {"test-register": {"caBundleFile": str(work / "ca.pem")}},
         }
     target["secretProviders"]["file"]["root"] = str(work / "secrets")
+    target["rateLimits"].update(rate_limits or {})
     target["audit"]["path"] = str(work / "audit/evidence.jsonl")
     (work / "audit").mkdir(mode=0o700)
     run(
@@ -581,6 +582,17 @@ def permit_request(application):
     return body
 
 
+def caller_claims():
+    return dict(
+        client_id="example-caller",
+        registry_actor_kind="service",
+        evidence_tags=["standalone-service"],
+        evidence_audience=AUDIENCE,
+        scope="evidence:request",
+        exp=int(time.time()) + 290,
+    )
+
+
 def exercise(process, address, issuer, work, binaries, source):
     deadline = time.monotonic() + 20
     # For the image check the parent runner owns the container lifecycle.
@@ -592,14 +604,7 @@ def exercise(process, address, issuer, work, binaries, source):
             time.sleep(0.05)
     else:
         raise RuntimeError("Evidence failed to start")
-    claims = dict(
-        client_id="example-caller",
-        registry_actor_kind="service",
-        evidence_tags=["standalone-service"],
-        evidence_audience=AUDIENCE,
-        scope="evidence:request",
-        exp=int(time.time()) + 290,
-    )
+    claims = caller_claims()
     allowed = issuer.token(RESOURCE, "synthetic-service", **claims)
     wrong = issuer.token("other-service", "synthetic-service", **claims)
     revision = check_definitions(get(address, DEFINITIONS, 200, allowed))
@@ -680,7 +685,9 @@ def exercise(process, address, issuer, work, binaries, source):
     return protected, answers
 
 
-def probe(binaries, root, source_ip=None, *, serve=None, review=None):
+@contextmanager
+def activated(binaries, root, source_ip=None, *, review=None, rate_limits=None):
+    """Keep an activated production package, its issuer and its register alive."""
     if os.getenv("REGISTRY_STACK_POSTURE", "production") != "production":
         raise RuntimeError("Unset REGISTRY_STACK_POSTURE or set it to production")
     if source_ip and not any(
@@ -701,8 +708,13 @@ def probe(binaries, root, source_ip=None, *, serve=None, review=None):
             if source_ip
             else nullcontext() as source
         ):
-            config = stage(work, binaries, issuer, address, source)
-            (serve or run_service)(work, binaries, config, address, issuer, source)
+            config = stage(work, binaries, issuer, address, source, rate_limits)
+            yield work, binaries, config, address, issuer, source
+
+
+def probe(binaries, root, source_ip=None, *, serve=None, review=None):
+    with activated(binaries, root, source_ip, review=review) as inputs:
+        (serve or run_service)(*inputs)
 
 
 def run_service(work, binaries, config, address, issuer, source):

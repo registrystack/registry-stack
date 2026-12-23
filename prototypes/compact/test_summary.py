@@ -46,6 +46,7 @@ class Pairs(unittest.TestCase):
             [a, b, dict(a, pair=2)],
             [a, dict(b, requests=50)],
             [a, dict(b, clients=1)],
+            [a, dict(b, posture="production")],
             [dict(a, planned_pairs=2), dict(b, planned_pairs=2)],
             [a],
             [a, dict(b, worker_policy="default")],

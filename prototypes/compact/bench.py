@@ -89,16 +89,28 @@ def postgres_memory(pid):
 class PreparedService(dict):
     """A declaration and the prepared runtime inputs for one service."""
 
-    def __init__(self, service, fixtures, *, external_functions=False):
+    def __init__(
+        self,
+        service,
+        fixtures,
+        *,
+        external_functions=False,
+        posture="development",
+        database_ca=None,
+    ):
         super().__init__(fixtures)
         self.service = service
         self.external_functions = external_functions
+        self.posture = posture
+        self.database_ca = database_ca
 
     def __eq__(self, other):
         return (
             isinstance(other, PreparedService)
             and self.service == other.service
             and self.external_functions == other.external_functions
+            and self.posture == other.posture
+            and self.database_ca == other.database_ca
             and super().__eq__(other)
         )
 
@@ -107,10 +119,13 @@ class PreparedService(dict):
 
 
 def launches(bins, fixtures, layout):
+    # Production is what every server runs without a flag.
+    development = fixtures.posture == "development"
+
     def combined(names, *, select=True):
         return [
             bins / "registry-compact",
-            "--development",
+            *(["--development"] if development else []),
             fixtures.service,
             *(["--external-functions"] if fixtures.external_functions else []),
             *(arg for p in names if select for arg in ("--only", p)),
@@ -130,7 +145,9 @@ def launches(bins, fixtures, layout):
         raise ValueError("unknown layout")
     result = []
     for product, fixture in fixtures.items():
-        args = ["--posture", "development", "--runtime-config", fixture.config]
+        args = ["--runtime-config", fixture.config]
+        if development:
+            args = ["--posture", "development", *args]
         if product == "evidence":
             args.insert(0, "serve")
         if product in ("messaging", "casework"):
@@ -322,6 +339,8 @@ def latencies(timings):
 
 
 def trial(bins, copies, layout, args):
+    # Other work on the machine distorts the timings, so record it.
+    load = os.getloadavg()[0]
     commands, fixtures, threads = deployment(
         bins, [copy for copy, db in copies], layout, args.budget, args.threads
     )
@@ -364,10 +383,11 @@ def trial(bins, copies, layout, args):
             else None
         )
         sessions = {}
-        for _, (db, _) in copies:
+        for copy, (db, _) in copies:
             rows = sql(
                 db["breg"],
                 "SELECT datname, count(*) FROM pg_stat_activity WHERE backend_type='client backend' AND pid<>pg_backend_pid() GROUP BY datname;",
+                ca=copy.database_ca,
             )
             for row in rows.splitlines():
                 name, n = row.split("|")
@@ -380,6 +400,8 @@ def trial(bins, copies, layout, args):
         stop = time.monotonic()
     return {
         "layout": layout,
+        "posture": copies[0][0].posture,
+        "load_average": [load, os.getloadavg()[0]],
         "processes": len(commands),
         "workers_per_process": threads,
         "requests": count,
@@ -453,7 +475,7 @@ def environment(bins, products, *, peer=False, seed_layout="standalone", functio
         yield fixtures, (db, pid)
 
 
-def run(args):
+def run(args, environment=environment):
     bins = args.binaries.resolve()
 
     def prepare(stack, layout):
@@ -493,8 +515,7 @@ def run(args):
                 )
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+def arguments(parser):
     parser.add_argument("--binaries", type=Path, required=True)
     parser.add_argument("--products", nargs="+", choices=PRODUCTS, default=PRODUCTS)
     parser.add_argument("--layouts", nargs="+", choices=LAYOUTS, default=LAYOUTS)
@@ -545,4 +566,8 @@ if __name__ == "__main__":
         and ("evidence" not in args.products or len(args.products) < 2)
     ):
         parser.error("invalid sizes or placement")
-    run(args)
+    return args
+
+
+if __name__ == "__main__":
+    run(arguments(argparse.ArgumentParser(description=__doc__)))

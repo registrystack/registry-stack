@@ -23,6 +23,7 @@ def index(rows):
                     row.get(k)
                     for k in (
                         "requests",
+                        "posture",
                         "clients",
                         "platform",
                         "target_requests_s",
@@ -95,6 +96,9 @@ def describe(rows):
         f"{sum(r['extra_requests'] for r in rows)} extra Evidence operations, "
         f"workers {first['worker_policy']} {first['worker_count'] or ''}"
     )
+    loads = [n for r in rows for n in r.get("load_average", ())]
+    if loads:
+        print(f"machine load average {min(loads):.1f} to {max(loads):.1f}")
     print("Medians by layout, then paired % changes (min, median, max)")
     print(
         f"{'Measure':<14}"
