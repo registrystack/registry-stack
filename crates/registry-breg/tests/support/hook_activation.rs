@@ -588,6 +588,10 @@ async fn a_pending_local_hook_is_never_carried_into_wider_authority() {
             .fixture
             .activate_without_destinations(target.registry())
             .compatibility_inventory();
+        setup
+            .database
+            .provision_policy_roles(target.registry())
+            .await;
         let planned = plan_verified_package(
             request(
                 &setup.database,
