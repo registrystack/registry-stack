@@ -2,8 +2,7 @@
 //! Native Proposal observers share the ordinary governed delivery mechanism.
 
 use crate::compiler::{
-    HOOK_ATTEMPT_TIMEOUT_MS, HOOK_BACKOFF_MULTIPLIER, HOOK_INITIAL_BACKOFF_MS,
-    HOOK_MAXIMUM_ATTEMPTS, HOOK_MAXIMUM_BACKOFF_MS,
+    HookRetrySchedule, HOOK_ATTEMPT_TIMEOUT_MS, HOOK_BACKOFF_MULTIPLIER, HOOK_INITIAL_BACKOFF_MS,
 };
 use crate::contract::{
     ActionExecutionSource, Classification, HookAuthenticationProfile, HookDeadLetterMode,
@@ -13,7 +12,7 @@ use crate::diagnostics::Diagnostic;
 use crate::immediate_actions::CollectedActionSource;
 use crate::model::*;
 use registry_platform_canonical_json::canonicalize_json;
-use registry_platform_hooks::HOOK_HANDLER_ABI_V1;
+use registry_platform_hooks::{HookHandlerKind, HOOK_HANDLER_ABI_V1};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -209,6 +208,11 @@ pub(crate) fn compile_delivery(
 ) -> CompiledEventDelivery {
     let bytes = canonicalize_json(&proposal_event_schema())
         .expect("fixed Proposal event schema is canonical");
+    let retries = HookRetrySchedule::for_handler(
+        hook.handler
+            .as_ref()
+            .map_or(HookHandlerKind::Url, |handler| handler.kind.shared()),
+    );
     CompiledEventDelivery {
         id: format!("events.proposals.{}.{}.webhook", action.id, hook.id),
         owner: CompiledEventOwner::ProposalAction {
@@ -232,14 +236,10 @@ pub(crate) fn compile_delivery(
         retry_profile: CompiledHookRetryProfile::RegistryV1,
         attempt_timeout_ms: HOOK_ATTEMPT_TIMEOUT_MS,
         initial_backoff_ms: HOOK_INITIAL_BACKOFF_MS,
-        maximum_backoff_ms: HOOK_MAXIMUM_BACKOFF_MS,
+        maximum_backoff_ms: retries.maximum_backoff_ms,
         exponential_backoff_multiplier: HOOK_BACKOFF_MULTIPLIER,
-        maximum_attempts: HOOK_MAXIMUM_ATTEMPTS,
-        retry_delays_ms: crate::compiler::hook_retry_delays(
-            HOOK_INITIAL_BACKOFF_MS,
-            HOOK_MAXIMUM_BACKOFF_MS,
-            HOOK_MAXIMUM_ATTEMPTS,
-        ),
+        maximum_attempts: retries.maximum_attempts,
+        retry_delays_ms: retries.delays_ms(),
         maximum_payload_bytes: MAX_PROPOSAL_EVENT_PAYLOAD_BYTES,
         dead_letter: HookDeadLetterMode::Required,
         operator_replay: true,

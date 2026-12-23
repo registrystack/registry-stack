@@ -1389,8 +1389,12 @@ impl NativeTimerHarness {
         for _ in 0..60 {
             waiting = admin
                 .query_one(
+                    // The delivery loops wait for this relation too, and one of
+                    // them nearly always does. Their statements start with the
+                    // delivery they look for, which no scrape read does.
                     "SELECT count(*) FROM pg_stat_activity
-                     WHERE usename = $1 AND wait_event_type = 'Lock'",
+                     WHERE usename = $1 AND wait_event_type = 'Lock'
+                       AND query NOT LIKE 'SELECT state.event_id, state.compiled_delivery_id%'",
                     &[&role],
                 )
                 .await

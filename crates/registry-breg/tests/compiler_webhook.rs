@@ -268,10 +268,23 @@ fn governed_webhook_compiles_to_deterministic_destination_neutral_inventory() {
     assert_eq!(delivery.retry_profile, CompiledHookRetryProfile::RegistryV1);
     assert_eq!(delivery.attempt_timeout_ms, 5000);
     assert_eq!(delivery.initial_backoff_ms, 1000);
-    assert_eq!(delivery.maximum_backoff_ms, 8000);
-    assert_eq!(delivery.maximum_attempts, 5);
+    assert_eq!(delivery.maximum_backoff_ms, 3_600_000);
+    assert_eq!(delivery.maximum_attempts, 100);
     assert_eq!(delivery.exponential_backoff_multiplier, 2);
-    assert_eq!(delivery.retry_delays_ms, [1000, 2000, 4000, 8000]);
+    // The waits double from one second to one hour and then stay there, so a
+    // receiver may be away for 88 hours before the last attempt.
+    assert_eq!(delivery.retry_delays_ms.len(), 99);
+    assert_eq!(
+        delivery.retry_delays_ms[..13],
+        [
+            1000, 2000, 4000, 8000, 16_000, 32_000, 64_000, 128_000, 256_000, 512_000, 1_024_000,
+            2_048_000, 3_600_000
+        ]
+    );
+    assert!(delivery.retry_delays_ms[12..]
+        .iter()
+        .all(|delay| *delay == 3_600_000));
+    assert_eq!(delivery.retry_delays_ms.iter().sum::<u32>() / 3_600_000, 88);
     // The data object's worst case plus the envelope wrapper this project's
     // identifiers produce: 2292 + 644. The recordType key adds four bytes to data.
     assert_eq!(delivery.maximum_payload_bytes, 2936);

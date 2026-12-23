@@ -2208,6 +2208,56 @@ impl RuntimeConfig {
             .collect()
     }
 
+    /// Every hook destination that gives up earlier than its operator may
+    /// expect: one that keeps an attempt limit an earlier release required,
+    /// and one whose event body expires before its last attempt, which would
+    /// then have nothing to send.
+    #[must_use]
+    pub fn hook_destination_diagnostics(&self) -> Vec<Diagnostic> {
+        const HOUR: u64 = 60 * 60;
+        const REPLAY_DAYS: u64 = 3;
+        // The most attempts a runtime file could state before the limit
+        // became optional.
+        const EARLIER_LIMIT: u8 = 5;
+        let retention = self.retention.payload_retention;
+        let earlier_limits = self
+            .event_destinations
+            .longest_deliveries()
+            .filter(|(_, attempts, _)| *attempts <= EARLIER_LIMIT)
+            .map(|(id, attempts, longest)| {
+                Diagnostic::warning(
+                    "hooks.retries.earlier-limit",
+                    format!("/destinations/hooks/{id}/deliveryCeilings/maximumAttempts"),
+                    format!(
+                        "The hook destination gives up on an event after {attempts} attempts and {} seconds, because the file still states the limit an earlier release required.",
+                        longest.as_secs(),
+                    ),
+                    "To retry new events for 88 hours, activate a package of this release. Then name it in the runtime file, remove deliveryCeilings.maximumAttempts and restart BReg. Events that already wait keep the old limit, also after a replay. Keep the number only if a late event is worse than a missing one.",
+                )
+            });
+        let short_retention = self
+            .event_destinations
+            .longest_deliveries()
+            .filter(|(_, _, longest)| *longest > retention)
+            .map(|(id, _, longest)| {
+                let retry_days = longest.as_secs().div_ceil(24 * HOUR);
+                Diagnostic::warning(
+                    "hooks.retention.shorter-than-retries",
+                    format!("/destinations/hooks/{id}/deliveryCeilings"),
+                    format!(
+                        "The hook destination may be retried for {} hours, but an event body is kept for {} hours, so the later attempts have nothing to send.",
+                        longest.as_secs().div_ceil(HOUR),
+                        retention.as_secs() / HOUR,
+                    ),
+                    format!(
+                        "Set retention.hookPayloadRetentionDays to {}: {retry_days} days cover the retries only, and {REPLAY_DAYS} more leave time to replay a dead letter. Or lower deliveryCeilings.maximumAttempts.",
+                        retry_days + REPLAY_DAYS,
+                    ),
+                )
+            });
+        earlier_limits.chain(short_retention).collect()
+    }
+
     /// Static cadence, TTL and grant cutoff inputs for every available plan.
     /// Queue age and measured sweep duration remain database-backed runtime
     /// status and are deliberately absent here.

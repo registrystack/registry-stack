@@ -1434,16 +1434,16 @@
           "type": "integer"
         },
         "maximumAttempts": {
-          "description": "Maximum total attempts in one delivery generation, including the first attempt.",
+          "default": 100,
+          "description": "Maximum total attempts in one delivery generation, including the first\nattempt. Omitted, it is 100: the waits double from one second to one\nhour, so the last attempt comes 88 hours after the first.",
           "format": "uint32",
-          "maximum": 5,
+          "maximum": 100,
           "minimum": 1,
           "type": "integer"
         }
       },
       "required": [
-        "attemptTimeoutMilliseconds",
-        "maximumAttempts"
+        "attemptTimeoutMilliseconds"
       ],
       "type": "object"
     },

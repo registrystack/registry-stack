@@ -14,7 +14,13 @@ use registry_platform_config::{ProtectedSecret, SecretError, SecretReference, Se
 use registry_platform_crypto::delivery_signature::{
     distinct_delivery_keys, DeliveryKey, DeliveryKeyError, DeliveryKeys,
 };
-use registry_platform_hooks::delivery::{UrlDestination, UrlDestinationParts};
+use registry_platform_hooks::{
+    delivery::{
+        CapturedBinding, HookDestination as _, SharedUrlDestination, UrlDestination,
+        UrlDestinationParts,
+    },
+    HookHandlerKind,
+};
 use registry_platform_httputil::destination::{
     DestinationDnsFamily, DestinationProfile, DestinationTlsMaterial, EventDestinationPolicy,
     EventDestinationRequestTemplate, MAX_DESTINATION_ORIGIN_URL_BYTES,
@@ -30,7 +36,7 @@ use thiserror::Error;
 use crate::contract::Classification;
 use crate::{
     compiler::{
-        MAX_HOOK_ATTEMPTS, MAX_HOOK_ATTEMPT_TIMEOUT_MS, MAX_HOOK_PAYLOAD_BYTES,
+        HookRetrySchedule, MAX_HOOK_ATTEMPTS, MAX_HOOK_ATTEMPT_TIMEOUT_MS, MAX_HOOK_PAYLOAD_BYTES,
         MIN_HOOK_ATTEMPT_TIMEOUT_MS,
     },
     model::CompiledRegistry,
@@ -174,28 +180,35 @@ pub struct ActivatedEventDestinationRegistry {
     payload_retention: Duration,
 }
 
-/// Value-free destination identity supplied to package activation.
+/// The activated destinations a package activation checks retained work
+/// against.
 ///
-/// This inventory deliberately contains no URL, path, TLS material, or secret
-/// reference. It is sufficient only to prove that retained non-terminal work
-/// can still use the exact destination binding under which it was captured.
+/// This inventory shares the activated destinations, so it holds their
+/// address, TLS material and signing keys. It answers only whether a
+/// destination accepts one captured delivery, by the same decision the
+/// delivery worker makes, and their binding digests. Its `Debug` output is a
+/// count.
 #[derive(Clone, Default)]
 pub struct EventDestinationCompatibilityInventory {
-    binding_digests: BTreeMap<String, String>,
+    destinations: BTreeMap<String, SharedUrlDestination>,
 }
 
 impl EventDestinationCompatibilityInventory {
     #[must_use]
     pub fn binding_digest(&self, logical_destination_id: &str) -> Option<&str> {
-        self.binding_digests
+        self.destinations
             .get(logical_destination_id)
-            .map(String::as_str)
+            .map(|destination| destination.binding_digest())
     }
 
-    pub(crate) fn binding_digests(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.binding_digests
-            .iter()
-            .map(|(logical_id, digest)| (logical_id.as_str(), digest.as_str()))
+    /// Whether the captured recipient is still an activated destination. Only
+    /// the attempt timeout and the attempt ceiling may differ.
+    pub(crate) fn accepts(&self, captured: &CapturedBinding<'_>) -> bool {
+        captured.handler_kind == Some(HookHandlerKind::Url)
+            && captured
+                .logical_destination_id
+                .and_then(|id| self.destinations.get(id))
+                .is_some_and(|destination| destination.accepts(captured))
     }
 }
 
@@ -203,7 +216,7 @@ impl fmt::Debug for EventDestinationCompatibilityInventory {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("EventDestinationCompatibilityInventory")
-            .field("binding_count", &self.binding_digests.len())
+            .field("binding_count", &self.destinations.len())
             .finish()
     }
 }
@@ -344,16 +357,19 @@ impl ActivatedEventDestinationRegistry {
         self.bindings.get(compiled_logical_id).cloned()
     }
 
-    /// Build the minimized inventory used to keep queued delivery compatible
-    /// across a package activation.
+    /// Build the inventory used to keep queued delivery compatible across a
+    /// package activation.
     #[must_use]
     pub fn compatibility_inventory(&self) -> EventDestinationCompatibilityInventory {
         EventDestinationCompatibilityInventory {
-            binding_digests: self
+            destinations: self
                 .bindings
                 .iter()
                 .map(|(logical_id, destination)| {
-                    (logical_id.clone(), destination.binding_digest().to_owned())
+                    (
+                        logical_id.clone(),
+                        SharedUrlDestination(Arc::clone(destination)),
+                    )
                 })
                 .collect(),
         }
@@ -392,6 +408,27 @@ impl EventDestinationConfigs {
             }
         }
         Ok(Self { bindings })
+    }
+
+    /// The attempt limit of each destination, and how long its last attempt
+    /// may end after the event was saved, when every attempt runs into its
+    /// timeout.
+    pub(crate) fn longest_deliveries(&self) -> impl Iterator<Item = (&str, u8, Duration)> {
+        self.bindings.iter().map(|(logical_id, config)| {
+            let ceilings = &config.delivery_ceilings;
+            let schedule = HookRetrySchedule {
+                maximum_attempts: ceilings.maximum_attempts,
+                ..HookRetrySchedule::for_handler(HookHandlerKind::Url)
+            };
+            let waits = schedule.delays_ms().into_iter().map(u64::from).sum::<u64>();
+            let attempts = u64::from(ceilings.maximum_attempts)
+                * u64::from(ceilings.attempt_timeout_milliseconds);
+            (
+                logical_id.as_str(),
+                ceilings.maximum_attempts,
+                Duration::from_millis(waits + attempts),
+            )
+        })
     }
 
     fn binding_digest(&self) -> Result<String> {
@@ -526,6 +563,24 @@ impl EventDestinationConfig {
                 self.delivery_ceilings.attempt_timeout_milliseconds,
             )),
             maximum_attempts: self.delivery_ceilings.maximum_attempts,
+        })
+        .and_then(|destination| {
+            // Everything else in the binding stays pinned, so a delivery
+            // captured for another receiver has another digest.
+            let (config, logical_id) = (self.clone(), logical_id.to_owned());
+            destination.with_digest_for_budget(
+                move |attempt_timeout_milliseconds, maximum_attempts| {
+                    EventDestinationConfig {
+                        delivery_ceilings: EventDestinationDeliveryCeilings {
+                            attempt_timeout_milliseconds,
+                            maximum_attempts,
+                        },
+                        ..config.clone()
+                    }
+                    .binding_digest(&logical_id)
+                    .ok()
+                },
+            )
         })
         .map_err(|_| EventDestinationActivationError::InvalidBinding)
     }
@@ -765,8 +820,11 @@ struct RawEventDestinationDeliveryCeilings {
         )
     )]
     attempt_timeout_milliseconds: u32,
-    /// Maximum total attempts in one delivery generation, including the first attempt.
+    /// Maximum total attempts in one delivery generation, including the first
+    /// attempt. Omitted, it is 100: the waits double from one second to one
+    /// hour, so the last attempt comes 88 hours after the first.
     #[serde(
+        default = "default_maximum_attempts",
         deserialize_with = "crate::contract::bounded_u8::<_, 1, { MAX_HOOK_ATTEMPTS as u32 }>"
     )]
     #[cfg_attr(
@@ -774,6 +832,10 @@ struct RawEventDestinationDeliveryCeilings {
         schemars(with = "registry_platform_yaml::BoundedU32<1, { MAX_HOOK_ATTEMPTS as u32 }>")
     )]
     maximum_attempts: u8,
+}
+
+const fn default_maximum_attempts() -> u8 {
+    MAX_HOOK_ATTEMPTS
 }
 
 fn parse_private_cidrs(raw: Vec<String>) -> ConfigResult<Vec<IpNet>> {
@@ -895,5 +957,240 @@ mod tests {
             &[],
         )
         .expect("native pinned TLS fixture binding");
+    }
+
+    fn base_destination() -> EventDestinationConfig {
+        let binding = serde_json::from_value(json!({
+            "origin": "https://events.example/",
+            "path": "/events",
+            "networkProfile": "production-https",
+            "dnsFamily": "dual-stack-strict",
+            "allowedPrivateCidrs": [],
+            "hmacSha256KeyRef": "secret:file/hook-key",
+            "classificationCeiling": "internal",
+            "deliveryCeilings": {
+                "attemptTimeoutMilliseconds": 2500,
+                "maximumAttempts": 3,
+            },
+        }))
+        .expect("a well-formed authored binding");
+        EventDestinationConfig::from_raw("events", binding).expect("a valid destination")
+    }
+
+    /// The deployment's one destination, `events`, as activation sees it.
+    fn base_inventory() -> EventDestinationCompatibilityInventory {
+        let config = base_destination();
+        let destination = config
+            .activate(
+                "events",
+                1024,
+                &SecretResolver::disabled(),
+                DeliveryKeys::new(DeliveryKey::new(&[0x51; 32]).unwrap(), None).unwrap(),
+                config.platform_binding("events").unwrap(),
+            )
+            .expect("the destination activates");
+        EventDestinationCompatibilityInventory {
+            destinations: BTreeMap::from([(
+                "events".to_owned(),
+                SharedUrlDestination(Arc::new(destination)),
+            )]),
+        }
+    }
+
+    /// Whether the deployment still sends an event that was captured while
+    /// its destination `logical_id` was configured as `config`.
+    fn accepts_event_of(logical_id: &str, config: &EventDestinationConfig) -> bool {
+        base_inventory().accepts(&CapturedBinding {
+            handler_kind: Some(HookHandlerKind::Url),
+            logical_destination_id: Some(logical_id),
+            compiled_delivery_id: "events.case.created.webhook",
+            package_revision: "captured",
+            binding_digest: &config.binding_digest(logical_id).unwrap(),
+            attempt_timeout_ms: i64::from(config.delivery_ceilings.attempt_timeout_milliseconds),
+            maximum_attempts: i16::from(config.delivery_ceilings.maximum_attempts),
+        })
+    }
+
+    #[test]
+    fn a_waiting_event_may_differ_from_its_destination_only_in_its_attempt_budget() {
+        let base = base_destination();
+        assert!(accepts_event_of("events", &base));
+        for (attempt_timeout_milliseconds, maximum_attempts) in [(2500, 100), (1000, 3), (900, 1)] {
+            let budget = EventDestinationConfig {
+                delivery_ceilings: EventDestinationDeliveryCeilings {
+                    attempt_timeout_milliseconds,
+                    maximum_attempts,
+                },
+                ..base.clone()
+            };
+            assert!(accepts_event_of("events", &budget));
+        }
+
+        let reference = |value: &str| SecretReference::parse(value).unwrap();
+        let changed = [
+            (
+                "origin",
+                EventDestinationConfig {
+                    origin: "https://other.example/".to_owned(),
+                    ..base.clone()
+                },
+            ),
+            (
+                "path",
+                EventDestinationConfig {
+                    path: "/other".to_owned(),
+                    ..base.clone()
+                },
+            ),
+            (
+                "networkProfile",
+                EventDestinationConfig {
+                    network_profile: EventDestinationNetworkProfile::LoopbackHttp,
+                    ..base.clone()
+                },
+            ),
+            (
+                "dnsFamily",
+                EventDestinationConfig {
+                    dns_family: EventDestinationDnsFamily::Ipv4Only,
+                    ..base.clone()
+                },
+            ),
+            (
+                "allowedPrivateCidrs",
+                EventDestinationConfig {
+                    allowed_private_cidrs: vec!["10.42.0.0/24".parse().unwrap()],
+                    ..base.clone()
+                },
+            ),
+            (
+                "hmacSha256KeyRef",
+                EventDestinationConfig {
+                    hmac_sha256_key_ref: reference("secret:file/other-key"),
+                    ..base.clone()
+                },
+            ),
+            (
+                "classificationCeiling",
+                EventDestinationConfig {
+                    classification_ceiling: Classification::Restricted,
+                    ..base.clone()
+                },
+            ),
+            (
+                "tls",
+                EventDestinationConfig {
+                    tls: Some(EventDestinationTlsConfig {
+                        ca_bundle_ref: Some(reference("secret:file/ca")),
+                        client_identity_ref: None,
+                    }),
+                    ..base.clone()
+                },
+            ),
+        ];
+        for (member, config) in &changed {
+            assert!(!accepts_event_of("events", config), "{member} stays pinned");
+        }
+        assert!(
+            !accepts_event_of("removed", &base),
+            "logicalId stays pinned"
+        );
+
+        // Both TLS references count, also beside each other.
+        let with_tls = |ca_bundle: &str, client_identity: &str| EventDestinationConfig {
+            tls: Some(EventDestinationTlsConfig {
+                ca_bundle_ref: Some(reference(ca_bundle)),
+                client_identity_ref: Some(reference(client_identity)),
+            }),
+            ..base.clone()
+        };
+        let tls = with_tls("secret:file/ca", "secret:file/client");
+        for (member, config) in [
+            (
+                "caBundleRef",
+                with_tls("secret:file/other-ca", "secret:file/client"),
+            ),
+            (
+                "clientIdentityRef",
+                with_tls("secret:file/ca", "secret:file/other-client"),
+            ),
+        ] {
+            assert_ne!(
+                config.binding_digest("events").unwrap(),
+                tls.binding_digest("events").unwrap(),
+                "tls.{member} stays pinned"
+            );
+        }
+
+        // A member added to the binding must be added to this test.
+        let members = base.digest_value("events");
+        assert_eq!(
+            members
+                .as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect::<BTreeSet<_>>(),
+            changed
+                .iter()
+                .map(|(member, _)| *member)
+                .chain(["logicalId", "deliveryCeilings"])
+                .collect()
+        );
+        assert_eq!(members["deliveryCeilings"].as_object().unwrap().len(), 2);
+        assert_eq!(
+            tls.digest_value("events")["tls"].as_object().unwrap().len(),
+            2
+        );
+    }
+
+    #[test]
+    fn a_captured_event_needs_its_own_budget_destination_and_kind() {
+        let digest = base_destination().binding_digest("events").unwrap();
+        let captured = CapturedBinding {
+            handler_kind: Some(HookHandlerKind::Url),
+            logical_destination_id: Some("events"),
+            compiled_delivery_id: "events.case.created.webhook",
+            package_revision: "captured",
+            binding_digest: &digest,
+            attempt_timeout_ms: 2500,
+            maximum_attempts: 3,
+        };
+        let inventory = base_inventory();
+        assert!(inventory.accepts(&captured));
+        for refused in [
+            // The stored digest was not made from the stored budget.
+            CapturedBinding {
+                maximum_attempts: 4,
+                ..captured
+            },
+            CapturedBinding {
+                attempt_timeout_ms: 2000,
+                ..captured
+            },
+            CapturedBinding {
+                logical_destination_id: Some("removed"),
+                ..captured
+            },
+            CapturedBinding {
+                logical_destination_id: None,
+                ..captured
+            },
+            CapturedBinding {
+                handler_kind: Some(HookHandlerKind::Rhai),
+                ..captured
+            },
+            CapturedBinding {
+                handler_kind: None,
+                ..captured
+            },
+        ] {
+            assert!(!inventory.accepts(&refused), "{refused:?}");
+        }
+        assert!(!EventDestinationCompatibilityInventory::default().accepts(&captured));
+        assert_eq!(
+            format!("{inventory:?}"),
+            "EventDestinationCompatibilityInventory { binding_count: 1 }"
+        );
     }
 }

@@ -327,6 +327,26 @@ impl TestDatabase {
         .unwrap()
     }
 
+    /// Puts back the delivery tables an earlier release installed: at most 20
+    /// attempts, and no index for the destination loops.
+    #[allow(dead_code)] // Only the upgrade tests start from the earlier limits.
+    pub async fn reinstall_earlier_delivery_tables(&self) {
+        self.admin
+            .batch_execute(
+                "ALTER TABLE registry_internal.registry_webhook_deliveries
+                     DROP CONSTRAINT registry_webhook_deliveries_maximum_attempts_bounded_v2,
+                     ADD CONSTRAINT registry_webhook_deliveries_maximum_attempts_check
+                         CHECK (maximum_attempts BETWEEN 1 AND 20);
+                 ALTER TABLE registry_internal.registry_webhook_delivery_state
+                     DROP CONSTRAINT registry_webhook_delivery_state_attempt_bounded_v2,
+                     ADD CONSTRAINT registry_webhook_delivery_state_attempt_check
+                         CHECK (attempt BETWEEN 0 AND 20);
+                 DROP INDEX registry_internal.registry_webhook_delivery_state_queue_idx;",
+            )
+            .await
+            .expect("fixture reinstalls the earlier delivery tables");
+    }
+
     pub async fn cleanup(self) {
         self.admin_task.abort();
         let (root, root_task) = connect(self.admin_root).await;

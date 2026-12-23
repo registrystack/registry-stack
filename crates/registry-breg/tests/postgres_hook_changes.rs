@@ -33,7 +33,8 @@ use registry_breg::contract::{parse_project_json, ModuleAssetSource};
 use registry_breg::event_destination::ActivatedEventDestinationRegistry;
 use registry_breg::field_encryption::{FieldEncryptionProvider, FieldEncryptionService};
 use registry_breg::hooks::{
-    HookDeliveryError, HookDeliveryService, HookRetainedBindingError, HookWorkOutcome,
+    HookDeliveryError, HookDeliveryService, HookDeliveryStatusKind, HookRetainedBindingError,
+    HookWorkOutcome,
 };
 use registry_breg::model::CompiledRegistry;
 use registry_breg::mutation::{MutationBody, MutationPlan, MutationRequest, MutationTransaction};
@@ -686,7 +687,14 @@ async fn test_field_encryption_service(
 
 impl Setup {
     fn service_for_identity(&self, identity: ExpectedRegistryIdentity) -> HookDeliveryService {
-        let destinations = Arc::new(self.fixture.activate(&self.compiled));
+        self.service_with_destinations(identity, self.fixture.activate(&self.compiled))
+    }
+
+    fn service_with_destinations(
+        &self,
+        identity: ExpectedRegistryIdentity,
+        destinations: ActivatedEventDestinationRegistry,
+    ) -> HookDeliveryService {
         let audit_profile = AuditProfile::production_from_secret_bytes(vec![0x5a; 32].into())
             .expect("test owns a keyed audit profile");
         let lock_key = RegistryLockKey::derive("hook-proposal-registry")
@@ -694,7 +702,7 @@ impl Setup {
             .for_posture(registry_platform_config::Posture::Development);
         HookDeliveryService::new(
             self.pool.clone(),
-            destinations,
+            Arc::new(destinations),
             hook_handlers(&self.compiled, &identity.activation_id),
             Arc::new(self.compiled.clone()),
             identity,
@@ -2970,11 +2978,22 @@ impl DestinationFixture {
         &self,
         compiled: &registry_breg::CompiledRegistry,
     ) -> ActivatedEventDestinationRegistry {
-        parse_runtime_config(
-            &self.runtime_config(&format!(
-                r#"destinations:
+        self.activate_destination(compiled, DESTINATION_ID)
+    }
+
+    fn activate_destination(
+        &self,
+        compiled: &registry_breg::CompiledRegistry,
+        destination_id: &str,
+    ) -> ActivatedEventDestinationRegistry {
+        self.activate_text(compiled, &self.destination_text(destination_id))
+    }
+
+    fn destination_text(&self, destination_id: &str) -> String {
+        format!(
+            r#"destinations:
   hooks:
-    {DESTINATION_ID}:
+    {destination_id}:
       origin: https://localhost:{}/
       path: {DELIVERY_PATH}
       networkProfile: pinned-loopback-https-test
@@ -2988,8 +3007,17 @@ impl DestinationFixture {
         attemptTimeoutMilliseconds: 5000
         maximumAttempts: 2
 "#,
-                self.receiver_port,
-            )),
+            self.receiver_port,
+        )
+    }
+
+    fn activate_text(
+        &self,
+        compiled: &registry_breg::CompiledRegistry,
+        destinations: &str,
+    ) -> ActivatedEventDestinationRegistry {
+        parse_runtime_config(
+            &self.runtime_config(destinations),
             registry_platform_config::DeclaredPosture {
                 posture: registry_platform_config::Posture::Development,
                 source: registry_platform_config::PostureSource::Flag,

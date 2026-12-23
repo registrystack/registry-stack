@@ -1537,9 +1537,20 @@ mod tests {
             "event destination maximum attempts upper bound",
             |instance| {
                 let mut destination = valid_event_destination();
-                destination["deliveryCeilings"]["maximumAttempts"] = Value::from(6_u64);
+                destination["deliveryCeilings"]["maximumAttempts"] = Value::from(101_u64);
                 instance["destinations"]["hooks"] = serde_json::json!({"asset_ops": destination});
             },
+        );
+        let mut destination = valid_event_destination();
+        destination["deliveryCeilings"]
+            .as_object_mut()
+            .expect("the ceilings are an object")
+            .remove("maximumAttempts");
+        let mut instance = runtime_instance();
+        instance["destinations"]["hooks"] = serde_json::json!({"asset_ops": destination});
+        assert!(
+            schema.is_valid(&instance),
+            "a destination may omit its attempt limit"
         );
         assert_schema_rejects_parser_refused_runtime(
             &schema,

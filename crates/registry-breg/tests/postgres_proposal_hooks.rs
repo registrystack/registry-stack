@@ -396,7 +396,7 @@ async fn native_url_delivery_keeps_exact_bytes_tightened_budgets_and_expired_lea
     let bytes = captured.get::<_, Vec<u8>>(0);
     assert_eq!(captured.get::<_, i64>(1), 5000);
     assert_eq!(captured.get::<_, i64>(2), 1000);
-    assert_eq!(captured.get::<_, i16>(3), 5);
+    assert_eq!(captured.get::<_, i16>(3), 100);
     assert_eq!(captured.get::<_, i16>(4), 2);
     fixture.database.admin.execute("UPDATE registry_internal.registry_webhook_delivery_state SET state='leased',attempt=1,next_attempt_at=NULL,attempt_started_at=transaction_timestamp()-interval '10 seconds',lease_expires_at=transaction_timestamp()-interval '5 seconds',lease_token=gen_random_uuid()",&[]).await.unwrap();
     let service = service(&fixture, destinations);

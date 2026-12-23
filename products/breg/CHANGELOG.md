@@ -2,6 +2,52 @@
 
 ## Unreleased
 
+- Action for every registry with hook destinations: your runtime file states
+  `deliveryCeilings.maximumAttempts` from 1 to 5 and keeps it, so the longer
+  retries below start only when you remove it:
+  1. Pause callers. Let the events of every hook that answers with a change
+     finish, and repair its receiver first if it is down. BReg refuses an
+     answer that arrives after the activation, also after a replay, and
+     somebody must then make that change again.
+  2. Take a backup and activate the package built with this release. Leave the
+     runtime file as it is, because the earlier release needs the number if
+     you have to go back.
+  3. In one edit, name the new package and remove the number. Restart BReg.
+  4. Run `bregctl doctor`, then let callers return. It warns with
+     `hooks.retries.earlier-limit` as long as a destination keeps its number.
+
+  A receiver of events can then be away for a long weekend. BReg tries an event
+  for a hook destination up to 100 times over 88 hours, with waits that double
+  from 1 second to 1 hour. It stopped after 5 attempts and 15 seconds.
+  `maximumAttempts` is optional, accepts 1 to 100 instead of 1 to 5, and
+  defaults to 100. Hooks that run inside the registry keep 5 attempts.
+  Deliveries that already wait keep their old limit and schedule, also after a
+  replay. Replay the dead letters of a receiver that only receives events once
+  it is repaired.
+  Alert on deliveries that stay `pending`, since a dead letter now comes after
+  88 hours. `bregctl hook list` shows why the last attempt of a waiting
+  or expired delivery failed (`lastFailureReason`), also for a refusal that no
+  retry can repair. `bregctl doctor` warns with
+  `hooks.retention.shorter-than-retries` when an event body would expire before
+  the last attempt. Keep `retention.hookPayloadRetentionDays` at 7: 4 days
+  cover the retries only and leave no time for a replay.
+  A receiver must recognise a repeated `webhook-id` for as long as that
+  retention, not for 88 hours, because a replay keeps the ID. An event that
+  waits longer than its body is kept becomes `expired`, not dead-lettered, and
+  cannot be replayed. Many events behind a receiver that does not answer get
+  fewer attempts, so alert on new `expired` deliveries too.
+- You can change `deliveryCeilings.maximumAttempts` and
+  `deliveryCeilings.attemptTimeoutMilliseconds` while deliveries wait or can
+  be replayed. `bregctl apply` and the start refused that before. The new
+  values apply to later events. Every other setting of the destination stays
+  fixed while a delivery needs it, so an event never reaches another receiver.
+- A receiver that does not answer no longer delays events for other
+  receivers, nor hooks that run inside the registry. BReg sends to each hook
+  destination from its own loop. Hooks inside the registry have one loop, and
+  events of hooks the package no longer declares have another. All loops
+  together use at most two database connections. The start log states the
+  number of loops.
+
 - Changed: `GET /v1/registry` serves each operation's `fields` in the order
   the project declares them, with derived fields after them by id. They were
   sorted by id, so an application that follows the served order put fields in

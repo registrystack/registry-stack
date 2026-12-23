@@ -104,6 +104,13 @@ fn a_local_delivery_binds_to_its_reviewed_program_under_its_compiled_budget() {
         Duration::from_millis(u64::from(HOOK_ATTEMPT_TIMEOUT_MS)),
         handler.attempt_timeout()
     );
+    // A waiting local delivery blocks every package change, so it keeps the
+    // short schedule a delivery to an address no longer has.
+    assert_eq!(5, handler.maximum_attempts());
+    assert_eq!(
+        [1_000, 2_000, 4_000, 8_000].as_slice(),
+        compiled.event_deliveries().deliveries[0].retry_delays_ms
+    );
     let answer = handler
         .run_blocking(br#"{"data":{}}"#, Duration::from_secs(30))
         .expect("the reviewed program runs on the shared executor");

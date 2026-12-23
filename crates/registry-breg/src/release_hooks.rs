@@ -9,8 +9,7 @@
 //! own grant.
 
 use crate::compiler::{
-    HOOK_ATTEMPT_TIMEOUT_MS, HOOK_BACKOFF_MULTIPLIER, HOOK_INITIAL_BACKOFF_MS,
-    HOOK_MAXIMUM_ATTEMPTS, HOOK_MAXIMUM_BACKOFF_MS,
+    HookRetrySchedule, HOOK_ATTEMPT_TIMEOUT_MS, HOOK_BACKOFF_MULTIPLIER, HOOK_INITIAL_BACKOFF_MS,
 };
 use crate::contract::{
     Classification, HookAuthenticationProfile, HookDeadLetterMode, HookHandlerSource,
@@ -22,6 +21,7 @@ use crate::model::{
     CompiledReleaseHook, CompiledStatisticalDataset,
 };
 use registry_platform_canonical_json::canonicalize_json;
+use registry_platform_hooks::HookHandlerKind;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
@@ -117,6 +117,7 @@ pub(crate) fn compile_delivery(
 ) -> CompiledEventDelivery {
     let bytes = canonicalize_json(&release_event_schema())
         .expect("fixed statistical release event schema is canonical");
+    let retries = HookRetrySchedule::for_handler(HookHandlerKind::Url);
     CompiledEventDelivery {
         id: format!("events.statistics.{}.{}.webhook", dataset.id, hook.id),
         owner: CompiledEventOwner::StatisticalDataset {
@@ -140,14 +141,10 @@ pub(crate) fn compile_delivery(
         retry_profile: CompiledHookRetryProfile::RegistryV1,
         attempt_timeout_ms: HOOK_ATTEMPT_TIMEOUT_MS,
         initial_backoff_ms: HOOK_INITIAL_BACKOFF_MS,
-        maximum_backoff_ms: HOOK_MAXIMUM_BACKOFF_MS,
+        maximum_backoff_ms: retries.maximum_backoff_ms,
         exponential_backoff_multiplier: HOOK_BACKOFF_MULTIPLIER,
-        maximum_attempts: HOOK_MAXIMUM_ATTEMPTS,
-        retry_delays_ms: crate::compiler::hook_retry_delays(
-            HOOK_INITIAL_BACKOFF_MS,
-            HOOK_MAXIMUM_BACKOFF_MS,
-            HOOK_MAXIMUM_ATTEMPTS,
-        ),
+        maximum_attempts: retries.maximum_attempts,
+        retry_delays_ms: retries.delays_ms(),
         maximum_payload_bytes: MAX_RELEASE_EVENT_PAYLOAD_BYTES,
         dead_letter: HookDeadLetterMode::Required,
         operator_replay: true,

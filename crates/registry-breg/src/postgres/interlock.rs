@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
+use registry_platform_hooks::delivery::blocked_deliveries_in_transaction;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::task::JoinHandle;
@@ -23,6 +24,7 @@ use crate::history_schema::HistorySchemaDescriptor;
 use crate::history_store::{
     install_history_schema_store, retain_descriptor, verify_retainable_descriptor,
 };
+use crate::hooks::{prepare_delivery_tables, DELIVERY_SCHEMA};
 use crate::migration_plan::{
     AffectedRowBounds, ReviewedFieldEncryptionHistory, ReviewedMigrationObject,
     ReviewedMigrationObjectKind, ReviewedMigrationStepDescriptor,
@@ -508,6 +510,7 @@ impl DedicatedApplyConnection {
         }
         let verified = async {
             reconcile_runtime_acl_in(&transaction, registry, runtime_role).await?;
+            prepare_delivery_tables(&transaction).await?;
             verify_managed_catalog(
                 &transaction,
                 target,
@@ -548,6 +551,7 @@ impl DedicatedApplyConnection {
         let runtime_role = transition.runtime_role;
         let verified = async {
             reconcile_runtime_acl_in(&transaction, registry, runtime_role).await?;
+            prepare_delivery_tables(&transaction).await?;
             verify_managed_catalog(
                 &transaction,
                 target,
@@ -848,6 +852,23 @@ impl DedicatedApplyConnection {
         let transaction = self.client.transaction().await?;
         Self::execute_reviewed_assertion_phase(&transaction, plan, ledger, candidate_tables, true)
             .await?;
+        // A plan that committed a step can only go forward, and is completable
+        // once the catalog is the target's, so the delivery tables close with
+        // it. They are not the package's own tables, so the operator's limits
+        // apply and not those of its author. A plan without a committed step
+        // can still go back, which needs the active package's catalog.
+        if reviewed_migration_progress_in(&transaction, ledger)
+            .await?
+            .durable_step_progress
+        {
+            set_local_duration_timeouts(
+                &transaction,
+                compiler_lock_timeout,
+                compiler_statement_timeout,
+            )
+            .await?;
+            prepare_delivery_tables(&transaction).await?;
+        }
         transaction.commit().await?;
         Ok(ReviewedExecutionOutcome::Complete)
     }
@@ -3302,6 +3323,7 @@ async fn execute_initial_package_ddl_in(
     install_mutation_schema(transaction, runtime_role)
         .await
         .map_err(|_| PostgresKernelError::Connection)?;
+    prepare_delivery_tables(transaction).await?;
     if crate::generated_identifiers::registry_uses_generated_identifiers(registry) {
         crate::generated_identifiers::install(transaction, runtime_role)
             .await
@@ -3656,10 +3678,11 @@ pub(crate) async fn retained_local_hook_deliveries(
 }
 
 /// Refuse a successor before changing maintenance state when its activated
-/// non-secret destination bindings cannot finish every retained non-terminal
-/// delivery. The package session's exclusive advisory lock prevents Registry
-/// workers or mutations from changing this inventory while the check and
-/// maintenance transition commit together.
+/// destinations cannot finish every retained non-terminal delivery. A
+/// delivery keeps its own attempt timeout and ceiling, so only those two may
+/// differ from the activated destination. The package session's exclusive
+/// advisory lock prevents Registry workers or mutations from changing this
+/// inventory while the check and maintenance transition commit together.
 async fn verify_retained_hook_delivery_bindings(
     transaction: &impl GenericClient,
     inventory: Option<&EventDestinationCompatibilityInventory>,
@@ -3688,42 +3711,12 @@ async fn verify_retained_hook_delivery_bindings(
         return Err(PostgresKernelError::RetainedLocalHooks(retained));
     }
 
-    let (logical_destination_ids, binding_digests): (Vec<String>, Vec<String>) = inventory
-        .into_iter()
-        .flat_map(EventDestinationCompatibilityInventory::binding_digests)
-        .map(|(logical_id, digest)| (logical_id.to_owned(), digest.to_owned()))
-        .unzip();
-    let incompatible = transaction
-        .query_opt(
-            "SELECT 1
-             FROM registry_internal.registry_webhook_delivery_state AS state
-             JOIN registry_internal.registry_webhook_deliveries AS delivery
-               ON delivery.event_id = state.event_id
-              AND delivery.compiled_delivery_id = state.compiled_delivery_id
-             JOIN registry_internal.registry_outbox AS outbox
-               ON outbox.event_id = delivery.event_id
-             WHERE delivery.handler_kind = 'url'
-               AND (
-                       state.state IN ('pending', 'leased')
-                       OR (
-                           state.state = 'dead-lettered'
-                           AND delivery.operator_replay
-                       )
-                   )
-               AND outbox.payload IS NOT NULL
-               AND outbox.payload_expires_at > transaction_timestamp()
-               AND NOT EXISTS (
-                   SELECT 1
-                   FROM unnest($1::text[], $2::text[])
-                       AS activated(logical_destination_id, binding_digest)
-                   WHERE activated.logical_destination_id = delivery.logical_destination_id
-                     AND activated.binding_digest = delivery.destination_binding_digest
-               )
-             LIMIT 1",
-            &[&logical_destination_ids, &binding_digests],
-        )
-        .await?;
-    if incompatible.is_some() {
+    let blocked = blocked_deliveries_in_transaction(transaction, DELIVERY_SCHEMA, |captured| {
+        inventory.is_some_and(|inventory| inventory.accepts(captured))
+    })
+    .await
+    .map_err(|_| PostgresKernelError::RegistryUnavailable)?;
+    if !blocked.is_empty() {
         return Err(PostgresKernelError::RetainedHookBindings);
     }
     Ok(())

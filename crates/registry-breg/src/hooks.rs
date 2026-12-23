@@ -12,13 +12,14 @@
 //! barrier. The signed bytes on the wire are produced by the shared URL
 //! destination from the event identity, timestamp, exact body and key material.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 #[cfg(feature = "postgres-test")]
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use registry_platform_dispatch::postgres::PooledClient;
+use registry_platform_dispatch::postgres::{LentClient, PooledClient};
 use registry_platform_hooks::delivery::{
     DeliveryAuditRecord, DeliveryConfig, DeliveryConnection, DeliveryError,
     DeliveryOperationalEvent, DeliverySeams, DeliveryService, DeliveryTransitionCode,
@@ -27,7 +28,7 @@ use registry_platform_hooks::delivery::{
 };
 use registry_platform_hooks::executor::{LocalHookHandler, LocalHookHandlers, LocalHookProgram};
 use registry_platform_hooks::{BoundedText, MAX_REFUSAL_SUMMARY_BYTES};
-use tokio::sync::watch;
+use tokio::sync::{watch, OwnedSemaphorePermit, Semaphore};
 use tokio_postgres::Transaction;
 use uuid::Uuid;
 
@@ -54,6 +55,28 @@ pub use registry_platform_hooks::delivery::{
 /// The schema Base Registry Engine installs the platform delivery tables
 /// into, and the one the worker and the capture INSERT read and write.
 pub(crate) const DELIVERY_SCHEMA: &str = "registry_internal";
+
+/// Gives the shared delivery tables what BReg's long retries need: the raised
+/// attempt limits and the index of the destination loops. It changes nothing
+/// on tables that have both.
+///
+/// Both belong to the schema fingerprint, so only a transaction that installs
+/// a registry or brings its catalog to the target package's may call this.
+/// The begin of a successor commits before its migration runs: a change there
+/// would leave a failed activation with a catalog that matches neither
+/// package, and reconciliation could not go back. A role change keeps the
+/// tables its active package declares and never calls this.
+pub(crate) async fn prepare_delivery_tables(
+    client: &impl tokio_postgres::GenericClient,
+) -> Result<(), crate::postgres::PostgresKernelError> {
+    use registry_platform_hooks::delivery_schema::{queue_index_spec, widen_attempt_limits};
+    widen_attempt_limits(client, DELIVERY_SCHEMA).await?;
+    crate::postgres::prepared_indexes::ensure_internal_indexes(
+        client,
+        &[queue_index_spec(DELIVERY_SCHEMA).into()],
+    )
+    .await
+}
 
 /// The event source one registry deployment stamps on every captured envelope
 /// and every delivery header.
@@ -320,8 +343,40 @@ struct BregDeliverySeams {
     field_encryption: Option<Arc<FieldEncryptionService>>,
     idempotency: IdempotencyPolicy,
     last_success: Arc<crate::metrics::LastSuccess>,
+    /// The worker's share of the pool. Operator calls have none.
+    connection_permits: Option<Arc<Semaphore>>,
     #[cfg(feature = "postgres-test")]
     completion_barrier: Arc<tokio::sync::Mutex<Option<ProposalCompletionBarrier>>>,
+}
+
+/// The most connections all delivery loops hold at once. A loop holds one only
+/// for its short transactions, never while it waits for a receiver.
+const MAX_WORKER_CONNECTIONS: usize = 2;
+
+/// A pooled client that gives its permit back with the connection.
+struct PermittedClient {
+    client: DeliveryConnection,
+    _permit: Option<OwnedSemaphorePermit>,
+}
+
+impl std::ops::Deref for PermittedClient {
+    type Target = tokio_postgres::Client;
+
+    fn deref(&self) -> &Self::Target {
+        &self.client
+    }
+}
+
+impl std::ops::DerefMut for PermittedClient {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.client
+    }
+}
+
+impl LentClient for PermittedClient {
+    fn close(self: Box<Self>) {
+        self.client.close();
+    }
 }
 
 #[cfg(feature = "postgres-test")]
@@ -333,6 +388,43 @@ struct ProposalCompletionBarrier {
 const MAX_RETENTION_BATCHES_PER_TICK: usize = 100;
 
 impl BregDeliverySeams {
+    /// The compiled deliveries of each destination the active package sends to.
+    fn deliveries_by_destination(&self) -> Vec<Vec<String>> {
+        let mut destinations = BTreeMap::<&str, Vec<String>>::new();
+        for delivery in &self.registry.event_deliveries().deliveries {
+            if let Some(destination) = &delivery.destination_id {
+                destinations
+                    .entry(destination)
+                    .or_default()
+                    .push(delivery.id.clone());
+            }
+        }
+        destinations.into_values().collect()
+    }
+
+    /// The compiled deliveries that run inside the registry.
+    fn local_deliveries(&self) -> Vec<String> {
+        self.registry
+            .event_deliveries()
+            .deliveries
+            .iter()
+            .filter(|delivery| delivery.destination_id.is_none())
+            .map(|delivery| delivery.id.clone())
+            .collect()
+    }
+
+    /// Wait for one of the worker's connections, if this is the worker.
+    async fn connection_permit(&self) -> Result<Option<OwnedSemaphorePermit>, DeliveryError> {
+        match &self.connection_permits {
+            Some(permits) => Arc::clone(permits)
+                .acquire_owned()
+                .await
+                .map(Some)
+                .map_err(|_| DeliveryError::Unavailable),
+            None => Ok(None),
+        }
+    }
+
     async fn verify_delivery_transaction(
         &self,
         transaction: &Transaction<'_>,
@@ -518,6 +610,10 @@ impl DeliverySeams for BregDeliverySeams {
         !stored_proposal_package_unavailable(code)
     }
 
+    fn keeps_last_failure_reason(&self) -> bool {
+        true
+    }
+
     async fn apply_proposal(
         &self,
         application: ProposalApplication<'_>,
@@ -526,6 +622,7 @@ impl DeliverySeams for BregDeliverySeams {
         // runs in fresh transactions and its committed events enqueue their
         // own delivery rows through the same destinations.
         let coordinator = self.mutation_transaction();
+        let _permit = self.connection_permit().await?;
         let mut application_lock = HookChangeLock::acquire(
             self.pool.clone(),
             &coordinator,
@@ -583,6 +680,7 @@ impl DeliverySeams for BregDeliverySeams {
         recovery: ProposalReceiptRecovery<'_>,
     ) -> Result<Option<ProposalOutcome>, DeliveryError> {
         let coordinator = self.mutation_transaction();
+        let _permit = self.connection_permit().await?;
         let mut application_lock = HookChangeLock::acquire(
             self.pool.clone(),
             &coordinator,
@@ -651,12 +749,16 @@ impl DeliverySeams for BregDeliverySeams {
     }
 
     async fn connection(&self) -> Result<DeliveryConnection, DeliveryError> {
+        let permit = self.connection_permit().await?;
         let client = self
             .pool
             .get()
             .await
             .map_err(|_| DeliveryError::Unavailable)?;
-        Ok(PooledClient::boxed(client))
+        Ok(Box::new(PermittedClient {
+            client: PooledClient::boxed(client),
+            _permit: permit,
+        }))
     }
 
     async fn verify_transaction(&self, transaction: &Transaction<'_>) -> Result<(), DeliveryError> {
@@ -865,6 +967,7 @@ fn validate_drain_budget(max_attempts: u16, timeout: Duration) -> Result<(), Hoo
 #[derive(Clone)]
 pub struct HookDeliveryService {
     delivery: DeliveryService<BregDeliverySeams>,
+    config: DeliveryConfig,
     seams: BregDeliverySeams,
     last_success: Arc<crate::metrics::LastSuccess>,
 }
@@ -992,11 +1095,13 @@ impl HookDeliveryService {
             field_encryption,
             idempotency,
             last_success: Arc::clone(&last_success),
+            connection_permits: None,
             #[cfg(feature = "postgres-test")]
             completion_barrier: Arc::default(),
         };
         Self {
-            delivery: DeliveryService::new(seams.clone(), config),
+            delivery: DeliveryService::new(seams.clone(), config.clone()),
+            config,
             seams,
             last_success,
         }
@@ -1152,10 +1257,33 @@ impl HookWorker {
                 return;
             }
         };
-        // Both loops observe shutdown, but the delivery loop must finish its
-        // in-flight attempt during the server's existing grace period.
+        let destinations = service.seams.deliveries_by_destination();
+        let local = service.seams.local_deliveries();
+        // Hooks inside the registry, and retired hooks if there is a destination.
+        let other_loops = if destinations.is_empty() { 1 } else { 2 };
+        // Every loop shares these connections, so no number of destinations
+        // takes the pool from the requests.
+        let connections =
+            (service.seams.pool.status().max_size / 2).clamp(1, MAX_WORKER_CONNECTIONS);
+        tracing::info!(
+            destination_loops = destinations.len(),
+            other_loops,
+            connections,
+            "hook delivery worker started"
+        );
+        let delivery = DeliveryService::new(
+            BregDeliverySeams {
+                connection_permits: Some(Arc::new(Semaphore::new(connections))),
+                ..service.seams.clone()
+            },
+            service.config,
+        );
+        // Every loop observes shutdown, but the delivery loops must finish
+        // their in-flight attempts during the server's existing grace period.
         tokio::join!(
-            DeliveryWorker::new(service.delivery).run(shutdown.clone()),
+            DeliveryWorker::new(delivery)
+                .with_destination_loops(&destinations, &local)
+                .run(shutdown.clone()),
             service.seams.run_retention(shutdown),
         );
     }

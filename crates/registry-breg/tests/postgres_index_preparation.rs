@@ -1893,6 +1893,190 @@ async fn internal_store_index_prepared_and_adopted() {
     database.cleanup().await;
 }
 
+const QUEUE_INDEX: &str = "registry_webhook_delivery_state_queue_idx";
+
+/// A registry with the ledger of prepared indexes but the delivery tables of
+/// an earlier release, and a successor that raises them.
+async fn registry_with_earlier_delivery_tables() -> (
+    TestDatabase,
+    ExpectedRegistryIdentity,
+    CompiledRegistry,
+    VerifiedPackage,
+) {
+    let database = TestDatabase::create(2).await;
+    let base = compile_variant(Variant::Base);
+    let base_fp = measure_fingerprint(&base).await;
+    let base_pkg = build_package(Variant::Base, None, &base_fp);
+    let mut active = apply_pkg(&database, &base_pkg, ApplyPrecondition::InitialActivation)
+        .await
+        .expect("initial activation succeeds");
+    database.reinstall_earlier_delivery_tables().await;
+    let (mig, task) = database.connect_migration().await;
+    active.schema_fingerprint = managed_schema_fingerprint(
+        &mig,
+        &database.runtime_role,
+        &ExpectedManagedCatalog::compiled(&base),
+    )
+    .await
+    .expect("the earlier catalog fingerprints");
+    assert_ne!(active.schema_fingerprint, base_fp);
+    mig.execute(
+        "UPDATE registry_internal.registry_state SET schema_fingerprint = $1 WHERE singleton",
+        &[&active.schema_fingerprint],
+    )
+    .await
+    .expect("fixture records the earlier active fingerprint");
+    drop(mig);
+    task.abort();
+
+    let next = compile_variant(Variant::CodeIndex);
+    let next_fp = measure_fingerprint(&next).await;
+    let next_pkg = build_package(
+        Variant::CodeIndex,
+        Some((&base, &active.package_digest)),
+        &next_fp,
+    );
+    (database, active, next, next_pkg)
+}
+
+/// A registry can have the ledger of prepared indexes and still lack the queue
+/// index of the delivery tables. Preparation then builds that index, and the
+/// activation takes it over instead of leaving its ledger row behind.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn delivery_queue_index_is_prepared_and_adopted_with_the_raised_attempt_limits() {
+    let (database, active, next, next_pkg) = registry_with_earlier_delivery_tables().await;
+    let queue_idx = format!("registry_internal.{QUEUE_INDEX}");
+    let plan = plan_pkg(
+        &database,
+        &next_pkg,
+        ApplyPrecondition::Successor { current: &active },
+    )
+    .await
+    .expect("plan succeeds");
+    assert_eq!(
+        plan.prepared_indexes
+            .iter()
+            .find(|entry| entry.index_name == queue_idx)
+            .expect("the queue index is planned")
+            .status,
+        IndexPreparationStatus::ToBuild
+    );
+
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let captured = Arc::clone(&events);
+    let next_active = apply_pkg_with_observer(
+        &database,
+        &next_pkg,
+        ApplyPrecondition::Successor { current: &active },
+        Arc::new(move |event| captured.lock().unwrap().push(event)),
+    )
+    .await
+    .expect("the successor activates over the prepared queue index");
+    assert!(events.lock().unwrap().iter().any(|event| matches!(
+        event,
+        IndexPreparationEvent::Built { index_name } if *index_name == queue_idx
+    )));
+    let (mig, task) = database.connect_migration().await;
+    assert_eq!(recorded_indexes(&mig).await, Vec::<String>::new());
+    verify_catalog_identity_for_catalog(
+        &mig,
+        &next_active,
+        &ExpectedManagedCatalog::compiled(&next),
+        &database.migration_role,
+        &database.runtime_role,
+    )
+    .await
+    .expect("the activated catalog is the one a fresh database gets");
+    task.abort();
+    database.cleanup().await;
+}
+
+/// A queue index whose build stopped halfway stays invalid beside its
+/// unfinished ledger row. The registry still serves, and the next apply
+/// rebuilds the index before it activates.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn invalid_delivery_queue_index_of_a_stopped_build_is_rebuilt_by_next_apply() {
+    let (database, active, next, next_pkg) = registry_with_earlier_delivery_tables().await;
+    let queue_idx = format!("registry_internal.{QUEUE_INDEX}");
+    prepare_successor_indexes_for_test(
+        &database.migration_config,
+        &next,
+        next_pkg.package_digest(),
+        &[],
+        &database.migration_role,
+        Duration::from_secs(10),
+        None,
+    )
+    .await
+    .expect("preparation builds the queue index");
+    let (mig, task) = database.connect_migration().await;
+    assert_eq!(recorded_indexes(&mig).await, vec![queue_idx.clone()]);
+    database
+        .admin
+        .batch_execute(&format!(
+            "UPDATE registry_internal.registry_prepared_indexes
+                SET state = 'building', definition = NULL
+              WHERE index_name = '{queue_idx}';
+             SET allow_system_table_mods = on;
+             UPDATE pg_catalog.pg_index SET indisvalid = false
+              WHERE indexrelid = '{queue_idx}'::regclass;"
+        ))
+        .await
+        .expect("the build looks as if it stopped halfway");
+
+    let plan = plan_pkg(
+        &database,
+        &next_pkg,
+        ApplyPrecondition::Successor { current: &active },
+    )
+    .await
+    .expect("the active package verifies beside the unfinished build");
+    assert_eq!(
+        plan.prepared_indexes
+            .iter()
+            .find(|entry| entry.index_name == queue_idx)
+            .expect("the queue index is planned")
+            .status,
+        IndexPreparationStatus::InvalidWillRebuild
+    );
+
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let captured = Arc::clone(&events);
+    let next_active = apply_pkg_with_observer(
+        &database,
+        &next_pkg,
+        ApplyPrecondition::Successor { current: &active },
+        Arc::new(move |event| captured.lock().unwrap().push(event)),
+    )
+    .await
+    .expect("the successor activates over the rebuilt queue index");
+    let events = events.lock().unwrap().clone();
+    assert!(events.iter().any(|event| matches!(
+        event,
+        IndexPreparationEvent::DroppingInvalid { index_name } if *index_name == queue_idx
+    )));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        IndexPreparationEvent::Built { index_name } if *index_name == queue_idx
+    )));
+    assert_eq!(
+        index_validity(&mig, QUEUE_INDEX).await,
+        Some((true, true, true))
+    );
+    assert_eq!(recorded_indexes(&mig).await, Vec::<String>::new());
+    verify_catalog_identity_for_catalog(
+        &mig,
+        &next_active,
+        &ExpectedManagedCatalog::compiled(&next),
+        &database.migration_role,
+        &database.runtime_role,
+    )
+    .await
+    .expect("the activated catalog is the one a fresh database gets");
+    task.abort();
+    database.cleanup().await;
+}
+
 /// A populated registry under the base package, and a reviewed successor that
 /// adds an index on the existing `item` table.
 async fn reviewed_index_successor(

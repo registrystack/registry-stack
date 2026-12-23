@@ -250,7 +250,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/facility-registry-actions/modules/facility-registry-actions-core/module.yaml"
         )),
         ddl_sha256: "325e8b07faa4c68a0e843dcc250517c5bf0b54c0b3108e544211bb3bba79329a",
-        revision: "sha256:d0b0e5c7f183c300feaa7832caa3faf7e895b966d033911b231be98d9d16a6f7",
+        revision: "sha256:edb5c65e76570c49dc53a63f98a5ae68d05c99dbd918ec4dc7144703330693f1",
     },
     Fixture {
         name: "household-contact-actions",
