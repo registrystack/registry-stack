@@ -579,11 +579,10 @@ Read this before you choose the overlay.
 - A crash of the process, a new image or a restart of the container stops all
   four. When one product fails without crashing the process, the host restarts
   that product alone and the others keep serving. It exits, and Docker starts
-  all four again, when a product fails before it has served for 10 seconds
-  after the start, or when a failed product left work running that a new
-  instance could collide with.
-- After a crash or a restart of the container, one product that cannot start
-  keeps all four down. Separate containers would keep the other three serving.
+  all four again, when a failed product left work running that a new instance
+  could collide with.
+- One refused file, setting or package keeps all four down. Separate containers
+  would keep the other three serving.
 - You cannot upgrade, stop or limit one product on its own.
 
 ### First run
@@ -652,9 +651,11 @@ match its project, the log names the product and the container keeps
 restarting until you correct it.
 
 Watch the log of `compact`. The host retries a failed product without end and
-waits up to 60 seconds between attempts. From the fifth failure in a row it
-logs `keeps failing and is not serving` at error level, with the product and
-the reason. A product that starts but does not answer is not restarted. It logs
+waits up to 60 seconds between attempts, while the others serve. This includes
+a product that cannot start because, for example, its database is unavailable.
+It then logs `failed to start and is not serving` at error level. From the
+fifth failure in a row it logs `keeps failing and is not serving`. Both lines
+have the product and the reason. A product that starts but does not answer is not restarted. It logs
 `started but is not serving` at error level every 60 seconds. Raise an alert on
 `is not serving`, because Compose still reports the container as running. When
 you correct the cause of a failure, the next attempt succeeds and the log has a
