@@ -182,7 +182,9 @@ request at the first stage by default. With
 `resubmission: resume-at-returning-stage`, Casework starts at the stage that
 returned the same producer's latest round for that subject and policy, only if
 that round settled changes-requested. A later approved, rejected, cancelled or
-still-open round starts at the first stage. Casework reads the stage of the settling decision. Casework resumes
+still-open round starts at the first stage. When a request names `work`, only
+rounds of the same procedure and step count, and only those are closed by a
+new request. Casework reads the stage of the settling decision. Casework resumes
 within the earlier request's result retention, and starts later resubmissions
 at the first stage. Any revision of the policy also starts at the first stage. Casework resumes
 only when every input the producer names in `changedInputs` is in the policy's

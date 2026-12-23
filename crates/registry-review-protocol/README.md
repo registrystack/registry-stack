@@ -50,6 +50,20 @@ stays valid, and the provider then treats the whole subject as changed. A
 digest without the list is refused, like a policy version without its digest.
 The digest is part of the submission digest too, so a retry repeats it.
 
+`work` names the piece of the producer's work a request is for: a `procedure`,
+a `step` and a `round`, a whole number from 1 that is 1 when left out.
+Procedures that share a policy can then ask about the same subject side by
+side. The provider compares the three parts and gives them no other meaning.
+A request is a repeat of an earlier one only when all three match. It
+supersedes, and resumes after a return, only requests of the same procedure
+and step, whatever their round. A request without `work` is apart from every
+request that has it. `work` is part of the submission digest, where round 1 is
+the same digest named or left out, and a request without it has the same
+digest as before the member existed. `procedure` and `step` are identifiers of
+at most 128 bytes that a provider may keep after it erases the request, so they
+hold no personal data. A provider that does not know the member refuses the
+request, so upgrade the provider first.
+
 The default selector is `{"id":"review-policy"}` and delegates version choice
 to the trusted provider at first acceptance. Strict mode adds both `version`
 and `digest`; partial pins are invalid. The provider atomically persists the
@@ -58,7 +72,9 @@ recover that acceptance before consulting current policy. Results repeat the
 accepted exact binding, while the original selector and submission digest stay
 unchanged. A new request from the same producer for the same subject and
 policy supersedes every live one: the provider settles each as `superseded`.
-The subject here is its source, type and identifier, not its version. JSON
+The subject here is its source, type and identifier, not its version. When the
+request names `work`, it supersedes only live ones of the same procedure and
+step. JSON
 values are bounded by canonical byte size,
 nesting depth, and node count so the same contract applies to parsed and
 programmatically constructed values.

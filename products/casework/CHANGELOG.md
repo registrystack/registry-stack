@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- A review request can name the piece of work it is for: `work` with a
+  `procedure`, a `step` and a `round` (1 when left out). Procedures that share
+  a review policy can then ask about the same subject without closing each
+  other's requests. A request is a repeat only for the same step and round. A
+  new one closes and resumes only requests of its own procedure and step. A
+  request without `work` behaves as before and keeps its submission digest.
+  Migration `0208_review_work.sql` adds the columns: run `caseworkctl apply
+  --runtime-config FILE` and confirm schema version `208` with `caseworkctl
+  status --runtime-config FILE` before restarting. Upgrade Casework before a
+  producer that sends `work`: an earlier Casework refuses such a request with
+  `422 request.unprocessable` and stores nothing. These identifiers stay with
+  the erased request, so put no personal data in them.
+- `products/casework/examples/office-question` is a general review policy for
+  every question a procedure asks an office. The office answers `done` with
+  one of the answers in the request, or `could-not-do` with a public reason.
 - The Rust, Node.js and Python clients read a `422 request.unprocessable`
   refusal that names the member Casework does not know. Every earlier client
   reports that answer as an unreadable response with an unknown outcome,

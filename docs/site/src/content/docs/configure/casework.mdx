@@ -447,6 +447,59 @@ policy updates. Responses carry `Registry-Review-Producer` to expose producer-ID
     crates/registry-review-client/tests/http_boundary.rs, registry-review-producer;
     crates/registry-casework/tests/breg_review_journey.rs. */}
 
+### Let several procedures use one policy
+
+Two procedures can ask the same office about the same event under one policy. Name the piece of
+work in each request, so that Casework keeps them apart:
+
+```json
+"work": {"procedure": "small-event-permit", "step": "check-place", "round": 1}
+```
+
+`round` is a whole number from 1, and 1 when you leave it out. Raise it to ask the same step again.
+
+| Request | What Casework does |
+| --- | --- |
+| Same subject version, policy, procedure, step and round, same content | Returns the request it already accepted |
+| The same, with other content | Refuses it with `409 review.submission-conflict` |
+| Same procedure and step, with a later round or a new subject version | Closes the open request as `superseded` and opens a new one |
+| Another procedure or step | Leaves the open request alone |
+
+- A returned request resumes only for the same procedure and step. A return in one procedure never
+  lets another skip a stage.
+- An earlier round that arrives late still closes the later one. Send rounds in order.
+- A request without `work` never meets one that has it. If you add `work` to a procedure with open
+  requests, cancel those requests or let them end.
+- Staff don't see `work`, and no answer repeats it. Say what the question is about in `title`.
+- `procedure` and `step` are identifiers of up to 128 bytes. Casework
+  [keeps them after erasure](../../operate/casework-retention/#what-remains-after-the-review-is-erased),
+  so put no personal data in them.
+- v0.61.0 and earlier don't know `work`. They refuse the request with `422 request.unprocessable`,
+  name `$.work` in `Registry-Review-Validation-Path`, and store nothing. Upgrade Casework before the
+  producer.
+
+When you change the policy, an open request keeps the version it was accepted under. A new request
+uses the current one. The request, the task context and the result name that version. The review
+history doesn't.
+
+The [office question example](https://github.com/registrystack/registry-stack/tree/main/products/casework/examples/office-question)
+is a policy you can copy for such questions.
+
+{/* Evidence: crates/registry-review-protocol/src/lib.rs, ReviewWork, first_work_round;
+    crates/registry-casework/src/review.rs, review_submission_binding_digest;
+    crates/registry-casework/tests/support/office_work.rs,
+    procedures_and_steps_that_share_a_policy_keep_their_own_open_task,
+    a_new_version_or_a_later_round_closes_only_its_own_work,
+    an_earlier_round_that_arrives_late_closes_the_later_one,
+    a_return_in_one_piece_of_work_never_lets_another_skip_a_stage,
+    requests_with_and_without_work_never_meet,
+    the_same_work_with_other_content_is_a_conflict_and_a_repeat_is_recovered;
+    crates/registry-casework/tests/support/office_work_http.rs,
+    a_missing_round_is_the_first_and_no_response_repeats_the_work;
+    crates/registry-casework/src/http.rs, the_clients_read_which_member_the_service_does_not_know;
+    crates/registry-review-protocol/src/lib.rs, ReviewRequestView, ReviewResult;
+    products/casework/examples/office-question/casework.yaml. */}
+
 ## Record decisions
 
 Reviewers claim, assign, delegate, release, draft privately, or decide tasks under `If-Match` and
