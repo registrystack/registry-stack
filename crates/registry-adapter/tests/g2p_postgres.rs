@@ -191,7 +191,10 @@ async fn an_accepted_send_that_cannot_be_saved_is_an_unknown_outcome_and_never_s
     let request = |pool: deadpool_postgres::Pool, provider: AcceptingProvider| {
         let service = G2pService::new(
             store_in(pool, &deployment),
-            Arc::new(UnusedRegistry),
+            Arc::new(InstructionRegistry::new(
+                &candidate,
+                Ok(G2pInstructionState::AttemptBound),
+            )),
             Arc::new(provider),
         )
         .with_mapping(Arc::new(AvailableMapping));
@@ -828,6 +831,87 @@ async fn confirmation_key_is_bound_to_its_operation_scope_and_disbursement() {
         .claim_existing_command(&first_saved, "confirmation-key", "request-operation-digest",)
         .await
         .is_err());
+}
+
+#[tokio::test]
+async fn first_send_requires_the_register_to_show_the_instruction_as_bound_and_unpaid() {
+    use G2pInstructionState::{AttemptBound, InstructionReady, ProviderConfirmed};
+
+    for (serial, bound, register, expected) in [
+        // The normal way, from both states an attempt can be continued in.
+        (0, true, Ok(AttemptBound), None),
+        (1, false, Ok(AttemptBound), None),
+        // The register already shows the payment as confirmed.
+        (2, true, Ok(ProviderConfirmed), Some(G2pError::RecoveryHeld)),
+        (
+            3,
+            false,
+            Ok(ProviderConfirmed),
+            Some(G2pError::RecoveryHeld),
+        ),
+        (4, true, Ok(InstructionReady), Some(G2pError::Conflict)),
+        // The register cannot be read.
+        (
+            5,
+            true,
+            Err(G2pError::Unavailable),
+            Some(G2pError::Unavailable),
+        ),
+    ] {
+        let store = store().await;
+        let candidate = attempt(
+            Uuid::from_u128(0x4000_8000_0000_0000_0200 + serial * 2),
+            Uuid::from_u128(0x4000_8000_0000_0000_0201 + serial * 2),
+        );
+        let id = candidate.id;
+        store
+            .reserve(&candidate, "initial-command", "initial-digest")
+            .await
+            .unwrap();
+        if bound {
+            store.record_bound("g2p", "coordinator", id).await.unwrap();
+        }
+        let sends = Arc::new(AtomicUsize::new(0));
+        let service = G2pService::new(
+            store.clone(),
+            Arc::new(InstructionRegistry::new(&candidate, register)),
+            Arc::new(AcceptingProvider {
+                sends: sends.clone(),
+                recovery: Recovery::Absent,
+            }),
+        )
+        .with_mapping(Arc::new(AvailableMapping));
+
+        // A repeat of the same request never adds a send.
+        for command in ["first-command", "second-command"] {
+            let answer = service
+                .request_disbursement(
+                    "g2p",
+                    "coordinator",
+                    command,
+                    candidate.instruction.record_id,
+                    candidate.instruction.instruction_version,
+                    candidate.binding.clone(),
+                    1_800_000_000,
+                )
+                .await;
+            assert_eq!(answer.err(), expected, "case {serial}, {command}");
+        }
+
+        let retained = store.get_scoped("g2p", "coordinator", id).await.unwrap();
+        let (sent, state) = if expected.is_none() {
+            (1, G2pAttemptState::ProviderAccepted)
+        } else {
+            (0, G2pAttemptState::Bound)
+        };
+        assert_eq!(sends.load(Ordering::SeqCst), sent, "case {serial}");
+        assert_eq!(retained.state, state, "case {serial}");
+        assert_eq!(
+            retained.first_send_at_unix_seconds.is_some(),
+            expected.is_none(),
+            "case {serial}"
+        );
+    }
 }
 
 /// One disbursement request for the instruction of `candidate`.

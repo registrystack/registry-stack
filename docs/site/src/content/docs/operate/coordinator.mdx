@@ -686,9 +686,12 @@ An operator can also cancel before the run deadline, while the withdrawal repeat
 - For ordinary BReg Actions, Coordinator does not offer receipt lookup. Where allowed, `retry-same` reuses the saved preparation, conditions and key under fresh authority. It stops if the contract or conditions changed.
 - Casework requests: no read-only receipt (`reconciliation-unavailable`). `retry-same` resends the original key while Casework retains its idempotency receipt. Once that receipt expires, the step remains unresolved. Cancellation routes on `outcome` (`already-terminal` means a decision already won).
 - Payments: `payments.request-collection/v1` recovers via the Adapter's read-only original-request lookup. `payments.request-disbursement/v1` allows `reconcile` lookup only and refuses `retry-same`. `payments.record-receipt/v1` and `payments.record-provider-confirmation/v1` allow `retry-same`. Because the Adapter allows one attempt per bill or instruction version, re-running a timed-out wait reattaches to the existing attempt, while a declined or failed attempt requires a new bill or instruction version.
+- Disbursement time limit: Coordinator waits 2 seconds for the answer. The Adapter reads the instruction in BReg before the first send, so a slow BReg can use up this time before anything is sent. The run is then held as uncertain, and `reconcile` finds no acceptance. A new run for the same instruction version continues the same attempt.
 
 {/* Evidence: crates/registry-coordinator/src/breg_action.rs;
     crates/registry-coordinator/tests/casework_adapter.rs reconciliation-unavailable;
+    crates/registry-coordinator/src/operations.rs HTTP_REQUEST_TIMEOUT_MILLISECONDS;
+    crates/registry-adapter/src/payments/g2p_service.rs resume_request;
     crates/registry-coordinator/tests/payment_adapter.rs collection_request_and_recovery_use_the_exact_original_command, uncertain_disbursement_submission_never_becomes_a_fresh_send. */}
 
 ### Recover a draft after a refused Submit

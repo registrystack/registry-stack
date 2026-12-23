@@ -21,6 +21,11 @@
   `adapter.payment.conflict` although the first one had asked for the payment.
   While the first one is still at work, the second one answers
   `adapter.payment.unavailable` and can be repeated.
+- Before the first send of a disbursement, the payment service reads the
+  instruction in the register and requires that it is bound to this attempt and
+  not confirmed. A confirmed instruction answers
+  `adapter.payment.recovery-held`, and a register that cannot be read answers
+  `adapter.payment.unavailable`. Nothing is sent in either case.
 
 ## 0.61.0
 
