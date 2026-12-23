@@ -2872,7 +2872,9 @@ impl DedicatedApplyConnection {
     /// package's and the target has neither committed reviewed steps nor
     /// selected the first field-encryption key. The active identity is left
     /// unchanged and the target's ledger row is closed as reverted, so a later
-    /// apply of the same package is a separate activation with its own id.
+    /// apply of the same package is a separate activation with its own id. The
+    /// layout columns this release added go with it, so the release that made
+    /// the active package can start again.
     pub(crate) async fn revert_failed_package(
         &mut self,
         current: &ExpectedRegistryIdentity,
@@ -2941,6 +2943,7 @@ impl DedicatedApplyConnection {
             return Err(PostgresKernelError::RegistryUnavailable);
         }
         record_reverted(&transaction, ledger).await?;
+        super::catalog::drop_unused_policy_layout_columns(&transaction).await?;
         transaction.commit().await?;
         Ok(())
     }
