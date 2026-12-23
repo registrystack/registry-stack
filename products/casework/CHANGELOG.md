@@ -159,7 +159,9 @@
 - BREAKING: review tasks carry `receivedAt`, and `firstSubmittedAt` when the
   producer gives the time an application was first submitted. Lists put the
   earliest first. Migration `0206_review_waiting_since.sql` adds the
-  columns and rebuilds two indexes. Upgrade clients with the service.
+  columns and rebuilds two indexes. Upgrade clients with the service. The
+  typings of the Node.js and Python clients name `firstSubmittedAt` in
+  `ReviewCreateRequest`, too.
 - `caseworkctl explain` reports each policy's correctable inputs, what a
   change to each does, and the separation of duties it relaxes.
 - Review requests accept an optional `changedInputs` list of input names,

@@ -19,6 +19,7 @@ test('submission digest matches Rust for Unicode and reordered object keys', () 
   assert.equal(submissionDigest(producer, sourceNamespace, reordered(request)), expectedSubmissionDigest);
   assert.notEqual(submissionDigest('another-producer', sourceNamespace, request), expectedSubmissionDigest);
   assert.notEqual(submissionDigest(producer, 'another-namespace', request), expectedSubmissionDigest);
+  assert.notEqual(submissionDigest(producer, sourceNamespace, { ...request, firstSubmittedAt: '2026-01-05T08:00:00.123456Z' }), expectedSubmissionDigest);
 });
 
 test('submission digest refuses invalid inputs locally with value-free errors', () => {
@@ -49,7 +50,7 @@ test(`computed digest composes with ${pinned ? 'pinned' : 'current'} policy admi
   const http = require('node:http');
   const { CaseworkClient } = require('../client');
   const { producer, sourceNamespace } = fixture;
-  const request = { ...fixture.request, policy: pinned ? fixture.request.policy : { id: fixture.request.policy.id } };
+  const request = { ...fixture.request, firstSubmittedAt: '2026-01-05T08:00:00.123456Z', policy: pinned ? fixture.request.policy : { id: fixture.request.policy.id } };
   const digest = submissionDigest(producer, sourceNamespace, request);
   const accepted = { requestId: '00000000-0000-4000-8000-000000000001', subject: request.subject, policy: fixture.request.policy, submissionDigest: digest };
   const seen = [];
