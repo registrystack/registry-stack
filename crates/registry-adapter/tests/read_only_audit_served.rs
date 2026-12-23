@@ -288,6 +288,7 @@ async fn a_host_owned_shutdown_returns_cleanly_and_releases_the_listener() {
             "audit": {
                 "hashKeyRef": "secret:file/audit-key",
                 "path": directory.path().join("audit.jsonl"),
+                "retentionDays": 90,
             },
         })
         .to_string(),
