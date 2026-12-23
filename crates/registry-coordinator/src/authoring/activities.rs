@@ -55,8 +55,37 @@ struct Subject {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 struct Output {
-    /// Exit that makes this output available to later activities.
-    on_exit: LocalId,
+    /// Exit that makes this output available to later activities, or a list of
+    /// exits that all do.
+    on_exit: Exits,
+}
+
+/// The exits that make an output available: one name, or a list of names.
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+enum Exits {
+    One(LocalId),
+    Any(#[cfg_attr(feature = "schema", schemars(length(min = 1)))] UniqueList<LocalId>),
+}
+registry_platform_yaml::shape_union!(Exits { scalar => One, list => Any });
+
+impl Exits {
+    fn names(&self) -> &[LocalId] {
+        match self {
+            Self::One(exit) => std::slice::from_ref(exit),
+            Self::Any(exits) => exits,
+        }
+    }
+
+    fn contains(&self, exit: &str) -> bool {
+        self.names().iter().any(|name| name.as_str() == exit)
+    }
+
+    fn listed(&self) -> String {
+        let names = self.names().iter().map(LocalId::as_str);
+        names.collect::<Vec<_>>().join(" or ")
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -231,7 +260,8 @@ impl Activity {
         for (name, out) in &self.outputs {
             if !matches!(
                 &flow.steps[self.last()], Step::Choose { cases, .. }
-                if cases.contains_key(out.on_exit.as_str())
+                if !out.on_exit.names().is_empty()
+                    && out.on_exit.names().iter().all(|exit| cases.contains_key(exit.as_str()))
             ) {
                 return Err(invalid(
                     id,
@@ -410,9 +440,9 @@ fn passes_status(flow: &Workflow, wait: &str, gateway: &str, source: Source) -> 
     compiled.is_none_or(|compiled| flow.routes_by_status(wait, gateway, &compiled))
 }
 
-// Removing just one named edge must disconnect the consumer. A node-level
+// Removing just the named edges must disconnect the consumer. A node-level
 // dominance check would accept an adverse route rejoining the good route.
-fn requires_exit(flow: &Workflow, gateway: &str, exit: &str, consumer: &str) -> bool {
+fn requires_exit(flow: &Workflow, gateway: &str, exits: &Exits, consumer: &str) -> bool {
     let mut pending = vec![flow.start.as_str()];
     if let Some(deadline) = &flow.service_deadline {
         pending.push(&deadline.next);
@@ -430,7 +460,7 @@ fn requires_exit(flow: &Workflow, gateway: &str, exit: &str, consumer: &str) -> 
         };
         if let Step::Choose { cases, .. } = step {
             for (name, to) in cases {
-                if id == gateway && name == exit {
+                if id == gateway && exits.contains(name) {
                     continue;
                 }
                 pending.push(to);
@@ -499,7 +529,7 @@ fn validate_subject(
             "The named observation does not supply this subject.",
         ));
     };
-    if !requires_exit(flow, producer.last(), output.on_exit.as_str(), act.entry()) {
+    if !requires_exit(flow, producer.last(), &output.on_exit, act.entry()) {
         return Err(invalid(
             id,
             "This route can reach the report before its subject has been established.",
@@ -653,7 +683,7 @@ fn attach_pack(
     let outputs = act
         .outputs
         .iter()
-        .map(|(name, v)| (name.to_string(), v.on_exit.to_string()))
+        .map(|(name, v)| (name.to_string(), v.on_exit.listed()))
         .collect::<BTreeMap<_, _>>();
     if exits != contract.exits || cases.len() + 2 != exits.len() || outputs != contract.outputs {
         return Err(invalid(
@@ -797,13 +827,13 @@ pub(super) fn bind(
                 ));
             };
             if producer.subject != act.subject
-                || !requires_exit(flow, producer.last(), output.on_exit.as_str(), act.entry())
+                || !requires_exit(flow, producer.last(), &output.on_exit, act.entry())
             {
                 return Err(invalid(
                     id,
                     format!(
                         "A route reaches {id} without {} for the same subject. Check the {} outcome of {}.",
-                        required.output, output.on_exit, required.activity
+                        required.output, output.on_exit.listed(), required.activity
                     ),
                 ));
             }

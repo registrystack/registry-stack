@@ -76,6 +76,37 @@ fn correction_expiry_requires_a_request_for_changes_but_no_approval() {
 }
 
 #[test]
+fn one_output_can_belong_to_several_results() {
+    let xml = fs::read_to_string(project().join("procedure.bpmn")).unwrap();
+    let yaml = fs::read_to_string(project().join("workflow.yaml")).unwrap();
+    let with = |exits: &str| {
+        yaml.replace(
+            "approval: {onExit: approved}",
+            &format!("approval: {{onExit: approved}}\n        reply: {{onExit: {exits}}}"),
+        )
+        .replace(
+            "elements: [correction-overdue]",
+            "elements: [correction-overdue]\n      requires: [{activity: permit-review, output: reply}]",
+        )
+    };
+    load(&xml, &with("[approved, changes-requested]")).unwrap();
+    // The missing correction comes after neither of the first two, and an
+    // output without a result or with an unknown one is a mistake.
+    for (exits, activity) in [
+        ("[approved, rejected]", "missing-correction"),
+        ("[]", "permit-review"),
+        ("[changes-requested, unknown]", "permit-review"),
+    ] {
+        let error = load(&xml, &with(exits)).err().expect(exits);
+        assert!(error.code.ends_with("procedure.activity"), "{error}");
+        assert_eq!(
+            error.field.as_deref(),
+            Some(format!("/workflow/activities/{activity}").as_str())
+        );
+    }
+}
+
+#[test]
 fn the_expiry_and_reentry_must_match_the_checked_review() {
     let xml = fs::read_to_string(project().join("procedure.bpmn")).unwrap();
     let yaml = fs::read_to_string(project().join("workflow.yaml")).unwrap();

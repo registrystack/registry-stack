@@ -54,11 +54,11 @@ fn the_report_says_what_each_office_may_see_and_be_asked() {
     let places = office("public-places");
     assert_eq!(
         places["questions"],
-        json!({"policy":"public-places-questions","outcomes":["done","could-not-do"]})
+        json!({"policy":"office-question","outcomes":["done","could-not-do"]})
     );
     assert_eq!(
         places["facts"][1],
-        json!({"id":"event-place","label":"Place",
+        json!({"id":"place","label":"Place",
             "from":{"pack":"events","type":"event-application","field":"place"}})
     );
     assert_eq!(
@@ -166,7 +166,7 @@ fn an_office_never_passes_on_a_private_reason() {
 fn two_offices_need_their_own_policies_and_facts_their_own_names() {
     let dir = installation();
     prepare(dir.path(), |all| {
-        all["workLists"]["fire-safety"]["questions"]["policy"] = json!("public-places-questions");
+        all["workLists"]["fire-safety"]["questions"]["policy"] = json!("office-question");
     });
     let report = run(dir.path(), "author", &["--draft"], false);
     assert!(
@@ -176,7 +176,7 @@ fn two_offices_need_their_own_policies_and_facts_their_own_names() {
 
     let dir = installation();
     prepare(dir.path(), |all| {
-        all["workLists"]["public-places"]["facts"][1]["id"] = json!("event_date");
+        all["workLists"]["public-places"]["facts"][1]["id"] = json!("event_name");
     });
     let report = run(dir.path(), "author", &["--draft"], false);
     assert_eq!(

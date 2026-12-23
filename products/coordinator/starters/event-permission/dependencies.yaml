@@ -5,18 +5,18 @@ workLists:
   public-places:
     label: Public places office
     connection: casework
-    questions: {policy: public-places-questions, outcomes: [done, could-not-do]}
+    questions: {policy: office-question, outcomes: [done, could-not-do]}
     facts:
-      - {id: event-name, label: Event, from: {pack: events, type: event-application, field: event}}
-      - {id: event-place, label: Place, from: {pack: events, type: event-application, field: place}}
-      - {id: event-date, label: Date, from: {pack: events, type: event-application, field: date}}
+      - {id: event-name, label: Name of the event, from: {pack: events, type: event-application, field: event}}
+      - {id: place, label: Place, from: {pack: events, type: event-application, field: place}}
+      - {id: day, label: Day of the event, from: {pack: events, type: event-application, field: date}}
   fire-safety:
     label: Fire safety office
     connection: casework
-    questions: {policy: fire-safety-questions, outcomes: [done, could-not-do]}
+    questions: {policy: fire-safety-question, outcomes: [done, could-not-do]}
     facts:
-      - {id: event-place, label: Place, from: {pack: events, type: event-application, field: place}}
-      - {id: event-date, label: Date, from: {pack: events, type: event-application, field: date}}
+      - {id: place, label: Place, from: {pack: events, type: event-application, field: place}}
+      - {id: day, label: Day of the event, from: {pack: events, type: event-application, field: date}}
       - {id: place-answer, label: Answer about the place, resultOf: {office: public-places, part: answer}}
       - {id: place-reason, label: Reason about the place, resultOf: {office: public-places, part: reason}}
 releases:
