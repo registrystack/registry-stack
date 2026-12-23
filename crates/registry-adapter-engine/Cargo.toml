@@ -74,3 +74,7 @@ required-features = ["job-rabbitmq"]
 name = "sftp_runtime_config"
 path = "tests/sftp_runtime_config.rs"
 required-features = ["job-sftp"]
+
+[[test]]
+name = "sqlite_extract"
+required-features = ["sqlite-extract"]

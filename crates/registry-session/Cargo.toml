@@ -73,3 +73,7 @@ tower = { workspace = true, features = ["util"] }
 name = "session-runtime-schema"
 path = "examples/session-runtime-schema.rs"
 required-features = ["schema"]
+
+[[test]]
+name = "store"
+required-features = ["postgres-test"]

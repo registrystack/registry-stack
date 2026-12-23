@@ -57,3 +57,7 @@ zeroize.workspace = true
 registry-breg.workspace = true
 registry-platform-provision = { workspace = true, features = ["test-support"] }
 tokio-postgres.workspace = true
+
+[[test]]
+name = "doctor_staffing"
+required-features = ["postgres-test"]

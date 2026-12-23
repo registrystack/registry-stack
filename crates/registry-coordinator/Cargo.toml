@@ -137,6 +137,50 @@ name = "compare_worker_postgres"
 path = "tests/compare_worker_postgres.rs"
 required-features = ["postgres-test"]
 
+[[test]]
+name = "correction_postgres"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "document_job_native"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "evidence_service"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "follow_up_confirmation_postgres"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "order_receiver_native"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "provision_postgres"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "refusal_golden"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "repeated_checks_postgres"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "reviewed_disposition_native"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "scheduling_event_native"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "service_function_postgres"
+required-features = ["postgres-test"]
+
 [dependencies]
 registry-rstack-dev.workspace = true
 async-trait.workspace = true

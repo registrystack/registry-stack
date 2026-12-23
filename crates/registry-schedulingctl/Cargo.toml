@@ -66,3 +66,7 @@ required-features = ["postgres-test"]
 [[test]]
 name = "provision_postgres"
 required-features = ["postgres-test"]
+
+[[test]]
+name = "records_apply_busy_sources"
+required-features = ["postgres-test"]

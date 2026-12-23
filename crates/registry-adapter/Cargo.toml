@@ -106,3 +106,139 @@ tokio-rustls.workspace = true
 registry-platform-testing = { workspace = true, features = ["token-fixtures"] }
 tempfile.workspace = true
 serde_norway.workspace = true
+
+[[test]]
+name = "breaker_journal_served"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "camel_csv"
+required-features = ["job-file"]
+
+[[test]]
+name = "camel_file"
+required-features = ["job-file"]
+
+[[test]]
+name = "camel_jsonl"
+required-features = ["job-file"]
+
+[[test]]
+name = "camel_sql"
+required-features = ["job-postgres"]
+
+[[test]]
+name = "consultation_builtin_served"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "consultation_not_found_served"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "consultation_schema_served"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "consultation_source_identity_served"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "effective_contract_live"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "egress_tls_wiring"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "experiments_served"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "facade_refusals"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "g2p_postgres"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "govstack_consultation_served"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "govstack_namespace_served"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "health_routes"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "payment_service"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "payment_store"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "person_search_served"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "postgres_async_status_link"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "postgres_budget_journal"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "postgres_dhis2_pack_write"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "postgres_generated_write"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "postgres_govstack_write_audit"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "postgres_idempotent_modes_authored"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "postgres_idempotent_store"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "postgres_metrics_served"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "postgres_runtime_grants_served"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "postgres_security_boundaries"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "postgres_served_write"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "postgres_update"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "records_get_served"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "two_record_types_served"
+required-features = ["postgres-test"]

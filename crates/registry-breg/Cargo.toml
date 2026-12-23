@@ -130,7 +130,7 @@ required-features = ["postgres-test", "tooling"]
 [[test]]
 name = "postgres_reference_indexes"
 path = "tests/postgres_reference_indexes.rs"
-required-features = ["postgres-test"]
+required-features = ["postgres-test", "tooling"]
 
 [[test]]
 name = "postgres_list_page_plans"
@@ -731,3 +731,111 @@ required-features = ["postgres-test", "tooling"]
 name = "postgres_within"
 path = "tests/postgres_within.rs"
 required-features = ["postgres-test", "tooling"]
+
+[[test]]
+name = "acting_for_route_coverage"
+required-features = ["runtime"]
+
+[[test]]
+name = "documented_access"
+required-features = ["runtime"]
+
+[[test]]
+name = "generated_identifier_migration_plan"
+required-features = ["runtime", "tooling"]
+
+[[test]]
+name = "mandate_checks"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "postgres_acting_for_examples"
+required-features = ["postgres-test", "tooling"]
+
+[[test]]
+name = "postgres_connection_diagnostics"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "postgres_field_rules"
+required-features = ["postgres-test", "tooling"]
+
+[[test]]
+name = "postgres_generated_identifier_batch_import"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "postgres_generated_identifier_migration"
+required-features = ["postgres-test", "tooling"]
+
+[[test]]
+name = "postgres_generated_identifiers"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "postgres_immediate_action_generated_identifiers"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "postgres_predicate_conformance"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "postgres_proposal_carry_ledger"
+required-features = ["postgres-test", "tooling"]
+
+[[test]]
+name = "postgres_proposal_generated_identifiers"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "postgres_proposal_messages"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "postgres_proposal_open_work"
+required-features = ["postgres-test", "tooling"]
+
+[[test]]
+name = "postgres_record_timer_clock"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "postgres_record_timer_metrics"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "postgres_record_timer_native"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "postgres_record_timer_operator"
+required-features = ["postgres-test", "tooling"]
+
+[[test]]
+name = "postgres_record_timer_retention"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "postgres_record_timers"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "postgres_reference_integrity"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "postgres_statistics_exact"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "postgres_statistics_protected_sums"
+required-features = ["postgres-test"]
+
+[[test]]
+name = "role_scoped_ddl"
+required-features = ["runtime"]
+
+[[test]]
+name = "steward_authoring"
+required-features = ["runtime", "tooling"]
