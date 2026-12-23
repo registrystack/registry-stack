@@ -264,9 +264,10 @@ fn preassertion_review_source(
     }
 }
 
-/// Puts back the 1,024-statement ledger constraint an earlier release
-/// installed, and returns the schema fingerprint of the catalog that leaves.
-async fn reinstall_legacy_statement_constraint(
+/// Puts back the 1,024-statement ledger constraint and the 20-attempt delivery
+/// constraints an earlier release installed, and returns the schema
+/// fingerprint of the catalog that leaves.
+async fn reinstall_legacy_limits(
     database: &TestDatabase,
     registry: &registry_breg::CompiledRegistry,
 ) -> String {
@@ -291,6 +292,7 @@ async fn reinstall_legacy_statement_constraint(
         )
         .await
         .expect("fixture reinstalls the legacy statement constraint");
+    database.reinstall_earlier_delivery_tables().await;
     let (migration, migration_task) = database.connect_migration().await;
     let legacy_fingerprint = managed_schema_fingerprint(
         &migration,
@@ -357,6 +359,36 @@ fn add_indexed_record_types(project: &mut Value, count: usize, index_count: usiz
         );
     }
 }
+
+/// The attempt limits the delivery tables enforce.
+async fn delivery_attempt_limits(database: &TestDatabase) -> Vec<String> {
+    database
+        .admin
+        .query(
+            "SELECT conname || ' ' || pg_catalog.pg_get_constraintdef(oid)
+               FROM pg_catalog.pg_constraint
+              WHERE conrelid IN ('registry_internal.registry_webhook_deliveries'::regclass,
+                                 'registry_internal.registry_webhook_delivery_state'::regclass)
+                AND conname ~ '_(maximum_attempts|state_attempt)_(check|bounded_v2)$'
+                AND conname !~ 'deployed'
+              ORDER BY 1",
+            &[],
+        )
+        .await
+        .expect("delivery constraints are inspectable")
+        .into_iter()
+        .map(|row| row.get(0))
+        .collect()
+}
+
+const LEGACY_ATTEMPT_LIMITS: [&str; 2] = [
+    "registry_webhook_deliveries_maximum_attempts_check CHECK (((maximum_attempts >= 1) AND (maximum_attempts <= 20)))",
+    "registry_webhook_delivery_state_attempt_check CHECK (((attempt >= 0) AND (attempt <= 20)))",
+];
+const ATTEMPT_LIMITS: [&str; 2] = [
+    "registry_webhook_deliveries_maximum_attempts_bounded_v2 CHECK (((maximum_attempts >= 1) AND (maximum_attempts <= 100)))",
+    "registry_webhook_delivery_state_attempt_bounded_v2 CHECK (((attempt >= 0) AND (attempt <= 100)))",
+];
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reviewed_flow_package_beyond_the_old_statement_limit_prepares_and_activates() {
@@ -458,7 +490,7 @@ async fn reviewed_successor_upgrades_the_legacy_ledger_and_applies_more_than_102
     .await
     .expect("prior package activates");
 
-    let legacy_fingerprint = reinstall_legacy_statement_constraint(&database, &prior).await;
+    let legacy_fingerprint = reinstall_legacy_limits(&database, &prior).await;
     assert_ne!(
         legacy_fingerprint, current.schema_fingerprint,
         "the constraint version belongs to the managed schema fingerprint"
@@ -542,6 +574,11 @@ async fn reviewed_successor_upgrades_the_legacy_ledger_and_applies_more_than_102
         .expect("legacy constraint remains after rolled-back rehearsals")
         .get(0);
     assert!(legacy_constraint_remains);
+    assert_eq!(
+        delivery_attempt_limits(&database).await,
+        LEGACY_ATTEMPT_LIMITS,
+        "a rehearsal rolls its widened limits back"
+    );
 
     let table = &candidate.entities()["case-0"].physical_table;
     let (mut blocker_client, blocker_task) = database.connect_migration().await;
@@ -596,6 +633,11 @@ async fn reviewed_successor_upgrades_the_legacy_ledger_and_applies_more_than_102
     );
     assert!(pinned.get::<_, bool>(2));
     assert!(!pinned.get::<_, bool>(3));
+    assert_eq!(
+        delivery_attempt_limits(&database).await,
+        LEGACY_ATTEMPT_LIMITS,
+        "a refused precondition leaves the active package's limits"
+    );
 
     let active = apply_package(
         &database,
@@ -632,12 +674,13 @@ async fn reviewed_successor_upgrades_the_legacy_ledger_and_applies_more_than_102
         ledger.get::<_, bool>(2),
     );
     assert_eq!(ledger, (ledger_statement_count as i32, true, false));
+    assert_eq!(delivery_attempt_limits(&database).await, ATTEMPT_LIMITS);
     database.cleanup().await;
 }
 
 /// A role change re-applies the active package and runs no DDL, so a registry
-/// an earlier release activated keeps the ledger constraint the schema
-/// fingerprint of that package covers. Only a successor widens the ledger.
+/// an earlier release activated keeps the ledger and delivery constraints the
+/// schema fingerprint of that package covers. Only a successor widens them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn role_change_keeps_the_legacy_ledger_constraint_its_active_package_declares() {
     let source =
@@ -673,7 +716,7 @@ async fn role_change_keeps_the_legacy_ledger_constraint_its_active_package_decla
     // The registry as an earlier release left it: the legacy ledger
     // constraint, and an active package whose declared schema fingerprint
     // was measured with that constraint.
-    let legacy_fingerprint = reinstall_legacy_statement_constraint(&database, &compiled).await;
+    let legacy_fingerprint = reinstall_legacy_limits(&database, &compiled).await;
     let legacy_prepared = prepare_package(capacity_request(
         source,
         legacy_fingerprint.clone(),
@@ -734,5 +777,9 @@ async fn role_change_keeps_the_legacy_ledger_constraint_its_active_package_decla
     .expect("the role change re-applies the package the earlier release activated");
     assert_eq!(reapplied.schema_fingerprint, legacy_fingerprint);
     assert_eq!(ledger_statement_constraints(&database).await, (false, true));
+    assert_eq!(
+        delivery_attempt_limits(&database).await,
+        LEGACY_ATTEMPT_LIMITS
+    );
     database.cleanup().await;
 }

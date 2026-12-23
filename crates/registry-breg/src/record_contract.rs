@@ -92,8 +92,8 @@ pub(crate) fn record_contract(
     }
     for timer in entity.timers.values_mut() {
         timer.source_module = None;
-        // The revision covers whole compiled deliveries, so also their
-        // schedule. All else it covers stays in the reference: the anchor,
+        // The revision covers whole compiled deliveries, also constants of
+        // their schedule. All else it covers stays in the reference: the anchor,
         // deadline, rearm field, condition, input, Action with its revision
         // and grant are the timer's own members, and the deliveries it names
         // are among `hookDeliveries`.

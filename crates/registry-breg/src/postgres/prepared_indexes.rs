@@ -370,6 +370,9 @@ pub(crate) fn expected_internal_indexes(registry: &CompiledRegistry) -> Vec<Inte
             .into_iter()
             .map(InternalIndexSpec::from),
     );
+    specs.push(InternalIndexSpec::from(
+        registry_platform_hooks::delivery_schema::queue_index_spec(crate::hooks::DELIVERY_SCHEMA),
+    ));
     if super::external_projection::enabled(registry) {
         specs.extend(
             super::external_projection::INDEX_SPECS

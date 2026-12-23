@@ -78,8 +78,10 @@ const SOURCE_REVISION: &str = "rehearsal-source-revision";
 // activation. Role-scoped PostgreSQL row policies add the `policy_layout`
 // column and check on active package state, scope non-restrictive policies to
 // per-profile derived roles, and wrap row-boundary checks in InitPlan subqueries.
+// The delivery tables admit 100 attempts and carry the index that gives each
+// compiled hook its own queue.
 const PORTABLE_SCHEMA_FINGERPRINT: &str =
-    "sha256:42f0d49f691c27a42981fd4426442c3f3cf4f9cdc4c18ca1e3afcdffbc6de0ce";
+    "sha256:ed5f0fd2fc125c81129ba595d4bfb87b77f12eb458613e20b89b9f7b8e03aea6";
 const FIXTURE_JOURNEYS: &[u8] = br#"apiVersion: id.registrystack.org/formats/breg/journeys/v1
 kind: BRegJourneys
 journeys: []

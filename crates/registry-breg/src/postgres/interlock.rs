@@ -25,6 +25,7 @@ use crate::history_schema::HistorySchemaDescriptor;
 use crate::history_store::{
     install_history_schema_store, retain_descriptor, verify_retainable_descriptor,
 };
+use crate::hooks::prepare_delivery_tables;
 use crate::migration_plan::{
     AffectedRowBounds, ReviewedFieldEncryptionHistory, ReviewedMigrationObject,
     ReviewedMigrationObjectKind, ReviewedMigrationStepDescriptor,
@@ -514,6 +515,7 @@ impl DedicatedApplyConnection {
         }
         let verified = async {
             reconcile_runtime_acl_in(&transaction, registry, runtime_role).await?;
+            prepare_delivery_tables(&transaction).await?;
             verify_managed_catalog(
                 &transaction,
                 target,
@@ -554,6 +556,7 @@ impl DedicatedApplyConnection {
         let runtime_role = transition.runtime_role;
         let verified = async {
             reconcile_runtime_acl_in(&transaction, registry, runtime_role).await?;
+            prepare_delivery_tables(&transaction).await?;
             verify_managed_catalog(
                 &transaction,
                 target,
@@ -854,6 +857,23 @@ impl DedicatedApplyConnection {
         let transaction = self.client.transaction().await?;
         Self::execute_reviewed_assertion_phase(&transaction, plan, ledger, candidate_tables, true)
             .await?;
+        // A plan that committed a step can only go forward, and is completable
+        // once the catalog is the target's, so the delivery tables close with
+        // it. They are not the package's own tables, so the operator's limits
+        // apply and not those of its author. A plan without a committed step
+        // can still go back, which needs the active package's catalog.
+        if reviewed_migration_progress_in(&transaction, ledger)
+            .await?
+            .durable_step_progress
+        {
+            set_local_duration_timeouts(
+                &transaction,
+                compiler_lock_timeout,
+                compiler_statement_timeout,
+            )
+            .await?;
+            prepare_delivery_tables(&transaction).await?;
+        }
         transaction.commit().await?;
         Ok(ReviewedExecutionOutcome::Complete)
     }
@@ -3391,6 +3411,7 @@ async fn execute_initial_package_ddl_in(
     install_mutation_schema(transaction, runtime_role)
         .await
         .map_err(|_| PostgresKernelError::Connection)?;
+    prepare_delivery_tables(transaction).await?;
     if crate::generated_identifiers::registry_uses_generated_identifiers(registry) {
         crate::generated_identifiers::install(transaction, runtime_role)
             .await

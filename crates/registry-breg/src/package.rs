@@ -299,12 +299,12 @@ pub struct CompiledRegistryMigrationBaseline {
     /// when the baseline states none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generated_ddl_sha256: Option<String>,
-    /// Whether the baseline package held condition forms that an earlier
-    /// release sealed and this model states in the current form. The sealed
-    /// revisions still cover the earlier form, so a plan compares what they
-    /// stand for.
+    /// Whether an earlier release computed the sealed revisions differently
+    /// than this release computes them for the same model: they cover the
+    /// earlier form of a condition, or leave out the pattern of an Action
+    /// input. A plan then compares what the revisions stand for.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub translated_conditions: bool,
+    pub outdated_revisions: bool,
 }
 
 /// A compiler-owned uniqueness constraint names a generated field and uses
@@ -371,7 +371,7 @@ impl CompiledRegistryMigrationBaseline {
             actions: compiled.actions().clone(),
             recipients: compiled.recipients().clone(),
             generated_ddl_sha256: Some(digest(compiled.ddl().script().as_bytes())),
-            translated_conditions: false,
+            outdated_revisions: false,
         }
     }
 }
@@ -1504,17 +1504,17 @@ fn compare_statistical_datasets(
     }
 }
 
-/// The timers as a plan compares them. A map of equalities had no order, and
-/// the sealed revisions cover the form the conditions were written in, so
-/// after a translation the timer's own members and the behavior of its Action
-/// decide instead.
+/// The timers as a plan compares them. When an earlier release computed the
+/// sealed revisions differently, the timer's own members and the behavior of
+/// its Action decide instead. A map of equalities had no order, so conditions
+/// compare in their canonical form.
 fn comparable_timers(
     entity: &CompiledEntity,
     actions: &CompiledActionInventory,
-    translated_conditions: bool,
+    outdated_revisions: bool,
 ) -> BTreeMap<String, crate::model::CompiledTimer> {
     let mut timers = entity.timers.clone();
-    for timer in timers.values_mut().filter(|_| translated_conditions) {
+    for timer in timers.values_mut().filter(|_| outdated_revisions) {
         if let Some(when) = &mut timer.when {
             when.expr = when.expr.canonicalized();
         }
@@ -1828,7 +1828,7 @@ fn compare_entities(
             CompiledRegistryChangeClass::AccessOrDisclosureChange,
             changes,
         );
-        let translated = previous.translated_conditions;
+        let outdated = previous.outdated_revisions;
         let hooks = |entity: &CompiledEntity| -> BTreeMap<String, crate::contract::HookSource> {
             entity
                 .hooks
@@ -1837,7 +1837,7 @@ fn compare_entities(
                     let mut hook = hook.clone();
                     hook.label = None;
                     hook.description = None;
-                    if let Some(when) = hook.when.as_mut().filter(|_| translated) {
+                    if let Some(when) = hook.when.as_mut().filter(|_| outdated) {
                         for side in [&mut when.before, &mut when.after].into_iter().flatten() {
                             *side = side.canonicalized();
                         }
@@ -1861,8 +1861,8 @@ fn compare_entities(
         );
         compare_map(
             entity_id,
-            &comparable_timers(previous_entity, &previous.actions, translated),
-            &comparable_timers(candidate_entity, &candidate.actions, translated),
+            &comparable_timers(previous_entity, &previous.actions, outdated),
+            &comparable_timers(candidate_entity, &candidate.actions, outdated),
             CompiledRegistryChangeTargetKind::Timer,
             CompiledRegistryChangeCode::TimerAdded,
             CompiledRegistryChangeCode::TimerRemoved,
@@ -5865,6 +5865,8 @@ struct PredecessorGovernedModel {
     actions: CompiledActionInventory,
     recipients: CompiledRecipients,
     translated_conditions: bool,
+    /// Whether a timer's revisions leave out the pattern of an Action input.
+    unsealed_timer_patterns: bool,
 }
 
 impl PredecessorGovernedModel {
@@ -5890,7 +5892,7 @@ impl PredecessorGovernedModel {
             actions: self.actions.clone(),
             recipients: self.recipients.clone(),
             generated_ddl_sha256,
-            translated_conditions: self.translated_conditions,
+            outdated_revisions: self.translated_conditions || self.unsealed_timer_patterns,
         }
     }
 
@@ -6046,6 +6048,20 @@ fn package_predecessor_governed_model(
     }
     validate_predecessor_temporal_value_kinds(&entities, &queries)?;
 
+    // An Action revision covers the pattern of an input from v0.61.0, and the
+    // revisions of a timer cover the revision of its Action.
+    let unsealed_timer_patterns = sealed_by_an_earlier_release(&manifest.compiler, "0.61.0")
+        && entities
+            .values()
+            .flat_map(|entity| entity.timers.values())
+            .filter_map(|timer| {
+                actions
+                    .actions
+                    .iter()
+                    .find(|action| action.id == timer.invoke)
+            })
+            .any(|action| action.inputs.iter().any(|input| input.pattern.is_some()));
+
     Ok(PredecessorGovernedModel {
         registry_id,
         version,
@@ -6061,6 +6077,7 @@ fn package_predecessor_governed_model(
         actions,
         recipients,
         translated_conditions,
+        unsealed_timer_patterns,
     })
 }
 

@@ -5604,7 +5604,7 @@ fn invalid_event_destination_ids_origins_paths_cidrs_refs_and_ceilings_are_refus
         ),
         (
             "maximumAttempts: 4",
-            "maximumAttempts: 21",
+            "maximumAttempts: 101",
             "maximumAttempts",
         ),
     ] {
@@ -5650,6 +5650,170 @@ fn invalid_event_destination_ids_origins_paths_cidrs_refs_and_ceilings_are_refus
             ),
             READER
         );
+    }
+}
+
+#[test]
+fn an_omitted_attempt_limit_allows_a_hundred_attempts_and_a_stated_one_is_kept() {
+    const DESTINATION: &str = "case-operations";
+    let fixture = RuntimeFixture::new();
+    fixture.write_secret("event-hmac-key", &[0x41; 32]);
+    let stated = |attempts: u8| {
+        runtime_with_event_destinations(
+            &fixture,
+            &event_destination_binding(
+                DESTINATION,
+                "https://events.example/",
+                "/hooks/registry",
+                "secret:file/event-hmac-key",
+                2_500,
+                attempts,
+            ),
+        )
+    };
+    let compiled = compiled_webhooks(&[(DESTINATION, 5_000, 100)]);
+    let activated = |raw: &str| {
+        let destinations = parse_runtime_config_with_env(raw, env_lookup, PRODUCTION_POSTURE)
+            .expect("the destination parses")
+            .activate_event_destinations(&compiled)
+            .expect("the destination activates");
+        let destination = destinations
+            .lookup(DESTINATION)
+            .expect("the compiled destination is active");
+        (
+            destination.maximum_attempts(),
+            destination.binding_digest().to_owned(),
+        )
+    };
+    let omitted = stated(3).replace("        maximumAttempts: 3\n", "");
+    assert!(!omitted.contains("maximumAttempts"));
+
+    assert_eq!(activated(&omitted), activated(&stated(100)));
+    assert_eq!(activated(&omitted).0, 100);
+    assert_eq!(activated(&stated(3)).0, 3);
+    // The digest covers the limit, so an event keeps the digest of the limit
+    // it was saved with.
+    assert_ne!(activated(&stated(3)).1, activated(&omitted).1);
+}
+
+/// The last attempt has nothing to send once the body has expired, so a
+/// retention shorter than the waits silently cuts them short.
+#[test]
+fn a_body_that_expires_before_the_last_attempt_is_reported_for_each_destination() {
+    let fixture = RuntimeFixture::new();
+    let findings = |attempts: &str, retention: &str| {
+        let binding = event_destination_binding(
+            "case-operations",
+            "https://events.example/",
+            "/hooks/registry",
+            "secret:file/event-hmac-key",
+            5_000,
+            3,
+        )
+        .replace("        maximumAttempts: 3\n", attempts);
+        let raw = format!(
+            "{}{retention}",
+            runtime_with_event_destinations(&fixture, &binding)
+        );
+        parse_runtime_config_with_env(&raw, env_lookup, PRODUCTION_POSTURE)
+            .expect("the runtime file parses")
+            .hook_destination_diagnostics()
+            .into_iter()
+            .filter(|finding| finding.code == "hooks.retention.shorter-than-retries")
+            .collect::<Vec<_>>()
+    };
+    let days = |days: u8| format!("retention:\n  hookPayloadRetentionDays: {days}\n");
+
+    let short = findings("", &days(3));
+    assert_eq!(short.len(), 1);
+    assert_eq!(short[0].code, "hooks.retention.shorter-than-retries");
+    assert_eq!(
+        short[0].path,
+        "/destinations/hooks/case-operations/deliveryCeilings"
+    );
+    assert_eq!(short[0].severity, registry_platform_yaml::Severity::Warning);
+    assert!(
+        short[0].message.contains("89 hours"),
+        "{}",
+        short[0].message
+    );
+    assert!(
+        short[0].message.contains("72 hours"),
+        "{}",
+        short[0].message
+    );
+    assert!(
+        short[0]
+            .suggested_action
+            .contains("retention.hookPayloadRetentionDays to 7: 4 days cover the retries only"),
+        "{}",
+        short[0].suggested_action
+    );
+
+    for (attempts, retention) in [
+        ("", String::new()),
+        ("", days(4)),
+        ("        maximumAttempts: 3\n", days(1)),
+    ] {
+        assert!(findings(attempts, &retention).is_empty());
+    }
+}
+
+/// Earlier releases required a number and accepted at most 5, so every file
+/// from one stops after seconds until its operator removes the number.
+#[test]
+fn a_destination_that_keeps_an_earlier_attempt_limit_is_reported() {
+    let fixture = RuntimeFixture::new();
+    let findings = |attempts: &str| {
+        let binding = event_destination_binding(
+            "case-operations",
+            "https://events.example/",
+            "/hooks/registry",
+            "secret:file/event-hmac-key",
+            1_000,
+            3,
+        )
+        .replace("        maximumAttempts: 3\n", attempts);
+        parse_runtime_config_with_env(
+            &runtime_with_event_destinations(&fixture, &binding),
+            env_lookup,
+            PRODUCTION_POSTURE,
+        )
+        .expect("the runtime file parses")
+        .hook_destination_diagnostics()
+    };
+
+    let earlier = findings("        maximumAttempts: 5\n");
+    assert_eq!(earlier.len(), 1);
+    assert_eq!(earlier[0].code, "hooks.retries.earlier-limit");
+    assert_eq!(
+        earlier[0].path,
+        "/destinations/hooks/case-operations/deliveryCeilings/maximumAttempts"
+    );
+    assert_eq!(
+        earlier[0].severity,
+        registry_platform_yaml::Severity::Warning
+    );
+    assert!(
+        earlier[0].message.contains("5 attempts and 20 seconds"),
+        "{}",
+        earlier[0].message
+    );
+    for words in [
+        "activate a package of this release",
+        "remove deliveryCeilings.maximumAttempts and restart BReg",
+        "Events that already wait keep the old limit, also after a replay",
+        "only if a late event is worse than a missing one",
+    ] {
+        assert!(
+            earlier[0].suggested_action.contains(words),
+            "{}",
+            earlier[0].suggested_action
+        );
+    }
+
+    for attempts in ["", "        maximumAttempts: 6\n"] {
+        assert!(findings(attempts).is_empty());
     }
 }
 

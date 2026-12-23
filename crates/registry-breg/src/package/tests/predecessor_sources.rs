@@ -552,18 +552,26 @@ fn package_sealed_by(
     release: &str,
     edit: impl FnOnce(&mut PreparedPackage),
 ) -> PathBuf {
+    let minimal = include_bytes!("../../../../../products/breg/examples/minimal/registry.yaml");
+    project_sealed_by(parent, release, minimal, edit)
+}
+
+/// `project` as `release` would have sealed it, after `edit`.
+pub(super) fn project_sealed_by(
+    parent: &Path,
+    release: &str,
+    project: &[u8],
+    edit: impl FnOnce(&mut PreparedPackage),
+) -> PathBuf {
+    let identity = crate::parse_project_yaml(project).unwrap().package.unwrap();
     let mut prepared = prepare_package(PackageBuildRequest {
         from_package_digest: None,
-        compiler_source_revision: "local-directory-0.1.0".to_owned(),
+        compiler_source_revision: identity.source_revision,
         schema_fingerprint:
             "sha256:1111111111111111111111111111111111111111111111111111111111111111".to_owned(),
         project: PackageSourceFile {
             path: "source/project.yaml".to_owned(),
-            bytes: include_bytes!(concat!(
-                env!("CARGO_MANIFEST_DIR"),
-                "/../../products/breg/examples/minimal/registry.yaml"
-            ))
-            .to_vec(),
+            bytes: project.to_vec(),
         },
         modules: Vec::new(),
         fixture_journeys: PackageSourceFile {

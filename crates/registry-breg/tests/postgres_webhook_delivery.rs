@@ -2,6 +2,8 @@
 
 #![cfg(feature = "postgres-test")]
 
+#[path = "postgres_webhook_delivery/destination_loops.rs"]
+mod destination_loops;
 #[path = "support/postgres_harness.rs"]
 #[allow(dead_code)]
 mod postgres_harness;
@@ -210,6 +212,14 @@ async fn exercise_production_hook_replay(operator: Option<(&Path, url::Url)>) {
         Ok(HookWorkOutcome::RetryScheduled)
     );
     assert_eq!(service.deliver_once().await, Ok(HookWorkOutcome::Idle));
+    assert_eq!(
+        failure_reasons(&service, &event).await,
+        (
+            None,
+            Some(HookDeliveryFailureReason::DestinationPolicyRefused)
+        ),
+        "a waiting delivery says why its last attempt failed"
+    );
     wait_until_retry_is_due(&database, &event).await;
     assert_eq!(
         service.deliver_once().await,
@@ -230,6 +240,7 @@ async fn exercise_production_hook_replay(operator: Option<(&Path, url::Url)>) {
         status.dead_letter_reason,
         Some(HookDeliveryFailureReason::DestinationPolicyRefused)
     );
+    assert_eq!(status.last_failure_reason, None);
     for attempt in [1, 2] {
         assert_exact_audit_outcome(
             &database,
@@ -1386,6 +1397,10 @@ async fn real_postgres_webhook_delivery_retry_dead_letter_replay_is_package_boun
     )
     .await;
     assert_eq!(
+        failure_reasons(&service, &commit_refused).await,
+        (None, Some(HookDeliveryFailureReason::WorkerInterrupted))
+    );
+    assert_eq!(
         service
             .discard(
                 commit_refused.event_id,
@@ -1836,6 +1851,25 @@ async fn allow_delivery_state_commit(database: &TestDatabase) {
         .expect("administrator removes the commit refusal");
 }
 
+/// The dead-letter reason and the last failure reason the operator list
+/// shows for `event`.
+async fn failure_reasons(
+    service: &HookDeliveryService,
+    event: &CapturedEvent,
+) -> (
+    Option<HookDeliveryFailureReason>,
+    Option<HookDeliveryFailureReason>,
+) {
+    let status = service
+        .list(100)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|row| row.event_id == event.event_id)
+        .unwrap();
+    (status.dead_letter_reason, status.last_failure_reason)
+}
+
 async fn expire_lease(database: &TestDatabase, event: &CapturedEvent) {
     database
         .admin
@@ -2095,6 +2129,179 @@ async fn real_postgres_adding_a_previous_key_keeps_retained_delivery_deliverable
             expected
         );
     }
+    drop(service);
+    drop(pool);
+    receiver.stop().await;
+    database.cleanup().await;
+}
+
+/// A destination without an attempt limit is retried for 88 hours: a receiver
+/// that comes back on the last attempt still gets the exact event, signed
+/// afresh, and an operator can send it again after that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn real_postgres_a_destination_without_a_limit_is_retried_a_hundred_times() {
+    let receiver = HttpsReceiver::start().await;
+    let database = TestDatabase::create(6).await;
+    let (migration, migration_task) = database.connect_migration().await;
+    let compiled = compiled_registry();
+    database.provision_policy_roles(&compiled).await;
+    install_compiled_schema(&migration, &compiled, &database.runtime_role)
+        .await
+        .unwrap();
+    let identity = initialize_compiled_registry_state_with_posture_for_test(
+        &migration,
+        &database.runtime_role,
+        &compiled,
+        registry_state_test_identity(),
+        registry_platform_config::Posture::Development,
+    )
+    .await
+    .unwrap();
+    migration_task.abort();
+
+    let fixture = DestinationFixture::new(&receiver);
+    let stated = fixture.runtime_config_with_hooks_yaml("");
+    let unlimited = stated.replace("        maximumAttempts: 2\n", "");
+    assert_ne!(stated, unlimited);
+    let destinations = Arc::new(
+        parse_runtime_config(
+            &unlimited,
+            registry_platform_config::DeclaredPosture {
+                posture: registry_platform_config::Posture::Development,
+                source: registry_platform_config::PostureSource::Flag,
+            },
+        )
+        .unwrap()
+        .activate_event_destinations(&compiled)
+        .unwrap(),
+    );
+    let pool = database.runtime_config.build_pool().unwrap();
+    let audit_profile = AuditProfile::production_from_secret_bytes(vec![0x7e; 32].into()).unwrap();
+    let lock_key = RegistryLockKey::derive("webhook-delivery-registry")
+        .unwrap()
+        .for_posture(registry_platform_config::Posture::Development);
+    let coordinator = MutationTransaction::new_with_event_destinations(
+        lock_key,
+        Duration::from_secs(2),
+        identity.clone(),
+        "webhook-delivery-instance",
+        database.audit(audit_profile.clone()),
+        Some(Arc::clone(&destinations)),
+    );
+    let plan = MutationPlan::from_compiled(&compiled, "records.case.create").unwrap();
+    let claims = mutation_claims(&compiled);
+    let mut connection = pool.get_for_test().await.unwrap();
+    let event = create_event(
+        &database,
+        &coordinator,
+        &mut connection,
+        &plan,
+        &claims,
+        "receiver-away-for-a-weekend",
+        "weekend",
+    )
+    .await;
+    let service = HookDeliveryService::new(
+        pool.clone(),
+        destinations,
+        hook_handlers(&compiled, &identity.activation_id),
+        Arc::new(compiled),
+        identity,
+        "webhook-delivery-instance",
+        lock_key,
+        Duration::from_secs(2),
+        database.audit(audit_profile),
+    );
+
+    // The waits themselves are 88 hours, so the test moves the stored row to
+    // the attempt before the one it observes.
+    for (request, (attempts_made, wait_seconds)) in
+        [(0, 1), (5, 32), (11, 2_048), (12, 3_600), (98, 3_600)]
+            .into_iter()
+            .enumerate()
+    {
+        make_retry_due(&database, &event, attempts_made).await;
+        receiver.enqueue(ResponsePlan::Status(503)).await;
+        assert_eq!(
+            service.deliver_once().await,
+            Ok(HookWorkOutcome::RetryScheduled)
+        );
+        assert_eq!(
+            delivery_state(&database, &event).await,
+            (1, "pending".to_owned(), attempts_made + 1)
+        );
+        assert_eq!(
+            delivery_retry_delay(&database, &event).await.as_secs(),
+            wait_seconds
+        );
+        assert_exact_request(&receiver.request(request).await, &event).await;
+    }
+
+    // The signature covers a timestamp in whole seconds.
+    tokio::time::sleep(Duration::from_millis(1_100)).await;
+    make_retry_due(&database, &event, 99).await;
+    receiver.enqueue(ResponsePlan::Status(503)).await;
+    assert_eq!(
+        service.deliver_once().await,
+        Ok(HookWorkOutcome::DeadLettered)
+    );
+    assert_eq!(
+        delivery_state(&database, &event).await,
+        (1, "dead-lettered".to_owned(), 100)
+    );
+    let (first, last) = (receiver.request(0).await, receiver.request(5).await);
+    assert_exact_request(&last, &event).await;
+    for signed in ["webhook-timestamp", "webhook-signature"] {
+        assert_ne!(header(&first, signed), header(&last, signed));
+    }
+
+    assert_eq!(
+        service
+            .replay(event.event_id, &event.compiled_delivery_id, 1)
+            .await,
+        Ok(2)
+    );
+    receiver.enqueue(ResponsePlan::Status(204)).await;
+    assert_eq!(service.deliver_once().await, Ok(HookWorkOutcome::Delivered));
+    assert_exact_request(&receiver.request(6).await, &event).await;
+
+    // An event that outlives its body still says why it never arrived.
+    let outlived = create_event(
+        &database,
+        &coordinator,
+        &mut connection,
+        &plan,
+        &claims,
+        "receiver-away-for-longer",
+        "longer",
+    )
+    .await;
+    receiver.enqueue(ResponsePlan::Status(503)).await;
+    assert_eq!(
+        service.deliver_once().await,
+        Ok(HookWorkOutcome::RetryScheduled)
+    );
+    database
+        .admin
+        .execute(
+            "UPDATE registry_internal.registry_outbox
+                SET payload_expires_at = transaction_timestamp() - interval '1 second'
+              WHERE event_id = $1",
+            &[&outlived.event_id],
+        )
+        .await
+        .unwrap();
+    assert_eq!(service.deliver_once().await, Ok(HookWorkOutcome::Idle));
+    assert_eq!(
+        delivery_state(&database, &outlived).await,
+        (1, "expired".to_owned(), 1)
+    );
+    assert_eq!(
+        failure_reasons(&service, &outlived).await,
+        (None, Some(HookDeliveryFailureReason::HttpNonSuccess))
+    );
+
+    drop(connection);
     drop(service);
     drop(pool);
     receiver.stop().await;
@@ -2900,15 +3107,14 @@ struct CapturedEvent {
     created_at: SystemTime,
 }
 
-async fn create_event(
-    database: &TestDatabase,
+async fn save_record(
     coordinator: &MutationTransaction,
     client: &mut deadpool_postgres::Client,
     plan: &MutationPlan,
     claims: &ClaimContext,
     idempotency_key: &str,
     label: &str,
-) -> CapturedEvent {
+) {
     coordinator
         .execute(
             client,
@@ -2934,6 +3140,18 @@ async fn create_event(
         )
         .await
         .expect("record mutation atomically captures one hook delivery");
+}
+
+async fn create_event(
+    database: &TestDatabase,
+    coordinator: &MutationTransaction,
+    client: &mut deadpool_postgres::Client,
+    plan: &MutationPlan,
+    claims: &ClaimContext,
+    idempotency_key: &str,
+    label: &str,
+) -> CapturedEvent {
+    save_record(coordinator, client, plan, claims, idempotency_key, label).await;
     let row = database
         .admin
         .query_one(
@@ -3156,6 +3374,21 @@ async fn delivery_retry_delay(database: &TestDatabase, event: &CapturedEvent) ->
     next_attempt_at
         .duration_since(updated_at)
         .expect("retry is scheduled after finalization")
+}
+
+/// Moves a waiting delivery to its next attempt after `attempts_made`.
+async fn make_retry_due(database: &TestDatabase, event: &CapturedEvent, attempts_made: i16) {
+    let moved = database
+        .admin
+        .execute(
+            "UPDATE registry_internal.registry_webhook_delivery_state
+                SET attempt = $3, next_attempt_at = transaction_timestamp()
+              WHERE event_id = $1 AND compiled_delivery_id = $2 AND state = 'pending'",
+            &[&event.event_id, &event.compiled_delivery_id, &attempts_made],
+        )
+        .await
+        .expect("administrator can move the exact retry schedule");
+    assert_eq!(moved, 1);
 }
 
 /// Waits until the scheduled retry is claimable on the database clock.

@@ -30,7 +30,7 @@
       "description": "Base Registry Engine fixed Proposal lifecycle event schema, reproduced byte-for-byte from its packaged artifact.",
       "source": {
         "path": "crates/registry-breg/src/proposal_hooks.rs",
-        "sha256": "69445c74472b8aea6ef5644365fe6816ab220d88ea732cf7a73a5b9a5d9b202f"
+        "sha256": "4f772775e1959a333abb898f44838cfc6a7f4690137413eadf0576e4f8be010b"
       },
       "artifact": {
         "path": "products/breg/generated/event-schemas/proposal-lifecycle.schema.json",
@@ -48,7 +48,7 @@
       "description": "Base Registry Engine fixed statistical release event schema, reproduced byte-for-byte from its packaged artifact.",
       "source": {
         "path": "crates/registry-breg/src/release_hooks.rs",
-        "sha256": "14a368eba8e83066ed6742212a891272f89c2cf551f17690fb7f62d796984551"
+        "sha256": "43f957741872333e8e8549fdb34d3b6e8b731e462e44df0e384971334b4d6b3c"
       },
       "artifact": {
         "path": "products/breg/generated/event-schemas/statistical-release.schema.json",
@@ -7386,7 +7386,7 @@
       "description": "Base Registry Engine project authoring JSON Schema.",
       "source": {
         "path": "crates/registry-breg/src/schema.rs",
-        "sha256": "39f2a8bc87fa6051c63812d30eb54f95d5768e2dfb55c687be0b3495bd8688af"
+        "sha256": "af8e02afa8fa78c05c20e007a619069d89c7401c496b2189bcee59b6fd184f62"
       },
       "artifact": {
         "path": "products/breg/generated/authoring/registry-module.schema.json",
@@ -7404,7 +7404,7 @@
       "description": "Base Registry Engine project authoring JSON Schema.",
       "source": {
         "path": "crates/registry-breg/src/schema.rs",
-        "sha256": "39f2a8bc87fa6051c63812d30eb54f95d5768e2dfb55c687be0b3495bd8688af"
+        "sha256": "af8e02afa8fa78c05c20e007a619069d89c7401c496b2189bcee59b6fd184f62"
       },
       "artifact": {
         "path": "products/breg/generated/authoring/registry-project.schema.json",
@@ -7494,11 +7494,11 @@
       "description": "Base Registry Engine runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-breg/src/schema.rs",
-        "sha256": "39f2a8bc87fa6051c63812d30eb54f95d5768e2dfb55c687be0b3495bd8688af"
+        "sha256": "af8e02afa8fa78c05c20e007a619069d89c7401c496b2189bcee59b6fd184f62"
       },
       "artifact": {
         "path": "products/breg/generated/runtime/runtime.schema.json",
-        "sha256": "ad97a04e3103fb6f3a561b91616c1ae6f830d8aa96e70d8953dd5c6de7ebb6c7",
+        "sha256": "e96bbe9d2a1b8889f8e622020b03a9f94ebdab389c5b435bbfc4ae60886a7618",
         "mediaType": "application/schema+json"
       }
     },
