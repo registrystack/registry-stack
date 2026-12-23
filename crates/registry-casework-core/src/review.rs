@@ -12,7 +12,10 @@ use thiserror::Error;
 use uuid::Uuid;
 
 use crate::finding::{ConfigFinding, Findings, IDENTIFIER_ACTION, IDENTIFIER_MESSAGE};
-use crate::{ClockPolicy, IssuerPrincipal};
+use crate::review_file::{
+    declared_result_file, first_file_marker, result_file_rule, FileMarkerRefusal,
+};
+use crate::{ClockPolicy, InvalidResultFile, IssuerPrincipal, ResultFileRule, RESULT_FILE_KEYWORD};
 
 pub const MAXIMUM_REVIEW_POLICIES: usize = 64;
 pub const MAXIMUM_REVIEW_RETENTION_DAYS: u32 = 3_650;
@@ -911,6 +914,7 @@ impl ReviewPolicy {
                 CLOSED_SCHEMA_ACTION,
             );
         }
+        self.file_findings(&mut schemas);
         tag(ReviewPolicyError::Schema, schemas);
 
         let mut outcomes = Findings::default();
@@ -979,6 +983,71 @@ impl ReviewPolicy {
             );
         }
         out
+    }
+
+    /// The file this policy's result may name, or none for a policy without
+    /// one.
+    #[must_use]
+    pub fn result_file(&self) -> Option<ResultFileRule> {
+        declared_result_file(self.result_schema.as_ref())
+    }
+
+    /// The file a case under this policy may show the person who holds it, or
+    /// none for a policy without one.
+    #[must_use]
+    pub fn shown_file(&self) -> Option<ResultFileRule> {
+        declared_result_file(Some(&self.display_schema))
+    }
+
+    /// Whether cases under this policy hold or show a file.
+    #[must_use]
+    pub fn uses_files(&self) -> bool {
+        self.result_file().is_some() || self.shown_file().is_some()
+    }
+
+    /// A file marker Casework would not read is refused, so an author never
+    /// believes a file is asked for or checked when it is not.
+    fn file_findings(&self, findings: &mut Findings) {
+        const CODE: &str = "casework.review-policy.invalid-file-property";
+        if let Some(schema) = &self.result_schema {
+            match result_file_rule(schema) {
+                Err(refusal) => findings.push(
+                    CODE,
+                    format!("/resultSchema{}", refusal.pointer),
+                    refusal.message,
+                    refusal.action,
+                ),
+                Ok(Some(rule)) if self.purpose != ReviewPurpose::Answer => findings.push(
+                    CODE,
+                    format!("/resultSchema{}", rule.pointer()),
+                    "only an answer review policy returns a file",
+                    "Make the review policy's purpose answer, or remove the file property.",
+                ),
+                Ok(_) => {}
+            }
+        }
+        let shown = match first_file_marker(&self.display_schema) {
+            None => return,
+            Some(pointer) if self.context != crate::ReviewContextPolicy::Submitted => {
+                FileMarkerRefusal {
+                    pointer,
+                    message: format!(
+                        "{RESULT_FILE_KEYWORD} shows a file only in a context the producer submits"
+                    ),
+                    action: "Make context.mode submitted, or remove the marker from displaySchema.",
+                }
+            }
+            Some(_) => match result_file_rule(&self.display_schema) {
+                Err(refusal) => refusal,
+                Ok(_) => return,
+            },
+        };
+        findings.push(
+            CODE,
+            format!("/displaySchema{}", shown.pointer),
+            shown.message,
+            shown.action,
+        );
     }
 
     pub fn compile(
@@ -1061,7 +1130,9 @@ impl ReviewPolicy {
 ///
 /// Casework lists, shows and cancels even a review it cannot run by reading
 /// `identity`, `stages`, `outcomes`, `context` and `retention` from the stored
-/// document, so a new form keeps those members where they are.
+/// document, and finds the file a settled result names through its
+/// `displaySchema` and `resultSchema`, so a new form keeps those members where
+/// they are.
 ///
 /// The name also heads the digest preimage, so a closure cannot be relabelled
 /// as another form without changing its digest.
@@ -1311,11 +1382,34 @@ impl ReviewPolicyClosure {
         Ok(())
     }
 
+    /// The file this policy's result may name, or none for a policy without
+    /// one.
+    #[must_use]
+    pub fn result_file(&self) -> Option<ResultFileRule> {
+        declared_result_file(self.result_schema.as_ref())
+    }
+
+    /// The file a case under this policy may show the person who holds it, or
+    /// none for a policy without one.
+    #[must_use]
+    pub fn shown_file(&self) -> Option<ResultFileRule> {
+        declared_result_file(Some(&self.display_schema))
+    }
+
+    /// Whether cases under this policy hold or show a file.
+    #[must_use]
+    pub fn uses_files(&self) -> bool {
+        self.result_file().is_some() || self.shown_file().is_some()
+    }
+
+    /// Check the constraints of a review that a producer submits. A choice the
+    /// declared `format` refuses is refused here, because nobody could answer
+    /// with it.
     pub fn validate_result_constraints(
         &self,
         constraints: &Value,
     ) -> Result<(), ReviewDecisionValidationError> {
-        validate_result_constraints(self.result_schema.as_ref(), constraints)?;
+        validate_result_constraints(self.result_schema.as_ref(), constraints, true)?;
         Ok(())
     }
 
@@ -2229,7 +2323,11 @@ impl ReviewProgress {
         policy: &ReviewPolicyClosure,
     ) -> Result<Self, ReviewDecisionValidationError> {
         if let Some(constraints) = &result_constraints {
-            policy.validate_result_constraints(constraints)?;
+            // These constraints were accepted when the review was submitted,
+            // perhaps by a release that did not check formats. The other
+            // choices stay usable, and the answer itself is still checked
+            // against its format.
+            validate_result_constraints(policy.result_schema.as_ref(), constraints, false)?;
         }
         Ok(Self {
             request_id,
@@ -2908,6 +3006,14 @@ fn validate_display(schema: &Value, display: &Value) -> Result<(), ReviewValidat
             ReviewValidationReason::SchemaMismatch,
         ));
     }
+    if let Ok(Some(rule)) = result_file_rule(schema) {
+        rule.read(display).map_err(|InvalidResultFile| {
+            ReviewValidationError::new(
+                result_field_path("$.display", &rule.field),
+                ReviewValidationReason::SchemaMismatch,
+            )
+        })?;
+    }
     Ok(())
 }
 
@@ -2940,6 +3046,14 @@ fn validate_result(schema: &Value, result: &Value) -> Result<(), ReviewValidatio
             ReviewValidationReason::SchemaMismatch,
         ));
     }
+    if let Ok(Some(rule)) = result_file_rule(schema) {
+        rule.read(result).map_err(|InvalidResultFile| {
+            ReviewValidationError::result_error(
+                result_field_path(RESULT_PATH, &rule.field),
+                ReviewValidationReason::SchemaMismatch,
+            )
+        })?;
+    }
     Ok(())
 }
 
@@ -2948,6 +3062,7 @@ fn validate_result(schema: &Value, result: &Value) -> Result<(), ReviewValidatio
 fn validate_result_constraints(
     schema: Option<&Value>,
     constraints: &Value,
+    check_formats: bool,
 ) -> Result<(), ReviewValidationError> {
     let schema = schema.ok_or_else(|| {
         ReviewValidationError::new(
@@ -2985,7 +3100,7 @@ fn validate_result_constraints(
     }
     let compiled = JSONSchema::options()
         .with_draft(Draft::Draft202012)
-        .should_validate_formats(true)
+        .should_validate_formats(check_formats)
         .compile(&relaxed)
         .map_err(|_| constraint_invalid(RESULT_CONSTRAINTS_PATH))?;
     for (field, constraint) in constraints.as_object().expect("checked as an object above") {
@@ -2993,6 +3108,9 @@ fn validate_result_constraints(
         let subschema = properties.get(field).ok_or_else(|| {
             ReviewValidationError::new(field_path.clone(), ReviewValidationReason::FieldNotDeclared)
         })?;
+        if subschema.get(RESULT_FILE_KEYWORD).is_some() {
+            return Err(constraint_invalid(&field_path));
+        }
         let constraint = constraint
             .as_object()
             .ok_or_else(|| constraint_invalid(&field_path))?;
@@ -4481,6 +4599,69 @@ mod tests {
     }
 
     #[test]
+    fn a_stored_choice_that_the_date_refuses_does_not_stop_the_decision() {
+        let mut policy = dated_answer_policy();
+        let mut without_result = policy.outcomes[0].clone();
+        without_result.id = "could-not-test".to_owned();
+        without_result.result_required = false;
+        policy.outcomes.push(without_result);
+        let snapshot = policy
+            .closure_with(crate::ReviewPolicyDependencies::default())
+            .unwrap();
+        let request_id = Uuid::from_u128(100);
+        let task = task(request_id, 0, "answer", 1, "answerer");
+        let decide = |outcome: &str, tested_on: Option<&str>| {
+            let mut progress = ReviewProgress::new(
+                request_id,
+                None,
+                Some(json!({"testedOn": {"enum": ["2026-12-21", "22/12/2026"]}})),
+                &snapshot,
+            )
+            .expect("constraints an earlier release accepted are read again");
+            let decision = Decision {
+                task_id: task.task_id,
+                request_id,
+                stage_id: "answer".to_owned(),
+                reviewer: person("answerer"),
+                profile_id: "reviewer".to_owned(),
+                decision: DecisionKind::Answer {
+                    outcome: outcome.to_owned(),
+                    reason: None,
+                    public_reason: None,
+                    result: tested_on.map(|date| json!({"testedOn": date})),
+                },
+            };
+            record_review_decision(&snapshot, &mut progress, &task, decision)
+                .map(|_| progress.settlement.is_some())
+        };
+
+        assert_eq!(decide("approved", Some("2026-12-21")), Ok(true));
+        assert_eq!(decide("could-not-test", None), Ok(true));
+        for (refused, expected) in [
+            ("22/12/2026", ReviewValidationReason::SchemaMismatch),
+            ("2026-12-22", ReviewValidationReason::ConstraintViolated),
+        ] {
+            let Err(ReviewDecisionError::Validation(ReviewDecisionValidationError::Structured(
+                error,
+            ))) = decide("approved", Some(refused))
+            else {
+                panic!("expected a structured result validation failure for {refused}");
+            };
+            assert_eq!(error.path, "$.result/testedOn");
+            assert_eq!(error.reason, expected);
+        }
+        // Without the format, every other rule still holds for stored
+        // constraints.
+        assert!(ReviewProgress::new(
+            request_id,
+            None,
+            Some(json!({"testedOn": {"enum": [7]}})),
+            &snapshot,
+        )
+        .is_err());
+    }
+
+    #[test]
     fn the_laboratory_example_returns_complete_results_and_names_the_field_at_fault() {
         let project = crate::CaseworkProject::load(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -4562,6 +4743,197 @@ mod tests {
             assert_eq!(error.path, "$.result");
             assert_eq!(error.reason, reason);
         }
+    }
+
+    fn file_property() -> Value {
+        json!({"title": "Report", "x-registry-file": {
+            "mediaTypes": ["application/pdf"], "maximumBytes": 1000
+        }})
+    }
+
+    fn file_answer_policy() -> ReviewPolicy {
+        let mut policy = answer_policy();
+        policy.result_schema = Some(json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["report"],
+            "properties": {"code": {"type": "integer"}, "report": file_property()}
+        }));
+        policy
+    }
+
+    #[test]
+    fn a_result_with_a_file_names_one_exact_version_and_nothing_else() {
+        let snapshot = file_answer_policy()
+            .closure_with(crate::ReviewPolicyDependencies::default())
+            .unwrap();
+        assert_eq!(snapshot.result_file().unwrap().field, "report");
+        let request_id = Uuid::from_u128(100);
+        let task = task(request_id, 0, "answer", 1, "answerer");
+        let decide = |result: Value| {
+            let mut progress = ReviewProgress::new(request_id, None, None, &snapshot).unwrap();
+            record_review_decision(
+                &snapshot,
+                &mut progress,
+                &task,
+                Decision {
+                    task_id: task.task_id,
+                    request_id,
+                    stage_id: "answer".to_owned(),
+                    reviewer: person("answerer"),
+                    profile_id: "reviewer".to_owned(),
+                    decision: DecisionKind::Answer {
+                        outcome: "approved".to_owned(),
+                        reason: None,
+                        public_reason: None,
+                        result: Some(result),
+                    },
+                },
+            )
+        };
+        let reference = json!({
+            "documentId": Uuid::from_u128(1),
+            "versionId": Uuid::from_u128(2),
+            "digest": ContentDigest::for_bytes(b"report"),
+            "mediaType": "application/pdf",
+            "length": 6
+        });
+        decide(json!({"report": reference})).expect("a complete reference settles");
+
+        let mut named = reference.clone();
+        named["fileName"] = json!("smith-results.pdf");
+        for (value, path) in [
+            (json!({"report": "smith-results.pdf"}), "$.result/report"),
+            (json!({"report": named}), "$.result/report"),
+            (json!({"code": 1}), "$.result"),
+        ] {
+            let ReviewDecisionError::Validation(ReviewDecisionValidationError::Structured(error)) =
+                decide(value).expect_err("anything but the reference is refused")
+            else {
+                panic!("expected a structured result validation failure");
+            };
+            assert_eq!(error.path, path);
+            assert_eq!(error.reason, ReviewValidationReason::SchemaMismatch);
+            assert!(!error.to_string().contains("smith"));
+        }
+    }
+
+    #[test]
+    fn a_case_shows_a_file_only_as_an_exact_reference_in_the_marked_property() {
+        let mut policy = answer_policy();
+        policy.display_schema["properties"]["report"] = file_property();
+        assert!(policy.uses_files() && policy.result_file().is_none());
+        assert!(!answer_policy().uses_files());
+        let snapshot = policy
+            .closure_with(crate::ReviewPolicyDependencies::default())
+            .unwrap();
+        assert_eq!(snapshot.shown_file().unwrap().field, "report");
+        let mut display = json!({"question": "Certify?", "report": {
+            "documentId": Uuid::from_u128(1),
+            "versionId": Uuid::from_u128(2),
+            "digest": ContentDigest::for_bytes(b"report"),
+            "mediaType": "application/pdf",
+            "length": 6
+        }});
+        snapshot.validate_display(&display).unwrap();
+        snapshot
+            .validate_display(&json!({"question": "Certify?"}))
+            .unwrap();
+        display["report"]["fileName"] = json!("smith-results.pdf");
+        let ReviewDecisionValidationError::Structured(error) = snapshot
+            .validate_display(&display)
+            .expect_err("anything but the reference is refused")
+        else {
+            panic!("expected a structured display validation failure");
+        };
+        assert_eq!(error.path, "$.display/report");
+        assert_eq!(error.reason, ReviewValidationReason::SchemaMismatch);
+        assert!(!error.to_string().contains("smith"));
+    }
+
+    #[test]
+    fn a_requester_cannot_choose_the_file_a_reviewer_attaches() {
+        let snapshot = file_answer_policy()
+            .closure_with(crate::ReviewPolicyDependencies::default())
+            .unwrap();
+        let ReviewDecisionValidationError::Structured(error) = snapshot
+            .validate_result_constraints(&json!({"report": {"enum": ["chosen"]}}))
+            .expect_err("a file cannot be narrowed")
+        else {
+            panic!("expected a structured constraint validation failure");
+        };
+        assert_eq!(error.path, "$.resultConstraints/report");
+        assert_eq!(error.reason, ReviewValidationReason::ConstraintInvalid);
+    }
+
+    #[test]
+    fn a_file_marker_is_refused_wherever_casework_would_not_read_it() {
+        let codes = |policy: &ReviewPolicy| {
+            policy
+                .findings()
+                .into_iter()
+                .map(|finding| (finding.code, finding.pointer))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(codes(&file_answer_policy()), vec![]);
+
+        // A current source decides itself what it shows and to whom.
+        let mut shown = answer_policy();
+        shown.display_schema["properties"]["report"] = file_property();
+        assert_eq!(codes(&shown), vec![]);
+        shown.context = crate::ReviewContextPolicy::CurrentSource {
+            provider: "provider".into(),
+            contract: crate::ReviewContextContract {
+                id: "contract".into(),
+                revision: ContentDigest::for_bytes(b"contract"),
+                schema_digest: ContentDigest::for_bytes(b"schema"),
+            },
+        };
+        assert!(codes(&shown).contains(&(
+            "casework.review-policy.invalid-file-property",
+            "/displaySchema/properties/report".to_owned()
+        )));
+
+        let mut twice = answer_policy();
+        twice.display_schema["properties"]["report"] = file_property();
+        twice.display_schema["properties"]["second"] = file_property();
+        assert_eq!(
+            codes(&twice),
+            vec![(
+                "casework.review-policy.invalid-file-property",
+                "/displaySchema/properties/second".to_owned()
+            )]
+        );
+
+        let mut approval = file_answer_policy();
+        approval.purpose = ReviewPurpose::Approval;
+        assert!(codes(&approval).contains(&(
+            "casework.review-policy.invalid-file-property",
+            "/resultSchema/properties/report".to_owned()
+        )));
+
+        let mut nested = file_answer_policy();
+        nested.result_schema.as_mut().unwrap()["properties"]["report"]["type"] = json!("object");
+        nested.result_schema.as_mut().unwrap()["properties"]["report"]["additionalProperties"] =
+            json!(false);
+        assert_eq!(codes(&nested).len(), 1);
+    }
+
+    #[test]
+    fn a_policy_without_a_file_keeps_its_stored_identity() {
+        let first_form = answer_policy()
+            .closure_in(
+                ReviewPolicyClosureFormat::V1,
+                crate::ReviewPolicyDependencies {
+                    inbox: Some(crate::InboxPolicy::default()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            first_form.identity.digest.as_str(),
+            "sha256:5debac59908d0be15c96c6d3ca4a4d228044c47ba294530bb7678ad5c5c4b931"
+        );
     }
 
     #[test]

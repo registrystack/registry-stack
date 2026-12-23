@@ -1221,6 +1221,7 @@ impl ActivationInputs {
             project: self.package.project(),
             providers,
             completion_destinations: &self.completion_destinations,
+            document_store: self.config.document_store.is_some(),
         }
     }
 

@@ -1,0 +1,58 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/documents/project/project.v1alpha2.schema.json
+# The Document Store project that holds the laboratory's reports. Casework is
+# the only system that places files here, and nobody receives a grant: the
+# laboratory and the certification office open a report through Casework.
+apiVersion: id.registrystack.org/formats/documents/project/v1alpha2
+kind: DocumentsProject
+project:
+  id: laboratory-documents
+  version: "1"
+
+accessProfiles:
+  casework:
+    principalClaim: sub
+    requiredScopes: [documents:custody]
+    # The OAuth client of the Casework service, and nothing else.
+    requesterClients: [laboratory-casework]
+    actorKind: service
+    actsAs: custodian
+    institution: seed-laboratory
+  # A document policy must name the profile of the person a document concerns.
+  # These reports concern no person, so give this client to no application.
+  no-person:
+    principalClaim: sub
+    requiredScopes: [documents:own]
+    requesterClients: [unassigned-person-client]
+    actorKind: human
+    actsAs: person
+  operations:
+    principalClaim: sub
+    requiredScopes: [documents:operate]
+    requesterClients: [operations-console]
+    actorKind: human
+    actsAs: operator
+
+documentPolicies:
+  case-files:
+    version: "1"
+    label: Reports attached to review results
+    custodyProfiles: [casework]
+    # Casework relays each opening, so it never needs a grant.
+    grantingProfiles: []
+    personProfile: no-person
+    personGrants: refused
+    # Casework sends no file unless the institution stays the custodian.
+    custodian: institution
+    recipientProfiles: []
+    operatorProfiles: [operations]
+    recoveryProfiles: [operations]
+    mandatoryRestrictions:
+      # At least the maximumBytes and mediaTypes of every x-registry-file
+      # marker in casework.yaml.
+      maximumDocumentBytes: 10485760
+      maximumCustodianBytes: 107374182400
+      allowedContentTypes: [application/pdf]
+      grantExpiryHours: 1
+      maximumGrantExpiryHours: 1
+      # Bytes leave the store this long after Casework asks for their removal.
+      cleanupGraceHours: 24
