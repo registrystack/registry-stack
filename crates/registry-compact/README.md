@@ -4,7 +4,11 @@ Serve several Registry Stack products from one process.
 The products give up their isolation from each other, and you run and update one program.
 Production posture is the default, and every product keeps its own checks.
 
-This crate is not published and has no numbered release. Build it from the repository root:
+From v0.61.0, numbered releases include the program for Linux amd64.
+With `rstack` from such a release, add it with `rstack install compact`.
+The operator page explains how to [get, verify and start it](../../docs/site/src/content/docs/operate/one-process.mdx#get-the-program) and [what was not tested](../../docs/site/src/content/docs/operate/one-process.mdx#what-was-not-tested).
+
+You can also build it from the repository root:
 
 ```bash
 cargo build --locked --release -p registry-compact
