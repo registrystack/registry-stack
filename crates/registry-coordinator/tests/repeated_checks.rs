@@ -1066,3 +1066,19 @@ fn an_example_refuses_an_answer_after_the_withdrawal_that_reports_it() {
         "{error}"
     );
 }
+
+/// A procedure with a correction and without `resultOf` keeps its digest.
+#[test]
+fn a_correction_without_result_of_keeps_its_digest_and_snapshot() {
+    let definition = Definition::load(&project()).unwrap();
+    let snapshot = definition.snapshot().unwrap();
+    assert!(!snapshot.contains("resultOf"));
+    assert_eq!(
+        definition.digest,
+        "sha256:a6266c44154be4b0526edc11124627b3a9afb41c44be4778709be1899ae1f23a"
+    );
+    assert_eq!(
+        registry_platform_config::sha256_uri(snapshot.as_bytes()),
+        "sha256:0669dd90b6b27b589f68c196292bbf972017076a68ab4f6e352b6f82708128be"
+    );
+}
