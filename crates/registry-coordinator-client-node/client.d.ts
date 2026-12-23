@@ -93,6 +93,8 @@ export interface RunStatus {
   revisionFinding?: 'revision-unrecognized' | 'revision-before-request' | null
   /** Who closed this run's follow-up work, for operators only. With `person`, no service confirmed the outcome. */
   followUpResolvedBy?: ResolvedBy | null
+  /** When the run entered the stop that `state` shows. A run that stops again after a retry has the time of the last stop. It is absent while the run goes on. */
+  stoppedAt?: Instant | null
 }
 
 export interface StepStatus {

@@ -34,6 +34,7 @@ STATUS = {
     "office": None,
     "revisionFinding": None,
     "followUpResolvedBy": None,
+    "stoppedAt": None,
 }
 INSPECTION = {
     "run": STATUS,

@@ -27,7 +27,7 @@ const TRACE: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
 const TRACEPARENT: &str = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
 
 fn status() -> Value {
-    json!({"runId":RUN,"workflow":"nursing-notice","workflowRevision":"sha256:0000000000000000000000000000000000000000000000000000000000000000","bindingDigest":"sha256:binding","step":"notify","stepLabel":"Notify the applicant","state":"running","outcome":null,"output":null,"failureCode":null,"failurePath":null,"admittedAt":"2026-10-10T12:00:00Z","deadlineAt":"2026-10-10T12:05:00Z","nextDueAt":null,"uncertain":false,"restoreReviewRequired":false,"cancelRequested":false,"authoredCancelRequested":false,"office":null,"revisionFinding":null,"followUpResolvedBy":null})
+    json!({"runId":RUN,"workflow":"nursing-notice","workflowRevision":"sha256:0000000000000000000000000000000000000000000000000000000000000000","bindingDigest":"sha256:binding","step":"notify","stepLabel":"Notify the applicant","state":"running","outcome":null,"output":null,"failureCode":null,"failurePath":null,"admittedAt":"2026-10-10T12:00:00Z","deadlineAt":"2026-10-10T12:05:00Z","nextDueAt":null,"uncertain":false,"restoreReviewRequired":false,"cancelRequested":false,"authoredCancelRequested":false,"office":null,"revisionFinding":null,"followUpResolvedBy":null,"stoppedAt":null})
 }
 fn inspection() -> Value {
     json!({"run":status(),"effects":[],"waits":[],"steps":[{"step":"notify","state":"unknown","generation":1,"attempt":1,"nextDueAt":null,"leaseExpiresAt":null,"commandPrepared":true,"uncertain":true,"receiptExpired":false,"failureCode":"response-lost","failurePath":null}],"recovery":{"retryAllowed":true,"retryAuthorized":true,"reason":null,"operation":{"id":"submit-message","version":1,"product":"messaging","effect":"mutation","keyRequirement":"required","requiresPreparation":false,"recovery":"same-command-and-receipt","readReceipt":true}}})
@@ -2855,6 +2855,22 @@ fn run_status_carries_the_revision_finding_and_accepts_a_server_without_it() {
         let run: registry_coordinator_client::RunStatus = serde_json::from_value(run).unwrap();
         assert_eq!(run.revision_finding.as_deref(), expected);
     }
+}
+
+#[test]
+fn run_status_carries_the_stop_time_and_accepts_a_server_without_it() {
+    let mut run = status();
+    run["state"] = json!("failed");
+    run["stoppedAt"] = json!("2026-10-10T12:03:00Z");
+    let stopped: registry_coordinator_client::RunStatus =
+        serde_json::from_value(run.clone()).unwrap();
+    assert_eq!(
+        serde_json::to_value(stopped.stopped_at).unwrap(),
+        "2026-10-10T12:03:00Z"
+    );
+    run.as_object_mut().unwrap().remove("stoppedAt");
+    let run: registry_coordinator_client::RunStatus = serde_json::from_value(run).unwrap();
+    assert_eq!(run.stopped_at, None);
 }
 
 #[tokio::test]

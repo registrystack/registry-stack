@@ -241,10 +241,10 @@ coordinatorctl --runtime-config /etc/registry-coordinator/runtime.yaml apply --o
 coordinatorctl --runtime-config /etc/registry-coordinator/runtime.yaml deployment-status
 ```
 
-`apply` uses `database.migrationUrlRef` to create schema version 10 in a new namespace.
+`apply` uses `database.migrationUrlRef` to create schema version 11 in a new namespace.
 It verifies pinned packages, grants runtime privileges, registers state key versions permanently and records the activation.
 It refuses earlier layouts and incomplete activation history.
-There is no upgrade in place from the schema version 8 of v0.60.x, and its running cases do not continue.
+There is no upgrade in place from an earlier version, such as schema version 10 of v0.61.0, and its running cases do not continue.
 [Finish them first](../advanced/upgrade-and-retire/#replace-the-coordinator-database).
 
 Confirm `deployment-status` passes before starting the service. With `--format json`, look for `status: complete` and `outcome: checked`.
@@ -353,7 +353,7 @@ Open [handovers and unknown reminder receipts](#check-an-offices-work-list) also
 
 Keep the database identity, namespace, state keys, and connections used by admitted runs.
 [Back up the database and keys](#back-up-and-restore) together.
-Use `plan` to check that `schema.applied` is `[10]` and `schema.pending` is empty.
+Use `plan` to check that `schema.applied` is `[11]` and `schema.pending` is empty.
 
 If Coordinator refuses the layout or cannot verify the activation history, stop.
 Check that the configuration points to the intended database and namespace.
@@ -425,6 +425,10 @@ The log tells you that something happened. Use `coordinator_runs_attention` to s
 ## Admit, inspect, and check runs
 
 Discover a workflow's active `workflowRevision` with `coordinatorctl workflow`, start runs with a persistent `Idempotency-Key` file (`coordinatorctl start --workflow ... --workflow-revision ... --input ... --key-file ...`), and inspect runs with `coordinatorctl list --attention true`, `status`, and `inspect` (see `coordinatorctl <cmd> --help` for flags).
+`stoppedAt` in the run status is when the run entered the stop that `state` shows. After a retry that stops again, it is the time of the last stop. A run in `attention` that you retry keeps its state and time until the first new attempt ends.
+A restore hold does not change the time of a run that had already stopped.
+A run whose definition the new release refuses gets a new time at the start of that release, also when it had stopped before. Its code is then `definition-refused`.
+
 Application code should use `registry-coordinator-client` (Rust) or the `coordinator` namespace of `@registrystack/client-node` / `registry-stack-client` (Python) and keep the original admission key through recovery.
 
 `inspect` shows step states, `effects` (`accepted` or `unknown`), `waits`, `lastObservation`, `holdDetail`, and `recovery.operation`, while omitting raw inputs, responses, and prepared command payloads.
@@ -435,7 +439,8 @@ Each of these commands (`cancel`, `reconcile`, `reconcile-reminder`, `retry-same
 You must supply the ID for `other` and all restore release or attestation actions.
 Pass only an incident or change ticket ID, never personal data, because `reasonCode` and `operatorReference` are written in clear to `registry-coordinator/audit/v2`.
 
-{/* Evidence: crates/registry-coordinator/src/http.rs List, lastObservation, holdDetail;
+{/* Evidence: crates/registry-coordinator/src/http.rs List, lastObservation, holdDetail, stoppedAt;
+    crates/registry-coordinator/tests/support/stopped_runs.rs a_run_that_fails_again_has_the_time_of_its_last_stop, a_restore_hold_keeps_the_time_of_a_run_that_had_stopped;
     crates/registry-coordinator/src/reason.rs CoordinatorReasonCode, OperatorReference, OPERATOR_REFERENCE_PATTERN;
     crates/registry-coordinator/src/store/check_now.rs. */}
 

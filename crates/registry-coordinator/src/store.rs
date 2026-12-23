@@ -81,7 +81,7 @@ impl StepCancelIntent {
 
 /// The control row and ledger identify one complete layout. Every worker
 /// transaction requires the same version that created the namespace.
-pub(crate) const SCHEMA_VERSION: i32 = 10;
+pub(crate) const SCHEMA_VERSION: i32 = 11;
 
 /// Identifies a namespace whose tables this runtime created and owns.
 const NAMESPACE_MARKER: &str = "registry-coordinator protected-state";
@@ -305,7 +305,14 @@ pub struct RunStatus {
     /// Who closed this run's follow-up work, while its payload is kept. `None`
     /// while the work is open or when the run left none. Operators only.
     pub follow_up_resolved_by: Option<ResolvedBy>,
+    /// When the run entered the stop that `state` shows. A run that stops again
+    /// after a retry has the time of the last stop. `None` while it goes on.
+    pub stopped_at: Option<DateTime<Utc>>,
 }
+
+/// The shown states in which a run does not go on by itself, as SQL text.
+const STOP_STATES: &str =
+    "'attention','failed','finished','expired','cancelled','cancelled-after-effect'";
 
 /// The closed progress states accepted by the run-list filter.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -797,7 +804,7 @@ pub(crate) fn schema_statements(namespace: &str) -> Result<Vec<String>> {
             workflow_id text NOT NULL, workflow_version text NOT NULL, definition_digest text NOT NULL,
             snapshot jsonb, input jsonb, outputs jsonb, event_binding text,
             binding_digest text NOT NULL, step text NOT NULL, state text NOT NULL DEFAULT 'running',
-            outcome text, terminal_output jsonb, failure_code text, failure_path text, admitted_at timestamptz NOT NULL, deadline_at timestamptz NOT NULL, service_deadline_at timestamptz, stop_office text, revision_finding text,
+            outcome text, terminal_output jsonb, failure_code text, failure_path text, admitted_at timestamptz NOT NULL, deadline_at timestamptz NOT NULL, service_deadline_at timestamptz, stop_office text, revision_finding text, state_since timestamptz,
             cancel_requested boolean NOT NULL DEFAULT false, authored_cancel_requested boolean NOT NULL DEFAULT false,
             authored_cancel_pending_step text CHECK(authored_cancel_pending_step IS NULL OR authored_cancel_requested),
             restore_review_required boolean NOT NULL DEFAULT false, completed_at timestamptz, payload_erased_at timestamptz);
@@ -2379,10 +2386,20 @@ impl Store {
         "CASE WHEN r.restore_review_required THEN 'attention' WHEN r.cancel_requested THEN r.state WHEN r.state IN ('finished','attention') THEN r.state WHEN j.state IN ('pending','leased') THEN 'running' WHEN j.state='unknown' THEN 'attention' WHEN j.state='expired' THEN 'expired' WHEN j.state='dead-lettered' THEN 'failed' ELSE r.state END"
     }
 
+    /// The value of `runs.state_since` for a write that stores `state`, a bound
+    /// parameter. Every stop takes the time of its write. A run under restore
+    /// review is shown in `attention` whatever its step does, so it keeps the
+    /// time while the stored run goes on.
+    fn state_since(state: &str) -> String {
+        format!(
+            "CASE WHEN {state} IN ({STOP_STATES}) THEN transaction_timestamp() WHEN restore_review_required THEN state_since END"
+        )
+    }
+
     fn status_select(&self) -> String {
         format!(
-            "SELECT r.workflow_id,r.workflow_version,r.definition_digest,r.binding_digest,r.step,{},r.outcome,r.failure_code,r.admitted_at,r.deadline_at,j.next_attempt_at,j.uncertain,r.terminal_output,r.run_id,r.restore_review_required,r.cancel_requested,r.failure_path,r.authored_cancel_requested,r.snapshot,r.stop_office IS NOT NULL AND {},(SELECT jsonb_build_object('step',w.step,'body',w.body) FROM {ns}.run_work w WHERE w.run_id=r.run_id AND w.visit=0 AND w.state='open'),r.revision_finding,(SELECT w.resolved_by FROM {ns}.run_work w WHERE w.run_id=r.run_id AND w.visit=0) FROM {ns}.runs r JOIN {ns}.jobs j ON j.run_id=r.run_id AND j.step=r.step",
-            Self::status_state(), self.stopped_predicate(), ns = self.namespace
+            "SELECT r.workflow_id,r.workflow_version,r.definition_digest,r.binding_digest,r.step,{},r.outcome,r.failure_code,r.admitted_at,r.deadline_at,j.next_attempt_at,j.uncertain,r.terminal_output,r.run_id,r.restore_review_required,r.cancel_requested,r.failure_path,r.authored_cancel_requested,r.snapshot,r.stop_office IS NOT NULL AND {},(SELECT jsonb_build_object('step',w.step,'body',w.body) FROM {ns}.run_work w WHERE w.run_id=r.run_id AND w.visit=0 AND w.state='open'),r.revision_finding,(SELECT w.resolved_by FROM {ns}.run_work w WHERE w.run_id=r.run_id AND w.visit=0),CASE WHEN {state} IN ({STOP_STATES}) THEN r.state_since END FROM {ns}.runs r JOIN {ns}.jobs j ON j.run_id=r.run_id AND j.step=r.step",
+            Self::status_state(), self.stopped_predicate(), state = Self::status_state(), ns = self.namespace
         )
     }
 
@@ -3251,7 +3268,7 @@ impl Store {
             && tx
                 .execute(
                     &format!(
-                        "UPDATE {}.runs SET state='expired',failure_code='deadline-reached',failure_path=NULL,completed_at=clock_timestamp() WHERE run_id=$1 AND deadline_at<=clock_timestamp()",
+                        "UPDATE {}.runs SET state='expired',failure_code='deadline-reached',failure_path=NULL,completed_at=clock_timestamp(),state_since=transaction_timestamp() WHERE run_id=$1 AND deadline_at<=clock_timestamp()",
                         self.namespace
                     ),
                     &[&id],
@@ -3480,13 +3497,15 @@ impl Store {
                          failure_code=$7,
                          failure_path=NULL,
                          completed_at=CASE WHEN $4<>'running' THEN transaction_timestamp() ELSE NULL END,
+                         state_since={},
                          service_deadline_at=CASE WHEN $8 THEN NULL ELSE service_deadline_at END,
                          cancel_requested=CASE WHEN $9 THEN true ELSE cancel_requested END,
                          authored_cancel_requested=CASE WHEN $9 THEN false ELSE authored_cancel_requested END,
                          authored_cancel_pending_step=CASE WHEN $9 THEN NULL ELSE authored_cancel_pending_step END
                      WHERE run_id=$1
                        AND (NOT $8 OR service_deadline_at<=clock_timestamp())",
-                    self.namespace
+                    self.namespace,
+                    Self::state_since("$4")
                 ),
                 &[
                     &id,
@@ -3627,7 +3646,7 @@ impl Store {
         let changed = tx
             .execute(
                 &format!(
-                    "UPDATE {}.runs SET authored_cancel_requested=true,authored_cancel_pending_step=NULL,step=$3,state='running',outcome=NULL,terminal_output=NULL,failure_code=NULL,failure_path=NULL,completed_at=NULL,service_deadline_at=NULL WHERE run_id=$1 AND step=$2",
+                    "UPDATE {}.runs SET authored_cancel_requested=true,authored_cancel_pending_step=NULL,step=$3,state='running',outcome=NULL,terminal_output=NULL,failure_code=NULL,failure_path=NULL,completed_at=NULL,service_deadline_at=NULL,state_since=CASE WHEN restore_review_required THEN state_since END WHERE run_id=$1 AND step=$2",
                     self.namespace
                 ),
                 &[&run, &step, next],
@@ -4017,6 +4036,7 @@ fn admitted_run_status(
         office: None,
         revision_finding: None,
         follow_up_resolved_by: None,
+        stopped_at: None,
     }
 }
 
@@ -4081,6 +4101,7 @@ impl Store {
                 .get::<_, Option<&str>>(22)
                 .map(ResolvedBy::parse)
                 .transpose()?,
+            stopped_at: row.get(23),
             output: row
                 .get::<_, Option<Value>>(12)
                 .as_ref()
@@ -4629,11 +4650,13 @@ impl DispatchStore for Store {
                          failure_code=$3,
                          failure_path=$4,
                          completed_at=CASE WHEN $2 IN ('cancelled','cancelled-after-effect','expired','failed') THEN transaction_timestamp() ELSE completed_at END,
+                         state_since={},
                          cancel_requested=CASE WHEN $5 THEN true ELSE cancel_requested END,
                          authored_cancel_requested=CASE WHEN $5 THEN false ELSE authored_cancel_requested END,
                          authored_cancel_pending_step=CASE WHEN $5 THEN NULL ELSE authored_cancel_pending_step END
                      WHERE run_id=$1",
-                    self.namespace
+                    self.namespace,
+                    Self::state_since("$2")
                 ),
                 &[
                     &id,
@@ -4847,11 +4870,13 @@ impl DispatchStore for Store {
                      failure_code=$3,
                      failure_path=NULL,
                      completed_at=CASE WHEN $2 IN ('cancelled','cancelled-after-effect','expired','failed') THEN transaction_timestamp() ELSE completed_at END,
+                     state_since={},
                      cancel_requested=CASE WHEN $4 THEN true ELSE cancel_requested END,
                      authored_cancel_requested=CASE WHEN $4 THEN false ELSE authored_cancel_requested END,
                      authored_cancel_pending_step=CASE WHEN $4 THEN NULL ELSE authored_cancel_pending_step END
                  WHERE run_id=$1",
-                self.namespace
+                self.namespace,
+                Self::state_since("$2")
             ),
             &[&audit.key.id(), &state, &code, &convert_to_ordinary_cancel],
         )
@@ -5286,8 +5311,8 @@ mod tests {
         assert_eq!(
             (SCHEMA_VERSION, digest.as_str()),
             (
-                10,
-                "3c628025a37db4fcadc1afb90d82a44cd420deaf062467a941fdee503433c00f"
+                11,
+                "09a32d4c11e66d11ea703cb766c112520cd5da8ad6f0d3897565679e82036118"
             ),
             "{MIGRATION_PIN_RULE}"
         );

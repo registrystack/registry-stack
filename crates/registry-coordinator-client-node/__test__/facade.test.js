@@ -29,6 +29,7 @@ const STATUS = {
   office: null,
   revisionFinding: null,
   followUpResolvedBy: null,
+  stoppedAt: null,
 };
 const INSPECTION = {
   run: STATUS,

@@ -967,7 +967,7 @@ impl Store {
         code: &str,
         snapshot: &Value,
     ) -> std::result::Result<(), DispatchError> {
-        tx.execute(&format!("UPDATE {}.runs SET cancel_requested=true,state='expired',failure_code=$2,failure_path=NULL,completed_at=clock_timestamp() WHERE run_id=$1",self.namespace),&[&run,&code]).await?;
+        tx.execute(&format!("UPDATE {}.runs SET cancel_requested=true,state='expired',failure_code=$2,failure_path=NULL,completed_at=clock_timestamp(),state_since=transaction_timestamp() WHERE run_id=$1",self.namespace),&[&run,&code]).await?;
         self.settle_unsent(tx, run).await?;
         self.deadline_handover(tx, run, step, snapshot).await?;
         self.end_waits(tx, run, step, false).await
@@ -1140,7 +1140,8 @@ impl Store {
                 cancelled=Some(outcome);
                 outcome.as_str()
             };
-            tx.execute(&format!("UPDATE {}.runs SET cancel_requested=true,state=$2,completed_at=CASE WHEN $2 IN ('cancelled','cancelled-after-effect') THEN transaction_timestamp() ELSE completed_at END WHERE run_id=$1",self.namespace),&[&run,&next]).await.map_err(unavailable)?;
+            // A cancel of a run that is in attention already is not another stop.
+            tx.execute(&format!("UPDATE {}.runs SET cancel_requested=true,state=$2,completed_at=CASE WHEN $2 IN ('cancelled','cancelled-after-effect') THEN transaction_timestamp() ELSE completed_at END,state_since=CASE WHEN $2='attention' AND (state='attention' OR restore_review_required) THEN state_since WHEN $2<>'cancel-requested' THEN transaction_timestamp() END WHERE run_id=$1",self.namespace),&[&run,&next]).await.map_err(unavailable)?;
             if cancelled.is_some() {
                 self.settle_unsent(&tx,run).await.map_err(unavailable)?;
             }
@@ -1625,7 +1626,7 @@ impl Store {
             .await
             .map_err(|_| refused("audit-unavailable", "durable audit is unavailable"))?;
         let held = async {
-            tx.execute(&format!("UPDATE {}.runs SET state='attention',failure_code='{DEFINITION_REFUSED}',failure_path=NULL WHERE run_id=$1",self.namespace),&[&run]).await.map_err(unavailable)?;
+            tx.execute(&format!("UPDATE {}.runs SET state='attention',failure_code='{DEFINITION_REFUSED}',failure_path=NULL,state_since=transaction_timestamp() WHERE run_id=$1",self.namespace),&[&run]).await.map_err(unavailable)?;
             tx.commit().await.map_err(unavailable)
         }
         .await;
@@ -1748,7 +1749,8 @@ impl Store {
             )
             .await
             .map_err(unavailable)?;
-            let held = tx.execute(&format!("UPDATE {}.runs SET restore_review_required=true WHERE NOT restore_review_required AND (state NOT IN ('finished','cancelled','cancelled-after-effect') OR EXISTS(SELECT 1 FROM {}.jobs j WHERE j.run_id=runs.run_id AND (j.uncertain OR j.state IN ('pending','leased','unknown'))))",self.namespace,self.namespace),&[]).await.map_err(unavailable)?;
+            // The hold stops a run that goes on. One that had stopped keeps its time.
+            let held = tx.execute(&format!("UPDATE {0}.runs r SET restore_review_required=true,state_since=CASE WHEN EXISTS(SELECT 1 FROM {0}.jobs j WHERE j.run_id=r.run_id AND j.step=r.step AND {1} IN ({STOP_STATES})) THEN r.state_since ELSE transaction_timestamp() END WHERE NOT r.restore_review_required AND (r.state NOT IN ('finished','cancelled','cancelled-after-effect') OR EXISTS(SELECT 1 FROM {0}.jobs j WHERE j.run_id=r.run_id AND (j.uncertain OR j.state IN ('pending','leased','unknown'))))",self.namespace,Self::status_state()),&[]).await.map_err(unavailable)?;
             tx.commit().await.map_err(unavailable)?;
             StopLog::write_many("restore-review-required", held);
             Ok(())
@@ -2023,7 +2025,7 @@ impl Store {
                 } else {
                     RunOutcome::Failed
                 };
-                tx.execute(&format!("UPDATE {}.runs SET state=$2,failure_code=$3,failure_path=NULL,completed_at=clock_timestamp() WHERE run_id=$1",self.namespace),&[&run,&state.as_str(),&failure_code]).await.map_err(unavailable)?;
+                tx.execute(&format!("UPDATE {}.runs SET state=$2,failure_code=$3,failure_path=NULL,completed_at=clock_timestamp(),state_since=transaction_timestamp() WHERE run_id=$1",self.namespace),&[&run,&state.as_str(),&failure_code]).await.map_err(unavailable)?;
                 if state == RunOutcome::Cancelled {
                     self.deadline_handover(tx, run, &step, &sealed_snapshot)
                         .await
