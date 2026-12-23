@@ -17,15 +17,24 @@ pub(crate) const QUESTION_CHANGED: &str = "question-changed";
 /// This Casework does not know which piece of work a request is for. Upgrade
 /// it, then repeat the same request.
 pub(crate) const CASEWORK_TOO_OLD: &str = "casework-too-old";
+/// Casework does not read a request that fits this Coordinator's contract, so
+/// the two are different versions. It stored nothing. Bring both to versions
+/// that fit, then repeat the same request.
+pub(crate) const CASEWORK_CONTRACT_DIFFERS: &str = "casework-contract-differs";
 
 /// The only round Coordinator sends. A question that is asked again is asked
 /// about a newer version of the record.
 const FIRST_ROUND: u32 = 1;
 
-/// The request contract an author writes against: the sent one without the two
-/// members that the engine fills in.
-pub(crate) fn authored_input(sent: &Value) -> Result<Value> {
+/// The request contract an author writes against: the sent one without the
+/// members that only the engine fills in. Casework trusts the piece of work that
+/// Coordinator names, so no author can write `work`, with the mark or without.
+pub(crate) fn authored_input(sent: &Value, own_work: bool) -> Result<Value> {
     let mut input = sent.clone();
+    if !own_work {
+        remove(&mut input, "", "work");
+        return Ok(input);
+    }
     let subject = subject_schema(&input).ok_or_else(changed_contract)?;
     let removed = remove(&mut input, "", "work")
         && remove(&mut input, &subject, "digest")
@@ -77,6 +86,24 @@ fn changed_contract() -> CoordinatorError {
     )
 }
 
+fn by_hand(member: &str, field: &str) -> CoordinatorError {
+    authored(
+        "mapping.own-work",
+        field,
+        &format!("the request sets {member}, which only ownWork fills in"),
+        &format!("Remove {member} from the request."),
+    )
+}
+
+/// Refuse a computed request that names a piece of work itself. A function or
+/// a value taken as a whole can carry a member that no schema showed before.
+pub(crate) fn refuse_work(request: &Value, step: &str) -> Result<()> {
+    match request.get("work") {
+        Some(_) => Err(by_hand("work", &format!("steps.{step}.input"))),
+        None => Ok(()),
+    }
+}
+
 /// Fill in the piece of work and the digest of what the office is asked.
 ///
 /// The digest covers the subject without its digest, the question and the
@@ -84,19 +111,9 @@ fn changed_contract() -> CoordinatorError {
 /// the record is a different request, which Casework refuses.
 pub(crate) fn complete(mut request: Value, procedure: &str, step: &str) -> Result<Value> {
     let field = format!("steps.{step}.input");
-    let by_hand = |member: &str| {
-        authored(
-            "mapping.own-work",
-            &field,
-            &format!("the request sets {member}, which ownWork fills in"),
-            &format!("Remove {member} from the request."),
-        )
-    };
-    if request.get("work").is_some() {
-        return Err(by_hand("work"));
-    }
+    refuse_work(&request, step)?;
     if request["subject"].get("digest").is_some() {
-        return Err(by_hand("subject.digest"));
+        return Err(by_hand("subject.digest", &field));
     }
     let digest = {
         let asked = [
@@ -206,7 +223,7 @@ mod tests {
             assert!(error.message.contains(member), "{}", error.message);
             assert_eq!(error.field.as_deref(), Some("steps.work-2.input"));
             let contract = &contracts::contract(Operation::SubmitReviewRequest).input;
-            let authored = authored_input(contract).unwrap();
+            let authored = authored_input(contract, true).unwrap();
             let schema = crate::definition::compile_schema(&authored).unwrap();
             assert!(!schema.is_valid(&request), "{member}");
         }
@@ -215,7 +232,7 @@ mod tests {
     #[test]
     fn the_authored_contract_differs_only_in_the_two_members() {
         let sent = &contracts::contract(Operation::SubmitReviewRequest).input;
-        let authored = authored_input(sent).unwrap();
+        let authored = authored_input(sent, true).unwrap();
         let schema = crate::definition::compile_schema(&authored).unwrap();
         assert!(schema.is_valid(&asked()));
         let mut restored = authored.clone();
@@ -224,7 +241,25 @@ mod tests {
         *restored.pointer_mut(&subject).unwrap() = sent.pointer(&subject).unwrap().clone();
         assert_eq!(&restored, sent);
         // A contract from before `work` cannot carry the mark.
-        assert!(authored_input(&authored).is_err());
+        assert!(authored_input(&authored, true).is_err());
+    }
+
+    #[test]
+    fn a_request_without_the_mark_cannot_name_a_piece_of_work_either() {
+        let sent = &contracts::contract(Operation::SubmitReviewRequest).input;
+        let authored = authored_input(sent, false).unwrap();
+        let mut restored = authored.clone();
+        restored["properties"]["work"] = sent["properties"]["work"].clone();
+        assert_eq!(&restored, sent, "nothing else changes");
+        let schema = crate::definition::compile_schema(&authored).unwrap();
+        let mut request = self::sent();
+        assert!(!schema.is_valid(&request));
+        let error = refuse_work(&request, "ask").unwrap_err();
+        assert_eq!(error.code, "mapping.own-work");
+        assert_eq!(error.field.as_deref(), Some("steps.ask.input"));
+        request.as_object_mut().unwrap().remove("work");
+        assert!(schema.is_valid(&request));
+        refuse_work(&request, "ask").unwrap();
     }
 
     #[test]

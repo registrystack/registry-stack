@@ -389,6 +389,91 @@ fn a_question_of_the_owner_cannot_set_what_the_engine_fills_in() {
         .any(|finding| finding.path == "/operations/read-record/ownWork"));
 }
 
+/// The first question of [`asks_twice`] with this mark, built by a function
+/// that adds one member to what the author may write.
+fn asks_with(own_work: bool, member: &str) -> (Value, String) {
+    let mut project = asks_twice();
+    project["operations"]["ask-office"]["ownWork"] = json!(own_work);
+    let digest = json!(format!("sha256:{}", "a".repeat(64)));
+    let steps = &mut project["workflow"]["steps"];
+    if !own_work {
+        for step in ["work-1", "work-2"] {
+            let fields = &mut steps[step]["input"]["fields"];
+            fields["policy"]["value"] =
+                json!({"id": "public-places-answer", "version": "1", "digest": digest});
+            fields["subject"]["fields"]["digest"] = json!({"type": "literal", "value": digest});
+        }
+    }
+    steps["work-1"]["input"] = json!({"type": "transform", "transform": "combine",
+        "inputs": {"arg0": {"type": "input", "path": "/applicationId"}}});
+    let (policy, subject) = if own_work {
+        (String::new(), String::new())
+    } else {
+        let digest = digest.as_str().unwrap();
+        (
+            format!(r#", version: "1", digest: "{digest}""#),
+            format!(r#", digest: "{digest}""#),
+        )
+    };
+    let source = format!(
+        r##"fn combine(__named) {{ let id = __named.arg0; #{{
+            policy: #{{ id: "public-places-answer"{policy} }},
+            subject: #{{ source: "events", type: "event", id: id, version: "3"{subject} }},
+            requesterReference: id, title: "Is the place free on this day?",
+            context: #{{ mode: "submitted", snapshot: #{{}} }}{member} }} }}"##
+    );
+    (project, source)
+}
+
+#[test]
+fn a_function_that_names_a_piece_of_work_is_refused_and_not_corrected() {
+    let input = json!({
+        "applicationId": "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d",
+        "sendAfter": "2026-12-23T00:00:00Z",
+        "route": "send",
+        "count": 1
+    });
+    for own_work in [true, false] {
+        let (project, source) = asks_with(own_work, "");
+        let request = load(&project, &source)
+            .unwrap()
+            .evaluate("work-1", &input, &BTreeMap::new())
+            .unwrap();
+        assert_eq!(request.get("work").is_some(), own_work);
+        // Even the name of the very same step is not the author's to give.
+        for step in ["work-1", "work-2"] {
+            let work =
+                format!(r##", work: #{{ procedure: "checked", step: "{step}", round: 1 }}"##);
+            let (project, source) = asks_with(own_work, &work);
+            let error = load(&project, &source)
+                .and_then(|definition| definition.evaluate("work-1", &input, &BTreeMap::new()))
+                .unwrap_err();
+            assert_eq!(
+                error.code, "mapping.own-work",
+                "ownWork: {own_work}, {step}"
+            );
+            assert_eq!(error.field.as_deref(), Some("steps.work-1.input"));
+        }
+    }
+}
+
+#[test]
+fn a_request_without_the_mark_cannot_name_a_piece_of_work() {
+    let (mut project, source) = asks_with(false, "");
+    load(&project, &source).unwrap();
+    project["workflow"]["steps"]["work-2"]["input"]["fields"]["work"] = json!({
+        "type": "literal", "value": {"procedure": "checked", "step": "work-1", "round": 1}
+    });
+    let error = load(&project, &source).err().unwrap();
+    assert!(
+        error.diagnostics.iter().any(
+            |finding| finding.path.contains("/steps/work-2/") && finding.path.ends_with("work")
+        ),
+        "{:#?}",
+        error.diagnostics
+    );
+}
+
 #[test]
 fn open_members_accept_any_path_beneath_them() {
     let mut project = project();

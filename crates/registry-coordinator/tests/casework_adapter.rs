@@ -413,23 +413,34 @@ async fn a_refused_question_of_the_owner_names_what_a_person_has_to_put_right() 
             "casework-too-old",
             None,
         ),
-        // Only exactly this member and reason say that Casework is too old.
+        // Only exactly this member and reason say that Casework is too old. Any
+        // other member it cannot read means that the versions differ, for every
+        // request. The case waits for an upgrade and never ends for it.
         (
             refused_for(unprocessable(), "$.work", "text-invalid"),
-            "product-refused",
-            None,
+            "casework-contract-differs",
+            Some("casework-contract-differs"),
         ),
         (
             refused_at(unprocessable(), "$.work.round"),
-            "product-refused",
+            "casework-contract-differs",
             None,
         ),
         (
-            refused_at(unprocessable(), "$.title"),
-            "product-refused",
-            None,
+            refused_at(unprocessable(), "$.policy"),
+            "casework-contract-differs",
+            Some("casework-contract-differs"),
         ),
-        (unprocessable(), "product-refused", None),
+        (
+            refused_at(unprocessable(), "$.context.reference"),
+            "casework-contract-differs",
+            Some("casework-contract-differs"),
+        ),
+        (
+            unprocessable(),
+            "casework-contract-differs",
+            Some("casework-contract-differs"),
+        ),
         (
             refused_at(invalid(), "$.resultConstraints.result"),
             "office-policy-changed",
@@ -445,7 +456,7 @@ async fn a_refused_question_of_the_owner_names_what_a_person_has_to_put_right() 
     for (answer, own, other) in cases {
         for (request, expected) in [
             (own_question(), Some(own)),
-            // A request without `work` keeps its outcome.
+            // A request without `work` keeps its outcome, except for a 422.
             (submit("review-key"), other),
         ] {
             let Some(expected) = expected else { continue };
@@ -512,6 +523,25 @@ async fn only_an_unclear_reply_to_a_withdrawal_may_be_sent_again() {
         let outcome = fixture.adapters.call(&cancel("cancel-key")).await;
         assert_eq!(describe(&outcome), expected);
     }
+}
+
+#[tokio::test]
+async fn a_cancellation_that_casework_cannot_read_waits_for_an_upgrade() {
+    let fixture = fixture().await;
+    let answer = problem(
+        422,
+        "request.unprocessable",
+        "Request could not be processed",
+        "The request body does not match the Casework contract.",
+    );
+    Mock::given(method("POST"))
+        .and(path(format!("/v1/review-requests/{REQUEST}/cancel")))
+        .respond_with(refused_at(answer, "$.reason"))
+        .expect(1)
+        .mount(&fixture.casework)
+        .await;
+    let outcome = fixture.adapters.call(&cancel("cancel-key")).await;
+    assert_eq!(describe(&outcome), "refused casework-contract-differs");
 }
 
 #[tokio::test]

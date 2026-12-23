@@ -18,7 +18,9 @@ use serde_json::Value;
 
 use crate::{
     adapters::{refused, retryable, token_failure, valid_key},
-    own_work::{CASEWORK_TOO_OLD, OFFICE_POLICY_CHANGED, QUESTION_CHANGED},
+    own_work::{
+        CASEWORK_CONTRACT_DIFFERS, CASEWORK_TOO_OLD, OFFICE_POLICY_CHANGED, QUESTION_CHANGED,
+    },
     protocol::{CallOutcome, CallRequest, CompletionObservation, Operation},
 };
 
@@ -325,6 +327,13 @@ fn failure(error: CaseworkClientError) -> CallOutcome {
             code: CaseworkProblemCode::IdempotencyExpired,
             ..
         } => CallOutcome::ReceiptExpired,
+        // What Coordinator sends fits its own copy of the contract. A Casework
+        // that cannot read it is another version, and an upgrade puts that
+        // right, so the case waits and never ends for it.
+        CaseworkClientError::Problem {
+            code: CaseworkProblemCode::RequestUnprocessable,
+            ..
+        } => refused(CASEWORK_CONTRACT_DIFFERS),
         error if error.is_outcome_unknown() => CallOutcome::Uncertain {
             code: "transport-uncertain".into(),
         },

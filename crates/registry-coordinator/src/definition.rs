@@ -1878,6 +1878,9 @@ impl Definition {
             Step::Call { call, .. } if self.workflow.operation(call).own_work => {
                 return crate::own_work::complete(value, &self.workflow.id, name);
             }
+            Step::Call { call, .. } if call.operation == Operation::SubmitReviewRequest => {
+                crate::own_work::refuse_work(&value, name)?;
+            }
             _ => {}
         }
         Ok(value)
@@ -2891,12 +2894,12 @@ impl Workflow {
         &self.operations[&call.alias]
     }
 
-    /// The input an author writes for this call. For a question of the
-    /// procedure's owner it leaves out what the engine fills in.
+    /// The input an author writes for this call. For a review request it leaves
+    /// out what only the engine fills in.
     pub(crate) fn authored_input(&self, call: &Call) -> Result<Cow<'_, Value>> {
         let operation = self.operation(call);
-        if operation.own_work {
-            crate::own_work::authored_input(&operation.input).map(Cow::Owned)
+        if operation.uses == Operation::SubmitReviewRequest {
+            crate::own_work::authored_input(&operation.input, operation.own_work).map(Cow::Owned)
         } else {
             Ok(Cow::Borrowed(&operation.input))
         }

@@ -2499,15 +2499,15 @@ fn schema_error(field: String, message: &str) -> CoordinatorError {
         .suggest("Use one declared whole-schema reference, or write one valid inline JSON Schema without reference markers.")
 }
 
-/// The Operations as Transforms see them. A Transform that builds a question
-/// of the owner declares what the author writes, not what the engine sends.
+/// The Operations as Transforms see them. A Transform that builds a review
+/// request declares what the author writes, not what the engine sends.
 fn authored_operations(
     operations: &BTreeMap<String, ResolvedOperation>,
 ) -> Result<BTreeMap<String, ResolvedOperation>> {
     let mut authored = operations.clone();
     for (id, operation) in &mut authored {
-        if operation.own_work {
-            operation.input = crate::own_work::authored_input(&operation.input)
+        if operation.uses == Operation::SubmitReviewRequest {
+            operation.input = crate::own_work::authored_input(&operation.input, operation.own_work)
                 .map_err(|error| error.at("workflow.yaml", format!("/operations/{id}/ownWork")))?;
         }
     }
