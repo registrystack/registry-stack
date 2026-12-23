@@ -34,6 +34,8 @@ use served_harness::{Served, StderrLog, AUDIENCE, ISSUER, PASSWORD, USERNAME};
 /// Exactly 32 bytes, the cursor key length.
 const CURSOR_KEY: &str = "synthetic-cursor-key-0123456789!";
 const RUNTIME_PASSWORD: &str = "synthetic-runtime-password";
+/// Beside a payments configuration: the certificate the served process trusts.
+const TRUSTED_CERTIFICATE: &str = "trusted-certificate.pem";
 
 async fn connect(database: &str) -> tokio_postgres::Client {
     let (client, connection) = tokio_postgres::connect(database, tokio_postgres::NoTls)
@@ -217,6 +219,10 @@ cursorKeyRef: secret:env/TEST_CURSOR_KEY
                 .arg(payments);
             for pack in packs {
                 command.arg("--payment-provider-pack").arg(pack);
+            }
+            let authority = payments.with_file_name(TRUSTED_CERTIFICATE);
+            if authority.exists() {
+                command.env("SSL_CERT_FILE", authority);
             }
         }
         let mut child = command
@@ -2369,14 +2375,84 @@ fn bill_record(
         "paid" => "3",
         _ => panic!("unexpected fixture bill state"),
     };
-    ([
-        BILL_TRACE,
-        ("etag", "\"breg-record\""),
-        ("link", "<https://id.registrystack.org/profiles/registry-record/v1>; rel=\"profile\", </v1/schemas/service-fee-bill>; rel=\"describedby\""),
-    ], axum::Json(json!({
-        "meta": {"registryId": "registry", "datasetId": "fees", "recordTypeId": "service-fee-bill"},
-        "data": {"recordId": id, "revisionId": revision, "domainData": data}
-    })))
+    registry_record("service-fee-bill", id, revision, json!(data))
+}
+
+fn registry_record(
+    record_type: &str,
+    id: uuid::Uuid,
+    revision: &str,
+    data: serde_json::Value,
+) -> axum::response::Response {
+    use axum::response::IntoResponse as _;
+    use serde_json::json;
+
+    let link = format!("<https://id.registrystack.org/profiles/registry-record/v1>; rel=\"profile\", </v1/schemas/{record_type}>; rel=\"describedby\"");
+    (
+        [
+            BILL_TRACE,
+            ("etag", "\"breg-record\""),
+            ("link", link.as_str()),
+        ],
+        axum::Json(json!({
+            "meta": {"registryId": "registry", "datasetId": "fees", "recordTypeId": record_type},
+            "data": {"recordId": id, "revisionId": revision, "domainData": data}
+        })),
+    )
+        .into_response()
+}
+
+/// A loopback HTTPS listener. Its certificate is written to `certificate`,
+/// so that only a process that trusts that file completes the handshake.
+struct TlsListener {
+    listener: tokio::net::TcpListener,
+    acceptor: tokio_rustls::TlsAcceptor,
+}
+
+impl TlsListener {
+    async fn bind(certificate: &Path) -> Self {
+        use base64::Engine as _;
+        use tokio_rustls::rustls::{pki_types::PrivatePkcs8KeyDer, ServerConfig};
+
+        let rcgen::CertifiedKey { cert, signing_key } =
+            rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned()]).unwrap();
+        std::fs::write(
+            certificate,
+            format!(
+                "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
+                base64::engine::general_purpose::STANDARD.encode(cert.der())
+            ),
+        )
+        .unwrap();
+        let config = ServerConfig::builder_with_provider(registry_platform_crypto::tls::provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![cert.der().clone()],
+                PrivatePkcs8KeyDer::from(signing_key.serialize_der()).into(),
+            )
+            .unwrap();
+        Self {
+            listener: tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(),
+            acceptor: std::sync::Arc::new(config).into(),
+        }
+    }
+}
+
+impl axum::serve::Listener for TlsListener {
+    type Io = tokio_rustls::server::TlsStream<tokio::net::TcpStream>;
+    type Addr = std::net::SocketAddr;
+
+    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        let (stream, address) = self.listener.accept().await.unwrap();
+        let stream = self.acceptor.accept(stream).await;
+        (stream.expect("the client trusts the register"), address)
+    }
+
+    fn local_addr(&self) -> std::io::Result<Self::Addr> {
+        self.listener.local_addr()
+    }
 }
 
 async fn payment_events(database: &str) -> Vec<tokio_postgres::Row> {
@@ -2916,9 +2992,12 @@ async fn signed_confirmation_request(
 
 #[tokio::test]
 async fn served_disbursement_submit_records_verified_context_and_trace() {
+    use axum::extract::{Path, RawQuery};
     use registry_payment_protocol::{DisbursementAccepted, PaymentProblem, PaymentProblemCode};
     use registry_platform_config::Posture;
+    use serde_json::json;
     use served_harness::upstream::Response;
+    use std::sync::{Arc, Mutex};
 
     let database = served_harness::schema_url().await;
     let directory = private_scratch().unwrap();
@@ -2926,11 +3005,12 @@ async fn served_disbursement_submit_records_verified_context_and_trace() {
     let (payments, packs) = payments_fixture(directory.path(), true);
     let provider = UpstreamDouble::start();
     let upstream = UpstreamDouble::start();
+    let register = TlsListener::bind(&payments.with_file_name(TRUSTED_CERTIFICATE)).await;
     let yaml = disbursement_only_config(&payments)
         .replace("https://disbursements.example.test/", &provider.url("/"))
         .replace(
             "https://breg.example.test/",
-            &upstream.url("/").replacen("http:", "https:", 1),
+            &format!("https://{}/", register.listener.local_addr().unwrap()),
         );
     std::fs::write(&payments, &yaml).unwrap();
     let packs: Vec<_> = packs.iter().map(std::path::PathBuf::as_path).collect();
@@ -2950,6 +3030,25 @@ async fn served_disbursement_submit_records_verified_context_and_trace() {
     let (_, bound, request) = seed_bound_disbursement(&database, &yaml, posture, key).await;
     let token = disbursement_token(&serving);
 
+    // The register shows the instruction as bound to the seeded attempt.
+    let mut data = serde_json::to_value(&bound.instruction).unwrap();
+    data.as_object_mut().unwrap().remove("recordId");
+    data["disbursementState"] = json!("attempt-bound");
+    data["payoutAttemptId"] = json!(bound.id);
+    data["providerBindingRevision"] = json!(bound.binding_revision);
+    let register_reads = Arc::new(Mutex::new(Vec::new()));
+    let reads = register_reads.clone();
+    let records = axum::Router::new().route(
+        "/v1/records/disbursement-instructions/{id}",
+        axum::routing::get(
+            move |Path(id): Path<uuid::Uuid>, RawQuery(query): RawQuery| async move {
+                reads.lock().unwrap().push((id, query));
+                registry_record("disbursement-instruction", id, "2", data)
+            },
+        ),
+    );
+    let register = tokio::spawn(async move { axum::serve(register, records).await.unwrap() });
+
     // A bound attempt has no provider result to report.
     let (response, context, trace) =
         signed_confirmation_request(serving.port, &signer, &token, &bound, 409).await;
@@ -2957,6 +3056,7 @@ async fn served_disbursement_submit_records_verified_context_and_trace() {
     assert!(problem == PaymentProblem::from(PaymentProblemCode::RecoveryHeld));
     assert_eq!(provider.request_count(), 0);
     assert_eq!(upstream.request_count(), 0);
+    assert!(register_reads.lock().unwrap().is_empty());
     let access = payment_events(&database).await;
     assert_eq!(access.len(), 1);
     assert_payment_event(
@@ -2985,6 +3085,14 @@ async fn served_disbursement_submit_records_verified_context_and_trace() {
     let id = accepted.disbursement_id;
     assert!(id == bound.id, "wrong disbursement attempt");
 
+    assert_eq!(
+        *register_reads.lock().unwrap(),
+        [(
+            bound.instruction.record_id,
+            Some("accessProfile=g2p-adapter-read".to_owned())
+        )],
+        "one read of the instruction before the submission"
+    );
     let calls = provider.requests();
     assert_eq!(calls.len(), 1, "one provider submission");
     assert_eq!(calls[0].method, "POST");
@@ -3012,6 +3120,7 @@ async fn served_disbursement_submit_records_verified_context_and_trace() {
     {
         assert_payment_event(row, id, kind, posture, Some(&context), Some(&trace));
     }
+    register.abort();
 }
 
 async fn seed_bound_disbursement(

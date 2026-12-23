@@ -924,16 +924,31 @@ impl G2pService {
                 .ok_or(G2pError::Unavailable)?
                 .ensure_available(&attempt.binding.provider_pack)
                 .map_err(mapping_read_error)?;
-            Some(
-                self.provider
-                    .preflight_submit(
-                        &attempt.binding.provider,
-                        &attempt.provider_intent,
-                        &attempt.prepared_submit,
-                    )
-                    .await
-                    .map_err(provider_read_error)?,
-            )
+            let send = self
+                .provider
+                .preflight_submit(
+                    &attempt.binding.provider,
+                    &attempt.provider_intent,
+                    &attempt.prepared_submit,
+                )
+                .await
+                .map_err(provider_read_error)?;
+            // The register is the authority on the instruction. It must show it
+            // as bound to this attempt and unpaid right before the first send.
+            let view = self
+                .registry
+                .read_instruction(&attempt.binding.registry, attempt.instruction.record_id)
+                .await?;
+            if !view.awaits_first_send(&attempt) {
+                // A confirmed instruction is held for reconciliation.
+                // Coordinator holds this answer as uncertain.
+                return Err(if view.state == G2pInstructionState::ProviderConfirmed {
+                    G2pError::RecoveryHeld
+                } else {
+                    G2pError::Conflict
+                });
+            }
+            Some(send)
         } else {
             None
         };
