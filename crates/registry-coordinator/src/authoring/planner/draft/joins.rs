@@ -724,14 +724,17 @@ impl<'a> Routes<'a> {
 
     // A chosen source has to lie on every route, even while it supplies nothing.
     fn unvisited(&self, to: &str, visit: &str, passed: &BTreeMap<&str, &str>) -> bool {
-        let output = self
-            .choices
-            .placements
-            .iter()
+        let mut placed = self.choices.placements.iter();
+        let work = placed
             .find(|p| p.id == visit)
-            .and_then(|p| self.offers[&p.offer].work.supplies());
+            .map(|p| self.offers[&p.offer].work);
+        // Several results of an owner's question supply the same, so there the
+        // facts themselves say what a route lacks.
         self.before[to].contains(visit)
-            && output.is_some_and(|output| passed.get(visit) != Some(&output.on_exit))
+            && work.filter(|work| work.own.is_none()).is_some_and(|work| {
+                let supplied = |exit: &&str| work.supplies().iter().any(|o| o.on(exit));
+                !work.supplies().is_empty() && !passed.get(visit).is_some_and(supplied)
+            })
     }
 }
 

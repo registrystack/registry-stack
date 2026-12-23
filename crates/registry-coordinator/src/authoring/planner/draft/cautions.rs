@@ -2,7 +2,7 @@
 //! Routes that the planner allows although they are easy to choose by mistake.
 //! Each finding is a warning. The author may have a good reason.
 use super::{
-    super::question::{Purpose, CLOSED_EXIT},
+    super::question::{Purpose, CLOSED_EXIT, COULD_NOT_DO},
     corrections::{asked, between},
     joins::ReadTarget,
     located::{self, named, offered, result_of},
@@ -355,6 +355,43 @@ fn meanings(
     found
 }
 
+/// A check that an office could not do decided nothing. It must not grant or
+/// refuse by accident, so the owner is asked, even about a confirmed meaning.
+fn not_checked(
+    ending: &Ending,
+    arrivals: &[Arrival],
+    choices: &Choices,
+    offers: &Offers,
+    offices: &BTreeMap<LocalId, Office>,
+    records: &Records,
+) -> Vec<Diagnostic> {
+    let Some(meaning @ (Meaning::Granted | Meaning::Refused)) = ending.meaning else {
+        return Vec::new();
+    };
+    let unable = |way: &Way| {
+        let asked = choices.placements.iter().find(|p| p.id == way.from)?;
+        let own = asked.ask.is_some() && way.exit == COULD_NOT_DO;
+        own.then_some(asked.office.as_ref()?.clone())
+    };
+    let mut found = Vec::new();
+    for arrival in arrivals {
+        let ways = ways(arrival.from, arrival.exit, choices, offers, records);
+        for id in ways.iter().filter_map(unable).collect::<BTreeSet<_>>() {
+            let office = offices.get(&id).map_or(id.as_str(), |o| o.label.as_str());
+            found.push(warning(
+                "procedure.ending.not-checked",
+                &arrival.path,
+                format!(
+                    "If {office} cannot do this check, the case ends as {}. Is that intended?",
+                    meaning.as_str()
+                ),
+                "Give this result an ending of its own, or a next step that settles the question. Keep it if it is intended.",
+            ));
+        }
+    }
+    found
+}
+
 fn warning(code: &str, path: &str, message: String, action: &str) -> Diagnostic {
     let mut warning = Diagnostic::warning(code, path, message, action);
     warning.source = Some(Source {
@@ -389,7 +426,12 @@ pub(super) fn long_case(choices: &Choices) -> Option<Diagnostic> {
 
 /// A wait that ran out must not look like an answer, and somebody has to look
 /// into it. The words of an ending are the author's own and are not judged.
-pub(super) fn check(choices: &Choices, offers: &Offers, records: &Records) -> Vec<Diagnostic> {
+pub(super) fn check(
+    choices: &Choices,
+    offers: &Offers,
+    offices: &BTreeMap<LocalId, Office>,
+    records: &Records,
+) -> Vec<Diagnostic> {
     let mut found = Vec::new();
     for (index, ending) in choices.endings.iter().enumerate() {
         let id = &ending.id;
@@ -427,6 +469,9 @@ pub(super) fn check(choices: &Choices, offers: &Offers, records: &Records) -> Ve
                 ));
             }
         }
+        found.extend(not_checked(
+            ending, &arrivals, choices, offers, offices, records,
+        ));
         let shared = !answers.is_empty();
         found.extend(meanings(
             (index, ending),

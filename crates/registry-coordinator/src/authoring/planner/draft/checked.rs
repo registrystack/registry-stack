@@ -32,8 +32,13 @@ pub(in crate::authoring) struct Authoring {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct Selection {
-    /// Local service alias and installed activity identifier, separated by a dot.
-    offer: String,
+    /// Local service alias and installed activity identifier, separated by a
+    /// dot. Exactly one of offer and ask is present.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    offer: Option<String>,
+    /// A question that the owner wrote for an office.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ask: Option<super::OwnQuestion>,
     /// The installed activity and step used for the initial local copy.
     #[serde(rename = "copiedFrom", skip_serializing_if = "Option::is_none")]
     copied_from: Option<super::Origin>,
@@ -138,7 +143,8 @@ pub(super) fn references(
         placements.insert(
             &placement.id,
             Selection {
-                offer: placement.offer.clone(),
+                offer: placement.ask.is_none().then(|| placement.offer.clone()),
+                ask: placement.ask.clone(),
                 copied_from: placement.copied_from.clone(),
                 provider: placement.provider.clone(),
                 office: placement.office.clone(),
@@ -148,6 +154,16 @@ pub(super) fn references(
         );
         for id in std::iter::once(&placement.offer).chain(&placement.provider) {
             let offer = &offers[id];
+            if offer.work.own.is_some() {
+                // The question depends on the services whose facts it shows.
+                for (pack, _) in offer.facts() {
+                    if let Some((alias, service)) = installation.services.get_key_value(pack) {
+                        let pin = service.release.as_ref().ok_or_else(changed)?;
+                        releases.insert(alias.as_str(), pin);
+                    }
+                }
+                continue;
+            }
             releases.insert(
                 offer.alias.as_str(),
                 offer.service.release.as_ref().ok_or_else(changed)?,
@@ -170,16 +186,26 @@ pub(super) fn references(
         .chain(asked)
         .map(|office| {
             let list = &installation.work_lists[office];
+            let mut sent = choices
+                .placements
+                .iter()
+                .filter(|p| p.office.as_ref() == Some(office));
+            let mut entry = json!({"label":list.label});
+            // An owner's question follows everything that the office may be
+            // asked and shown. Other procedures do not depend on it.
+            if sent.clone().any(|p| p.ask.is_some()) {
+                entry["connection"] = json!(list.connection);
+                entry["facts"] = json!(list.facts);
+                entry["questions"] = json!(list.questions);
+            }
             // A local address is only part of the checked procedure if the
             // author actually chose to remind this office.
-            let entry =
-                if choices.placements.iter().any(|p| {
-                    p.reminder_after_seconds.is_some() && p.office.as_ref() == Some(office)
-                }) {
-                    json!(list)
-                } else {
-                    json!({"label":list.label})
-                };
+            if let (true, Some(notice)) = (
+                sent.any(|p| p.reminder_after_seconds.is_some()),
+                &list.reminder,
+            ) {
+                entry["reminder"] = json!(notice);
+            }
             (office, entry)
         })
         .collect::<BTreeMap<_, _>>();
@@ -338,7 +364,10 @@ pub(super) fn open(
     };
     let mut choices =
         recover(&source.to_json_value()["workflow"], &bpmn, &origin).map_err(unfit)?;
-    super::diagram::name(&mut choices, &bpmn, offers).map_err(unfit)?;
+    super::diagram::name(&mut choices, &bpmn).map_err(unfit)?;
+    let asked = super::own::services(&mut choices, installation, starts, offers).map_err(unfit)?;
+    let offers = &super::own::with(installation, offers, &asked);
+    super::diagram::settle(&mut choices, offers);
     *titles = Titles::of(&choices, offers, installation);
     let preview = calculate(
         &choices,

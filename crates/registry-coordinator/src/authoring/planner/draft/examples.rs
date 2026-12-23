@@ -8,7 +8,7 @@ mod disposed;
 mod recorded;
 mod restore;
 use super::super::super::procedure::Timeout;
-use super::super::question::{Purpose, CHANGES_REQUESTED_EXIT};
+use super::super::question::{Purpose, CHANGES_REQUESTED_EXIT, COULD_NOT_DO, REASON_FIELD};
 use super::super::record_read::{RECORD_ID, REQUESTED};
 use super::super::{AuthoredMapping, Member};
 use super::{
@@ -708,13 +708,17 @@ pub(super) fn guide(choices: &Choices, starts: &Starts, offers: &Offers) -> Resu
         let installed = &offers[id];
         let echo = installed.ask().is_none() && installed.chooses() && installed.correlates();
         let mut activity = json!({"id":id,"echo":echo});
-        if let Some(output) = installed.work.supplies() {
+        if let Some(own) = &installed.work.own {
+            // The answer is the predicted result itself.
+            activity["reason"] = json!({"field":REASON_FIELD,"required":[COULD_NOT_DO],
+                "optional":own.answers().collect::<Vec<_>>()});
+        } else if let Some(output) = installed.work.supplies().first() {
             let role = installed.service.role(output.produces)?;
             let Some(names) = fields(role) else {
                 return Ok(None);
             };
             activity["output"] =
-                json!({"exit":output.on_exit,"about":about(role, &names),"fields":names});
+                json!({"exit":output.on_exits[0],"about":about(role, &names),"fields":names});
             // A publisher's sample spares the owner a technical value.
             for name in names {
                 let sample = &role["properties"][name]["examples"][0];
@@ -846,13 +850,15 @@ impl Prediction {
             ));
         }
         for (member, values, most) in [
-            ("/query", Some(self.query()?), 16),
+            ("/query", Some(self.query()?), 63),
             ("/echo", self.echo.as_ref(), 16),
             ("/output", self.output.as_ref(), 64),
             ("/observations", self.observations.as_ref(), 8),
         ] {
             let Some(values) = values else { continue };
-            if values.is_empty() && member != "/output" || values.len() > most {
+            // A question can need no fact, and a result can supply none.
+            let allowed = matches!(member, "/query" | "/output");
+            if values.is_empty() && !allowed || values.len() > most {
                 return Err(wrong(
                     member,
                     format!("This holds no field, or more than {most}."),
@@ -1187,14 +1193,52 @@ impl Prediction {
 mod shared;
 pub(super) use shared::check_shared_samples;
 
-/// The field of a supplied role behind a native path, or nothing when the
-/// activity supplies no such field.
-fn supplied_field(choices: &Choices, offers: &Offers, visit: &str, path: &str) -> Option<String> {
-    let placement = choices.placements.iter().find(|p| p.id == visit)?;
-    match offers.get(placement.selected())?.record() {
-        Some(read) => read.field(path).map(str::to_owned),
-        None => path.rsplit('/').next().map(str::to_owned),
+/// The value that an earlier visit supplies at a native path, or nothing when
+/// the request leaves it out.
+fn supplied(
+    choices: &Choices,
+    offers: &Offers,
+    earlier: &[Prediction],
+    visit: &str,
+    path: &str,
+) -> Result<Option<Value>> {
+    let none = || {
+        wrong(
+            "",
+            format!("The request needs information from {visit}, which supplies none earlier in this example."),
+            format!("Predict {visit} before this activity with a result that supplies it, or predict another route."),
+        )
+    };
+    let mut visits = earlier.iter();
+    let read = visits
+        .rfind(|read| read.id.as_str() == visit)
+        .ok_or_else(none)?;
+    let mut placed = choices.placements.iter();
+    let placement = placed.find(|p| p.id == visit).ok_or_else(invalid)?;
+    let installed = offers.get(placement.selected()).ok_or_else(invalid)?;
+    let field = path.rsplit('/').next().unwrap_or_default();
+    if let Some(own) = &installed.work.own {
+        let result = read.result.as_str();
+        if field != REASON_FIELD {
+            // The next office reads the owner's words, never the identifier.
+            return own
+                .words(result)
+                .map(|words| Some(json!(words)))
+                .ok_or_else(none);
+        }
+        if own.words(result).is_none() && result != COULD_NOT_DO {
+            return Err(none());
+        }
+        let reason = read.output.as_ref().and_then(|o| o.get(REASON_FIELD));
+        return Ok(reason.map(|reason| json!(reason)));
     }
+    let output = read.output.as_ref().ok_or_else(none)?;
+    let field = match installed.record() {
+        Some(read) => read.field(path),
+        None => Some(field),
+    };
+    let value = field.and_then(|field| output.get(field));
+    value.map(|value| Some(json!(value))).ok_or_else(invalid)
 }
 
 /// The outcome of a request whose reply never arrived.
@@ -1376,8 +1420,9 @@ impl Example {
         bindings: &Value,
     ) -> Result<Value> {
         let input = &bindings[self.reads[index].id.as_str()]["input"];
-        let supplied = |visit: &str, path: &str| supplied_field(choices, offers, visit, path);
-        asked::request(input, &self.start, &self.reads[..index], &supplied)
+        let earlier = &self.reads[..index];
+        let supplied = |visit: &str, path: &str| supplied(choices, offers, earlier, visit, path);
+        asked::request(input, &self.start, &supplied)
     }
 
     /// The values that the procedure sends at this step, named as in `query`.
@@ -1395,8 +1440,8 @@ impl Example {
             return called::expected_reference(choices, offers, bindings, id, replies);
         }
         let sent = self.sent(index, choices, offers, bindings)?;
-        if installed.ask().is_some() {
-            asked::shown(&sent)
+        if let Some(ask) = installed.ask() {
+            asked::shown(&sent, &ask)
         } else if installed.disposition().is_some() {
             restore::values(&sent["input"])
         } else if installed.record().is_some() {

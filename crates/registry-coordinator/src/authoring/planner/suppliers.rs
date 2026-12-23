@@ -138,11 +138,7 @@ impl<'a> Facts<'a> {
         exit: &str,
         complete: bool,
     ) -> Self {
-        let derived = complete
-            && offer
-                .work
-                .supplies()
-                .is_some_and(|output| output.on_exit == exit);
+        let derived = complete && offer.work.supplies().iter().any(|output| output.on(exit));
         let mut branch = if derived { selected } else { self }.clone();
         branch.follow(offer, visit, exit, complete);
         branch
@@ -155,11 +151,10 @@ impl<'a> Facts<'a> {
         exit: &str,
         complete: bool,
     ) {
-        let Some(output) = offer.work.supplies() else {
+        let outputs = offer.work.supplies();
+        if outputs.is_empty() {
             return;
-        };
-        let alias = offer.alias.as_str();
-        let role = (alias, output.produces.as_str());
+        }
         // A new observation may itself depend on evidence it replaces.
         // Capture the entire lineage before removing the earlier facts.
         let mut depends_on = BTreeSet::new();
@@ -172,21 +167,32 @@ impl<'a> Facts<'a> {
                 }
             }
         }
-        // Refreshing a subject invalidates decisions based on the prior
-        // observation, including evidence derived several reads later.
-        self.available.retain(|_, sources| {
-            sources.retain(|s| !s.depends_on.contains(&role));
-            !sources.is_empty()
-        });
-        if !complete || exit != output.on_exit {
-            self.available.remove(&role);
-            return;
+        let depends_on = Rc::new(depends_on);
+        for output in outputs {
+            let role = (offer.alias.as_str(), output.produces.as_str());
+            // Refreshing a subject invalidates decisions based on the prior
+            // observation, including evidence derived several reads later.
+            // Two questions to one office observe different things, so
+            // neither answer replaces the other.
+            let refreshes = offer.work.own.is_none();
+            if refreshes {
+                self.available.retain(|_, sources| {
+                    sources.retain(|s| !s.depends_on.contains(&role));
+                    !sources.is_empty()
+                });
+            }
+            if !complete || !output.on(exit) {
+                if refreshes {
+                    self.available.remove(&role);
+                }
+                continue;
+            }
+            self.available.entry(role).or_default().push(Supplier {
+                visit,
+                depends_on: Rc::clone(&depends_on),
+                contested: false,
+                settled: false,
+            });
         }
-        self.available.entry(role).or_default().push(Supplier {
-            visit,
-            depends_on: Rc::new(depends_on),
-            contested: false,
-            settled: false,
-        });
     }
 }

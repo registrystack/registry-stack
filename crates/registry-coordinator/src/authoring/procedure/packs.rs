@@ -7,7 +7,9 @@ use crate::{CoordinatorError, Result};
 pub(crate) use installed::lock;
 #[cfg(feature = "schema")]
 pub use installed::{dependencies_schema, pack_schema};
-pub(in crate::authoring) use installed::{installed_services, Installation, Office, ReleasePin};
+pub(in crate::authoring) use installed::{
+    installed_services, Installation, Office, Part, Questions, ReleasePin, INSTRUCTIONS,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},

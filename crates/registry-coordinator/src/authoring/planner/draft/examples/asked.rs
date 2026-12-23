@@ -9,7 +9,9 @@ use super::{
 use crate::{
     authoring::planner::draft::located::listed,
     authoring::planner::{
-        question::{Ask, Purpose, CLOSED_EXIT},
+        question::{
+            Ask, Own, Purpose, CLOSED_EXIT, COULD_NOT_DO, DONE, REASON_FIELD, RESULT_FIELD,
+        },
         InstalledOffer,
     },
     scenarios::ReminderStatus,
@@ -22,56 +24,61 @@ use serde_json::{json, Value};
 
 /// Evaluate the saved request with the sample start and earlier answers.
 /// Its mapping holds only literals and references, never a calculation.
+/// `supplied` gives the value at a path of an earlier visit.
 pub(super) fn request(
     input: &Value,
     start: &Values,
-    earlier: &[Prediction],
-    supplied: &dyn Fn(&str, &str) -> Option<String>,
+    supplied: &dyn Fn(&str, &str) -> Result<Option<Value>>,
 ) -> Result<Value> {
-    let text = |field: Option<String>, values: &Values| {
-        field
-            .and_then(|field| values.get(&field))
-            .map(|value| json!(value))
-            .ok_or_else(invalid)
-    };
+    member(input, start, supplied)?.ok_or_else(invalid)
+}
+
+/// One member of the request, or nothing when the request leaves it out.
+fn member(
+    input: &Value,
+    start: &Values,
+    supplied: &dyn Fn(&str, &str) -> Result<Option<Value>>,
+) -> Result<Option<Value>> {
     match input["type"].as_str() {
         Some("fields") => {
             let fields = input["fields"].as_object().ok_or_else(invalid)?;
             let mut object = json!({});
-            for (key, member) in fields {
-                object[key] = request(member, start, earlier, supplied)?;
+            for (key, input) in fields {
+                if let Some(value) = member(input, start, supplied)? {
+                    object[key] = value;
+                }
             }
-            Ok(object)
+            Ok(Some(object))
         }
-        Some("literal") => Ok(input["value"].clone()),
+        Some("literal") => Ok(Some(input["value"].clone())),
         Some("input") => {
             let path = input["path"].as_str().ok_or_else(invalid)?;
-            text(path.strip_prefix('/').map(str::to_owned), start)
+            let value = path.strip_prefix('/').and_then(|field| start.get(field));
+            value.map(|value| Some(json!(value))).ok_or_else(invalid)
         }
         Some("step") => {
             let step = input["step"].as_str().ok_or_else(invalid)?;
             let visit = step.strip_prefix("wait-").unwrap_or(step);
-            let output = earlier
-                .iter()
-                .rfind(|read| read.id.as_str() == visit)
-                .and_then(|read| read.output.as_ref())
-                .ok_or_else(|| {
-                    wrong(
-                        "",
-                        format!("The request needs information from {visit}, which supplies none earlier in this example."),
-                        format!("Predict {visit} before this activity with a result that supplies it, or predict another route."),
-                    )
-                })?;
-            let path = input["path"].as_str().ok_or_else(invalid)?;
-            text(supplied(visit, path), output)
+            supplied(visit, input["path"].as_str().ok_or_else(invalid)?)
         }
         _ => Err(invalid()),
     }
 }
 
-/// The displayed fields of one evaluated request.
-pub(super) fn shown(request: &Value) -> Result<Values> {
-    super::restore::values(&request["context"]["snapshot"])
+/// The displayed facts of one evaluated request. An owner's instructions are
+/// fixed text, so nobody has to confirm them in each example.
+pub(super) fn shown(request: &Value, ask: &Ask) -> Result<Values> {
+    let mut shown = super::restore::values(&request["context"]["snapshot"])?;
+    if let Some((name, _)) = ask.own.and_then(Own::instructions) {
+        shown.remove(name);
+    }
+    Ok(shown)
+}
+
+/// The policy as an office that uses the general one would return it.
+fn sample_policy(request: &Value) -> Value {
+    let id = &request["policy"]["id"];
+    json!({"id":id,"version":"1","digest":sha256_uri(id.to_string().as_bytes())})
 }
 
 // The sample supplies a Messaging outcome, never a dispatch or a delivery claim.
@@ -133,7 +140,19 @@ impl Prediction {
             .keys()
             .map(|name| name.0.as_str())
             .collect::<Vec<_>>();
-        verify(self.query()?, &names, "/query")?;
+        // A public reason that an earlier office left out is not shown.
+        let query = self.query()?;
+        let given = names.iter().copied();
+        let given = given.filter(|name| {
+            ask.own.is_none_or(|own| !own.optional(name)) || query.contains_key(*name)
+        });
+        verify(query, &given.collect::<Vec<_>>(), "/query")?;
+        if ask.own.is_some() {
+            // The office has to say why it could not answer. With an answer it can.
+            let settled = !matches!(result, PENDING_EXIT | CLOSED_EXIT);
+            let needed = result == COULD_NOT_DO || (settled && self.output.is_some());
+            return self.supplies(needed.then_some(&[REASON_FIELD][..]));
+        }
         let expose = installed.work.expose.as_ref();
         let names = expose
             .filter(|output| output.on_exit == self.result)
@@ -157,7 +176,7 @@ impl Prediction {
     ) -> Result<(Value, Value)> {
         let result = self.result.as_str();
         self.fits(installed, ask)?;
-        let prepared = shown(request)?;
+        let prepared = shown(request, ask)?;
         let query = self.query()?;
         if &prepared != query {
             let what = match ask.purpose {
@@ -180,9 +199,16 @@ impl Prediction {
             .and_then(|n| n.parse::<u64>().ok())
             .ok_or_else(invalid)?;
         let turn = visit.checked_sub(1).ok_or_else(invalid)?;
+        let (subject, policy) = if ask.own.is_some() {
+            // The digest covers what is asked, not the name of the procedure.
+            let sent = crate::own_work::complete(request.clone(), "procedure", &self.id)?;
+            (sent["subject"].clone(), sample_policy(request))
+        } else {
+            (request["subject"].clone(), request["policy"].clone())
+        };
         let accepted = json!({
             "requestId":format!("{turn:08}-0001-4000-8000-{number:012}"),
-            "subject":request["subject"],"policy":request["policy"],
+            "subject":subject,"policy":policy,
             "submissionDigest":sha256_uri(request.to_string().as_bytes())
         });
         let reply = json!({"type":"success","value":accepted});
@@ -210,7 +236,17 @@ impl Prediction {
             (Purpose::Answer, false) => "answered",
             (Purpose::Answer, true) => "cancelled",
         });
-        if !closed {
+        if !closed && ask.own.is_some() {
+            if result == COULD_NOT_DO {
+                value["outcome"] = json!(COULD_NOT_DO);
+            } else {
+                value["outcome"] = json!(DONE);
+                value["result"] = json!({(RESULT_FIELD):result});
+            }
+            if let Some(reason) = self.output.as_ref().and_then(|o| o.get(REASON_FIELD)) {
+                value[REASON_FIELD] = json!(reason);
+            }
+        } else if !closed {
             // An answer is an outcome. A decision's policy names its outcomes
             // freely and nothing reads them, so the status stands in here.
             value["outcome"] = json!(result);
@@ -232,9 +268,8 @@ impl Prediction {
         request: &Value,
         (clock, elapsed): (&Clock, u64),
     ) -> Result<(Self, u64)> {
-        let decides = installed
-            .ask()
-            .is_some_and(|ask| ask.purpose == Purpose::Approval);
+        let ask = installed.ask().ok_or_else(invalid)?;
+        let decides = ask.purpose == Purpose::Approval;
         let wait_id = format!("wait-{id}");
         let wait = &fixture["waits"][&wait_id];
         let reminder = fixture["expect"]["reminders"]
@@ -256,7 +291,12 @@ impl Prediction {
         } else if decides {
             answer["status"].as_str().ok_or_else(invalid)?
         } else if answer["status"] == "answered" {
-            answer["outcome"].as_str().ok_or_else(invalid)?
+            let given = if ask.own.is_some() && answer["outcome"] == DONE {
+                &answer["result"][RESULT_FIELD]
+            } else {
+                &answer["outcome"]
+            };
+            given.as_str().ok_or_else(invalid)?
         } else {
             CLOSED_EXIT
         };
@@ -301,14 +341,19 @@ impl Prediction {
             .expose
             .as_ref()
             .is_some_and(|output| output.on_exit.as_str() == result);
+        let reason = answer[REASON_FIELD].as_str().filter(|_| ask.own.is_some());
+        let output = match reason {
+            Some(text) => Some(Values::from([(REASON_FIELD.to_owned(), text.to_owned())])),
+            None => supplied
+                .then(|| super::restore::values(&answer["result"]))
+                .transpose()?,
+        };
         Ok((
             Self {
                 id,
-                query: Some(shown(request)?),
+                query: Some(shown(request, &ask)?),
                 result: LocalId::new(result).map_err(|_| invalid())?,
-                output: supplied
-                    .then(|| super::restore::values(&answer["result"]))
-                    .transpose()?,
+                output,
                 refusal_code: None,
                 echo: None,
                 pending: None,

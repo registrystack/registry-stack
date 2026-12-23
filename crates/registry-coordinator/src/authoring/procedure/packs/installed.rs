@@ -6,7 +6,8 @@ mod offices;
 use super::{valid_version, BTreeMap, CoordinatorError, Digest, LocalId, Path, Release, Result};
 use crate::authoring::planner::{CoordinatorService, SERVICE_VERSION};
 pub(crate) use lock::lock;
-use offices::{OfficeFact, Questions};
+use offices::OfficeFact;
+pub(in crate::authoring) use offices::{Part, Questions, INSTRUCTIONS};
 use registry_platform_yaml::{
     local_id_collision_diagnostics, AuthoredId, Decoded, Document, ExternalId, Report, Severity,
 };
