@@ -158,9 +158,7 @@ impl Scheduling {
                 .to_string()
                 .as_bytes(),
         );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        drop(listener);
+        let (address, _reservation) = super::reserve_loopback_port();
         let path = root.path().join("scheduling-runtime.yaml");
         let mut destinations = json!({"hooks":{
             "confirmed":{"url":format!("{relay_origin}/v1/events/scheduling-lifecycle/confirmed"),"hmacSha256KeyRef":"secret:file/confirmed-key","maximumAttempts":1},

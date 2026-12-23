@@ -127,8 +127,7 @@ impl Messaging {
             &root.path().join("audit-key"),
             b"synthetic-audit-key-of-at-least-32-bytes",
         );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
+        let (address, _reservation) = super::reserve_loopback_port();
         let path = root.path().join("messaging-runtime.yaml");
         std::fs::write(&path, serde_norway::to_string(&json!({
             "apiVersion":"id.registrystack.org/formats/messaging/runtime/v1alpha1", "kind":"MessagingRuntimeConfig",
@@ -140,7 +139,6 @@ impl Messaging {
                 "jwksSource":{"type":"static", "documentRef":"secret:file/jwks"}, "scopeClaim":"scope", "allowedClients":["case-system"]}}}},
             "audit":{"destination":"file", "path":root.path().join("audit/messaging.ndjson"), "hashKeyRef":"secret:file/audit-key", "retentionDays": 90}
         })).unwrap()).unwrap();
-        drop(listener);
         operator(
             &ctl,
             &[
