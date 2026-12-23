@@ -70,6 +70,11 @@ pub enum StartupError {
     DatabaseConnection(DatabaseConnectionCause),
     #[error("the Registry database is not ready for this package")]
     DatabaseUnready,
+    /// A derived policy role the active package runs requests under is missing
+    /// or was changed. The text names the cause without the role, which
+    /// `bregctl plan` names.
+    #[error("the Registry database is not ready for this package: {0}")]
+    PolicyRole(crate::postgres::PolicyRoleFault),
     /// Schema-test preparation refused a role or catalog prerequisite. The
     /// text is the kernel's fixed, value-free invariant, which names the cause
     /// without any role name, catalog value, or connection detail.
@@ -912,6 +917,7 @@ impl StartupError {
             Self::PackageEnvelopeRefused(_) => "the Registry package was refused",
             Self::DatabaseConnection(cause) => cause.message(),
             Self::DatabaseUnready => "the Registry database is not ready for this package",
+            Self::PolicyRole(fault) => fault.reason(),
             Self::SchemaTestSetupRefused(_) => "the schema-test database setup was refused",
             Self::DatabaseCatalogDrift { .. } => {
                 "the Registry database catalog differs from the runtime package; run `bregctl doctor` to name the objects"
@@ -1583,6 +1589,9 @@ fn schema_preparation_error(error: crate::postgres::PostgresKernelError) -> Star
         crate::postgres::PostgresKernelError::RoleInvariant(invariant)
         | crate::postgres::PostgresKernelError::CatalogInvariant(invariant) => {
             StartupError::SchemaTestSetupRefused(invariant)
+        }
+        crate::postgres::PostgresKernelError::PolicyRole { fault, .. } => {
+            StartupError::SchemaTestSetupRefused(fault.reason())
         }
         _ => StartupError::DatabaseUnready,
     }
@@ -3196,9 +3205,20 @@ async fn verify_opened_startup(
     verify_single_role_activation(&transaction, &expected, migration_role, runtime_role).await?;
     if policy_layout == crate::postgres::PolicyLayout::RoleScoped {
         let required = crate::postgres::required_policy_roles(package.registry(), runtime_role);
-        crate::postgres::verify_policy_roles(&transaction, migration_role, runtime_role, &required)
-            .await
-            .map_err(|_| StartupError::DatabaseUnready)?;
+        crate::postgres::verify_policy_roles(
+            &transaction,
+            migration_role,
+            runtime_role,
+            &required,
+            package.registry().ddl().requires_postgis,
+        )
+        .await
+        .map_err(|error| match error {
+            crate::postgres::PostgresKernelError::PolicyRole { fault, .. } => {
+                StartupError::PolicyRole(fault)
+            }
+            _ => StartupError::DatabaseUnready,
+        })?;
     }
     if let Err(error) = verify_catalog_identity_for_catalog(
         &transaction,
@@ -3394,6 +3414,7 @@ impl DynamicRuntimeReadiness {
                 &self.migration_role,
                 &self.runtime_role,
                 &self.policy_roles,
+                self.requires_postgis,
             )
             .await
             .map_err(|_| StartupError::DatabaseUnready)?;

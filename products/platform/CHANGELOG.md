@@ -5,6 +5,19 @@
 - Added: `registry-platform-predicate`, the shared predicate language: syntax
   tree, strict YAML reader, `$filter` parser, type checker, evaluator and
   `explain` wording.
+- The `provision` report of a product with policy roles, today the Base
+  Registry Engine, has two more fields. `policyRoles` lists the roles the
+  package needs, each with `kind`, `profileId` and `roleName`.
+  `retiredPolicyRoles` lists granted roles it no longer needs, each with
+  `roleName` and `dropSql`. Run `dropSql` in the product database, because it
+  takes back the role's `USAGE` on the PostGIS schema before `DROP ROLE`.
+- `provision` grants an existing policy role to the runtime login when only
+  that grant is missing, as after an interrupted script or a login that was
+  dropped and created again. It still refuses a policy role with another
+  membership, other attributes or a session default, and its messages say how
+  to correct each.
+- `provision` plans `USAGE` on the PostGIS schema for policy roles as its own
+  step, `role.policy-postgis`.
 - A signed-in Session page can set `hashedAssetPrefix`, such as
   `/apply/assets/`, so browsers keep files whose names carry a content hash.
   Under the prefix, a `200` answer that is not HTML gets

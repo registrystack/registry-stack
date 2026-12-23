@@ -270,7 +270,9 @@ async fn rehearse_in_transaction(
     install_compiled_schema(transaction, &predecessor, runtime_role)
         .await
         .map_err(|error| match error {
-            PostgresKernelError::RoleInvariant(_) => MigrationRehearsalError::BaselineRoles,
+            PostgresKernelError::RoleInvariant(_) | PostgresKernelError::PolicyRole { .. } => {
+                MigrationRehearsalError::BaselineRoles
+            }
             _ => MigrationRehearsalError::BaselineNotReproducible,
         })?;
     let predecessor_fingerprint = managed_schema_fingerprint(

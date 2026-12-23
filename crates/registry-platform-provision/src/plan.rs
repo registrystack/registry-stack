@@ -150,6 +150,11 @@ pub enum Probe {
         name: String,
         owner: String,
     },
+    /// Every role of `roles` holds `USAGE` on `schema`.
+    SchemaUsage {
+        schema: String,
+        roles: Vec<String>,
+    },
 }
 
 /// The schema an extension must live in and the role membership the
@@ -160,9 +165,6 @@ pub struct ExtensionSetup {
     /// `member` must be able to `SET ROLE` to `role`.
     pub member: String,
     pub role: String,
-    /// Derived policy roles that also need `USAGE` on `schema` because SQL
-    /// PostGIS helpers are inlined under `current_user`.
-    pub policy_roles: Vec<String>,
 }
 
 pub struct Statement {
@@ -462,9 +464,9 @@ pub fn plan_with_policy_roles(
             }),
         ));
     }
-    let policy_role_names: Vec<&str> = deduped_policy_roles
+    let policy_role_names: Vec<String> = deduped_policy_roles
         .iter()
-        .map(|role| role.role_name.as_str())
+        .map(|role| role.role_name.clone())
         .collect();
     for role in deduped_policy_roles {
         statements.push(statement(
@@ -546,13 +548,7 @@ pub fn plan_with_policy_roles(
     if let Some(spatial) = &product.spatial {
         let mut postgis = in_database(
             "extension.postgis",
-            sql::postgis_prerequisites_sql(
-                &spatial.schema,
-                migration,
-                runtime,
-                &spatial.bbox_role,
-                &policy_role_names,
-            ),
+            sql::postgis_prerequisites_sql(&spatial.schema, migration, runtime, &spatial.bbox_role),
             Some(Probe::Extension {
                 name: "postgis".to_owned(),
                 minimum_version: Some(spatial.minimum_postgis),
@@ -560,10 +556,6 @@ pub fn plan_with_policy_roles(
                     schema: spatial.schema.clone(),
                     member: migration.to_owned(),
                     role: spatial.bbox_role.clone(),
-                    policy_roles: policy_role_names
-                        .iter()
-                        .map(|name| (*name).to_owned())
-                        .collect(),
                 }),
             }),
         );
@@ -573,16 +565,24 @@ pub fn plan_with_policy_roles(
             format!(
                 "{}; {}",
                 sql::revoke_schema_public_sql(&spatial.schema),
-                sql::postgis_grants_sql(
-                    &spatial.schema,
-                    migration,
-                    runtime,
-                    &spatial.bbox_role,
-                    &policy_role_names,
-                ),
+                sql::postgis_grants_sql(&spatial.schema, migration, runtime, &spatial.bbox_role,),
             ),
         ));
         statements.push(postgis);
+        if !policy_role_names.is_empty() {
+            // A step of its own, so that an administrator who creates the
+            // policy roles beside an existing PostGIS runs it with them.
+            let mut usage = in_database(
+                "role.policy-postgis",
+                sql::policy_roles_postgis_sql(&spatial.schema, &policy_role_names),
+                Some(Probe::SchemaUsage {
+                    schema: spatial.schema.clone(),
+                    roles: policy_role_names,
+                }),
+            );
+            usage.needs = Needs::Superuser;
+            statements.push(usage);
+        }
     }
 
     Ok(Plan {
@@ -1331,7 +1331,7 @@ mod tests {
 
     #[test]
     fn postgis_prerequisites_name_the_schema_and_both_roles() {
-        let sql = postgis_prerequisites_sql("registry_spatial_ext", "m", "r", "bbox", &[]);
+        let sql = postgis_prerequisites_sql("registry_spatial_ext", "m", "r", "bbox");
         assert_eq!(
             sql,
             "CREATE SCHEMA IF NOT EXISTS registry_spatial_ext;\n\
@@ -1387,6 +1387,7 @@ mod tests {
                 "schema.owned",
                 "schema.owned",
                 "extension.postgis",
+                "role.policy-postgis",
             ]
         );
         let runtime_stmt = planned

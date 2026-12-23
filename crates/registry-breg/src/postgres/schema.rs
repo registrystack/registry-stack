@@ -55,6 +55,7 @@ pub async fn install_compiled_schema(
         &migration_role,
         runtime_role,
         &required_policy_roles,
+        registry.ddl().requires_postgis,
     )
     .await?;
     if registry.ddl().requires_postgis {

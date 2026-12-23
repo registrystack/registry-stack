@@ -311,6 +311,7 @@ fn startup_diagnostic(error: StartupError) -> Diagnostic {
             "database",
             "the database is not ready for the runtime package",
         ),
+        StartupError::PolicyRole(fault) => ("startup.database.unready", "database", fault.reason()),
         StartupError::SchemaTestSetupRefused(_) => {
             unreachable!("only schema-test preparation raises it")
         }

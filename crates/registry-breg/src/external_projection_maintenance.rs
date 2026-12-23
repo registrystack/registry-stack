@@ -531,6 +531,7 @@ fn catalog_failure(error: PostgresKernelError) -> Error {
         PostgresKernelError::MigrationLockHeld => Error::MigrationLockHeld,
         PostgresKernelError::Configuration(_)
         | PostgresKernelError::RoleInvariant(_)
+        | PostgresKernelError::PolicyRole { .. }
         | PostgresKernelError::CatalogInvariant(_)
         | PostgresKernelError::SchemaFingerprintMismatch { .. }
         | PostgresKernelError::RegistryUnavailable => Error::NotReady,

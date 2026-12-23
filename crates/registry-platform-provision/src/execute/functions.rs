@@ -636,6 +636,7 @@ mod tests {
             inherits: false,
             redirected: false,
             other_membership: false,
+            without_grant: false,
             marked: true,
         };
         check_catalog("records", target, Some(role), None, &mut refusals);
@@ -692,6 +693,7 @@ mod tests {
                 inherits: false,
                 redirected: false,
                 other_membership: false,
+                without_grant: false,
                 marked: false,
             });
             let database = (*name == "records").then_some(DatabaseInspection {

@@ -370,6 +370,47 @@ impl Deployment {
             .unwrap();
     }
 
+    /// Runs the statements the operate page selects for a database
+    /// administrator: every `role.policy` step of a `--print-sql` report.
+    async fn run_policy_role_statements(&self, database: &str, arguments: &[&std::ffi::OsStr]) {
+        let mut command: Vec<&std::ffi::OsStr> = vec!["provision".as_ref()];
+        command.extend(arguments);
+        command.push("--print-sql".as_ref());
+        let report = ctl_ok(&command);
+        let script = report["statements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|statement| {
+                statement["step"]
+                    .as_str()
+                    .unwrap()
+                    .starts_with("role.policy")
+            })
+            .map(|statement| format!("{};\n", statement["sql"].as_str().unwrap()))
+            .collect::<String>();
+        connect_verified(&self.base_url, &self.ca, Some(database))
+            .await
+            .batch_execute(&script)
+            .await
+            .unwrap_or_else(|error| panic!("{error:?}: {script}"));
+    }
+
+    /// Drops the policy roles a refused run created, so that the printed
+    /// statements find none.
+    async fn drop_policy_roles(&self) {
+        let runtime = registry_breg::postgres::SqlIdentifier::parse(&self.runtime_role).unwrap();
+        for role in registry_breg::postgres::list_derived_policy_roles(&self.admin, &runtime)
+            .await
+            .unwrap()
+        {
+            self.admin
+                .batch_execute(&format!("DROP ROLE \"{role}\""))
+                .await
+                .unwrap();
+        }
+    }
+
     /// `test` then `package` over a rehearsal database, returning the
     /// package directory.
     fn build_package(&self, rehearsal_runtime: &str) -> PathBuf {
@@ -997,6 +1038,15 @@ async fn spatial_package_as_a_non_superuser_owner_names_the_postgis_statement() 
         "{refused_rehearsal:#}"
     );
     deployment.add_postgis(&rehearsal).await;
+    deployment.drop_policy_roles().await;
+    let project_arguments: [&std::ffi::OsStr; 3] = [
+        project_root.as_os_str(),
+        "--runtime-config".as_ref(),
+        rehearsal_runtime.as_ref(),
+    ];
+    deployment
+        .run_policy_role_statements(&rehearsal, &project_arguments)
+        .await;
     let (code, provisioned) = deployment.provision_project(&rehearsal_runtime, &project_root);
     assert_eq!(code, 0, "{provisioned:#}");
     let package = deployment.build_package(&rehearsal_runtime);
@@ -1011,6 +1061,50 @@ async fn spatial_package_as_a_non_superuser_owner_names_the_postgis_statement() 
         "{refused:#}"
     );
     assert_eq!(diagnostic["path"], "extension.postgis", "{refused:#}");
+
+    // PostGIS without the grant for the policy roles, as a database
+    // administrator who creates only the roles leaves it.
+    deployment.add_postgis(&live).await;
+    let apply: [&std::ffi::OsStr; 6] = [
+        "apply".as_ref(),
+        "--runtime-config".as_ref(),
+        live_runtime.as_ref(),
+        "--package".as_ref(),
+        package.as_os_str(),
+        "--initial".as_ref(),
+    ];
+    let (code, refused) = ctl(&apply);
+    assert_eq!(code, 1, "{refused:#}");
+    let diagnostic = &refused["diagnostics"][0];
+    assert_eq!(
+        diagnostic["code"], "apply.database.prerequisite-missing",
+        "{refused:#}"
+    );
+    let message = diagnostic["message"].as_str().unwrap();
+    assert!(
+        message.contains("GRANT USAGE ON SCHEMA registry_spatial_ext")
+            && message.contains(&deployment.runtime_role),
+        "{message}"
+    );
+    let (code, refused) = deployment.provision(&live_runtime, Some(&package));
+    assert_eq!(code, 1, "{refused:#}");
+    assert_eq!(
+        refused["diagnostics"][0]["path"], "role.policy-postgis",
+        "{refused:#}"
+    );
+
+    deployment.drop_policy_roles().await;
+    let package_arguments: [&std::ffi::OsStr; 4] = [
+        "--package".as_ref(),
+        package.as_os_str(),
+        "--runtime-config".as_ref(),
+        live_runtime.as_ref(),
+    ];
+    deployment
+        .run_policy_role_statements(&live, &package_arguments)
+        .await;
+    let applied = ctl_ok(&apply);
+    assert_eq!(applied["activation"], "initial", "{applied:#}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1322,6 +1416,15 @@ async fn a_spatial_baseline_plans_postgis_for_a_plain_successor() {
     let (code, refused) = deployment.provision_project(&runtime, &project_root);
     assert_eq!(code, 1, "{refused:#}");
     deployment.add_postgis(&database).await;
+    deployment.drop_policy_roles().await;
+    let project_arguments: [&std::ffi::OsStr; 3] = [
+        project_root.as_os_str(),
+        "--runtime-config".as_ref(),
+        runtime.as_ref(),
+    ];
+    deployment
+        .run_policy_role_statements(&database, &project_arguments)
+        .await;
     let (code, provisioned) = deployment.provision_project(&runtime, &project_root);
     assert_eq!(code, 0, "{provisioned:#}");
     let baseline = deployment.build_package(&runtime);

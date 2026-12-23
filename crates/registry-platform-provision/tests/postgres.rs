@@ -13,11 +13,12 @@
 //! Each test creates its own administrator role, so a test that provisions as
 //! a non-superuser holds only the attributes the test names.
 
+use registry_platform_provision::sql::drop_policy_role_sql;
 use registry_platform_provision::{
     admin_config, execute, execute_recording, list_retired_policy_roles, plan,
     plan_with_policy_roles, render_script, verify_logins, AdminConfig, AdminConfigError,
     DerivedPolicyRole, Mode, Needs, Outcome, PolicyRolePlan, ProductDatabase, ProvisionError,
-    ProvisionTarget, RoleCredential, SchemaLayout, Scope, Spatial, StatementOutcome,
+    ProvisionTarget, RetiredRole, RoleCredential, SchemaLayout, Scope, Spatial, StatementOutcome,
 };
 use rustls::pki_types::{pem::PemObject as _, CertificateDer};
 use tokio_postgres::{config::SslMode, Client, Config};
@@ -2040,10 +2041,91 @@ async fn policy_roles_provision_converge_and_refuse_inherit_as_non_superuser_own
         .iter()
         .any(|(s, o)| *s == "role.runtime" && *o == StatementOutcome::Present));
     let keep = std::collections::BTreeSet::from([role_a.clone(), role_b.clone()]);
-    let retired = list_retired_policy_roles(&fixture.admin(), &rt, &prefixes, &keep)
+    let retired = list_retired_policy_roles(&fixture.admin(), &target, &prefixes, &keep)
         .await
         .unwrap();
-    assert_eq!(retired, vec![retired_role.clone()]);
+    assert_eq!(
+        retired,
+        vec![RetiredRole {
+            name: retired_role.clone(),
+            granted_schemas: Vec::new(),
+        }]
+    );
+
+    // A role without its grant, as an interrupted script or a login that was
+    // dropped and created again leaves it, gets only that grant.
+    // PostgreSQL revokes only the grants of the named grantor.
+    let revoke_grant = format!(
+        "REVOKE {} FROM {} GRANTED BY {}",
+        quote(&role_a),
+        quote(&rt),
+        quote(&fixture.admin_name())
+    );
+    su.exec(&revoke_grant).await;
+    let regranted = execute(&fixture.admin(), &p2, Mode::Converge)
+        .await
+        .expect("provision issues the missing grant");
+    let policy_outcomes: Vec<_> = regranted
+        .statements
+        .iter()
+        .filter(|(step, _)| *step == "role.policy")
+        .map(|(_, outcome)| *outcome)
+        .collect();
+    assert_eq!(
+        policy_outcomes,
+        [StatementOutcome::Applied, StatementOutcome::Present]
+    );
+    let options = su
+        .client
+        .query_one(
+            "SELECT a.inherit_option, a.set_option, a.admin_option \
+               FROM pg_catalog.pg_auth_members a \
+              WHERE a.roleid = $1::text::regrole AND a.member = $2::text::regrole",
+            &[&quote(&role_a), &quote(&rt)],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            options.get::<_, bool>(0),
+            options.get::<_, bool>(1),
+            options.get::<_, bool>(2)
+        ),
+        (false, true, false)
+    );
+
+    // Another role that can use the policy role is refused, with or without
+    // the grant to the runtime role, and stays as it is.
+    let other = format!("{rt}_other");
+    su.exec(&format!("CREATE ROLE {} NOLOGIN", quote(&other)))
+        .await;
+    su.exec(&format!(
+        "GRANT {} TO {} WITH INHERIT FALSE, SET TRUE, ADMIN FALSE",
+        quote(&role_a),
+        quote(&other)
+    ))
+    .await;
+    for held in [true, false] {
+        if !held {
+            su.exec(&revoke_grant).await;
+        }
+        let error = execute(&fixture.admin(), &p2, Mode::Converge)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, ProvisionError::RoleMembershipDiffers { .. }),
+            "{error:?}"
+        );
+        assert_eq!(error.step(), Some("role.policy"));
+        assert!(
+            error.to_string().contains("revoke that membership"),
+            "{error}"
+        );
+    }
+    su.exec(&format!("DROP ROLE {}", quote(&other))).await;
+    execute(&fixture.admin(), &p2, Mode::Converge)
+        .await
+        .expect("provision converges once the other membership is gone");
 
     // Granting INHERIT TRUE on a derived policy role must be refused.
     su.exec(&format!(
@@ -2104,5 +2186,117 @@ async fn policy_roles_single_role_mode_grants_once_to_shared_login() {
         .superuser
         .exec(&format!("DROP ROLE IF EXISTS {}", quote(&role_a)))
         .await;
+    fixture.cleanup().await;
+}
+
+/// The policy roles of a spatial product get `USAGE` on the PostGIS schema in
+/// a step of their own, and the SQL that drops a retired one takes it back.
+#[tokio::test]
+async fn a_spatial_policy_role_gets_postgis_usage_and_drops_with_the_reported_sql() {
+    let _serial = lock().await;
+    let fixture = Fixture::new(SUPERUSER_ADMIN).await;
+    let product = fixture.spatial_product((3, 5));
+    let target = fixture.target();
+    let rt = fixture.runtime_name();
+    let kept = format!("{rt}__p_0123456789abcdef");
+    let retiring = format!("{rt}__p_fedcba9876543210");
+    let prefixes = vec![format!("{rt}__p_")];
+    let plan_for = |names: &[&String]| {
+        let policy = PolicyRolePlan {
+            roles: names
+                .iter()
+                .map(|name| DerivedPolicyRole {
+                    kind: "record".to_owned(),
+                    profile_id: "reader".to_owned(),
+                    role_name: (*name).clone(),
+                })
+                .collect(),
+            derived_prefixes: prefixes.clone(),
+        };
+        plan_with_policy_roles(&product, &target, Some(&policy)).unwrap()
+    };
+    let first = execute(&fixture.admin(), &plan_for(&[&kept]), Mode::Converge)
+        .await
+        .unwrap();
+    assert_eq!(
+        outcome_of(&first, "role.policy-postgis"),
+        StatementOutcome::Created
+    );
+    // A later package adds a role beside the PostGIS that is already there.
+    let both = plan_for(&[&kept, &retiring]);
+    let second = execute(&fixture.admin(), &both, Mode::Converge)
+        .await
+        .unwrap();
+    assert_eq!(
+        outcome_of(&second, "extension.postgis"),
+        StatementOutcome::Present
+    );
+    assert_eq!(
+        outcome_of(&second, "role.policy-postgis"),
+        StatementOutcome::Created
+    );
+    let again = execute(&fixture.admin(), &both, Mode::Converge)
+        .await
+        .unwrap();
+    assert_eq!(
+        outcome_of(&again, "role.policy-postgis"),
+        StatementOutcome::Present
+    );
+
+    let keep = std::collections::BTreeSet::from([kept.clone()]);
+    let retired = list_retired_policy_roles(&fixture.admin(), &target, &prefixes, &keep)
+        .await
+        .unwrap();
+    assert_eq!(
+        retired,
+        [RetiredRole {
+            name: retiring.clone(),
+            granted_schemas: vec!["registry_spatial_ext".to_owned()],
+        }]
+    );
+
+    // While the active package still uses the role, dropping it fails and the
+    // role keeps its USAGE.
+    let session = fixture
+        .server
+        .session(
+            fixture.server.url.username(),
+            fixture.server.url.password().unwrap(),
+            &fixture.database(),
+        )
+        .await;
+    let drop_sql = drop_policy_role_sql(&retiring, &retired[0].granted_schemas);
+    let usage = format!(
+        "SELECT pg_catalog.has_schema_privilege({}::name, 'registry_spatial_ext', 'USAGE')",
+        quote_literal(&retiring)
+    );
+    session
+        .exec(&format!(
+            "CREATE SCHEMA serving; GRANT USAGE ON SCHEMA serving TO {}",
+            quote(&retiring)
+        ))
+        .await;
+    let error = session.client.batch_execute(&drop_sql).await.unwrap_err();
+    assert_eq!(error.code().map(|code| code.code()), Some("2BP01"));
+    session.exec("ROLLBACK").await;
+    assert!(session.flag(&usage).await);
+    session.exec("DROP SCHEMA serving").await;
+    session.exec(&drop_sql).await;
+    assert!(
+        session
+            .flag(&format!(
+                "SELECT to_regrole({}) IS NULL",
+                quote_literal(&quote(&retiring))
+            ))
+            .await
+    );
+    drop(session);
+    let su = &fixture.server.superuser;
+    su.exec(&format!(
+        "DROP DATABASE {} WITH (FORCE)",
+        quote(&fixture.database())
+    ))
+    .await;
+    su.exec(&format!("DROP ROLE {}", quote(&kept))).await;
     fixture.cleanup().await;
 }

@@ -261,7 +261,9 @@ pub enum ReconcileError {
 impl From<PostgresKernelError> for ReconcileError {
     fn from(error: PostgresKernelError) -> Self {
         match error {
-            PostgresKernelError::RoleInvariant(_) => Self::MigrationAuthority,
+            PostgresKernelError::RoleInvariant(_) | PostgresKernelError::PolicyRole { .. } => {
+                Self::MigrationAuthority
+            }
             PostgresKernelError::MigrationLockHeld | PostgresKernelError::PreparationInProgress => {
                 Self::NotExecutable(ReconcileOutcome::InProgress)
             }
@@ -346,6 +348,7 @@ impl From<MigrationError> for ReconcileError {
             | MigrationError::UnrecognizedDatabase
             | MigrationError::Pre1_0Schema
             | MigrationError::PrerequisiteMissing(_)
+            | MigrationError::PolicyRoleRefused { .. }
             | MigrationError::CatalogRefused(_)
             | MigrationError::IndexPreparationFailed { .. } => Self::Unavailable,
             MigrationError::IndexInvalid { index, repair } => Self::IndexInvalid { index, repair },

@@ -2218,7 +2218,6 @@ async fn an_apply_without_the_policy_roles_names_the_command_and_changes_nothing
             .expect("an unused policy role drops");
     }
 
-    let expected = "required policy role is missing; run bregctl provision with --package";
     let planned = plan_verified_package(ApplyVerifiedPackageRequest::plan(
         &database.migration_config,
         &initial,
@@ -2238,9 +2237,18 @@ async fn an_apply_without_the_policy_roles_names_the_command_and_changes_nothing
     .expect_err("an apply needs the policy roles");
     for refusal in [planned, applied] {
         assert!(
-            matches!(refusal, MigrationError::PrerequisiteMissing(reason) if reason.starts_with(expected)),
+            matches!(
+                &refusal,
+                MigrationError::PolicyRoleRefused {
+                    role,
+                    fault: registry_breg::postgres::PolicyRoleFault::Missing,
+                } if roles.contains(role)
+            ),
             "{refusal}"
         );
+        assert!(refusal
+            .to_string()
+            .contains("required policy role is missing; run bregctl provision with --package"));
     }
     assert_eq!(registry_state_table(&database).await, None);
 
@@ -8520,7 +8528,7 @@ async fn create_candidate_views_for_fingerprint(
         candidate,
         &role_id,
     )
-            .await
+    .await
     .expect("fingerprint rehearsal reconciles candidate ACL and views");
 }
 

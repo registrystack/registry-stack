@@ -333,6 +333,11 @@ impl TestDatabase {
         registry_breg::postgres::provision_policy_roles(&self.admin, &self.runtime_role, &required)
             .await
             .expect("test administrator can provision derived policy roles");
+        if registry.ddl().requires_postgis {
+            registry_breg::postgres::grant_policy_roles_postgis_usage(&self.admin, &required)
+                .await
+                .expect("test administrator owns the PostGIS schema");
+        }
     }
 
     /// The statement that switches a transaction to a derived policy role, as
