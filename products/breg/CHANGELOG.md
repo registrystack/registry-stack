@@ -54,11 +54,13 @@
   before anything changes, for every object an activation drops. Drop them,
   apply, then create them again. BReg never drops them. A registry that an
   earlier apply left in maintenance stays there until an apply succeeds.
-  With a reviewed migration, which every registry with statistics needs for
-  this upgrade, `apply` commits each new table, column or index in a step of
-  its own, and at the latest drops the read views in one. If it stops after it
-  has committed its first step, v0.60.x cannot start again. Correct the data
-  with SQL and run the same `apply` again, or restore the backup. The
+  With a reviewed migration, `apply` commits each new table, column or index
+  in a step of its own, and at the latest drops the read views in one. If it
+  stops after it has committed its first step, v0.60.x cannot start again.
+  Correct the data with SQL and run the same `apply` again, or restore the
+  backup. Statistics alone need no reviewed migration. `bregctl test` answers
+  `migration.review.required` when a package needs one. Don't add one
+  otherwise, because it can cost the way back. The
   [upgrade guide](https://docs.registrystack.org/operate/advanced/upgrade-and-retire/#stop-services-and-activate-the-successor)
   says how to find such data first. `bregctl migration reconcile` now names
   both ways when it answers `unresolvable` for this reason.
@@ -530,7 +532,6 @@
   enters it too. Releases stored before this change then form an earlier series. A protected dataset under
   `minimum-count-and-rounding` must withdraw any unwithdrawn release of a period
   from an earlier series before publishing that period under the new series.
-  `bregctl migration draft` writes the review of the change.
   Refs #3373.
 - Added: statistical release publication and dry run refuse with `422`
   `statistical-dataset.release-refused` under two new refusal codes:
