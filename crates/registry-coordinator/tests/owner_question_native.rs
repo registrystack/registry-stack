@@ -682,6 +682,13 @@ async fn casework_erases_only_questions_that_ended() {
 
     casework.pass_retention().await;
 
+    // The office still works on the first question, but Casework no longer
+    // repeats its acceptance to another case about the same version.
+    let run = submit(&first, "application-7", 3).await;
+    let held = first.wait_for_state(run, "attention", SOON).await;
+    assert!(held.to_string().contains("review-result-expired"), "{held}");
+    assert_eq!(casework.supervisory_tasks(Some(PLACES)).await.len(), 1);
+
     let corrected = Procedure::asking("event-permission", "work-1", "Is the place free?");
     let corrected = corrected.start(&issuer, &casework, None).await;
     let run = submit(&corrected, "application-7", 3).await;
