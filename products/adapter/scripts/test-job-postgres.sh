@@ -69,7 +69,8 @@ if [[ -z "${ADAPTER_TEST_DATABASE_URL:-}" ]]; then
 	created_container_id=
 	if created_container_id=$(docker run -d --platform linux/amd64 --name "$container_name" \
 		-e POSTGRES_USER="$db_user" -e POSTGRES_PASSWORD="$db_password" -e POSTGRES_DB="$db_name" \
-		-p 127.0.0.1::5432 "$image"); then
+		-p 127.0.0.1::5432 "$image" \
+		-c fsync=off -c full_page_writes=off); then
 		if [[ ! "$created_container_id" =~ ^[0-9a-f]{64}$ ]]; then
 			printf '%s\n' 'Docker returned an invalid container ID for the PostgreSQL fixture.' >&2
 			exit 1

@@ -198,6 +198,20 @@ jobs:
             --metadata "${metadata}" \
             --github-output "${GITHUB_OUTPUT}"
 
+      # A stale Cargo.lock fails every job that builds. Stop here, before they
+      # start. This resolves against the registry index and downloads no crates.
+      - name: Check the workspace lockfile
+        if: steps.filter.outputs.rust == 'true'
+        shell: bash
+        env:
+          RUSTUP_TOOLCHAIN: "1.95.0"
+        run: |
+          set -euo pipefail
+          isolated="$(mktemp -d "${RUNNER_TEMP}/lockfile.XXXXXX")"
+          cd "${isolated}"
+          CARGO_HOME="${isolated}/cargo-home" cargo update --workspace --locked \
+            --manifest-path "${GITHUB_WORKSPACE}/Cargo.toml"
+
   repository-checks:
     name: Repository checks
     runs-on: ubuntu-24.04
@@ -982,10 +996,8 @@ jobs:
 
   rust-tests:
     name: Rust tests (${{ matrix.name }})
-    needs:
-      - changes
-      - rust-policy
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.rust == 'true' }}
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-24.04
     # On a typical runner the Casework and BReg shards take 11 to 13 minutes and
     # developer-tools takes 19 to 20. This limit only stops a hung shard, so it
@@ -1031,6 +1043,12 @@ jobs:
             -p registry-adapterctl \
             -p registry-render \
             -p registry-discoveryctl
+
+      # The Coordinator Evidence service tests run both binaries from beside
+      # the test executable.
+      - name: Build the Evidence tools for Coordinator tests
+        if: matrix.name == 'coordinator' && contains(matrix.packages, 'registry-coordinator')
+        run: cargo build --locked -p registry-evidence -p registry-evidencectl --bin evidence --bin evidencectl
 
       # The evidencectl packaging tests resolve the matching evidence binary
       # beside the CLI, even when the runtime package is outside the test selection.
@@ -1217,6 +1235,10 @@ jobs:
         with:
           persist-credentials: false
           submodules: false
+      - name: Relax durability of the disposable PostgreSQL service
+        env:
+          POSTGRES_CONTAINER_ID: ${{ job.services.postgres.id }}
+        run: bash .github/scripts/relax-postgres-durability.sh "$POSTGRES_CONTAINER_ID"
       - name: Rust cache
         uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         with:
@@ -1306,8 +1328,8 @@ jobs:
 
   casework-postgres:
     name: Casework PostgreSQL transactions (${{ matrix.part }})
-    needs: [changes, rust-policy]
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.casework_postgres == 'true' }}
+    needs: changes
+    if: needs.changes.outputs.casework_postgres == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -1337,6 +1359,10 @@ jobs:
         with:
           persist-credentials: false
           submodules: false
+      - name: Relax durability of the disposable PostgreSQL service
+        env:
+          POSTGRES_CONTAINER_ID: ${{ job.services.postgres.id }}
+        run: bash .github/scripts/relax-postgres-durability.sh "$POSTGRES_CONTAINER_ID"
       - name: Rust cache
         uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         with:
@@ -1455,12 +1481,10 @@ jobs:
 
   scheduling-contracts:
     name: Scheduling product contracts
-    needs: [changes, rust-policy]
-    # The PostgreSQL checkpoint runs both checks. Exercise the standalone
-    # wrappers on edits to the entry points and on full sweeps as well.
-    if: >-
-      ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.scheduling_contracts == 'true'
-      && (needs.changes.outputs.scheduling_postgres != 'true' || needs.changes.outputs.standalone_contracts == 'true') }}
+    needs: changes
+    # Compiles every cited test target to list its tests, which takes longer
+    # than the PostgreSQL suites, so the two run in parallel.
+    if: needs.changes.outputs.scheduling_contracts == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -1514,6 +1538,10 @@ jobs:
         with:
           persist-credentials: false
           submodules: false
+      - name: Relax durability of the disposable PostgreSQL service
+        env:
+          POSTGRES_CONTAINER_ID: ${{ job.services.postgres.id }}
+        run: bash .github/scripts/relax-postgres-durability.sh "$POSTGRES_CONTAINER_ID"
       - name: Rust cache
         uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         with:
@@ -1530,6 +1558,7 @@ jobs:
       - name: Verify Scheduling product contracts and offline authoring journeys
         env:
           SCHEDULINGCTL_BIN: ${{ github.workspace }}/target/debug/schedulingctl
+          CONTRACTS_CHECKED_SEPARATELY: ${{ needs.changes.outputs.scheduling_contracts }}
         run: uv run --no-project --with PyYAML==6.0.2 products/scheduling/scripts/check-checkpoint.sh
       - name: Verify commitment ledger transactions
         env:
@@ -1590,8 +1619,10 @@ jobs:
 
   messaging-contracts:
     name: Messaging product contracts and vendor neutrality
-    needs: [changes, rust-policy]
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.messaging_contracts == 'true' }}
+    needs: changes
+    # Compiles every cited test target to list its tests, which takes longer
+    # than the PostgreSQL suites, so the two run in parallel.
+    if: needs.changes.outputs.messaging_contracts == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -1614,7 +1645,6 @@ jobs:
           version: "0.11.16"
 
       - name: Messaging contract consistency
-        if: needs.changes.outputs.messaging_postgres != 'true' || needs.changes.outputs.standalone_contracts == 'true'
         run: uv run --no-project --with PyYAML==6.0.2 products/messaging/scripts/check-contracts.sh
 
       - name: Self-test the Messaging vendor-neutrality gate
@@ -1652,6 +1682,10 @@ jobs:
         with:
           persist-credentials: false
           submodules: false
+      - name: Relax durability of the disposable PostgreSQL service
+        env:
+          POSTGRES_CONTAINER_ID: ${{ job.services.postgres.id }}
+        run: bash .github/scripts/relax-postgres-durability.sh "$POSTGRES_CONTAINER_ID"
       - name: Rust cache
         uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         with:
@@ -1668,6 +1702,7 @@ jobs:
       - name: Verify Messaging product contracts and offline configuration checks
         env:
           MESSAGINGCTL_BIN: ${{ github.workspace }}/target/debug/messagingctl
+          CONTRACTS_CHECKED_SEPARATELY: ${{ needs.changes.outputs.messaging_contracts }}
         run: uv run --no-project --with PyYAML==6.0.2 products/messaging/scripts/check-checkpoint.sh
       - name: Verify the native Messaging role assignment that rstack dev check reads
         env:
@@ -1763,6 +1798,10 @@ jobs:
         with:
           persist-credentials: false
           submodules: false
+      - name: Relax durability of the disposable PostgreSQL service
+        env:
+          POSTGRES_CONTAINER_ID: ${{ job.services.postgres.id }}
+        run: bash .github/scripts/relax-postgres-durability.sh "$POSTGRES_CONTAINER_ID"
       - name: Rust cache
         uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         with:
@@ -1806,8 +1845,8 @@ jobs:
 
   adapter-contracts:
     name: Registry Adapter product contracts (${{ matrix.lane }})
-    needs: [changes, rust-policy]
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.adapter_contracts == 'true' }}
+    needs: changes
+    if: needs.changes.outputs.adapter_contracts == 'true'
     runs-on: ubuntu-24.04
     # The script formats, lints, and tests the adapter crates, holds the
     # generated schemas and the configuration conventions against their
@@ -1854,8 +1893,8 @@ jobs:
 
   adapter-job-postgres:
     name: Registry Adapter ingestion-job PostgreSQL recovery
-    needs: [changes, rust-policy]
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.adapter_contracts == 'true' }}
+    needs: changes
+    if: needs.changes.outputs.adapter_contracts == 'true'
     runs-on: ubuntu-24.04
     # The script starts its own disposable PostgreSQL and RabbitMQ
     # containers. Each Adapter PostgreSQL suite is its own job, apart from
@@ -1936,6 +1975,11 @@ jobs:
           persist-credentials: false
           submodules: false
 
+      - name: Relax durability of the disposable PostgreSQL service
+        env:
+          POSTGRES_CONTAINER_ID: ${{ job.services.postgres.id }}
+        run: bash .github/scripts/relax-postgres-durability.sh "$POSTGRES_CONTAINER_ID"
+
       - name: Cache Cargo registry
         uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         with:
@@ -1996,8 +2040,8 @@ jobs:
 
   adapter-native-payment:
     name: Registry Adapter native payment acceptance
-    needs: [changes, rust-policy]
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.adapter_native_payment == 'true' }}
+    needs: changes
+    if: needs.changes.outputs.adapter_native_payment == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     services:
@@ -2020,6 +2064,11 @@ jobs:
         with:
           persist-credentials: false
           submodules: false
+
+      - name: Relax durability of the disposable PostgreSQL service
+        env:
+          POSTGRES_CONTAINER_ID: ${{ job.services.postgres.id }}
+        run: bash .github/scripts/relax-postgres-durability.sh "$POSTGRES_CONTAINER_ID"
 
       - name: Cache Cargo registry
         uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
@@ -2081,8 +2130,8 @@ jobs:
 
   coordinator-postgres:
     name: Coordinator PostgreSQL runtime
-    needs: [changes, rust-policy]
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.coordinator == 'true' }}
+    needs: changes
+    if: needs.changes.outputs.coordinator == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     services:
@@ -2105,6 +2154,10 @@ jobs:
         with:
           persist-credentials: false
           submodules: false
+      - name: Relax durability of the disposable PostgreSQL service
+        env:
+          POSTGRES_CONTAINER_ID: ${{ job.services.postgres.id }}
+        run: bash .github/scripts/relax-postgres-durability.sh "$POSTGRES_CONTAINER_ID"
       - name: Rust cache
         uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         with:
@@ -2280,6 +2333,11 @@ jobs:
           persist-credentials: false
           submodules: false
 
+      - name: Relax durability of the disposable PostgreSQL service
+        env:
+          POSTGRES_CONTAINER_ID: ${{ job.services.postgres.id }}
+        run: bash .github/scripts/relax-postgres-durability.sh "$POSTGRES_CONTAINER_ID"
+
       - name: Configure Base Registry Engine test environment
         env:
           DATABASE_PORT: ${{ job.services.postgres.ports['5432'] }}
@@ -2408,7 +2466,12 @@ jobs:
       # External-issuer cases compile here and execute only in their opt-in runner.
       - name: Base Registry Engine PostgreSQL worker and startup tests
         if: matrix.lane == 'postgres:3/4'
-        run: cargo test --locked -p registry-breg --features postgres-test,tooling,schema --lib --test startup_http --test runtime_config --test issuer_portability -- --test-threads=1
+        run: |
+          set -euo pipefail
+          # Each library test that needs PostgreSQL creates its own database,
+          # so the library runs in parallel. The startup targets stay serial.
+          cargo test --locked -p registry-breg --features postgres-test,tooling,schema --lib
+          cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test startup_http --test runtime_config --test issuer_portability -- --test-threads=1
 
       # The transactional harness uses its own roles over the initial local
       # connection. Run it before the TLS proof makes this service TLS-only.
@@ -2811,10 +2874,8 @@ jobs:
 
   config-conformance:
     name: Runtime configuration conformance
-    needs:
-      - changes
-      - rust-policy
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.config_conformance == 'true' }}
+    needs: changes
+    if: needs.changes.outputs.config_conformance == 'true'
     runs-on: ubuntu-24.04
     # The check commands and the BReg citizen service schema check compile
     # their crates cold.
@@ -3522,10 +3583,8 @@ jobs:
 
   breg-tutorial:
     name: Base Registry Engine tutorial from source (${{ matrix.shard }})
-    needs:
-      - changes
-      - rust-policy
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.breg_tutorial == 'true' }}
+    needs: changes
+    if: needs.changes.outputs.breg_tutorial == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -3656,10 +3715,8 @@ jobs:
 
   casework-tutorial:
     name: Registry Casework native review journeys
-    needs:
-      - changes
-      - rust-policy
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.casework_tutorial == 'true' }}
+    needs: changes
+    if: needs.changes.outputs.casework_tutorial == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -5506,7 +5563,9 @@ jobs:
               "client-bindings": "client_bindings",
               "breg-postgres-18": "breg_contracts",
               "casework-postgres": "casework_postgres",
+              "scheduling-contracts": "scheduling_contracts",
               "scheduling-postgres": "scheduling_postgres",
+              "messaging-contracts": "messaging_contracts",
               "messaging-postgres": "messaging_postgres",
               "documents-postgres": "documents_postgres",
               "evidence-doctor": "evidence_doctor",

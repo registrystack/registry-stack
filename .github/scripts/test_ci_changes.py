@@ -711,6 +711,8 @@ class CiChangesTest(unittest.TestCase):
         matrix = job.get("strategy", {}).get("matrix")
         if matrix is None:
             return 1
+        if matrix == "${{ fromJSON(needs.changes.outputs.rust_matrix) }}":
+            return job["strategy"]["max-parallel"]
         if not isinstance(matrix, dict):
             raise AssertionError("directly eligible jobs must use a static matrix")
         if "include" in matrix:
@@ -749,6 +751,17 @@ class CiChangesTest(unittest.TestCase):
             "typescript-clients",
             "release-linux-node-clients",
             "ci-binaries",
+            "rust-tests",
+            "config-conformance",
+            "casework-postgres",
+            "coordinator-postgres",
+            "adapter-contracts",
+            "adapter-job-postgres",
+            "adapter-native-payment",
+            "breg-tutorial",
+            "casework-tutorial",
+            "scheduling-contracts",
+            "messaging-contracts",
         }
         direct = {
             name
@@ -761,28 +774,25 @@ class CiChangesTest(unittest.TestCase):
         # Provisioning runs alongside the adopter journeys within the budget.
         # Evidence doctor waits for Rust policy so the longer schema checks
         # can start alongside contract validation.
+        # The longest jobs decide when a run finishes, so they start as soon as
+        # classification does. Shorter jobs wait for Rust policy, which leaves
+        # the long ones first in line for the account's 60 runners.
         # Deployment, the reference host and the chart cluster await the
         # shared binaries before exercising them.
-        self.assertLessEqual(slots, 22)
-        self.assertEqual(22, slots)
+        self.assertLessEqual(slots, 60)
+        self.assertEqual(43, slots)
 
     def test_deferred_ci_work_keeps_its_selector_and_explicit_status_guard(
         self,
     ) -> None:
         selectors = {
             "evidence-doctor": "needs.changes.outputs.evidence_doctor == 'true'",
-            "casework-postgres": "needs.changes.outputs.casework_postgres == 'true'",
             "scheduling-postgres": (
                 "needs.changes.outputs.scheduling_postgres == 'true'"
-            ),
-            "scheduling-contracts": (
-                "needs.changes.outputs.scheduling_contracts == 'true'"
-                " && (needs.changes.outputs.scheduling_postgres != 'true' || needs.changes.outputs.standalone_contracts == 'true')"
             ),
             "messaging-postgres": (
                 "needs.changes.outputs.messaging_postgres == 'true'"
             ),
-            "coordinator-postgres": "needs.changes.outputs.coordinator == 'true'",
             "session-gateway": "needs.changes.outputs.session_gateway == 'true'",
             "documents-contracts": (
                 "needs.changes.outputs.documents_contracts == 'true'"
@@ -791,27 +801,15 @@ class CiChangesTest(unittest.TestCase):
             "documents-postgres": (
                 "needs.changes.outputs.documents_postgres == 'true'"
             ),
-            "adapter-contracts": (
-                "needs.changes.outputs.adapter_contracts == 'true'"
-            ),
-            "adapter-job-postgres": (
-                "needs.changes.outputs.adapter_contracts == 'true'"
-            ),
             "adapter-live-postgres": (
                 "needs.changes.outputs.adapter_contracts == 'true'"
             ),
             "adapter-native-boundaries": (
                 "needs.changes.outputs.adapter_native_boundaries == 'true'"
             ),
-            "adapter-native-payment": (
-                "needs.changes.outputs.adapter_native_payment == 'true'"
-            ),
             "adapter-openbao": "needs.changes.outputs.adapter_openbao == 'true'",
             "evidence-postgres": (
                 "needs.changes.outputs.evidence_postgres == 'true'"
-            ),
-            "messaging-contracts": (
-                "needs.changes.outputs.messaging_contracts == 'true'"
             ),
             "messaging-smtp": (
                 "needs.changes.outputs.messaging_postgres == 'true'"
@@ -822,15 +820,10 @@ class CiChangesTest(unittest.TestCase):
                 "needs.changes.outputs.platform_coverage == 'true'"
             ),
             "rust-quality": "needs.changes.outputs.rust == 'true'",
-            "rust-tests": "needs.changes.outputs.rust == 'true'",
             "identifiers": "needs.changes.outputs.identifiers == 'true'",
             "release-tool": "needs.changes.outputs.release_tool == 'true'",
             "release-source-proof": (
                 "needs.changes.outputs.release_source_proof == 'true'"
-            ),
-            "breg-tutorial": "needs.changes.outputs.breg_tutorial == 'true'",
-            "casework-tutorial": (
-                "needs.changes.outputs.casework_tutorial == 'true'"
             ),
             "messaging-tutorial": (
                 "needs.changes.outputs.messaging_tutorial == 'true'"
@@ -849,9 +842,6 @@ class CiChangesTest(unittest.TestCase):
                 "needs.changes.outputs.acceptance_journeys == 'true'"
             ),
             "docs-archives": "needs.changes.outputs.docs_archives == 'true'",
-            "config-conformance": (
-                "needs.changes.outputs.config_conformance == 'true'"
-            ),
         }
         deferred = {
             name
@@ -875,6 +865,66 @@ class CiChangesTest(unittest.TestCase):
                     self.workflow_jobs[name]["if"],
                 )
 
+    def test_disposable_postgres_services_relax_durability_before_use(self) -> None:
+        name = "Relax durability of the disposable PostgreSQL service"
+        script = ".github/scripts/relax-postgres-durability.sh"
+        relaxed = {
+            job for job, body in self.workflow_jobs.items()
+            if any(step.get("name") == name for step in body.get("steps", ()))
+        }
+        self.assertEqual(
+            {
+                "adapter-native-boundaries",
+                "adapter-native-payment",
+                "breg-contracts",
+                "casework-postgres",
+                "coordinator-postgres",
+                "documents-postgres",
+                "evidence-postgres",
+                "messaging-postgres",
+                "scheduling-postgres",
+            },
+            relaxed,
+        )
+        for job in sorted(relaxed):
+            with self.subTest(job=job):
+                body = self.workflow_jobs[job]
+                step = body["steps"][1]
+                self.assertEqual(name, step["name"])
+                self.assertNotIn("if", step)
+                self.assertIn("postgres", body["services"])
+                self.assertEqual(
+                    "${{ job.services.postgres.id }}", step["env"]["POSTGRES_CONTAINER_ID"]
+                )
+                self.assertEqual(f'bash {script} "$POSTGRES_CONTAINER_ID"', step["run"])
+        # Every database suite depends on the script, so a change runs them all.
+        self.assertTrue(classify(self.workspace, (script,))["breg_contracts"])
+        self.assertTrue(classify(self.workspace, (script,))["scheduling_postgres"])
+
+    def test_coordinator_shard_builds_the_evidence_tools_its_tests_run(self) -> None:
+        self.assertIn("registry-coordinator", SHARDS["coordinator"])
+        steps = self.workflow_jobs["rust-tests"]["steps"]
+        names = [step.get("name") for step in steps]
+        build = steps[names.index("Build the Evidence tools for Coordinator tests")]
+        self.assertEqual(
+            "matrix.name == 'coordinator' && contains(matrix.packages, 'registry-coordinator')",
+            build["if"],
+        )
+        self.assertEqual(
+            "cargo build --locked -p registry-evidence -p registry-evidencectl "
+            "--bin evidence --bin evidencectl",
+            build["run"],
+        )
+        self.assertLess(
+            names.index("Build the Evidence tools for Coordinator tests"),
+            names.index("Test affected packages"),
+        )
+        # The tests look beside their own executable, without a fallback.
+        self.assertIn(
+            'bin.join("evidence")',
+            Path("crates/registry-coordinator/tests/evidence_service.rs").read_text(),
+        )
+
     def test_postgres_checkpoints_cover_the_standalone_contracts(self) -> None:
         for product in ("scheduling", "messaging", "documents"):
             with self.subTest(product=product):
@@ -889,6 +939,35 @@ class CiChangesTest(unittest.TestCase):
                     self.assertIn(f"{scripts}/check-schemas.sh", checkpoint)
         messaging = {step["name"]: step for step in self.workflow_jobs["messaging-contracts"]["steps"]}
         self.assertNotIn("if", messaging["Enforce Messaging vendor neutrality"])
+
+    def test_long_contract_checks_run_beside_their_postgres_suites(self) -> None:
+        for product in ("scheduling", "messaging"):
+            with self.subTest(product=product):
+                selector = f"needs.changes.outputs.{product}_contracts"
+                contracts = self.workflow_jobs[f"{product}-contracts"]
+                self.assertEqual(f"{selector} == 'true'", contracts["if"])
+                check = next(
+                    step for step in contracts["steps"]
+                    if f"products/{product}/scripts/check-contracts.sh" in step.get("run", "")
+                )
+                self.assertNotIn("if", check)
+                # The checkpoint skips validation only when that job runs it.
+                checkpoint = next(
+                    step for step in self.workflow_jobs[f"{product}-postgres"]["steps"]
+                    if f"products/{product}/scripts/check-checkpoint.sh" in step.get("run", "")
+                )
+                self.assertEqual(
+                    f"${{{{ {selector} }}}}", checkpoint["env"]["CONTRACTS_CHECKED_SEPARATELY"]
+                )
+                script = Path(f"products/{product}/scripts/check-checkpoint.sh").read_text()
+                self.assertIn(
+                    'if [ "${CONTRACTS_CHECKED_SEPARATELY:-false}" != true ]; then\n'
+                    f"  python3 products/{product}/scripts/validate_contracts.py\nfi\n",
+                    script,
+                )
+                # A selected contracts job that was skipped fails the verdict.
+                verdict = self.workflow_jobs["ci-result"]["steps"][0]["run"]
+                self.assertIn(f'"{product}-contracts": "{product}_contracts"', verdict)
 
     def test_changed_contract_entry_points_run_even_with_postgres(self) -> None:
         self.assertTrue(classify(self.workspace, (), full_sweep=True)["standalone_contracts"])
@@ -941,8 +1020,7 @@ class CiChangesTest(unittest.TestCase):
         )
         self.assertNotIn("if", developer_journey)
         self.assertEqual(
-            "${{ !cancelled() && needs.changes.result == 'success' && "
-            "needs.changes.outputs.casework_tutorial == 'true' }}",
+            "needs.changes.outputs.casework_tutorial == 'true'",
             self.workflow_jobs["casework-tutorial"]["if"],
         )
 
@@ -1580,7 +1658,7 @@ class CiChangesTest(unittest.TestCase):
             with self.subTest(selection=name):
                 matrix = classify(self.workspace, paths)["rust_matrix"]["include"]
                 self.assertGreater(len(matrix), 1)
-                first = [name for name in ("developer-tools", "breg", "casework", "evidence") if name in expected_shards]
+                first = [name for name in ("developer-tools", "breg", "coordinator", "casework", "evidence") if name in expected_shards]
                 self.assertEqual(first, [row["name"] for row in matrix[:len(first)]])
                 self.assertEqual(expected_shards, {row["name"] for row in matrix})
 
@@ -2249,7 +2327,18 @@ class CiChangesTest(unittest.TestCase):
                 self.assertFalse(outputs["messaging_postgres"])
                 self.assertEqual(
                     outputs["rust_matrix"]["include"],
-                    [{"name": "developer-tools", "packages": consumers, "all_features": False}],
+                    [
+                        {
+                            "name": "developer-tools",
+                            "packages": [name for name in consumers if name != "registry-coordinator"],
+                            "all_features": False,
+                        },
+                        {
+                            "name": "coordinator",
+                            "packages": ["registry-coordinator"],
+                            "all_features": False,
+                        },
+                    ],
                 )
 
         for dependency in (
@@ -3778,6 +3867,7 @@ class CiChangesTest(unittest.TestCase):
                     {
                         "breg",
                         "casework",
+                        "coordinator",
                         "discovery",
                         "evidence",
                         "developer-tools",
@@ -3912,7 +4002,7 @@ class CiChangesTest(unittest.TestCase):
         # surfaces.
         self.assertEqual(
             {entry["name"] for entry in outputs["rust_matrix"]["include"]},
-            {"adapter", "breg", "casework", "stack-client", "developer-tools", "mcp"},
+            {"adapter", "breg", "casework", "coordinator", "stack-client", "developer-tools", "mcp"},
         )
 
     def test_registry_record_change_runs_the_breg_client_and_facade(self) -> None:
@@ -7706,10 +7796,6 @@ class PinnedYamlGateStepTest(unittest.TestCase):
                     self.assertIn(f"{self.PINNED} {interpreter}{entry_point}", command)
                     condition = {
                         ("ci.yml", "breg-contracts"): "matrix.lane == 'contracts'",
-                        ("ci.yml", "messaging-contracts"): (
-                            "needs.changes.outputs.messaging_postgres != 'true' || "
-                            "needs.changes.outputs.standalone_contracts == 'true'"
-                        ),
                     }.get((name, job_name))
                     self.assertEqual(
                         step.get("if"), condition, "The gate condition must remain unchanged"
@@ -7741,6 +7827,24 @@ class ClassificationInputsTest(unittest.TestCase):
             (self.ROOT / "rust-toolchain.toml").read_text(encoding="utf-8")
         )["toolchain"]["channel"]
         self.assertEqual(channel, pinned)
+
+    def test_a_stale_lockfile_stops_the_run_before_any_build(self) -> None:
+        workflow = yaml.safe_load((self.ROOT / ".github/workflows/ci.yml").read_text())
+        steps = workflow["jobs"]["changes"]["steps"]
+        classify_step = next(step for step in steps if step.get("id") == "filter")
+        check = next(
+            step for step in steps if step.get("name") == "Check the workspace lockfile"
+        )
+        self.assertLess(steps.index(classify_step), steps.index(check))
+        self.assertEqual("steps.filter.outputs.rust == 'true'", check["if"])
+        self.assertEqual(classify_step["env"], check["env"])
+        self.assertIn("cargo update --workspace --locked", check["run"])
+        # Cargo reads configuration from its working directory, so the check
+        # leaves the checkout before it runs.
+        self.assertLess(
+            check["run"].index('cd "${isolated}"'), check["run"].index("cargo update")
+        )
+        self.assertNotIn("continue-on-error", check)
 
     def test_the_host_list_matches_the_gate_module(self) -> None:
         import runpy

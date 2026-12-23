@@ -45,7 +45,8 @@ if [[ -z "${ADAPTER_TEST_DATABASE_URL:-}" ]]; then
 	printf '%s\n' "Starting $container (loopback PostgreSQL 17)." >&2
 	docker run -d --name "$container" \
 		-e POSTGRES_USER="$db_user" -e POSTGRES_PASSWORD="$db_password" -e POSTGRES_DB="$db_name" \
-		-p 127.0.0.1::5432 "$image" >/dev/null
+		-p 127.0.0.1::5432 "$image" \
+		-c fsync=off -c full_page_writes=off >/dev/null
 	for attempt in {1..60}; do
 		if docker exec "$container" pg_isready -h 127.0.0.1 -U "$db_user" -d "$db_name" >/dev/null 2>&1; then
 			break
