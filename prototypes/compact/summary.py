@@ -107,6 +107,9 @@ def describe(rows):
         )
     )
     metrics = measures()
+    if "private" in first["settled"]:
+        metrics["private MiB"] = lambda r: r["settled"]["private"] / MIB
+        metrics["idle priv MiB"] = lambda r: r["before"]["private"] / MIB
     if first["settled_postgres_bytes"] is not None:
         metrics["pg MiB"] = lambda r: r["settled_postgres_bytes"] / MIB
         metrics["incl pg MiB"] = lambda r: (

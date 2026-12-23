@@ -1,16 +1,26 @@
 # Compare five Rust services in one process and separately
 
-Use this development experiment to measure the cost of running BReg, Casework, Coordinator, Messaging and Evidence together.
-The [Rust example](../../crates/registry-compact/src/main.rs) runs selected products as tasks on one Tokio runtime.
+Use this harness to check and measure BReg, Casework, Coordinator, Messaging and Evidence running together.
+The [`registry-compact` host](../../crates/registry-compact/src/main.rs) runs the selected products in one process.
+Each product has its own thread and its own Tokio runtime.
 Each keeps its own listener, authentication, authorisation, audit and storage.
 Calls between products still use HTTP.
 The existing standalone servers remain available.
 The entry point is the service's existing `service.yaml`.
 The harness prepares temporary projects, a declaration and runtime files for the selected workload.
 
-**Use only disposable test data and keys.**
+The host runs in production posture unless you pass `--development`.
+This harness prepares synthetic data and passes `--development`, except in the [production checks](#check-the-products-in-production-posture).
+**Give the harness only disposable test data and keys.**
+
+Sharing a process trades isolation for fewer processes.
 Every product in a process can potentially access that process's memory and credentials, including Evidence signing authority.
-One fatal service exit asks all peers to stop, with a 25-second drain limit.
+A crash of the process ends all of them.
+When one product fails after it has served for 10 seconds, the host restarts that product alone while the others keep serving.
+It keeps trying without an attempt limit and waits longer after each failure, up to 60 seconds.
+A product that fails sooner on its first start stops the whole host, so a wrong configuration is visible at startup.
+On SIGTERM or Ctrl-C each product drains within its own limit.
+A second signal ends the drain.
 Startup is concurrent and can have effects before the last service is ready.
 The harness waits for every service before sending the workload.
 It cannot detect every hang, fence duplicate owners or make a cutover atomic.
@@ -19,7 +29,7 @@ It cannot detect every hang, fence duplicate owners or make a cutover atomic.
 | ------------ | ----------------------: | ---------------------------------------------------------------------------------- |
 | `standalone` |                       5 | Today's separate server executables                                                |
 | `split`      |                       5 | One copy of the combined executable per product, including shared executable pages |
-| `compact`    |                       1 | All five products on one runtime                                                   |
+| `compact`    |                       1 | All five products in one process, each on its own runtime                          |
 | `isolated`   |                       2 | Four products together and a separate process for Evidence                         |
 
 All processes run under one test account.
@@ -34,12 +44,14 @@ An unsupported product refuses startup unless you explicitly select a supported 
 For an example of the syntax, see the [permit service](../../products/platform/examples/service-previews/permit-review/service.yaml).
 The benchmark [assembles its own declaration](inventory.py) against the actual test projects.
 
-For a prepared service, the shortest invocation is
+For a prepared service in production posture, the shortest invocation is
 
 ```bash
-"$bins/registry-compact" --development /path/to/service.yaml
+"$bins/registry-compact" /path/to/service.yaml
 ```
 
+Add `--development` before the path when the runtime files use development-only settings.
+In production posture the host refuses such a setting and names the product.
 The project directories need their native project files and an already prepared `runtime.yaml` each.
 The command does not build packages, apply migrations, create identities or start a database.
 The following options let the same declaration support several process layouts.
@@ -58,11 +70,14 @@ The following options let the same declaration support several process layouts.
   The [integrated experiment](#run-a-registry-function-alongside-the-five) manages both runtimes.
 
 Keep the prepared inputs fixed while the service runs.
-Use `--inspect` before `--development` to check the project inputs against each native package and print a JSON inventory without opening the listeners.
+Use `--inspect` before the path, and before `--development` if you pass it, to check the project inputs against each native package and print a JSON inventory without opening the listeners.
+The report gives the posture and `stopSeconds`, the longest time the host needs to stop.
+Give the container or service manager at least that long before it kills the process.
 The inspector compares the packaged inputs for BReg and Casework, the declared Messaging templates and providers, the compiled Evidence definitions and the complete workflow snapshots.
 The host requires distinct loopback addresses and separate writable audit files.
+At most one product per process can audit to standard output, the others need a file.
 The products still check credentials, database state and policy at startup.
-For plan review, local ownership checks and the experimental Docker image, see the [development launcher](DEVELOPMENT.md).
+For plan review, local ownership checks and the Docker test image, see the [development launcher](DEVELOPMENT.md).
 
 For existing development projects that declare `products` in `dev.yaml`, move that mapping intact to the sibling `service.yaml` and remove the old mapping in the same change.
 Keep the existing names and relative paths.
@@ -82,7 +97,8 @@ They remove their temporary fixtures on normal exit.
 Keep any files left by an interrupted run private.
 
 From the repository root, build all variants together with the same optimisation settings.
-These flags shorten the experiment and differ from the release profile.
+These flags shorten the build and differ from the release profile.
+Omit them to measure what a release would use.
 
 ```bash
 export CARGO_PROFILE_RELEASE_OPT_LEVEL=2 CARGO_PROFILE_RELEASE_LTO=false
@@ -116,6 +132,35 @@ It checks excluded listeners, an undeclared product in `dev.yaml`, a stale workf
 Staff finish the original task after restart and the standalone server must return the same decision.
 Endpoints stay fixed across changes of placement.
 The harness never runs two owners against a store at once.
+
+## Check the products in production posture
+
+[production_compact.py](production_compact.py) runs all five products in one `registry-compact` process without a posture flag.
+PostgreSQL uses verified TLS, Evidence reads a synthetic HTTPS register and a test Transit service signs its answers.
+Run the check in a container on an internal Docker network, because the register listens on the container's private address.
+The container needs PostgreSQL 17 tools, Python 3.13 with the lab dependencies and the release binaries.
+Use a short, private `TMPDIR`.
+
+```bash
+python "$lab/production_compact.py" --bin-dir "$bins" --work-root "$TMPDIR" \
+  --isolated-source-ip "$private_ip"
+```
+
+The check requires
+
+- a refusal that names the product for a development-only setting in each of the five runtime files
+- a signed answer that the native verifier accepts, with its access and release records
+- HTTP 401 from every product for a call without a token, and no sibling routes on the Evidence listener
+- a Coordinator read through BReg, a Casework task and a Messaging receipt
+- one audit journal per product without tokens or source values.
+
+It then stops the signing service.
+Evidence must answer 503 without content while the other four stay ready and keep working in the same process.
+After the signing service returns, Evidence must sign again without a restart.
+Append `--layout standalone` to run the same checks against the five native servers.
+
+The issuer, register and signing service are test fixtures on one machine.
+This does not test the operator's network policy, signer permissions, sustained load or recovery from a database failure.
 
 ## Check the separate production processes
 
@@ -221,11 +266,14 @@ Each measured operation covers just one part of an application journey.
   `--reuse` keeps those seeded stores across trials to reduce setup time.
   It permits state to accumulate, so keep that result separate from fresh trials.
 - Use `--products breg --layouts standalone compact` to measure one register alone.
+- Without either worker option, a native server starts one Tokio worker per CPU and `registry-compact` starts two per product.
+  Set `TMPDIR` to a disk, not a memory file system, when you measure.
 
 The summary gives medians and the minimum, median and maximum percentage changes within paired blocks.
 A negative change means a lower value in `compact`.
 Compare platforms separately.
 The harness sums proportional set size on Linux and physical footprint on macOS.
+On Linux it also sums private memory, the pages no other process maps.
 It samples about every 100 ms during load, so a brief peak can be missed.
 The Linux database subtotal includes the postmaster and its backends at the settled reading.
 Client and mock processes, containers, the gateway and Kubernetes overhead are outside these totals.
@@ -252,7 +300,7 @@ It runs real Coordinator workflows against that host in both layouts, checks the
 Use `--pairs` and `--cycles` to repeat the measurement.
 The bundle builder reads the same temporary `service.yaml` as the Rust host and records its digest.
 It only accepts the reviewed digest handler with the Coordinator-only caller policy from the [permit declaration](../../products/platform/examples/service-previews/permit-review/service.yaml).
-This experiment cannot run arbitrary service functions.
+This harness cannot run arbitrary service functions.
 The workflow invokes `service.invoke-function/v1` through a `service-function` connection.
 The function receives four fields and no product grants.
 The launcher passes a temporary development key through a pipe and limits the Node environment.

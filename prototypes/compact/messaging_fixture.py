@@ -113,7 +113,7 @@ class _Messaging:
             raise RuntimeError("Messaging returned a different receipt")
 
 
-def _configure(root, files, database_url, runtime_url, port, sink_port):
+def _configure(root, files, database_url, runtime_url, port, sink_port, ca):
     config = root / "runtime.yaml"
     runtime = yaml.safe_load((STARTER / "runtime.example.yaml").read_text())
     runtime["identity"]["databaseId"] = "compact-messaging"
@@ -121,7 +121,13 @@ def _configure(root, files, database_url, runtime_url, port, sink_port):
     runtime["listener"]["bind"] = f"127.0.0.1:{port}"
     runtime.pop("metricsListener")
     runtime["secretProviders"]["file"]["root"] = str(files)
-    runtime["database"]["transport"] = "loopback-plaintext"
+    if ca is None:
+        runtime["database"]["transport"] = "loopback-plaintext"
+    else:
+        runtime["database"].update(
+            transport="verified-tls", caBundleRef="secret:file/database-ca"
+        )
+        write_private(files / "database-ca", ca.read_bytes())
     runtime["audit"]["path"] = str(root / "audit.ndjson")
     runtime["providers"].pop("mail-relay")
     gateway = runtime["providers"]["sms-gateway"]
@@ -146,8 +152,11 @@ def _configure(root, files, database_url, runtime_url, port, sink_port):
 
 
 @contextmanager
-def messaging_fixture(root: Path, binaries: Path, database_url: str, runtime_url: str):
+def messaging_fixture(
+    root: Path, binaries: Path, database_url: str, runtime_url: str, *, ca=None
+):
     """Activate the maintained starter on a dedicated, disposable local database."""
+    posture = "development" if ca is None else "production"
     root = root.resolve()
     with (
         TemporaryDirectory(dir=root) as files,
@@ -156,11 +165,11 @@ def messaging_fixture(root: Path, binaries: Path, database_url: str, runtime_url
         sink.submissions = []
         port = free_port()
         config, token = _configure(
-            root, Path(files), database_url, runtime_url, port, sink.server_port
+            root, Path(files), database_url, runtime_url, port, sink.server_port, ca
         )
         for args in [
             ["package", STARTER, "--output", root / "package"],
-            ["apply", "--posture", "development", "--runtime-config", config],
+            ["apply", "--posture", posture, "--runtime-config", config],
         ]:
             subprocess.run(
                 [binaries / "messagingctl", *args],

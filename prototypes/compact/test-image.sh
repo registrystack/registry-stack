@@ -9,7 +9,7 @@ if [[ "$status" != 2 || "$message" != 'Expected a regular Linux executable' ]]; 
 	printf 'The build must reject a directory before starting Docker\n' >&2
 	exit 1
 fi
-image="$(bash "$here/build.sh" "${1:?pass the absolute path to the Linux compact executable}")"
+image="$(bash "$here/build.sh" "${1:?pass the absolute path to the Linux registry-compact executable}")"
 
 metadata="$(docker image inspect --format '{{.Config.User}} {{json .Config.Entrypoint}} {{json .Config.Cmd}}' "$image")"
 if [[ "$metadata" != '65532:65532 ["/usr/local/bin/service-runtime"] null' ]]; then
@@ -24,16 +24,16 @@ expect_refusal() {
 		--cap-drop=ALL --security-opt=no-new-privileges \
 		--mount "type=bind,src=$preview,dst=/service,readonly" \
 		"$image" "$@" 2>&1)" || status=$?
-	if [[ "$status" != 1 || "$output" != *": $reason" ]]; then
+	if [[ "$status" != 1 || "$output" != "registry-compact stopped: $reason"* ]]; then
 		printf 'Expected the host to refuse startup (%s), got status %s\n' "$reason" "$status" >&2
 		exit 1
 	fi
 }
 
-expect_refusal 'benchmark requires explicit --development' /service/service.yaml
+expect_refusal 'expected service.yaml'
 for product in breg casework; do
 	# The public preview has no prepared runtimes. Each process must ask for its own.
-	expect_refusal "$product" --development /service/service.yaml --external-functions --only "$product"
+	expect_refusal "$product: cannot read its runtime.yaml" --development /service/service.yaml --external-functions --only "$product"
 done
 expect_refusal 'product is not declared or selected' --development /service/service.yaml --external-functions --only evidence
 docker image inspect --format 'Passed for {{.Id}} ({{.Os}}/{{.Architecture}}, {{.Size}} bytes)' "$image"

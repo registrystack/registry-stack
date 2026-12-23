@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 import os
+import sys
 import time
 import unittest
 from pathlib import Path
@@ -191,6 +192,9 @@ class Layouts(unittest.TestCase):
             pass
         after = sample(os.getpid())
         self.assertGreater(after["memory"], 0)
+        if sys.platform.startswith("linux"):
+            self.assertGreater(after["private"], 0)
+            self.assertLessEqual(after["private"], after["memory"])
         self.assertGreater(after["threads"], 0)
         self.assertAlmostEqual(
             after["cpu"] - before["cpu"], time.process_time() - begin, delta=0.03

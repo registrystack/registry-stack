@@ -48,6 +48,18 @@ class ProductionProbeTests(unittest.TestCase):
                         if expected == 200:
                             self.assertEqual(json.loads(response.read())["total"], 1)
 
+    def test_the_binding_uses_every_byte_of_a_random_key(self):
+        # Evidence uses the stored bytes, and a random key can end in a newline.
+        body = probe._request_body()
+        bindings = set()
+        with tempfile.TemporaryDirectory() as temp:
+            work = Path(temp)
+            (work / "secrets").mkdir()
+            for key in (b"k" * 31, b"k" * 31 + b"\n", b" " + b"k" * 31):
+                (work / "secrets/subject-binding-hmac-key").write_bytes(key)
+                bindings.add(probe.expected_binding(work, body))
+        self.assertEqual(len(bindings), 3)
+
     def test_signed_journey_needs_correlated_access_and_release_audit(self):
         refusal = {
             "schema": "registry.evidence.audit.authorization-refusal/v2",
