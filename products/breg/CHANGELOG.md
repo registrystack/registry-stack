@@ -52,7 +52,8 @@
   own view, function or rule in another schema depends on them. `bregctl plan`
   and `bregctl apply` name such objects with `apply.database.dependent-objects`
   before anything changes, for every object an activation drops. Drop them,
-  apply, then create them again. BReg never drops them.
+  apply, then create them again. BReg never drops them. A registry that an
+  earlier apply left in maintenance stays there until an apply succeeds.
 - Changed: BReg checks row boundaries again before a stored write answer is
   returned, for a direct Record write and for `:batch`. It answers
   `412 precondition.failed` for a Record that is no longer inside them, as it
