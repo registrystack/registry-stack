@@ -102,7 +102,7 @@ The exception is `question-changed`, the conflict that Casework answers to a que
 If the earlier attempt had arrived, Casework would hold the same content and repeat its acceptance, also for a request that a newer version superseded.
 Casework never erases an open request, so the conflict proves that this run has no open request there.
 In a rare case the earlier attempt did arrive, the office finished it, and Casework erased it after `accountabilityRetentionDays`. Then another case asked with other content. Coordinator can't tell this case apart and doesn't use an answer from then.
-An expired answer (`review-result-expired`) does not clear the uncertainty, because that request can be the one from the earlier attempt.
+An expired reply (`review-result-expired`) does not clear the uncertainty. Under the same service identity, Casework recognizes our own request by its idempotency key and does not answer it with this code. If the service identity changed between the two attempts, the refusal can be about our own request, and the office may still be working on it.
 
 ### `COORDINATOR-INV-02`: Scheduling commands are never replayed on inference
 
