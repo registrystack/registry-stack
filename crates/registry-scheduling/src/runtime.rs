@@ -6,6 +6,8 @@
 //! expiry, reminder-intent dispatch, hook delivery, and retention sweeps.
 //! A worker that dies stops the process rather than letting the runtime keep
 //! selling capacity its clocks no longer guard.
+//! On SIGTERM or SIGINT, `serve` stops accepting, finishes the requests it is
+//! answering, and ends.
 //!
 //! Reminder dispatch and declared appointment observers are the places the
 //! runtime speaks to another system. Reminder dispatch renders due intents;
@@ -76,6 +78,8 @@ use crate::store::{OutboxRow, PostgresStore, RoleMode, StoreError, SINGLE_ROLE_S
 
 mod intents;
 
+/// How long the requests in flight may take once a stop has begun.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(30);
 /// How often each background loop wakes. The intervals are fixed constants,
 /// not configuration: they are internal mechanics of one deployment, not an
 /// operator-tunable contract.
@@ -120,7 +124,13 @@ pub async fn run(
         .get_one::<String>("runtime-config")
         .ok_or(RuntimeError::Arguments)?;
     match matches.subcommand_name() {
-        Some("serve") => serve_from_path(path, declared).await,
+        Some("serve") => {
+            // Installed before anything is prepared, so a failure to install a
+            // handler refuses startup.
+            let shutdown =
+                registry_platform_httpsec::shutdown_signal().map_err(RuntimeError::Signal)?;
+            serve_from_path_until(path, declared, shutdown).await
+        }
         _ => Err(RuntimeError::Arguments),
     }
 }
@@ -155,8 +165,9 @@ pub async fn serve_from_path_until(
         .await
 }
 
-/// The runtime configuration and policy one start serves. They are read once,
-/// so what a caller inspected here is what [`Self::serve_until`] runs.
+/// The runtime configuration and policy one start serves. [`Self::load`] checks
+/// every read of the package against its digest, and [`Self::serve_until`] reads
+/// neither again, so what a caller inspected here is what it runs.
 pub struct StartupInputs {
     declared: DeclaredPosture,
     config: RuntimeConfig,
@@ -195,8 +206,8 @@ impl StartupInputs {
     }
 
     /// Serve until `shutdown` resolves, then stop accepting and finish the
-    /// requests in flight. Nothing here limits how long they take: the caller
-    /// bounds the drain.
+    /// requests in flight. A request that takes longer than [`SHUTDOWN_GRACE`]
+    /// is not answered, and the stop is then an error.
     pub async fn serve_until(
         self,
         shutdown: impl Future<Output = ()> + Send + 'static,
@@ -547,14 +558,16 @@ async fn serve_inputs(
         }
     }));
 
-    let served =
-        serve_until_worker_stops(listener, app, metrics_listener, worker_stops, shutdown).await;
-    // Wait for the aborted workers. An audit append, or a dispatch claim or
-    // finish, that one had begun runs in a task of its own and can still hold
-    // the audit file or the database pool when this returns. It ends with the
-    // runtime of the caller.
-    workers.shutdown().await;
-    served
+    serve_until_worker_stops(
+        listener,
+        app,
+        metrics_listener,
+        workers,
+        worker_stops,
+        shutdown,
+        SHUTDOWN_GRACE,
+    )
+    .await
 }
 
 #[derive(Debug, Error)]
@@ -605,6 +618,10 @@ pub enum RuntimeError {
     HookDelivery,
     #[error("a Scheduling background worker stopped")]
     WorkerStopped,
+    #[error("the stop signal handler could not be installed: {0}")]
+    Signal(#[source] std::io::Error),
+    #[error("Scheduling stopped before it had answered every request in flight")]
+    ShutdownTimeout,
     #[error("the deployment's scheduling id does not match the authored policy")]
     DeploymentIdentity,
     #[error("a due reminder intent could not be rendered as an event")]
@@ -628,13 +645,16 @@ impl RuntimeError {
 /// Serve until `shutdown` resolves or a supervised background loop stops. The
 /// listener never stops on its own, so a clean return without a requested stop
 /// means a worker stopped, and the process reports that as a failure for
-/// whatever supervises it to restart.
+/// whatever supervises it to restart. Either way the requests in flight get
+/// `grace` to finish, and the other workers have stopped when this returns.
 async fn serve_until_worker_stops(
     listener: tokio::net::TcpListener,
     app: axum::Router,
     metrics: Option<(tokio::net::TcpListener, axum::Router)>,
+    mut workers: JoinSet<()>,
     stops: mpsc::Receiver<&'static str>,
     shutdown: impl Future<Output = ()> + Send + 'static,
+    grace: Duration,
 ) -> Result<(), RuntimeError> {
     let (stopped, mut metrics_stop) = tokio::sync::watch::channel(());
     let metrics = metrics.map(|(listener, app)| {
@@ -651,26 +671,48 @@ async fn serve_until_worker_stops(
             }
         })
     });
-    let (requested, mut was_requested) = tokio::sync::oneshot::channel();
-    let served = axum::serve(listener, app)
-        .with_graceful_shutdown(async move {
-            tokio::select! {
-                biased;
-                () = worker_stop(stops) => {}
-                () = shutdown => { let _ = requested.send(()); }
+    let (stopping, stop_began) = tokio::sync::oneshot::channel();
+    let serving = async move {
+        let served = axum::serve(listener, app)
+            .with_graceful_shutdown(async move {
+                let requested = tokio::select! {
+                    biased;
+                    () = worker_stop(stops) => false,
+                    () = shutdown => true,
+                };
+                let _ = stopping.send(requested);
+            })
+            .await;
+        drop(stopped);
+        if let Some(metrics) = metrics {
+            if let Err(error) = metrics.await {
+                tracing::error!(error = %error, "the Scheduling metrics listener stopped unexpectedly");
             }
-        })
-        .await;
-    drop(stopped);
-    if let Some(metrics) = metrics {
-        if let Err(error) = metrics.await {
-            tracing::error!(error = %error, "the Scheduling metrics listener stopped unexpectedly");
         }
-    }
-    served?;
-    was_requested
-        .try_recv()
-        .map_err(|_| RuntimeError::WorkerStopped)
+        served
+    };
+    tokio::pin!(serving);
+    let ended = tokio::select! {
+        biased;
+        requested = stop_began => {
+            let drained = tokio::time::timeout(grace, &mut serving).await;
+            match (requested, drained) {
+                (_, Ok(Err(error))) => Err(error.into()),
+                (Ok(true), Ok(Ok(()))) => Ok(()),
+                (Ok(true), Err(_)) => Err(RuntimeError::ShutdownTimeout),
+                _ => Err(RuntimeError::WorkerStopped),
+            }
+        }
+        served = &mut serving => served
+            .map_err(RuntimeError::from)
+            .and(Err(RuntimeError::WorkerStopped)),
+    };
+    // Wait for the aborted workers. An audit append, or a dispatch claim or
+    // finish, that one had begun runs in a task of its own and can still hold
+    // the audit file or the database pool when this returns. It ends with the
+    // runtime of the caller.
+    workers.shutdown().await;
+    ended
 }
 
 /// One slot per supervised loop, so a stopping worker never blocks on the
@@ -1241,10 +1283,12 @@ mod tests {
             listener,
             app,
             None,
+            JoinSet::new(),
             stops,
             async {
                 stopped.await.ok();
             },
+            SHUTDOWN_GRACE,
         ));
         let mut client = tokio::net::TcpStream::connect(address).await.unwrap();
         client
@@ -1269,6 +1313,53 @@ mod tests {
         serving.await.unwrap().expect("a requested stop is clean");
     }
 
+    /// A request that never finishes cannot hold a stop past its limit, and the
+    /// caller learns that the stop was not clean.
+    #[tokio::test]
+    async fn a_stop_ends_at_its_limit_while_a_request_is_unanswered() {
+        use tokio::io::AsyncWriteExt as _;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let app = axum::Router::new().route(
+            "/",
+            axum::routing::get({
+                let entered = Arc::clone(&entered);
+                move || async move {
+                    entered.notify_one();
+                    std::future::pending::<()>().await;
+                }
+            }),
+        );
+        let (_worker, stops) = mpsc::channel(1);
+        let mut client = tokio::net::TcpStream::connect(address).await.unwrap();
+        client
+            .write_all(b"GET / HTTP/1.1\r\nhost: scheduling\r\n\r\n")
+            .await
+            .unwrap();
+        let stopped = tokio::time::timeout(
+            Duration::from_secs(10),
+            serve_until_worker_stops(
+                listener,
+                app,
+                None,
+                JoinSet::new(),
+                stops,
+                async move { entered.notified().await },
+                Duration::from_millis(50),
+            ),
+        )
+        .await
+        .expect("the stop ends at its limit");
+        assert!(
+            matches!(stopped, Err(RuntimeError::ShutdownTimeout)),
+            "{stopped:?}"
+        );
+    }
+
+    /// When one worker ends, the server stops the others and returns only after
+    /// they are gone, so nothing they hold outlives it.
     #[tokio::test]
     async fn a_worker_that_panics_or_returns_stops_the_listener_as_a_failure() {
         for panics in [true, false] {
@@ -1278,20 +1369,28 @@ mod tests {
             workers.spawn(supervise("hold expiry", stopped.clone(), async move {
                 assert!(!panics, "the supervised worker panics");
             }));
+            let held = Arc::new(());
+            let audit = Arc::clone(&held);
+            workers.spawn(supervise("retention", stopped.clone(), async move {
+                let _audit = audit;
+                std::future::pending::<()>().await;
+            }));
             let result = serve_until_worker_stops(
                 listener,
                 axum::Router::new(),
                 None,
+                workers,
                 stops,
                 std::future::pending(),
+                SHUTDOWN_GRACE,
             )
             .await;
             assert!(matches!(result, Err(RuntimeError::WorkerStopped)));
-            workers
-                .join_next()
-                .await
-                .unwrap()
-                .expect("a panic is contained");
+            assert_eq!(
+                Arc::strong_count(&held),
+                1,
+                "the other worker still runs after the server returned"
+            );
         }
     }
 

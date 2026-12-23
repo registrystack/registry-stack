@@ -74,5 +74,6 @@ registry-platform-testing = { workspace = true, features = ["migration-pins", "t
 reqwest.workspace = true
 serde_norway.workspace = true
 tempfile.workspace = true
+tokio = { workspace = true, features = ["process"] }
 tower.workspace = true
 wiremock.workspace = true
