@@ -586,6 +586,33 @@ fn check_warns_when_the_waits_of_one_route_take_longer_than_the_case() {
     );
 }
 
+/// More time for the case cannot help a wait that takes all of it, so only the
+/// waits beside it are added up.
+#[test]
+fn a_wait_until_the_case_ends_is_not_added_to_the_others() {
+    let mut project = authored_fixture("review-wait");
+    let steps = project["workflow"]["steps"].as_object_mut().unwrap();
+    let mut again = steps["submit-review"].clone();
+    again["next"] = json!("await-again");
+    steps.insert("submit-again".into(), again);
+    steps.insert(
+        "await-again".into(),
+        json!({"type":"wait-for","completion":{"step":"submit-again","name":"result"},
+            "timeoutSeconds":864_000,"next":"rejected","onTimeout":"rejected"}),
+    );
+    steps["decide"]["cases"]["rejected"] = json!("submit-again");
+    let case = 30 * 86_400;
+    for (seconds, warned) in [(case - 1, false), (case - 2, true)] {
+        project["workflow"]["steps"]["await-review"]["timeoutSeconds"] = json!(seconds);
+        let found = check_warnings(
+            &project,
+            &json!({"deadlineSeconds": case}),
+            "coordinator.wait.longer-than-case",
+        );
+        assert_eq!(!found.is_empty(), warned, "{seconds}: {found:?}");
+    }
+}
+
 /// Open cases do not survive an upgrade that changes the database, so the
 /// owner hears about a long case in either form.
 #[test]
