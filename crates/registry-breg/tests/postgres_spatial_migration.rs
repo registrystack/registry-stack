@@ -235,6 +235,29 @@ async fn enabling_bbox_on_existing_point_registry_preserves_data_and_recovers_sa
     assert_eq!(revision_snapshots(&database).await, prior_history);
     assert_spatial_projection_and_index(&database, &spatial, SpatialProjection::Point).await;
     assert_spatial_candidate_view_owner(&database, &spatial, &bbox_role).await;
+    database
+        .admin
+        .batch_execute(&format!(
+            "REVOKE {} FROM {}",
+            quote(bbox_role.as_str()),
+            quote(database.migration_role.as_str()),
+        ))
+        .await
+        .expect("administrator removes bbox membership after activation");
+    let startup = spatial_startup(&database, &spatial_package).await.err();
+    assert_eq!(
+        startup.map(|error| error.to_string()).as_deref(),
+        Some(
+            "the Registry database is not ready for this package: spatial bbox role membership is incomplete or invalid"
+        ),
+    );
+    provision_postgis_prerequisites(
+        &database.admin,
+        &database.migration_role,
+        &database.runtime_role,
+    )
+    .await
+    .expect("administrator restores bbox membership after activation");
     for role in policy_roles.values() {
         change_postgis_usage(&database, "REVOKE", "FROM", role).await;
         assert_eq!(
@@ -2797,7 +2820,12 @@ async fn assert_startup_refuses_bbox_bypassrls_drift(
         &database.runtime_role,
     )
     .await;
-    assert_eq!(refused.err(), Some(StartupError::DatabaseUnready));
+    assert_eq!(
+        refused.err(),
+        Some(StartupError::PrerequisiteMissing(
+            "spatial bbox role membership is incomplete or invalid"
+        ))
+    );
     drop(runtime);
 
     database
