@@ -96,7 +96,13 @@ An existing deployment continues to use its admitted definitions.
 
 Only catalogue operations marked `read-again` retry after a worker lease lapses (within existing 10-attempt and deadline budgets, after committing `lease-lapsed` audit, fenced by generation, attempt, and lease token). Mutations, evaluations, same-command calls, waits, and local steps hold as `unknown`. The one exception is `casework.cancel-review-request/v1` (`COORDINATOR-INV-11`).
 
-A later attempt that stops or holds, for any reason, keeps the uncertainty of an earlier attempt of that step. Only an accepted answer or a confirmed receipt clears it.
+A later attempt that stops or holds, for any reason, keeps the uncertainty of an earlier attempt of that step. Only an accepted answer or a confirmed receipt clears it, with one exception.
+
+The exception is `question-changed`, the conflict that Casework answers to a question that the procedure's owner wrote (`ownWork: true`).
+If the earlier attempt had arrived, Casework would hold the same content and repeat its acceptance, also for a request that a newer version superseded.
+Casework never erases an open request, so the conflict proves that this run has no open request there.
+In a rare case the earlier attempt did arrive, the office finished it, and Casework erased it after `accountabilityRetentionDays`. Then another case asked with other content. Coordinator can't tell this case apart and doesn't use an answer from then.
+An expired answer (`review-result-expired`) does not clear the uncertainty, because that request can be the one from the earlier attempt.
 
 ### `COORDINATOR-INV-02`: Scheduling commands are never replayed on inference
 
@@ -226,7 +232,11 @@ Any `wait-for` declaring `onCancel` must have its sole incoming edge be `next` o
 {/* Evidence: crates/registry-coordinator/src/store.rs decode_lapsed, admission_lock, adjacent_cancellable_wait, StepCancelIntent, apply_success;
     crates/registry-coordinator/tests/read_lease_recovery.rs lapsed_read_retries_and_fences_the_old_attempt,
     lapsed_mutation_holds_unknown_for_operator_review, lapsed_read_holds_when_attempts_are_spent, lapsed_read_holds_after_its_deadline;
-    crates/registry-coordinator/src/worker.rs keep_uncertain, only_an_accepted_answer_clears_an_earlier_uncertain_attempt;
+    crates/registry-coordinator/src/worker.rs keep_uncertain, nothing_open, only_an_accepted_answer_clears_an_earlier_uncertain_attempt,
+    only_a_changed_question_proves_that_no_request_is_open;
+    crates/registry-coordinator/tests/review_wait_postgres.rs a_refused_question_of_the_owner_is_repeated_as_it_was_or_cancelled;
+    crates/registry-coordinator/tests/owner_question_native.rs casework_erases_only_questions_that_ended;
+    crates/registry-casework/src/review/maintenance.rs erase_expired_reviews_at; crates/registry-casework/migrations/0200_reviews.sql;
     crates/registry-coordinator/tests/support/permit_continuity.rs a_lost_reply_stays_uncertain_when_the_application_changes_before_the_retry;
     crates/registry-coordinator/tests/scheduling_adapter.rs lifecycle_operations_use_exact_public_client_routes_bodies_and_keys,
     unkeyed_hold_release_holds_an_ambiguous_dispatch_without_replay, only_appointment_creation_and_confirmation_have_original_result_receipts,

@@ -486,6 +486,51 @@ async fn a_corrected_question_needs_another_record_version_or_another_step() {
     issuer.stop().await;
 }
 
+// `question-changed` proves that the run has no open request, because
+// Casework never erases an open one. An ended one that was erased leaves its
+// place to another question.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires built Casework binaries and disposable databases; run products/coordinator/scripts/test-office-answer.sh"]
+async fn casework_erases_only_questions_that_ended() {
+    require_distinct_databases();
+    let issuer = LocalDistrictIssuer::start().await;
+    let casework = NativeCasework::start_custom(&issuer, &casework_project(|_| {}), &OFFICES).await;
+    let first = Procedure::asking("event-permission", "work-1", "Is the place fre?");
+    let first = first.start(&issuer, &casework, None).await;
+    let open = submit(&first, "application-7", 3).await;
+    first.wait_for_active_wait(open, "wait-work-1", SOON).await;
+    let answered = submit(&first, "application-8", 3).await;
+    first
+        .wait_for_active_wait(answered, "wait-work-1", SOON)
+        .await;
+    let task = casework
+        .wait_for_open_task_in_queue(PLACES, "application-8", SOON)
+        .await;
+    office_answers(&casework, PLACES, &task, done("free")).await;
+    assert_eq!(finished(&first, answered, "wait-work-1").await, "end-1");
+
+    casework.pass_retention().await;
+
+    let corrected = Procedure::asking("event-permission", "work-1", "Is the place free?");
+    let corrected = corrected.start(&issuer, &casework, None).await;
+    let run = submit(&corrected, "application-7", 3).await;
+    let held = corrected.wait_for_state(run, "attention", SOON).await;
+    assert!(held.to_string().contains("question-changed"), "{held}");
+    let run = submit(&corrected, "application-8", 3).await;
+    corrected
+        .wait_for_active_wait(run, "wait-work-1", SOON)
+        .await;
+    let mut titles = Vec::new();
+    for task in casework.supervisory_tasks(Some(PLACES)).await {
+        titles.push(casework.task(PLACES, task.task_id).await.title);
+    }
+    titles.sort();
+    let expected = ["Is the place fre?", "Is the place free?"];
+    assert_eq!(titles, expected.map(|title| Some(title.to_owned())));
+    drop((first, corrected, casework));
+    issuer.stop().await;
+}
+
 /// The office for public places answers, and the fire safety office reads it.
 fn two_offices() -> Value {
     let mut choices = one_question("work-1", "Is the place free on this day?");

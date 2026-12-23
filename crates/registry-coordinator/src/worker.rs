@@ -124,16 +124,24 @@ fn deadline_route(target: &str) -> Detail {
 /// The reasons that hold a review request until a person puts them right.
 fn review_hold(code: &str) -> Option<&'static str> {
     use crate::own_work::{
-        CASEWORK_CONTRACT_DIFFERS, CASEWORK_TOO_OLD, OFFICE_POLICY_CHANGED, QUESTION_CHANGED,
+        ANSWER_EXPIRED, CASEWORK_CONTRACT_DIFFERS, CASEWORK_TOO_OLD, OFFICE_POLICY_CHANGED,
+        QUESTION_CHANGED,
     };
     [
         OFFICE_POLICY_CHANGED,
         QUESTION_CHANGED,
+        ANSWER_EXPIRED,
         CASEWORK_TOO_OLD,
         CASEWORK_CONTRACT_DIFFERS,
     ]
     .into_iter()
     .find(|reason| *reason == code)
+}
+
+/// Whether this refusal proves that the receiver holds no open request of this
+/// run. `QUESTION_CHANGED` says why.
+fn nothing_open(code: &str) -> bool {
+    code == crate::own_work::QUESTION_CHANGED
 }
 
 fn call_result(
@@ -226,9 +234,11 @@ fn call_result_with_failure(
             held(crate::read_in_force::IN_FORCE_AMBIGUOUS)
         }
         // A person can put right why Casework refused this request. An earlier
-        // attempt may still have arrived, so an unknown effect stays unknown.
+        // attempt may still have arrived, so an unknown effect stays unknown,
+        // unless the reason proves that this run has no open request.
         CallOutcome::Refused { code } if review_hold(&code).is_some() => {
-            let mut sent = failed(review_hold(&code).expect("checked above"), uncertain);
+            let reason = review_hold(&code).expect("checked above");
+            let mut sent = failed(reason, uncertain && !nothing_open(reason));
             sent.detail.recovery_hold = true;
             sent
         }
@@ -1611,9 +1621,12 @@ fn recheck_revision(seconds: u32) -> Sent<Detail> {
 
 /// A stop or a hold says why this attempt ended. It never proves that an
 /// earlier attempt of the step had no effect, so only an accepted answer
-/// clears that uncertainty here.
+/// clears that uncertainty here, or the one refusal that proves that nothing is
+/// left open.
 fn keep_uncertain(mut sent: Sent<Detail>, uncertain: bool) -> Sent<Detail> {
-    if uncertain && !matches!(sent.outcome, SendOutcome::Accepted { .. }) {
+    let settled = matches!(sent.outcome, SendOutcome::Accepted { .. })
+        || sent.detail.failure_code.is_some_and(nothing_open);
+    if uncertain && !settled {
         sent.detail.uncertain = true;
         if matches!(sent.outcome, SendOutcome::Permanent { .. }) {
             sent.outcome = SendOutcome::MaybeSent;
@@ -1878,6 +1891,27 @@ mod tests {
             let settled = keep_uncertain(answer, true);
             assert!(matches!(settled.outcome, SendOutcome::Accepted { .. }));
             assert!(!settled.detail.uncertain);
+        }
+    }
+
+    #[test]
+    fn only_a_changed_question_proves_that_no_request_is_open() {
+        use crate::own_work::{
+            ANSWER_EXPIRED, CASEWORK_CONTRACT_DIFFERS, CASEWORK_TOO_OLD, OFFICE_POLICY_CHANGED,
+            QUESTION_CHANGED,
+        };
+        for (code, uncertain) in [
+            (QUESTION_CHANGED, false),
+            (ANSWER_EXPIRED, true),
+            (OFFICE_POLICY_CHANGED, true),
+            (CASEWORK_TOO_OLD, true),
+            (CASEWORK_CONTRACT_DIFFERS, true),
+        ] {
+            let refused = CallOutcome::Refused { code: code.into() };
+            let sent = keep_uncertain(call_result(refused, "next", None, true), true);
+            assert_eq!(sent.detail.failure_code, Some(code));
+            assert!(sent.detail.recovery_hold, "{code}");
+            assert_eq!(sent.detail.uncertain, uncertain, "{code}");
         }
     }
 
