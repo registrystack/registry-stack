@@ -2,6 +2,47 @@
 
 ## Unreleased
 
+- A `casework.submit-review-request/v1` operation accepts `ownWork: true` for a
+  question that the owner of the procedure wrote. Coordinator then names the
+  procedure and step in `work` and computes the subject digest over the subject,
+  the title and the submitted values. A request that sets either itself is
+  refused. Two such steps may ask under one general policy about one version of
+  a record. A run holds with `office-policy-changed`, `question-changed`,
+  `review-result-expired` or `casework-too-old` when a person has to act first,
+  and `retry-same` then sends the same request. After `question-changed` a step
+  is no longer uncertain, also when an earlier attempt got no reply, because the
+  run then has no open request in Casework. No request can name `work` itself,
+  with the mark or without.
+- The files of a project stay the same. A package with a review request gets a
+  new digest when you build it again.
+- The owner of a procedure can write a question for an office, with `ask` in
+  place of `offer` in `choices.json`: the question, the instructions, the facts
+  and up to ten answers. Each answer, *could not do it* and a closed request
+  take their own route. In `dependencies.yaml`, an office gains `connection`,
+  `questions` and `facts`, and a start or record read in `service.yaml` gains
+  `subject`. The question is about the record that the start names, in the
+  version that a later step read, if one did. When only a record read names a
+  record, every case about that version gets the same answer, and
+  the report says so. A fact with `resultOf` shows the answer or the public reason of
+  another office. The starter `event-permission` shows a complete procedure.
+- `whenLate` on such a step says what happens when the office is late.
+  `keep-waiting` leaves the step open until the case ends and can `tell` one
+  office. `close-case` ends the case. When there is a time, the task says how
+  long the office has.
+- `author` adds three warnings: `procedure.late.nobody-told`,
+  `procedure.late.closes-case` and `procedure.ending.not-checked`. They appear
+  only for questions that the owner wrote. For the questions and decisions of
+  installed services, `activities[].whenLate` in the report says that a late
+  office closes the case. `check` is unchanged.
+- `coordinatorctl author PROJECT --office-policies` writes the display schema
+  that the general policy of each office needs in Casework, and `--casework DIR`
+  compares the policies with a Casework project.
+- `outputs.<name>.onExit` in `workflow.activities` also takes a list of cases.
+- A Casework that cannot read a review request or its cancellation
+  (`422 request.unprocessable`) now holds the run with
+  `casework-contract-differs`. The two products are different versions, so the
+  case waits for the upgrade, and `retry-same` then sends the same request.
+  Before, a 422 that named no member ended the run as failed.
 - Take a review request back when time is up, and still use an answer that came
   first. Add `resultOf: <wait>` to a `casework.cancel-review-request/v1` step.
   If the office answered before the withdrawal, its answer becomes the result
@@ -115,47 +156,6 @@
   code that starts from `RunListQuery::new` still compiles. `RunStatus`,
   `RecoveryStatus` and `RunInspection` gain public fields, so a test double that
   builds one itself must set them.
-- A `casework.submit-review-request/v1` operation accepts `ownWork: true` for a
-  question that the owner of the procedure wrote. Coordinator then names the
-  procedure and step in `work` and computes the subject digest over the subject,
-  the title and the submitted values. A request that sets either itself is
-  refused. Two such steps may ask under one general policy about one version of
-  a record. A run holds with `office-policy-changed`, `question-changed`,
-  `review-result-expired` or `casework-too-old` when a person has to act first,
-  and `retry-same` then sends the same request. After `question-changed` a step
-  is no longer uncertain, also when an earlier attempt got no reply, because the
-  run then has no open request in Casework. No request can name `work` itself,
-  with the mark or without.
-- The files of a project stay the same. A package with a review request gets a
-  new digest when you build it again.
-- The owner of a procedure can write a question for an office, with `ask` in
-  place of `offer` in `choices.json`: the question, the instructions, the facts
-  and up to ten answers. Each answer, *could not do it* and a closed request
-  take their own route. In `dependencies.yaml`, an office gains `connection`,
-  `questions` and `facts`, and a start or record read in `service.yaml` gains
-  `subject`. The question is about the record that the start names, in the
-  version that a later step read, if one did. When only a record read names a
-  record, every case about that version gets the same answer, and
-  the report says so. A fact with `resultOf` shows the answer or the public reason of
-  another office. The starter `event-permission` shows a complete procedure.
-- `whenLate` on such a step says what happens when the office is late.
-  `keep-waiting` leaves the step open until the case ends and can `tell` one
-  office. `close-case` ends the case. When there is a time, the task says how
-  long the office has.
-- `author` adds three warnings: `procedure.late.nobody-told`,
-  `procedure.late.closes-case` and `procedure.ending.not-checked`. They appear
-  only for questions that the owner wrote. For the questions and decisions of
-  installed services, `activities[].whenLate` in the report says that a late
-  office closes the case. `check` is unchanged.
-- `coordinatorctl author PROJECT --office-policies` writes the display schema
-  that the general policy of each office needs in Casework, and `--casework DIR`
-  compares the policies with a Casework project.
-- `outputs.<name>.onExit` in `workflow.activities` also takes a list of cases.
-- A Casework that cannot read a review request or its cancellation
-  (`422 request.unprocessable`) now holds the run with
-  `casework-contract-differs`. The two products are different versions, so the
-  case waits for the upgrade, and `retry-same` then sends the same request.
-  Before, a 422 that named no member ended the run as failed.
 - HTTP run inspection reports the caller's workflow permission as
   `recovery.retryAuthorized` separately from the run's `recovery.retryAllowed`.
   To confirm the inspected job, send its `step` and `generation` together in
