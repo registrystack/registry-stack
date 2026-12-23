@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Reopen a generated fixture without running the procedure to infer a prediction.
 use super::{
-    asked, destination, invalid, predicted_exits, tabled, validate_collection, Choices, Example,
-    Offers, Prediction, Starts, Values, CORRECTION_OVERDUE_EXIT, DEADLINE_RESULT, PENDING_EXIT,
+    asked, destination, invalid, predicted_exits, tabled, validate_collection, Choices, Clock,
+    Example, Offers, Prediction, Starts, Values, CORRECTION_OVERDUE_EXIT, DEADLINE_RESULT,
+    PENDING_EXIT,
 };
-use crate::{authoring::planner::record_read::NEXT_EXIT, Result};
+use crate::{
+    authoring::planner::{event::SAMPLE_TIME, record_read::NEXT_EXIT},
+    Result,
+};
 use registry_platform_yaml::{LocalId, Reader};
 use serde::Deserialize;
 use serde_json::Value;
@@ -53,6 +57,9 @@ pub(in crate::authoring::planner::draft) fn restore(
         return Err(invalid());
     }
     let start = values(&expect["input"])?;
+    let started_at = fixture["admittedAt"].as_str().ok_or_else(invalid)?;
+    let started_at = (started_at != SAMPLE_TIME).then(|| started_at.to_owned());
+    let clock = Clock::new(started_at.as_deref(), choices)?;
     // The route gives the order of reads and questions together.
     let mut predictions = Vec::new();
     let mut visits = std::collections::BTreeMap::<String, usize>::new();
@@ -98,7 +105,7 @@ pub(in crate::authoring::planner::draft) fn restore(
                 installed,
                 read,
                 &sent()?,
-                decision_elapsed,
+                (&clock, decision_elapsed),
             )?;
             if let Some(next_elapsed) = new_elapsed {
                 elapsed = next_elapsed;
@@ -144,10 +151,10 @@ pub(in crate::authoring::planner::draft) fn restore(
                 &fixture,
                 installed,
                 &sent,
-                elapsed,
+                (&clock, elapsed),
             )?;
             decision_elapsed = decided_at;
-            elapsed += predicted.elapsed(placement, installed)?;
+            elapsed += predicted.elapsed(placement, installed, &clock, elapsed)?;
             predicted
         } else {
             let read = reads
@@ -156,7 +163,7 @@ pub(in crate::authoring::planner::draft) fn restore(
                 .nth(visit)
                 .ok_or_else(invalid)?;
             let predicted = prediction(read, (visit, path_idx), &fixture, choices, offers)?;
-            elapsed += predicted.elapsed(placement, installed)?;
+            elapsed += predicted.elapsed(placement, installed, &clock, elapsed)?;
             predicted
         };
         predicted.lost_reply = lost.remove(&(placement.id.clone(), visit));
@@ -164,6 +171,7 @@ pub(in crate::authoring::planner::draft) fn restore(
     }
     let example = Example {
         id: id(&fixture["id"])?,
+        started_at,
         events,
         start,
         reads: predictions,

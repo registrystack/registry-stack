@@ -4,7 +4,7 @@
 
 use std::fmt;
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, NaiveDate, Utc};
 use registry_platform_calendar::{
     CalendarLimit, MAXIMUM_LIMIT_CALENDAR_DAYS, MAXIMUM_LIMIT_MONTHS, MAXIMUM_LIMIT_YEARS,
 };
@@ -100,6 +100,16 @@ pub enum CalendarAmount {
 }
 
 impl CalendarAmount {
+    /// The least and the most of each unit, for an editor that offers them.
+    pub(crate) fn ranges() -> serde_json::Value {
+        let range = |most: u32| serde_json::json!({"minimum": 1, "maximum": most});
+        serde_json::json!({
+            "calendarDays": range(MAXIMUM_LIMIT_CALENDAR_DAYS),
+            "months": range(MAXIMUM_LIMIT_MONTHS),
+            "years": range(MAXIMUM_LIMIT_YEARS),
+        })
+    }
+
     fn rule(self) -> CalendarLimit {
         match self {
             Self::CalendarDays(days) => CalendarLimit::calendar_days(days.get()),
@@ -157,6 +167,45 @@ impl TimeLimit {
     pub(crate) fn is_calendar(self) -> bool {
         matches!(self, Self::Calendar(_))
     }
+
+    /// The end of this limit when it starts at `start`. A running case, an
+    /// offline scenario and the owner's example all ask here, so a rehearsed
+    /// end is the real one.
+    pub(crate) fn end(self, start: DateTime<Utc>, timezone: Option<&str>) -> Result<LimitEnd> {
+        match self {
+            Self::Seconds(seconds) => start
+                .checked_add_signed(Duration::seconds(i64::from(seconds)))
+                .map(|ends_at| LimitEnd {
+                    ends_at,
+                    last_day: None,
+                }),
+            Self::Calendar(amount) => timezone
+                .and_then(|timezone| amount.rule().end(start, timezone).ok())
+                .map(|end| LimitEnd {
+                    ends_at: end.ends_at,
+                    last_day: Some(end.last_day),
+                }),
+        }
+        .ok_or_else(|| {
+            CoordinatorError::new(
+                "definition.deadline",
+                "The end of this limit cannot be written as a date.",
+            )
+            .suggest("Shorten the limit, then rerun check.")
+        })
+    }
+}
+
+/// Where a limit ends. Only a limit in calendar dates has a last day.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct LimitEnd {
+    pub ends_at: DateTime<Utc>,
+    pub last_day: Option<NaiveDate>,
+}
+
+/// Whether this is the IANA name of a time zone that a limit can use.
+pub(crate) fn is_timezone(name: &str) -> bool {
+    registry_platform_calendar::local_date(DateTime::UNIX_EPOCH, name).is_ok()
 }
 
 impl fmt::Display for TimeLimit {
@@ -180,26 +229,10 @@ impl Workflow {
         }
     }
 
-    /// The end of `limit` when it starts at `start`. The store and the offline
-    /// scenarios both ask here, so a rehearsed end is the real one.
+    /// The end of `limit` when it starts at `start`, in the time zone of this
+    /// workflow.
     pub(crate) fn end_of(&self, limit: TimeLimit, start: DateTime<Utc>) -> Result<DateTime<Utc>> {
-        match limit {
-            TimeLimit::Seconds(seconds) => {
-                start.checked_add_signed(Duration::seconds(i64::from(seconds)))
-            }
-            TimeLimit::Calendar(amount) => self
-                .timezone
-                .as_deref()
-                .and_then(|timezone| amount.rule().end(start, timezone).ok())
-                .map(|end| end.ends_at),
-        }
-        .ok_or_else(|| {
-            CoordinatorError::new(
-                "definition.deadline",
-                "The end of this limit cannot be written as a date.",
-            )
-            .suggest("Shorten the limit, then rerun check.")
-        })
+        Ok(limit.end(start, self.timezone.as_deref())?.ends_at)
     }
 }
 

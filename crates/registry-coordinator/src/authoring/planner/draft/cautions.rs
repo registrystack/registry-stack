@@ -365,6 +365,28 @@ fn warning(code: &str, path: &str, message: String, action: &str) -> Diagnostic 
     warning
 }
 
+pub(super) const LONG_CASE: &str = "coordinator.case.long";
+
+/// The checker says this about the finished workflow. The owner chooses the
+/// time, so say it here before anything is saved.
+pub(super) fn long_case(choices: &Choices) -> Option<Diagnostic> {
+    let limit = choices.time_limit()?;
+    if limit.most_seconds() <= crate::follow_check::LONG_FOLLOW_SECONDS {
+        return None;
+    }
+    let path = if limit.is_calendar() {
+        "/limit"
+    } else {
+        "/limitSeconds"
+    };
+    Some(warning(
+        LONG_CASE,
+        path,
+        "This procedure can stay open for more than 90 days. An upgrade of Coordinator can end the cases that are still open.".into(),
+        "Agree with IT how open cases are finished before an upgrade, or give the whole procedure 90 days or less.",
+    ))
+}
+
 /// A wait that ran out must not look like an answer, and somebody has to look
 /// into it. The words of an ending are the author's own and are not judged.
 pub(super) fn check(choices: &Choices, offers: &Offers, records: &Records) -> Vec<Diagnostic> {
