@@ -142,7 +142,8 @@ curl -s -X POST http://127.0.0.1:8080/v1/render/<document-type> \
 PDF answers include `x-registry-pdf-digest`, `x-registry-data-digest`, `x-registry-warning-count`,
 and `x-registry-document-version`. `Accept: application/json` returns `pdfDigest`, `dataDigest`,
 `documentVersion`, `warnings`, and `pdfBase64`. Render takes no `Idempotency-Key`: rendering is
-deterministic, and clients do not auto-retry on transport uncertainty. Validate payloads
+deterministic, and clients do not auto-retry on transport uncertainty. A repeated seal request gives
+another valid file with its own signing time, so keep the first one you receive. Validate payloads
 offline with `registry-render validate --bundle <package> --type <document-type> --data <file>`.
 Problems follow RFC 9457 with `Cache-Control: no-store`: `data-invalid`/`unknown-document` (400),
 `unauthorized` (401), forbidden scope (403), `body-too-large` (413), `render-timeout` (504), and
