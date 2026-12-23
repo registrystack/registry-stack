@@ -8,6 +8,11 @@
   Coordinator holds the call as uncertain. A repeated request that cannot look
   up the attempt at all answers `adapter.payment.unavailable`. A repeated
   request never sends the payment again.
+- When two requests for one disbursement instruction arrive at the same moment,
+  the second one continues with the saved attempt. Before, it could answer
+  `adapter.payment.conflict` although the first one had sent the payment. While
+  the first one is still at work, the second one can answer
+  `adapter.payment.outcome-unknown`.
 
 ## 0.61.0
 
