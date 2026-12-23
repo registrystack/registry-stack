@@ -281,6 +281,39 @@ async fn an_earlier_round_that_arrives_late_closes_the_later_one() {
     );
 }
 
+/// Two versions of one piece of work that arrive together must not both stay
+/// open. Several events give the race more than one chance to go wrong.
+#[tokio::test]
+async fn requests_that_arrive_together_leave_one_open_for_each_piece_of_work() {
+    let fixture = fixture().await;
+    let service = office_service(&fixture);
+    for index in 0..5 {
+        let name = format!("market-{index}");
+        let (first, second, street) = (
+            question(&name, 1, work(CHECK_PLACE, 1)),
+            question(&name, 2, work(CHECK_PLACE, 1)),
+            question(&name, 1, work(CLOSE_STREET, 1)),
+        );
+        let (first, second, street) = tokio::join!(
+            submit_as(&service, &fixture.producer, &first),
+            submit_as(&service, &fixture.producer, &second),
+            submit_as(&service, &fixture.producer, &street),
+        );
+        let mut place = lifecycles(
+            &fixture,
+            &[first.accepted.request_id, second.accepted.request_id],
+        )
+        .await;
+        place.sort();
+        assert_eq!(place, ["reviewing", "superseded"], "{name}");
+        assert_eq!(
+            lifecycles(&fixture, &[street.accepted.request_id]).await,
+            ["reviewing"],
+            "{name}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_return_in_one_piece_of_work_never_lets_another_skip_a_stage() {
     let fixture = fixture().await;
@@ -352,7 +385,12 @@ async fn an_erased_later_request_stops_only_its_own_work_from_resuming() {
 
     // An erased request of any other work says nothing about this one.
     let (street, compared) = returned(&fixture, &service, "parade", work(CLOSE_STREET, 1)).await;
-    for other in [work(CHECK_PLACE, 1), work(CHECK_DATE, 1), None] {
+    for other in [
+        work(CHECK_PLACE, 1),
+        work(CHECK_DATE, 1),
+        work(("street-closure", "check-date"), 1),
+        None,
+    ] {
         submit_and_erase(&fixture, &service, &decision("parade", 2, other, None)).await;
     }
     let create = decision("parade", 2, work(CLOSE_STREET, 1), Some(&compared));
@@ -531,41 +569,49 @@ async fn no_producer_closes_or_resumes_the_work_of_another() {
 }
 
 /// A producer's service identity changes, so one producer id stands for two
-/// subjects. A request belongs to the subject that sent it, with and without
-/// `work`.
+/// subjects, or for one subject at two issuers. A request belongs to the
+/// identity that sent it, with and without `work`.
 #[tokio::test]
 async fn two_identities_of_one_producer_never_close_or_resume_each_others_requests() {
     let fixture = fixture().await;
     let service = c2_resumption_service(&fixture);
-    let mut project = c2_resumption_project();
-    project.trusted_producers[0].subject = "renamed-service".to_owned();
-    let renamed_service =
-        CaseworkService::new(fixture.store.clone(), project, Vec::new()).expect("renamed");
-    let renamed = actor("renamed-service", CaseworkActsAs::Requester, "producer");
+    let mut renamed = fixture.producer.clone();
+    renamed.principal.subject = "renamed-service".to_owned();
+    let mut moved = fixture.producer.clone();
+    moved.principal.issuer = "https://other-issuer.test".to_owned();
 
-    for (index, (mine, theirs)) in [
-        (work(CHECK_PLACE, 1), None),
-        (None, work(CHECK_PLACE, 1)),
-        (work(CHECK_PLACE, 1), work(CHECK_PLACE, 1)),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let case = format!("{mine:?} then {theirs:?}");
-        let (left, right) = (format!("open-{index}"), format!("returned-{index}"));
-        let open = submit(&fixture, &service, &decision(&left, 1, mine.clone(), None)).await;
-        let create = decision(&left, 2, theirs.clone(), None);
-        let other = submit_as(&renamed_service, &renamed, &create).await;
-        assert_eq!(
-            lifecycles(&fixture, &[open, other.accepted.request_id]).await,
-            ["reviewing", "reviewing"],
-            "{case}"
-        );
+    for (identity, other) in [("subject", renamed), ("issuer", moved)] {
+        let mut project = c2_resumption_project();
+        project.trusted_producers[0].issuer = other.principal.issuer.clone();
+        project.trusted_producers[0].subject = other.principal.subject.clone();
+        let other_service =
+            CaseworkService::new(fixture.store.clone(), project, Vec::new()).expect(identity);
 
-        let (_, compared) = returned(&fixture, &service, &right, mine).await;
-        let create = decision(&right, 2, theirs, Some(&compared));
-        let other = submit_as(&renamed_service, &renamed, &create).await;
-        c2_assert_restarted(&fixture, other.accepted.request_id, &case).await;
+        for (index, (mine, theirs)) in [
+            (work(CHECK_PLACE, 1), None),
+            (None, work(CHECK_PLACE, 1)),
+            (work(CHECK_PLACE, 1), work(CHECK_PLACE, 1)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let case = format!("another {identity}: {mine:?} then {theirs:?}");
+            let left = format!("open-{identity}-{index}");
+            let right = format!("returned-{identity}-{index}");
+            let open = submit(&fixture, &service, &decision(&left, 1, mine.clone(), None)).await;
+            let create = decision(&left, 2, theirs.clone(), None);
+            let sent = submit_as(&other_service, &other, &create).await;
+            assert_eq!(
+                lifecycles(&fixture, &[open, sent.accepted.request_id]).await,
+                ["reviewing", "reviewing"],
+                "{case}"
+            );
+
+            let (_, compared) = returned(&fixture, &service, &right, mine).await;
+            let create = decision(&right, 2, theirs, Some(&compared));
+            let sent = submit_as(&other_service, &other, &create).await;
+            c2_assert_restarted(&fixture, sent.accepted.request_id, &case).await;
+        }
     }
 }
 
