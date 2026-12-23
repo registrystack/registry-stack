@@ -41,6 +41,7 @@ IMAGE_NAMES = frozenset(
         "evidence-oid4vp",
         "functions-host",
         "messaging",
+        "registry-compact",
         "registry-render",
         "registry-service-runtime",
         "registry-session",

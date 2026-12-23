@@ -121,14 +121,43 @@ class MergeReleaseBinaryShardsTest(unittest.TestCase):
         self.assertFalse(any(path.name.startswith(name) for path in public.iterdir()))
         self.assertNotIn(name, (public / "SHA256SUMS").read_text())
 
-    def test_compact_is_a_numbered_download(self) -> None:
+    def test_compact_is_a_numbered_download_and_image_input(self) -> None:
         version = "0.61.0"
-        asset = f"registry-compact-v{version}-linux-amd64"
-        self.assertEqual(1, MODULE.rosters(version)[0]["core"].count(asset))
+        name = "registry-compact"
+        asset = f"{name}-v{version}-linux-amd64"
         nightly = f"v{version}-nightly.20261201.{SOURCE_SHA}"
         for previous, tag in (("0.60.99", None), (version, nightly)):
-            core = MODULE.rosters(previous, tag)[0]["core"]
-            self.assertFalse(any(item.startswith("registry-compact") for item in core))
+            shards, images = MODULE.rosters(previous, tag)
+            self.assertFalse(any(item.startswith(name) for item in shards["core"]))
+            self.assertNotIn(name, dict(images))
+        with mock.patch.object(MODULE.release_roster, "COMPACT_IMAGE_FIRST_RELEASE", None):
+            shards, images = MODULE.rosters(version)
+            self.assertIn(asset, shards["core"])
+            self.assertNotIn(name, dict(images))
+
+        shards, images = MODULE.rosters(version)
+        self.assertEqual(1, shards["core"].count(asset))
+        self.assertEqual(asset, dict(images)[name])
+        inputs = {
+            group: self.write_shard(group, assets, version)
+            for group, assets in shards.items()
+        }
+        expected = (inputs["core"] / "bin" / asset).read_bytes()
+        MODULE.merge(
+            version=version,
+            source_sha=SOURCE_SHA,
+            builder_image=BUILDER,
+            output=self.output,
+            **inputs,
+        )
+        for directory, staged in (("bin", asset), ("image-bin", name)):
+            with self.subTest(directory=directory):
+                binary = self.output / directory / staged
+                self.assertEqual(expected, binary.read_bytes())
+                self.assertIn(
+                    f"{digest(expected)}  {staged}\n",
+                    (binary.parent / "SHA256SUMS").read_text(),
+                )
 
     def test_session_is_a_numbered_core_binary_and_has_no_image(self) -> None:
         version = "0.51.0"

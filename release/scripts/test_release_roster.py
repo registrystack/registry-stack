@@ -266,20 +266,28 @@ class ReleaseRosterTest(TestCase):
         with mock.patch.object(release_roster, "SERVICE_RUNTIME_IMAGE_FIRST_RELEASE", None):
             self.assertFalse(release_roster.service_runtime_image_in_release((1, 0, 0)))
 
-    def test_compact_binary_has_a_numbered_selector(self) -> None:
+    def test_compact_binary_and_image_have_separate_numbered_selectors(self) -> None:
         self.assertEqual((0, 61, 0), release_roster.COMPACT_FIRST_RELEASE)
+        self.assertEqual((0, 61, 0), release_roster.COMPACT_IMAGE_FIRST_RELEASE)
         for version, expected in (("0.60.99", False), ("v0.61.0", True), ("1.0.0", True)):
-            with self.subTest(version=version):
-                self.assertEqual(
-                    expected,
-                    release_roster.compact_in_release(release_roster.parse_version(version)),
-                )
-                stdout = io.StringIO()
-                with redirect_stdout(stdout):
-                    self.assertEqual(0, release_roster.main(["compact-in-release", version]))
-                self.assertEqual(f"{str(expected).lower()}\n", stdout.getvalue())
+            parsed = release_roster.parse_version(version)
+            for command, selector in (
+                ("compact-in-release", release_roster.compact_in_release),
+                ("compact-image-in-release", release_roster.compact_image_in_release),
+            ):
+                with self.subTest(version=version, command=command):
+                    self.assertEqual(expected, selector(parsed))
+                    stdout = io.StringIO()
+                    with redirect_stdout(stdout):
+                        self.assertEqual(0, release_roster.main([command, version]))
+                    self.assertEqual(f"{str(expected).lower()}\n", stdout.getvalue())
+        with mock.patch.object(release_roster, "COMPACT_IMAGE_FIRST_RELEASE", None):
+            self.assertTrue(release_roster.compact_in_release((0, 61, 0)))
+            self.assertFalse(release_roster.compact_image_in_release((0, 61, 0)))
+        # The image never ships ahead of the binary it packages.
         with mock.patch.object(release_roster, "COMPACT_FIRST_RELEASE", None):
             self.assertFalse(release_roster.compact_in_release((1, 0, 0)))
+            self.assertFalse(release_roster.compact_image_in_release((1, 0, 0)))
 
     def test_compact_is_not_built_for_platforms_without_proof(self) -> None:
         for nightly in (False, True):

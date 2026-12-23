@@ -507,7 +507,7 @@ class CanonicalCompilerIdentityTest(unittest.TestCase):
                 self.assertFalse(any(name in call["args"] for call in calls))
                 self.assertNotIn(name, self.staged()[1])
 
-    def test_numbered_compact_build_stages_a_download(self) -> None:
+    def test_numbered_compact_build_stages_a_download_and_an_image_input(self) -> None:
         name = "registry-compact"
         version = "0.61.0"
         for group in ("core", "all"):
@@ -518,7 +518,9 @@ class CanonicalCompilerIdentityTest(unittest.TestCase):
                     [["build", "--release", "--locked", "-p", name, "--bin", name]],
                     [call["args"] for call in calls if name in call["args"]],
                 )
-                self.assertIn(f"{name}-v{version}-linux-amd64", self.staged()[0])
+                binaries, images = self.staged()
+                self.assertIn(name, images)
+                self.assertIn(f"{name}-v{version}-linux-amd64", binaries)
                 for previous, tag in (
                     ("0.60.99", None),
                     (version, f"v{version}-nightly.20261201.{'1' * 40}"),
@@ -526,6 +528,28 @@ class CanonicalCompilerIdentityTest(unittest.TestCase):
                     result, calls = self.run_payload(version=previous, group=group, nightly_tag=tag)
                     self.assertEqual(0, result.returncode, result.stderr)
                     self.assertFalse(any(name in call["args"] for call in calls))
+                    binaries, images = self.staged()
+                    self.assertNotIn(name, images)
+                    self.assertFalse(any(asset.startswith(name) for asset in binaries))
+
+    def test_a_held_compact_image_keeps_the_numbered_download(self) -> None:
+        name = "registry-compact"
+        roster = self.scripts / "release_roster.py"
+        source = roster.read_text(encoding="utf-8")
+        entry = '\nif __name__ == "__main__":'
+        self.assertIn(entry, source)
+        body, tail = source.split(entry, 1)
+        roster.write_text(
+            body + "\nCOMPACT_IMAGE_FIRST_RELEASE = None\n" + entry + tail,
+            encoding="utf-8",
+        )
+        for group in ("core", "all"):
+            with self.subTest(group=group):
+                result, _ = self.run_payload(version="0.61.0", group=group)
+                self.assertEqual(0, result.returncode, result.stderr)
+                binaries, images = self.staged()
+                self.assertIn(f"{name}-v0.61.0-linux-amd64", binaries)
+                self.assertNotIn(name, images)
 
     def test_service_runtime_stages_only_the_opt_in_image_binary(self) -> None:
         name = "registry-service-runtime"

@@ -308,6 +308,7 @@ class CleanupReleaseCandidatesTest(unittest.TestCase):
             "discovery",
             "evidence",
             "evidence-oid4vci",
+            "registry-compact",
             "registry-render",
             "registry-service-runtime",
             "registry-session",
@@ -375,6 +376,12 @@ class CleanupReleaseCandidatesTest(unittest.TestCase):
         self.module.assert_candidate_package("registry-service-runtime-candidate")
         with self.assertRaisesRegex(self.module.CleanupError, "public package"):
             self.module.assert_candidate_package("registry-service-runtime")
+
+    def test_compact_cleanup_selects_only_the_candidate_package(self) -> None:
+        self.assertIn("registry-compact", self.module.PUBLIC_PACKAGES)
+        self.module.assert_candidate_package("registry-compact-candidate")
+        with self.assertRaisesRegex(self.module.CleanupError, "public package"):
+            self.module.assert_candidate_package("registry-compact")
 
     def test_functions_host_cleanup_selects_only_the_candidate_package(self) -> None:
         self.assertIn("functions-host", self.module.PUBLIC_PACKAGES)

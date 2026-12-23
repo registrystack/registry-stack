@@ -173,9 +173,9 @@ Complete new-image onboarding outside the release clock, in this order:
    token on the command line:
 
 ```sh
-package="${PACKAGE:?set PACKAGE to evidence, discovery, breg, breg-mcp, breg-review, casework, scheduling, messaging, registry-render, evidence-oid4vci, evidence-oid4vp, coordinator, registry-session, functions-host, documents, or registry-service-runtime}"
+package="${PACKAGE:?set PACKAGE to evidence, discovery, breg, breg-mcp, breg-review, casework, scheduling, messaging, registry-render, evidence-oid4vci, evidence-oid4vp, coordinator, registry-session, functions-host, documents, registry-service-runtime, or registry-compact}"
 case "${package}" in
-  evidence|discovery|breg|breg-mcp|breg-review|casework|scheduling|messaging|registry-render|evidence-oid4vci|evidence-oid4vp|coordinator|registry-session|functions-host|documents|registry-service-runtime) ;;
+  evidence|discovery|breg|breg-mcp|breg-review|casework|scheduling|messaging|registry-render|evidence-oid4vci|evidence-oid4vp|coordinator|registry-session|functions-host|documents|registry-service-runtime|registry-compact) ;;
   *) echo "unsupported release image package: ${package}" >&2; exit 1 ;;
 esac
 
@@ -441,6 +441,20 @@ layout against that executable's checksum before discarding the staging
 directory. Keep the manifest digest with the candidate evidence.
 Use the [serving checks](SERVICE-RUNTIME.md#check-serving-and-rollback)
 on that image and retain the matching native images for rollback.
+
+### Shared process image
+
+The numbered roster selects the `registry-compact` binary from `v0.61.0` under
+`COMPACT_FIRST_RELEASE` and its image under `COMPACT_IMAGE_FIRST_RELEASE`.
+Follow the [image onboarding procedure](#onboard-a-new-release-image) for this
+package and its private candidate before preparing that release. The image never
+joins ahead of the binary, and nightlies carry neither. Set
+`COMPACT_IMAGE_FIRST_RELEASE` to `None` to hold the image and keep the binary.
+
+Both are for Linux amd64 only, because no other platform has run it. The binary
+is the `compact` component of `rstack`. Keep it a component: an installed
+`rstack` refuses the manifest of a release that has a binary without one, unless
+its own version already exempts that name.
 
 ### Mirror the pinned BuildKit image
 
