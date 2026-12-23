@@ -809,6 +809,71 @@ async fn an_exact_retry_survives_an_activation_that_leaves_its_contract_unchange
     database.cleanup().await;
 }
 
+/// A receipt lookup follows the same contract across an activation as the
+/// retry it stands in for, and it never invokes the Action.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_receipt_lookup_survives_an_activation_that_leaves_its_contract_unchanged() {
+    let database = TestDatabase::create(8).await;
+    let project = consent_project_bytes(false);
+    let registry = Arc::new(compile_bytes(&project));
+    let fingerprint = initial_schema_fingerprint(&database, &registry).await;
+    let initial = publish_and_load(
+        build_request_for_project(
+            project.clone(),
+            None,
+            &fingerprint,
+            PackageMigrationPlanInput::InitialCompiledDdl,
+        ),
+        package_context(),
+    );
+    let active = apply_package(
+        &database,
+        &initial.package,
+        ApplyPrecondition::InitialActivation,
+    )
+    .await;
+    let app = action_router(&database, registry.clone(), active.clone());
+    let subject = create_consent_subject(&app).await;
+    let consent = record_consent(&app, "consent-key", &subject, "wfp").await;
+    assert_eq!(consent.status, StatusCode::OK, "{}", consent.body);
+    let lookup = json!({"lookupReceipt": consent_command(&subject, "wfp")});
+
+    // Another label, and no rule.
+    let mut value: Value = serde_json::from_slice(&project).expect("project is JSON");
+    value["recordTypes"]["person"]["label"] = json!("Registered person");
+    let (registry, active) =
+        activate_consent_successor(&database, &registry, &active, &value).await;
+    let app = action_router(&database, registry.clone(), active.clone());
+    let held = post_consent(&app, "consent-key", &lookup).await;
+    assert_eq!(held.status, StatusCode::OK, "{}", held.body);
+    assert_eq!(held.body, consent.body);
+    let missing = post_consent(&app, "never-sent", &lookup).await;
+    assert_eq!(missing.status, StatusCode::CONFLICT, "{}", missing.body);
+    assert_eq!(missing.body["code"], "mutation.conflict");
+
+    // One more recipient changes the Action's input.
+    let mut value: Value =
+        serde_json::from_slice(&consent_project_bytes(true)).expect("project is JSON");
+    value["recordTypes"]["person"]["label"] = json!("Registered person");
+    let (registry, active) =
+        activate_consent_successor(&database, &registry, &active, &value).await;
+    let app = action_router(&database, registry.clone(), active);
+    let refused = post_consent(&app, "consent-key", &lookup).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    assert_eq!(refused.body["code"], "idempotency.key-reused");
+    assert!(!refused.body.to_string().contains(&subject));
+
+    assert_eq!(
+        entity_count(&database, &registry, "consent-decision").await,
+        1,
+        "no lookup recorded a consent"
+    );
+    assert_eq!(receipt_count(&database).await, 1);
+
+    drop(initial);
+    database.cleanup().await;
+}
+
 /// Activate `project` over `active` as a metadata-only successor.
 async fn activate_consent_successor(
     database: &TestDatabase,
@@ -1672,12 +1737,27 @@ async fn create_person(app: &axum::Router, given_name: &str) -> ResponseParts {
     .await
 }
 
+fn consent_command(subject: &str, recipient: &str) -> Value {
+    json!({"input": {
+        "subject": subject,
+        "recipient": recipient,
+        "purpose": "food-assistance",
+        "scope": "food-targeting",
+        "decision": "given",
+        "effectiveAt": "2026-01-01T00:00:00Z",
+    }})
+}
+
 async fn record_consent(
     app: &axum::Router,
     key: &str,
     subject: &str,
     recipient: &str,
 ) -> ResponseParts {
+    post_consent(app, key, &consent_command(subject, recipient)).await
+}
+
+async fn post_consent(app: &axum::Router, key: &str, body: &Value) -> ResponseParts {
     response_parts(
         send(
             app,
@@ -1688,15 +1768,7 @@ async fn record_consent(
                 ("content-type", "application/json"),
                 ("idempotency-key", key),
             ],
-            serde_json::to_vec(&json!({"input": {
-                "subject": subject,
-                "recipient": recipient,
-                "purpose": "food-assistance",
-                "scope": "food-targeting",
-                "decision": "given",
-                "effectiveAt": "2026-01-01T00:00:00Z",
-            }}))
-            .expect("consent request serializes"),
+            serde_json::to_vec(body).expect("consent request serializes"),
         )
         .await,
     )
