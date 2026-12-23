@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `rstack service check`, `rstack dev check` and `rstack dev start` compare the
+  BReg Action contracts that a workflow holds with the ones the BReg project of
+  the same service generates. A contract that differs is refused with
+  `rstack.service.action-contract-outdated`, which names the Action, the file
+  and the command that writes the current contract. A contract that cannot be
+  compared is the warning `rstack.service.action-contracts-not-compared`, which
+  `--deny-warnings` refuses. The JSON reports list the equal contracts under
+  `actionContracts`.
 - `registry-platform-dispatch` no longer fails its expiry sweep on a requeued
   job that expires before its first attempt. It expired nothing and claimed
   nothing while such a job was there. The job now becomes `expired`.

@@ -581,6 +581,11 @@ Declare functions under `functions.<id>` in `service.yaml` (`asCaller`, `asServi
 Put each handler at `functions/<id>/index.ts` exporting `defineFunction('<id>', async (request, ctx) => ...)` from `generated/server.js`.
 `rstack service check` validates every declaration and prints the JSON pointer and remedy for every finding.
 
+If the service has a workflow and a BReg project, `rstack service check`, `rstack dev check` and `rstack dev start` also compare the Action contracts that the workflow holds with the ones the BReg project generates.
+A contract that differs is refused with `rstack.service.action-contract-outdated`, because Coordinator would refuse every call of that Action. The message names the Action, the file and the command that writes the current contract.
+The comparison needs `bregctl` and `coordinatorctl`, but no network or database.
+If it can't compare a contract, for example because no BReg project of the service declares the Action or the two tools have different versions, it warns with `rstack.service.action-contracts-not-compared`, and `--deny-warnings` refuses.
+
 From the page, call functions with `functions.attempt('<id>')` from `generated/routes.js`:
 
 ```ts

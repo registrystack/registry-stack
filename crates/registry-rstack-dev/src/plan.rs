@@ -5,7 +5,7 @@ use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use registry_platform_config::claims::{is_issuer_owned_claim, is_protocol_claim};
 use registry_platform_config::contains_environment_expression;
 use registry_platform_config::service_authoring::{
-    inspect_review, review_tool_failure, run_review_tool, ReviewToolFailure,
+    inspect_review, review_tool_failure, run_review_tool, ComparedAction, ReviewToolFailure,
 };
 use registry_platform_config::service_compiler::{
     self as service, access_report::AccessReport, development_plan_with_review, DevelopmentSources,
@@ -1815,6 +1815,8 @@ pub(super) struct CheckedService {
     /// The rules no journey step expects to be refused. Absent when the check
     /// refused the plan before it read them.
     pub(super) rules_without_refusal_step: Option<Vec<UnrefusedRule>>,
+    /// The workflow Action contracts that equal a generated one.
+    pub(super) action_contracts: Vec<ComparedAction>,
 }
 
 pub(crate) fn check(root: &Path, terminate: &AtomicBool) -> Result<(Report, CheckedService)> {
@@ -1857,7 +1859,9 @@ pub(crate) fn check(root: &Path, terminate: &AtomicBool) -> Result<(Report, Chec
         .map_err(|refusal| journey_refusal_report(&journeys.document, &refusal))?;
     let rules_without_refusal_step =
         refusal_steps::unrefused(&decoded.value, &journeys.journeys, &inspection.rules)?;
+    let contracts = super::products::check_action_contracts(root, &decoded.value, terminate)?;
     let mut report = decoded.document.warnings();
+    report.extend(Report::new(contracts.warnings));
     let access_report = if let Some(preview) = preview {
         let mut service_report = Report::new(preview.warnings);
         service_report.set_files_checked(1);
@@ -1872,6 +1876,7 @@ pub(crate) fn check(root: &Path, terminate: &AtomicBool) -> Result<(Report, Chec
             review_source: inspection.preview_review_source,
             access_report,
             rules_without_refusal_step: Some(rules_without_refusal_step),
+            action_contracts: contracts.compared,
         },
     ))
 }

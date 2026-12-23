@@ -3172,6 +3172,195 @@ fn permit_review_check_refuses_each_widened_coordinator_binding_at_its_dev_yaml_
     }
 }
 
+/// A register and a workflow that calls one of its Actions, as one service
+/// without a page. The workflow keeps its committed contract, so an example that
+/// no longer equals the export of its register fails the check here.
+fn register_and_workflow_service(root: &std::path::Path) -> std::path::PathBuf {
+    copy_tree(
+        &example_project("coordinator/examples/applications-registry"),
+        &root.join("registry"),
+    );
+    copy_tree(
+        &example_project("coordinator/examples/decision-follow-up"),
+        &root.join("flow"),
+    );
+    fs::create_dir_all(root.join("registry/tests")).unwrap();
+    let runtime = root.join("flow/runtime.yaml");
+    let text = fs::read_to_string(&runtime).unwrap();
+    let token = "secret:env/COORDINATOR_DECISION_TOKEN";
+    assert!(text.contains(token), "{text}");
+    fs::write(&runtime, text.replace(token, "secret:file/decision-token")).unwrap();
+    for (file, text) in [
+        (
+            "registry/tests/journeys.yaml",
+            concat!(
+                "apiVersion: id.registrystack.org/formats/breg/journeys/v1\n",
+                "kind: BRegJourneys\n",
+                "journeys: []\n",
+            ),
+        ),
+        (
+            "service.yaml",
+            concat!(
+                "apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1\n",
+                "kind: RStackService\n",
+                "products:\n",
+                "  breg:\n",
+                "    projects:\n",
+                "      applications: {path: registry}\n",
+                "  coordinator:\n",
+                "    projects:\n",
+                "      follow-up: {path: flow}\n",
+                "roles:\n",
+                "  operator:\n",
+                "    actorKind: human\n",
+                "    accessProfiles: {coordinator: [institution-operator]}\n",
+                "  agent:\n",
+                "    actorKind: service\n",
+                "    accessProfiles: {breg: [workflow-actions]}\n",
+            ),
+        ),
+        (
+            "dev.yaml",
+            concat!(
+                "apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1\n",
+                "kind: RStackDev\n",
+                "issuer: https://issuer.example.org\n",
+                "audiences:\n",
+                "  applications: urn:example:applications\n",
+                "  follow-up: urn:example:coordinator\n",
+                "people:\n",
+                "  operator: {subject: operations-lead, client: institution-operator, roles: [operator]}\n",
+                "  agent: {subject: agent, client: application-agent, roles: [agent]}\n",
+                "journeyFile: dev-journeys.yaml\n",
+            ),
+        ),
+        (
+            "dev-journeys.yaml",
+            concat!(
+                "apiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1\n",
+                "kind: RStackJourneys\n",
+                "journeys:\n",
+                "  - id: read-applications\n",
+                "    steps:\n",
+                "      - id: read\n",
+                "        product: breg\n",
+                "        as: agent\n",
+                "        method: GET\n",
+                "        path: /v1/records/applications/00000000-0000-4000-8000-000000000001\n",
+                "        expect: {status: 404}\n",
+            ),
+        ),
+    ] {
+        fs::write(root.join(file), text).unwrap();
+    }
+
+    // Both example workflows hold the export of this register.
+    let contract = "generated/applications.contract.json";
+    assert_eq!(
+        fs::read(root.join("flow").join(contract)).unwrap(),
+        fs::read(example_project("coordinator/examples/governed-action-follow-up").join(contract))
+            .unwrap()
+    );
+    root.join("flow").join(contract)
+}
+
+#[test]
+fn every_check_refuses_an_action_contract_the_register_no_longer_generates() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().join("service");
+    let state = scratch.path().join("state");
+    let contract = register_and_workflow_service(&root);
+    let service = root.join("service.yaml");
+    let run = |command: &str, coordinatorctl: &std::path::Path| {
+        let mut rstack = if command == "service" {
+            let mut rstack = Command::new(env!("CARGO_BIN_EXE_rstack"));
+            rstack
+                .args(["--format", "json", "service", "check", "--deny-warnings"])
+                .arg(&service)
+                .env("RSTACK_BREGCTL_BIN", host("bregctl"));
+            rstack
+        } else {
+            let mut rstack = rstack_dev(&state, true);
+            rstack.args([command, utf8(&root)]);
+            rstack
+        };
+        rstack
+            .env("RSTACK_COORDINATORCTL_BIN", coordinatorctl)
+            .env("RSTACK_COORDINATOR_BIN", system_binary("false"))
+            .env_remove("REGISTRY_STACK_POSTURE")
+            .output()
+            .unwrap()
+    };
+    let tool = host("coordinatorctl");
+
+    // A development run calls the only project of a product by the product name.
+    for (command, project) in [("service", "applications"), ("check", "breg")] {
+        let checked = run(command, &tool);
+        assert!(checked.status.success(), "{command}: {checked:?}");
+        let report: serde_json::Value = serde_json::from_slice(&checked.stdout).unwrap();
+        assert_eq!(report["diagnostics"], serde_json::json!([]), "{command}");
+        let [compared] = report["actionContracts"].as_array().unwrap().as_slice() else {
+            panic!("{command}: one comparison expected: {report}");
+        };
+        assert_eq!(compared["action"], "request-information", "{command}");
+        assert_eq!(compared["bregProject"], project, "{command}");
+    }
+
+    // Without the Coordinator tool the comparison is a warning.
+    let uncompared = run("service", &missing_binary(&state));
+    assert_eq!(uncompared.status.code(), Some(1), "{uncompared:?}");
+    let report: serde_json::Value = serde_json::from_slice(&uncompared.stdout).unwrap();
+    assert_eq!(report["diagnostics"][0]["severity"], "warning", "{report}");
+    assert_eq!(
+        report["diagnostics"][0]["code"],
+        "rstack.service.action-contracts-not-compared"
+    );
+
+    let mut pinned: serde_json::Value =
+        serde_json::from_slice(&fs::read(&contract).unwrap()).unwrap();
+    pinned["actions"][0]["revision"] = format!("sha256:{}", "0".repeat(64)).into();
+    fs::write(&contract, pinned.to_string()).unwrap();
+    for command in ["service", "check"] {
+        let refused = run(command, &tool);
+        assert_eq!(refused.status.code(), Some(1), "{command}: {refused:?}");
+        let report: serde_json::Value = serde_json::from_slice(&refused.stdout).unwrap();
+        let diagnostic = &report["diagnostics"][0];
+        assert_eq!(
+            diagnostic["code"], "rstack.service.action-contract-outdated",
+            "{command}: {report}"
+        );
+        assert_eq!(
+            diagnostic["path"],
+            "/operations/applications-invoke-breg-action/action/contract"
+        );
+        for named in ["request-information", "applications.contract.json"] {
+            assert!(
+                diagnostic["message"].as_str().unwrap().contains(named),
+                "{command}: {diagnostic}"
+            );
+        }
+        assert!(
+            diagnostic["suggestedAction"]
+                .as_str()
+                .unwrap()
+                .contains("bregctl generate actions "),
+            "{command}: {diagnostic}"
+        );
+    }
+    let started = run("start", &tool);
+    assert_eq!(started.status.code(), Some(1), "{started:?}");
+    let report: serde_json::Value = serde_json::from_slice(&started.stdout).unwrap();
+    assert!(
+        report["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("rstack.service.action-contract-outdated"),
+        "{report}"
+    );
+    assert!(!state.exists(), "nothing starts");
+}
+
 #[test]
 fn check_refuses_a_context_provider_binding_with_the_rule_caseworkctl_check_names() {
     let scratch = tempfile::tempdir().unwrap();
