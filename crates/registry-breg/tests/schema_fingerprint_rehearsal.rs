@@ -81,8 +81,10 @@ const SOURCE_REVISION: &str = "rehearsal-source-revision";
 // The delivery tables admit 100 attempts and carry the index that gives each
 // compiled hook its own queue. The table of continued Action revisions is one
 // of the engine's own.
+// Proposal attachments carry the nullable document type the applicant stated,
+// with the check that a stated type is not empty and leaves with its file.
 const PORTABLE_SCHEMA_FINGERPRINT: &str =
-    "sha256:069bf298180f878286eca22dcf3a0a26a564272bf9cbf13c01403770866a5965";
+    "sha256:9391466d009a2bd5eb0479a17a1a081f998b4bfeb2e1f7b9038e908338606973";
 const FIXTURE_JOURNEYS: &[u8] = br#"apiVersion: id.registrystack.org/formats/breg/journeys/v1
 kind: BRegJourneys
 journeys: []
