@@ -439,7 +439,7 @@ pub struct ReviewWork {
     /// A request that leaves the round out means round 1, and has the same
     /// submission digest as one that names it.
     #[serde(default = "first_work_round")]
-    #[cfg_attr(feature = "schema", schemars(range(min = 1)))]
+    #[cfg_attr(feature = "schema", schemars(range(min = 1, max = u32::MAX)))]
     pub round: u32,
 }
 
