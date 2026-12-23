@@ -87,6 +87,7 @@ impl From<PostgresKernelError> for HistoryMaintenanceError {
             | PostgresKernelError::ConflictingImportRuns
             | PostgresKernelError::IndexInvalid { .. }
             | PostgresKernelError::PreparedIndexMismatch { .. }
+            | PostgresKernelError::DependentObjects { .. }
             | PostgresKernelError::IndexPreparationFailed { .. } => Self::Unavailable,
             PostgresKernelError::MigrationLockHeld | PostgresKernelError::PreparationInProgress => {
                 Self::MigrationLockHeld

@@ -289,6 +289,7 @@ impl From<PostgresKernelError> for ReconcileError {
             | PostgresKernelError::RetainedLocalHooks(_)
             | PostgresKernelError::RetainedHookBindings(_)
             | PostgresKernelError::ConflictingImportRuns
+            | PostgresKernelError::DependentObjects { .. }
             | PostgresKernelError::IndexPreparationFailed { .. } => Self::Unavailable,
             PostgresKernelError::IndexInvalid { index, repair } => {
                 Self::IndexInvalid { index, repair }
@@ -350,6 +351,7 @@ impl From<MigrationError> for ReconcileError {
             | MigrationError::PrerequisiteMissing(_)
             | MigrationError::PolicyRoleRefused { .. }
             | MigrationError::CatalogRefused(_)
+            | MigrationError::DependentObjects { .. }
             | MigrationError::IndexPreparationFailed { .. } => Self::Unavailable,
             MigrationError::IndexInvalid { index, repair } => Self::IndexInvalid { index, repair },
             MigrationError::PreparedIndexMismatch { index } => Self::IndexInvalid {

@@ -187,11 +187,13 @@ async fn enabling_bbox_on_existing_point_registry_preserves_data_and_recovers_sa
     )
     .await
     .expect("administrator restores bbox membership");
-    // Provisioning made the policy roles of the non-GIS package. The same
-    // roles serve bbox requests, which run PostGIS functions as the role.
+    // Policy roles made for a package without PostGIS hold no grant on its
+    // schema. The same roles serve bbox requests, which run PostGIS functions
+    // as the role.
     let policy_roles =
         registry_breg::postgres::required_policy_roles(&spatial, &database.runtime_role);
     let ungranted = policy_roles.values().next().expect("a policy role");
+    change_postgis_usage(&database, "REVOKE", "FROM", ungranted).await;
     let without_usage = || MigrationError::PolicyRoleRefused {
         role: ungranted.as_str().to_owned(),
         fault: PolicyRoleFault::PostgisUsage,
@@ -207,11 +209,11 @@ async fn enabling_bbox_on_existing_point_registry_preserves_data_and_recovers_sa
     ))
     .await;
     assert_eq!(planned.err(), Some(without_usage()));
-    let applied = apply(
+    let applied = apply_verified_package(request(
         &database,
         &spatial_package.verified,
         ApplyPrecondition::Successor { current: &active },
-    )
+    ))
     .await;
     assert_eq!(applied.err(), Some(without_usage()));
     assert!(without_usage()
@@ -288,6 +290,42 @@ async fn enabling_bbox_on_existing_point_registry_preserves_data_and_recovers_sa
         destructive_binding_path(&destructive_package),
         &backup.binding_file,
     )];
+    // The reviewed SQL drops a column. An outside view that reads it stops
+    // the drop, so the activation names the view before maintenance.
+    let legacy = &spatial.entities()["site"];
+    database
+        .admin
+        .batch_execute(&format!(
+            "CREATE SCHEMA reporting;
+             CREATE VIEW reporting.legacy AS SELECT {} FROM registry_data.{};
+             CREATE VIEW reporting.sites AS SELECT record_id FROM registry_data.{}",
+            quote(&legacy.fields["legacy"].physical_name),
+            quote(&legacy.physical_table),
+            quote(&legacy.physical_table),
+        ))
+        .await
+        .expect("an administrator builds a report on the column");
+    assert_eq!(
+        apply_with_evidence(
+            &database,
+            &destructive_package.verified,
+            &spatial_active,
+            &backup_evidence,
+        )
+        .await
+        .err(),
+        Some(MigrationError::DependentObjects {
+            objects: vec!["view reporting.legacy".to_owned()],
+            total: 1,
+        })
+    );
+    assert_ready_target(&database, &spatial_active).await;
+    assert_eq!(site_rows(&database, &spatial).await, prior_rows);
+    database
+        .admin
+        .batch_execute("DROP VIEW reporting.legacy")
+        .await
+        .expect("the administrator drops the report");
     let destructive_failure = apply_with_evidence(
         &database,
         &destructive_package.verified,
@@ -314,6 +352,13 @@ async fn enabling_bbox_on_existing_point_registry_preserves_data_and_recovers_sa
     assert_record_work_is_blocked(&database, &spatial, &spatial_active).await;
     assert_legacy_column_absent(&database, &spatial).await;
 
+    // The view on a column the activation keeps was no obstacle to it. The
+    // restore replaces the whole table, so that view has to go too.
+    database
+        .admin
+        .batch_execute("DROP VIEW reporting.sites")
+        .await
+        .expect("the administrator drops the remaining report");
     restore_synthetic_backup(&database, &backup.binding, &backup.backup_file).await;
     assert_eq!(site_rows(&database, &spatial).await, prior_rows);
     assert_eq!(revision_snapshots(&database).await, prior_history);

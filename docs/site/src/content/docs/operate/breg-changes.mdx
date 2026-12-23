@@ -285,6 +285,22 @@ Operational checks before and after `apply`:
   restart Adapter ingestion jobs afterwards (`adapter.job.breg-binding-changed` preserves cursor
   position).
 
+### Keep your own reports out of the way
+
+Do not grant another role access to the `registry_*` schemas. BReg refuses to start with
+such a grant, and an activation that rebuilds a view removes it.
+An administrator may own a view, materialized view, function or rule in another schema that reads
+them. If the activation drops something it depends on, `plan` and `apply` refuse with
+`apply.database.dependent-objects` before the registry enters maintenance, and name it.
+Save its definition, drop it, apply, then create it again. BReg never drops it and never uses
+`CASCADE`.
+
+{/* Evidence: crates/registry-breg/src/postgres/dropped_dependents.rs, OUTSIDE_DEPENDENTS_SQL;
+    crates/registry-breg/src/migration.rs, refuse_outside_dependents;
+    crates/registry-breg/src/postgres/catalog.rs, verify_exact_acl;
+    crates/registry-breg/tests/postgres_reference_indexes.rs,
+    activation_names_the_outside_objects_that_depend_on_what_it_drops. */}
+
 ### Decide whether a plan applies unattended
 
 Automated pipelines may run `apply` unattended only when `plan` reports `pending: true` and

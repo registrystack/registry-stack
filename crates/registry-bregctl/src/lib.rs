@@ -9416,6 +9416,20 @@ fn lifecycle_failure(command: &'static str, error: ApplyLifecycleError) -> Failu
                     SuggestedAction::VerifyMigrationAuthority,
                 );
             }
+            error @ registry_breg::migration::MigrationError::DependentObjects { .. } => {
+                return source_failure(
+                    command,
+                    diagnostic(
+                        "apply.database.dependent-objects",
+                        "database",
+                        &format!(
+                            "{error}. Nothing was changed. BReg never drops them. Save their definitions, drop them yourself, run the same command again, and create them again after the apply"
+                        ),
+                    ),
+                    DiagnosticArtifact::DatabaseMigration,
+                    SuggestedAction::VerifyMigrationAuthority,
+                );
+            }
             registry_breg::migration::MigrationError::CatalogRefused(reason) => {
                 return source_failure(
                     command,
@@ -23440,6 +23454,17 @@ fn apply_names_each_refusal_before_maintenance() {
             DiagnosticArtifact::DatabaseMigration,
             SuggestedAction::VerifyMigrationAuthority,
             "to the role (role `registry_runtime__p_0123456789abcdef`). Nothing was changed.",
+        ),
+        (
+            MigrationError::DependentObjects {
+                objects: vec!["view reporting.assets".to_owned()],
+                total: 3,
+            },
+            "apply.database.dependent-objects",
+            "database",
+            DiagnosticArtifact::DatabaseMigration,
+            SuggestedAction::VerifyMigrationAuthority,
+            "this activation drops: view reporting.assets and 2 more. Nothing was changed. BReg never drops them.",
         ),
         (
             MigrationError::CatalogRefused(
