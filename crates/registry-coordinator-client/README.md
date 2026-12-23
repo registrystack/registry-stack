@@ -39,9 +39,13 @@ state filter exposes all eight closed runtime states individually. `proposal`
 selects runs waiting on that Proposal, and `turn` (`party`, `official` or
 `nobody`) selects runs whose Proposal wait last showed that turn. The client
 cannot check those two filters against a returned run, so it trusts the
-runtime for them. A returned page must match the requested
-filters and list distinct runs in strictly descending `(admittedAt, runId)`
-order, the order its cursor continues from.
+runtime for them. The same holds for the operator filters `with_current`,
+`with_waiting`, `with_wait_ends_before` and `with_open_work`. A returned page
+must match the other requested filters and list distinct runs in strictly
+descending `(admittedAt, runId)` order, the order its cursor continues from.
+With `RunListOrder::Deadline` the order is strictly ascending
+`(deadlineAt, runId)`, and the page holds only runs that have not ended.
+`with_workflow_revision` and `with_step` need `with_workflow`.
 
 The computed Workflow revision identifies execution semantics, including the typed input,
 graph, declared outcomes, used Operation and Function revisions, and host execution contracts.

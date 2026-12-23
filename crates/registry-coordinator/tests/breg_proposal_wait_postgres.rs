@@ -2164,14 +2164,19 @@ async fn a_list_cursor_carries_the_proposal_and_turn_filters() {
         );
     }
 
-    // A cursor from the earlier version is refused.
-    let mut earlier: Value = serde_json::from_str(&decoded).unwrap();
-    earlier["version"] = json!(1);
-    let earlier = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&earlier).unwrap());
-    assert_eq!(
-        h.page(1, Some(&earlier), filter).await.unwrap_err().code,
-        "request.invalid"
-    );
+    // A cursor from an earlier version is refused.
+    for version in [1, 2] {
+        let mut earlier: Value = serde_json::from_str(&decoded).unwrap();
+        earlier["version"] = json!(version);
+        let earlier = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&earlier).unwrap());
+        assert_eq!(
+            h.page(1, Some(&earlier), filter.clone())
+                .await
+                .unwrap_err()
+                .code,
+            "request.invalid"
+        );
+    }
 }
 
 fn finished_with(outcome: &str) -> RunListFilter {

@@ -801,7 +801,8 @@ struct Snapshot {
 #[derive(Default)]
 pub(crate) struct SnapshotSummary {
     pub workflow_label: Option<String>,
-    pub step_label: Option<String>,
+    /// Step metadata by step, for `step_label`.
+    pub steps: BTreeMap<String, Value>,
     /// The office that a stopped run belongs to: the one of the run limit, or
     /// of the ending that the run continues.
     pub office: Option<String>,
@@ -809,15 +810,16 @@ pub(crate) struct SnapshotSummary {
     pub offices: BTreeMap<String, String>,
 }
 
-/// The authored labels of a sealed workflow snapshot for a run at `step`, which
-/// continues `ending` if one is named. It reads only the presentation metadata
-/// and never compiles the snapshot, so status stays readable for a run whose
-/// definition this version refuses.
-pub(crate) fn snapshot_summary(
-    snapshot: &str,
-    step: &str,
-    ending: Option<&str>,
-) -> Result<SnapshotSummary> {
+/// The authored label of a step.
+pub(crate) fn step_label(steps: &BTreeMap<String, Value>, step: &str) -> Option<String> {
+    steps.get(step)?.get("label")?.as_str().map(str::to_owned)
+}
+
+/// The authored labels of a sealed workflow snapshot for a run that continues
+/// `ending` if one is named. It reads only the presentation metadata and never
+/// compiles the snapshot, so status stays readable for a run whose definition
+/// this version refuses.
+pub(crate) fn snapshot_summary(snapshot: &str, ending: Option<&str>) -> Result<SnapshotSummary> {
     #[derive(Deserialize)]
     struct Frozen {
         workflow: FrozenWorkflow,
@@ -846,21 +848,13 @@ pub(crate) fn snapshot_summary(
     }
     let mut frozen: Frozen =
         serde_json::from_str(snapshot).map_err(|_| fail("definition.snapshot"))?;
-    let step_label = frozen
-        .workflow
-        .presentation
-        .steps
-        .get(step)
-        .and_then(|metadata| metadata.get("label"))
-        .and_then(Value::as_str)
-        .map(str::to_owned);
     let work = match ending {
         Some(ending) => frozen.workflow.follow_up.remove(ending),
         None => frozen.workflow.deadline_follow_up,
     };
     Ok(SnapshotSummary {
         workflow_label: frozen.workflow.presentation.label,
-        step_label,
+        steps: frozen.workflow.presentation.steps,
         office: work.map(|work| work.office),
         offices: frozen.workflow.presentation.offices,
     })
@@ -3291,6 +3285,16 @@ pub(crate) fn valid_name(name: &str) -> bool {
         && name
             .bytes()
             .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+}
+
+/// A computed workflow revision.
+pub(crate) fn valid_revision(value: &str) -> bool {
+    value.strip_prefix("sha256:").is_some_and(|hex| {
+        hex.len() == 64
+            && hex
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+    })
 }
 
 /// The names a diagnostic offers as alternatives, in order.

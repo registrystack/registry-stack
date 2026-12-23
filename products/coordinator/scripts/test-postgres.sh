@@ -37,6 +37,7 @@ cargo test --locked -p registry-coordinator --features postgres-test \
 	--test follow_up_confirmation_postgres \
 	--test standalone_review_postgres --test correction_postgres --test repeated_checks_postgres \
 	--test compare_worker_postgres \
+	--test run_find_postgres \
 	--test read_in_force_postgres --test breg_proposal_wait_postgres \
 	--test calendar_trigger_authoring
 # The package tests run the rest of these two targets, which need no database.

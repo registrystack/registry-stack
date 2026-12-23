@@ -14,8 +14,8 @@ use axum::{
 };
 use registry_coordinator_client::{
     BearerToken, CoordinatorClient, CoordinatorClientConfig, CoordinatorClientError,
-    CoordinatorReason, CoordinatorReasonCode, ExpectedRetry, OperatorReference, ProposalTurn,
-    RunListQuery, RunListState, StartRunRequest, Uuid,
+    CoordinatorReason, CoordinatorReasonCode, DateTime, ExpectedRetry, OperatorReference,
+    ProposalTurn, RunListOrder, RunListQuery, RunListState, StartRunRequest, Utc, Uuid,
 };
 use serde_json::{json, Value};
 use tokio::task::JoinHandle;
@@ -1779,6 +1779,150 @@ async fn an_operator_can_page_through_unconfirmed_reminders_with_or_without_an_o
         "/deployment/v1/runs?limit=1&office=permits&reminder=unknown"
     );
     assert_eq!(seen[3].1, "/deployment/v1/runs?limit=1");
+}
+
+#[tokio::test]
+async fn a_list_page_carries_the_place_doubt_and_time_filters_and_must_satisfy_them() {
+    let server = Server::new(json!({"runs":[status()]})).await;
+    let client = server.client();
+    let run = status();
+    let deadline: DateTime<Utc> = run["deadlineAt"].as_str().unwrap().parse().unwrap();
+    let after = deadline + std::time::Duration::from_secs(1);
+    let query = RunListQuery::new(1)
+        .with_workflow(run["workflow"].as_str().unwrap())
+        .with_workflow_revision(run["workflowRevision"].as_str().unwrap())
+        .with_step(run["step"].as_str().unwrap())
+        .with_failure_code("none")
+        .with_uncertain(run["uncertain"].as_bool().unwrap())
+        .with_current()
+        .with_waiting()
+        .with_open_work()
+        .with_deadline_before(after)
+        .with_wait_ends_before(after)
+        .with_order(RunListOrder::Deadline);
+
+    assert!(client.list_page(&token(), &query).await.is_ok());
+    let sent: Vec<(String, String)> = {
+        let seen = server.fixture.seen.lock().unwrap();
+        let sent = seen[0].1.split_once('?').unwrap().1;
+        Url::parse(&format!("http://localhost/?{sent}"))
+            .unwrap()
+            .query_pairs()
+            .into_owned()
+            .collect()
+    };
+    let time = after.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true);
+    let expected = [
+        ("limit", "1"),
+        ("workflow", run["workflow"].as_str().unwrap()),
+        (
+            "workflowRevision",
+            run["workflowRevision"].as_str().unwrap(),
+        ),
+        ("step", run["step"].as_str().unwrap()),
+        ("failureCode", "none"),
+        (
+            "uncertain",
+            if run["uncertain"] == true {
+                "true"
+            } else {
+                "false"
+            },
+        ),
+        ("current", "true"),
+        ("waiting", "true"),
+        ("openWork", "true"),
+        ("deadlineBefore", time.as_str()),
+        ("waitEndsBefore", time.as_str()),
+        ("order", "deadline"),
+    ]
+    .map(|(name, value)| (name.to_owned(), value.to_owned()));
+    assert_eq!(sent, expected);
+
+    for (query, case) in [
+        (RunListQuery::new(1).with_workflow("another"), "workflow"),
+        (
+            RunListQuery::new(1)
+                .with_workflow(run["workflow"].as_str().unwrap())
+                .with_step("another"),
+            "step",
+        ),
+        (
+            RunListQuery::new(1).with_failure_code("another"),
+            "failure code",
+        ),
+        (
+            RunListQuery::new(1).with_uncertain(!run["uncertain"].as_bool().unwrap()),
+            "uncertain",
+        ),
+        (
+            RunListQuery::new(1).with_deadline_before(deadline),
+            "time limit",
+        ),
+    ] {
+        assert!(
+            matches!(
+                client.list_page(&token(), &query).await,
+                Err(CoordinatorClientError::Protocol { .. })
+            ),
+            "a run outside the {case} filter is a protocol failure"
+        );
+    }
+
+    let before = server.count();
+    for query in [
+        RunListQuery::new(1).with_step("review"),
+        RunListQuery::new(1).with_workflow_revision(format!("sha256:{}", "0a".repeat(32))),
+        RunListQuery::new(1)
+            .with_workflow("permit")
+            .with_workflow_revision("sha256:00"),
+        RunListQuery::new(1).with_workflow("a.b"),
+        RunListQuery::new(1).with_failure_code("has space"),
+    ] {
+        assert!(matches!(
+            client.list_page(&token(), &query).await,
+            Err(CoordinatorClientError::InvalidRequest { .. })
+        ));
+    }
+    assert_eq!(server.count(), before);
+}
+
+#[tokio::test]
+async fn pages_by_time_limit_must_strictly_ascend_by_limit_then_run_identity() {
+    let server = Server::new(json!({"runs":[]})).await;
+    let client = server.client();
+    let limit: DateTime<Utc> = status()["deadlineAt"].as_str().unwrap().parse().unwrap();
+    let run = |seconds: u64, id: &str| {
+        let mut run = status();
+        run["deadlineAt"] = json!(limit + std::time::Duration::from_secs(seconds));
+        run["runId"] = json!(id);
+        run
+    };
+    let low = "00000000-0000-4000-8000-000000000001";
+    let high = "00000000-0000-4000-8000-000000000002";
+    for (case, runs, accepted) in [
+        ("nearest first", [run(0, high), run(1, low)], true),
+        (
+            "equal limits, lower run first",
+            [run(0, low), run(0, high)],
+            true,
+        ),
+        ("furthest first", [run(1, low), run(0, high)], false),
+        (
+            "equal limits, higher run first",
+            [run(0, high), run(0, low)],
+            false,
+        ),
+        ("duplicated run", [run(0, low), run(0, low)], false),
+    ] {
+        server.answer(200, "application/json", &json!({"runs":runs}).to_string());
+        let query = RunListQuery::new(2).with_order(RunListOrder::Deadline);
+        assert_eq!(
+            client.list_page(&token(), &query).await.is_ok(),
+            accepted,
+            "{case}"
+        );
+    }
 }
 
 #[tokio::test]

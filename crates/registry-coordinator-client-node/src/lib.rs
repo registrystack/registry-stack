@@ -10,7 +10,8 @@ use napi_derive::napi;
 use registry_coordinator_client::{
     BearerToken, CoordinatorClient as CoreClient, CoordinatorClientConfig as CoreConfig,
     CoordinatorClientError, CoordinatorComplete, CoordinatorProtocolFailure, CoordinatorReason,
-    ExpectedRetry, OperatorReference, ProposalTurn, RunListQuery, RunListState, StartRunRequest,
+    DateTime, ExpectedRetry, OperatorReference, ProposalTurn, RunListOrder, RunListQuery,
+    RunListState, StartRunRequest, Utc,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -287,6 +288,17 @@ impl CoordinatorClient {
             query.outcome = filters.outcome;
             query.office = filters.office;
             query.unknown_reminders = filters.unknown_reminders.unwrap_or_default();
+            query.workflow = filters.workflow;
+            query.workflow_revision = filters.workflow_revision;
+            query.step = filters.step;
+            query.failure_code = filters.failure_code;
+            query.uncertain = filters.uncertain;
+            query.current = filters.current.unwrap_or_default();
+            query.waiting = filters.waiting.unwrap_or_default();
+            query.deadline_before = filters.deadline_before;
+            query.wait_ends_before = filters.wait_ends_before;
+            query.open_work = filters.open_work.unwrap_or_default();
+            query.order = filters.order.unwrap_or_default();
         }
         outcome(self.inner.list_page(&token, &query).await)
     }
@@ -548,6 +560,17 @@ struct RunListFilters {
     outcome: Option<String>,
     office: Option<String>,
     unknown_reminders: Option<bool>,
+    workflow: Option<String>,
+    workflow_revision: Option<String>,
+    step: Option<String>,
+    failure_code: Option<String>,
+    uncertain: Option<bool>,
+    current: Option<bool>,
+    waiting: Option<bool>,
+    deadline_before: Option<DateTime<Utc>>,
+    wait_ends_before: Option<DateTime<Utc>>,
+    open_work: Option<bool>,
+    order: Option<RunListOrder>,
 }
 
 fn list_turn(value: &str) -> Result<ProposalTurn> {

@@ -8,8 +8,8 @@ use std::time::Duration;
 use coordinator_client_sdk::{
     BearerToken, CoordinatorClient as RustClient, CoordinatorClientConfig,
     CoordinatorClientError as RustClientError, CoordinatorComplete, CoordinatorProtocolFailure,
-    CoordinatorReason, ExpectedRetry, OperatorReference, ProposalTurn, RunListQuery, RunListState,
-    StartRunRequest, Uuid,
+    CoordinatorReason, DateTime, ExpectedRetry, OperatorReference, ProposalTurn, RunListOrder,
+    RunListQuery, RunListState, StartRunRequest, Utc, Uuid,
 };
 use pyo3::{
     exceptions::{PyException, PyRuntimeError},
@@ -239,6 +239,26 @@ fn list_turn(py: Python<'_>, value: &str) -> PyResult<ProposalTurn> {
     }
 }
 
+fn list_order(py: Python<'_>, value: &str) -> PyResult<RunListOrder> {
+    match value {
+        "admitted" => Ok(RunListOrder::Admitted),
+        "deadline" => Ok(RunListOrder::Deadline),
+        _ => Err(invalid_arguments(py)),
+    }
+}
+
+/// A list flag that only narrows. `False` and `None` leave the filter out.
+fn list_flag(py: Python<'_>, value: Option<&Bound<'_, PyAny>>) -> PyResult<bool> {
+    value.map_or(Ok(false), |value| exact_bool(py, value))
+}
+
+/// An RFC 3339 time, refused before a request is sent when it is not one.
+fn rfc3339(py: Python<'_>, value: &str) -> PyResult<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(value)
+        .map(|time| time.with_timezone(&Utc))
+        .map_err(|_| invalid_arguments(py))
+}
+
 /// A timeout as a Python number of seconds. Only a finite non-negative `int`
 /// or `float` reaches the client, which refuses zero; a `bool` is not a
 /// duration.
@@ -430,7 +450,7 @@ impl CoordinatorClient {
         )
     }
 
-    #[pyo3(signature = (token, limit, cursor=None, state=None, attention=None, proposal=None, turn=None, outcome=None, office=None, unknown_reminders=None))]
+    #[pyo3(signature = (token, limit, cursor=None, state=None, attention=None, proposal=None, turn=None, outcome=None, office=None, unknown_reminders=None, workflow=None, workflow_revision=None, step=None, failure_code=None, uncertain=None, current=None, waiting=None, deadline_before=None, wait_ends_before=None, open_work=None, order=None))]
     #[allow(clippy::too_many_arguments)]
     fn list<'py>(
         &self,
@@ -445,6 +465,17 @@ impl CoordinatorClient {
         outcome: Option<&str>,
         office: Option<&str>,
         unknown_reminders: Option<&Bound<'_, PyAny>>,
+        workflow: Option<&str>,
+        workflow_revision: Option<&str>,
+        step: Option<&str>,
+        failure_code: Option<&str>,
+        uncertain: Option<&Bound<'_, PyAny>>,
+        current: Option<&Bound<'_, PyAny>>,
+        waiting: Option<&Bound<'_, PyAny>>,
+        deadline_before: Option<&str>,
+        wait_ends_before: Option<&str>,
+        open_work: Option<&Bound<'_, PyAny>>,
+        order: Option<&str>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let token = bearer(py, token)?;
         let limit = list_limit(py, limit)?;
@@ -456,13 +487,28 @@ impl CoordinatorClient {
             .map(|value| Uuid::parse_str(value).map_err(|_| invalid_arguments(py)))
             .transpose()?;
         query.turn = turn.map(|value| list_turn(py, value)).transpose()?;
-        // The client checks outcome and office names before sending.
+        // The client checks names and the revision before sending.
         query.outcome = outcome.map(str::to_owned);
         query.office = office.map(str::to_owned);
-        query.unknown_reminders = unknown_reminders
-            .map(|value| exact_bool(py, value))
+        query.unknown_reminders = list_flag(py, unknown_reminders)?;
+        query.workflow = workflow.map(str::to_owned);
+        query.workflow_revision = workflow_revision.map(str::to_owned);
+        query.step = step.map(str::to_owned);
+        query.failure_code = failure_code.map(str::to_owned);
+        query.uncertain = uncertain.map(|value| exact_bool(py, value)).transpose()?;
+        query.current = list_flag(py, current)?;
+        query.waiting = list_flag(py, waiting)?;
+        query.deadline_before = deadline_before
+            .map(|value| rfc3339(py, value))
+            .transpose()?;
+        query.wait_ends_before = wait_ends_before
+            .map(|value| rfc3339(py, value))
+            .transpose()?;
+        query.open_work = list_flag(py, open_work)?;
+        query.order = order
+            .map(|value| list_order(py, value))
             .transpose()?
-            .unwrap_or(false);
+            .unwrap_or_default();
         complete(
             py,
             py.detach(|| self.runtime.block_on(self.inner.list_page(&token, &query))),

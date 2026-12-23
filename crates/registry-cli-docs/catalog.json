@@ -16043,14 +16043,119 @@
         {
           "name": "list",
           "invocation": "coordinatorctl list",
-          "about": "List the runs the current access profile permits, newest admission first",
+          "about": "List the runs the current access profile permits, newest admission first by default. All filters apply together",
           "long_about": null,
           "usage": "coordinatorctl list [OPTIONS]",
           "arguments": [],
           "options": [
             {
+              "display": "--workflow <WORKFLOW>",
+              "description": "Return only runs of this workflow",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--workflow-revision <WORKFLOW_REVISION>",
+              "description": "Return only runs of this workflow revision",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--step <STEP>",
+              "description": "Return only runs that are at this step now",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--failure-code <FAILURE_CODE>",
+              "description": "Return only runs with this failure code, matched exactly. Use none for runs without one",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--uncertain <UNCERTAIN>",
+              "description": "Return only runs whose current step has an unknown result, or with false only the others",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [
+                "true",
+                "false"
+              ],
+              "environment": null
+            },
+            {
+              "display": "--current",
+              "description": "Return only runs that can still need somebody: not ended, or ended with an unknown result or an unconfirmed reminder. Requires workflow inspection access",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--waiting",
+              "description": "Return only runs that wait now for an answer at their current step. Requires workflow inspection access",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--deadline-before <DEADLINE_BEFORE>",
+              "description": "Return only runs that have not ended and whose time limit is before this RFC 3339 timestamp",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--wait-ends-before <WAIT_ENDS_BEFORE>",
+              "description": "Return only waiting runs whose wait ends before this RFC 3339 timestamp. Requires workflow inspection access",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--open-work",
+              "description": "Return only runs with an open handover. With --office, leave out its stopped runs. Requires workflow inspection access",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--order <ORDER>",
+              "description": "Order of the runs. A cursor continues only its own order",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [
+                "admitted",
+                "deadline"
+              ],
+              "environment": null
+            },
+            {
               "display": "--limit <LIMIT>",
-              "description": "Number of most recent runs to return, from 1 through 100",
+              "description": "Number of runs to return, from 1 through 100, in the chosen order",
               "always_required": false,
               "repeatable": false,
               "default_values": [
@@ -16100,7 +16205,7 @@
             },
             {
               "display": "--office <OFFICE>",
-              "description": "Return only runs with an open handover for this office, including closed runs. Requires workflow inspection access",
+              "description": "Return only runs that this office must act on: open handovers, including those of closed runs, and stopped runs. Requires workflow inspection access",
               "always_required": false,
               "repeatable": false,
               "default_values": [],
@@ -16199,7 +16304,7 @@
             },
             {
               "display": "-h, --help",
-              "description": "Print help",
+              "description": "Print help (see a summary with '-h')",
               "always_required": false,
               "repeatable": false,
               "default_values": [],
@@ -16207,7 +16312,15 @@
               "environment": null
             }
           ],
-          "constraints": [],
+          "constraints": [
+            {
+              "kind": "requires-all",
+              "when": "--step <STEP>",
+              "arguments": [
+                "--workflow <WORKFLOW>"
+              ]
+            }
+          ],
           "subcommands": []
         },
         {

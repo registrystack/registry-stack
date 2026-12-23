@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import unittest
+import urllib.parse
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 from bootstrap import ensure_built
@@ -605,6 +606,39 @@ class NativeRequestTests(unittest.TestCase):
             with self.subTest(unknown_reminders=value):
                 with self.assertRaises(CoordinatorClientError) as raised:
                     self.client.list("token", 1, unknown_reminders=value)
+                self.assertEqual(raised.exception.kind, "invalid-request")
+        self.assertEqual(self.observed(), [])
+
+    def test_list_forwards_the_place_doubt_and_time_filters_and_the_order(self) -> None:
+        revision = "sha256:" + "0a" * 32
+        self.service.script(ok({"runs": []}), ok({"runs": []}))
+        self.client.list(
+            "token", 5, workflow="permit", workflow_revision=revision, step="await-review",
+            failure_code="none", uncertain=False, current=True, waiting=True, open_work=True,
+            deadline_before="2026-10-10T14:00:00+02:00", wait_ends_before="2026-10-11T12:00:00Z",
+            order="deadline",
+        )
+        self.client.list("token", 5, current=False, waiting=None, open_work=False)
+        filtered, plain = self.observed()
+        self.assertEqual(
+            dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(filtered["path"]).query)),
+            {
+                "limit": "5", "workflow": "permit", "workflowRevision": revision, "step": "await-review",
+                "failureCode": "none", "uncertain": "false", "current": "true", "waiting": "true",
+                "openWork": "true", "deadlineBefore": "2026-10-10T12:00:00Z",
+                "waitEndsBefore": "2026-10-11T12:00:00Z", "order": "deadline",
+            },
+        )
+        self.assertEqual(plain["path"], "/deployment/v1/runs?limit=5")
+        self.service.script()
+        for filters in (
+            {"step": "await-review"}, {"workflow_revision": revision},
+            {"workflow": "permit", "workflow_revision": "sha256:00"}, {"failure_code": ""},
+            {"deadline_before": "tomorrow"}, {"order": "newest"}, {"uncertain": "false"}, {"current": 1},
+        ):
+            with self.subTest(filters=filters):
+                with self.assertRaises(CoordinatorClientError) as raised:
+                    self.client.list("token", 5, **filters)
                 self.assertEqual(raised.exception.kind, "invalid-request")
         self.assertEqual(self.observed(), [])
 

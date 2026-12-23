@@ -41,6 +41,7 @@ mod config;
 mod error;
 mod model;
 
+pub use chrono::{DateTime, Utc};
 pub use client::{CoordinatorClient, CoordinatorComplete};
 pub use config::CoordinatorClientConfig;
 pub use error::{CoordinatorClientError, CoordinatorProtocolFailure};
@@ -49,8 +50,8 @@ pub use model::{
     FollowUpStatus, HoldDetail, KeyRequirement, LastObservation, OperationIdentity, ProposalTurn,
     ReceiptCheck, ReceiptCheckResult, RecoveryAction, RecoverySemantics, RecoveryStatus,
     ReminderState, ReminderStatus, ResolvedBy, RetryBlockReason, RetryScheduled, RunInspection,
-    RunList, RunListQuery, RunListState, RunStatus, StartRunRequest, StepStatus, WaitStatus,
-    WorkResolution, WorkflowContract,
+    RunList, RunListOrder, RunListQuery, RunListState, RunStatus, StartRunRequest, StepStatus,
+    WaitStatus, WorkResolution, WorkflowContract,
 };
 pub use registry_platform_audit::operator_reason::{
     reason_code, InvalidOperatorReference, MissingOperatorReference, OperatorReason,

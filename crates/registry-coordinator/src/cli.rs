@@ -117,6 +117,21 @@ impl ListTurn {
         }
     }
 }
+#[derive(Clone, Copy, ValueEnum)]
+enum ListOrder {
+    /// The newest admission first.
+    Admitted,
+    /// The nearest time limit first, and only runs that have not ended.
+    Deadline,
+}
+impl ListOrder {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Admitted => "admitted",
+            Self::Deadline => "deadline",
+        }
+    }
+}
 /// What `explain` describes without a project.
 #[derive(Subcommand)]
 enum ExplainTopic {
@@ -348,10 +363,43 @@ enum Command {
         #[command(flatten)]
         service: Service,
     },
-    /// List the runs the current access profile permits, newest admission first.
+    /// List the runs the current access profile permits, newest admission first by default. All filters apply together.
     List {
+        #[arg(long, value_parser = workflow_name)]
+        /// Return only runs of this workflow.
+        workflow: Option<String>,
+        #[arg(long, value_parser = revision_value, requires = "workflow")]
+        /// Return only runs of this workflow revision.
+        workflow_revision: Option<String>,
+        #[arg(long, value_parser = workflow_name, requires = "workflow")]
+        /// Return only runs that are at this step now.
+        step: Option<String>,
+        #[arg(long, value_parser = workflow_name)]
+        /// Return only runs with this failure code, matched exactly. Use none for runs without one.
+        failure_code: Option<String>,
+        #[arg(long)]
+        /// Return only runs whose current step has an unknown result, or with false only the others.
+        uncertain: Option<bool>,
+        #[arg(long)]
+        /// Return only runs that can still need somebody: not ended, or ended with an unknown result or an unconfirmed reminder. Requires workflow inspection access.
+        current: bool,
+        #[arg(long)]
+        /// Return only runs that wait now for an answer at their current step. Requires workflow inspection access.
+        waiting: bool,
+        #[arg(long)]
+        /// Return only runs that have not ended and whose time limit is before this RFC 3339 timestamp.
+        deadline_before: Option<chrono::DateTime<chrono::Utc>>,
+        #[arg(long)]
+        /// Return only waiting runs whose wait ends before this RFC 3339 timestamp. Requires workflow inspection access.
+        wait_ends_before: Option<chrono::DateTime<chrono::Utc>>,
+        #[arg(long)]
+        /// Return only runs with an open handover. With --office, leave out its stopped runs. Requires workflow inspection access.
+        open_work: bool,
+        #[arg(long, value_enum)]
+        /// Order of the runs. A cursor continues only its own order.
+        order: Option<ListOrder>,
         #[arg(long,default_value_t=20,value_parser=clap::value_parser!(u32).range(1..=100))]
-        /// Number of most recent runs to return, from 1 through 100.
+        /// Number of runs to return, from 1 through 100, in the chosen order.
         limit: u32,
         #[arg(long, value_parser = bounded_list_cursor)]
         /// Opaque continuation returned as nextCursor by the preceding page.
@@ -363,7 +411,7 @@ enum Command {
         /// True returns attention or failed runs; false excludes both.
         attention: Option<bool>,
         #[arg(long, value_parser = workflow_name)]
-        /// Return only runs with an open handover for this office, including closed runs. Requires workflow inspection access.
+        /// Return only runs that this office must act on: open handovers, including those of closed runs, and stopped runs. Requires workflow inspection access.
         office: Option<String>,
         #[arg(long)]
         /// Find runs with an unconfirmed reminder submission, including closed runs. Requires workflow inspection access.
@@ -1653,6 +1701,17 @@ async fn execute(
             .await
         }
         Command::List {
+            workflow,
+            workflow_revision,
+            step,
+            failure_code,
+            uncertain,
+            current,
+            waiting,
+            deadline_before,
+            wait_ends_before,
+            open_work,
+            order,
             limit,
             cursor,
             state,
@@ -1694,6 +1753,23 @@ async fn execute(
             if let Some(outcome) = outcome {
                 query.push_str("&outcome=");
                 query.push_str(outcome);
+            }
+            for (name, value) in [
+                ("workflow", workflow.clone()),
+                ("workflowRevision", workflow_revision.clone()),
+                ("step", step.clone()),
+                ("failureCode", failure_code.clone()),
+                ("uncertain", uncertain.map(|value| value.to_string())),
+                ("current", current.then(|| "true".to_owned())),
+                ("waiting", waiting.then(|| "true".to_owned())),
+                ("deadlineBefore", deadline_before.as_ref().map(query_time)),
+                ("waitEndsBefore", wait_ends_before.as_ref().map(query_time)),
+                ("openWork", open_work.then(|| "true".to_owned())),
+                ("order", order.map(|order| order.as_str().to_owned())),
+            ] {
+                if let Some(value) = value {
+                    query.push_str(&format!("&{name}={value}"));
+                }
             }
             remote(service, reqwest::Method::GET, &query, None, None, peer).await
         }
@@ -2003,6 +2079,16 @@ fn workflow_name(value: &str) -> std::result::Result<String, String> {
         return Err("use 1 to 64 letters, digits, hyphens or underscores".into());
     }
     Ok(value.to_owned())
+}
+fn revision_value(value: &str) -> std::result::Result<String, String> {
+    if !crate::definition::valid_revision(value) {
+        return Err("use the computed revision, sha256: and 64 lowercase hex digits".into());
+    }
+    Ok(value.to_owned())
+}
+/// A time as a query value. The Z form needs no escaping.
+fn query_time(time: &chrono::DateTime<chrono::Utc>) -> String {
+    time.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true)
 }
 /// The arguments only the commands that call the service take.
 const SERVICE_ARGUMENTS: [&str; 2] = ["--url", "--token-file"];

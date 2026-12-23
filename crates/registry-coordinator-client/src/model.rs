@@ -777,9 +777,20 @@ impl ProposalTurn {
     }
 }
 
+/// The order of a run list.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum RunListOrder {
+    /// The newest admission first.
+    #[default]
+    Admitted,
+    /// The nearest time limit first, and only runs that have not ended.
+    Deadline,
+}
+
 /// One caller-controlled page request. A continuation must preserve every
-/// filter that produced its cursor. `proposal` selects runs waiting on that
-/// Proposal; `turn` selects runs whose Proposal wait last showed that turn;
+/// filter that produced its cursor, and the order. `proposal` selects runs
+/// waiting on that Proposal; `turn` selects runs whose Proposal wait last showed that turn;
 /// `outcome` selects runs that finished with that workflow outcome, matched
 /// exactly.
 ///
@@ -815,6 +826,30 @@ pub struct RunListQuery {
     pub office: Option<String>,
     /// Select only runs with unconfirmed reminder submissions.
     pub unknown_reminders: bool,
+    pub workflow: Option<String>,
+    /// A computed revision. It needs `workflow`.
+    pub workflow_revision: Option<String>,
+    /// The step where the run is now. It needs `workflow`.
+    pub step: Option<String>,
+    /// An exact failure code, or `none` for runs without one.
+    pub failure_code: Option<String>,
+    /// Whether the result of the current step is unknown.
+    pub uncertain: Option<bool>,
+    /// Select only runs that have not ended, or that ended with an unknown
+    /// result or an unconfirmed reminder. Needs inspection access.
+    pub current: bool,
+    /// Select only runs that wait now for an answer at their current step.
+    /// Needs inspection access.
+    pub waiting: bool,
+    /// Select only runs that have not ended and whose limit is before this.
+    pub deadline_before: Option<DateTime<Utc>>,
+    /// Select only waiting runs whose wait ends before this. Needs inspection
+    /// access.
+    pub wait_ends_before: Option<DateTime<Utc>>,
+    /// Select only runs with an open handover. With `office`, leave out its
+    /// stopped runs. Needs inspection access.
+    pub open_work: bool,
+    pub order: RunListOrder,
 }
 
 impl RunListQuery {
@@ -830,6 +865,17 @@ impl RunListQuery {
             outcome: None,
             office: None,
             unknown_reminders: false,
+            workflow: None,
+            workflow_revision: None,
+            step: None,
+            failure_code: None,
+            uncertain: None,
+            current: false,
+            waiting: false,
+            deadline_before: None,
+            wait_ends_before: None,
+            open_work: false,
+            order: RunListOrder::Admitted,
         }
     }
     #[must_use]
@@ -875,9 +921,64 @@ impl RunListQuery {
         self.unknown_reminders = true;
         self
     }
+    #[must_use]
+    pub fn with_workflow(mut self, value: impl Into<String>) -> Self {
+        self.workflow = Some(value.into());
+        self
+    }
+    #[must_use]
+    pub fn with_workflow_revision(mut self, value: impl Into<String>) -> Self {
+        self.workflow_revision = Some(value.into());
+        self
+    }
+    #[must_use]
+    pub fn with_step(mut self, value: impl Into<String>) -> Self {
+        self.step = Some(value.into());
+        self
+    }
+    #[must_use]
+    pub fn with_failure_code(mut self, value: impl Into<String>) -> Self {
+        self.failure_code = Some(value.into());
+        self
+    }
+    #[must_use]
+    pub fn with_uncertain(mut self, value: bool) -> Self {
+        self.uncertain = Some(value);
+        self
+    }
+    #[must_use]
+    pub fn with_current(mut self) -> Self {
+        self.current = true;
+        self
+    }
+    #[must_use]
+    pub fn with_waiting(mut self) -> Self {
+        self.waiting = true;
+        self
+    }
+    #[must_use]
+    pub fn with_deadline_before(mut self, value: DateTime<Utc>) -> Self {
+        self.deadline_before = Some(value);
+        self
+    }
+    #[must_use]
+    pub fn with_wait_ends_before(mut self, value: DateTime<Utc>) -> Self {
+        self.wait_ends_before = Some(value);
+        self
+    }
+    #[must_use]
+    pub fn with_open_work(mut self) -> Self {
+        self.open_work = true;
+        self
+    }
+    #[must_use]
+    pub fn with_order(mut self, value: RunListOrder) -> Self {
+        self.order = value;
+        self
+    }
 }
 
-/// One stable page of runs the caller may read, newest admission first.
+/// One stable page of runs the caller may read, in the requested order.
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct RunList {

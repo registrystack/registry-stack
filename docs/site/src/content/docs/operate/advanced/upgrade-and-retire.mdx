@@ -1342,6 +1342,7 @@ including `rstack dev facts`. See [Plan, apply, and serve Casework](../../casewo
 
 For Coordinator, [replace the database](#replace-the-coordinator-database). It refuses earlier database layouts, and running cases stay behind.
 Upgrade every replica before you apply a workflow with a [calendar limit](../../../reference/coordinator-configuration/#calendar-limits). A Coordinator that does not know these limits refuses the package.
+The same applies to a workflow package with [office names](../../../reference/coordinator-configuration/#work-lists-and-reminders): Coordinator v0.61.0 and earlier refuse it. `coordinatorctl package` from v0.62.0 adds the names when the project declares them, so keep the package that v0.61.0 runs until every replica is on v0.62.0.
 To [replace a workflow](../../coordinator/#change-the-workflows) on the current installation,
 keep the bindings needed by admitted runs and review the changes with `coordinatorctl plan`.
 

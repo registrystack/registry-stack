@@ -12,7 +12,7 @@ use serde_json::json;
 pub(super) fn office_work_schema(ns: &str) -> String {
     format!(
         "CREATE TABLE {ns}.run_work (
-          run_id uuid NOT NULL, step text NOT NULL, visit integer NOT NULL,
+          run_id uuid NOT NULL, workflow_id text NOT NULL, step text NOT NULL, visit integer NOT NULL,
           state text NOT NULL, office_key text, body jsonb NOT NULL, receipt jsonb,
           recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(), resolved_at timestamptz,
           resolved_by text CHECK(resolved_by IN ('service','person')),
@@ -23,7 +23,8 @@ pub(super) fn office_work_schema(ns: &str) -> String {
           CHECK((state='resolved')=(resolved_at IS NOT NULL)),
           CHECK((state='resolved')=(resolved_by IS NOT NULL)));
          CREATE UNIQUE INDEX run_handover ON {ns}.run_work(run_id) WHERE visit=0;
-         CREATE INDEX pending_work ON {ns}.run_work(office_key,run_id) WHERE state='open'"
+         CREATE INDEX pending_work ON {ns}.run_work(workflow_id,office_key,run_id) WHERE state='open';
+         CREATE INDEX unconfirmed_reminders ON {ns}.run_work(workflow_id,run_id) WHERE state='unknown'"
     )
 }
 
@@ -198,7 +199,7 @@ impl Store {
             .seal(run, "follow-up", step, work)
             .map_err(|_| DispatchError::Unavailable)?;
         // Checking the receipt of an ended run again must not repeat its duty.
-        tx.execute(&format!("INSERT INTO {}.run_work(run_id,step,visit,state,office_key,body) VALUES ($1,$2,0,'open',$3,$4) ON CONFLICT(run_id) WHERE visit=0 DO NOTHING",self.namespace),
+        tx.execute(&format!("INSERT INTO {0}.run_work(run_id,workflow_id,step,visit,state,office_key,body) SELECT r.run_id,r.workflow_id,$2,0,'open',$3,$4 FROM {0}.runs r WHERE r.run_id=$1 ON CONFLICT(run_id) WHERE visit=0 DO NOTHING",self.namespace),
             &[&run,&step,&self.office_key(&work.office),&sealed]).await?;
         Ok(())
     }
@@ -409,8 +410,8 @@ impl Store {
             "rejected"
         };
         let count=tx.execute(&format!(
-             "INSERT INTO {0}.run_work(run_id,step,visit,state,body)
-              SELECT j.run_id,j.step,$6,$7,$8 FROM {0}.jobs j JOIN {0}.runs r USING (run_id,step)
+             "INSERT INTO {0}.run_work(run_id,workflow_id,step,visit,state,body)
+              SELECT j.run_id,r.workflow_id,j.step,$6,$7,$8 FROM {0}.jobs j JOIN {0}.runs r USING (run_id,step)
               JOIN {0}.completion_waits w USING (run_id,step)
               WHERE j.run_id=$1 AND j.step=$2 AND j.generation=$3 AND j.attempt=$4 AND j.lease_token=$5
                 AND j.state='leased' AND j.lease_expires_at>clock_timestamp()

@@ -274,6 +274,8 @@ RunListState: TypeAlias = Literal[
 
 ProposalTurn: TypeAlias = Literal["party", "official", "nobody"]
 
+RunListOrder: TypeAlias = Literal["admitted", "deadline"]
+
 class _RunListOptional(TypedDict, total=False):
     nextCursor: str
 
@@ -371,8 +373,7 @@ class CoordinatorClient:
     # and its notice receipt. The answer shows the handover resolved.
     def resolve_late_decision(self, token: str, run_id: RunId, outcome_reference: str, notice_reference: str) -> Complete[RunInspection]: ...
     # One stable page of caller-visible runs. Pass nextCursor unchanged with
-    # the same caller, state, attention, proposal, turn, outcome, office, and
-    # unknown_reminders values.
+    # the same caller, filters and order. All filters apply together.
     # attention=True selects the effective states attention and failed.
     # proposal selects runs waiting on that BReg Proposal; turn selects runs
     # whose Proposal wait last showed that turn. outcome selects runs that
@@ -382,8 +383,18 @@ class CoordinatorClient:
     # unknown_reminders=True selects runs with an unconfirmed reminder
     # submission, including closed runs without a handover, and requires
     # workflow inspection access. False and None leave the filter out.
+    # workflow_revision and step need workflow. failure_code is exact, or
+    # "none" for runs without one. uncertain is about the current step.
+    # current=True selects runs that have not ended, or that ended with an
+    # unknown result or an unconfirmed reminder. waiting=True selects runs that
+    # wait now for an answer at their current step. deadline_before and
+    # wait_ends_before are RFC 3339 times. open_work=True selects runs with an
+    # open handover, and with office leaves out its stopped runs. current,
+    # waiting, wait_ends_before and open_work require inspection access.
+    # order "deadline" gives the nearest time limit first, and only runs that
+    # have not ended.
     # Declared last: mypy reads `list` in any later annotation in this class
     # as this method.
-    def list(self, token: str, limit: int, cursor: str | None = None, state: RunListState | None = None, attention: bool | None = None, proposal: str | None = None, turn: ProposalTurn | None = None, outcome: str | None = None, office: str | None = None, unknown_reminders: bool | None = None) -> Complete[RunList]: ...
+    def list(self, token: str, limit: int, cursor: str | None = None, state: RunListState | None = None, attention: bool | None = None, proposal: str | None = None, turn: ProposalTurn | None = None, outcome: str | None = None, office: str | None = None, unknown_reminders: bool | None = None, workflow: str | None = None, workflow_revision: str | None = None, step: str | None = None, failure_code: str | None = None, uncertain: bool | None = None, current: bool | None = None, waiting: bool | None = None, deadline_before: str | None = None, wait_ends_before: str | None = None, open_work: bool | None = None, order: RunListOrder | None = None) -> Complete[RunList]: ...
 
 __version__: str
