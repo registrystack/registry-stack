@@ -29,10 +29,10 @@ use registry_breg::contract::{parse_module_json, parse_project_json, ModuleAsset
 use registry_breg::cursor::CursorCodec;
 use registry_breg::postgres::{
     begin_record_transaction, initialize_compiled_registry_state_for_test,
-    initialize_registry_state_for_catalog_test, install_compiled_schema,
+    initialize_registry_state_for_catalog_test, install_compiled_schema, policy_role_name,
     provision_postgis_prerequisites, spatial_bbox_role, ClaimContext, ExpectedManagedCatalog,
-    PostgresRecordMutationService, PostgresRecordReadService, ReadFaultPoint, RegistryLockKey,
-    RegistryStateTestIdentity, RowBoundaryContext, RuntimePool,
+    PolicyRoleKind, PostgresRecordMutationService, PostgresRecordReadService, ReadFaultPoint,
+    RegistryLockKey, RegistryStateTestIdentity, RowBoundaryContext, RuntimePool,
 };
 use registry_breg::runtime_config::PublicOrigin;
 use registry_platform_audit::AuditProfile;
@@ -449,6 +449,69 @@ async fn polygon_records_validate_write_and_intersect_bbox_through_native_and_gi
         Some(BRegGeoJsonGeometry::MultiPolygon(_))
     ));
     drop(http);
+    harness.cleanup().await;
+}
+
+/// A bbox read and a polygon write run PostGIS functions as the policy role of
+/// the request, so each fails without that role's `USAGE` on the PostGIS
+/// schema. A read without a bbox does not need it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_bbox_read_and_a_polygon_write_need_postgis_usage_for_the_policy_role() {
+    let harness = SpatialHarness::create(compiled_polygon_registry()).await;
+    let app = harness.router(None, cursor_codec());
+    let square = json!({"type":"Polygon","coordinates":[
+        [[100,13],[101,13],[101,14],[100,14],[100,13]]
+    ]});
+    let role = policy_role_name(
+        &harness.database.runtime_role,
+        PolicyRoleKind::Record,
+        "plot-reader",
+    );
+    for (key, change, bbox_read, write, plain_read) in [
+        ("granted", "", 200, 201, 200),
+        (
+            "revoked",
+            "REVOKE USAGE ON SCHEMA registry_spatial_ext FROM",
+            503,
+            503,
+            200,
+        ),
+        (
+            "restored",
+            "GRANT USAGE ON SCHEMA registry_spatial_ext TO",
+            200,
+            201,
+            200,
+        ),
+    ] {
+        if !change.is_empty() {
+            harness
+                .database
+                .admin
+                .batch_execute(&format!("{change} \"{}\"", role.as_str()))
+                .await
+                .expect("administrator changes the grant");
+        }
+        let mut statuses = Vec::new();
+        for path in [
+            "/v1/records/plots?bbox=100,13,101,14",
+            "/v1/records/plots?limit=5",
+        ] {
+            statuses.push(
+                send(&app, path, Some(claims(["zone-a"])), None)
+                    .await
+                    .status()
+                    .as_u16(),
+            );
+        }
+        statuses.push(
+            create_plot(&app, "zone-a", key, square.clone())
+                .await
+                .status()
+                .as_u16(),
+        );
+        assert_eq!(statuses, [bbox_read, plain_read, write], "{key}");
+    }
     harness.cleanup().await;
 }
 
