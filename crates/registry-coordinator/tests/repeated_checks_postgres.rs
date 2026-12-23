@@ -491,6 +491,10 @@ impl Journey {
         changes: &[(&str, &str, &str)],
         casework: Option<Arc<HttpAdapters>>,
     ) -> Self {
+        Self::admit(Self::project(changes), casework).await
+    }
+
+    fn project(changes: &[(&str, &str, &str)]) -> Definition {
         let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/repeat-checks");
         let copy = tempfile::tempdir().unwrap();
         for name in ["functions.rhai", "workflow.yaml", "procedure.bpmn"] {
@@ -508,7 +512,7 @@ impl Journey {
             copy.path().join("permits.contract.json"),
         )
         .unwrap();
-        Self::admit(Definition::load(copy.path()).unwrap(), casework).await
+        Definition::load(copy.path()).unwrap()
     }
 
     async fn admit(definition: Definition, casework: Option<Arc<HttpAdapters>>) -> Self {
@@ -663,18 +667,12 @@ impl Journey {
     }
 
     async fn cancel(&self) -> Result<String, String> {
-        let actor = Actor {
-            issuer: "https://issuer.example.invalid".into(),
-            subject: "operator".into(),
-            client_id: "operator-client".into(),
-            operator: true,
-        };
         let reason = CoordinatorReason {
             reason_code: CoordinatorReasonCode::RequestWithdrawn,
             operator_reference: Some(OperatorReference::parse("ticket-1").unwrap()),
         };
         self.store
-            .cancel_owned(self.run, &actor, &reason)
+            .cancel_owned(self.run, &operator(), &reason)
             .await
             .map(|run| run.state)
             .map_err(|error| error.code)
@@ -699,6 +697,15 @@ impl Journey {
         self.sql("UPDATE {schema}.runs SET deadline_at=clock_timestamp()")
             .await;
         self.check_again().await;
+    }
+}
+
+fn operator() -> Actor {
+    Actor {
+        issuer: "https://issuer.example.invalid".into(),
+        subject: "operator".into(),
+        client_id: "operator-client".into(),
+        operator: true,
     }
 }
 
@@ -1145,7 +1152,7 @@ async fn an_overdue_correction_asks_the_office_about_the_returned_version() {
 
 /// The project with two more register reads before the report: the inspector
 /// named for this revision, and the officer on duty.
-fn with_lookup_and_duty() -> Definition {
+fn with_lookup_and_duty(project: Definition) -> Definition {
     const READS: &str = r#"
 apiVersion: id.registrystack.org/formats/coordinator/project/v1
 kind: CoordinatorProject
@@ -1208,8 +1215,7 @@ workflow:
         serde_json::from_str(&definition.snapshot().unwrap()).unwrap()
     };
     let reads = frozen(Definition::load(folder.path()).unwrap());
-    let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/repeat-checks");
-    let mut frozen = frozen(Definition::load(&project).unwrap());
+    let mut frozen = frozen(project);
     let identities = frozen["operationIdentities"].as_array_mut().unwrap();
     identities.extend(
         reads["operationIdentities"]
@@ -1224,7 +1230,7 @@ workflow:
         flow["operations"][step] = reads["workflow"]["operations"][step].clone();
         flow["steps"][step] = reads["workflow"]["steps"][step].clone();
     }
-    flow["contracts"] = reads["workflow"]["contracts"].clone();
+    flow["contracts"]["duty"] = reads["workflow"]["contracts"]["duty"].clone();
     let steps = &mut flow["steps"];
     let from = |step: &str, path: &str| json!({"type":"step","step":step,"path":path});
     steps["find-inspector"]["input"]["fields"]["values"] = json!({"type":"fields",
@@ -1243,7 +1249,8 @@ workflow:
 
 #[tokio::test]
 async fn a_corrected_revision_repeats_lookups_and_in_force_reads() {
-    let h = Journey::admit(with_lookup_and_duty(), None).await;
+    let project = with_lookup_and_duty(Journey::project(&[]));
+    let h = Journey::admit(project, None).await;
     let inspector = |id: &str| {
         CallOutcome::Success(json!({"recordId":id,"revisionId":"1","domainData":{},
             "provenance":{"recordId":id,"revisionId":"1","observedAt":"2026-06-05T09:00:00Z"}}))
@@ -1456,6 +1463,109 @@ async fn a_lost_reply_repeats_the_withdrawal_of_its_own_visit() {
     // Casework answered both officers' requests, and each was asked once.
     assert_eq!(h.products.opened(QUESTION), 2);
     assert_eq!(h.products.opened(REVIEW), 2);
+}
+
+/// The decision of the officer is in the lost reply, in both visits.
+#[tokio::test]
+async fn a_lost_reply_keeps_the_decision_that_came_first() {
+    let h = Journey::taking_back_the_review().await;
+    h.drain().await;
+    for decision in ["changes-requested", "approved"] {
+        h.assert_at("await-review").await;
+        h.world(|world| world.withdrawal_fault = Some(Fault::LoseReply));
+        h.answer_late(REVIEW, decision).await;
+        let repeating = h.inspect().await.run;
+        assert_eq!(
+            (repeating.state.as_str(), repeating.step.as_str()),
+            ("running", "take-back-review")
+        );
+        assert!(h.writes().is_empty(), "nothing changes without the reply");
+        h.check_again().await;
+        if decision == "changes-requested" {
+            h.assert_at("read-application").await;
+            h.resubmit().await;
+        }
+    }
+    assert_eq!(h.inspect().await.run.outcome.as_deref(), Some("approved"));
+    assert_eq!(h.writes(), ["2"]);
+    let sent = h.products.withdrawn(REVIEW);
+    let keys = keys(&sent);
+    assert_eq!(keys.len(), 4);
+    assert_eq!(keys[0], keys[1]);
+    assert_ne!(keys[1], keys[2]);
+    assert_eq!(keys[2], keys[3]);
+    assert_eq!(h.products.opened(REVIEW), 2);
+}
+
+#[tokio::test]
+async fn an_unconfirmed_withdrawal_in_the_second_visit_ends_with_one_duty() {
+    let h = Journey::taking_back_the_review().await;
+    h.drain().await;
+    h.answer_late(REVIEW, "changes-requested").await;
+    h.resubmit().await;
+    h.assert_at("await-review").await;
+    h.world(|world| world.withdrawal_fault = Some(Fault::LoseReply));
+    h.open_wait_times_out().await;
+    h.reach_the_run_limit().await;
+    h.assert_handed_over_once().await;
+    let ended = h.inspect().await;
+    let code = ended.run.failure_code.as_deref();
+    assert_eq!(code, Some("withdrawal-unconfirmed"));
+    assert!(ended.follow_up.unwrap().request_may_be_open);
+    let effect = ended
+        .effects
+        .iter()
+        .find(|effect| effect.step == "take-back-review");
+    assert!(matches!(effect.unwrap().state, EffectState::Unknown));
+    assert!(h.writes().is_empty());
+    assert_eq!(h.products.withdrawn(REVIEW).len(), 2, "one in each visit");
+
+    let settled = CoordinatorReason {
+        reason_code: CoordinatorReasonCode::SettledOutOfBand,
+        operator_reference: Some(OperatorReference::parse("OFFICE-1").unwrap()),
+    };
+    h.store
+        .resolve_follow_up_owned(h.run, &operator(), &settled)
+        .await
+        .unwrap();
+    let duty = h.inspect().await.follow_up.unwrap();
+    assert!(duty.resolved_at.is_some() && !duty.request_may_be_open);
+}
+
+/// The officer's request for changes comes in the reply to the withdrawal.
+/// Meanwhile the register no longer names the person of the case.
+#[tokio::test]
+async fn a_late_correction_looks_up_the_person_again() {
+    let project = Journey::project(&[TAKE_BACK, &RECORD_APPROVAL[..]].concat());
+    let mut frozen: Value =
+        serde_json::from_str(&with_lookup_and_duty(project).snapshot().unwrap()).unwrap();
+    frozen["workflow"]["steps"]["find-inspector"]["onDeclaredRefusal"] = json!("not-approved");
+    let project = Definition::from_snapshot(&frozen.to_string()).unwrap();
+    let h = Journey::admit(project, None).await;
+    h.clear_reports();
+    let refused = |code: &str| {
+        CallOutcome::DeclaredRefusal(
+            registry_coordinator::protocol::DeclaredRefusal::new(code).unwrap(),
+        )
+    };
+    let person = Uuid::new_v4().to_string();
+    h.world(|world| {
+        world.register = VecDeque::from([
+            CallOutcome::Success(json!({"recordId":&person,"revisionId":"1","domainData":{},
+                "provenance":{"recordId":&person,"revisionId":"1",
+                    "observedAt":"2026-06-05T09:00:00Z"}})),
+            refused("none-in-force"),
+            refused("unresolved"),
+        ]);
+    });
+    h.drain().await;
+    h.answer_late(REVIEW, "changes-requested").await;
+    h.assert_at("read-application").await;
+    h.resubmit().await;
+    let ended = h.inspect().await.run;
+    assert_eq!(ended.outcome.as_deref(), Some("not-approved"));
+    assert_eq!(h.products.opened(REVIEW), 1, "no second review");
+    assert!(h.writes().is_empty());
 }
 
 /// A withdrawn question is closed. A later visit that does not ask it again
