@@ -901,30 +901,6 @@ class CiChangesTest(unittest.TestCase):
         self.assertTrue(classify(self.workspace, (script,))["breg_contracts"])
         self.assertTrue(classify(self.workspace, (script,))["scheduling_postgres"])
 
-    def test_coordinator_shard_builds_the_evidence_tools_its_tests_run(self) -> None:
-        self.assertIn("registry-coordinator", SHARDS["coordinator"])
-        steps = self.workflow_jobs["rust-tests"]["steps"]
-        names = [step.get("name") for step in steps]
-        build = steps[names.index("Build the Evidence tools for Coordinator tests")]
-        self.assertEqual(
-            "matrix.name == 'coordinator' && contains(matrix.packages, 'registry-coordinator')",
-            build["if"],
-        )
-        self.assertEqual(
-            "cargo build --locked -p registry-evidence -p registry-evidencectl "
-            "--bin evidence --bin evidencectl",
-            build["run"],
-        )
-        self.assertLess(
-            names.index("Build the Evidence tools for Coordinator tests"),
-            names.index("Test affected packages"),
-        )
-        # The tests look beside their own executable, without a fallback.
-        self.assertIn(
-            'bin.join("evidence")',
-            Path("crates/registry-coordinator/tests/evidence_service.rs").read_text(),
-        )
-
     def test_postgres_checkpoints_cover_the_standalone_contracts(self) -> None:
         for product in ("scheduling", "messaging", "documents"):
             with self.subTest(product=product):

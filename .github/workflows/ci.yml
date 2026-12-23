@@ -1044,12 +1044,6 @@ jobs:
             -p registry-render \
             -p registry-discoveryctl
 
-      # The Coordinator Evidence service tests run both binaries from beside
-      # the test executable.
-      - name: Build the Evidence tools for Coordinator tests
-        if: matrix.name == 'coordinator' && contains(matrix.packages, 'registry-coordinator')
-        run: cargo build --locked -p registry-evidence -p registry-evidencectl --bin evidence --bin evidencectl
-
       # The evidencectl packaging tests resolve the matching evidence binary
       # beside the CLI, even when the runtime package is outside the test selection.
       - name: Build the Evidence runtime for evidencectl tests
