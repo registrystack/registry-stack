@@ -1117,6 +1117,7 @@ Input ([`casework.submit-review-request.v1.input.schema.json`](casework.submit-r
 | `resultConstraints` | object | no |
 | `subject` | `SubjectBinding` | yes |
 | `title` | string | no |
+| `work` | `ReviewWork` | no |
 
 No other members are accepted.
 

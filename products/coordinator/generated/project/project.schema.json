@@ -453,6 +453,11 @@
           "$ref": "#/$defs/DisplayText",
           "description": "An optional human label; it changes neither stable identity nor behavior revision."
         },
+        "ownWork": {
+          "default": false,
+          "description": "Marks a question that the owner of this procedure wrote, on\n`casework.submit-review-request/v1` only. The engine then sends the\nprocedure and step it is for and the digest of its subject. The request\nnames neither.",
+          "type": "boolean"
+        },
         "record": {
           "$ref": "#/$defs/RecordReference",
           "description": "Limit BReg read replies to the imported record schema's API field names.\nFields may be hidden by access policy, and their value types remain open."
@@ -1328,6 +1333,22 @@
       },
       "type": "string"
     },
+    "Exits": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LocalId"
+        },
+        {
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "minItems": 1,
+          "type": "array",
+          "uniqueItems": true
+        }
+      ],
+      "description": "The exits that make an output available: one name, or a list of names."
+    },
     "ExternalId": {
       "description": "An identifier another system issues, written exactly as its issuer gives it.",
       "maxLength": 512,
@@ -1681,12 +1702,67 @@
       "additionalProperties": false,
       "properties": {
         "onExit": {
-          "$ref": "#/$defs/LocalId",
-          "description": "Exit that makes this output available to later activities."
+          "$ref": "#/$defs/Exits",
+          "description": "Exit that makes this output available to later activities, or a list of\nexits that all do."
         }
       },
       "required": [
         "onExit"
+      ],
+      "type": "object"
+    },
+    "OwnAnswer": {
+      "additionalProperties": false,
+      "description": "One answer. Its identifier stays the same when the words change.",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/LocalId",
+          "description": "Name of the result that a route can start from."
+        },
+        "label": {
+          "$ref": "#/$defs/DisplayText",
+          "description": "The answer as the staff read it, with at most 120 characters."
+        }
+      },
+      "required": [
+        "id",
+        "label"
+      ],
+      "type": "object"
+    },
+    "OwnQuestion": {
+      "additionalProperties": false,
+      "description": "A question for an installed office, in the owner's own words.",
+      "properties": {
+        "answers": {
+          "description": "The answers that the staff choose from, in the order they are shown.",
+          "items": {
+            "$ref": "#/$defs/OwnAnswer"
+          },
+          "maxItems": 10,
+          "minItems": 1,
+          "type": "array"
+        },
+        "facts": {
+          "description": "Facts shown with the question, from the list of the chosen office.",
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "instructions": {
+          "$ref": "#/$defs/DisplayText",
+          "description": "What the staff need to know to answer, in one paragraph. Everyone in the\noffice can read it, so it names no person."
+        },
+        "question": {
+          "$ref": "#/$defs/DisplayText",
+          "description": "The question on one line, as the staff read it."
+        }
+      },
+      "required": [
+        "question",
+        "answers"
       ],
       "type": "object"
     },
@@ -2026,12 +2102,16 @@
     "Selection": {
       "additionalProperties": false,
       "properties": {
+        "ask": {
+          "$ref": "#/$defs/OwnQuestion",
+          "description": "A question that the owner wrote for an office."
+        },
         "copiedFrom": {
           "$ref": "#/$defs/Origin",
           "description": "The installed activity and step used for the initial local copy."
         },
         "offer": {
-          "description": "Local service alias and installed activity identifier, separated by a dot.",
+          "description": "Local service alias and installed activity identifier, separated by a\ndot. Exactly one of offer and ask is present.",
           "type": "string"
         },
         "office": {
@@ -2055,11 +2135,12 @@
             "$ref": "#/$defs/SourceChoice"
           },
           "type": "array"
+        },
+        "whenLate": {
+          "$ref": "#/$defs/WhenLate",
+          "description": "What happens when the office does not answer an owner's question in time."
         }
       },
-      "required": [
-        "offer"
-      ],
       "type": "object"
     },
     "SourceChoice": {
@@ -2067,6 +2148,10 @@
       "properties": {
         "from": {
           "description": "Identifier of the selected earlier activity or the start.",
+          "type": "string"
+        },
+        "pack": {
+          "description": "The pack that supplies the information, when it is not the activity's\nown. A question of the owner has no pack and always names it. The answer\nof an office has the identifier of that office after an at sign.",
           "type": "string"
         },
         "role": {
@@ -2165,6 +2250,43 @@
         "anchor"
       ],
       "type": "object"
+    },
+    "WhenLate": {
+      "description": "The owner's choice for a step that is late.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "The step stays open until the limit of the whole case. A late answer\ncounts if it arrives before that limit. Coordinator checks from time to\ntime, so an answer in the last minutes can be missed.",
+          "properties": {
+            "tell": {
+              "$ref": "#/$defs/LocalId",
+              "description": "The office that gets its prepared notice after the owner's days."
+            },
+            "type": {
+              "const": "keep-waiting",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The case ends when the time is over, and nobody is told.",
+          "properties": {
+            "type": {
+              "const": "close-case",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "WorkList": {
       "additionalProperties": false,
