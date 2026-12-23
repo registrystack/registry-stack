@@ -450,6 +450,9 @@ Follow the [image onboarding procedure](#onboard-a-new-release-image) for this
 package and its private candidate before preparing that release. The image never
 joins ahead of the binary, and nightlies carry neither. Set
 `COMPACT_IMAGE_FIRST_RELEASE` to `None` to hold the image and keep the binary.
+Change the image filter in [release verification](VERIFY.md) and the pinned
+roster tests in the same commit, or verification refuses that release because it
+expects the image.
 
 Both are for Linux amd64 only, because no other platform has run it. The binary
 is the `compact` component of `rstack`. Keep it a component: an installed
