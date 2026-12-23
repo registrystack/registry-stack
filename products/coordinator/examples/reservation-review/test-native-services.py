@@ -554,7 +554,7 @@ class ReservationJourney(native.Journey):
                 "COORDINATOR_TEST_DATABASE_URL", "reservation_casework_"
             ),
         )
-        native.private(keys / "audit-key", os.urandom(32))
+        native.private(keys / "audit-key", secrets.token_hex(32))
         native.private(
             keys / "jwks", native.http("GET", self.urls["issuer"] + "/oauth2/jwks")
         )
