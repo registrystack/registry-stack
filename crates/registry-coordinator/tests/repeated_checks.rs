@@ -493,14 +493,14 @@ fn an_overdue_route_back_to_the_read_is_refused_at_its_own_arrow() {
 
 /// The project with a lookup for the applicant between the application and the
 /// report. The applicant may lose the mandate before the correction.
-fn with_party_lookup() -> Definition {
+fn with_party_lookup(project: Definition) -> Definition {
     let frozen = |definition: Definition| -> Value {
         serde_json::from_str(&definition.snapshot().unwrap()).unwrap()
     };
     let example = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../products/coordinator/examples/record-lookup");
     let lookup = frozen(Definition::load(&example).unwrap());
-    let mut frozen = frozen(Definition::load(&project()).unwrap());
+    let mut frozen = frozen(project);
     let identities = frozen["operationIdentities"].as_array_mut().unwrap();
     identities.extend(
         lookup["operationIdentities"]
@@ -535,12 +535,12 @@ fn with_party_lookup() -> Definition {
     Definition::from_snapshot(&frozen.to_string()).unwrap()
 }
 
-#[test]
-fn a_mandate_lost_before_the_correction_replaces_the_earlier_lookup() {
+/// The case with an applicant who loses the mandate before the correction.
+/// `lists` hold one entry for each visit that the case no longer reaches.
+fn without_mandate_in_the_second_visit(mut changed: Value, lists: &[&str], days: u32) -> Value {
     let holder = json!({"recordId":"00000000-0000-4000-8000-000000000021","revisionId":"1",
         "domainData":{},"provenance":{"recordId":"00000000-0000-4000-8000-000000000021",
             "revisionId":"1","observedAt":"2026-12-01T09:00:00Z"}});
-    let mut changed = case(REPEATED);
     changed["replies"]["find-holder"] = json!([
         {"type":"success","value":&holder},
         {"type":"declared-refusal","refusalCode":"mandate-not-held"},
@@ -553,9 +553,10 @@ fn a_mandate_lost_before_the_correction_replaces_the_earlier_lookup() {
         "/replies/ask-site",
         "/replies/request-review",
         "/waits/await-site/visits",
-        "/waits/await-answer/values",
-        "/waits/await-review/values",
-    ] {
+    ]
+    .iter()
+    .chain(lists)
+    {
         let list = changed.pointer_mut(list).unwrap().as_array_mut();
         list.unwrap().truncate(1);
     }
@@ -568,12 +569,34 @@ fn a_mandate_lost_before_the_correction_replaces_the_earlier_lookup() {
     path.extend(["find-holder", "holder-refusal", "not-approved"].map(Value::from));
     path.splice(1..1, ["find-holder", "read-holder"].map(Value::from));
     changed["expect"]["outcome"]["value"] = json!("not-approved");
-    changed["expect"]["workflowElapsedSeconds"] = json!(4 * 86_400);
+    changed["expect"]["workflowElapsedSeconds"] = json!(days * 86_400);
+    changed
+}
 
-    let report = rehearse_in(&with_party_lookup(), &changed).unwrap();
-    assert_eq!(report["outcome"], "not-approved");
-    assert_eq!(report["callAttempts"]["find-holder"], 2);
-    assert_eq!(report["callAttempts"]["read-holder"], 1);
+#[test]
+fn a_mandate_lost_before_the_correction_replaces_the_earlier_lookup() {
+    let [yaml, xml] = taking_back();
+    let answered = without_mandate_in_the_second_visit(
+        case(REPEATED),
+        &["/waits/await-answer/values", "/waits/await-review/values"],
+        4,
+    );
+    // The officer's request for changes comes in the reply to the withdrawal.
+    let answered_late = without_mandate_in_the_second_visit(
+        taken_back_twice(),
+        &["/replies/take-back-question", "/replies/take-back-review"],
+        22,
+    );
+    for (project, case) in [
+        (Definition::load(&project()).unwrap(), answered),
+        (load(&yaml, &xml).unwrap(), answered_late),
+    ] {
+        let report = rehearse_in(&with_party_lookup(project), &case).unwrap();
+        assert_eq!(report["outcome"], "not-approved");
+        assert_eq!(report["callAttempts"]["find-holder"], 2);
+        assert_eq!(report["callAttempts"]["read-holder"], 1);
+        assert_eq!(report["callAttempts"]["request-review"], 1);
+    }
 }
 
 /// The project that takes its question and its review back.
@@ -967,6 +990,79 @@ fn an_example_refuses_the_result_of_the_previous_visit() {
             .field
             .as_deref()
             .is_some_and(|field| field.starts_with("/replies/take-back-review/1/value/result")),
+        "{error}"
+    );
+}
+
+/// The officer asks for changes just before the first withdrawal, and nobody
+/// answers the second review.
+fn withdrawn_in_the_second_visit() -> Value {
+    let mut case = taken_back_twice();
+    let reply = &mut case["replies"]["take-back-review"][1]["value"];
+    reply["outcome"] = json!("cancelled");
+    reply["result"]["status"] = json!("cancelled");
+    reply["result"].as_object_mut().unwrap().remove("outcome");
+    let expect = case["expect"].as_object_mut().unwrap();
+    let path = expect["path"].as_array_mut().unwrap();
+    path.truncate(path.len() - 2);
+    path.push(json!("unanswered"));
+    expect["outcome"]["value"] = json!("unanswered");
+    expect.remove("followUpAbsent");
+    expect.insert("followUp".into(), json!("permits"));
+    case
+}
+
+#[test]
+fn an_example_refuses_a_withdrawal_reply_that_a_run_refuses() {
+    let [yaml, xml] = taking_back();
+    let definition = load(&yaml, &xml).unwrap();
+    let case = withdrawn_in_the_second_visit();
+    let report = rehearse_in(&definition, &case).unwrap();
+    assert_eq!(report["outcome"], "unanswered");
+
+    let refused = |change: &dyn Fn(&mut Value), member: &str| {
+        let mut wrong = case.clone();
+        change(&mut wrong["replies"]["take-back-review"]);
+        let error = rehearse_in(&definition, &wrong).unwrap_err();
+        assert_eq!(error.code, "scenario.reply", "{error}");
+        let place = format!("/replies/take-back-review/1/value/result/{member}");
+        assert_eq!(error.field.as_deref(), Some(place.as_str()), "{error}");
+    };
+    // The request of the first visit.
+    refused(
+        &|replies| {
+            let first = replies[0]["value"]["result"]["requestId"].clone();
+            replies[1]["value"]["result"]["requestId"] = first;
+        },
+        "requestId",
+    );
+    // An approval that the reply calls a withdrawal.
+    refused(
+        &|replies| {
+            replies[1]["value"]["result"]["status"] = json!("approved");
+            replies[1]["value"]["result"]["outcome"] = json!("approved");
+        },
+        "status",
+    );
+}
+
+/// An answer from the future would give the applicant a time limit that no
+/// real case has.
+#[test]
+fn an_example_refuses_an_answer_after_the_withdrawal_that_reports_it() {
+    let [yaml, xml] = taking_back();
+    let definition = load(&yaml, &xml).unwrap();
+    let completed = |at: &str| {
+        let mut case = taken_back_twice();
+        case["replies"]["take-back-question"][1]["value"]["result"]["completedAt"] = json!(at);
+        rehearse_in(&definition, &case)
+    };
+    completed("2026-12-30T09:00:00Z").unwrap();
+    let error = completed("2026-12-30T09:00:01Z").unwrap_err();
+    assert_eq!(error.code, "scenario.wait-event", "{error}");
+    assert_eq!(
+        error.field.as_deref(),
+        Some("/replies/take-back-question/1/value/result/completedAt"),
         "{error}"
     );
 }
