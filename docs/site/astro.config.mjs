@@ -1057,6 +1057,7 @@ export default defineConfig({
             { label: 'Call an API with rstack', slug: 'configure/api-connections' },
             { label: 'Run a project with rstack dev', slug: 'configure/run-a-project-with-rstack-dev' },
             { label: 'Deployment posture', slug: 'operate/deployment-posture' },
+            { label: 'Run several products in one process', slug: 'operate/one-process' },
             { label: 'Rotate credentials and trust', slug: 'operate/advanced/rotate-credentials-and-trust' },
             { label: 'Bring your own issuer', slug: 'operate/advanced/connect-an-oidc-issuer' },
             { label: 'Generate ThunderID configuration', slug: 'operate/advanced/generate-identity-configuration' },

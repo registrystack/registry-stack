@@ -94,6 +94,26 @@ The closed JSON log variables (`BREG_LOG`, `CASEWORK_LOG`<DocsetProduct product=
     crates/registry-casework/src/main.rs; crates/registry-casework/src/runtime.rs, operational_log_level();
     crates/registry-caseworkctl/src/lib.rs. */}
 
+### Several products in one process
+
+[`registry-compact`](../../operate/one-process/) reads the posture variable above and these variables:
+
+| Variable | Effect |
+| --- | --- |
+| `BREG_LOG`, `CASEWORK_LOG`, `MESSAGING_LOG`, `EVIDENCE_LOG`, `DOCUMENTS_LOG` | Set the log level of that product to `error`, `warn` or `info`. Any other value stops startup with exit status `1`. |
+| `TOKIO_WORKER_THREADS` | Sets a total number of worker threads for the shared products to divide, with at least one each. Without it, each product has two. |
+
+Logs from all products go to stderr.
+Coordinator, Scheduling and the Adapter log at `info` in the shared process, and `RUST_LOG` does not change this.
+Discovery uses the level in its runtime file.
+
+The shared products can also read `secret:env/` references from this environment.
+A service started with `--process` receives only the posture, `SSL_CERT_FILE` and its own log variable, so its secrets must be files.
+
+{/* Evidence: crates/registry-compact/src/main.rs, workers, workers_share_an_explicit_total_and_are_bounded_without_one, log_targets;
+    crates/registry-compact/src/packages.rs, log_variable, verify;
+    crates/registry-compact/src/process.rs, command, SERVICES. */}
+
 ## Installer scripts
 
 The following examples apply during installation only.

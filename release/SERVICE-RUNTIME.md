@@ -6,6 +6,8 @@ secrets and network policy. The only application executable is
 `registry-service-runtime`. Its arguments must select one product and an
 absolute runtime file, for example `casework --runtime-config /etc/registry-service-runtime/runtime.yaml`.
 The image has no administrative CLI, Functions host or compact mode.
+To serve several products from one process, see [`registry-compact`](../crates/registry-compact/README.md),
+a separate program that is not in a numbered release.
 Use the existing product tools for migrations and administration.
 
 Keep the process environment and mounts under operator control. The
