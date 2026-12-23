@@ -415,6 +415,14 @@ pub(super) fn activity<'a>(report: &'a Value, id: &str) -> &'a Value {
     all.find(|activity| activity["id"] == id).unwrap()
 }
 
+#[test]
+fn the_starter_shows_the_procedure_of_these_tests() {
+    let text = include_str!("../../../../products/coordinator/starters/event-permission/README.md");
+    let shown = text.split("```json\n").nth(1).unwrap();
+    let shown = shown.split("```").next().unwrap();
+    assert_eq!(serde_json::from_str::<Value>(shown).unwrap(), journey());
+}
+
 // Tests 10 and 12, and T2.
 #[test]
 fn a_question_of_the_owner_runs_from_a_draft_to_a_reopened_version() {

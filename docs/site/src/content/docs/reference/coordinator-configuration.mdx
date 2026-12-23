@@ -559,9 +559,9 @@ Choosing `check-report` changes how the wait ends.
 Expiry requires a final pending observation. If the source is unavailable,
 Coordinator keeps the work for recovery instead of assuming that time ran out.
 
-Set `outputs.<name>.onExit` to a case of the final choice.
+Set `outputs.<name>.onExit` to a case of the final choice, or to a list of cases.
 A later activity can name the producer and output in `requires`.
-Every route to that activity must take the specified exit.
+Every route to that activity must take one of these exits.
 This check also covers routes the fixtures never visit.
 
 {/* Evidence: crates/registry-coordinator/src/authoring/activities.rs validate, compound, requires_exit;
@@ -1152,6 +1152,103 @@ If `rehearsalBlocker` is `example-limit`, the routes and rows require more than 
     crates/registry-coordinator/tests/procedure_draft/observations.rs every_combination_needs_a_prediction_and_only_settled_reports_supply_codes,
     a_repeated_assessment_needs_its_own_examples_for_every_row, example_limit_counts_rows_and_the_routes_they_can_cover_together;
     crates/registry-coordinator/tests/procedure_draft/water.rs the_office_can_only_reassign_a_complete_table. */}
+
+### Let an owner write a question for an office
+
+An owner can ask an office something that no installed service offers, such as "Is the place free on this day?"
+The owner writes the question, the instructions and the answers.
+The office answers in Casework, and each answer takes its own route.
+
+First prepare the office in `dependencies.yaml`.
+
+```yaml
+workLists:
+  public-places:
+    label: Public places office
+    connection: casework
+    questions: {policy: office-question, outcomes: [done, could-not-do]}
+    facts:
+      - {id: place, label: Place, from: {pack: events, type: event-application, field: place}}
+      - {id: day, label: Day of the event, from: {pack: events, type: event-application, field: date}}
+```
+
+- `connection` is the logical name of the Casework connection.
+- `questions.policy` is the ID of a Casework policy with `purpose: answer`. Give each office its own policy, because the policy decides who gets the task.
+- `facts` lists everything the office may see. The owner chooses from this list and can't add to it. Each fact is a required text field of an installed service.
+- To pass on what another office said, use `resultOf` in place of `from`, for example `resultOf: {office: public-places, part: reason}`. `part: answer` is the chosen answer in the owner's words. `part: reason` is the public reason. A private reason never leaves its office.
+
+The office answers about one version of one record, so the service must name that record.
+In `service.yaml`, set `subject` on the start, with `source`, `type` and the fields that hold `id` and `version`.
+A BReg record read supplies the last two itself. Add `reference` for the field that staff know the work by.
+
+To prepare Casework, run `coordinatorctl author PROJECT --office-policies --output schemas`.
+It writes a display schema for each office. Refer to it from the `displaySchema` of the policy.
+Add `--casework DIR` to compare the purposes, outcomes and display schemas with a Casework project.
+Without it, the report says that nothing was compared.
+
+The owner then places the question in `choices.json`, with `ask` in place of `offer`.
+
+```json
+{
+  "id": "work-1", "label": "Check the place", "from": "start", "exit": "next",
+  "ask": {
+    "question": "Is the place free on this day?",
+    "instructions": "If nobody answers, call the caretaker.",
+    "facts": ["place", "day"],
+    "answers": [{"id": "free", "label": "Yes, it is free"}, {"id": "taken", "label": "No, it is taken"}]
+  },
+  "office": "public-places",
+  "reminderAfterSeconds": 864000,
+  "whenLate": {"type": "keep-waiting", "tell": "permits"}
+}
+```
+
+Write between one and ten answers of at most 120 characters each.
+The instructions are one paragraph of at most 2,000 characters.
+Don't name a person in the question or the instructions, because every version of the procedure keeps them.
+
+Each answer is a result with its own route.
+`could-not-do` is always there too, and the office must give a public reason with it.
+It means that nobody checked, so it is neither a refusal nor a decision.
+`closed-without-answer` covers a request that Casework closed.
+
+Say what happens when the office is late:
+
+| `whenLate` | What happens | Time |
+| --- | --- | --- |
+| `{"type": "keep-waiting"}` | The step stays open and a late answer counts. The case still ends at `limitSeconds`, with the work in `deadlineFollowUp` | `reminderAfterSeconds`, with `tell` |
+| `{"type": "close-case"}` | The case takes the route `pending-at-limit`. The office's task stays open, but an answer changes nothing | `waitSeconds` |
+
+`tell` names the office that gets one notice. It needs a [prepared reminder](#choose-an-office-reminder).
+The notice is a fixed text and can't say which case is late.
+
+When there is a time, the task ends with a sentence such as "Please answer within 10 days of the date of this request."
+Coordinator adds it after the instructions, so leave room for it. The owner can't change it.
+
+| Code | Meaning | Usual repair |
+| --- | --- | --- |
+| `procedure.late.nobody-told` | The step keeps waiting and no office gets a notice | Set `tell` and `reminderAfterSeconds` |
+| `procedure.late.closes-case` | The case ends when an office is late. Decisions and questions from a service get this warning too | Allow more time, or keep the case open if the question is your own |
+| `procedure.ending.not-checked` | An office that could not do the check leads to an ending that is granted or refused | Give `could-not-do` its own ending, or a next step |
+
+These are warnings, so you can still save and promote unless you pass `--deny-warnings`.
+
+Casework keeps the first text of a question about a version of a record.
+If you correct a question after it was asked, a new case about the same version stops with [`question-changed`](../../operate/coordinator/#recover-a-run).
+The [event permission starter](https://github.com/registrystack/registry-stack/tree/main/products/coordinator/starters/event-permission) contains a complete procedure to try.
+
+{/* Evidence: products/coordinator/starters/event-permission/dependencies.yaml;
+    crates/registry-coordinator/src/authoring/procedure/packs/installed/offices.rs check, check_facts, Part;
+    crates/registry-coordinator/src/authoring/planner/identity.rs Identity;
+    crates/registry-coordinator/src/authoring/planner/question/own.rs MAXIMUM_ANSWERS;
+    crates/registry-coordinator/src/authoring/planner/question/late.rs WhenLate;
+    crates/registry-coordinator/src/authoring/planner/lines.rs answer_within, NOTICE, CASE_CLOSED;
+    crates/registry-coordinator/src/authoring/planner/draft/cautions.rs late, not_checked;
+    crates/registry-coordinator/src/own_work.rs QUESTION_CHANGED;
+    crates/registry-coordinator/tests/procedure_draft/owner_question.rs;
+    crates/registry-coordinator/tests/procedure_draft/late_steps.rs;
+    crates/registry-coordinator/tests/procedure_draft/office_policies.rs;
+    crates/registry-coordinator/tests/owner_question_native.rs. */}
 
 ### Activity packs
 

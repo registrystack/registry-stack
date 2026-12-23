@@ -124,6 +124,26 @@
   `casework-too-old` when a person has to act first, and `retry-same` then sends
   the same request. Operations without the mark keep their revision. No request
   can name `work` itself, with the mark or without.
+- The owner of a procedure can write a question for an office, with `ask` in
+  place of `offer` in `choices.json`: the question, the instructions, the facts
+  and up to ten answers. Each answer, *could not do it* and a closed request
+  take their own route. In `dependencies.yaml`, an office gains `connection`,
+  `questions` and `facts`, and a start or record read in `service.yaml` gains
+  `subject`. A fact with `resultOf` shows the answer or the public reason of
+  another office. The starter `event-permission` shows a complete procedure.
+- `whenLate` on such a step says what happens when the office is late.
+  `keep-waiting` leaves the step open until the case ends and can `tell` one
+  office. `close-case` ends the case. When there is a time, the task says how
+  long the office has.
+- `author` adds three warnings: `procedure.late.nobody-told`,
+  `procedure.late.closes-case` and `procedure.ending.not-checked`. The second
+  also appears for the questions and decisions of installed services, so
+  `author --deny-warnings` can now refuse a procedure that it accepted before.
+  `check` is unchanged.
+- `coordinatorctl author PROJECT --office-policies` writes the display schema
+  that the general policy of each office needs in Casework, and `--casework DIR`
+  compares the policies with a Casework project.
+- `outputs.<name>.onExit` in `workflow.activities` also takes a list of cases.
 - A Casework that cannot read a review request or its cancellation
   (`422 request.unprocessable`) now holds the run with
   `casework-contract-differs`. The two products are different versions, so the
