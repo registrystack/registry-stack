@@ -1,0 +1,1231 @@
+stack:
+  release: beta-75
+  version: 0.61.0
+  source_repo: registrystack/registry-stack
+  source_tag: v0.61.0
+artifacts:
+  registry-manifest: 0.61.0
+  evidence: 0.61.0
+  evidencectl: 0.61.0
+  evidence-oid4vci: 0.61.0
+  evidence-oid4vp: 0.61.0
+  evidencectl-installer: 0.61.0
+  registry-docs: 0.61.0
+  discovery: 0.61.0
+  discoveryctl: 0.61.0
+  discovery-installer: 0.61.0
+  breg: 0.61.0
+  bregctl: 0.61.0
+  breg-mcp: 0.61.0
+  breg-mcp-installer: 0.61.0
+  breg-review: 0.61.0
+  breg-review-installer: 0.61.0
+  breg-installer: 0.61.0
+  casework: 0.61.0
+  caseworkctl: 0.61.0
+  casework-installer: 0.61.0
+  scheduling: 0.61.0
+  schedulingctl: 0.61.0
+  scheduling-installer: 0.61.0
+  messaging: 0.61.0
+  messagingctl: 0.61.0
+  messaging-installer: 0.61.0
+  registry-render: 0.61.0
+  registry-render-installer: 0.61.0
+  registry-manifest-installer: 0.61.0
+  coordinator: 0.61.0
+  coordinatorctl: 0.61.0
+  coordinator-installer: 0.61.0
+  adapter: 0.61.0
+  adapterctl: 0.61.0
+  adapter-installer: 0.61.0
+  documents: 0.61.0
+  documentsctl: 0.61.0
+  documents-installer: 0.61.0
+  rstack: 0.61.0
+  rstack-installer: 0.61.0
+  registry-session: 0.61.0
+  registry-compact: 0.61.0
+  registry-language-server: 0.61.0
+  registry-client-node: 0.61.0
+  registry-client-python: 0.61.0
+identifier_catalog:
+  path: products/identifiers/generated/catalog.v1.json
+  sha256: 347892e292ef05cc28c95caa3327d1b897371b62d11e6f7edae3b17c9ae083a9
+  entry_count: 480
+external:
+  thunderid:
+    kind: image-pin
+    repo: thunder-id/thunderid
+    ref: 4781138cc2fad783db6a5287358a5aed4987eb53
+    version: 1.0.3
+    images:
+      thunderid: ghcr.io/thunder-id/thunderid:1.0.3@sha256:61bbc3b6b3d1a45d2cdc8017fe6832e9f4c5ce41a488f79d6c86c3d06dc3eec6
+  esignet-relay-authenticator:
+    kind: image-pin
+    repo: registrystack/esignet-relay-authenticator
+    ref: 9030f38aac2c85b2e7a2980ec23e2f8e72da97ff
+    version: 0.6.1
+    images:
+      authenticator: ghcr.io/registrystack/esignet-relay-authenticator:0.6.1@sha256:826ff864a981379dbbdd9bff0f663cd4c1952a1f1fa7c84a076bccce58931dd4
+      oidc-ui: ghcr.io/registrystack/esignet-oidc-ui:0.6.1@sha256:2629150e0733ad443d1e563d48790922c88968e93bbf5989a1b9c1974bc109c7
+warnings:
+- code: platform-audit-retention
+  classification: breaking-change
+  surface: configuration
+  products:
+  - platform
+  - adapter
+  - breg
+  - casework
+  - documents
+  - evidence
+  - messaging
+  - render
+  - scheduling
+  detail: A service that writes audit to a file, also by default, does not start without audit.retentionDays
+    in its runtime file. Coordinator has no such setting and keeps 90 days.
+  action: Set audit.retentionDays from 1 to 36500 and use 90 to keep the previous period. Ship sealed
+    files before choosing a lower value. Leave it out with destination stdout. For Evidence, set it in
+    the deployment target, then package and activate the bundle again.
+  notes: All products
+  check:
+  - bregctl doctor --runtime-config "$PWD/runtime.yaml"
+  - registry-session --runtime-config "$SESSION_CONFIG" check
+  example:
+    file: runtime.yaml
+    before: 'audit: {path: /var/lib/breg/audit.jsonl, hashKeyRef: secret:file/audit-key}'
+    after: 'audit: {path: /var/lib/breg/audit.jsonl, hashKeyRef: secret:file/audit-key, retentionDays:
+      90}'
+- code: platform-assertion-issuers
+  classification: breaking-change
+  surface: configuration
+  products:
+  - breg
+  - casework
+  - evidence
+  - render
+  - platform
+  detail: BReg, Casework, Evidence and Render refuse an exchanged token that carries registry_assertion_issuer
+    when assertionIssuers is omitted. registry-mcp, breg-mcp, both wallet services and Session machine
+    callers always refuse it.
+  action: List each exchange client with its permitted assertion authorities, including Casework task
+    grants. For Evidence, set this in the deployment target, then package and activate the bundle again.
+    Give callers of the services without this setting a token the issuer grants directly.
+  notes: All products
+  check:
+  - curl -sS --config ./exchanged.curl -o /dev/null -w "%{http_code}" "$SERVICE_URL"
+  example:
+    file: runtime.yaml
+    before: 'allowedClients: [records-agent]'
+    after: 'allowedClients: [records-agent]
+
+      assertionIssuers: {records-agent: [https://casework.example.org]}'
+- code: platform-idempotency-keys
+  classification: breaking-change
+  surface: http
+  products:
+  - adapter
+  - casework
+  - coordinator
+  - documents
+  - messaging
+  - scheduling
+  detail: Coordinator and the Adapter facade no longer accept spaces in Idempotency-Key. Casework, Document
+    Store, Messaging and Scheduling answer a missing or wrong key with 400 idempotency.key-invalid, where
+    they answered 400 request.invalid. All of them refuse a repeated header. The GovStack write routes
+    still take a quoted key. Adapter payment keys stay at 128 characters.
+  action: Before the upgrade, finish or reconcile work started under a key with spaces. Send one header
+    of 1 to 256 visible ASCII characters. Update clients that match request.invalid, or that expect 422
+    from the Adapter facade.
+  notes: All products
+  check:
+  - grep -rniE "idempotency[-_]?key" ./clients
+- code: platform-jwks-policy
+  classification: breaking-change
+  surface: deployment
+  products:
+  - platform
+  detail: BReg, breg-mcp, registry-mcp, Casework, Scheduling, Messaging, Document Store, Coordinator,
+    Adapter, Render and evidence-oid4vp check a declared jwksSource.uri against the issuer network policy
+    at startup. Evidence, evidence-oid4vci and Session check it when they first fetch keys.
+  action: Replace prohibited endpoints such as link-local or cloud metadata addresses with an allowed
+    issuer key endpoint. Restart each affected service and exercise a request that fetches keys.
+  notes: All products
+  check:
+  - grep -n -A3 jwksSource "$PWD/runtime.yaml"
+- code: platform-database-pool
+  classification: breaking-change
+  surface: configuration
+  products:
+  - adapter
+  - casework
+  - coordinator
+  - documents
+  - messaging
+  - scheduling
+  detail: Runtime pools open 10 PostgreSQL connections by default, where they opened 32. Except in Document
+    Store, request sessions also stop a statement and an idle transaction after 30 seconds.
+  action: Set database.pool.maximumConnections to 32 to keep the earlier limit. The range is 2 to 128.
+    Rehearse normal worker and payment traffic and check for timeouts.
+  notes: All products
+  check:
+  - grep -n -A3 "pool:" "$PWD/runtime.yaml"
+  example:
+    file: runtime.yaml
+    before: 'database: {runtimeUrlRef: secret:file/runtime-database-url, migrationUrlRef: secret:file/migration-database-url}'
+    after: 'database: {runtimeUrlRef: secret:file/runtime-database-url, migrationUrlRef: secret:file/migration-database-url,
+      pool: {maximumConnections: 32}}'
+- code: platform-reference-deployment
+  classification: breaking-change
+  surface: deployment
+  products:
+  - platform
+  detail: 'deploy/stack_operator.py refuses a reviewed bundle with functions.provided.operation or an
+    enabled evidenceOid4vp, and an --operator-reference that is not 1 to 64 ASCII letters, digits and
+    . _ : / # - starting with a letter or digit. Once functions.connections or
+    functions.provided.secretName is set, the chart refuses a Secret or storage claim that two services
+    share, or that one service uses twice. The PostgreSQL manifest requests 1 GiB of memory with a 4 GiB limit.'
+  action: Run provisioning separately and use the ordinary chart procedure for evidence-oid4vp. Shorten
+    the reference. Create a Secret or claim of its own for
+    each error that starts with Use a separate. Plan a PostgreSQL restart before you apply
+    its manifest again.
+  notes: All products
+  check:
+  - helm template registry-stack deploy/helm/registry-stack --values values.yaml
+- code: breg-authority-claims
+  classification: breaking-change
+  surface: configuration
+  products:
+  - breg
+  detail: Custom contextual claim mappings are refused. Tokens using alternate names may be treated as
+    ordinary tokens.
+  action: Switch issuers to the fixed names first or pause issuance until the switch is complete. Let
+    outstanding alternate grants expire before deleting contextual. Rename reserved authority and row
+    claims and rebuild affected packages.
+  notes: All products
+  check:
+  - bregctl check ./registry --runtime-config "$PWD/runtime.yaml"
+  example:
+    file: runtime.yaml
+    before: 'contextual: {actorKind: registry_actor_kind}'
+    after: ''
+- code: platform-local-hooks
+  classification: breaking-change
+  surface: configuration
+  products:
+  - platform
+  detail: Platform removes the WASM executor and the `wasm` feature from `registry-platform-hooks` and
+    `registry-platform-script`. URL handlers are unchanged.
+  action: Settle pending local deliveries with the original package. Where the product supports local
+    handlers, port each to a reviewed Rhai script with one public `handle(ctx)` entry point and rebuild
+    the package. Remove `wasm` from both Rust dependencies and enable `rhai` on the hooks crate.
+  notes: Session, rstack and shared Rust crates
+  check:
+  - 'grep -rnE "type: *wasm|\.wasm" ./registry'
+  example:
+    file: hooks.yaml
+    before: 'handler: {type: wasm, module: notify.wasm, abi: registry.hook-handler/v1}'
+    after: 'handler: {type: rhai, script: notify.rhai, abi: registry.hook-handler/v1}'
+- code: platform-preview-session
+  classification: breaking-change
+  surface: cli
+  products:
+  - platform
+  detail: '`rstack dev` requires Registry Session for browser previews. The gateway drops per-actor origins
+    and credentials. `/_rstack/actor` returns 404.'
+  action: Run `rstack install session` or set `RSTACK_SESSION_BIN`. Read `rstack_dev_actor` from `/session/me`
+    in pages and `signInAs` in run reports. Remove dependencies on `previewActors` and `previewSignInNotice`.
+  notes: Session, rstack and shared Rust crates
+  check:
+  - rstack --format json dev start .
+- code: platform-function-migrations
+  classification: breaking-change
+  surface: state
+  products:
+  - platform
+  detail: The preview rejects migration files over 1 MiB or containing transaction control. The reference
+    host checks pending files before applying any of them and runs each in its own transaction.
+  action: Check every deployed database first. Split oversized files only if never applied anywhere. For
+    an applied oversized file, keep building the service with the earlier release and report the issue.
+    Splitting would replay statements and has no supported migration here.
+  notes: Session, rstack and shared Rust crates
+  check:
+  - rstack dev start .
+- code: platform-store-limits
+  classification: breaking-change
+  surface: configuration
+  products:
+  - platform
+  detail: Every service store rejects values deeper than 100 nested arrays and objects with `store.invalid-value`.
+    The reference connection renderer now also rejects an empty collection list.
+  action: Flatten deeper values and name the collections the service uses.
+  notes: Session, rstack and shared Rust crates
+  check:
+  - rstack service check service.yaml
+  example:
+    file: service.yaml
+    before: 'store: {collections: []}'
+    after: 'store: {collections: [leases]}'
+- code: platform-identity-lists
+  classification: breaking-change
+  surface: configuration
+  products:
+  - platform
+  detail: '`rstack identity` reports `config.duplicate-item` at the later occurrence of a repeated list
+    claim value.'
+  action: List each value once in the identity deployment file.
+  notes: Session, rstack and shared Rust crates
+  check:
+  - rstack identity check identity-deployment.yaml
+  example:
+    file: identity-deployment.yaml
+    before: 'review_districts: [north, north]'
+    after: 'review_districts: [north]'
+- code: platform-session-upgrade
+  classification: breaking-change
+  surface: state
+  products:
+  - platform
+  detail: The first start of v0.61.0 signs everyone out and ends pending sign-ins. It checks that the
+    runtime role finds and can read the tables prepared by the migration role, but not that the role can
+    write. v0.60.x refuses the database afterwards.
+  action: Notify users, stop the old Session process and back up its database. Grant schema usage, and
+    SELECT, INSERT, UPDATE and DELETE on sessions, pending_sign_ins and review_tokens. Put the prepared
+    schema first on the search_path of the runtime role. To go back, restore the backup.
+  notes: Session, rstack and shared Rust crates
+  check:
+  - registry-session --runtime-config "$SESSION_CONFIG" check
+  - psql -c 'SELECT 1 FROM sessions, pending_sign_ins, review_tokens LIMIT 0'
+- code: platform-reserved-claims
+  classification: breaking-change
+  surface: configuration
+  products:
+  - platform
+  detail: Preview plans and first-party exchange assertions reject additional protocol and issuer-owned
+    names for application claims. Both still permit `identity` for a person. Identity facts accept the
+    same names as before.
+  action: Rename conflicting application claims at the issuer and in plans and mappings. Keep protocol
+    fields intact. Check the preview and repeat an authorized exchange with the updated issuer.
+  notes: Session, rstack and shared Rust crates
+  check:
+  - rstack dev check .
+  example:
+    file: dev.yaml
+    before: 'claims: {scp: north}'
+    after: 'claims: {district: north}'
+- code: platform-rust-claim-names
+  classification: breaking-change
+  surface: sdk
+  products:
+  - platform
+  detail: '`registry-platform-oidc` removes Serde support from `ClaimNames`. Products use fixed `registry_*`
+    names for task grants and context.'
+  action: Use `ClaimNames::default()` and remove serialization of this type. Replace `identity_facts::RESERVED_CLAIM_NAMES`
+    with `claims::PROTOCOL_CLAIMS` and `identity_facts::ISSUER_PROFILE_CLAIMS` in consumers of `registry-platform-config`.
+  notes: Session, rstack and shared Rust crates
+  check:
+  - cargo check --all-targets
+- code: platform-tls-provider
+  classification: breaking-change
+  surface: deployment
+  products:
+  - platform
+  detail: Native TLS clients prefer X25519MLKEM768 with classical fallback. An earlier gateway file still
+    works with a classical key exchange, but --verify-assembled together with --checked-route refuses
+    it. Embedding applications that install a conflicting rustls provider receive TlsProviderConflict.
+  action: To offer the hybrid group, regenerate the gateway with `registry-session gateway envoy` using
+    the deployment runtime file and original listener arguments. Use an Envoy build supporting the hybrid
+    group. Install the workspace aws-lc-rs provider once with `registry_platform_crypto::tls::install_default_provider()`
+    in Rust hosts.
+  notes: Session, rstack and shared Rust crates
+  check:
+  - registry-session --runtime-config "$SESSION_CONFIG" gateway envoy --verify-assembled "$ENVOY_CONFIG"
+  - envoy --mode validate --config-path "$ENVOY_CONFIG"
+- code: platform-dispatch-clients
+  classification: breaking-change
+  surface: sdk
+  products:
+  - platform
+  detail: '`DispatchConnection` and the hooks alias `DeliveryConnection` now use `Box<dyn LentClient>`.'
+  action: Implement `LentClient` for custom `DispatchStore` or `DeliverySeams` clients and end the session
+    in `close`. `PooledClient` and `Box<tokio_postgres::Client>` already support this.
+  notes: Session, rstack and shared Rust crates
+  check:
+  - cargo check --all-targets
+- code: adapter-breg-records-pack
+  classification: breaking-change
+  surface: configuration
+  products:
+  - adapter
+  detail: The v0.60.x breg-records pack reads the new BReg refusals as an unconfirmed write and asks the
+    caller to retry a write that cannot succeed.
+  action: Replace the pack and its digest in each project that serves GovStack writes, together with the
+    BReg upgrade. adapterctl project lock pins whatever pack it finds, so compare pack.digest in project.yaml
+    with the digest below.
+  notes: Adapter
+  check:
+  - 'grep -n "digest: sha256:d16da3160e6112d16217b8806d29f9e032a23d39363fe0b52c9914a299fd2a25" project.yaml'
+  - adapterctl check .
+  example:
+    file: project.yaml
+    before: 'digest: sha256:f2e8f2658fe68cc59fe112c3b3fc29cafe299efff80a7d256e22bcfdb36694f4'
+    after: 'digest: sha256:d16da3160e6112d16217b8806d29f9e032a23d39363fe0b52c9914a299fd2a25'
+- code: adapter-audit-destination
+  classification: breaking-change
+  surface: configuration
+  products:
+  - adapter
+  detail: The facade records requests before source I/O and responses when answering. Caller references
+    use keyed HMACs. File output syncs the request first. With stdout the collector owns durability.
+  action: Replace the audit block in every runtime file. A payment-only host must have the block too,
+    but keeps its payment audit in PostgreSQL. Give each replica its own audit.path, or use stdout. Provision
+    a resolvable key of at least 32 bytes. Keep hashKeyCustody at operator-provisioned outside development.
+    For stdout omit path, rotateBytes and retentionDays. For the default file destination set an absolute
+    writable path and retentionDays. Retention applies to rotated files.
+  notes: Adapter
+  check:
+  - adapterctl check . --runtime-config "$PWD/runtime.yaml"
+  example:
+    file: runtime.yaml
+    before: 'audit: {retentionDays: 90}'
+    after: 'audit: {destination: stdout, hashKeyRef: secret:file/adapter-audit-key}'
+- code: adapter-write-recovery
+  classification: breaking-change
+  surface: state
+  products:
+  - adapter
+  detail: A facade write commits its response in PostgreSQL before the final audit entry. A crash or audit
+    failure can leave a committed write without a `completed` entry even if the caller sees an error.
+  action: Restore audit output and retry the identical request with the original idempotency key within
+    the replay window. Reconcile missing completions against the result. A fresh key risks a second write.
+  notes: Adapter
+  check:
+  - curl -fsS "$ADAPTER_METRICS_URL/metrics" | grep adapter_audit_write_failures_total
+- code: adapter-audit-readiness
+  classification: breaking-change
+  surface: http
+  products:
+  - adapter
+  detail: The effective contract returns `readiness.audit` in place of `readiness.journal`. Audit failures
+    and retention sweeps also change metric series.
+  action: Read `readiness.audit`. Replace `adapter_journal_write_failures_total` with `adapter_audit_write_failures_total`
+    and remove the `journal` store from queries on `adapter_retention_sweep_failures_total`.
+  notes: Adapter
+  check:
+  - grep -rnE "adapter_journal_write_failures_total|readiness\.journal" ./monitoring ./clients
+  - curl -fsS "$ADAPTER_METRICS_URL/metrics" | grep adapter_audit_write_failures_total
+- code: breg-earlier-submissions
+  classification: breaking-change
+  surface: state
+  products:
+  - breg
+  detail: The activation blocks every Proposal submitted under v0.60.x that is not applied yet, whatever
+    openWork says. Apply answers 410 proposal.evaluation-contract-retired.
+    Its Casework review is cancelled, also when it was returned or approved and not applied yet. A
+    decision that BReg had not read is lost.
+  action: Apply or cancel every submitted Proposal on v0.60.x. After pausing callers, confirm with the
+    v0.60.x bregctl that no entry has current true and proposalState submitted. The owner of one that
+    is left can rebase and submit it again, or cancel it.
+  notes: Base Registry Engine deployment
+  check:
+  - bregctl --format json proposal-retention list --limit 100 --runtime-config "$PWD/runtime.yaml"
+- code: breg-policy-roles
+  classification: breaking-change
+  surface: deployment
+  products:
+  - breg
+  detail: BReg runs each access profile under PostgreSQL roles of its own. bregctl plan, bregctl apply and breg refuse a database without them, and the migration role cannot create them. bregctl provision without --package or a project directory creates none. With polygons or bbox the roles also need USAGE on registry_spatial_ext.
+  action: As an administrator, run bregctl provision with the project and the active package before bregctl test, and with the successor package before bregctl plan. Where bregctl may not create roles, print the statements with --print-sql and give them to the database administrator. Stop every old process before apply. To go back after the activation, restore the backup. Write a reviewed migration only when bregctl test without --reviewed-migrations answers migration.review.required, because a reviewed plan can close the way back. Statistics alone do not need one. Once a failed apply has committed a step of a reviewed plan, v0.60.x cannot start again. Then correct the data by SQL and repeat the same apply, or restore the backup.
+  notes: Base Registry Engine deployment
+  check:
+  - bregctl provision --package "$SUCCESSOR_PACKAGE" --runtime-config "$PWD/runtime.yaml" --print-sql --format json
+  - bregctl plan --runtime-config "$PWD/runtime.yaml" --package "$SUCCESSOR_PACKAGE" --expected-digest "$SUCCESSOR_DIGEST"
+- code: breg-hook-retry-limit
+  classification: breaking-change
+  surface: configuration
+  products:
+  - breg
+  detail: deliveryCeilings.maximumAttempts of a hook destination is optional, accepts 1 to 100 and defaults
+    to 100 attempts over 88 hours for new events. Waiting events keep their old limit. A runtime file
+    from v0.60.x states 1 to 5 and keeps that limit. A receiver must recognise a repeated webhook-id for
+    as long as retention.hookPayloadRetentionDays.
+  action: Keep the number until the new package is active, because v0.60.x needs it. Then name the new
+    package and remove the number in one edit. Let the events of hooks that answer with a change finish
+    before the activation. Keep retention.hookPayloadRetentionDays at 7 or more. Alert on pending and
+    expired deliveries.
+  notes: Base Registry Engine deployment
+  check:
+  - bregctl doctor --runtime-config "$PWD/runtime.yaml"
+  example:
+    file: runtime.yaml
+    before: 'deliveryCeilings: {attemptTimeoutMilliseconds: 5000, maximumAttempts: 5}'
+    after: 'deliveryCeilings: {attemptTimeoutMilliseconds: 5000}'
+- code: breg-accept-blocked
+  classification: breaking-change
+  surface: cli
+  products:
+  - breg
+  detail: bregctl apply refuses with apply.open-work.blocked to block open Proposals or ingestion runs
+    without --accept-blocked and a count. Reports now have openProposals and openImportRuns, which count
+    what continues and what is blocked. A plan that blocks an ingestion run does not apply unattended.
+  action: Read the plan, decide on each blocked group and pass the printed count.
+  notes: Base Registry Engine deployment
+  check:
+  - bregctl plan --runtime-config "$PWD/runtime.yaml" --package "$SUCCESSOR_PACKAGE" --expected-digest
+    "$SUCCESSOR_DIGEST"
+- code: breg-ingestion-runs
+  classification: breaking-change
+  surface: state
+  products:
+  - breg
+  detail: The activation blocks every open ingestion run that was opened under v0.60.x.
+  action: Finish or cancel each open run before the upgrade. Import the remaining lines of a blocked run
+    under a new authority.
+  notes: Base Registry Engine deployment
+  check:
+  - bregctl plan --runtime-config "$PWD/runtime.yaml" --package "$SUCCESSOR_PACKAGE" --expected-digest
+    "$SUCCESSOR_DIGEST"
+- code: breg-dependent-objects
+  classification: breaking-change
+  surface: state
+  products:
+  - breg
+  detail: The upgrade rebuilds the read views in registry_source and registry_derived. bregctl plan and
+    bregctl apply refuse with apply.database.dependent-objects while a view, function or rule of your
+    own depends on them.
+  action: Take the last backup first. Then save the definitions of the named objects, drop them, apply,
+    and create them again.
+  notes: Base Registry Engine deployment
+  check:
+  - bregctl plan --runtime-config "$PWD/runtime.yaml" --package "$SUCCESSOR_PACKAGE" --expected-digest
+    "$SUCCESSOR_DIGEST"
+- code: breg-single-server-roles
+  classification: breaking-change
+  surface: deployment
+  products:
+  - breg
+  detail: deploy/prepare_local.py requires policy-roles.json beside the package for an install, an upgrade
+    and a restore.
+  action: Make the file with the command in deploy/README.md and put it beside the package.
+  notes: Base Registry Engine deployment
+  check:
+  - test -s policy-roles.json
+- code: breg-predecessor
+  classification: breaking-change
+  surface: configuration
+  products:
+  - breg
+  detail: The new tools cannot build on a sealed WASM package.
+  action: Activate a successor without WASM using the previous tools before upgrading. Use v0.60.0 to
+    bridge older incompatible seals and remove wasmExecution from the new runtime files.
+  notes: Base Registry Engine deployment
+  check:
+  - bregctl check ./registry --runtime-config "$PWD/runtime.yaml"
+  - bregctl diff ./registry --package "$ACTIVE_PACKAGE"
+  example:
+    file: runtime.yaml
+    before: 'wasmExecution: {backend: native}'
+    after: ''
+- code: breg-activation-recovery
+  classification: breaking-change
+  surface: state
+  products:
+  - breg
+  detail: Both plan and apply check existing and potential blocks. Apply also reads live Patch targets
+    and can refuse after a successful plan.
+  action: Restore recovery grants (a new grant changes the Action, so the upgrade then needs a reviewed
+    migration), bind URL destinations receiving blocked events and rerun plan before activation.
+  notes: Base Registry Engine deployment
+  check:
+  - bregctl plan --runtime-config "$PWD/runtime.yaml" --package "$SUCCESSOR_PACKAGE" --expected-digest
+    "$SUCCESSOR_DIGEST"
+- code: breg-predicates
+  classification: breaking-change
+  surface: configuration
+  products:
+  - breg
+  detail: All conditions in a registry project use one predicate grammar and bregctl check refuses the
+    earlier forms.
+  action: Rewrite each condition that the check names, with one when for each old condition. Joining two
+    old conditions of an Action with allOf changes the Action, and the upgrade then needs a reviewed migration.
+    Leave the active package unchanged. Replace startswith and contains in a statistical population with
+    a list of codes.
+  notes: Base Registry Engine projects
+  check:
+  - bregctl check ./registry --runtime-config "$PWD/runtime.yaml"
+  example:
+    file: registry.yaml
+    before: 'requires: [{input: operator, field: status, equals: active}]'
+    after: 'requires: [{input: operator, when: {field: status, equals: active}}]'
+- code: breg-stored-series
+  classification: breaking-change
+  surface: state
+  products:
+  - breg
+  detail: The definition digest of every dataset changes once, so earlier releases form an earlier series.
+    This change alone needs no reviewed migration. Current readers with read-releases can reach earlier
+    published definitions and periods hidden by a later firstPeriod.
+  action: Keep reads closed while an authorised reviewer inventories definitions and withdraws releases
+    that must stay hidden.
+  notes: Base Registry Engine projects
+  check:
+  - curl -fsS --config ./reader.curl "$BREG_URL/v1/statistics/$DATASET/releases:definitions"
+- code: breg-open-work
+  classification: breaking-change
+  surface: configuration
+  products:
+  - breg
+  detail: Changes to review requirements, commit guards, commit Evidence or application policy can require
+    an explicit openWork decision even on an empty registry.
+  action: Review openWorkToChoose from bregctl migration draft and replace each placeholder beside covers
+    before testing and packaging. Use resubmit for this upgrade, because v0.61.0 blocks a submission from
+    v0.60.x under either mode. The statement goes into modules/<module>/migrations/<id>/descriptor.json.
+  notes: Base Registry Engine projects
+  check:
+  - bregctl test ./registry --baseline-package "$PWD/baseline" --reviewed-migrations "$PWD/reviewed-migrations"
+    --runtime-config "$PWD/runtime-test.yaml" --credentials "$PWD/schema-test-credentials.yaml" --output
+    "$PWD/receipt.json"
+  example:
+    file: descriptor.json
+    before: '"openWork": [{"action": "amend", "mode": "choose-continue-or-resubmit"}]'
+    after: '"openWork": [{"action": "amend", "mode": "resubmit"}]'
+- code: breg-consent-clients
+  classification: breaking-change
+  surface: configuration
+  products:
+  - breg
+  detail: Sharing a named client across gated and ungated readers of the same Record type now prevents
+    compilation and loading.
+  action: Give the ungated profile a separate client and rebuild the package.
+  notes: Base Registry Engine projects
+  check:
+  - bregctl check ./registry --runtime-config "$PWD/runtime.yaml"
+  example:
+    file: registry.yaml
+    before: 'requesterClients: [reader]'
+    after: 'requesterClients: [independent-reader]'
+- code: breg-contributors
+  classification: breaking-change
+  surface: configuration
+  products:
+  - breg
+  detail: A minimum-count-and-rounding dataset now requires a contributor and a minimumCount of at least
+    3.
+  action: Choose the contributor, raise any lower threshold and rebuild the package.
+  notes: Base Registry Engine projects
+  check:
+  - bregctl check ./registry --runtime-config "$PWD/runtime.yaml"
+  example:
+    file: registry.yaml
+    before: 'disclosure: {type: minimum-count-and-rounding, minimumCount: 2, roundingBase: 5}'
+    after: 'disclosure: {type: minimum-count-and-rounding, minimumCount: 3, roundingBase: 5, contributor:
+      {type: each-record}}'
+- code: breg-acting-for
+  classification: breaking-change
+  surface: configuration
+  products:
+  - breg
+  detail: Party listings now disclose only sources and profiles linked by a membership boundary. Validity
+    dates depend on field grants.
+  action: Match the owner Proposal grant to the Start membership boundary and limit membership reads to
+    the caller’s rows.
+  notes: Base Registry Engine projects
+  check:
+  - bregctl check ./registry --runtime-config "$PWD/runtime.yaml"
+  example:
+    file: registry.yaml
+    before: 'readableFields: [valid-from]'
+    after: 'readableFields: [valid-from, valid-until]'
+- code: breg-refusal-answers
+  classification: breaking-change
+  surface: http
+  products:
+  - breg
+  detail: Field rule violations answer 422 field.rule-failed with rule and a nested constraint, where
+    they answered 409 mutation.conflict with flat members. Availability answers have code and label instead
+    of guardReason and guardLabel, no recovery, and new reasons for false and null. ne and not in a filter
+    also match empty fields.
+  action: Upgrade BReg clients together with BReg. Read rule instead of constraintKind. Read recordType,
+    constraintId, field, left and right inside constraint, and constraint.field instead of fieldId. Handle
+    a null availability. Add a test for an empty field where the old filter result is needed.
+  notes: Base Registry Engine API and clients
+  check:
+  - bregctl test ./registry --baseline-package "$PWD/baseline" --runtime-config "$PWD/runtime-test.yaml"
+    --credentials "$PWD/schema-test-credentials.yaml" --output "$PWD/receipt.json"
+- code: breg-proposal-required
+  classification: breaking-change
+  surface: http
+  products:
+  - breg
+  detail: A direct write that the mutation policy sends to a Proposal answers 409 mutation.proposal-required
+    with an actions list where it answered 400 request.invalid.
+  action: Change clients and tests that expect the 400 and start one of the named Actions.
+  notes: Base Registry Engine API and clients
+  check:
+  - bregctl test ./registry --baseline-package "$PWD/baseline" --runtime-config "$PWD/runtime-test.yaml"
+    --credentials "$PWD/schema-test-credentials.yaml" --output "$PWD/receipt.json"
+- code: breg-explain-guards
+  classification: breaking-change
+  surface: cli
+  products:
+  - breg
+  detail: bregctl explain actions and explain proposals give each commit guard condition as one when predicate
+    with fieldTypes. The earlier members are gone and the report apiVersion is unchanged.
+  action: Update strict readers of these reports.
+  notes: Base Registry Engine API and clients
+  check:
+  - bregctl --format json explain actions ./registry
+- code: breg-blocked-reasons
+  classification: breaking-change
+  surface: http
+  products:
+  - breg
+  - coordinator
+  detail: blockedReason names every block of an open Proposal and later releases can add codes. Earlier
+    clients and an earlier Coordinator refuse every reason except package-changed.
+  action: Upgrade BReg clients together with BReg, and Coordinator in the order of the upgrade guide.
+    Treat an unknown reason as blocked, never as a decision.
+  notes: Base Registry Engine API and clients
+  check:
+  - curl -fsS --config ./reader.curl "$BREG_URL/v1/proposals/$PROPOSAL"
+- code: breg-stored-answers
+  classification: breaking-change
+  surface: http
+  products:
+  - breg
+  detail: A repeated direct write or Batch answers 412 precondition.failed when the Record is no longer
+    inside the row boundary of the caller, or when a disclosure condition now hides it. It returned the
+    stored answer.
+  action: Handle the 412 as an answer that the caller may no longer read. Do not send the write again
+    under a new key.
+  notes: Base Registry Engine API and clients
+  check:
+  - bregctl test ./registry --baseline-package "$PWD/baseline" --runtime-config "$PWD/runtime-test.yaml"
+    --credentials "$PWD/schema-test-credentials.yaml" --output "$PWD/receipt.json"
+- code: breg-retry-across-upgrade
+  classification: breaking-change
+  surface: http
+  products:
+  - breg
+  detail: A request whose answer the caller did not get before the upgrade, sent again after it, answers
+    409 idempotency.key-reused. v0.60.0 also refused such a retry after any activation.
+  action: Settle requests with an unknown answer before the upgrade. Afterwards, look up the Record before
+    you send the request under a new key.
+  notes: Base Registry Engine API and clients
+  check:
+  - curl -fsS --config ./reader.curl "$RECORD_URL"
+- code: breg-statistics-tables
+  classification: breaking-change
+  surface: http
+  products:
+  - breg
+  detail: Statistics documents now use tables and the v2 format. A CSV request, or one that filters by
+    dimension, must name one table and answers 400 query.invalid without it.
+  action: Read dataset.unitType and tables, select _total for the grand total and remove assumptions about
+    _T rows. Add table to every CSV request.
+  notes: Base Registry Engine API and clients
+  check:
+  - curl -fsS --config ./reader.curl "$BREG_URL/v1/statistics/$DATASET/releases/$PERIOD?table=_total"
+- code: breg-statistics-clients
+  classification: breaking-change
+  surface: sdk
+  products:
+  - breg
+  detail: Clients and servers across these versions cannot exchange registry metadata when statistical
+    datasets are visible.
+  action: Upgrade Rust, Node.js and Python clients together with BReg and use explicit table selections
+    for CSV.
+  notes: Base Registry Engine API and clients
+  check:
+  - npm ls @registrystack/client-node
+  - curl -fsS --config ./reader.curl "$BREG_URL/v1/registry"
+- code: breg-attachment-access
+  classification: breaking-change
+  surface: http
+  products:
+  - breg
+  detail: Proposal Get with readableAttachments now checks Record visibility on every frozen target for
+    other people’s files.
+  action: Give authorised reviewers row-bounded Record get grants on each target type.
+  notes: Base Registry Engine API and clients
+  check:
+  - curl -sS --config ./reader.curl -o /dev/null -w "%{http_code}" "$FILE_URL"
+- code: breg-review-inventory
+  classification: breaking-change
+  surface: cli
+  products:
+  - breg
+  detail: Apply no longer queries retained Reviews, warns about missing authority bindings or unverifiable
+    closure, or reports apply.proposal-compatibility.refused.
+  action: Remove inventory setup and arguments from Rust integrations and inspect openProposals in both
+    plan and apply.
+  notes: Base Registry Engine API and clients
+  check:
+  - bregctl plan --runtime-config "$PWD/runtime.yaml" --package "$SUCCESSOR_PACKAGE" --expected-digest
+    "$SUCCESSOR_DIGEST"
+- code: breg-proposal-recovery
+  classification: breaking-change
+  surface: state
+  products:
+  - breg
+  detail: Submit rechecks patterns, polygon topology and referenced Records under the active Action after
+    recomputing input targets. Restoring an Action leaves package-changed blocks in place.
+  action: Correct invalid drafts or cancel them. For blocked submissions cancel or Rebase and Submit again.
+  notes: Base Registry Engine API and clients
+  check:
+  - curl -fsS --config ./reader.curl "$BREG_URL/v1/proposals/$PROPOSAL"
+- code: breg-proposal-revisions
+  classification: breaking-change
+  surface: sdk
+  products:
+  - breg
+  detail: Earlier clients refuse the answers to Revise, Apply and Cancel for a submission that a later
+    activation carried over, and every new blocked reason. Automatic Apply can now report evidence-not-accepted
+    where it reported dependency-outage.
+  action: Upgrade clients with the runtime and follow the reported recovery instruction.
+  notes: Base Registry Engine API and clients
+  check:
+  - npm ls @registrystack/client-node
+- code: breg-proposal-events
+  classification: breaking-change
+  surface: http
+  products:
+  - breg
+  detail: Activation blocks and terminal Review request refusals each advance the Proposal revision and
+    emit a system event. The blocked event also comes when a review ended without a decision, or when
+    an approved application waits for staff. Unfiltered hooks receive all of them.
+  action: Refresh copied lifecycle schemas and reread the Proposal after a stale command returns 412.
+  notes: Base Registry Engine API and clients
+  check:
+  - bregctl --format json hook sample ./registry --event "$HOOK_ID"
+- code: casework-policy-digests
+  classification: breaking-change
+  surface: state
+  products:
+  - casework
+  - breg
+  detail: Every Casework policy digest changes once, also for an unchanged policy. A returned review from
+    before the upgrade starts again at the first stage.
+  action: Update the pinned version and digest in each BReg Action or other producer before packaging
+    it.
+  notes: Casework
+  check:
+  - caseworkctl --format json check ./casework
+- code: casework-task-members
+  classification: breaking-change
+  surface: http
+  products:
+  - casework
+  detail: Review tasks carry receivedAt and firstSubmittedAt, the policy closure gains format, and it
+    is absent for a settled review whose policy this release cannot run. Work on a blocked review answers
+    409 review.blocked.
+  action: Upgrade clients that refuse unknown members or codes together with Casework. registry-mcp is
+    one of them.
+  notes: Casework
+  check:
+  - curl -fsS --config ./reviewer.curl "$CASEWORK_URL/v1/review-tasks"
+- code: casework-migrations-204-207
+  classification: breaking-change
+  surface: state
+  products:
+  - casework
+  detail: One apply runs migrations 204 to 207. The old Casework cannot create review tasks in the new
+    schema and cannot erase a case that has a file. An earlier registry-mcp cannot read the answers of
+    this Casework. Index builds can delay writes beyond the five-second wait per lock.
+  action: Stop registry-mcp, then the old Casework. Run caseworkctl apply --runtime-config "$PWD/runtime.yaml"
+    in a quiet window, also for an unchanged package, and confirm schema version 207. Start the new Casework,
+    then the new registry-mcp. To go back, restore the backup.
+  notes: Casework
+  check:
+  - caseworkctl --format json status --runtime-config "$PWD/runtime.yaml"
+- code: casework-accept-blocked
+  classification: breaking-change
+  surface: cli
+  products:
+  - casework
+  detail: caseworkctl apply refuses with casework.activation.open-work-blocked to block open work without
+    --accept-blocked and a count. The code replaces casework.activation.stranded-work, and effects.openWork
+    replaces effects.pinnedWork in the plan.
+  action: Read the plan, decide on each blocked group and pass the printed count. Update report readers.
+  notes: Casework
+  check:
+  - caseworkctl --format json plan --runtime-config "$PWD/runtime.yaml"
+- code: casework-upgrade-order
+  classification: breaking-change
+  surface: http
+  products:
+  - casework
+  - breg
+  detail: BReg v0.61.0 sends the first submission time with every review request. An earlier Casework
+    refuses each such request. BReg keeps trying until the recovery deadline of the review.
+  action: Stop the old Casework, run caseworkctl apply and start the upgraded Casework before BReg. Keep
+    callers paused until both run v0.61.0. A waiting review is accepted once Casework is upgraded.
+  notes: Casework
+  check:
+  - casework --version
+  - breg --version
+- code: casework-correctable-inputs
+  classification: breaking-change
+  surface: configuration
+  products:
+  - casework
+  - breg
+  detail: A review returned under v0.60.x starts again at the first stage. Later returned reviews do so
+    too, unless the producer reports the changed inputs and the digest of the submission it compared,
+    the policy lists every changed input as correctable, and the policy revision is unchanged. BReg reports
+    changed inputs only for an Action with a declarative plan where nothing else changed. A Create that
+    generates identifiers also needs allocateIdentifiers apply.
+  action: Start the upgraded Casework before BReg. List only the input IDs earlier reviewers can leave
+    to the returning stage. Omit the list to restart every review.
+  notes: Casework
+  check:
+  - caseworkctl check ./casework
+  - caseworkctl explain ./casework
+  example:
+    file: casework.yaml
+    before: 'resubmission: resume-at-returning-stage'
+    after: 'resubmission: resume-at-returning-stage
+
+      correctable: [contact-phone]'
+- code: casework-new-warnings
+  classification: breaking-change
+  surface: cli
+  products:
+  - casework
+  - coordinator
+  detail: caseworkctl check can warn with casework.review-policy.undeclared-initiator-exclusion and casework.review-policy.resume-without-correctable.
+    coordinatorctl check can warn with coordinator.follow-up.stopped-unowned.
+  action: Write excludeInitiator at every review stage, add correctable to a policy that resumes at the
+    returning stage, and name an office in deadlineFollowUp. The warnings stop a pipeline that uses --deny-warnings.
+  notes: Casework
+  check:
+  - caseworkctl check ./casework --deny-warnings
+  - coordinatorctl check ./workflow --deny-warnings
+- code: casework-source-refusals
+  classification: breaking-change
+  surface: deployment
+  products:
+  - casework
+  detail: Source refusals now use source-authority while local concealment retains visibility. Both return
+    request.not-found.
+  action: Match both values in log and metric alerts. Exercise both cases and compare the PromQL counters.
+  notes: Casework
+  check:
+  - casework_request_refusals_total{check=~"source-authority|visibility"}
+- code: casework-result-formats
+  classification: breaking-change
+  surface: http
+  products:
+  - casework
+  detail: Casework refuses a result that does not match a format its resultSchema declares, such as a
+    date that is not written as 2026-12-21. The answer is 400 request.invalid. It also covers reviews
+    that are open at the upgrade.
+  action: Correct each client that sends another form before the upgrade.
+  notes: Casework
+  check:
+  - grep -rn "format:" ./casework
+- code: casework-source-unavailable
+  classification: breaking-change
+  surface: http
+  products:
+  - casework
+  detail: A source that does not complete its checks in time answers 503 source.unavailable. It answered
+    503 service.unavailable. A list answers it only when it could confirm no case in time.
+  action: Add source.unavailable to clients and alerts that match service.unavailable, and treat both
+    as try again.
+  notes: Casework
+  check:
+  - grep -rn "service.unavailable" ./clients ./monitoring
+- code: coordinator-new-database
+  classification: breaking-change
+  surface: state
+  products:
+  - coordinator
+  detail: Coordinator v0.61.0 refuses the database of v0.60.x. There is no upgrade in place and open cases
+    do not continue.
+  action: Stop new cases and let open cases finish on v0.60.x or hand them to the responsible office.
+    Back up the old installation, choose an unused namespace and apply there. Keep the old database, keys
+    and binaries.
+  notes: Coordinator
+  check:
+  - coordinatorctl --runtime-config "$PWD/runtime.yaml" deployment-status
+- code: coordinator-action-contracts
+  classification: breaking-change
+  surface: deployment
+  products:
+  - coordinator
+  - breg
+  detail: The revision of a BReg Action changes when one of its inputs has a pattern or when one of its
+    conditions was rewritten. coordinatorctl plan and apply do not notice an old contract. Each call to
+    that Action then stops with action-contract-changed.
+  action: Export the contracts from the successor BReg project with the v0.61.0 tools, compare each one
+    with the contract in the workflow project, and package the workflow again where they differ.
+  notes: Coordinator
+  check:
+  - bregctl generate actions ./registry --output "$PWD/action-contracts"
+- code: coordinator-external-polls
+  classification: breaking-change
+  surface: configuration
+  products:
+  - coordinator
+  detail: coordinatorctl check and package refuse a bounded-poll completion with an intervalSeconds below
+    30, and a wait that does not come directly after the read it repeats. v0.60.x accepted 1 second and
+    any place.
+  action: Set intervalSeconds to 30 or more, place each wait directly after its read, and package the
+    workflow again.
+  notes: Coordinator
+  check:
+  - coordinatorctl check .
+  example:
+    file: workflow.yaml
+    before: 'intervalSeconds: 10'
+    after: 'intervalSeconds: 30'
+- code: coordinator-poll-fixtures
+  classification: breaking-change
+  surface: cli
+  products:
+  - coordinator
+  detail: In a fixture, the first successful answer of a polled read belongs in the first entry of waits.<wait>.responses,
+    not in replies. The receipt of a review request needs a nonzero requestId. coordinatorctl package
+    refuses a project with a failing fixture.
+  action: Move the answers and correct the receipts before you package.
+  notes: Coordinator
+  check:
+  - coordinatorctl check .
+- code: coordinator-node-list
+  classification: breaking-change
+  surface: sdk
+  products:
+  - coordinator
+  detail: The Node.js client takes the filters of list as one object. In Rust, RunStatus, RecoveryStatus
+    and RunInspection gain public fields.
+  action: Pass the filters after limit as one object and set the added fields in Rust test doubles.
+  notes: Coordinator
+  check:
+  - npx tsc --noEmit
+  example:
+    file: client.ts
+    before: client.list(token, limit, cursor, state)
+    after: client.list(token, limit, { cursor, state })
+- code: coordinator-bundle-activation
+  classification: breaking-change
+  surface: deployment
+  products:
+  - coordinator
+  detail: Installing a reviewed bundle that activates Coordinator requires the reviewed runtime and an
+    operator reference.
+  action: Regenerate with the current chart and pass --coordinator-runtime runtime.yaml to deploy/helm_service_bundle.py.
+    Pass --operator-reference to deploy/stack_operator.py install and verify active workflows.
+  notes: Coordinator
+  check:
+  - coordinatorctl --runtime-config "$PWD/runtime.yaml" deployment-status
+- code: discovery-listener-posture
+  classification: breaking-change
+  surface: configuration
+  products:
+  - discovery
+  detail: The Discovery runtime file requires listener.tlsTermination. v0.60.x refuses the key.
+  action: Change the binary and the file together, also on rollback. Use loopback-plaintext for loopback
+    or operator-controlled-upstream for a private address. A wildcard address also needs networkExposure
+    container-private.
+  notes: Discovery
+  check:
+  - discoveryctl check --runtime-config "$PWD/runtime.yaml"
+  example:
+    file: runtime.yaml
+    before: 'listener: {bind: 127.0.0.1:8080, requestTimeoutMilliseconds: 10000}'
+    after: 'listener: {bind: 127.0.0.1:8080, requestTimeoutMilliseconds: 10000, tlsTermination: loopback-plaintext}'
+- code: documents-changed-destinations
+  classification: breaking-change
+  surface: deployment
+  products:
+  - documents
+  detail: A changed or removed hook destination no longer refuses the start, unless a hook in the package
+    still names it. Events captured for the earlier recipient are blocked and never sent to the new one.
+  action: Before you remove a destination, remove the hook that names it from the package. Restore the
+    old destination if blocked deliveries must still be sent. Bind a new recipient under a new ID.
+  notes: Document Store
+  check:
+  - grep hooks.delivery.retained_blocked "$DOCUMENTS_LOG"
+- code: documents-human-operators
+  classification: breaking-change
+  surface: configuration
+  products:
+  - documents
+  detail: Document Store refuses nonhuman operator profiles with documents.project.operator-not-human.
+  action: Set actorKind to human on every operator profile and configure personal sign-in before packaging.
+  notes: Document Store
+  check:
+  - documentsctl check .
+  example:
+    file: documents.yaml
+    before: 'actorKind: service'
+    after: 'actorKind: human'
+- code: documents-schema-104
+  classification: breaking-change
+  surface: state
+  products:
+  - documents
+  detail: Migrations 103 and 104 build indexes and backfill every finalized version. Writes are refused
+    and document reads wait during apply.
+  action: Drain or stop Document Store. Run documentsctl apply --runtime-config "$PWD/runtime.yaml" for
+    both migrations even for an unchanged package. Confirm schema 104 before restart.
+  notes: Document Store
+  check:
+  - documentsctl status --runtime-config "$PWD/runtime.yaml"
+- code: evidence-source-limits
+  classification: breaking-change
+  surface: configuration
+  products:
+  - evidence
+  detail: Evidence caps maximumDataOperations at 100, maximumResponseBytes at 16777216 and attemptTimeoutMilliseconds
+    at 300000.
+  action: Lower higher values in the deployment target and package again.
+  notes: Evidence
+  check:
+  - evidencectl check . --target "$PWD/target.yaml"
+  - evidence check --runtime-config "$PWD/runtime.yaml" --require-runtime-dependencies
+  example:
+    file: target.yaml
+    before: 'maximumDataOperations: 500'
+    after: 'maximumDataOperations: 100'
+- code: evidence-startup-exits
+  classification: breaking-change
+  surface: cli
+  products:
+  - evidence
+  detail: Unavailable dependencies now cause exit 3 and startup refusals include a diagnostic after the
+    class line.
+  action: Treat all nonzero starts as failures and update log parsers. Test both exit 1 and exit 3 in
+    staging.
+  notes: Evidence
+  check:
+  - evidence check --runtime-config "$PWD/runtime.yaml" --require-runtime-dependencies
+- code: evidence-verifier-status
+  classification: breaking-change
+  surface: sdk
+  products:
+  - evidence
+  detail: Rust verifier status types and both policy document literals have changed.
+  action: 'Replace StatusUnknown with StatusUnavailable, Invalid with Revoked and Unknown with Unavailable
+    in status outcomes. Valid and Suspended stay. Handle the new VerificationError::Status and add credential_status:
+    None to policy literals.'
+  notes: Evidence
+  check:
+  - cargo check --all-targets
+- code: evidence-reserved-claims
+  classification: breaking-change
+  surface: configuration
+  products:
+  - evidence
+  detail: Evidence refuses protocol and issuer-owned names for configurable authority claims except sub
+    for the principal.
+  action: Rename affected claims at the issuer and in the authoring target together. Rebuild and check
+    the package.
+  notes: Evidence
+  check:
+  - evidence check --runtime-config "$PWD/runtime.yaml" --require-runtime-dependencies
+  example:
+    file: target.yaml
+    before: 'requesterTagsClaim: scope'
+    after: 'requesterTagsClaim: evidence_tags'
+- code: evidence-fixed-grant-claims
+  classification: breaking-change
+  surface: configuration
+  products:
+  - evidence
+  detail: Custom grant names can leave a token treated as ordinary by Evidence and unrecognised as a grant
+    during wallet offers.
+  action: Switch the issuer to fixed names or pause issuance. Retire outstanding custom grants, remove
+    authentication.oidc.claims, rebuild the bundle and remove offers.claims from the OID4VCI runtime.
+    Test grant handling before resuming.
+  notes: Evidence
+  check:
+  - evidence check --runtime-config "$PWD/runtime.yaml" --require-runtime-dependencies
+  - evidence-oid4vci check --runtime-config "$PWD/runtime.yaml"
+  example:
+    file: target.yaml
+    before: 'claims: {grantId: registry_grant_id}'
+    after: ''
+- code: manifest-visible-when
+  classification: breaking-change
+  surface: configuration
+  products:
+  - manifest
+  detail: visibleWhen on form sections and form fields is refused and no longer appears in compiled metadata.
+  action: Delete it and enforce the condition where the data is written, for BReg with allowedWhen or
+    requiredWhen on the governed field.
+  notes: Manifest
+  check:
+  - registry-manifest validate metadata.yaml
+  example:
+    file: metadata.yaml
+    before: 'visibleWhen: {field: marital-status, equals: married}'
+    after: ''
+- code: messaging-schema-104
+  classification: breaking-change
+  surface: state
+  products:
+  - messaging
+  detail: Version 103 adds an index that can delay writes beyond the five-second wait per lock. Version
+    104 widens the stored idempotency key.
+  action: Run messagingctl apply --runtime-config "$PWD/runtime.yaml" in a quiet window even for an unchanged
+    package. Confirm schema 104 before restart.
+  notes: Messaging
+  check:
+  - messagingctl status --runtime-config "$PWD/runtime.yaml"
+- code: render-idempotency-key
+  classification: breaking-change
+  surface: sdk
+  products:
+  - render
+  detail: Render no longer reads or returns Idempotency-Key and its clients no longer have the option.
+    A v0.60.x client that sends a key fails against v0.61.0.
+  action: Upgrade Render and its clients together and remove the key from calls. The same request still
+    gives the same bytes, but a repeated seal request gives a second valid file with another signing time.
+    Match audit entries by traceId, because they no longer have a correlationId.
+  notes: Render
+  check:
+  - grep -rniE "idempotency[-_]?key" ./clients
+  - cargo check --all-targets
+- code: scheduling-stop-timeout
+  classification: breaking-change
+  surface: deployment
+  products:
+  - scheduling
+  detail: On SIGTERM or Ctrl-C, scheduling serve finishes the requests it is answering before it exits
+    with 0. After 30 seconds it exits with 1 and leaves requests unanswered. Earlier releases ended at
+    once, and their container image ignored the signal.
+  action: Set the stop timeout of the container or service manager above 30 seconds. The defaults of
+    Docker (10 seconds) and Kubernetes (30 seconds) are too short.
+  notes: Scheduling
+  check:
+  - docker inspect --format '{{.Config.StopTimeout}}' scheduling
+  - systemctl show scheduling.service --property=TimeoutStopUSec
+- code: scheduling-list-limits
+  classification: breaking-change
+  surface: http
+  products:
+  - scheduling
+  detail: Lists refuse limit 0 and a limit above 200 with 400 request.limit-out-of-range instead of adjusting
+    the value.
+  action: Send a limit from 1 to 200 or omit it.
+  notes: Scheduling
+  check:
+  - grep -rnE "limit=(0|[0-9]{3,})" ./clients
+  - curl -sS --config ./caller.curl "$SCHEDULING_URL/v1/services?limit=201"
+- code: scheduling-changed-destinations
+  classification: breaking-change
+  surface: deployment
+  products:
+  - scheduling
+  detail: A changed or removed hook destination no longer refuses schedulingctl apply or the start, unless
+    a hook in the package still names it. Events captured for the earlier recipient are blocked and never
+    sent to the new one.
+  action: Before you remove a destination, remove the hook that names it from the package. Stop a pipeline
+    when blockedHookDeliveries in the plan is not empty. Bind a new recipient under a new ID and keep
+    the old entry until its deliveries finish.
+  notes: Scheduling
+  check:
+  - schedulingctl --format json plan --runtime-config "$PWD/runtime.yaml"
