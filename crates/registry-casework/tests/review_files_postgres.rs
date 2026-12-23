@@ -30,7 +30,10 @@ use registry_platform_config::{
 };
 use registry_platform_httputil::FetchUrlPolicy;
 use registry_platform_oidc::{DeclaredKinds, JwksFetcher, JwksFetcherConfig};
-use registry_platform_testing::{oidc_verifier_config, MockIdp};
+use registry_platform_testing::{
+    access_token_test_key, jwks_from_private_jwk, oidc_verifier_config, sign_compact_jwt_with_key,
+    MockIdp,
+};
 use serde_json::{json, Value};
 use tokio_postgres::NoTls;
 use tower::ServiceExt as _;
@@ -38,6 +41,7 @@ use tracing::instrument::WithSubscriber as _;
 use uuid::Uuid;
 
 const AUDIENCE: &str = "urn:test:casework-files";
+const CLIENT: &str = "files-test";
 const PROJECT: &str =
     include_str!("../../../products/casework/examples/laboratory-report/casework.yaml");
 const REPORT: &[u8] = b"%PDF-1.7 synthetic seed test report";
@@ -120,6 +124,7 @@ struct Fixture {
     documents: FakeDocuments,
     audit: AuditCapture,
     db: tokio_postgres::Client,
+    database_url: String,
 }
 
 impl Fixture {
@@ -198,6 +203,7 @@ impl Fixture {
             documents,
             audit: capture,
             db,
+            database_url: scoped,
         }
     }
 
@@ -1761,6 +1767,295 @@ async fn a_stop_lets_a_reservation_end() {
     pause.go.notify_one();
     work.await.unwrap();
     assert_eq!(f.files().await, (1, 0));
+}
+
+/// The `casework` program over the database, issuer and document store of a
+/// [`Fixture`], in production posture. It is killed when dropped.
+struct Program {
+    child: std::process::Child,
+    url: String,
+    /// The token of the analyst who holds the case.
+    analyst: String,
+    logs: std::path::PathBuf,
+    _root: tempfile::TempDir,
+}
+
+impl Drop for Program {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Program {
+    /// Start it on a package of the fixture's project, already applied, with
+    /// `change` made to its runtime file.
+    async fn start(f: &Fixture, change: impl FnOnce(&mut Value)) -> Self {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        let package = root.path().join("package");
+        std::fs::create_dir(&package).unwrap();
+        std::fs::write(
+            package.join("casework.yaml"),
+            serde_json::to_vec_pretty(&f.project).unwrap(),
+        )
+        .unwrap();
+        registry_platform_config::write_sum_file(
+            &package,
+            None,
+            &registry_casework::package_limits(),
+            registry_casework::PACKAGE_COMMAND,
+        )
+        .unwrap();
+        // The program does not accept the algorithm `MockIdp` signs with.
+        let key = access_token_test_key(jsonwebtoken::Algorithm::ES256);
+        let jwks = jwks_from_private_jwk(&key).to_string();
+        let secrets = root.path().join("secrets");
+        std::fs::create_dir(&secrets).unwrap();
+        std::fs::set_permissions(&secrets, std::fs::Permissions::from_mode(0o700)).unwrap();
+        for (name, bytes) in [
+            ("database", f.database_url.as_bytes()),
+            ("issuer-jwks", jwks.as_bytes()),
+            ("audit", &[7; 32]),
+            ("store-client", b"casework-client"),
+            (
+                "store-key",
+                registry_platform_testing::fixtures::ED25519_PRIVATE_JWK.as_bytes(),
+            ),
+        ] {
+            let path = secrets.join(name);
+            std::fs::write(&path, bytes).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let bind = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let store = f.documents.serve().await;
+        let mut document = json!({
+            "apiVersion": "id.registrystack.org/formats/casework/runtime/v1",
+            "kind": "CaseworkRuntimeConfig",
+            "identity": {"databaseId": "review-files-program"},
+            "package": {"root": package},
+            "listener": {"bind": bind.to_string(), "tlsTermination": "loopback-plaintext"},
+            "secretProviders": {"file": {"root": secrets}},
+            "database": {
+                "runtimeUrlRef": "secret:file/database",
+                "migrationUrlRef": "secret:file/database",
+                "transport": "loopback-plaintext"
+            },
+            "authentication": {"oidc": {"issuers": {"main": {
+                "issuer": f.idp.issuer(), "audience": AUDIENCE, "allowedClients": [CLIENT],
+                "jwksSource": {"type": "static", "documentRef": "secret:file/issuer-jwks"}
+            }}}},
+            "audit": {"path": root.path().join("audit.ndjson"),
+                      "hashKeyRef": "secret:file/audit", "retentionDays": 90},
+            "documentStore": {
+                "baseUrl": store, "policyId": "case-files",
+                "custodianSubject": document_store::SERVICE_SUBJECT,
+                "tokenEndpoint": format!("{store}oauth2/token"),
+                "clientAssertionAudience": store,
+                "clientIdRef": "secret:file/store-client",
+                "clientAssertionKeyRef": "secret:file/store-key"
+            }
+        });
+        change(&mut document);
+        let runtime = root.path().join("runtime.yaml");
+        std::fs::write(&runtime, serde_json::to_vec_pretty(&document).unwrap()).unwrap();
+        let digest = registry_casework::RuntimeConfig::load(
+            &runtime,
+            DeclaredPosture {
+                posture: Posture::Production,
+                source: PostureSource::Flag,
+            },
+        )
+        .unwrap()
+        .config
+        .package_digest()
+        .unwrap();
+        let user = f.store.current_user().await.unwrap();
+        f.store
+            .apply_activation(
+                &user,
+                &ActivationCandidate {
+                    posture: Posture::Production,
+                    database_id: "review-files-program",
+                    package_digest: &digest,
+                    project: &f.project,
+                    providers: &[],
+                    completion_destinations: &[],
+                    document_store: true,
+                },
+                &ApplyRequest::default(),
+            )
+            .await
+            .unwrap();
+
+        let logs = root.path().join("log");
+        let output = std::fs::File::create(&logs).unwrap();
+        let child = std::process::Command::new(env!("CARGO_BIN_EXE_casework"))
+            .args(["--posture", "production", "--runtime-config"])
+            .arg(&runtime)
+            .arg("serve")
+            .env_remove("REGISTRY_STACK_POSTURE")
+            .env_remove("CASEWORK_LOG")
+            .stdout(output.try_clone().unwrap())
+            .stderr(output)
+            .spawn()
+            .unwrap();
+        Self {
+            child,
+            url: format!("http://{bind}"),
+            analyst: sign_compact_jwt_with_key(
+                &key,
+                "at+jwt",
+                key.kid.as_deref().unwrap(),
+                json!({"iss": f.idp.issuer(), "aud": AUDIENCE, "sub": "analyst", "azp": CLIENT,
+                       "scope": "casework:staff", "registry_actor_kind": "human",
+                       "exp": chrono::Utc::now().timestamp() + 300}),
+            ),
+            logs,
+            _root: root,
+        }
+    }
+
+    fn text(&self) -> String {
+        std::fs::read_to_string(&self.logs).unwrap()
+    }
+
+    async fn ready(&mut self) {
+        let client = registry_platform_httputil::reqwest_client();
+        for _ in 0..1500 {
+            if let Ok(answer) = client.get(format!("{}/ready", self.url)).send().await {
+                if answer.status().is_success() {
+                    return;
+                }
+            }
+            assert!(self.running(), "Casework ended: {}", self.text());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("Casework is not ready: {}", self.text());
+    }
+
+    fn running(&mut self) -> bool {
+        self.child.try_wait().unwrap().is_none()
+    }
+
+    fn terminate(&self) {
+        let sent = std::process::Command::new("kill")
+            .args(["-TERM", &self.child.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(sent.success());
+    }
+
+    async fn exit_code(&mut self) -> Option<i32> {
+        for _ in 0..1000 {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                return status.code();
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("Casework did not end: {}", self.text());
+    }
+
+    fn attach(&self, task: Uuid) -> reqwest::RequestBuilder {
+        registry_platform_httputil::reqwest_client()
+            .put(format!("{}{}", self.url, file_path(task)))
+            .bearer_auth(&self.analyst)
+            .header("content-type", "application/pdf")
+            .header("registry-content-digest", digest(REPORT))
+            .body(REPORT)
+    }
+}
+
+/// The program that is told to end waits for a reservation whose sender left,
+/// so the case names the document the store holds for it.
+#[tokio::test]
+async fn a_terminated_casework_ends_its_file_reservation_and_exits_cleanly() {
+    let f = Fixture::new().await;
+    let (_, task) = f.held("lot-terminated").await;
+    let mut casework = Program::start(&f, |_| {}).await;
+    casework.ready().await;
+    let pause = Arc::new(document_store::Pause::default());
+    f.documents
+        .with(|inner| inner.controls.pause_reservation = Some(Arc::clone(&pause)));
+    tokio::select! {
+        answer = casework.attach(task).send() => {
+            panic!("the answer is held back: {answer:?} {}", casework.text())
+        }
+        () = pause.reached.notified() => {}
+    }
+
+    casework.terminate();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(casework.running(), "the reservation is still under way");
+    assert_eq!(f.files().await, (0, 0));
+    pause.go.notify_one();
+    assert_eq!(casework.exit_code().await, Some(0), "{}", casework.text());
+    assert_eq!(f.files().await, (1, 0));
+}
+
+/// Without the `documentStore` block the program says so and serves every case
+/// that needs no file.
+#[tokio::test]
+async fn casework_starts_without_the_document_store_and_says_so() {
+    let f = Fixture::new().await;
+    let (_, task) = f.held("lot-no-store").await;
+    let mut casework = Program::start(&f, |runtime| {
+        runtime.as_object_mut().unwrap().remove("documentStore");
+    })
+    .await;
+    casework.ready().await;
+    let logged = casework.text();
+    assert!(
+        logged
+            .lines()
+            .any(|line| line.contains("\"ERROR\"")
+                && line.contains("until documentStore is configured")),
+        "{logged}"
+    );
+
+    let refused = casework.attach(task).send().await.unwrap();
+    assert_eq!(refused.status(), 503);
+    let problem: Value = refused.json().await.unwrap();
+    assert_eq!(problem["code"], "review.file-store-not-configured");
+    let settled = registry_platform_httputil::reqwest_client()
+        .post(format!("{}/v1/review-tasks/{task}/decisions", casework.url))
+        .bearer_auth(&casework.analyst)
+        .header("idempotency-key", Uuid::new_v4().to_string())
+        .header("if-match", format!("\"{}\"", f.revision(task).await))
+        .json(
+            &json!({"decision": {"type": "answer", "outcome": "could-not-test",
+                                    "publicReason": "The sample arrived damaged."}}),
+        )
+        .send()
+        .await
+        .unwrap();
+    assert!(settled.status().is_success(), "{}", settled.status());
+    casework.terminate();
+    assert_eq!(casework.exit_code().await, Some(0), "{}", casework.text());
+}
+
+/// A secret of the document store that cannot be read refuses the start and
+/// names its member.
+#[tokio::test]
+async fn casework_refuses_a_document_store_secret_it_cannot_read() {
+    let f = Fixture::new().await;
+    let mut casework = Program::start(&f, |runtime| {
+        runtime["documentStore"]["clientAssertionKeyRef"] = json!("secret:file/absent");
+    })
+    .await;
+    assert_eq!(casework.exit_code().await, Some(1));
+    let refused = casework.text();
+    assert!(
+        refused.contains(
+            "casework: documentStore.clientAssertionKeyRef is invalid: \
+             the value it names could not be read or used"
+        ),
+        "{refused}"
+    );
 }
 
 /// Reservations that outlive their senders do not pile up: sixteen run at
