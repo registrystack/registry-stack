@@ -357,7 +357,9 @@ The owner needs two steps, Rebase and Submit. Revise answers `412`.
    Upgrade Proposal and statistics clients, hook schema copies and dashboards together.
    Name a `table` in each request that filters by dimension or asks for `text/csv`. Without it, the request answers `400 query.invalid`.
    Every statistical dataset counts as changed in this upgrade, also when you didn't edit it, because v0.61.0 computes its definition digest differently.
-   So a registry with statistics always needs a reviewed migration. Once the [policy roles](#create-the-policy-roles) exist on the disposable database, write it with [`bregctl migration draft`](../../breg-changes/#write-a-reviewed-migration-descriptor).
+   This alone needs no reviewed migration, so don't write one for it. First run `bregctl test` without `--reviewed-migrations`.
+   Only if it answers `migration.review.required`, write one with [`bregctl migration draft`](../../breg-changes/#write-a-reviewed-migration-descriptor), once the [policy roles](#create-the-policy-roles) exist on the disposable database.
+   `migration draft` also writes a migration that you don't need, and it can [leave no way back](#stop-services-and-activate-the-successor).
 3. Run `bregctl diff PROJECT --package BASELINE` against the active package directory.
    [Resolve each migration decision](../../breg-changes/#write-a-reviewed-migration-descriptor) in `openWork`, even with no open Proposals.
    Where an Action needs a statement, use `resubmit`. It goes into `modules/<module>/migrations/<id>/descriptor.json` in the directory of your reviewed migrations, for example `"openWork": [{"action": "amend", "mode": "resubmit"}]`.
@@ -496,7 +498,9 @@ Skip this step if you don't run Coordinator. Otherwise do it before you stop v0.
 ### Stop services and activate the successor
 
 :::caution[A reviewed migration can leave no way back to v0.60.x]
-This applies if the `plan kind` in `bregctl plan` is `reviewed`, as it is for every registry with statistics and for every Action whose pinned Casework policy digest you update.
+This applies if `bregctl plan` shows `reviewed` as the `plan kind`. You get it when you package with `--reviewed-migrations`, for example after you update the digest of a pinned Casework policy. Statistics alone don't need it.
+With `compatible-additive`, `apply` commits all changes to tables and views together. If it fails before that, `bregctl migration reconcile` answers `revertible`, and its `--apply` lets you start v0.60.x again. If it answers `completable`, its `--apply` finishes the upgrade.
+With `reviewed`, the way back can close early.
 `apply` then commits each new table, column or index in a step of its own, and at the latest drops the read views in one.
 If it stops after it has committed its first step, v0.60.x cannot start again and `bregctl migration reconcile` answers `unresolvable`.
 Only two ways remain, in this order:
@@ -1229,8 +1233,7 @@ If the project declares `statisticalDatasets`, rename `unit` to `recordType` and
 [predicate](../../../reference/breg-configuration/#unified-predicates). A sealed legacy package
 keeps its measure order. Compiling a successor orders the measures by ID, which can change the
 definition digest and start a new release series after activation. Review the affected series
-and both digests in database-aware `bregctl plan` before applying. `bregctl migration draft` writes
-the [review](../../breg-changes/#write-a-reviewed-migration-descriptor) the change needs. Result documents and discovery
+and both digests in database-aware `bregctl plan` before applying. Result documents and discovery
 call the Record type `unitType`. See [Statistical dataset declarations](../../../reference/breg-configuration/#statistical-dataset-declarations).
 
 If the successor introduces attested filing, a v0.52 binary cannot read submissions made under a
