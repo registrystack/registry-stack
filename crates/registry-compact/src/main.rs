@@ -791,6 +791,18 @@ async fn start() -> Result<(), String> {
         verified = verified => verified
             .map_err(|_| "panicked while verifying; its message is on standard error")??,
     };
+    // A listener that another program holds is a mistake of placement, like a
+    // refused file. Once started, a product that finds its listener taken is
+    // tried again like after any other failure.
+    let shared = checked
+        .iter()
+        .map(|(name, checked)| (*name, &checked.verified.listeners));
+    let beside = services
+        .iter()
+        .map(|service| (service.service.name, &service.listeners));
+    for (name, listeners) in shared.chain(beside) {
+        instance::unused(listeners).map_err(|reason| format!("{name}: {reason}"))?;
+    }
     let placement = Arc::new(placement);
     refuse_core_dumps()?;
     let levels = checked
