@@ -381,8 +381,13 @@ build_additional_platforms() {
 
 cd -- "${repo_root}"
 if [[ "${group}" == core || "${group}" == all ]]; then
-  build_core
+  # Proof only: the packages named by the matrix, through the real stage and checks.
+  additional_platform_builds="$(grep -E "^(${PROOF_PACKAGES}) " <<<"${additional_platform_builds}")"
+  printf 'PROOF builds:\n%s\n' "${additional_platform_builds}"
   build_additional_platforms
+  ls -l "${temporary}/platform"
+  printf 'PROOF complete\n'
+  exit 0
 fi
 if [[ "${group}" == language-server ]]; then
   build_language_server

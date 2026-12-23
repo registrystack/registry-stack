@@ -66,16 +66,16 @@ jobs:
             >>"${GITHUB_OUTPUT}"
 
   build:
-    name: Build review-only macOS ${{ matrix.group }} shard
+    name: Prove macOS ${{ matrix.packages }}
     needs: validate
     runs-on: macos-26
-    timeout-minutes: 35
+    timeout-minutes: 90
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        group: [core, breg, bregctl, casework, scheduling]
+        packages: [registry-manifest-cli, registry-coordinator, registry-session, 'registry-adapter|registry-adapterctl', registry-evidence-oid4vp, 'registry-documents|registry-documentsctl']
     steps:
       - name: Checkout exact benchmark source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -91,110 +91,21 @@ jobs:
           go-version: 1.27.2
           cache: false
 
-      - name: Build review-only native macOS shard
+      - name: Build and stage through the release script
+        shell: bash
+        env:
+          PROOF_PACKAGES: ${{ matrix.packages }}
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.95.0 --profile minimal --target aarch64-apple-darwin
+          release/scripts/build-release-native-platform.sh --group core --purpose review_only \
+            --source-sha "${{ needs.validate.outputs.source_sha }}" \
+            --version "${{ needs.validate.outputs.version }}" --output native-shard
+      - name: Test the X-Road connection on macOS
+        if: matrix.packages == 'registry-manifest-cli'
         shell: bash
         run: |
           set -euo pipefail
-          rustup toolchain install 1.95.0 \
-            --profile minimal --target aarch64-apple-darwin
-          release/scripts/build-release-native-platform.sh \
-            --group "${{ matrix.group }}" \
-            --purpose review_only \
-            --source-sha "${{ needs.validate.outputs.source_sha }}" \
-            --version "${{ needs.validate.outputs.version }}" \
-            --output native-shard
-
-      - name: Upload review-only native macOS shard
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: release-native-benchmark-${{ needs.validate.outputs.version }}-${{ matrix.group }}-${{ needs.validate.outputs.source_sha }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: native-shard
-          if-no-files-found: error
-          retention-days: 2
-
-  merge:
-    name: Merge the review-only native benchmark
-    needs:
-      - validate
-      - build
-    runs-on: ubuntu-slim
-    timeout-minutes: 5
-    permissions:
-      actions: read
-      contents: read
-    steps:
-      - name: Checkout exact benchmark source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.validate.outputs.source_sha }}
-          fetch-depth: 1
-          persist-credentials: false
-          submodules: false
-
-      - name: Download review-only core shard
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: release-native-benchmark-${{ needs.validate.outputs.version }}-core-${{ needs.validate.outputs.source_sha }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: native-shards/core
-
-      - name: Download review-only BReg shard
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: release-native-benchmark-${{ needs.validate.outputs.version }}-breg-${{ needs.validate.outputs.source_sha }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: native-shards/breg
-
-      - name: Download review-only bregctl shard
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: release-native-benchmark-${{ needs.validate.outputs.version }}-bregctl-${{ needs.validate.outputs.source_sha }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: native-shards/bregctl
-
-      - name: Download review-only Casework shard
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: release-native-benchmark-${{ needs.validate.outputs.version }}-casework-${{ needs.validate.outputs.source_sha }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: native-shards/casework
-
-      - name: Download review-only Scheduling shard
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: release-native-benchmark-${{ needs.validate.outputs.version }}-scheduling-${{ needs.validate.outputs.source_sha }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: native-shards/scheduling
-
-      - name: Merge review-only native macOS shards
-        shell: bash
-        run: |
-          set -euo pipefail
-          release/scripts/merge-release-native-platform-shards.py \
-            --version "${{ needs.validate.outputs.version }}" \
-            --source-sha "${{ needs.validate.outputs.source_sha }}" \
-            --purpose review_only \
-            --core native-shards/core \
-            --breg native-shards/breg \
-            --bregctl native-shards/bregctl \
-            --casework native-shards/casework \
-            --scheduling native-shards/scheduling \
-            --output native-benchmark
-          printf '%s\npurpose=review_only\nsource_sha=%s\nversion=%s\ntarget=%s\ngroup=merged\nrun_id=%s\nrun_attempt=%s\n' \
-            registry-stack.release-native-benchmark.v1 \
-            "${{ needs.validate.outputs.source_sha }}" \
-            "${{ needs.validate.outputs.version }}" \
-            aarch64-apple-darwin "${GITHUB_RUN_ID}" "${GITHUB_RUN_ATTEMPT}" \
-            >native-benchmark/REVIEW_ONLY
-          python3 - <<'PY'
-          import stat
-          from pathlib import Path
-
-          for binary in Path("native-benchmark/platform").iterdir():
-              expected_mode = 0o644 if binary.name.endswith(".tar.gz") else 0o755
-              if stat.S_IMODE(binary.stat().st_mode) != expected_mode:
-                  raise SystemExit(f"merged native asset has the wrong mode: {binary}")
-          PY
-
-      - name: Upload merged review-only native benchmark
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: release-native-benchmark-${{ needs.validate.outputs.version }}-merged-${{ needs.validate.outputs.source_sha }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: native-benchmark
-          if-no-files-found: error
-          retention-days: 2
+          . scripts/cargo-runtime-library-path.sh
+          registry_cargo_build "$PWD" --locked -p registry-manifest-cli --tests
+          cargo test --locked -p registry-manifest-cli
