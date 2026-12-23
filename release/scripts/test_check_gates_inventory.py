@@ -1618,6 +1618,14 @@ class GateInventoryTest(unittest.TestCase):
             with self.subTest(gate=gate):
                 self.assertIn(gate, self.module.missing_gates(self.workflow.replace(command, "true\n")))
 
+    def test_missing_shared_process_host_gates_are_reported(self) -> None:
+        for command, gate in (
+            ("REFERENCE_COMPACT_IMAGE=", "Shared process journey"),
+            ("REFERENCE_COMPACT_ROLLBACK=1", "Shared process journey"),
+        ):
+            with self.subTest(command=command):
+                self.assertIn(gate, self.module.missing_gates(self.workflow.replace(command, "")))
+
     def test_missing_pull_request_concurrency_group_is_reported(self) -> None:
         text = self.workflow.replace(
             "format('pr-{0}', github.event.pull_request.number)",

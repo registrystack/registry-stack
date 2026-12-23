@@ -2147,11 +2147,12 @@ def classify(
             "registry-session", "registry-breg", "registry-bregctl",
             "registry-casework", "registry-caseworkctl",
             "registry-coordinator", "registry-messaging", "registry-messagingctl",
-            "registry-service-runtime",
+            "registry-service-runtime", "registry-compact",
         }))
         or any(matches(
             path,
             "release/docker/Dockerfile.registry-service-runtime",
+            "release/docker/Dockerfile.registry-compact",
             "release/scripts/install-runtime-packages.sh",
             "deploy/examples/business-registration/**",
             "products/coordinator/examples/reviewed-notice/**",
