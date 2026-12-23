@@ -120,11 +120,12 @@
   that finds more refuses with `apply.open-work.blocked` and changes nothing.
   In the reports, `openProposals` gives `continues` instead of `carried`, and
   adds `oldestBlockedAt`, `additionalFormsChanged` and `mayBeBlocked`, the
-  Proposals on Records a migration of the package can move. `openImportRuns` is
-  new.
+  Proposals on Records a migration of the package can move. The count to accept
+  includes those, so it is an upper bound. `openImportRuns` is new.
   A plan that blocks an import run no longer applies unattended
-  (`breg.unattended.open-import-runs-affected`). `target-changed` is never part
-  of the count. `rstack dev start` accepts the blocks of your development data
+  (`breg.unattended.open-import-runs-affected`). An edit of the target Record
+  since Submit is never part of the count. The audit entry of the activation
+  records the accepted count and what was blocked. `rstack dev start` accepts the blocks of your development data
   and prints how many and why.
 - When no access profile can start an Action, a blocked Proposal on it no longer
   names Rebase. Its recovery is `cancel`, or `revise` where Revise still lifts

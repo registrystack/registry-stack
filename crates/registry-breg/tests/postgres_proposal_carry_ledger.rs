@@ -2889,6 +2889,7 @@ async fn apply_refuses_to_block_more_open_work_than_the_operator_accepted() {
                 "statement-resubmit".to_owned(),
                 blocked,
             )]),
+            proposals_that_may_be_blocked: 0,
             import_runs: 0,
         }))
     };
@@ -3193,28 +3194,38 @@ async fn plan_and_apply_refuse_a_reviewed_rewrite_of_a_carried_target_without_re
     fixture.finish().await;
 }
 
-/// The same rewrite with a candidate that keeps a recovery grant activates:
-/// the migration moves the target and activation blocks the submission
-/// `target-changed`. `plan` reads no record and runs no migration, so it
-/// still counts that submission as carried.
+/// The same rewrite with a candidate that keeps a recovery grant activates
+/// once the operator accepted it: the migration moves the target and
+/// activation blocks the submission `target-changed`. `plan` runs no
+/// migration, so it answers that the submission may be blocked.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_reviewed_rewrite_of_a_carried_target_blocks_it_when_recovery_remains() {
     let source = registry_source(false);
+    rewrite_blocks_once_accepted(&source, &changed_action(&source, "correct-name"), 1).await;
+}
+
+/// The rewrite moves the target of a submission on an Action the package
+/// leaves unchanged as well, so it asks for that one too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_reviewed_rewrite_blocks_a_submission_on_an_unchanged_action_once_accepted() {
+    let source = registry_source(false);
+    rewrite_blocks_once_accepted(&source, &source, 0).await;
+}
+
+/// Submit under `source`, then apply `candidate` with a migration that
+/// rewrites the submission's target. `continues` is what the plan counts as
+/// carried to another revision.
+async fn rewrite_blocks_once_accepted(source: &Value, candidate: &Value, continues: u64) {
+    use registry_breg::migration::{MigrationError, ACTIVATION_AUDIT_SCHEMA};
     let (fixture, published) = proposal_activation::start_over_published_package(
-        &source,
+        source,
         claims(),
         |mutations| mutations,
         None,
     )
     .await;
     let (record, carried) = submitted(&fixture.http, "correct-name", "carried").await;
-    let candidate = rewriting(
-        &fixture,
-        &changed_action(&source, "correct-name"),
-        "target",
-        "note",
-        "remark",
-    );
+    let candidate = rewriting(&fixture, candidate, "target", "note", "remark");
     let archive = published.predecessor();
     let (package, _published) = proposal_activation::publish_successor(
         &fixture,
@@ -3242,18 +3253,55 @@ async fn a_reviewed_rewrite_of_a_carried_target_blocks_it_when_recovery_remains(
                 )
             })
             .collect::<Vec<_>>(),
-        [("correct-name", 1, 0, 1)]
+        [("correct-name", continues, 0, 1)]
     );
-    registry_breg::migration::apply_verified_package(apply_request(&fixture, &package, &archive))
-        .await
-        .expect("no operator is asked to accept what may be blocked");
-    assert_eq!(record_revision(&fixture, &record).await, revision + 1);
     assert_eq!(
-        block(&fixture, carried.id()).await,
-        (
-            Some("package-changed".to_owned()),
-            Some("target-changed".to_owned())
-        )
+        registry_breg::open_work_report::blocked_open_work(
+            &plan.open_proposals,
+            &plan.open_import_runs
+        ),
+        1,
+        "the count the operator accepts includes what may be blocked"
+    );
+    let before = activation_footprint(&fixture).await;
+    let refused = registry_breg::migration::apply_verified_package(apply_request(
+        &fixture, &package, &archive,
+    ))
+    .await;
+    let Err(MigrationError::OpenWorkBlocked(refused)) = refused else {
+        panic!("the migration moved a target unasked: {refused:?}");
+    };
+    assert_eq!(refused.blocked(), 1);
+    assert_eq!(activation_footprint(&fixture).await, before);
+    assert_eq!(record_revision(&fixture, &record).await, revision);
+    assert_eq!(block(&fixture, carried.id()).await, (None, None));
+
+    let active = registry_breg::migration::apply_verified_package(
+        apply_request(&fixture, &package, &archive).with_accepted_blocks(1),
+    )
+    .await
+    .expect("the accepted count applies");
+    assert_eq!(record_revision(&fixture, &record).await, revision + 1);
+    assert_blocked(&fixture, carried.id(), "target-changed").await;
+    let activation = fixture
+        .database
+        .activation_audit_entries()
+        .into_iter()
+        .filter(|entry| {
+            entry["schema"] == ACTIVATION_AUDIT_SCHEMA
+                && entry["record"]["activationId"] == active.activation_id.as_str()
+        })
+        .collect::<Vec<_>>();
+    let [request, response] = activation.as_slice() else {
+        panic!("one request and one response: {activation:?}");
+    };
+    assert_eq!(request["record"]["acceptedBlocks"], 1);
+    assert_eq!(request["record"].get("blockedOpenWork"), None);
+    assert_eq!(response["record"]["outcome"], "applied");
+    assert_eq!(response["record"]["acceptedBlocks"], 1);
+    assert_eq!(
+        response["record"]["blockedOpenWork"],
+        json!({"proposals": {"target-changed": 1}, "importRuns": 0})
     );
     fixture.finish().await;
 }

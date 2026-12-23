@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use registry_platform_audit::AuditEntry;
@@ -2109,7 +2109,7 @@ impl DedicatedApplyConnection {
         target: &ExpectedRegistryIdentity,
         transition: MaintenanceTransition<'_>,
         retired_runtime_role: Option<&SqlIdentifier>,
-    ) -> Result<Vec<AuditEntry>> {
+    ) -> Result<SettledOpenWork> {
         ensure_verified_package_session(self.locked, self.verified_migration_role)?;
         target.validate()?;
         transition.ledger.validate()?;
@@ -2131,7 +2131,7 @@ impl DedicatedApplyConnection {
         if let Some(retired) = retired_runtime_role {
             retire_runtime_role_in(&transaction, retired, transition.migration_role).await?;
         }
-        let import_work =
+        let mut settled =
             activate_verified_package_in(&transaction, registry, current, None, target, transition)
                 .await?;
         super::timer::reconcile_record_timer_bindings(
@@ -2140,18 +2140,19 @@ impl DedicatedApplyConnection {
             &target.activation_id,
         )
         .await?;
-        finish_proposal_activation_in(
+        settled.blocked_proposals = finish_proposal_activation_in(
             &transaction,
             registry,
             predecessor,
             &crate::proposal_retention::OpenWorkStatements::new(),
+            &BTreeSet::new(),
             events,
             current,
             target,
         )
         .await?;
         transaction.commit().await?;
-        Ok(import_work)
+        Ok(settled)
     }
 
     /// Bootstraps only durable state and ledger structures, then records the
@@ -2420,27 +2421,27 @@ impl DedicatedApplyConnection {
 
     /// Atomically records the immutable applied-ledger outcome and makes the
     /// exact package digest and its activation ready after catalog verification
-    /// and retention of the exact history descriptor. Answers the audit entry
-    /// of every import authority the activation superseded and every import
-    /// run it blocked, which the caller appends once the activation has
-    /// committed.
+    /// and retention of the exact history descriptor. Answers what it did to
+    /// the open work. `rewritten` names the Record types the reviewed
+    /// migration rewrote.
     #[allow(clippy::too_many_arguments)] // Proposal carry needs the verified predecessor beside the ledger inputs.
     pub(crate) async fn activate_verified_package(
         &mut self,
         registry: &CompiledRegistry,
         predecessor: Option<&crate::package::CompiledRegistryMigrationBaseline>,
         statements: &crate::proposal_retention::OpenWorkStatements,
+        rewritten: &BTreeSet<String>,
         events: crate::proposal_events::ActivationEventCapture<'_>,
         current: Option<&ExpectedRegistryIdentity>,
         predecessor_history_descriptor: Option<&HistorySchemaDescriptor>,
         target: &ExpectedRegistryIdentity,
         transition: MaintenanceTransition<'_>,
-    ) -> Result<Vec<AuditEntry>> {
+    ) -> Result<SettledOpenWork> {
         ensure_verified_package_session(self.locked, self.verified_migration_role)?;
         target.validate()?;
         transition.ledger.validate()?;
         let transaction = self.client.transaction().await?;
-        let import_work = activate_verified_package_in(
+        let mut settled = activate_verified_package_in(
             &transaction,
             registry,
             current,
@@ -2455,18 +2456,19 @@ impl DedicatedApplyConnection {
             &target.activation_id,
         )
         .await?;
-        finish_proposal_activation_in(
+        settled.blocked_proposals = finish_proposal_activation_in(
             &transaction,
             registry,
             predecessor,
             statements,
+            rewritten,
             events,
             current,
             target,
         )
         .await?;
         transaction.commit().await?;
-        Ok(import_work)
+        Ok(settled)
     }
 
     /// Activates the target only after exact package-catalog verification in
@@ -2982,15 +2984,17 @@ async fn reviewed_migration_progress_in(
 /// The activation transaction's work: closed catalog verification, the
 /// applied ledger outcome, and the registry state transition. Answers the
 /// audit entry of every import authority and import run it ended.
+#[allow(clippy::too_many_arguments)] // What the reviewed migration states and rewrites come beside both activations.
 async fn finish_proposal_activation_in(
     transaction: &tokio_postgres::Transaction<'_>,
     registry: &CompiledRegistry,
     predecessor: Option<&crate::package::CompiledRegistryMigrationBaseline>,
     statements: &crate::proposal_retention::OpenWorkStatements,
+    rewritten: &BTreeSet<String>,
     events: crate::proposal_events::ActivationEventCapture<'_>,
     current: Option<&ExpectedRegistryIdentity>,
     target: &ExpectedRegistryIdentity,
-) -> Result<()> {
+) -> Result<BTreeMap<String, u64>> {
     // Activating the active package again, as a role change does, changes no
     // Action: the database names the package, so it is its own verified
     // predecessor.
@@ -3011,11 +3015,11 @@ async fn finish_proposal_activation_in(
         target,
         same_package.as_ref().or(predecessor),
         statements,
+        rewritten,
         events,
     )
     .await
-    .map_err(|_| PostgresKernelError::RegistryUnavailable)?;
-    Ok(())
+    .map_err(|_| PostgresKernelError::RegistryUnavailable)
 }
 
 async fn activate_verified_package_in(
@@ -3025,7 +3029,7 @@ async fn activate_verified_package_in(
     predecessor_history_descriptor: Option<&HistorySchemaDescriptor>,
     target: &ExpectedRegistryIdentity,
     transition: MaintenanceTransition<'_>,
-) -> Result<Vec<AuditEntry>> {
+) -> Result<SettledOpenWork> {
     let MaintenanceTransition {
         ledger,
         expected_catalog,
@@ -3125,15 +3129,24 @@ async fn activate_verified_package_in(
     settle_import_work_in(transaction, registry, target).await
 }
 
+/// What an activation did to the open work.
+pub(crate) struct SettledOpenWork {
+    /// The entry of every import authority it superseded and every import run
+    /// it blocked. The caller appends them once the activation has committed.
+    pub(crate) import_entries: Vec<AuditEntry>,
+    /// The Proposals it newly blocked, by detail code.
+    pub(crate) blocked_proposals: BTreeMap<String, u64>,
+    pub(crate) blocked_import_runs: usize,
+}
+
 /// Ends the import work the activated registry changed a rule of, in the
-/// transaction that makes it active, and answers the audit entries the caller
-/// appends once that transaction commits. Import work it leaves unchanged
+/// transaction that makes it active. Import work it leaves unchanged
 /// continues.
 async fn settle_import_work_in(
     transaction: &tokio_postgres::Transaction<'_>,
     registry: &CompiledRegistry,
     target: &ExpectedRegistryIdentity,
-) -> Result<Vec<AuditEntry>> {
+) -> Result<SettledOpenWork> {
     let mut superseded = Vec::new();
     crate::import_authority::supersede_changed(
         transaction,
@@ -3145,12 +3158,17 @@ async fn settle_import_work_in(
     .map_err(|_| PostgresKernelError::RegistryUnavailable)?;
     let mut entries = crate::import_authority::transition_entries(superseded)
         .map_err(|_| PostgresKernelError::RegistryUnavailable)?;
-    entries.extend(
+    let blocked_runs =
         crate::ingestion_store::block_changed_runs(transaction, registry, &target.package_digest)
             .await
-            .map_err(|_| PostgresKernelError::RegistryUnavailable)?,
-    );
-    Ok(entries)
+            .map_err(|_| PostgresKernelError::RegistryUnavailable)?;
+    let blocked_import_runs = blocked_runs.len();
+    entries.extend(blocked_runs);
+    Ok(SettledOpenWork {
+        import_entries: entries,
+        blocked_proposals: BTreeMap::new(),
+        blocked_import_runs,
+    })
 }
 
 /// Runs the import step of an activation for a test that moves the active
@@ -3163,9 +3181,9 @@ pub async fn settle_import_work_for_test(
     target: &ExpectedRegistryIdentity,
 ) -> Result<Vec<AuditEntry>> {
     let transaction = client.transaction().await?;
-    let entries = settle_import_work_in(&transaction, registry, target).await?;
+    let settled = settle_import_work_in(&transaction, registry, target).await?;
     transaction.commit().await?;
-    Ok(entries)
+    Ok(settled.import_entries)
 }
 
 /// Installs the mutation schema and the compiled runtime grants inside the
