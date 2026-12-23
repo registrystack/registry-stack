@@ -514,7 +514,7 @@ class DependentTests(unittest.TestCase):
         self.assertEqual(
             MODULE.ALLOWED_DEPENDENTS,
             {
-                "registry-compact": shared,
+                "registry-compact": shared | {"registry-adapter"},
                 "registry-service-runtime": shared,
                 "registry-cli-docs": shared | {
                     "registry-adapter", "registry-adapter-connectors",
