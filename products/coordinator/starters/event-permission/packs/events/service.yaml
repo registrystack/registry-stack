@@ -56,9 +56,9 @@ starts:
     subject:
       source: events
       type: event-application
-      id: application
-      version: version
-      reference: application
+      idField: application
+      versionField: version
+      referenceField: application
 operations:
   request-decision:
     uses: casework.submit-review-request/v1

@@ -475,14 +475,15 @@ fn a_service_must_describe_the_whole_record_it_supplies() {
 // can keep the draft but not rehearse or share it.
 #[test]
 fn a_read_names_the_very_record_and_revision_it_returned() {
-    let subject = json!({"source":"permits","type":"permit-application","reference":"location"});
+    let subject =
+        json!({"source":"permits","type":"permit-application","referenceField":"location"});
     for (member, field, accepted) in [
-        ("id", None, true),
-        ("id", Some("application"), true),
-        ("version", Some("version"), true),
-        ("id", Some("location"), false),
-        ("version", Some("activity"), false),
-        ("reference", Some("caretaker"), false),
+        ("idField", None, true),
+        ("idField", Some("application"), true),
+        ("versionField", Some("version"), true),
+        ("idField", Some("location"), false),
+        ("versionField", Some("activity"), false),
+        ("referenceField", Some("caretaker"), false),
     ] {
         let temp = registered();
         vary(temp.path(), |service| {

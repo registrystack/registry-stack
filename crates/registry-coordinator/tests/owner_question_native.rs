@@ -480,7 +480,7 @@ fn read_the_guardian(service: &mut Value) {
             "facts":{"record":"/data/recordId","revision":"/data/revisionId",
                 "name":"/data/domainData/name"},
             "produces":"guardian",
-            "subject":{"source":"events","type":"person","reference":"name"}}});
+            "subject":{"source":"events","type":"person","referenceField":"name"}}});
 }
 
 /// A register that holds the guardian.

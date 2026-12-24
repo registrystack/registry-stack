@@ -14,9 +14,9 @@ use serde_json::Value;
 /// The record that the supplied information is about, for questions that an
 /// owner writes. Each field is a required text field of the produced type.
 #[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub(super) struct Identity {
+pub(super) struct RecordSubject {
     /// Source of the record, as registered with the review service.
     pub source: LocalId,
     /// Type of the record in that source.
@@ -24,13 +24,13 @@ pub(super) struct Identity {
     pub kind: LocalId,
     /// Field with the identifier of the record. A record read has its own.
     #[serde(default)]
-    pub id: Option<FieldName>,
+    pub id_field: Option<FieldName>,
     /// Field with the version of the record. A record read has its own.
     #[serde(default)]
-    pub version: Option<FieldName>,
+    pub version_field: Option<FieldName>,
     /// Field that staff know the work by. Without it, the identifier.
     #[serde(default)]
-    pub reference: Option<FieldName>,
+    pub reference_field: Option<FieldName>,
 }
 
 /// The fields of one produced type that name a record and its version.
@@ -50,14 +50,14 @@ impl Record<'_> {
     }
 }
 
-impl Identity {
+impl RecordSubject {
     fn record<'a>(&'a self, id: &'a str, version: &'a str) -> Record<'a> {
         Record {
             source: &self.source,
             kind: &self.kind,
             id,
             version,
-            reference: self.reference.as_ref().map_or(id, |field| &field.0),
+            reference: self.reference_field.as_ref().map_or(id, |field| &field.0),
         }
     }
 
@@ -68,9 +68,9 @@ impl Identity {
                 .suggest(action)
         };
         for (member, field) in [
-            ("id", &self.id),
-            ("version", &self.version),
-            ("reference", &self.reference),
+            ("idField", &self.id_field),
+            ("versionField", &self.version_field),
+            ("referenceField", &self.reference_field),
         ] {
             let Some(field) = field else { continue };
             let required = role["required"]
@@ -106,7 +106,10 @@ impl Start {
     /// The record this start is about, once `check_identity` has passed.
     pub(super) fn identity(&self) -> Option<Record<'_>> {
         let subject = self.subject.as_ref()?;
-        Some(subject.record(&subject.id.as_ref()?.0, &subject.version.as_ref()?.0))
+        Some(subject.record(
+            &subject.id_field.as_ref()?.0,
+            &subject.version_field.as_ref()?.0,
+        ))
     }
 }
 
@@ -124,7 +127,10 @@ impl CoordinatorService {
         let Some(subject) = &start.subject else {
             return Ok(());
         };
-        for (member, field) in [("id", &subject.id), ("version", &subject.version)] {
+        for (member, field) in [
+            ("idField", &subject.id_field),
+            ("versionField", &subject.version_field),
+        ] {
             if field.is_none() {
                 return Err(CoordinatorError::new(
                     "pack.contract",
@@ -144,8 +150,8 @@ impl CoordinatorService {
             return Ok(());
         };
         for (member, field, own) in [
-            ("id", &subject.id, RECORD_ID),
-            ("version", &subject.version, REVISION),
+            ("idField", &subject.id_field, RECORD_ID),
+            ("versionField", &subject.version_field, REVISION),
         ] {
             if field
                 .as_ref()

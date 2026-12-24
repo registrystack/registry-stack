@@ -1197,11 +1197,11 @@ workLists:
 - To pass on what another office said, use `resultOf` in place of `from`, for example `resultOf: {office: public-places, part: reason}`. `part: answer` is the chosen answer in the owner's words. `part: reason` is the public reason. A private reason never leaves its office. The next office sees the answer without its question, so choose a `label` that fits any question to the first office.
 
 The office answers about one version of one record, so the service must name that record.
-In `service.yaml`, set `subject` on the start, with `source`, `type` and the fields that hold `id` and `version`.
-A BReg record read supplies the last two itself. Add `reference` for the field that staff know the work by.
+In `service.yaml`, set `subject` on the start, with `source`, `type`, `idField` and `versionField`. The last two name the fields that hold the identifier and the version.
+A BReg record read supplies the last two itself. Add `referenceField` for the field that staff know the work by.
 If the start names a record, such as the application, the question is about that one.
 A later read replaces it only when it reads that same record again, for example a newer version of the application.
-For that, the read has the same `source` and `type`, and its `idFrom` is the `id` field of the start's `subject`, directly or through an earlier read of the same record. If it reads another record, such as the guardian of the applicant, the question stays about the record of the start.
+For that, the read has the same `source` and `type`, and its `idFrom` is the `idField` of the start's `subject`, directly or through an earlier read of the same record. If it reads another record, such as the guardian of the applicant, the question stays about the record of the start.
 If only a read names a record, such as the place, the question is about the one read last. Every case about this version of this record gets the same answer.
 The report says so in `sharedAnswer`. To get an answer for each case, set `subject` on the start and name the record that belongs to this case alone, such as the application.
 If the start names a record that several cases share, such as the place, they share its answers too, and the report doesn't say so.

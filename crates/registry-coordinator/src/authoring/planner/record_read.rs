@@ -89,7 +89,7 @@ pub(super) struct RecordRead {
     /// What the review service calls this record, for questions that an owner
     /// writes. The identifier and the version are those of the read.
     #[serde(default)]
-    pub subject: Option<super::identity::Identity>,
+    pub subject: Option<super::identity::RecordSubject>,
 }
 
 fn refused(message: &'static str, action: &'static str, field: &str) -> CoordinatorError {
