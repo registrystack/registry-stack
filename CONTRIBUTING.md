@@ -101,9 +101,11 @@ Every ignored test needs a run. `.github/scripts/check_test_runs.py` reads the
 tests from the source and the commands from CI, and refuses an ignored test that
 no command runs. Add the command, or add the test to
 `.github/scripts/manual_tests.toml` with the reason. A test that a product
-contract or a documentation page cites as evidence must run in CI, so it cannot
-be on that list. The check reads commands, not results, so keep the guard that
-expects the exact number of passing tests beside a filtered command.
+contract or a documentation page cites as evidence must run in CI. The check
+refuses one that is on that list. It does not prove that a job enables the
+features a cited test needs, so check that yourself when you cite one. The
+check reads commands, not results, so keep the guard that expects the exact
+number of passing tests beside a filtered command.
 
 Two jobs share a suite only when each runs tests the other cannot. The
 Coordinator PostgreSQL job runs the database tests of the library and the

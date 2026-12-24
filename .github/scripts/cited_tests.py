@@ -73,6 +73,11 @@ def runner_violations(root: Path, citations: Iterable[Mapping]) -> list[str]:
                 crate = owning_crate(root, source)
                 if crate not in crates:
                     crates[crate] = read_crate(root, crate)
+                # Cargo refuses a feature the crate does not define.
+                defined = {feature for test in crates[crate] for feature in test.features}
+                if undefined := sorted(set(features) - defined):
+                    failures.append(f"{path}: {name} cites {', '.join(undefined)}, which is no feature of its crate")
+                    continue
                 file = source.relative_to(root).as_posix()
                 # Several targets may load the file, and each runs it alone.
                 matches = Counter(
