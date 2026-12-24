@@ -754,6 +754,30 @@ driver_processes() {
 	journey_cell_end
 }
 
+# Stop watchdogs that have only just been started. The first loop goes through
+# journey__terminate on a process that is gone, where the stop reaches a shell
+# still starting up. The second waits a little longer each round, so the stop
+# also reaches the moment the watchdog starts its sleep.
+driver_watchdogs() {
+	local round delay watchdog living
+	driver_binaries
+	for ((round = 0; round < 200; round++)); do
+		: &
+		journey__terminate "$!" "$WATCHDOG_SECONDS"
+	done
+	sleep 60 &
+	living=$!
+	for ((round = 0; round < 600; round++)); do
+		journey__watchdog "$living" "$WATCHDOG_SECONDS" 1 "$JOURNEY_OUT/watchdog.marker" </dev/null >/dev/null 2>&1 &
+		watchdog=$!
+		for ((delay = round % 300; delay > 0; delay--)); do :; done
+		journey__end_watchdog "$watchdog"
+	done
+	journey__terminate "$living" 5
+	report watchdogs stopped
+	driver_cell alpha
+}
+
 driver_files() {
 	local dir
 	journey_cell_begin alpha
@@ -874,6 +898,14 @@ driver_main() {
 		journey_step prepare -- "$alpha" sleep 30
 		report after-step reached
 		;;
+	interrupt-pipeline)
+		journey_secret_new db-password
+		# The signal comes while bash still starts the pipeline, so the
+		# journey ends with a failed command it has not waited for.
+		while :; do
+			kill -TERM "$$" | false | false | false | false | false || :
+		done
+		;;
 	secrets) driver_secrets ;;
 	secret-short) journey_secret_new short 8 ;;
 	register-short)
@@ -895,6 +927,7 @@ driver_main() {
 		journey_step prepare --timeout 1 -- "$alpha" "${TIMEOUT_MODE:-sleep}" 30
 		;;
 	processes) driver_processes ;;
+	watchdogs) driver_watchdogs ;;
 	files) driver_files ;;
 	replay) driver_replay ;;
 	*) journey_harness_failure "the test asked for an unknown scenario ${SCENARIO:-}" ;;
@@ -1105,6 +1138,17 @@ process_gone() {
 	local tries=0
 	[[ "${1:-}" =~ ^[0-9]+$ ]] || return 1
 	while kill -0 "$1" 2>/dev/null; do
+		tries=$((tries + 1))
+		((tries <= 60)) || return 1
+		sleep 0.05
+	done
+}
+
+# no_command COMMAND: no process runs exactly this command line, or the last
+# one ends within three seconds.
+no_command() {
+	local tries=0
+	while [[ "$nl$(ps -eo args=)$nl" == *"$nl$1$nl"* ]]; do
 		tries=$((tries + 1))
 		((tries <= 60)) || return 1
 		sleep 0.05
@@ -1738,7 +1782,7 @@ case_keep_and_take_over() {
 }
 
 case_interrupts() {
-	local signal want name
+	local signal want name attempt
 	local -a alpha_args=(--product alpha --bin-dir "$work/bins/debug")
 	for signal in TERM INT; do
 		case "$signal" in
@@ -1760,6 +1804,13 @@ case_interrupts() {
 		check "the secrets folder is deleted" no_file "$out/secrets"
 		check "the journey went no further" lacks after-step "$report"
 		check_equal "run.json records the signal's exit status" "$want" "$(json '.exitStatus' "$out/run.json")"
+	done
+
+	begin_case interrupt-in-a-pipeline
+	for attempt in 1 2 3; do
+		drive 143 SCENARIO=interrupt-pipeline -- "${alpha_args[@]}"
+		check "the secrets folder is deleted, attempt $attempt" no_file "$out/secrets"
+		check_equal "run.json records the exit status, attempt $attempt" 143 "$(json '.exitStatus' "$out/run.json")"
 	done
 
 	begin_case script-error
@@ -1972,6 +2023,14 @@ case_steps_and_processes() {
 		check "its process is stopped" process_gone "$(contents "$state/alpha.pid")"
 		check "its output so far is saved" test -f "$out/alpha/prepare.stdout"
 	done
+
+	# The fraction tells this run's sleeps from all others on the machine.
+	begin_case watchdog-stopped-at-once
+	drive 0 SCENARIO=watchdogs WATCHDOG_SECONDS="30.$$" -- "${alpha_args[@]}"
+	check_equal "the journey goes on to its end" stopped "$(value watchdogs)"
+	check "no watchdog runs the journey's cleanup" lacks failure "$last_err"
+	check_equal "run.json records no harness failure" null "$(json '.harnessFailure' "$out/run.json")"
+	check "no watchdog leaves its sleep behind" no_command "sleep 30.$$"
 
 	begin_case processes
 	drive 0 SCENARIO=processes -- "${alpha_args[@]}"
