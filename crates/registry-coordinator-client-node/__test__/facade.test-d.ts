@@ -88,6 +88,7 @@ const past: Promise<CoordinatorOutcome<RunHistory>> = client.history(
 )
 // @ts-expect-error a page has a size
 client.history('token', '00000000-0000-4000-8000-000000000001')
+void [past]
 declare const inspection: RunInspection
 const handover: FollowUpStatus | undefined = inspection.followUp
 const resolution: WorkResolution | undefined = handover?.resolution
