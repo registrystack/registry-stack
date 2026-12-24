@@ -568,6 +568,7 @@ Skip this step if you don't run Coordinator. Otherwise do it before you stop v0.
    Replace each contract that differs and package the workflow again.
    The Action's `revision` changes in v0.61.0 if one of its inputs has a `pattern`, or if you rewrote a condition of the Action or of a constraint on a Record type it uses.
    `coordinatorctl plan` and `apply` don't compare the contract with BReg. With an old one they succeed, and every call to that Action then stops with `action-contract-changed`.
+   From v0.62.0, [`coordinatorctl check-actions`](../../coordinator/#check-a-register-change) compares them and counts the open runs that could still reach the Action.
    If a workflow polls with `bounded-poll`, set `intervalSeconds` to at least 30 and place each wait directly after the read it repeats. v0.61.0 refuses to package any other layout.
    In its fixtures, move the first successful answer of that read from `replies` to [the first response of the wait](../../../reference/coordinator-configuration/#bounded-poll-fixtures). Give each review receipt in a fixture a nonzero `requestId`.
    `coordinatorctl check` can warn with `coordinator.follow-up.stopped-unowned`. Set `workflow.deadlineFollowUp` to the [office that owns stopped runs](../../../reference/coordinator-configuration/#work-lists-and-reminders). The warning stops a pipeline that uses `--deny-warnings`.

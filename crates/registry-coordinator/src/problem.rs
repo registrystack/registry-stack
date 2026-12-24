@@ -613,6 +613,12 @@ mod tests {
     const UNSERVED: &[&str] = &[
         "platform.activation.posture-mismatch",
         "access.configuration",
+        "action-active-package",
+        "action-active-packages-not-compared",
+        "action-contracts-differ",
+        "action-contracts-file",
+        "action-contracts-not-compared",
+        "action-runs-not-counted",
         "adapter.configuration",
         "coordinator.access.configuration",
         "coordinator.casework.project",

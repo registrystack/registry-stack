@@ -197,6 +197,22 @@ fn pinned_breg_mutation(request: &CallRequest) -> bool {
 }
 
 impl HttpAdapters {
+    /// The current metadata of a BReg connection and the profile that sees it.
+    pub(crate) async fn breg_contracts(
+        &self,
+        connection: &str,
+    ) -> std::result::Result<(registry_breg_client::BRegMetadata, String), CallOutcome> {
+        match self.connections.get(connection) {
+            Some(Connection::Breg {
+                client, profile, ..
+            }) => Ok((
+                crate::breg_action::metadata(client, profile).await?,
+                profile.clone(),
+            )),
+            _ => Err(refused("operation-unbound")),
+        }
+    }
+
     pub fn load(path: &Path) -> Result<Self> {
         Self::new(&RuntimeConfig::load(path)?)
     }

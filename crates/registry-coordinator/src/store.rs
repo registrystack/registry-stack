@@ -41,6 +41,7 @@ use std::{
 use tokio_postgres::{NoTls, Row, Transaction};
 use uuid::Uuid;
 
+mod action_runs;
 mod check_now;
 mod confirmation;
 mod continuity;

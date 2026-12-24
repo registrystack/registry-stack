@@ -15748,6 +15748,77 @@
           "subcommands": []
         },
         {
+          "name": "check-actions",
+          "invocation": "coordinatorctl check-actions",
+          "about": "Compare the Action contracts of open runs and active workflows with the ones that the Base Registry Engine (BReg) offers now, and count the runs that could still reach each Action. Changes nothing",
+          "long_about": null,
+          "usage": "coordinatorctl check-actions [OPTIONS]",
+          "arguments": [],
+          "options": [
+            {
+              "display": "--action-contracts <CONNECTION=FILE>",
+              "description": "Compare a connection with the action-contracts.json of a new BReg project instead of the running BReg; repeat for each connection",
+              "always_required": false,
+              "repeatable": true,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--active-package <DIR>",
+              "description": "Also compare this active package directory, for a workflow whose package in the runtime file is not the active one; repeat for each workflow",
+              "always_required": false,
+              "repeatable": true,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--format <FORMAT>",
+              "description": "Output format for local reports and authenticated API responses: readable text, or one JSON report",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [
+                "human"
+              ],
+              "possible_values": [
+                "human",
+                "json"
+              ],
+              "environment": null
+            },
+            {
+              "display": "--runtime-config <FILE>",
+              "description": "Runtime configuration file",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--posture <POSTURE>",
+              "description": "Declared posture: development or production. Unset means production.",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "-h, --help",
+              "description": "Print help",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            }
+          ],
+          "constraints": [],
+          "subcommands": []
+        },
+        {
           "name": "deployment-status",
           "invocation": "coordinatorctl deployment-status",
           "about": "Inspect deployed workflow packages and schema using runtime credentials",

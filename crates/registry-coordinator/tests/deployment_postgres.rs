@@ -8300,6 +8300,215 @@ async fn a_start_does_not_hold_a_failed_run_that_was_handed_over() {
     f.stop().await;
 }
 
+/// `check-actions` counts the open runs that could still reach an Action, from
+/// the contract saved in each run, and changes nothing.
+#[tokio::test]
+async fn check_actions_counts_the_runs_that_a_register_change_could_stop() {
+    let mut f = TwoFlowFixture::start().await;
+    // Nothing listens there, so the running register is never reached.
+    f.doc["connections"]["applications"]["baseUrl"] = json!("https://127.0.0.1:9");
+    f.doc["connections"]["applications"]["authorization"]["tokenEndpoint"] =
+        json!("https://127.0.0.1:9/token");
+    let governed = f.pin(&TwoFlowFixture::governed_project(), "actions-governed");
+    let (path, runtime, workflows) = f.runtime("actions.yaml", json!([governed]));
+    let current = TwoFlowFixture::governed_project().join("generated/applications.contract.json");
+    let with_file = |file: &std::path::Path| format!("applications={}", file.display());
+    let check = |file: &std::path::Path, success: bool| {
+        local_cli_args(
+            &path,
+            &["check-actions", "--action-contracts", &with_file(file)],
+            success,
+        )
+    };
+
+    // Before the first activation the packages are compared, with no open run.
+    let empty = check(&current, true);
+    assert_eq!(empty["actions"][0]["comparison"], "equal", "{empty}");
+    assert_eq!(empty["actions"][0]["openRuns"], 0);
+    assert!(empty["workflows"][0].get("activePackageDigest").is_none());
+
+    let migration = deployment::open_ctl(&runtime, true).await.unwrap();
+    deployment::apply(&migration, &runtime, &workflows, &[], None)
+        .await
+        .unwrap();
+    drop(migration);
+
+    // A prepared version 2 fits the next register. Without any run, version 1
+    // is still the one on which the next case starts.
+    let changed = f.root_path.join("changed.json");
+    let mut export: Value = serde_json::from_slice(&fs::read(&current).unwrap()).unwrap();
+    for action in export["actions"].as_array_mut().unwrap() {
+        action["revision"] = json!(format!("sha256:{}", "f".repeat(64)));
+    }
+    fs::write(&changed, export.to_string()).unwrap();
+    let project = f.root_path.join("version-2");
+    fs::create_dir_all(project.join("generated")).unwrap();
+    for file in ["workflow.yaml", "functions.rhai", "procedure.bpmn"] {
+        fs::copy(
+            TwoFlowFixture::governed_project().join(file),
+            project.join(file),
+        )
+        .unwrap();
+    }
+    fs::copy(
+        &changed,
+        project.join("generated/applications.contract.json"),
+    )
+    .unwrap();
+    let second = f.pin(&project, "actions-version-2");
+    let (prepared, _, _) = f.runtime("actions-2.yaml", json!([second]));
+    let active_root = governed["root"].as_str().unwrap();
+    let next = |more: &[&str]| {
+        let option = with_file(&changed);
+        let arguments = [&["check-actions", "--action-contracts", &option][..], more].concat();
+        local_cli_args(&prepared, &arguments, false)
+    };
+    let alone = next(&[]);
+    assert_eq!(
+        alone["diagnostics"][0]["code"],
+        "coordinator.command.action-active-packages-not-compared"
+    );
+    assert_eq!(alone["actions"].as_array().unwrap().len(), 1, "{alone}");
+    let line = &alone["actions"][0];
+    assert_eq!(line["comparison"], "equal", "version 2 itself fits");
+    assert_eq!(
+        (&line["inActivePackage"], &line["inRuntimeFilePackage"]),
+        (&json!(false), &json!(true))
+    );
+    let line = &alone["workflows"][0];
+    assert_eq!(line["activePackageDigest"], governed["expectedDigest"]);
+    assert_eq!(line["runtimeFilePackageDigest"], second["expectedDigest"]);
+    assert_eq!(line["activePackageCompared"], false);
+    let both = next(&["--active-package", active_root]);
+    assert_eq!(
+        both["diagnostics"][0]["code"],
+        "coordinator.command.action-contracts-differ"
+    );
+    let lines = both["actions"].as_array().unwrap();
+    assert_eq!(lines.len(), 2, "{both}");
+    for line in lines {
+        let expected = if line["inActivePackage"] == true {
+            "different"
+        } else {
+            "equal"
+        };
+        assert_eq!(line["comparison"], expected);
+    }
+    let wrong = next(&["--active-package", second["root"].as_str().unwrap()]);
+    assert_eq!(
+        wrong["diagnostics"][0]["code"],
+        "coordinator.command.action-active-package"
+    );
+
+    let (origin, server) = serve_runtime(&runtime, &workflows).await;
+    let http = registry_platform_httputil::reqwest_client();
+    let producer = f.token("producer-b", "owner-b", "coordinator:start");
+    let mut runs = Vec::new();
+    for key in ["before", "standing", "past", "unreadable"] {
+        let input = json!({"applicationId":"00000000-0000-4000-8000-000000000001"});
+        let (status, body) = start_run(&http, &origin, &producer, key, GOVERNED, input).await;
+        assert_eq!(status, 200, "{body}");
+        runs.push(Uuid::parse_str(body["runId"].as_str().unwrap()).unwrap());
+    }
+    server.abort();
+    let _ = server.await;
+    for (run, step) in [(runs[1], "request-information"), (runs[2], "notify")] {
+        f.admin
+            .execute(
+                &format!("UPDATE {}.runs SET step=$2 WHERE run_id=$1", f.namespace),
+                &[&run, &step],
+            )
+            .await
+            .unwrap();
+    }
+    let stored = || async {
+        f.admin
+            .query_one(
+                &format!(
+                    "SELECT jsonb_agg(to_jsonb(r) ORDER BY run_id) FROM {}.runs r",
+                    f.namespace
+                ),
+                &[],
+            )
+            .await
+            .unwrap()
+            .get::<_, Value>(0)
+    };
+    let before = stored().await;
+
+    let equal = check(&current, true);
+    let line = &equal["actions"][0];
+    assert_eq!(line["step"], "request-information", "{equal}");
+    assert_eq!(
+        (&line["openRuns"], &line["openRunsAtStep"]),
+        (&json!(3), &json!(1))
+    );
+    assert_eq!(line["comparedWith"], "file");
+    assert_eq!(line["inActivePackage"], true);
+    assert!(line["oldestAdmittedAt"].is_string());
+
+    let different = check(&changed, false);
+    assert_eq!(
+        different["diagnostics"][0]["code"],
+        "coordinator.command.action-contracts-differ"
+    );
+    assert_eq!(different["actions"][0]["comparison"], "different");
+    assert_eq!(
+        different["actions"][0]["openRuns"], 3,
+        "the counts are still there"
+    );
+
+    let away = local_cli(&path, "check-actions", false);
+    assert_eq!(
+        away["diagnostics"][0]["code"],
+        "coordinator.command.action-contracts-not-compared"
+    );
+    assert_eq!(away["actions"][0]["comparison"], "not-reachable", "{away}");
+    assert_eq!(away["actions"][0]["openRuns"], 3);
+
+    // A run past the Action does not count. One that cannot be read is named.
+    f.replace_snapshot(runs[3], &refused_snapshot::not_run_owned(), &[81; 32])
+        .await;
+    let unread = check(&current, false);
+    assert_eq!(
+        unread["diagnostics"][0]["code"],
+        "coordinator.command.action-runs-not-counted"
+    );
+    assert_eq!(unread["unreadableRuns"], 1);
+    assert_eq!(unread["actions"][0]["openRuns"], 2);
+
+    let unknown = local_cli_args(
+        &path,
+        &["check-actions", "--action-contracts", "notices=x.json"],
+        false,
+    );
+    assert_eq!(
+        unknown["diagnostics"][0]["code"],
+        "coordinator.command.action-contracts-file"
+    );
+    f.replace_snapshot(
+        runs[3],
+        &workflows
+            .get(GOVERNED)
+            .unwrap()
+            .definition
+            .snapshot()
+            .unwrap(),
+        &[81; 32],
+    )
+    .await;
+    let mut after = stored().await;
+    let mut before = before;
+    // The test itself sealed that snapshot again.
+    for rows in [&mut before, &mut after] {
+        for row in rows.as_array_mut().unwrap() {
+            row.as_object_mut().unwrap().remove("snapshot");
+        }
+    }
+    assert_eq!(after, before, "the check changes nothing");
+    f.stop().await;
+}
+
 /// Only a definite definition refusal holds a run. A retained snapshot that
 /// does not open, or a store that is unavailable, fails the check as before
 /// and holds nothing, and a run whose snapshot opens again is not held.
