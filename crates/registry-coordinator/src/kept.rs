@@ -15,7 +15,7 @@ use tokio::sync::Semaphore;
 
 use crate::{
     external_http::ExternalResponse,
-    functions::{measure, ValueLimit},
+    functions::{measure, ValueLimit, MAXIMUM_VALUE_NODES},
 };
 
 pub(crate) const INVALID: &str = "external-invalid-response";
@@ -49,13 +49,16 @@ static ONE_REPLY: Semaphore = Semaphore::const_new(1);
 /// the first one is still in memory.
 async fn alone<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     let permit = ONE_REPLY.acquire().await.ok()?;
-    tokio::task::spawn_blocking(move || {
+    let ended = tokio::task::spawn_blocking(move || {
         let done = job();
         drop(permit);
         done
     })
-    .await
-    .ok()
+    .await;
+    if ended.as_ref().is_err_and(tokio::task::JoinError::is_panic) {
+        tracing::error!("reading a reply failed inside Coordinator, not in the outside service");
+    }
+    ended.ok()
 }
 
 /// The `{status, body}` value of a reply, or the code that says why there is
@@ -82,7 +85,7 @@ pub(crate) async fn reply(
             return Err(INVALID);
         }
         if let Some(declared) = declared {
-            cut(&declared, &mut reply);
+            cut(&declared, &mut reply)?;
         }
         fits(&reply)?;
         Ok(reply)
@@ -101,34 +104,57 @@ pub(crate) fn fits(value: &Value) -> Result<(), &'static str> {
 }
 
 /// Drop everything from `value` that `declared` does not name. All branches of
-/// a union count together. The full schema decides afterwards.
-pub(crate) fn cut(declared: &Value, value: &mut Value) {
-    Cut {
-        root: declared,
-        left_out: None,
-    }
-    .value(&[declared], value, "");
+/// a union count together. The full schema decides afterwards. When more
+/// stays than a value may have, the cut stops and `value` must not go on.
+pub(crate) fn cut(declared: &Value, value: &mut Value) -> Result<(), &'static str> {
+    Cut::run(declared, value, None).map(|_| ())
 }
 
 /// [`cut`] for synthetic data, with the places of what it dropped. A star
 /// stands for each entry of a list.
-pub(crate) fn cut_and_name(declared: &Value, value: &mut Value) -> BTreeSet<String> {
-    let mut cut = Cut {
-        root: declared,
-        left_out: Some(BTreeSet::new()),
-    };
-    cut.value(&[declared], value, "");
-    cut.left_out.unwrap_or_default()
+pub(crate) fn cut_and_name(
+    declared: &Value,
+    value: &mut Value,
+) -> Result<BTreeSet<String>, &'static str> {
+    Cut::run(declared, value, Some(BTreeSet::new())).map(Option::unwrap_or_default)
 }
 
 struct Cut<'a> {
     root: &'a Value,
     left_out: Option<BTreeSet<String>>,
+    /// How many values stay.
+    values: usize,
 }
 
 impl<'a> Cut<'a> {
+    fn run(
+        root: &'a Value,
+        value: &mut Value,
+        left_out: Option<BTreeSet<String>>,
+    ) -> Result<Option<BTreeSet<String>>, &'static str> {
+        let mut cut = Self {
+            root,
+            left_out,
+            values: 0,
+        };
+        cut.value(&cut.branches(&[root]), value, "");
+        if cut.values > MAXIMUM_VALUE_NODES {
+            return Err(TOO_COMPLEX);
+        }
+        Ok(cut.left_out)
+    }
+
+    fn branches(&self, schemas: &[&'a Value]) -> Vec<&'a Value> {
+        same_place(self.root, schemas, &["allOf", "anyOf", "oneOf"])
+    }
+
+    /// `schemas` are all branches that hold for `value`. A list collects them
+    /// once for all its entries, since a reply can have 500,000.
     fn value(&mut self, schemas: &[&'a Value], value: &mut Value, place: &str) {
-        let schemas = same_place(self.root, schemas, &["allOf", "anyOf", "oneOf"]);
+        self.values += 1;
+        if self.values > MAXIMUM_VALUE_NODES {
+            return;
+        }
         match value {
             Value::Object(members) => members.retain(|name, member| {
                 let below = schemas
@@ -142,7 +168,7 @@ impl<'a> Cut<'a> {
                     }
                     return false;
                 }
-                self.value(&below, member, &place);
+                self.value(&self.branches(&below), member, &place);
                 true
             }),
             Value::Array(items) => {
@@ -152,8 +178,10 @@ impl<'a> Cut<'a> {
                     .collect::<Vec<_>>();
                 let place = self.below(place, "*");
                 if below.is_empty() {
-                    items.clear();
+                    // `clear` would keep the memory of the entries.
+                    *items = Vec::new();
                 }
+                let below = self.branches(&below);
                 for item in items {
                     self.value(&below, item, &place);
                 }
@@ -370,6 +398,68 @@ pub(crate) fn comes_back(root: &Value) -> Option<String> {
     .enter(root, "")
 }
 
+/// The word of a schema whose check can get slow with a reply that is made for
+/// it. `uniqueItems` can compare each entry with each other one, some patterns
+/// try one way after the other, and `format: regex` compiles what the service
+/// sends. Everything inside a value counts as a part of the schema.
+pub(crate) fn slow_word(schema: &Value) -> Option<&'static str> {
+    let words = match schema {
+        Value::Object(words) => words,
+        Value::Array(items) => return items.iter().find_map(slow_word),
+        _ => return None,
+    };
+    let text = |word: &str| words.get(word).and_then(Value::as_str);
+    if words.get("uniqueItems") == Some(&Value::Bool(true)) {
+        return Some("uniqueItems");
+    }
+    if text("format") == Some("regex") {
+        return Some("format: regex");
+    }
+    if text("pattern").is_some_and(tries_again) {
+        return Some("the look-around, back reference, possessive repeat, \\b or (?x) in pattern");
+    }
+    if words
+        .get("patternProperties")
+        .and_then(Value::as_object)
+        .is_some_and(|patterns| patterns.keys().any(|pattern| tries_again(pattern)))
+    {
+        return Some(
+            "the look-around, back reference, possessive repeat, \\b or (?x) in patternProperties",
+        );
+    }
+    words.values().find_map(slow_word)
+}
+
+/// Whether the regular expression library of the schema check leaves its engine
+/// that reads a text once. These are all cases of `fancy-regex` 0.13. Whitespace
+/// and comments can hide one, so `(?x)` and `(?#` count too. A character class
+/// is not looked at separately, so a rare harmless one like `[*+]` counts.
+fn tries_again(pattern: &str) -> bool {
+    let mut rest = pattern.chars();
+    while let Some(character) = rest.next() {
+        let again = match character {
+            '\\' => rest
+                .next()
+                .is_some_and(|escaped| escaped.is_ascii_digit() || "kbB<>KG".contains(escaped)),
+            '(' => rest.as_str().strip_prefix('?').is_some_and(|group| {
+                let name = group.strip_prefix('P').unwrap_or(group).strip_prefix('<');
+                match name {
+                    Some(name) => name.starts_with(['=', '!']),
+                    None => !group
+                        .trim_start_matches(['i', 'm', 's', 'u', 'U', '-'])
+                        .starts_with([':', ')']),
+                }
+            }),
+            '*' | '+' | '?' | '}' => rest.as_str().starts_with('+'),
+            _ => false,
+        };
+        if again {
+            return true;
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -407,10 +497,10 @@ mod tests {
             "end": {"on": "2026-01-01", "by": "office"}
         });
         let mut value = whole.clone();
-        cut(&declared(), &mut value);
+        cut(&declared(), &mut value).unwrap();
         assert_eq!(value, kept);
         let mut value = whole;
-        let left_out = cut_and_name(&declared(), &mut value);
+        let left_out = cut_and_name(&declared(), &mut value).unwrap();
         assert_eq!(value, kept);
         assert_eq!(
             left_out.into_iter().collect::<Vec<_>>(),
@@ -423,8 +513,21 @@ mod tests {
     #[test]
     fn a_value_of_another_type_loses_what_is_inside() {
         let mut value = json!({"total": {"secret": 1}, "rows": {"id": 1}, "end": ["secret"]});
-        cut(&declared(), &mut value);
+        cut(&declared(), &mut value).unwrap();
         assert_eq!(value, json!({"total": {}, "rows": {}, "end": []}));
+    }
+
+    /// The object, `rows` and 4,094 entries are 4,096 values.
+    #[test]
+    fn the_cut_stops_when_more_stays_than_a_value_may_have() {
+        for (rows, ends) in [(4_094, Ok(())), (4_095, Err(TOO_COMPLEX))] {
+            let mut value = json!({"rows": vec![json!({}); rows]});
+            assert_eq!(cut(&declared(), &mut value), ends, "{rows}");
+        }
+        // What goes does not count.
+        let mut value = json!({"total": 1, "people": vec![1; 10_000]});
+        assert_eq!(cut(&declared(), &mut value), Ok(()));
+        assert_eq!(value, json!({"total": 1}));
     }
 
     #[test]

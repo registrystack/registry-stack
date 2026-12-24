@@ -2901,17 +2901,26 @@ impl Scenario {
             return Ok(None);
         }
         let mut case = self.clone();
-        let mut cut = |step: &str, replies: Vec<&mut Value>| -> Result<()> {
+        let mut cut = |step: &str, replies_at: &str, replies: Vec<&mut Value>| -> Result<()> {
             let Some(Step::Call { call, .. }) = flow.steps.get(step) else {
                 return Ok(());
             };
             let Some(declared) = &definition.operation_contract(call)?.declared_reply else {
                 return Ok(());
             };
-            let names = replies
-                .into_iter()
-                .flat_map(|reply| crate::kept::cut_and_name(declared, reply))
-                .collect::<BTreeSet<_>>();
+            let mut names = BTreeSet::new();
+            for reply in replies {
+                let cut = crate::kept::cut_and_name(declared, reply)
+                    .and_then(|names| crate::kept::fits(reply).map(|()| names));
+                names.extend(cut.map_err(|code| {
+                    error(
+                        "scenario.reply-output",
+                        format!("/{replies_at}/{step}"),
+                        format!("the declared part of a reply for step {step} is still too much for a Transform, so a real one ends with {code}"),
+                        "Declare fewer fields, or use a smaller synthetic reply.",
+                    )
+                })?);
+            }
             if !names.is_empty() {
                 left_out.entry(step.to_owned()).or_default().extend(names);
             }
@@ -2932,7 +2941,7 @@ impl Scenario {
                     _ => None,
                 })
                 .collect();
-            cut(step, replies)?;
+            cut(step, "replies", replies)?;
         }
         for (step, wait) in &mut case.waits {
             let Some(Step::WaitFor { wait_for, .. }) = flow.steps.get(step) else {
@@ -2945,7 +2954,7 @@ impl Scenario {
                 Wait::RepeatedObservations { visits } => visits.iter_mut().flatten().collect(),
                 _ => continue,
             };
-            cut(&wait_for.step, replies)?;
+            cut(&wait_for.step, "waits", replies)?;
         }
         Ok(Some(case))
     }
