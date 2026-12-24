@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.62.0
+
 - `rstack service check`, `rstack dev check` and `rstack dev start` compare the
   BReg Action contracts that a workflow holds with the ones the BReg project of
   the same service generates. A contract that differs is refused with

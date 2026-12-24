@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.62.0
+
 - A disbursement request answers `adapter.payment.outcome-unknown` when the
   provider accepted it and the acceptance cannot be saved, or when a repeated
   request has found the recorded send and then cannot read or save its result.

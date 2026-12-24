@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.62.0
+
 - A `wait-for-revision` binding can carry a `notice`: one message to the
   applicant for each request for a correction, sent before the first look at the
   register. It can read the public reason of the decision. `withoutReason` is

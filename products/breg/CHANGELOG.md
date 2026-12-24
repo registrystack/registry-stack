@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.62.0
+
 - When Casework refuses a review request because it does not know or cannot
   read one of its members, as an earlier Casework does, BReg names the cause.
   It records `remote-outdated` instead of `remote-uncertain`, and a warning
