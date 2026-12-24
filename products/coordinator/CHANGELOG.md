@@ -71,7 +71,10 @@
 - A reply of an `external-http` or `service-function` connection may have up to 1
   MB: `maximumResponseBytes` takes 1,048,576, before 65,536, which stays the
   default. You can change it while cases are open, except from or to a value
-  below 65,536. A receipt of a function keeps the limit of 65,536 bytes.
+  below 65,536. A receipt of a function keeps the limit of 65,536 bytes. Above
+  65,536 bytes the `responseSchema` of the connection can't have words whose
+  check can be slow: a `$ref` back to itself, `uniqueItems`, `format: regex`, and
+  patterns with look-around, back references or similar.
 - An operation that calls an outside service accepts `keep: declared`. The case,
   the Transform and the log then get only the fields that `responseSchema`
   names. `check` refuses a schema that leaves a name open.
