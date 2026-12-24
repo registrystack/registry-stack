@@ -9,6 +9,7 @@ use super::{
 };
 use crate::CoordinatorError;
 use registry_platform_yaml::escape_pointer_segment;
+use serde::Serialize;
 use serde_json::{json, Map, Value};
 use std::{collections::BTreeSet, path::Component};
 
@@ -106,28 +107,45 @@ pub(in crate::authoring) fn describe(
             continue;
         };
         let schema = display_schema(office);
-        let compared = match &project {
-            Some(project) => project.compare(id, questions, &schema, &mut diagnostics)?,
-            None => false,
-        };
+        let state = project
+            .as_ref()
+            .map(|project| project.compare(id, questions, &schema, &mut diagnostics));
         let text = serde_json::to_string_pretty(&schema).map_err(|_| {
             CoordinatorError::new("output-unavailable", "cannot encode the display schema")
         })?;
         let file = format!("{id}.schema.json");
-        policies.push(json!({"office":id,"connection":office.connection,
-            "policy":questions.policy,"file":file,"compared":compared}));
+        let compared = matches!(state, Some(State::Fits | State::Differs));
+        let mut policy = json!({"office":id,"connection":office.connection,
+            "policy":questions.policy,"file":file,"compared":compared});
+        if let Some(state) = state {
+            policy["state"] = json!(state);
+        }
+        policies.push(policy);
         files.insert(file, format!("{text}\n").into());
     }
     if diagnostics.has_errors()
         || (deny_warnings
             && registry_platform_config::has_denied_warnings(diagnostics.diagnostics()))
     {
-        return Err(CoordinatorError::from_report(diagnostics));
+        // One difference must not hide what holds for the other offices.
+        return Err(
+            CoordinatorError::from_report(diagnostics).with_members(json!({"policies":policies}))
+        );
     }
     Ok(
         json!({"capability":"office-policies/v1","policies":policies,"files":files,
         "diagnostics":diagnostics.to_json_value()}),
     )
+}
+
+/// What a comparison found for the policy of one office.
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum State {
+    Fits,
+    Differs,
+    /// The project has no policy with this ID.
+    Missing,
 }
 
 struct Casework {
@@ -160,15 +178,16 @@ impl Casework {
         })
     }
 
-    /// Whether the project has the policy. What differs is reported there,
-    /// because Casework decides what the policy accepts.
+    /// Compare one policy. What differs is reported in the project, because
+    /// Casework decides what the policy accepts.
     fn compare(
         &self,
         office: &LocalId,
         questions: &Questions,
         expected: &Value,
         diagnostics: &mut Report,
-    ) -> Result<bool> {
+    ) -> State {
+        let before = diagnostics.diagnostics().len();
         let id = &questions.policy;
         let at = format!("/reviewPolicies/{id}");
         let mut report = |severity, path: &str, reason: String, action: &str| {
@@ -187,7 +206,7 @@ impl Casework {
                 format!("This Casework project has no policy {id}, so office {office} was not compared."),
                 "Name the Casework project of this office, or add the policy.",
             );
-            return Ok(false);
+            return State::Missing;
         };
         if policy["purpose"] != "answer" {
             report(
@@ -251,15 +270,21 @@ impl Casework {
                 "Write publicReason: required for this outcome.",
             );
         }
-        if self.display_schema(policy, &at)?.as_ref() != Some(expected) {
-            report(
+        match self.display_schema(policy, &at) {
+            Ok(schema) if schema.as_ref() == Some(expected) => {}
+            Ok(_) => report(
                 Severity::Error,
                 &format!("{at}/displaySchema"),
                 format!("The display schema of {id} differs from the facts of office {office}."),
                 "Write it again with coordinatorctl author PROJECT --office-policies --output DIR, refer to the file with $ref and raise the version of the policy.",
-            );
+            ),
+            Err(error) => diagnostics.extend(error.report()),
         }
-        Ok(true)
+        if diagnostics.diagnostics().len() == before {
+            State::Fits
+        } else {
+            State::Differs
+        }
     }
 
     /// The schema of a policy, which may stand in a file of the project.

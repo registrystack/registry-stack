@@ -56,6 +56,19 @@ fn compare(root: &Path, casework: &Path, success: bool) -> Value {
     )
 }
 
+/// What the comparison found for each office.
+fn states(report: &Value) -> Vec<(&str, &str)> {
+    let policies = report["policies"].as_array().unwrap().iter();
+    policies
+        .map(|policy| {
+            (
+                policy["office"].as_str().unwrap(),
+                policy["state"].as_str().unwrap(),
+            )
+        })
+        .collect()
+}
+
 // Test 13.
 #[test]
 fn the_display_schema_accepts_every_fact_of_the_office_and_nothing_else() {
@@ -83,6 +96,7 @@ fn the_display_schema_accepts_every_fact_of_the_office_and_nothing_else() {
     // An office without questions needs no policy.
     assert_eq!(report["files"].as_object().unwrap().len(), 2, "{report}");
     assert_eq!(report["policies"][0]["compared"], false, "{report}");
+    assert!(report["policies"][0].get("state").is_none(), "{report}");
 }
 
 #[test]
@@ -93,6 +107,7 @@ fn a_casework_project_that_matches_is_compared() {
     assert_eq!(report["diagnostics"], json!([]));
     for policy in report["policies"].as_array().unwrap() {
         assert_eq!(policy["compared"], true, "{report}");
+        assert_eq!(policy["state"], "fits", "{report}");
     }
     let shown = |args: &[&str]| {
         let out = Command::new(env!("CARGO_BIN_EXE_coordinatorctl"))
@@ -205,7 +220,38 @@ fn a_policy_that_differs_from_the_office_entry_is_reported_in_the_casework_proje
         assert!(words(finding).contains(says), "{report}");
         let file = finding["source"]["file"].as_str().unwrap();
         assert!(file.ends_with("casework.yaml"), "{report}");
+        // The other office still hears that its policy fits.
+        assert_eq!(
+            states(&report),
+            [("fire-safety", "fits"), ("public-places", "differs")],
+            "{report}"
+        );
     }
+}
+
+#[test]
+fn every_office_hears_whether_its_policy_fits_differs_or_is_missing() {
+    let temp = installation();
+    let casework = casework(temp.path());
+    let without = |project: &mut Value| {
+        let policies = project["reviewPolicies"].as_object_mut().unwrap();
+        policies.remove("fire-safety-question").unwrap();
+    };
+    change(casework.path(), without);
+    let report = compare(temp.path(), casework.path(), true);
+    let found = [("fire-safety", "missing"), ("public-places", "fits")];
+    assert_eq!(states(&report), found, "{report}");
+    assert_eq!(report["policies"][0]["compared"], false, "{report}");
+    assert_eq!(report["diagnostics"][0]["severity"], "warning");
+
+    change(casework.path(), |project| {
+        without(project);
+        project["reviewPolicies"]["office-question"]["purpose"] = json!("approval");
+    });
+    let report = compare(temp.path(), casework.path(), false);
+    let found = [("fire-safety", "missing"), ("public-places", "differs")];
+    assert_eq!(states(&report), found, "{report}");
+    assert!(report.get("files").is_none(), "{report}");
 }
 
 /// An owner writes the answers later, so the tool accepts only keywords that
