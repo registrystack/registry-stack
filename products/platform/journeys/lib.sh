@@ -102,6 +102,7 @@ _journey_raw_counter=0
 _journey_port_count=0
 _journey_foreground_pid=''
 _journey_watchdog_pid=''
+_journey_shell_pid=''
 _journey_run_timed_out=0
 _journey_done_cells=''
 _journey_value_options=()
@@ -724,6 +725,7 @@ journey__write_run_json() {
 }
 
 journey__install_traps() {
+	_journey_shell_pid=${BASHPID:-$$}
 	trap journey__on_exit EXIT
 	trap 'exit 129' HUP
 	trap 'exit 130' INT
@@ -1146,26 +1148,31 @@ journey__process_alive() {
 # further KILL_AFTER seconds send KILL, and note each in MARKER. A TERM to the
 # watchdog itself ends it at once.
 journey__watchdog() {
-	local pid=$1 term_after=$2 kill_after=$3 marker=$4 sleeper=''
+	local pid=$1 term_after=$2 kill_after=$3 marker=$4 ended=$!
+	# $! names the sleep from the moment it exists, where a variable set from
+	# it misses a TERM that arrives in between. While $! equals ended, no sleep
+	# of this watchdog runs. KILL, because a sleep that bash has only just
+	# forked can lose a TERM.
 	# shellcheck disable=SC2317,SC2329 # run by the TERM trap
 	journey__watchdog_stop() {
-		if [[ -n "$sleeper" ]]; then
-			kill -TERM "$sleeper" 2>/dev/null || :
+		if [[ "$!" != "$ended" ]]; then
+			kill -KILL "$!" 2>/dev/null || :
 		fi
 		exit 0
 	}
 	trap journey__watchdog_stop TERM
+	# Bash 3.2 can drop a TERM that arrives before the trap is set. The process
+	# has ended by then, so there is nothing left to watch.
+	kill -0 "$pid" 2>/dev/null || exit 0
 	sleep "$term_after" &
-	sleeper=$!
-	wait "$sleeper" || :
-	sleeper=''
+	wait "$!" || :
+	ended=$!
 	journey__process_alive "$pid" || exit 0
 	printf 'term\n' >>"$marker"
 	kill -TERM "$pid" 2>/dev/null || exit 0
 	sleep "$kill_after" &
-	sleeper=$!
-	wait "$sleeper" || :
-	sleeper=''
+	wait "$!" || :
+	ended=$!
 	journey__process_alive "$pid" || exit 0
 	printf 'kill\n' >>"$marker"
 	kill -KILL "$pid" 2>/dev/null || :
@@ -2935,8 +2942,15 @@ journey__signal_during_cleanup() {
 	journey__say "cleanup is running; the signal waits until it ends"
 }
 
+# Only the shell that installed the traps cleans up. In bash 5.2 and 5.3 a
+# subshell that a signal ends before it has reset the traps it inherited runs
+# the EXIT trap too. Bash 3.2 does not, and has no BASHPID.
 journey__on_exit() {
-	local status=$? cleanup_status=0
+	# An interrupted pipeline may still have a child to wait for. Bash does that
+	# after this first command and takes the child's status for the command's,
+	# which would end the handler here under set -e.
+	local status=$? cleanup_status=0 || :
+	[[ "${BASHPID:-$$}" == "$_journey_shell_pid" ]] || return 0
 	trap journey__signal_during_cleanup HUP INT TERM
 	trap - EXIT
 	set +e
