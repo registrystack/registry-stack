@@ -194,6 +194,54 @@ fn an_owner_sets_a_month_and_reads_the_last_day_before_saving() {
 }
 
 #[test]
+fn an_owner_reads_example_last_days_beside_each_limit() {
+    let temp = local("Pacific/Auckland");
+    let root = temp.path();
+    let days = |step: Option<&str>, starts_on: &str, last_day: &str| {
+        let mut example = json!({"startsOn":starts_on,"lastDay":last_day});
+        if let Some(step) = step {
+            example["step"] = json!(step);
+        }
+        example
+    };
+    let decision = Some("work-1");
+    let report = plan(root, &dated(), true);
+    assert_eq!(
+        report["limitExamples"],
+        json!([
+            days(None, "2027-03-15", "2027-05-15"),
+            days(None, "2027-01-31", "2027-03-31"),
+            days(decision, "2027-03-15", "2027-04-15"),
+            days(decision, "2027-01-31", "2027-02-28"),
+        ])
+    );
+    // A case that starts to wait on such a day ends on the same date.
+    save(root, &report);
+    let played = try_example(root, &undecided("2027-01-31T00:00:00Z"), true);
+    let mut reached = played["case"]["lastDays"].as_array().unwrap().iter();
+    assert!(
+        reached.any(|day| day["step"] == "work-1" && day["lastDay"] == "2027-02-28"),
+        "{played}"
+    );
+    let opened = run(root, "author", &["--draft"], true);
+    assert_eq!(opened["limitExamples"], report["limitExamples"]);
+
+    let counted = limited(json!({"years":1}), json!({"calendarDays":30}));
+    assert_eq!(
+        plan(root, &counted, true)["limitExamples"],
+        json!([
+            days(None, "2027-03-15", "2028-03-15"),
+            days(None, "2027-01-31", "2028-01-31"),
+            days(decision, "2027-03-15", "2027-04-14"),
+            days(decision, "2027-01-31", "2027-03-02"),
+        ])
+    );
+    // A time in seconds ends at a moment and has no last day.
+    let seconds = plan(root, &journey(), true);
+    assert!(seconds.get("limitExamples").is_none(), "{seconds}");
+}
+
+#[test]
 fn an_answer_counts_until_midnight_of_the_last_day_across_the_change_to_summer_time() {
     let temp = local("Europe/Paris");
     let root = temp.path();

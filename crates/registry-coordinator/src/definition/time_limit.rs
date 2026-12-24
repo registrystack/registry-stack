@@ -4,7 +4,7 @@
 
 use std::fmt;
 
-use chrono::{DateTime, Duration, NaiveDate, Utc};
+use chrono::{DateTime, Duration, NaiveDate, TimeZone, Utc};
 use registry_platform_calendar::{
     CalendarLimit, MAXIMUM_LIMIT_CALENDAR_DAYS, MAXIMUM_LIMIT_MONTHS, MAXIMUM_LIMIT_YEARS,
 };
@@ -139,6 +139,10 @@ pub(crate) enum TimeLimit {
     Calendar(CalendarAmount),
 }
 
+/// The days from which an editor shows where a limit ends: one in the middle of
+/// a month, and one that a shorter month does not have.
+const EXAMPLE_STARTS: [(i32, u32, u32); 2] = [(2027, 3, 15), (2027, 1, 31)];
+
 impl TimeLimit {
     /// The fewest seconds this limit can take, whatever its start.
     pub(crate) fn least_seconds(self) -> u32 {
@@ -166,6 +170,24 @@ impl TimeLimit {
 
     pub(crate) fn is_calendar(self) -> bool {
         matches!(self, Self::Calendar(_))
+    }
+
+    /// Example days on which this limit starts, each with its last day. A limit
+    /// in seconds has none.
+    pub(crate) fn example_days(self) -> Result<Vec<(NaiveDate, NaiveDate)>> {
+        let mut days = Vec::new();
+        for (year, month, day) in EXAMPLE_STARTS {
+            // The last day follows from the date alone, so any time zone gives
+            // the same one.
+            let start = Utc
+                .with_ymd_and_hms(year, month, day, 0, 0, 0)
+                .single()
+                .expect("an example starts on a real date");
+            if let Some(last) = self.end(start, Some("UTC"))?.last_day {
+                days.push((start.date_naive(), last));
+            }
+        }
+        Ok(days)
     }
 
     /// The end of this limit when it starts at `start`. A running case, an
