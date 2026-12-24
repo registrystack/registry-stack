@@ -644,6 +644,9 @@
   },
   "points": [
     {
+      "ask": {
+        "possible": true
+      },
       "available": [
         {
           "id": "events.decision",
@@ -654,6 +657,9 @@
       "from": "start"
     },
     {
+      "ask": {
+        "possible": true
+      },
       "available": [
         {
           "id": "events.decision",
@@ -664,6 +670,9 @@
       "from": "work-1"
     },
     {
+      "ask": {
+        "possible": true
+      },
       "available": [
         {
           "id": "events.decision",
@@ -674,6 +683,9 @@
       "from": "work-1"
     },
     {
+      "ask": {
+        "possible": true
+      },
       "available": [
         {
           "id": "events.decision",
@@ -684,6 +696,9 @@
       "from": "work-1"
     },
     {
+      "ask": {
+        "possible": true
+      },
       "available": [
         {
           "id": "events.decision",
@@ -694,6 +709,9 @@
       "from": "work-1"
     },
     {
+      "ask": {
+        "possible": true
+      },
       "available": [
         {
           "id": "events.decision",
@@ -704,6 +722,9 @@
       "from": "work-2"
     },
     {
+      "ask": {
+        "possible": true
+      },
       "available": [
         {
           "id": "events.decision",
@@ -714,12 +735,19 @@
       "from": "work-2"
     },
     {
+      "ask": {
+        "possible": false,
+        "why": "open-request"
+      },
       "available": [],
       "endingOnly": true,
       "exit": "pending-at-limit",
       "from": "work-2"
     },
     {
+      "ask": {
+        "possible": true
+      },
       "available": [
         {
           "id": "events.decision",
@@ -730,6 +758,9 @@
       "from": "work-2"
     },
     {
+      "ask": {
+        "possible": true
+      },
       "available": [
         {
           "id": "events.decision",
@@ -876,5 +907,8 @@
       "role": "event-application"
     }
   ],
+  "unavailableReasons": {
+    "open-request": "The request is still open with the office, so only an ending can follow."
+  },
   "version": "0.0.0"
 }

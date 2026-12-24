@@ -23,10 +23,16 @@
 - `author` warns with `procedure.version.timezone-changed` when the time zone is
   not the one of the saved version. An owner can repair the limits of a version
   after the time zone was removed.
+- `author --plan` and `--draft` say in `points[].ask` whether the owner can write
+  a question for an office at a result, and why not. Before, this was known only
+  after the question was written.
 - `author --plan` and `--draft` report `limitExamples`: the last day of each
   calendar limit for a start on 15 March and on 31 January 2027.
 - `author --office-policies --casework` says in `policies[].state` `fits`,
   `differs` or `missing` for each office, also when one of them differs.
+- `points[].ask`, `limitExamples` and `policies[].state` are new members of the
+  `author` reports, whose capability names stay the same. A reader that refuses
+  unknown members has to accept them.
 - `author --plan` and `--draft` also warn with `coordinator.wait.longer-than-case`
   when the waits on one route can together take longer than the procedure, and
   name the steps.

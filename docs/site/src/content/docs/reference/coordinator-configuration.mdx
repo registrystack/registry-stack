@@ -1098,7 +1098,8 @@ The report also has the words and rules that an editor needs beside a draft:
 | `activities[].needs` | A label for each identifier that `missing`, `ambiguous` or `roles` can name for this activity |
 | `activities[].whenLate` | What happens to the case when an office is late with this activity |
 | `points[].unavailable` | The activities of the draft at which this result can't continue, grouped by reason |
-| `unavailableReasons` | Each of those reasons in words |
+| `points[].ask` | Whether the owner can [write a question](#let-an-owner-write-a-question-for-an-office) at this result, in `possible`. When not, `why` is `open-request` or `no-record`. Absent when no office answers questions |
+| `unavailableReasons` | Each reason in `points[].unavailable` and `points[].ask` in words |
 | `exampleFields.about` | For each field that starts a case, its `label`, its `description` and its `limits` |
 | `exampleFields.activities[].output.about` | The same for each field that the activity returns, such as the number on a receipt |
 
@@ -1107,7 +1108,7 @@ The report also has the words and rules that an editor needs beside a draft:
 To explain a `pattern` to a person, the publisher of the service can add a `description` to the field.
 
 If you build a tool that reads these reports, test it against the [sample reports](https://github.com/registrystack/registry-stack/tree/main/crates/registry-coordinator/tests/golden/author).
-They show a finished draft, a draft after a changed installation, a correction, a findings table, a warning, a draft with every warning about its choices, several problems, unreadable examples and refused choices. Their `version` is always `0.0.0`.
+They show a finished draft, a draft after a changed installation, a correction, a findings table, an unfinished draft with a calendar limit, a warning, a draft with every warning about its choices, several problems, unreadable examples, refused choices, and a saved version that no longer matches, opened as a draft and with a tried case. Their `version` is always `0.0.0`.
 
 {/* Evidence: crates/registry-coordinator/src/authoring/planner/draft/rehearsal.rs problems;
     crates/registry-coordinator/src/authoring/planner/draft/titles.rs Titles;

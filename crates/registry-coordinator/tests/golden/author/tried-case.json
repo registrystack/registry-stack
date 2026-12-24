@@ -1,0 +1,77 @@
+{
+  "apiVersion": "id.registrystack.org/formats/coordinator/ctl-report/v1alpha1",
+  "capability": "procedure-example/v1",
+  "case": {
+    "followUp": "coastal",
+    "lastDays": [
+      {
+        "endsAt": "2027-03-31T17:00:00Z",
+        "lastDay": "2027-03-31",
+        "timezone": "Asia/Bangkok"
+      },
+      {
+        "endsAt": "2027-02-28T17:00:00Z",
+        "lastDay": "2027-02-28",
+        "step": "work-1",
+        "timezone": "Asia/Bangkok"
+      }
+    ],
+    "lastDaysNote": "These are the last days of this example only. Another case starts on another day. Weekends and holidays count like every other day, and the law can say something else.",
+    "name": "undecided-later",
+    "outcome": "end-7",
+    "path": [
+      "work-1",
+      "wait-work-1",
+      "end-7"
+    ],
+    "reminders": [
+      {
+        "elapsedSeconds": 1728000,
+        "status": "accepted",
+        "step": "work-1",
+        "visit": 1
+      }
+    ],
+    "sourceTrigger": "start",
+    "state": "completed",
+    "status": "passed"
+  },
+  "command": "author",
+  "diagnostics": [
+    {
+      "code": "procedure.version.installation-changed",
+      "message": "Version 1 does not match the services and offices installed now. Either one of them changed since, or somebody changed the version by hand. The first other difference is in workflow.yaml. The tool cannot find every change by hand, and the next version keeps what it does not find.",
+      "path": "/authoring/dependencies",
+      "related": [
+        {
+          "file": "workflow.yaml",
+          "message": "The first other difference",
+          "path": "/workflow/workLists/central/label"
+        }
+      ],
+      "severity": "warning",
+      "source": {
+        "file": "workflow.yaml"
+      },
+      "suggestedAction": "Ask IT whether a service or an office changed. If not, compare the version with your last copy before you go on. Then check the procedure and save a new version. That runs every case again."
+    },
+    {
+      "code": "procedure.version.timezone-changed",
+      "message": "Version 1 counts its days, months and years in the time zone Africa/Dakar. The time zone installed now is Asia/Bangkok. The next version uses that one, and a limit in days, months or years then ends at another midnight.",
+      "path": "/workflow/timezone",
+      "severity": "warning",
+      "source": {
+        "file": "workflow.yaml"
+      },
+      "suggestedAction": "Check the time zone with IT. If the procedure still has such a limit, check it too. Then save a new version."
+    }
+  ],
+  "kind": "CoordinatorCtlReport",
+  "ok": true,
+  "posture": {
+    "source": "default",
+    "value": "production"
+  },
+  "status": "complete",
+  "version": "0.0.0"
+}

@@ -1955,6 +1955,9 @@ fn calculate(
     let mut room = 12 * 1024 * 1024 - points.len() * width;
     let mut continuations = BTreeMap::new();
     let mut reasons = BTreeMap::new();
+    let mut offices = installation.work_lists.values();
+    let questions = editing && offices.any(|office| office.questions.is_some());
+    let mut records = BTreeMap::new();
     let points = points
         .iter()
         .map(|((from, exit), facts)| {
@@ -2030,6 +2033,22 @@ fn calculate(
             let mut point = json!({"from":from,"exit":exit,"available":available});
             if ending_only {
                 point["endingOnly"] = json!(true);
+            }
+            if questions {
+                let why = if ending_only {
+                    Some(joins::Unavailable::OpenRequest)
+                } else {
+                    let record = *records
+                        .entry(from)
+                        .or_insert_with(|| own::record_after(from, choices, starts, offers));
+                    let known = record.is_some_and(|(pack, kind)| facts.count(pack, kind) > 0);
+                    (!known).then_some(joins::Unavailable::NoRecord)
+                };
+                point["ask"] = json!({"possible":why.is_none()});
+                if let Some(why) = why {
+                    point["ask"]["why"] = json!(why);
+                    reasons.insert(why, why.words());
+                }
             }
             if let Some(found) = corrections.get(from) {
                 if exit == CHANGES_REQUESTED_EXIT {
