@@ -15,7 +15,7 @@ from scripted import INSPECTION, STATUS  # noqa: E402
 
 _METHODS = {
     "start", "workflow", "status", "inspect", "history", "reconcile", "counts", "list", "retry_same", "retry_same_if", "cancel", "cancel_if",
-    "reconcile_reminder", "resolve_follow_up", "confirm_follow_up", "accept_late_decision", "resolve_late_decision",
+    "reconcile_reminder", "settle_reminder", "resolve_follow_up", "confirm_follow_up", "accept_late_decision", "resolve_late_decision",
 }
 _STUB = (
     pathlib.Path(__file__).resolve().parents[2]

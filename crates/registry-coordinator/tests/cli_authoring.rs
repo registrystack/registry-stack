@@ -812,6 +812,7 @@ fn only_commands_that_call_the_service_take_service_arguments() {
         "cancel",
         "reconcile",
         "reconcile-reminder",
+        "settle-reminder",
         "resolve-follow-up",
         "confirm-follow-up",
         "accept-late-decision",

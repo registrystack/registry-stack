@@ -19,9 +19,9 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use crate::{
     BearerToken, CoordinatorClientConfig, CoordinatorClientError as Error,
     CoordinatorProtocolFailure as Failure, CoordinatorReason, CoordinatorReasonCode,
-    ExpectedCancel, ExpectedRetry, OperatorReference, ReminderState, RetryScheduled, RunCountQuery,
-    RunCounts, RunHistory, RunInspection, RunList, RunListOrder, RunListQuery, RunStatus,
-    StartRunRequest, Uuid, WorkResolution, WorkflowContract,
+    ExpectedCancel, ExpectedRetry, OperatorReference, ReminderState, ResolvedBy, RetryScheduled,
+    RunCountQuery, RunCounts, RunHistory, RunInspection, RunList, RunListOrder, RunListQuery,
+    RunStatus, StartRunRequest, Uuid, WorkResolution, WorkflowContract,
 };
 
 const MAXIMUM_REQUEST_BYTES: usize = 65_536;
@@ -525,6 +525,45 @@ impl CoordinatorClient {
         visit: u16,
         reason: &CoordinatorReason,
     ) -> Result<CoordinatorComplete<RunInspection>, Error> {
+        self.reminder_action(
+            token,
+            run,
+            "reconcile-reminder",
+            (step, visit),
+            reason,
+            false,
+        )
+        .await
+    }
+
+    /// Close one unconfirmed message of an ended run with a reference. The
+    /// service asks Messaging first and closes the message only when it holds
+    /// no receipt. With a receipt, the answer shows the message as accepted.
+    pub async fn settle_reminder(
+        &self,
+        token: &BearerToken,
+        run: Uuid,
+        step: &str,
+        visit: u16,
+        reference: &OperatorReference,
+    ) -> Result<CoordinatorComplete<RunInspection>, Error> {
+        let reason = CoordinatorReason {
+            reason_code: CoordinatorReasonCode::SettledOutOfBand,
+            operator_reference: Some(reference.clone()),
+        };
+        self.reminder_action(token, run, "settle-reminder", (step, visit), &reason, true)
+            .await
+    }
+
+    async fn reminder_action(
+        &self,
+        token: &BearerToken,
+        run: Uuid,
+        action: &'static str,
+        (step, visit): (&str, u16),
+        reason: &CoordinatorReason,
+        may_be_closed: bool,
+    ) -> Result<CoordinatorComplete<RunInspection>, Error> {
         #[derive(Serialize)]
         struct Lookup<'a> {
             step: &'a str,
@@ -543,14 +582,14 @@ impl CoordinatorClient {
             visit,
             reason,
         })?;
-        let value: RunInspection = self
-            .office_action(token, run, "reconcile-reminder", body)
-            .await?;
+        let value: RunInspection = self.office_action(token, run, action, body).await?;
         if value.run.run_id != run
             || !value.reminders.iter().any(|receipt| {
+                let closed = receipt.state == ReminderState::Unknown
+                    && receipt.resolved_by == Some(ResolvedBy::Person);
                 receipt.step == step
                     && receipt.visit == visit
-                    && receipt.state == ReminderState::Accepted
+                    && (receipt.state == ReminderState::Accepted || may_be_closed && closed)
             })
         {
             return Err(protocol(200, Failure::Body));

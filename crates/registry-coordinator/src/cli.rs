@@ -32,6 +32,10 @@ const RECONCILE_REMINDER_REFUSED_ADVICE: &str =
     "Run coordinatorctl inspect. Use the --step and --visit of a reminder still listed as unknown.";
 const RECONCILE_REMINDER_UNCONFIRMED_ADVICE: &str =
     "This lookup could not confirm that Messaging accepted the reminder. Run coordinatorctl inspect for the run again. Do not send another reminder.";
+const SETTLE_REMINDER_REFUSED_ADVICE: &str =
+    "Nothing was closed. Run coordinatorctl inspect. Use the --step and --visit of a message that reads unknown without resolvedBy. The run must have ended, and its review after a restore must be complete.";
+const SETTLE_REMINDER_UNAVAILABLE_ADVICE: &str =
+    "Coordinator could not confirm that the message is closed. Check that Messaging and Coordinator are available, then run the same command again.";
 const RECONCILE_REMINDER_UNAVAILABLE_ADVICE: &str =
     "This lookup could not confirm receipt. Check that Messaging is available, then run coordinatorctl inspect for the run again.";
 #[derive(Parser)]
@@ -576,6 +580,23 @@ enum Command {
         #[command(flatten)]
         service: Service,
     },
+    /// Close one unconfirmed message of an ended run after Messaging answers that it holds no receipt, as a recovery operator. A receipt confirms the message instead. It never sends the message again and never says whether it was sent.
+    SettleReminder {
+        #[arg(long)]
+        /// Durable run UUID returned by admission.
+        run: Uuid,
+        #[arg(long, value_parser = workflow_name)]
+        /// Name of the waiting step whose message is unconfirmed, as inspect lists it under reminders.
+        step: String,
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=256))]
+        /// One-based visit of that message, from 1 through 256, as inspect lists it under reminders.
+        visit: u32,
+        #[arg(long)]
+        /// Non-personal ticket identifier of the settlement, such as TKT-1482. Recorded in the audit journal in clear with the reason code settled-out-of-band.
+        operator_reference: OperatorReference,
+        #[command(flatten)]
+        service: Service,
+    },
     /// Record the reference of the office's completed work on an open handover, as a recovery operator. It never changes the register, decides the case or restarts the run.
     ResolveFollowUp {
         #[arg(long)]
@@ -764,6 +785,7 @@ impl Command {
             Self::Cancel { .. } => "cancel",
             Self::Reconcile { .. } => "reconcile",
             Self::ReconcileReminder { .. } => "reconcile-reminder",
+            Self::SettleReminder { .. } => "settle-reminder",
             Self::ResolveFollowUp { .. } => "resolve-follow-up",
             Self::ConfirmFollowUp { .. } => "confirm-follow-up",
             Self::AcceptLateDecision { .. } => "accept-late-decision",
@@ -1297,6 +1319,21 @@ async fn post_once(
     })
 }
 
+/// Whether the inspection of this run shows that exact message once, with a
+/// receipt or, where that is enough, closed by a person.
+fn shows_reminder(value: &Value, run: &Uuid, step: &str, visit: u32, may_be_closed: bool) -> bool {
+    let shown = value["reminders"].as_array().is_some_and(|reminders| {
+        let mut matching = reminders
+            .iter()
+            .filter(|reminder| reminder["step"] == step && reminder["visit"] == visit);
+        matching.next().is_some_and(|reminder| {
+            let closed = reminder["state"] == "unknown" && reminder["resolvedBy"] == "person";
+            reminder["state"] == "accepted" || may_be_closed && closed
+        }) && matching.next().is_none()
+    });
+    shown && value["run"]["runId"] == run.to_string()
+}
+
 /// A handover is closed only when inspection of the selected run shows it
 /// resolved with no notice still due.
 fn resolved(run: &Uuid, expected: &str, value: Value) -> Result<Value> {
@@ -1521,6 +1558,10 @@ fn duty_advice(command: &Command, problem: ProblemCode) -> Option<&'static str> 
         (C::ReconcileReminder { .. }, P::MutationUncertain) => RECONCILE_REMINDER_UNCONFIRMED_ADVICE,
         (C::ReconcileReminder { .. }, P::ServiceUnavailable) => RECONCILE_REMINDER_UNAVAILABLE_ADVICE,
         (C::ReconcileReminder { .. }, P::ReconcileRaced) => "The run changed during this lookup. Run coordinatorctl inspect for the run again to read the reminder's current state.",
+        (C::SettleReminder { .. }, P::ReconcileRefused) => SETTLE_REMINDER_REFUSED_ADVICE,
+        (C::SettleReminder { .. }, P::MutationUncertain | P::ServiceUnavailable) => SETTLE_REMINDER_UNAVAILABLE_ADVICE,
+        (C::SettleReminder { .. }, P::ReconcileRaced) => "The run changed during this lookup. Run coordinatorctl inspect for the run again.",
+        (C::SettleReminder { .. }, P::OperationNotAuthorized) => "Use an operator listed in the workflow's recoveryProfiles.",
         (C::ResolveFollowUp { .. }, P::ReconcileRefused) => "Run coordinatorctl inspect and read followUp. Check for recorded-reference and resolve any uncertain effects first.",
         (C::ResolveFollowUp { .. }, P::OperationNotAuthorized) => "Use an operator listed in the workflow's recoveryProfiles.",
         (C::ConfirmFollowUp { .. }, P::ReconcileRefused) => "Keep the handover open. Run coordinatorctl inspect, then check the work with the owning service and the responsible office.",
@@ -1998,19 +2039,37 @@ async fn execute(
             let value = post_once(&cli.command, service, &path, body, peer).await?;
             // Success confirms the reminder only when inspection of this run
             // shows that exact step and visit accepted.
-            let accepted = value["reminders"].as_array().is_some_and(|reminders| {
-                let mut matching = reminders.iter().filter(|reminder| {
-                    reminder["step"] == step.as_str() && reminder["visit"] == *visit
-                });
-                matching.next().is_some_and(|r| r["state"] == "accepted")
-                    && matching.next().is_none()
-            });
-            if value["run"]["runId"] != run.to_string() || !accepted {
+            if !shows_reminder(&value, run, step, *visit, false) {
                 return Err(CoordinatorError::new(
                     "reminder-unconfirmed",
                     "the service answered without showing this reminder as accepted",
                 )
                 .suggest("Do not treat the reminder as confirmed. Run coordinatorctl inspect for the run again to read its current state."));
+            }
+            Ok(value)
+        }
+        Command::SettleReminder {
+            run,
+            step,
+            visit,
+            operator_reference,
+            service,
+        } => {
+            let body = json!({
+                "step": step,
+                "visit": visit,
+                "reasonCode": CoordinatorReasonCode::SettledOutOfBand,
+                "operatorReference": operator_reference,
+            });
+            let path = format!("/v1/runs/{run}/settle-reminder");
+            let value = post_once(&cli.command, service, &path, body, peer).await?;
+            // A receipt that Messaging still holds confirms the message instead.
+            if !shows_reminder(&value, run, step, *visit, true) {
+                return Err(CoordinatorError::new(
+                    "reminder-unconfirmed",
+                    "the service answered without showing this message as closed",
+                )
+                .suggest("Do not treat the message as closed. Run coordinatorctl inspect for the run again to read its current state."));
             }
             Ok(value)
         }

@@ -176,12 +176,14 @@ test('office actions send one bounded request each and return the linked run onl
   };
   const closed = { ...INSPECTION, run: { ...STATUS, state: 'expired', nextDueAt: null }, followUp };
   const recorded = { ...closed, followUp: { ...followUp, resolution: 'source-confirmation-required' } };
-  const replies = [confirmed, closed, child, recorded, recorded];
+  const untold = { ...confirmed, reminders: confirmed.reminders.map(entry => ({ ...entry, state: 'unknown', resolvedAt: STATUS.deadlineAt, resolvedBy: 'person' })) };
+  const replies = [confirmed, untold, closed, child, recorded, recorded];
   const { baseUrl, requests } = await serve(context, () => ({ status: 200, document: replies.shift() }));
   const { CoordinatorClient } = require('../client');
   const client = new CoordinatorClient({ baseUrl });
   assert.deepEqual(await client.reconcileReminder('token', RUN_ID, STATUS.step, 2, REASON_LOST),
     { kind: 'complete', value: confirmed });
+  assert.deepEqual(await client.settleReminder('token', RUN_ID, STATUS.step, 2, 'INC-0'), { kind: 'complete', value: untold });
   assert.deepEqual(await client.resolveFollowUp('token', RUN_ID, 'INC-1'), { kind: 'complete', value: closed });
   assert.deepEqual(await client.acceptLateDecision('token', RUN_ID, 'INC-2'), { kind: 'complete', value: child });
   assert.deepEqual(await client.resolveLateDecision('token', RUN_ID, 'INC-3', 'INC-4'),
@@ -190,6 +192,7 @@ test('office actions send one bounded request each and return the linked run onl
     { kind: 'complete', value: recorded });
   assert.deepEqual(requests.map(({ method, path, body }) => [method, path, JSON.parse(body)]), [
     ['POST', `/v1/runs/${RUN_ID}/reconcile-reminder`, { step: STATUS.step, visit: 2, ...REASON_LOST }],
+    ['POST', `/v1/runs/${RUN_ID}/settle-reminder`, { step: STATUS.step, visit: 2, reasonCode: 'settled-out-of-band', operatorReference: 'INC-0' }],
     ['POST', `/v1/runs/${RUN_ID}/resolve-follow-up`, { reasonCode: 'settled-out-of-band', operatorReference: 'INC-1' }],
     ['POST', `/v1/runs/${RUN_ID}/accept-late-decision`, { reasonCode: 'other', operatorReference: 'INC-2' }],
     ['POST', `/v1/runs/${RUN_ID}/resolve-late-decision`, { outcomeReference: 'INC-3', noticeReference: 'INC-4' }],
@@ -206,6 +209,8 @@ test('office actions refuse unsafe selectors locally and never treat missing con
   for (const call of [
     ...[true, 0, -1, 1.5, 257, 65537, 2 ** 32 + 1, NaN, Infinity].map(visit => () => lookup(visit)),
     () => lookup(1, { get reasonCode() { accessed = true; return 'incident'; } }),
+    () => client.settleReminder('token', RUN_ID, STATUS.step, 1.5, 'INC-1'),
+    () => client.settleReminder('token', RUN_ID, STATUS.step, 1, 'invalid reference'),
     () => client.resolveFollowUp('token', RUN_ID, 'invalid reference'),
     () => client.acceptLateDecision('token', RUN_ID, ''),
     () => client.resolveLateDecision('token', RUN_ID, 'INC-1', 'INC-1'),

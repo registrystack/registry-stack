@@ -18,6 +18,7 @@ export declare class CoordinatorClient {
   history(token: string, runId: import('./client').RunId, limit: number, cursor?: string | null): Promise<import('./client').CoordinatorOutcome<import('./client').RunHistory>>
   reconcile(token: string, runId: import('./client').RunId, reason: import('./client').OperatorReason): Promise<import('./client').CoordinatorOutcome<import('./client').RunInspection>>
   reconcileReminder(token: string, runId: import('./client').RunId, step: string, visit: number, reason: import('./client').OperatorReason): Promise<import('./client').CoordinatorOutcome<import('./client').RunInspection>>
+  settleReminder(token: string, runId: import('./client').RunId, step: string, visit: number, operatorReference: string): Promise<import('./client').CoordinatorOutcome<import('./client').RunInspection>>
   resolveFollowUp(token: string, runId: import('./client').RunId, operatorReference: string): Promise<import('./client').CoordinatorOutcome<import('./client').RunInspection>>
   confirmFollowUp(token: string, runId: import('./client').RunId, reasonCode: import('./client').SourceConfirmationReason): Promise<import('./client').CoordinatorOutcome<import('./client').RunInspection>>
   acceptLateDecision(token: string, runId: import('./client').RunId, operatorReference: string): Promise<import('./client').CoordinatorOutcome<import('./client').RunStatus>>

@@ -242,8 +242,9 @@ that request. Casework controls access.
 For an unknown submission, use `coordinatorctl reconcile-reminder` or
 `POST /v1/runs/{runId}/reconcile-reminder` with the step, visit and reason code
 to look up the original Messaging receipt. Inspect the run again. A missing
-receipt or an unavailable lookup leaves the result unconfirmed. Never resend
-the reminder. Acceptance does not establish delivery. Open handovers and
+receipt or an unavailable lookup leaves the result unconfirmed. After the run
+has ended, `coordinatorctl settle-reminder` closes a message for which Messaging
+holds no receipt. Never resend the reminder. Acceptance does not establish delivery. Open handovers and
 unknown receipts block erasure and workflow removal.
 
 By default, `resolution: source-confirmation-required` keeps the handover open. Check

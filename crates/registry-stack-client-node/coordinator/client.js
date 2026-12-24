@@ -123,6 +123,7 @@ for (const [method, jsonIndexes] of [
   ['history', []],
   ['reconcile', [2]],
   ['reconcileReminder', [4]],
+  ['settleReminder', []],
   ['resolveFollowUp', []],
   ['confirmFollowUp', []],
   ['acceptLateDecision', []],

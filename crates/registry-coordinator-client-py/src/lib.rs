@@ -690,6 +690,33 @@ impl CoordinatorClient {
         )
     }
 
+    fn settle_reminder<'py>(
+        &self,
+        py: Python<'py>,
+        token: &str,
+        run_id: &str,
+        step: &str,
+        visit: &Bound<'_, PyAny>,
+        operator_reference: &str,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let token = bearer(py, token)?;
+        let run = parse_run_id(py, run_id)?;
+        let visit = reminder_visit(py, visit)?;
+        let settlement = reference(py, operator_reference)?;
+        complete(
+            py,
+            py.detach(|| {
+                self.runtime.block_on(self.inner.settle_reminder(
+                    &token,
+                    run,
+                    step,
+                    visit,
+                    &settlement,
+                ))
+            }),
+        )
+    }
+
     fn resolve_follow_up<'py>(
         &self,
         py: Python<'py>,

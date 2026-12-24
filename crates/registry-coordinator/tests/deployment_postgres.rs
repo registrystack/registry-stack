@@ -142,6 +142,7 @@ async fn assert_run_flow_refused(
         (reqwest::Method::POST, "/cancel"),
         (reqwest::Method::POST, "/reconcile"),
         (reqwest::Method::POST, "/reconcile-reminder"),
+        (reqwest::Method::POST, "/settle-reminder"),
         (reqwest::Method::POST, "/resolve-follow-up"),
     ] {
         let before = fs::read_to_string(audit_path).unwrap().lines().count();
@@ -199,6 +200,7 @@ async fn assert_authenticated_run_validation(
         ("POST", "/cancel"),
         ("POST", "/reconcile"),
         ("POST", "/reconcile-reminder"),
+        ("POST", "/settle-reminder"),
         ("POST", "/resolve-follow-up"),
     ];
     let absent = Uuid::new_v4().to_string();
@@ -8174,16 +8176,18 @@ async fn a_start_lifts_the_hold_of_a_run_that_can_be_read_again() {
         .unwrap();
     assert_eq!(seen.status(), 200);
     let progress = f.run_progress(never).await;
-    let refused = http
-        .post(format!("{origin}/v1/runs/{never}/cancel"))
-        .bearer_auth(&reader)
-        .json(&json!({"reasonCode":"incident","operatorReference":"HELD-1"}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(refused.status(), 403);
-    let problem: Value = refused.json().await.unwrap();
-    assert_eq!(problem["code"], "operation.not-authorized");
+    for action in ["cancel", "settle-reminder"] {
+        let refused = http
+            .post(format!("{origin}/v1/runs/{never}/{action}"))
+            .bearer_auth(&reader)
+            .json(&json!({"reasonCode":"incident","operatorReference":"HELD-1"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(refused.status(), 403, "{action}");
+        let problem: Value = refused.json().await.unwrap();
+        assert_eq!(problem["code"], "operation.not-authorized", "{action}");
+    }
     assert_eq!(f.run_progress(never).await, progress);
     assert_eq!(held(list().await), [never]);
 

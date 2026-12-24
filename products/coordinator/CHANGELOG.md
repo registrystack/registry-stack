@@ -22,6 +22,12 @@
   with a message in `retry`.
   A procedure without a notice keeps its `workflowRevision`. An older release
   refuses a package that uses it.
+- `coordinatorctl settle-reminder`, `POST /v1/runs/{runId}/settle-reminder` and
+  `settle_reminder` or `settleReminder` in the clients close a message of an
+  ended run that nobody can confirm. Messaging is asked first: with a receipt
+  the message is `accepted`. Without one its state stays `unknown`, because nobody
+  knows whether it arrived, with `resolvedBy: person` and `resolvedAt`. The case
+  can then be closed and erased. Clients of v0.61.0 can still read such a run.
 - `coordinatorctl check-actions` compares the BReg Action contracts that open
   runs and active workflows hold with the running register, or with the
   `action-contracts.json` of a changed BReg project (`--action-contracts

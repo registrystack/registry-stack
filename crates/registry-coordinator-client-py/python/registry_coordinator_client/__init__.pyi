@@ -239,6 +239,10 @@ class ReminderStatus(TypedDict):
     visit: int
     state: ReminderState
     recordedAt: Instant
+    # Set when a person closed an "unknown" message for which Messaging holds
+    # no receipt. Nobody knows whether it arrived.
+    resolvedAt: NotRequired[Instant]
+    resolvedBy: NotRequired[Literal["person"]]
 
 ReceiptCheckResult: TypeAlias = Literal[
     "confirmed", "not-confirmed", "still-unknown", "unavailable",
@@ -473,6 +477,10 @@ class CoordinatorClient:
     # inspected `reminders`. Requires workflow recovery access. A complete
     # answer shows that step and visit as accepted.
     def reconcile_reminder(self, token: str, run_id: RunId, step: str, visit: int, reason: OperatorReason) -> Complete[RunInspection]: ...
+    # Close one unconfirmed message of an ended run with a reference. The
+    # service asks Messaging first: with a receipt the answer shows "accepted".
+    # Without one the state stays "unknown" with resolvedBy "person".
+    def settle_reminder(self, token: str, run_id: RunId, step: str, visit: int, operator_reference: str) -> Complete[RunInspection]: ...
     # Record the responsible office's settlement of a "recorded-reference"
     # handover. Sends reason "settled-out-of-band" and leaves the run's
     # outcome unchanged. The answer shows the handover resolved.

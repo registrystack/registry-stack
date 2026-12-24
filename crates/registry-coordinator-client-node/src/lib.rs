@@ -206,6 +206,30 @@ impl CoordinatorClient {
     }
 
     #[napi(
+        js_name = "settleReminder",
+        ts_args_type = "token: string, runId: import('./client').RunId, step: string, visit: number, operatorReference: string",
+        ts_return_type = "Promise<import('./client').CoordinatorOutcome<import('./client').RunInspection>>"
+    )]
+    pub async fn settle_reminder(
+        &self,
+        token: String,
+        run_id: String,
+        step: String,
+        visit: f64,
+        operator_reference: String,
+    ) -> Result<CoordinatorOutcome> {
+        let token = bearer(token)?;
+        let run = run_id_value(run_id)?;
+        let reference = reference_value(operator_reference)?;
+        let visit = u16::try_from(request_u32(visit)?).map_err(|_| invalid_argument())?;
+        outcome(
+            self.inner
+                .settle_reminder(&token, run, &step, visit, &reference)
+                .await,
+        )
+    }
+
+    #[napi(
         js_name = "resolveFollowUp",
         ts_args_type = "token: string, runId: import('./client').RunId, operatorReference: string",
         ts_return_type = "Promise<import('./client').CoordinatorOutcome<import('./client').RunInspection>>"
