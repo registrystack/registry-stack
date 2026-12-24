@@ -226,6 +226,11 @@ class RunnerValidation(unittest.TestCase):
             self.assertTrue(validator.runner_violations(root, [citation]))
             citation["features"] = ["runtime"]
             self.assertEqual(validator.runner_violations(root, [citation]), [])
+            # Cargo refuses a feature that the crate does not define, so the
+            # runner could not start.
+            citation["features"] = ["runtime", "renamed"]
+            [failure] = validator.runner_violations(root, [citation])
+            self.assertIn("renamed", failure)
 
     def test_rust_citation_must_be_listed_by_its_runner(self) -> None:
         with tempfile.TemporaryDirectory(prefix="scheduling-runner-test.") as directory:

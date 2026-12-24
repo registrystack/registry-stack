@@ -244,9 +244,15 @@ tests = [
 
 [[manual]]
 file = "crates/registry-evidencectl/tests/production_handoff.rs"
-reason = "Gap: starts a complete local issuer, source and Evidence, which no Evidence job prepares."
+reason = "Gap: refuses any Docker engine but OrbStack, which runs only on macOS, so no Linux job can run it as written."
 tests = [
     "production_candidate_handoff_reaches_verified_assertion_and_audit",
+]
+
+[[manual]]
+file = "crates/registry-evidencectl/tests/production_handoff.rs"
+reason = "Gap: starts a complete local issuer and Evidence through Docker, which no Evidence job prepares."
+tests = [
     "public_lifecycle_keeps_local_dev_state_out_of_the_production_candidate",
 ]
 

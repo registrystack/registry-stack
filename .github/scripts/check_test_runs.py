@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail when an ignored test has no owner, or a cited test never runs.
+"""Fail when an ignored test has no owner, or a cited test is a manual one.
 
 `cargo test` skips a test marked `#[ignore]`, and exits green. So every
 ignored test needs one of two owners:
@@ -9,8 +9,8 @@ ignored test needs one of two owners:
   filter it out;
 - an entry in `manual_tests.toml` that says why no job runs it.
 
-A test that a product contract or a documentation page cites as evidence must
-run. The gate refuses a citation of a test in `manual_tests.toml`, and a
+A product contract or a documentation page may not cite a manual test as
+evidence. The gate refuses a citation of a test in `manual_tests.toml`, and a
 contract citation of a function that is not a test in the cited file.
 
 Limits, stated so nobody trusts this for more than it reads:
@@ -21,8 +21,9 @@ Limits, stated so nobody trusts this for more than it reads:
   is refused.
 - A target, filter or package in a shell variable matches a test when the same
   file also spells the name of the test or of its target.
-- A cited test that is not ignored counts as running, whatever features it
-  needs. `check_breg_gated_tests.py` proves them for registry-breg.
+- A cited test that is not ignored is accepted, whatever features it needs, so
+  the gate does not prove that a job runs it. `check_breg_gated_tests.py`
+  proves that for registry-breg.
 - A cited Python test is not matched with the job that runs it.
 - A documentation page also cites code. A cited name that is no test in the
   cited file is left to the site's own evidence check.
@@ -358,7 +359,7 @@ def main() -> int:
     ignored = sum(test.ignored is not None for test in tests)
     print(
         f"{len(tests)} Rust tests read; {ignored} are ignored: {len(manual)} are manual with a "
-        f"reason and CI commands run the rest; every cited test runs"
+        f"reason and CI commands run the rest; no cited test is a manual one"
     )
     return 0
 

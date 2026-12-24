@@ -6776,7 +6776,12 @@ on:
         plain = names.index("Loopback plaintext provisioning and rstack dev attach against PostgreSQL")
         tls = names.index("Serve PostgreSQL 17 over TLS for provisioning")
         self.assertLess(plain, tls)
-        self.assertEqual("BREG_TEST_TLS_SETUP_ONLY=1 products/breg/scripts/test-postgres-tls.sh", steps[tls]["run"])
+        # The rstack dev migrations connect to 127.0.0.1, so its certificate
+        # names that address too.
+        self.assertEqual(
+            "BREG_TEST_TLS_SETUP_ONLY=1 BREG_TEST_TLS_NAME_LOOPBACK=1 products/breg/scripts/test-postgres-tls.sh",
+            steps[tls]["run"],
+        )
         start = names.index("Start PostgreSQL 16 for the provisioning floor test")
         secure = names.index("Serve PostgreSQL 16 over TLS for the provisioning floor test")
         suite = names.index("Provisioning PostgreSQL suite")
@@ -6998,6 +7003,37 @@ on:
             if not any(serve.fullmatch(test) for test in tests)
         }
         self.assertEqual(sorted(provision_only | {"*"}), sorted(arms))
+
+    def test_provisioning_lane_runs_the_rstack_dev_postgres_tests(self) -> None:
+        steps = self.workflow_jobs["breg-contracts"]["steps"]
+        names = [step.get("name") for step in steps]
+        suite = names.index("rstack dev PostgreSQL tests over TLS")
+        self.assertLess(names.index("Serve PostgreSQL 17 over TLS for provisioning"), suite)
+        self.assertEqual(f"matrix.lane == '{PROVISION_POSTGRES_LANE}'", steps[suite]["if"])
+        command = folded_command(steps[suite])
+        self.assertIn(
+            "cargo test --locked -p registry-rstack-dev --features postgres-test --lib "
+            "-- database::postgres_tests:: migrations::postgres_tests::",
+            command,
+        )
+        # A filter that selects no test still exits 0, so each module needs a
+        # passing test of its own.
+        self.assertIn("for module in database migrations; do", command)
+        self.assertIn('grep -Eq "^test ${module}::postgres_tests::[a-z_]+ \\.\\.\\. ok$"', command)
+        self.assertIn("[1-9][0-9]* passed; 0 failed; 0 ignored", command)
+
+        # The files that hold these tests select the lane by themselves.
+        edgeless = Workspace(without_dependency_edges(self.metadata))
+        for module in ("database", "migrations"):
+            path = f"crates/registry-rstack-dev/src/{module}.rs"
+            self.assertIn("mod postgres_tests {", Path(path).read_text(encoding="utf-8"))
+            for event, outputs in (
+                ("pull_request", classify(edgeless, (path,), pull_request=True)),
+                ("merge_group", classify(edgeless, (path,))),
+            ):
+                with self.subTest(path=path, event=event):
+                    self.assertTrue(outputs["breg_contracts"])
+                    self.assertIn(PROVISION_POSTGRES_LANE, outputs["breg_contracts_lanes"])
 
     def test_every_workflow_roster_call_is_a_plain_assignment(self) -> None:
         # Inside [[ ]], [ ] or test, set -e does not stop a failed command

@@ -2602,7 +2602,27 @@ jobs:
       # fails, never skips, when one of its variables is missing.
       - name: Serve PostgreSQL 17 over TLS for provisioning
         if: matrix.lane == 'provisioning'
-        run: BREG_TEST_TLS_SETUP_ONLY=1 products/breg/scripts/test-postgres-tls.sh
+        run: BREG_TEST_TLS_SETUP_ONLY=1 BREG_TEST_TLS_NAME_LOOPBACK=1 products/breg/scripts/test-postgres-tls.sh
+
+      # The plaintext step above has already built this library with the same
+      # feature. These tests cover database cleanup and connection migrations.
+      - name: rstack dev PostgreSQL tests over TLS
+        if: matrix.lane == 'provisioning'
+        shell: bash
+        env:
+          DATABASE_PORT: ${{ job.services.postgres.ports['5432'] }}
+        run: |
+          set -euo pipefail
+          export RSTACK_DEV_TEST_DATABASE_URL="postgresql://breg:breg_test@localhost:${DATABASE_PORT}/postgres?sslmode=verify-full"
+          export RSTACK_DEV_TEST_DATABASE_CA="${BREG_TEST_TLS_CA_PEM_PATH}"
+          log="${RUNNER_TEMP}/rstack-dev-tls.log"
+          cargo test --locked -p registry-rstack-dev --features postgres-test --lib \
+            -- database::postgres_tests:: migrations::postgres_tests:: | tee "${log}"
+          grep -Eq '^test result: ok\. [1-9][0-9]* passed; 0 failed; 0 ignored' "${log}" || { echo "::error::expected the rstack dev PostgreSQL tests to pass with no test ignored"; exit 1; }
+          # A filter that selects no test still exits 0.
+          for module in database migrations; do
+            grep -Eq "^test ${module}::postgres_tests::[a-z_]+ \.\.\. ok$" "${log}" || { echo "::error::expected a passing ${module} PostgreSQL test"; exit 1; }
+          done
 
       - name: Start PostgreSQL 16 for the provisioning floor test
         id: provision-postgres-16

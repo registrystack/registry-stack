@@ -919,6 +919,9 @@ PROVISION_JOURNEY_INPUTS = (
         for package in PROVISION_JOURNEY_PACKAGES
         if package != "registry-coordinator"
     ),
+    # The rstack dev tests that need the same TLS service.
+    "crates/registry-rstack-dev/src/database.rs",
+    "crates/registry-rstack-dev/src/migrations.rs",
 )
 
 BREG_REVIEW_LANES = ("contracts", "schema-clients", "contracts-journeys", "provisioning")
