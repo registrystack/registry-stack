@@ -944,7 +944,7 @@ fn a_question_needs_a_record_that_it_is_about() {
 
 /// Let the service read a record by this field of the application, and say what
 /// the offices call it. `events.again` reads the record of that reading again.
-fn reads(service: &mut Value, by: &str, source: &str, kind: &str) {
+pub(super) fn reads(service: &mut Value, by: &str, source: &str, kind: &str) {
     let record = json!({"title":"Record","type":"string","format":"uuid"});
     let text = json!({"title":"Name","type":"string","minLength":1,"maxLength":128});
     let mut add = |fields: &str| {
@@ -968,7 +968,8 @@ fn reads(service: &mut Value, by: &str, source: &str, kind: &str) {
     let mut offer = |id: &str, slot: &str, role: &str, field: &str, produces: &str| {
         service["types"][produces] = json!({"title":"Record of the register","type":"object",
             "additionalProperties":false,"required":["record","revision","name"],
-            "properties":{"record":record,"revision":text,"name":text}});
+            "properties":{"record":record,"name":text,
+                "revision":{"title":"Version","type":"string","minLength":1,"maxLength":128}}});
         service["offers"][id] = json!({
             "label":"Read the record","kind":"action","operation":"read",
             "inputs":{slot:role},
@@ -983,8 +984,57 @@ fn reads(service: &mut Value, by: &str, source: &str, kind: &str) {
     offer("again", "earlier", "reading", "record", "later-reading");
 }
 
+/// Whether a question can be asked at this result, as an editor reads it before
+/// the owner writes one.
+fn askable<'a>(report: &'a Value, from: &str, exit: &str) -> &'a Value {
+    let mut points = report["points"].as_array().unwrap().iter();
+    let point = points.find(|point| point["from"] == from && point["exit"] == exit);
+    &point.unwrap()["ask"]
+}
+
+#[test]
+fn a_report_says_where_a_question_can_be_asked_and_why_not() {
+    let temp = installation();
+    let root = temp.path();
+    let report = plan(root, &journey(), true);
+    for (from, exit) in [
+        ("start", "next"),
+        ("work-1", "taken"),
+        ("work-2", "approved"),
+    ] {
+        assert_eq!(askable(&report, from, exit), &json!({"possible":true}));
+    }
+    let open = json!({"possible":false,"why":"open-request"});
+    assert_eq!(askable(&report, "work-1", "pending-at-limit"), &open);
+    let words = &report["unavailableReasons"];
+    assert!(words["open-request"].as_str().unwrap().ends_with('.'));
+
+    // The start names no record, and only the reading does.
+    vary(root, |service| {
+        reads(service, "record", "places", "place");
+        let start = service["starts"]["submitted"].as_object_mut().unwrap();
+        start.remove("subject");
+    });
+    let mut choices = after_readings(&["events.read"]);
+    choices["placements"].as_array_mut().unwrap().truncate(1);
+    choices["endings"] = json!([]);
+    let report = plan(root, &choices, true);
+    let unknown = json!({"possible":false,"why":"no-record"});
+    assert_eq!(askable(&report, "start", "next"), &unknown);
+    assert_eq!(
+        askable(&report, "work-1", "next"),
+        &json!({"possible":true})
+    );
+    let words = &report["unavailableReasons"]["no-record"];
+    assert!(words.as_str().unwrap().contains("No record"), "{report}");
+    // The checker says the same once the question is there.
+    plan(root, &after_readings(&["events.read"]), true);
+    let refused = plan(root, &journey(), false);
+    assert_eq!(refused["diagnostics"][0]["path"], "/placements/0/ask");
+}
+
 /// The question about the place, after steps that each read a record.
-fn after_readings(offers: &[&str]) -> Value {
+pub(super) fn after_readings(offers: &[&str]) -> Value {
     let mut choices = journey();
     let mut question = choices["placements"][0].clone();
     let mut from = "start".to_owned();

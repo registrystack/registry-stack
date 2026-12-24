@@ -3,7 +3,7 @@
 //! shows a procedure. Set REGISTRY_COORDINATOR_WRITE_GOLDEN=1 to write the
 //! observed reports, then review the diff.
 use super::{
-    late_steps, observations, officer_decision as permits, owner_question,
+    calendar, late_steps, observations, officer_decision as permits, owner_question,
     repeated_checks as copies, service_function, *,
 };
 use registry_platform_config::sha256_uri;
@@ -146,6 +146,84 @@ fn a_saved_draft_after_the_installation_changed() {
     assert_eq!(report["diagnostics"][0]["severity"], "warning");
 }
 
+/// A limit in months, and a start that does not name its record.
+#[test]
+fn an_unfinished_draft_with_a_calendar_limit() {
+    let temp = owner_question::installation();
+    let root = temp.path();
+    owner_question::vary(root, |service| {
+        owner_question::reads(service, "record", "places", "place");
+        let start = service["starts"]["submitted"].as_object_mut().unwrap();
+        start.remove("subject");
+    });
+    owner_question::prepare(root, |all| all["timezone"] = json!("Africa/Dakar"));
+    let mut edit = owner_question::after_readings(&["events.read"]);
+    edit["placements"].as_array_mut().unwrap().truncate(1);
+    edit["endings"] = json!([]);
+    edit.as_object_mut().unwrap().remove("limitSeconds");
+    edit["limit"] = json!({"after":{"months":2},"anchor":{"type":"case-started"}});
+    let report = sample("calendar-limit", root, plan(root, &edit, true));
+    assert_eq!(list(&report, "limitExamples").len(), 2);
+    let reasons = list(&report, "points").iter();
+    let mut reasons = reasons.map(|point| &point["ask"]["why"]);
+    assert!(reasons.any(|why| why == "no-record"));
+}
+
+/// A case with a notice and two calendar limits, tried after IT renamed an
+/// office of the saved version and changed the time zone.
+#[test]
+fn a_tried_case_beside_a_version_that_does_not_match() {
+    let install = |root: &Path, timezone: &str| {
+        owner_question::prepare(root, |all| {
+            all["timezone"] = json!(timezone);
+            all["workLists"]["central"]["reminder"] = json!({
+                "connection":"notices","senderProfile":"transactional",
+                "to":{"email":"central@example.invalid"},"locale":"en",
+                "template":{"id":"check-current-reviews","version":"1"}
+            });
+        });
+    };
+    let temp = permits::installation();
+    let root = temp.path();
+    install(root, "Africa/Dakar");
+    let mut edit = calendar::dated();
+    edit["placements"][0]["reminderAfterSeconds"] = json!(20 * 86_400);
+    save(root, &plan(root, &edit, true));
+    let mut examples = permits::examples();
+    let undecided = examples.iter_mut().find(|e| e["id"] == "undecided");
+    undecided.unwrap()["reads"][0]["reminder"] = json!("accepted");
+    let files = permits::promote(root, &examples, true)["files"].clone();
+
+    let checked = permits::install(&files);
+    let root = checked.path();
+    install(root, "Asia/Bangkok");
+    owner_question::prepare(root, |all| {
+        all["workLists"]["central"]["label"] = json!("Office for permits");
+    });
+    let opened = run(root, "author", &["--draft"], true);
+    let opened = sample("changed-version", root, opened);
+    assert!(opened["checkedBase"].is_object());
+    save(root, &opened);
+    let mut case = calendar::undecided("2027-01-31T09:00:00Z");
+    case["reads"][0]["reminder"] = json!("accepted");
+    let tried = permits::try_example(root, &case, true);
+    let report = sample("tried-case", root, tried);
+    let codes = list(&report, "diagnostics").iter();
+    let codes = codes.map(|finding| finding["code"].as_str().unwrap());
+    assert_eq!(
+        codes.collect::<Vec<_>>(),
+        [
+            "procedure.version.installation-changed",
+            "procedure.version.timezone-changed"
+        ]
+    );
+    let case = &report["case"];
+    assert_eq!(list(case, "reminders")[0]["step"], "work-1");
+    let mut days = list(case, "lastDays").iter();
+    assert!(days.any(|day| day["step"] == "work-1"));
+    assert!(case["lastDaysNote"].is_string());
+}
+
 #[test]
 fn a_draft_with_a_warning() {
     let temp = permits::installation();
@@ -278,11 +356,15 @@ fn a_draft_with_every_warning() {
     let temp = late_steps::installed();
     let root = temp.path();
     let own = sample("owner-warnings", root, plan(root, &careless(), true));
-    // Only a service function can refuse a change on the way to an ending.
-    let temp = service_function::grant_installation();
+    // Only a service function can refuse a change on the way to an ending. This
+    // one also tells the applicant when it accepts.
+    let mut service = service_function::grant_service();
+    service["offers"]["request-grant"]["function"]["tellsApplicant"] = json!(true);
+    let temp = disposition::install_service(&service, &disposition::action_contract());
     let refusable = service_function::closed_by_a_person("end-7");
     let hidden = plan(temp.path(), &refusable, true);
     let hidden = sample("refused-change-warning", temp.path(), hidden);
+    assert_eq!(hidden["applicantToldBy"], json!({"end-1":["work-4"]}));
     let temp = service_function::grant_installation();
     let unanswered = service_function::closed_without_an_answer();
     let open = plan(temp.path(), &unanswered, true);

@@ -86,7 +86,7 @@ fn wait(after: Value) -> Value {
 }
 
 /// The office has one month to decide, and the whole procedure two.
-fn dated() -> Value {
+pub(super) fn dated() -> Value {
     limited(json!({"months":2}), json!({"months":1}))
 }
 
@@ -101,7 +101,7 @@ fn limited(whole: Value, decision: Value) -> Value {
 }
 
 /// Nobody decides in time.
-fn undecided(started: &str) -> Value {
+pub(super) fn undecided(started: &str) -> Value {
     let mut input = example(
         "undecided-later",
         &["pending-at-limit"],

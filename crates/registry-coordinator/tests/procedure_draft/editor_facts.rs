@@ -158,6 +158,8 @@ fn an_activity_that_a_result_cannot_continue_at_is_listed_with_the_reason() {
         assert!(reasons[reason].as_str().unwrap().ends_with('.'), "{reason}");
     }
     assert_eq!(reasons.as_object().unwrap().len(), 3);
+    // No office of this installation answers questions of an owner.
+    assert!(point(&report, "start", "next").get("ask").is_none());
     // Each step is in exactly one of the two lists.
     for point in report["points"].as_array().unwrap() {
         let Some(destinations) = point["destinations"].as_array() else {

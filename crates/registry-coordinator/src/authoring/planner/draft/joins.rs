@@ -315,7 +315,8 @@ pub(super) fn unanswered(
     })
 }
 
-/// Why an open result cannot continue at an activity of the procedure.
+/// Why an open result cannot continue at an activity of the procedure, or at a
+/// question that its owner would write there.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub(super) enum Unavailable {
@@ -325,6 +326,8 @@ pub(super) enum Unavailable {
     RecordChange,
     Correction,
     Approval,
+    /// Only for a question of the owner.
+    NoRecord,
 }
 
 impl Unavailable {
@@ -336,6 +339,7 @@ impl Unavailable {
             Self::RecordChange => "This activity can only come directly after the change of the record that it belongs to.",
             Self::Correction => "This decision can wait for a correction. The activities that then run again do not fit the route of this result.",
             Self::Approval => "A change of a record after this point needs an approval that this result does not bring.",
+            Self::NoRecord => "No record and its version is known on every route to this result, so nobody could say what the question is about.",
         }
     }
 }

@@ -10,7 +10,8 @@ use super::{
     },
     diagram,
     located::{self, listed, misplaced},
-    refusal, valid_id, Choices, Installation, InstalledOffer, Offers, Placement, Starts,
+    refusal, valid_id, Choices, Installation, InstalledOffer, Offers, Placement, SourceChoice,
+    Starts,
 };
 use crate::{
     authoring::{
@@ -204,7 +205,8 @@ fn question<'a>(
         };
         shown.push((fact.id.clone(), fact.label.clone(), source, field));
     }
-    let about = about(placement, choices, starts, offers).ok_or_else(|| {
+    let chosen = placement.sources.as_deref().unwrap_or_default();
+    let about = about(&placement.from, chosen, choices, starts, offers).ok_or_else(|| {
         misplaced(
             format!("{place}/ask"),
             format!("{id} ({label}) cannot say which record the question is about. Neither the start nor a step before it names the record and its version."),
@@ -231,6 +233,17 @@ fn facts_of(office: &Office) -> String {
     format!("Choose from the list of this office: {facts}. The person who runs the installation can add a fact to it.")
 }
 
+/// The type that names the record of a question directly after this step, before
+/// its owner chose any source.
+pub(super) fn record_after<'a>(
+    from: &str,
+    choices: &Choices,
+    starts: &Starts<'a>,
+    offers: &Offers<'a>,
+) -> Option<Fact<'a>> {
+    about(from, &[], choices, starts, offers).map(|about| about.fact)
+}
+
 /// The record a question is about: the one that the case started with. A later
 /// read replaces it only when it reads that same record again, such as a newer
 /// version of the application: it takes the identifier from the start, directly
@@ -240,15 +253,16 @@ fn facts_of(office: &Office) -> String {
 /// before it. When other routes join, the ordinary check of the inputs says
 /// which of them lacks it.
 fn about<'a>(
-    placement: &Placement,
+    from: &str,
+    chosen: &[SourceChoice],
     choices: &Choices,
     starts: &Starts<'a>,
     offers: &Offers<'a>,
 ) -> Option<About<'a>> {
-    let before = |step: &Placement| choices.placements.iter().find(|p| p.id == step.from);
+    let step = |id: &str| choices.placements.iter().find(|p| p.id == id);
     // The way back to the start, nearest step first. A route that returns to
     // an earlier step is refused with its own reason.
-    let way = std::iter::successors(before(placement), |step| before(step))
+    let way = std::iter::successors(step(from), |later| step(&later.from))
         .take(choices.placements.len())
         .collect::<Vec<_>>();
     let read_by = |step: &Placement| {
@@ -283,7 +297,7 @@ fn about<'a>(
             continue;
         };
         let from = suppliers(
-            step,
+            step.sources.as_deref().unwrap_or_default(),
             installed.alias,
             fact,
             &way[index + 1..],
@@ -300,7 +314,7 @@ fn about<'a>(
         let record = read.identity()?;
         // The owner can choose among several steps that supply this type, so
         // each of them has to hold the same record.
-        let from = suppliers(placement, "", fact, &way, start, offers);
+        let from = suppliers(chosen, "", fact, &way, start, offers);
         let replaces = first.is_like(&record)
             && !from.is_empty()
             && from.iter().all(|from| same.get(from) == Some(&record.id));
@@ -317,16 +331,15 @@ fn about<'a>(
 /// The steps that can supply this information to a step: the one that its owner
 /// chose, or else each one on the way to it.
 fn suppliers<'c>(
-    step: &'c Placement,
+    chosen: &'c [SourceChoice],
     alias: &str,
     fact: Fact,
     way: &[&'c Placement],
     start: Fact,
     offers: &Offers,
 ) -> Vec<&'c str> {
-    let mut sources = step.sources.iter().flatten();
-    if let Some(chosen) = sources.find(|source| source.fact(alias) == fact) {
-        return vec![chosen.from.as_str()];
+    if let Some(source) = chosen.iter().find(|source| source.fact(alias) == fact) {
+        return vec![source.from.as_str()];
     }
     let supplies = |id: &str| {
         offers.get(id).is_some_and(|installed| {
