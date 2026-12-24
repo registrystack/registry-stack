@@ -1,0 +1,258 @@
+apiVersion: id.registrystack.org/formats/evidence/bundle/v1
+assuranceProfile: local
+audit:
+  hashKeyRef: secret:file/audit-hmac-key
+  hashKeyVersion: 1
+authentication:
+  oidc:
+    evidenceAudienceClaim: evidence_audience
+    issuers:
+      primary:
+        accessTokenType: at+jwt
+        algorithms:
+          - EdDSA
+        allowedClients: unrestricted
+        audience: urn:example:resource:wallet-presentation-evidence
+        issuer: http://127.0.0.1:8082
+        jwksSource:
+          type: uri
+          uri: http://127.0.0.1:8082/jwks.json
+        maximumTokenLifetimeSeconds: 3600
+        revokedKeyIds: []
+    principalClaim: sub
+    requesterTagsClaim: evidence_tags
+    requiredScopes:
+      - evidence:request
+authorityProfiles: {}
+issuer:
+  uri: urn:example:issuer:wallet-presentation-evidence
+kind: EvidenceBundle
+lookups:
+  wallet-session:
+    fields:
+      principal-issuer:
+        maximumBytes: 512
+        minimumBytes: 1
+        type: string
+      principal-subject:
+        maximumBytes: 512
+        minimumBytes: 1
+        type: string
+      session-reference:
+        maximumBytes: 128
+        minimumBytes: 1
+        type: string
+    maximumAggregateBytes: 1152
+  wallet-session-with-name:
+    fields:
+      expected-name:
+        maximumBytes: 256
+        minimumBytes: 1
+        type: string
+      principal-issuer:
+        maximumBytes: 512
+        minimumBytes: 1
+        type: string
+      principal-subject:
+        maximumBytes: 512
+        minimumBytes: 1
+        type: string
+      session-reference:
+        maximumBytes: 128
+        minimumBytes: 1
+        type: string
+    maximumAggregateBytes: 1408
+project: wallet-presentation-evidence
+rateLimits:
+  burstPerPrincipal: 16
+  failedSelectorAttemptsPerPrincipalAuthorityPerMinute: 10
+  requestsPerPrincipalPerMinute: 60
+requirements:
+  - acquisition:
+      holderPresented:
+        lookups:
+          - wallet-session
+        source: presented-possession
+    concepts:
+      - constraints: {}
+        handle: credential-presented
+        required: true
+        type: boolean
+        uri: urn:example:concept:credential-presented:v1
+    derivation:
+      parameters: {}
+      script: derivations/credential-possession.rhai
+    disclosureGuard:
+      families:
+        - urn:example:requirement:credential-possession:v1
+    evidenceType: urn:example:evidence-type:credential-possession:v1
+    existenceDisclosure: collapse-unresolved
+    grantCeiling:
+      actorKinds:
+        - service
+      audiences:
+        - urn:example:audience:wallet-app
+      authorities:
+        - organizational
+      valueOrigins:
+        - request
+    handle: credential-possession
+    kind: criterion
+    observationTimezone: UTC
+    purposes:
+      - credential-check
+    question: Did the holder present a credential of the configured type from a trusted issuer?
+    referenceFrameworks:
+      - urn:example:framework:wallet-presentation:v1
+    representations:
+      - signed-jws
+    subjectBinding: audience-scoped
+    subjectRoles:
+      - cardinality: one
+        lookups:
+          - wallet-session
+        role: subject
+    uri: urn:example:requirement:credential-possession:v1
+    validitySeconds: 300
+  - acquisition:
+      holderPresented:
+        comparedClaim: name
+        comparedSelector:
+          field: expected-name
+          profile: wallet-session-with-name
+          role: subject
+        lookups:
+          - wallet-session-with-name
+        normalisationProfile: name-match-v1
+        source: presented-identity
+    concepts:
+      - constraints: {}
+        handle: name-matches
+        required: true
+        type: boolean
+        uri: urn:example:concept:name-matches:v1
+    derivation:
+      parameters: {}
+      script: derivations/identity-match.rhai
+      selectorInputs:
+        - alternatives:
+            - fields:
+                - expected-name
+              profile: wallet-session-with-name
+          role: subject
+    disclosureGuard:
+      families:
+        - urn:example:requirement:identity-match:v1
+    evidenceType: urn:example:evidence-type:identity-match:v1
+    existenceDisclosure: collapse-unresolved
+    grantCeiling:
+      actorKinds:
+        - service
+      audiences:
+        - urn:example:audience:wallet-app
+      authorities:
+        - organizational
+      valueOrigins:
+        - request
+    handle: identity-match
+    kind: criterion
+    observationTimezone: UTC
+    purposes:
+      - identity-check
+    question: Does the name on the presented credential match the expected name?
+    referenceFrameworks:
+      - urn:example:framework:wallet-presentation:v1
+    representations:
+      - signed-jws
+    subjectBinding: audience-scoped
+    subjectRoles:
+      - cardinality: one
+        lookups:
+          - wallet-session-with-name
+        role: subject
+    uri: urn:example:requirement:identity-match:v1
+    validitySeconds: 300
+responseFormats:
+  - signed-jws
+service:
+  providerId: urn:example:provider:wallet-presentation-evidence
+  publicOrigin: http://127.0.0.1:8080
+  trustDomain: urn:example:trust:wallet-presentation-evidence
+signing:
+  activePublicJwkFile: public-keys/f9q8UXX_tnTexXDoD6CfOWhAguckvpKHsk7E1l_LHAw.jwk.json
+  algorithm: ES256
+  format: flattened-jws-json
+  jwksPath: /.well-known/evidence/jwks.json
+  maximumAssertionValiditySeconds: 300
+  publishedPublicJwkFiles: []
+  revokedKeyIds: []
+  verifierClockSkewSeconds: 30
+sourceConnections:
+  wallet-verifier:
+    endpoints:
+      - authentication:
+          type: static-authorization
+        baseUrl: http://127.0.0.1:8095
+        clientIdentity: forbidden
+        endpoint: credential-possession
+      - authentication:
+          type: static-authorization
+        baseUrl: http://127.0.0.1:8095
+        clientIdentity: forbidden
+        endpoint: identity-match
+sources:
+  presented-identity:
+    connection: wallet-verifier
+    factSchema: schemas/source-facts/presented-identity.schema.json
+    inputs:
+      principalIssuer:
+        selector:
+          field: principal-issuer
+          profile: wallet-session-with-name
+          role: subject
+      principalSubject:
+        selector:
+          field: principal-subject
+          profile: wallet-session-with-name
+          role: subject
+      reference:
+        selector:
+          field: session-reference
+          profile: wallet-session-with-name
+          role: subject
+    pack:
+      artifactPrefix: adapter-packs/wallet-session/9f44be710e903cf856b1126fdbd7444d872a799cacdf7b193f4661aa98e4b212
+      digest: sha256:9f44be710e903cf856b1126fdbd7444d872a799cacdf7b193f4661aa98e4b212
+      id: wallet-session
+      version: '1'
+    posture: field-projected
+    route: identity
+  presented-possession:
+    connection: wallet-verifier
+    factSchema: schemas/source-facts/presented-possession.schema.json
+    inputs:
+      principalIssuer:
+        selector:
+          field: principal-issuer
+          profile: wallet-session
+          role: subject
+      principalSubject:
+        selector:
+          field: principal-subject
+          profile: wallet-session
+          role: subject
+      reference:
+        selector:
+          field: session-reference
+          profile: wallet-session
+          role: subject
+    pack:
+      artifactPrefix: adapter-packs/wallet-session/9f44be710e903cf856b1126fdbd7444d872a799cacdf7b193f4661aa98e4b212
+      digest: sha256:9f44be710e903cf856b1126fdbd7444d872a799cacdf7b193f4661aa98e4b212
+      id: wallet-session
+      version: '1'
+    posture: field-projected
+    route: possession
+subjectBinding:
+  keyVersion: 1
+  secretRef: secret:file/subject-binding-hmac-key

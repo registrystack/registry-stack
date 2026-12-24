@@ -1,0 +1,27 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "active": {
+      "type": "boolean"
+    },
+    "address-canary": {
+      "maxLength": 128,
+      "minLength": 1,
+      "type": "string"
+    },
+    "status": {
+      "enum": [
+        "active",
+        "inactive",
+        "suspended"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "active",
+    "status",
+    "address-canary"
+  ],
+  "type": "object"
+}

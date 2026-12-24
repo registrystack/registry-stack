@@ -4502,6 +4502,11 @@ fn requirement_selector_profiles(
 /// fixed source plans, selectors, function assets, output semantics and package
 /// ceilings. Presentation, fixtures and independently governed target bindings
 /// have package/authority identities of their own and cannot churn this pin.
+///
+/// The revision is computed again at every load, so the projection of a
+/// configuration must stay as it is from one release to the next: a member
+/// added to the configuration is left out while the package does not state it.
+/// `tests/configuration_revisions.rs` holds released revisions to this.
 fn canonical_projection(
     config: &EvidenceConfig,
     requirement: &RequirementConfig,

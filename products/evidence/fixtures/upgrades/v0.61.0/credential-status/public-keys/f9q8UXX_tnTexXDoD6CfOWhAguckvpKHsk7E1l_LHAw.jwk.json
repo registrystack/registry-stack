@@ -1,0 +1,8 @@
+{
+  "alg": "ES256",
+  "crv": "P-256",
+  "kid": "f9q8UXX_tnTexXDoD6CfOWhAguckvpKHsk7E1l_LHAw",
+  "kty": "EC",
+  "x": "Zc4PEpm1KMEv9-DvdpbYDR2ziVMVX_yWtNrkwpy7jCk",
+  "y": "F-sB5mt_MEGEE1-yb8L9nFJrAnlB5cBK0kiiP_oQhsE"
+}

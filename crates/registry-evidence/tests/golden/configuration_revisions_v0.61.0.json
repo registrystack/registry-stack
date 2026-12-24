@@ -1,0 +1,112 @@
+{
+  "products/evidence/fixtures/acceptance/adult-status": {
+    "packageDigest": "sha256:30d4e21541e300282ee5a64fa3f690c521359c9fb3797b2fe474d8ee2d9a7260",
+    "configurationRevisions": {
+      "urn:example:fixture:requirement:adult-status:v1": "sha256:dece28560420306f75d33c4437ab86d000be47332a5d919bc014e37cac7861bf"
+    }
+  },
+  "products/evidence/fixtures/acceptance/all-definitions": {
+    "packageDigest": "sha256:a47a05ccb3b960fe8bfc46806dbe1ce0a874696e32dd8e0a3a1df3ba487ddcc2",
+    "configurationRevisions": {
+      "urn:example:fixture:requirement:adult-status:v1": "sha256:3384e1d9847944893ae27a129d41f1bfe927f61092fe634602f310d69d4ba1ca",
+      "urn:example:fixture:requirement:residence-region:v1": "sha256:951881a72f60031705d7a86ab24fbe9a949465f39cc6853675d8314cd4f37deb",
+      "urn:example:fixture:requirement:professional-licence-status:v1": "sha256:94baa9e4722116b13652836f364ba83966a832952fe3988a76bff962b1012b8b",
+      "urn:example:fixture:requirement:legal-parent-relationship:v1": "sha256:dc62544768daaa0ee6ad80d7366680c540eb9256e9cb94e3a66aad58e0a9f957"
+    }
+  },
+  "products/evidence/fixtures/acceptance/holder-bound": {
+    "packageDigest": "sha256:901d7e66975f769c143ce9c9d29c6dd4a6a2ab761ee5ae56a33d28e4882c2b36",
+    "configurationRevisions": {
+      "urn:example:fixture:requirement:adult-status:v1": "sha256:a13477de3da27cd83bbe336d87c202f8071be3e2af31d0e3a2c71295caf07118",
+      "urn:example:fixture:requirement:residence-region:v1": "sha256:f82e7a45d2b54a4eb83077516ee239c26a888e551d95801253c32b60b7e660df",
+      "urn:example:fixture:requirement:professional-licence-status:v1": "sha256:7bdc8cac069e6bec6a811ed84166c7fe95be23c4668e1d5a7c3a6138aebf22ee",
+      "urn:example:fixture:requirement:legal-parent-relationship:v1": "sha256:8635d9bfd3a1707295243f5fc1fbfa14f33d645b5b77ab018055f45d650ed2e9"
+    }
+  },
+  "products/evidence/fixtures/acceptance/legal-parent-relationship": {
+    "packageDigest": "sha256:92e3bc6f41ab5c722d0dc51b862359bf4e3c405d524900a95afd6944db5f21b6",
+    "configurationRevisions": {
+      "urn:example:fixture:requirement:legal-parent-relationship:v1": "sha256:95432c9160effb4875a490f54083cb55922b7e88b60006c5d3895137f0ec7761"
+    }
+  },
+  "products/evidence/fixtures/acceptance/professional-licence": {
+    "packageDigest": "sha256:190fda5bd0b87b4d758f51bf13e6c7169d110eb549e9bf4982f6747397c6db7d",
+    "configurationRevisions": {
+      "urn:example:fixture:requirement:professional-licence-status:v1": "sha256:7c0fead53d4829065071885972497db60fa73e42fa5b7d90e7bb013e903ba4f2"
+    }
+  },
+  "products/evidence/fixtures/acceptance/residence-region": {
+    "packageDigest": "sha256:63cccb4b097067b333a41b703978f2d4fa141c1b7979254e3cdaac6ec228a70d",
+    "configurationRevisions": {
+      "urn:example:fixture:requirement:residence-region:v1": "sha256:e8e3c3d6836bc7bb5d6d51f32a525283e86db725919a9c1aea895c58496ea00c"
+    }
+  },
+  "products/evidence/fixtures/acceptance/surviving-spouse-status": {
+    "packageDigest": "sha256:9445831bb67076d7e7185393d1135064579fcd72971503b69c85a297bcd88126",
+    "configurationRevisions": {
+      "urn:example:fixture:requirement:surviving-spouse-status:v1": "sha256:49a4a270b166033fd0b704fd01dc1b253c81063ec19b9f5ee51802127daada83"
+    }
+  },
+  "products/evidence/fixtures/conformance/selectors": {
+    "packageDigest": "sha256:918c6c95529c429262da63b92ef9b4790af166c6f16474948e13435afb30d831",
+    "configurationRevisions": {
+      "urn:example:fixture:requirement:classification:v1": "sha256:3aeffb4aa3fdfc0a4f04802aee743d5f73233a6e1b1a564081df8bffb86268e8",
+      "urn:example:fixture:requirement:property:v1": "sha256:1325ce6ab19bff4c8f72f3521b907fb91a27f96010c5d017d4766ee7eb390a56",
+      "urn:example:fixture:requirement:property-with-event:v1": "sha256:9148023e743c8a7200077423a4df4de001eacaa8a3e86bf89e878d0394dbc1ad",
+      "urn:example:fixture:requirement:relationship:v1": "sha256:7ea7f5c11d7e1651a4df016b030486e8f55fc65c6f62bc16048fed4a2e758064",
+      "urn:example:fixture:requirement:opaque:v1": "sha256:51776394e9b0fae38aff0a78dde0ca65b9d3cfbb82c2d43651f527020d96cdf6"
+    }
+  },
+  "products/evidence/fixtures/conformance/supported-values": {
+    "packageDigest": "sha256:3114658c8a61005c1d37e1d05df797106720c3e9080fcdaa1b42f5488cc41edd",
+    "configurationRevisions": {
+      "urn:example:fixture:requirement:supported-values:v1": "sha256:f9559625eb6c37e78d383a0adf6077a4c279aaa0f273cbd914219d6beb60fbed"
+    }
+  },
+  "products/evidence/fixtures/upgrades/v0.61.0/credential-status": {
+    "packageDigest": "sha256:92821ef0d562953c4b27a9503d271df9dd45e9476d733f8e4ac15c4675a5a40f",
+    "configurationRevisions": {
+      "urn:example:requirement:operator-active:v1": "sha256:a8f56c920edde412253c380f7619484d7e978458fd71690e92a895cce4620288"
+    }
+  },
+  "products/evidence/fixtures/upgrades/v0.61.0/holder-presented": {
+    "packageDigest": "sha256:0a444fd35c1dbff81eedb84c12702b42275d2ef5ba31b7e089c2e17783927bd9",
+    "configurationRevisions": {
+      "urn:example:requirement:credential-possession:v1": "sha256:c0953633e30cdf691b97eb495284fd20006060c3f3116c0121cb2521f94379ab",
+      "urn:example:requirement:identity-match:v1": "sha256:87f89280796a28e60b78267d15de4086e4d3654807ee10f3ccbef309a942d79d"
+    }
+  },
+  "products/evidence/reference/request-adapter/deployment-projects/dhis2-tracker-evidence/bundle": {
+    "packageDigest": "sha256:4de209f319c4c187cbc826e0e3b403c050641e1c78a30c112e36e27f13f4b612",
+    "configurationRevisions": {
+      "urn:gov:example:requirement:adult-status:v1": "sha256:b4d7c86bf385367d779781dd428c524522e2ec1ee519065a7c1560ffc3b013a4",
+      "urn:gov:example:requirement:professional-licence-status:v1": "sha256:7cb094186034f5188ea96accb118976f3653d1b11e7078bc990fa37316bafdbd"
+    }
+  },
+  "products/evidence/reference/request-adapter/deployment-projects/opencrvs-family-evidence/bundle": {
+    "packageDigest": "sha256:60ed6eb5679e87135c3678131fd0c91a4800d4148192e694c01b1c3990eb7eae",
+    "configurationRevisions": {
+      "urn:gov:example:requirement:adult-status-from-birth:v1": "sha256:ac85ee94735c54cfb1f2b127e01185e187df2144abdc3b260497df07b8226b7f",
+      "urn:gov:example:requirement:registered-parent-relationship:v1": "sha256:163bd45fd0b6cd33b24808145b7673d7c4cad724f5112599345652003a2a6a94",
+      "urn:gov:example:requirement:identify-registered-parents:v1": "sha256:5a1ef49c4a19a5362d5c5fc89581d2f311c648944fed5e1e3a0feaf76d62786e"
+    }
+  },
+  "products/evidence/reference/request-adapter/deployment-projects/protected-read-evidence/bundle": {
+    "packageDigest": "sha256:42d3dba475414164d103bc14e5fc72015e68e6eae93931471cd08e1eebc33647",
+    "configurationRevisions": {
+      "urn:gov:example:requirement:residence-region:v1": "sha256:cabad0142414b1d633f171c30faed45f065dd3cf4fd17ef2c27f9a82d7068e41"
+    }
+  },
+  "products/evidence/reference/request-adapter/deployment-projects/public-check-evidence/bundle": {
+    "packageDigest": "sha256:745cd1cabf88c8849e37062752ca8655ae9b6eb98c77b3c74d5d9cafadc32a27",
+    "configurationRevisions": {
+      "urn:example:requirement:certificate-status:v1": "sha256:e5601201bdc4bf929a5e0bac4459c57ddbb803bf8e42ad3fc96f525e0576f806"
+    }
+  },
+  "products/evidence/reference/request-adapter/deployment-projects/sqlite-extract-evidence/bundle": {
+    "packageDigest": "sha256:dc73cbf83b075ccb7c3a89ba5e7d97362a074f48aceac3367b9342ee97baa218",
+    "configurationRevisions": {
+      "urn:gov:example:requirement:licence-register-status:v1": "sha256:3906f7bd5c686c832c6bbf72764e2fabbdc7225c674fb7c32ebba5114ece043b"
+    }
+  }
+}
