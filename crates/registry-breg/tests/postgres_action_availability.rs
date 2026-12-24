@@ -3346,3 +3346,482 @@ async fn dry_run_answers_a_membership_boundary_as_the_write_does() {
 
     database.cleanup().await;
 }
+
+/// A clerk reads only booked visits. Each Action reaches further or less far
+/// than that read, or exactly as far.
+fn visits_project() -> Value {
+    let text = |id: &str| json!({ "id": id, "type": "string", "maximumLength": 80, "required": true, "classification": "internal" });
+    let visit = json!({ "id": "visit", "type": "reference", "target": "visit", "required": true, "classification": "internal" });
+    let action = |set: Value| {
+        json!({
+            "execution": { "mode": "immediate" },
+            "inputs": [visit],
+            "plan": { "type": "fixed", "effects": [{
+                "id": "change", "target": { "fromInput": "visit" }, "operation": "patch", "set": set
+            }] }
+        })
+    };
+    let ready = json!({ "targets": [{
+        "input": "visit",
+        "when": { "field": "note", "equals": "ready" },
+        "reason": "not-ready",
+        "label": "Not ready."
+    }] });
+    let mut record_visit = action(json!({ "status": { "value": "visited" } }));
+    record_visit["commitGuards"] = ready.clone();
+    let mut propose_visit = record_visit.clone();
+    propose_visit["execution"] = json!({
+        "mode": "proposal",
+        "proposal": {
+            "review": { "type": "none" },
+            "application": { "mode": "manual" },
+            "retention": { "mode": "operator-erase" }
+        }
+    });
+    let booked = json!([{ "field": "status", "operator": "equals", "value": "booked" }]);
+    let north = json!([{ "field": "zone", "operator": "equals", "value": "north" }]);
+    let unrestricted = json!("unrestricted");
+    let grant = |action: &str, boundaries: &Value| {
+        json!({
+            "action": action,
+            "operations": ["invoke"],
+            "targets": [{ "recordType": "visit", "rowBoundaries": boundaries }],
+            "results": ["change"]
+        })
+    };
+    let fields = json!(["status", "zone", "note"]);
+    json!({
+        "apiVersion": "id.registrystack.org/formats/breg/project/v1",
+        "kind": "BRegProject",
+        "project": {
+            "id": "avail-boundaries",
+            "version": "1",
+            "defaultLanguage": "en",
+            "canonicalBaseIri": "https://avail-boundaries.example.test",
+            "timezone": "UTC"
+        },
+        "datasets": { "visits": {} },
+        "recordTypes": {
+            "visit": {
+                "primaryDataset": "visits", "route": "visits", "mutationMode": "mutable", "classification": "internal",
+                "fields": [text("status"), text("zone"), text("note")]
+            }
+        },
+        "actions": {
+            "record-visit": record_visit,
+            "propose-visit": propose_visit,
+            "annotate-booked": action(json!({ "note": { "value": "seen" } })),
+            "annotate-north": action(json!({ "note": { "value": "seen" } })),
+            "send-north": action(json!({ "zone": { "value": "north" } })),
+            "send-south": action(json!({ "zone": { "value": "south" } }))
+        },
+        "accessProfiles": {
+            "admin": {
+                "default": true,
+                "principalClaim": "registry_principal",
+                "requiredScopes": ["records:write"],
+                "permissions": { "records": [{
+                    "recordType": "visit", "operations": ["create", "get"],
+                    "readableFields": fields, "writableFields": fields, "rowBoundaries": "unrestricted"
+                }] }
+            },
+            "clerk": {
+                "principalClaim": "registry_principal",
+                "requiredScopes": ["actions:invoke"],
+                "permissions": {
+                    "records": [{
+                        "recordType": "visit", "operations": ["get", "list"],
+                        "readableFields": fields, "rowBoundaries": booked
+                    }],
+                    "actions": [
+                        grant("record-visit", &unrestricted),
+                        grant("annotate-booked", &booked),
+                        grant("annotate-north", &north),
+                        grant("send-north", &north),
+                        grant("send-south", &north),
+                        { "action": "propose-visit", "operations": ["start"], "targets": [
+                            { "recordType": "visit", "rowBoundaries": "unrestricted" }
+                        ] }
+                    ],
+                    "proposals": [{
+                        "action": "propose-visit",
+                        "operations": ["get", "list", "edit", "submit", "cancel", "apply"],
+                        "party": "owner",
+                        "readableInputs": ["visit"],
+                        "targets": [{ "recordType": "visit", "rowBoundaries": "unrestricted" }]
+                    }]
+                }
+            }
+        }
+    })
+}
+
+async fn create_visit(app: &axum::Router, status: &str, zone: &str, note: &str) -> String {
+    create_record(
+        app,
+        "visits",
+        clerk_claims("zone-a"),
+        json!({ "status": status, "zone": zone, "note": note }),
+        &uuid::Uuid::new_v4().to_string(),
+    )
+    .await
+    .0
+}
+
+/// The clerk's availability answer without the parts that differ per request.
+async fn ask_visit(app: &axum::Router, action: &str, visit: &str) -> (StatusCode, Value) {
+    let mut answer = post_availability(
+        app,
+        action,
+        clerk_claims("zone-a"),
+        Some("clerk"),
+        "visit",
+        json!({ "visit": visit }),
+    )
+    .await;
+    if let Some(body) = answer.body.as_object_mut() {
+        body.remove("traceId");
+    }
+    (answer.status, answer.body)
+}
+
+async fn read_visit(app: &axum::Router, visit: &str) -> (StatusCode, Value) {
+    let mut answer = read_resp(
+        send(
+            app,
+            Method::GET,
+            &format!("/v1/records/visits/{visit}?include=actions&accessProfile=clerk"),
+            clerk_claims("zone-a"),
+            &[],
+            Vec::new(),
+        )
+        .await,
+    )
+    .await;
+    if let Some(body) = answer.body.as_object_mut() {
+        body.remove("traceId");
+    }
+    (answer.status, answer.body)
+}
+
+fn inline_availability<'a>(body: &'a Value, action: &str) -> &'a Value {
+    body["actions"]
+        .as_array()
+        .and_then(|actions| actions.iter().find(|entry| entry["action"] == action))
+        .map(|entry| &entry["availability"])
+        .unwrap_or_else(|| panic!("no {action} in {body}"))
+}
+
+/// What Invoke answers, or the condition read it depends on.
+async fn invoke_visit(app: &axum::Router, action: &str, visit: &str) -> StatusCode {
+    let post = async |path: String, body: Value| {
+        read_resp(
+            send(
+                app,
+                Method::POST,
+                &format!("{path}?accessProfile=clerk"),
+                clerk_claims("zone-a"),
+                &[
+                    ("content-type", "application/json"),
+                    ("idempotency-key", &uuid::Uuid::new_v4().to_string()),
+                ],
+                serde_json::to_vec(&body).expect("body serializes"),
+            )
+            .await,
+        )
+        .await
+    };
+    let input = json!({ "visit": visit });
+    let conditions = post(
+        format!("/v1/actions/{action}/target-conditions"),
+        json!({ "input": input }),
+    )
+    .await;
+    if conditions.status != StatusCode::OK {
+        return conditions.status;
+    }
+    post(
+        format!("/v1/actions/{action}"),
+        json!({ "input": input, "preconditions": conditions.body["preconditions"] }),
+    )
+    .await
+    .status
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn availability_answers_an_action_that_reaches_past_the_record_read() {
+    let database = TestDatabase::create(8).await;
+    let (app, _pool, _compiled, _identity) =
+        build_app(&database, visits_project(), &[], "avail-boundaries-pkg").await;
+
+    // The Action takes the Record out of what the clerk may read.
+    let ready = create_visit(&app, "booked", "north", "ready").await;
+    let (status, body) = ask_visit(&app, "record-visit", &ready).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["availability"]["available"], true, "{body}");
+    let (status, body) = read_visit(&app, &ready).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let inline = inline_availability(&body, "record-visit");
+    assert_eq!(inline["available"], true, "{inline}");
+    let proposal = inline_availability(&body, "propose-visit");
+    assert_eq!(proposal["available"], true, "{proposal}");
+
+    // A guard still decides, and still names itself.
+    let waiting = create_visit(&app, "booked", "north", "waiting").await;
+    let (status, body) = ask_visit(&app, "record-visit", &waiting).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (inline_status, inline_body) = read_visit(&app, &waiting).await;
+    assert_eq!(inline_status, StatusCode::OK, "{inline_body}");
+    for availability in [
+        &body["availability"],
+        inline_availability(&inline_body, "record-visit"),
+        inline_availability(&inline_body, "propose-visit"),
+    ] {
+        assert_eq!(availability["available"], false, "{availability}");
+        assert_eq!(
+            availability["reason"], "guard-not-satisfied",
+            "{availability}"
+        );
+        assert_eq!(availability["code"], "not-ready", "{availability}");
+    }
+
+    assert_eq!(
+        invoke_visit(&app, "record-visit", &waiting).await,
+        StatusCode::PRECONDITION_FAILED
+    );
+    assert_eq!(
+        invoke_visit(&app, "record-visit", &ready).await,
+        StatusCode::OK
+    );
+    // The write took the Record out of the read, so availability conceals it.
+    assert_eq!(
+        ask_visit(&app, "record-visit", &ready).await,
+        ask_visit(&app, "record-visit", &uuid::Uuid::new_v4().to_string()).await
+    );
+
+    database.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn availability_answers_an_action_boundary_the_record_read_lacks() {
+    let database = TestDatabase::create(8).await;
+    let (app, _pool, _compiled, _identity) =
+        build_app(&database, visits_project(), &[], "avail-boundaries-pkg").await;
+    let north = create_visit(&app, "booked", "north", "ready").await;
+    let south = create_visit(&app, "booked", "south", "ready").await;
+
+    // Inside the Action's boundary before the write. Only `send-south` leaves it.
+    let (inline_status, inline_body) = read_visit(&app, &north).await;
+    assert_eq!(inline_status, StatusCode::OK, "{inline_body}");
+    for (action, available) in [
+        ("annotate-booked", true),
+        ("annotate-north", true),
+        ("send-south", false),
+    ] {
+        let (status, body) = ask_visit(&app, action, &north).await;
+        assert_eq!(status, StatusCode::OK, "{action}: {body}");
+        for availability in [
+            &body["availability"],
+            inline_availability(&inline_body, action),
+        ] {
+            assert_eq!(
+                availability["available"], available,
+                "{action}: {availability}"
+            );
+            assert!(
+                availability["checked"]
+                    .as_array()
+                    .expect("checked")
+                    .contains(&json!("write-boundary")),
+                "{action}: {availability}"
+            );
+            if !available {
+                assert_eq!(
+                    availability["reason"], "outside-boundary",
+                    "{action}: {availability}"
+                );
+            }
+        }
+        let expected = if available {
+            StatusCode::OK
+        } else {
+            StatusCode::PRECONDITION_FAILED
+        };
+        assert_eq!(invoke_visit(&app, action, &north).await, expected);
+    }
+
+    // The clerk reads this Record, and the Action may not touch it. The POST
+    // refuses it as Invoke does, and the read says so beside the Record.
+    let (inline_status, inline_body) = read_visit(&app, &south).await;
+    assert_eq!(inline_status, StatusCode::OK, "{inline_body}");
+    for action in ["annotate-north", "send-north"] {
+        let refused = ask_visit(&app, action, &south).await;
+        assert_eq!(refused.0, StatusCode::NOT_FOUND, "{action}: {}", refused.1);
+        assert_eq!(
+            invoke_visit(&app, action, &south).await,
+            StatusCode::NOT_FOUND,
+            "{action}"
+        );
+        let inline = inline_availability(&inline_body, action);
+        assert_eq!(inline["available"], false, "{action}: {inline}");
+        assert_eq!(inline["reason"], "outside-boundary", "{action}: {inline}");
+    }
+    assert_eq!(
+        inline_availability(&inline_body, "annotate-booked")["available"],
+        true,
+        "{inline_body}"
+    );
+
+    // A list answers from the guards alone and says so.
+    let listed = read_resp(
+        send(
+            &app,
+            Method::GET,
+            "/v1/records/visits?include=actions&actions=annotate-north&accessProfile=clerk",
+            clerk_claims("zone-a"),
+            &[],
+            Vec::new(),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(listed.status, StatusCode::OK, "{}", listed.body);
+    assert_eq!(listed.body["actionsChecked"], json!(["guards"]));
+    let items = listed.body["items"].as_array().expect("items");
+    assert_eq!(items.len(), 2, "{}", listed.body);
+    for item in items {
+        assert_eq!(
+            inline_availability(item, "annotate-north")["available"],
+            true,
+            "{item}"
+        );
+    }
+
+    database.cleanup().await;
+}
+
+/// The wider reach of an Action never tells the caller that a Record outside
+/// their own read exists.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn availability_conceals_a_record_that_only_the_action_reaches() {
+    let database = TestDatabase::create(8).await;
+    let (app, _pool, _compiled, _identity) =
+        build_app(&database, visits_project(), &[], "avail-boundaries-pkg").await;
+    let hidden = create_visit(&app, "visited", "north", "ready").await;
+    let missing = uuid::Uuid::new_v4().to_string();
+
+    for action in [
+        "record-visit",
+        "annotate-booked",
+        "annotate-north",
+        "send-south",
+    ] {
+        let concealed = ask_visit(&app, action, &hidden).await;
+        assert_eq!(
+            concealed.0,
+            StatusCode::NOT_FOUND,
+            "{action}: {}",
+            concealed.1
+        );
+        assert_eq!(
+            concealed,
+            ask_visit(&app, action, &missing).await,
+            "{action}"
+        );
+    }
+    let concealed = read_visit(&app, &hidden).await;
+    assert_eq!(concealed.0, StatusCode::NOT_FOUND, "{}", concealed.1);
+    assert_eq!(concealed, read_visit(&app, &missing).await);
+
+    // Invoke tests the Action's boundary alone, so it accepts this Record.
+    // Availability stays silent about it rather than widen the clerk's read.
+    assert_eq!(
+        invoke_visit(&app, "record-visit", &hidden).await,
+        StatusCode::OK
+    );
+
+    database.cleanup().await;
+}
+
+/// The dry run reads the Record again after the first check. A Record that
+/// left the Action's boundary in between is not answered as available, even
+/// where the planned write would bring it back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn availability_rechecks_the_action_boundary_on_the_row_the_dry_run_reads() {
+    let database = TestDatabase::create(8).await;
+    let (app, _pool, compiled, _identity) =
+        build_app(&database, visits_project(), &[], "avail-boundaries-pkg").await;
+    let visit = create_visit(&app, "booked", "north", "ready").await;
+    let table = format!(
+        "registry_data.\"{}\"",
+        compiled.entities()["visit"].physical_table
+    );
+    let zone = &compiled.entities()["visit"].fields["zone"].physical_name;
+
+    // Both reads take a share lock on the table. PostgreSQL grants locks in
+    // the order they were asked for, so a writer that queues behind the first
+    // read runs before the second.
+    let (mut first, first_task) = database.connect_admin().await;
+    let (second, second_task) = database.connect_admin().await;
+    let blocker = first.transaction().await.expect("blocker begins");
+    blocker
+        .batch_execute(&format!("LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE"))
+        .await
+        .expect("blocker locks");
+    let waiting = async |count: i64| {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+        loop {
+            let queued: i64 = database
+                .admin
+                .query_one(
+                    "SELECT count(*) FROM pg_locks WHERE relation = $1::text::regclass AND NOT granted",
+                    &[&table],
+                )
+                .await
+                .expect("locks read")
+                .get(0);
+            if queued == count {
+                return;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "{queued} of {count} sessions wait for the table"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let asked = tokio::spawn({
+        let (app, visit) = (app.clone(), visit.clone());
+        async move { ask_visit(&app, "send-north", &visit).await }
+    });
+    waiting(1).await;
+    let moved = tokio::spawn({
+        let sql = format!(
+            "BEGIN; SET LOCAL session_replication_role = replica; \
+             LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE; \
+             UPDATE {table} SET \"{zone}\" = 'south' WHERE record_id = '{visit}'; COMMIT"
+        );
+        async move { second.batch_execute(&sql).await }
+    });
+    waiting(2).await;
+    blocker.commit().await.expect("blocker releases");
+    moved
+        .await
+        .expect("writer runs")
+        .expect("writer moves the Record");
+    let (status, body) = asked.await.expect("availability answers");
+    first_task.abort();
+    second_task.abort();
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let availability = &body["availability"];
+    assert_eq!(availability["available"], Value::Null, "{availability}");
+    assert_eq!(availability["reason"], "not-disclosed", "{availability}");
+    assert_eq!(
+        availability["observedRevision"],
+        Value::Null,
+        "{availability}"
+    );
+
+    database.cleanup().await;
+}

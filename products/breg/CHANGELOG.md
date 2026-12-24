@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `POST /v1/actions/{action}/availability` and `GET
+  /v1/records/{type}/{id}?include=actions` answer again for an access profile
+  whose Action has other target `rowBoundaries` than its own Record read. They
+  answered `503 source.unavailable` in v0.61.0. The check opens the Record with
+  the boundaries of the Record read and tests the Action's target boundaries
+  beside them, so a Record the profile may not read stays concealed as `404`
+  even where the Action reaches it.
+
 ## 0.61.0
 
 - BREAKING: PostgreSQL row policies on Record tables now name one derived
