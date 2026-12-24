@@ -24,7 +24,9 @@
     `same-office-again`. A saved draft or version that has one still opens, so
     that the owner can choose another office. `--example` and `--promote` refuse
     it until then. When only some routes pass both, `author` warns with
-    `procedure.decision.same-office-again`.
+    `procedure.decision.same-office-again`. A version that v0.61.0 saved with
+    an example on such a route does not open. Open it with `coordinatorctl`
+    v0.61.0, choose another office or another route, and save it.
   - In all other cases `test` refuses the example, and the run fails with
     `review-already-requested` before the second request is sent. This holds for
     stored packages too. Their digests and definitions do not change. A request
