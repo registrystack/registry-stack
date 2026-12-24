@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import tempfile
 import textwrap
@@ -26,6 +27,18 @@ def shell_step(name: str) -> str:
     step = workflow.split(f"      - name: {name}\n", 1)[1]
     body = step.split("        run: |\n", 1)[1].split("\n      - name:", 1)[0]
     return textwrap.dedent(body)
+
+
+def dev_host_packages() -> list[str]:
+    """The package arguments with which ci.yml builds the rstack dev hosts."""
+    workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    step = workflow.split("      - name: Build the rstack dev hosts\n", 1)[1]
+    command = step.split("        run: |\n", 1)[1].split("\n\n", 1)[0]
+    words = shlex.split(command.replace("\\\n", " "))
+    prefix = ["cargo", "build", "--locked", "--bins"]
+    if words[:4] != prefix or len(words) == 4:
+        raise AssertionError(f"unexpected dev host build: {words}")
+    return words[4:]
 
 
 class NightlyCoverageTests(unittest.TestCase):
@@ -139,8 +152,14 @@ class NightlyCoverageTests(unittest.TestCase):
                     commands = [json.loads(line) for line in log.read_text().splitlines()]
                     packages = [arg for package in SHARDS[entry["name"]] for arg in ("-p", package)]
                     features = ["--all-features"] if entry["name"] == "platform" else []
+                    hosts = [
+                        ["llvm-cov", "show-env", "--sh"],
+                        ["build", "--locked", "--bins", "--target-dir",
+                         str(temporary / "target/llvm-cov-target"), *dev_host_packages()],
+                    ] if entry["name"] == "developer-tools" else []
                     self.assertEqual(commands, [
                         ["llvm-cov", "clean", "--workspace"],
+                        *hosts,
                         ["llvm-cov", "--locked", *packages, *features, "--no-report"],
                         ["llvm-cov", "report", "--locked", *packages],
                         ["llvm-cov", "report", "--locked", *packages, "--lcov", "--output-path",
