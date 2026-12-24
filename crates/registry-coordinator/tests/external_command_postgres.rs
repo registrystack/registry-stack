@@ -34,6 +34,11 @@ use wiremock::{
     Mock, MockServer, ResponseTemplate,
 };
 
+#[path = "support/declared_repeat.rs"]
+mod declared_repeat;
+#[path = "support/sent_record.rs"]
+mod sent_record;
+
 const APPLICATION: &str = "application-body-canary";
 const TOKEN: &str = "synthetic-command-token-canary";
 const BINDING: &str = "external-command-binding";
@@ -93,12 +98,20 @@ struct Harness {
 
 impl Harness {
     async fn new() -> Self {
+        Self::with_workflow(|workflow| workflow).await
+    }
+
+    /// The fixture after a change of its workflow.
+    async fn with_workflow(change: impl FnOnce(String) -> String) -> Self {
         let project = tempfile::tempdir().unwrap();
         let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/external-command");
         for name in ["workflow.yaml", "functions.rhai"] {
             std::fs::copy(source.join(name), project.path().join(name)).unwrap();
         }
+        let workflow = project.path().join("workflow.yaml");
+        let written = std::fs::read_to_string(&workflow).unwrap();
+        std::fs::write(&workflow, change(written)).unwrap();
         let definition = Definition::load(project.path()).expect("the command fixture compiles");
         let url = std::env::var("COORDINATOR_TEST_DATABASE_URL")
             .expect("disposable PostgreSQL is required");

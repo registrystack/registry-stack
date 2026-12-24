@@ -7806,7 +7806,7 @@
       "description": "Registry Coordinator runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-coordinator/src/runtime.rs",
-        "sha256": "56dce85d11718811b809553388d601fe626b3c4a52a247f6e6018f1b0e247b27"
+        "sha256": "d90cf91f33a0ea7dcf4fd4c5bb0867008548dbd8a6eb76b861832109edff497f"
       },
       "artifact": {
         "path": "products/coordinator/generated/runtime/runtime.schema.json",

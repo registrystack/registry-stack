@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
-//! What the mark of a command remembers: when it was first sent, as whom, and
-//! from which database. A step in doubt goes out again only as the caller of
-//! the first send, and only from the database that marked it.
+//! What the mark of a command remembers: when it was first sent, as whom, from
+//! which database, and how long the service recognises its key when the operator
+//! declared that. A step in doubt goes out again only as the caller of the first
+//! send, and only from the database that marked it.
 
 use chrono::{DateTime, TimeDelta, Utc};
 use registry_platform_crypto::domain_separated_sha256;
-use registry_platform_dispatch::{postgres::Fence, DispatchError};
+use registry_platform_dispatch::{postgres::LeasedJob, DispatchError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio_postgres::{Row, Transaction};
 use uuid::Uuid;
 
-use super::{refused, unavailable, FrozenCommand, Store};
+use super::{refused, unavailable, FrozenCommand, Job, Store};
 use crate::{protocol::Operation, Result};
 
 /// The step is in doubt, and nobody knows when or as whom it was sent.
@@ -66,6 +67,10 @@ const VERSION: u32 = 1;
 /// and it is the first of the products to do so.
 const REPEATS_FOR: TimeDelta = TimeDelta::days(1);
 
+/// Nine tenths of an hour. The clock of the service and the time that it needs
+/// to forget a key are not ours, so a part of each declared hour stays unused.
+const USED_OF_AN_HOUR: TimeDelta = TimeDelta::minutes(54);
+
 /// The call that the mark is for.
 #[derive(Clone, Copy)]
 pub(crate) struct Sending {
@@ -89,6 +94,20 @@ struct SentRecord {
     /// What a person named with `retry-same`. The next send uses it up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     named: Option<Named>,
+    /// Only while every send had the declaration `repeatedCommand` on its
+    /// connection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recognized: Option<Recognized>,
+}
+
+/// How long the service recognises the key.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Recognized {
+    /// The shortest time that was declared at any send.
+    hours: u32,
+    /// The clock of the database at the latest mark.
+    last_sent_at: DateTime<Utc>,
 }
 
 /// A refusal that a person named, and the generation that their `retry-same`
@@ -121,6 +140,7 @@ impl SentRecord {
             caller: sending.caller.map(hex::encode),
             database: database.clone(),
             named: None,
+            recognized: None,
         };
         // A second withdrawal closes nothing more, so nothing keeps it back.
         if sending.operation == Operation::CancelReviewRequest {
@@ -181,6 +201,57 @@ impl SentRecord {
             ..saved
         })
     }
+
+    /// The rule for a service whose key the operator declared something about,
+    /// after all checks of `next`. `hours` is what the connection declares now.
+    /// A changed declaration never gives a command in doubt more time: a send
+    /// without one counts as no time at all.
+    ///
+    /// `by_itself` is how long the attempt may last when it repeats a command
+    /// in doubt and no person asked for it. It goes only when it ends while the
+    /// service recognises the key.
+    fn recognized(
+        self,
+        sent_before: bool,
+        hours: Option<u32>,
+        by_itself: Option<TimeDelta>,
+        now: DateTime<Utc>,
+    ) -> std::result::Result<Self, &'static str> {
+        let shortest = match self.recognized {
+            Some(saved) => hours.map(|hours| hours.min(saved.hours)),
+            None if sent_before => None,
+            None => hours,
+        };
+        let declared = self.recognized.is_some() || hours.is_some();
+        if let Some(lasts) = by_itself.filter(|_| declared) {
+            let clock_went_back = self
+                .recognized
+                .is_some_and(|saved| now < saved.last_sent_at);
+            let in_time = shortest.is_some_and(|hours| now + lasts <= self.recognized_until(hours));
+            if clock_went_back || !in_time {
+                return Err(REPEAT_TOO_LATE);
+            }
+        }
+        Ok(Self {
+            recognized: shortest.map(|hours| Recognized {
+                hours,
+                last_sent_at: now,
+            }),
+            ..self
+        })
+    }
+
+    fn recognized_until(&self, hours: u32) -> DateTime<Utc> {
+        self.first_sent_at + USED_OF_AN_HOUR * i32::try_from(hours).unwrap_or(i32::MAX)
+    }
+}
+
+/// The mark of one send.
+pub(super) struct Mark {
+    /// The sealed record.
+    pub(super) sent: Value,
+    /// Until when the declaration of the connection covers a repeat.
+    pub(super) repeatable_until: Option<DateTime<Utc>>,
 }
 
 impl Store {
@@ -189,29 +260,75 @@ impl Store {
     /// of the job and the clock of the database.
     pub(super) fn next_sent(
         &self,
-        fence: Fence<'_>,
+        job: &LeasedJob<Job>,
         row: &Row,
         sending: Sending,
         database: Option<String>,
-    ) -> Result<std::result::Result<Value, &'static str>> {
+    ) -> Result<std::result::Result<Mark, &'static str>> {
+        let fence = job.fence();
         let saved = self.open_sent(fence.id, fence.part, row);
+        let sent_before = matches!(saved, Some(Some(_)));
+        let named = matches!(&saved, Some(Some(record)) if record.named.is_some());
         let left_a_draft = match row.get::<_, Option<Value>>(2) {
             Some(sealed) if sending.operation == Operation::SubmitProposal => self
                 .open_value::<FrozenCommand>(fence.id, "command", fence.part, &sealed)?
                 .left_a_draft(),
             _ => false,
         };
-        SentRecord::next(
+        let uncertain: bool = row.get(1);
+        let now: DateTime<Utc> = row.get(3);
+        // `retry-same` begins the attempts again, so a person asked for the
+        // first one, and for the first send after a name.
+        let by_itself = (uncertain && job.attempt > 1 && !named)
+            .then(|| TimeDelta::from_std(job.policy.attempt_timeout).unwrap_or(TimeDelta::MAX));
+        let record = SentRecord::next(
             saved,
-            row.get(1),
+            uncertain,
             left_a_draft,
             sending,
             fence.generation,
             database,
-            row.get(3),
+            now,
         )
-        .map(|record| self.seal(fence.id, "sent", fence.part, &record))
-        .map_or_else(|refusal| Ok(Err(refusal)), |sealed| sealed.map(Ok))
+        .and_then(|record| {
+            record.recognized(sent_before, job.job.key_recognized_hours, by_itself, now)
+        });
+        let record = match record {
+            Ok(record) => record,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        Ok(Ok(Mark {
+            sent: self.seal(fence.id, "sent", fence.part, &record)?,
+            repeatable_until: record
+                .recognized
+                .map(|recognized| record.recognized_until(recognized.hours)),
+        }))
+    }
+
+    /// Until when the same command of this step can go again without a second
+    /// effect, when the operator declared that for each send and for `hours`
+    /// now.
+    pub(super) async fn repeatable_until(
+        &self,
+        tx: &Transaction<'_>,
+        run: Uuid,
+        step: &str,
+        hours: u32,
+    ) -> std::result::Result<Option<DateTime<Utc>>, tokio_postgres::Error> {
+        let row = tx
+            .query_one(
+                &format!(
+                    "SELECT sent FROM {}.jobs WHERE run_id=$1 AND step=$2",
+                    self.namespace
+                ),
+                &[&run, &step],
+            )
+            .await?;
+        let record = self.open_sent(run, step, &row).flatten();
+        Ok(record.and_then(|record| {
+            let hours = record.recognized?.hours.min(hours);
+            Some(record.recognized_until(hours))
+        }))
     }
 
     /// Names this database by one digest, which only a restore from a whole
@@ -387,6 +504,7 @@ impl Store {
                 caller: None,
                 database: None,
                 named: None,
+                recognized: None,
             },
         };
         let record = SentRecord {
@@ -429,6 +547,7 @@ mod tests {
             caller: caller.map(hex::encode),
             database: here(),
             named: None,
+            recognized: None,
         }
     }
 
@@ -914,6 +1033,67 @@ mod tests {
         }
     }
 
+    /// The first send is at hour 0 and an attempt lasts 16 seconds. Of 10
+    /// declared hours 9 are used.
+    #[test]
+    fn a_command_repeats_itself_only_while_the_service_recognises_the_key() {
+        let lasts = TimeDelta::seconds(16);
+        let end = at(9) - lasts;
+        let second = TimeDelta::seconds(1);
+        let cases = [
+            ("in time", Some(10), Some(10), end, Some(10)),
+            ("too late", Some(10), Some(10), end + second, None),
+            ("shorter now", Some(20), Some(10), end, Some(10)),
+            (
+                "shorter now, too late",
+                Some(20),
+                Some(10),
+                end + second,
+                None,
+            ),
+            ("longer now", Some(10), Some(20), end + second, None),
+            ("removed", Some(10), None, at(2), None),
+            ("added", None, Some(10), at(2), None),
+            (
+                "the clock went back",
+                Some(10),
+                Some(10),
+                at(1) - second,
+                None,
+            ),
+        ];
+        for (name, then, now_declared, now, hours) in cases {
+            let sent = SentRecord {
+                recognized: then.map(|hours| Recognized {
+                    hours,
+                    last_sent_at: at(1),
+                }),
+                ..record(ONE)
+            };
+            let next = sent
+                .clone()
+                .recognized(true, now_declared, Some(lasts), now);
+            let expected = hours.map(|hours| SentRecord {
+                recognized: Some(Recognized {
+                    hours,
+                    last_sent_at: now,
+                }),
+                ..record(ONE)
+            });
+            assert_eq!(next, expected.ok_or(REPEAT_TOO_LATE), "{name}");
+            // A person can always send again, and it gives no more time.
+            let asked = sent.recognized(true, now_declared, None, now).unwrap();
+            let shortest = then.zip(now_declared).map(|(then, now)| then.min(now));
+            assert_eq!(asked.recognized.map(|kept| kept.hours), shortest, "{name}");
+        }
+        // The first send takes what is declared, and nothing is late without a
+        // declaration.
+        let first = record(ONE).recognized(false, Some(10), None, at(0));
+        assert_eq!(first.unwrap().recognized.unwrap().hours, 10);
+        let undeclared = record(ONE).recognized(true, None, Some(lasts), at(90));
+        assert_eq!(undeclared, Ok(record(ONE)));
+    }
+
     #[test]
     fn a_held_send_is_retried_only_by_its_name() {
         let answer = |held_by, named| Store::named_refusal(held_by, named).map_err(|e| e.code);
@@ -945,7 +1125,14 @@ mod tests {
     /// version together.
     #[test]
     fn the_record_and_the_schema_version_change_together() {
-        let record = serde_json::json!(named(CALLER_CHANGED, ONE));
+        let record = SentRecord {
+            recognized: Some(Recognized {
+                hours: 24,
+                last_sent_at: at(1),
+            }),
+            ..named(CALLER_CHANGED, ONE)
+        };
+        let record = serde_json::json!(record);
         let members = |value: &Value| {
             let members = value.as_object().unwrap().keys().cloned();
             let mut members: Vec<_> = members.collect();
@@ -958,12 +1145,14 @@ mod tests {
                 VERSION,
                 members(&record).as_str(),
                 members(&record["named"]).as_str(),
+                members(&record["recognized"]).as_str(),
             ),
             (
                 12,
                 1,
-                "caller,database,firstSentAt,named,version",
-                "code,generation"
+                "caller,database,firstSentAt,named,recognized,version",
+                "code,generation",
+                "hours,lastSentAt"
             ),
         );
     }
