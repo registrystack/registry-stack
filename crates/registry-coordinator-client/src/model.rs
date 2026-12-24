@@ -370,6 +370,10 @@ pub struct RecoveryStatus {
     /// The connection of the current step, as on its `StepStatus`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub connection: Option<String>,
+    /// Until when the same command can go again without a second effect, by
+    /// what the operator declared about the service.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repeatable_until: Option<DateTime<Utc>>,
 }
 // Validate the runtime's one recovery decision before exposing it.
 #[derive(Deserialize)]
@@ -384,6 +388,8 @@ struct RecoveryStatusDocument {
     next_action: Option<RecoveryAction>,
     #[serde(default)]
     connection: Option<String>,
+    #[serde(default)]
+    repeatable_until: Option<DateTime<Utc>>,
 }
 
 impl TryFrom<RecoveryStatusDocument> for RecoveryStatus {
@@ -402,6 +408,7 @@ impl TryFrom<RecoveryStatusDocument> for RecoveryStatus {
             operation: document.operation,
             next_action: document.next_action,
             connection: document.connection,
+            repeatable_until: document.repeatable_until,
         })
     }
 }

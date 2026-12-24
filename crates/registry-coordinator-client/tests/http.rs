@@ -818,6 +818,14 @@ async fn inspection_preserves_optional_retry_authority_and_refuses_null() {
     }
 
     let mut document = inspection();
+    let until = json!("2026-12-24T21:36:00Z");
+    document["recovery"]["repeatableUntil"] = until.clone();
+    server.answer(200, "application/json", &document.to_string());
+    let answer = client.inspect(&token(), run).await.unwrap();
+    let told = serde_json::to_value(answer.value).unwrap();
+    assert_eq!(told["recovery"]["repeatableUntil"], until);
+
+    let mut document = inspection();
     document["recovery"]["retryAuthorized"] = Value::Null;
     server.answer(200, "application/json", &document.to_string());
     let error = client

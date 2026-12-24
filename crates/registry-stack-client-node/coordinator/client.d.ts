@@ -196,6 +196,8 @@ export interface RecoveryStatus {
   nextAction?: 'reconcile'
   /** The connection of the current step, as on its entry in `steps`. */
   connection?: string
+  /** Until when the same command can go again without a second effect, by what the operator declared about the service. */
+  repeatableUntil?: string
 }
 
 export type EffectState = 'accepted' | 'unknown'
