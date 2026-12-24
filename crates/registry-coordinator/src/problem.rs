@@ -493,7 +493,7 @@ impl ProblemCode {
                 "Inspect the run again. Retry-same requires held work before its deadline and any confirmed step and generation must still match."
             }
             Self::RunCancelRefused => {
-                "A review may still be open and this workflow has no onCancel route. Keep the run waiting, or withdraw the request in the service that holds it."
+                "Inspect the run again: any confirmed step, generation and hold must still match. Each check of a wait raises the generation, so inspect directly before the cancel. If they match, a review may still be open and this workflow has no onCancel route. Keep the run waiting, or withdraw the request in the service that holds it."
             }
             Self::RunDefinitionIncompatible => {
                 "This service's Coordinator version cannot interpret the run's pinned definition."

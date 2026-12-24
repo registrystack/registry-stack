@@ -254,9 +254,9 @@ fn unended(alias: &str) -> String {
     format!("{alias}restore_review_required OR {alias}state NOT IN ({ENDED_STATES})")
 }
 
-/// The stored runs that ended while nobody knows whether their review request
-/// is closed.
-const UNCONFIRMED: &str = "failure_code='withdrawal-unconfirmed' AND payload_erased_at IS NULL";
+/// The stored runs that ended while an office may still have their review
+/// request: its withdrawal was not confirmed, or nobody withdrew it.
+const UNCONFIRMED: &str = "failure_code IN ('withdrawal-unconfirmed','review-left-open') AND payload_erased_at IS NULL";
 
 /// The indexes that find runs. Each starts with the workflow, so the time of an
 /// answer does not depend on workflows that its caller may not read. A requester
@@ -268,6 +268,7 @@ pub(super) fn index_statements(ns: &str) -> String {
          CREATE INDEX runs_revision_idx ON {ns}.runs (workflow_id,definition_digest,admitted_at DESC,run_id DESC);
          CREATE INDEX runs_unended_idx ON {ns}.runs (workflow_id,deadline_at,run_id) WHERE {unended};
          CREATE INDEX runs_unconfirmed_idx ON {ns}.runs (workflow_id,run_id) WHERE {UNCONFIRMED};
+         CREATE INDEX runs_held_idx ON {ns}.runs (run_id) WHERE hold_code IS NOT NULL;
          CREATE INDEX jobs_uncertain_idx ON {ns}.jobs (workflow_id,run_id) WHERE uncertain",
         unended = unended("")
     )
@@ -339,10 +340,10 @@ fn covered_flows(flows: &[String], workflow: Option<&str>) -> Vec<String> {
 
 impl Store {
     /// Runs that can still need somebody: those that have not ended, and ended
-    /// ones with an unknown result, an unconfirmed reminder or an unconfirmed
-    /// withdrawal. The last ones stay until their office closes its duty, or
-    /// without an office until the run is erased. `workflow` is the comparison
-    /// that limits a workflow column to the caller's workflows.
+    /// ones with an unknown result, an unconfirmed reminder or a review that an
+    /// office may still have. The last ones stay until their office closes its
+    /// duty, or without an office until the run is erased. `workflow` is the
+    /// comparison that limits a workflow column to the caller's workflows.
     fn current_runs(&self, workflow: &str) -> String {
         format!(
             "r.payload_erased_at IS NULL AND r.run_id IN (

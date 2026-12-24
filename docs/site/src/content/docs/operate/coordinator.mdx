@@ -295,15 +295,57 @@ See the [Coordinator API reference](../../reference/apis/registry-coordinator/) 
 
 A live run whose retained definition this release cannot restore does not stop startup, readiness, or other runs.
 The service audits the hold and marks that run `attention` with `failureCode: definition-refused`.
-Nothing runs for it, and `retry-same`, `reconcile`, and `cancel` answer `409 run.definition-incompatible`.
-Preserve its original definition and bindings until the definition can be restored.
+Nothing runs for it. `retry-same` and `reconcile` answer `409 run.definition-incompatible` as long as it is held.
+
+There are three ways out:
+
+| Way | What happens |
+|---|---|
+| Start a release that reads the definition, with the original connections | The start lifts the hold, and the run goes on where it was. Only a start does this. The readiness check does not |
+| `coordinatorctl cancel` | The run ends at once. If an attempt is still running, it ends a few seconds after that attempt. If a release that reads the definition starts in these seconds, the hold is lifted and the cancel stays open: repeat it |
+| Do nothing | The run ends as `expired` a few seconds after `deadlineAt` |
+
+A cancel of a held run ends it as `cancelled` only when it is certain that no call that writes was sent. Otherwise it ends as `cancelled-after-effect`: effects may remain. `coordinatorctl inspect` lists under `effects` what was accepted and what is `unknown`.
+After a cancel and at the limit, no route of the workflow runs, so nobody withdraws an open review. The run then has `failureCode: review-left-open`. Look in Casework and close the request there.
+Find these runs with `coordinatorctl list --failure-code review-left-open`. They are also in `list --current` and in the `groups` of `counts`, until the office closes its work, or without an office until retention erases the run.
+If the run had sent a withdrawal that Casework did not confirm, it ends with `withdrawal-unconfirmed` instead, after a cancel and at the limit. It is then in the lists for [unconfirmed withdrawals](#unconfirmed-withdrawals).
+A run has one code. If it asked several offices, check every review under `effects`, because another request can be open too.
+A run that is not held can end as `cancelled` although an earlier step changed something. Its `effects` say so.
+
+A cancel cannot be undone. To cancel only what you inspected, give the `step` and the `generation` of its entry in `steps`, and add `--expected-held` if `failureCode` was `definition-refused`:
+
+```sh
+coordinatorctl cancel --run <run-id> --reason-code request-withdrawn \
+  --expected-step await-review --expected-generation 1 \
+  --url https://coordinator.example.org --token-file /run/operator-token
+```
+
+If the run has moved on, or a new release holds it since then, the cancel answers `409 run.cancel-refused` and changes nothing. Each check of a wait raises the generation, every 15 minutes by default, also when the answer is still missing. Inspect the run again directly before the cancel, and do not leave the values out. Over HTTP the same values are `"expected":{"step":"await-review","generation":1,"held":false}`.
+
+Before you install a release, look for cancels that are still waiting: `coordinatorctl list --state cancel-requested`, and runs with `authoredCancelRequested: true`. If the new release holds such a run, the service ends it a few seconds after its start, without the cancel route. Going back to the earlier release is then too late.
+
+The office in `deadlineFollowUp` gets its work as for any other run that ends early, if this release can read that part. As long as the definition cannot be read:
+
+- A person closes the work of a cancelled, expired or failed run with a reference, also when the work names a `confirmation`.
+- The work of an ending keeps its own rule. If a service has to confirm it, it stays open until a release that reads the definition is back.
+- No work can be closed while an effect or a reminder is unknown.
+
+After the run has ended, `coordinatorctl reconcile` checks the receipt of a step with an unknown result, and `reconcile-reminder` that of a reminder. Both ask from the saved command. A confirmed receipt settles the step and starts nothing.
+This works only with the original connections, and only for operations that have a receipt lookup. It is refused for a run that records a late decision. There, start the release that reads its definition.
+
 A pinned package that fails restore still stops startup in every mode.
 
 A workflow with a [calendar limit](../../reference/coordinator-configuration/#calendar-limits) names a time zone.
 If a later release no longer knows that name, it holds every open case that uses it and refuses its package.
-Go back to the earlier release to finish these cases.
+Go back to the earlier release to finish these cases, or cancel them.
 
-{/* Evidence: crates/registry-coordinator/src/store/recovery.rs held_runs, HELD_RUN_ADVICE;
+After a restore, a held run does not stop `complete-execution-recovery`. An ended run with an unknown result does not stop `release-restore-hold`, because nothing runs for it. Its result stays unknown until a receipt settles it.
+The code of a held run that you cancel after a restore comes from the backup. It can be `cancelled` although the run asked for a review later. Its `effects` can also miss a payment or a register change that was sent after the backup. Look in Casework, in the payment service and in the register for this run too.
+
+{/* Evidence: crates/registry-coordinator/src/store/recovery.rs held_runs, lift_definition_hold, HELD_RUN_ADVICE;
+    crates/registry-coordinator/src/store/held.rs end_held_run, sweep_held_runs, reconcile_ended;
+    crates/registry-coordinator/src/store/continuity.rs closing_rule;
+    crates/registry-coordinator/tests/support/held_runs.rs a_held_run_ends_by_a_cancel_and_at_its_limit, a_receipt_settles_an_ended_run_from_its_saved_command, a_restore_goes_on_beside_held_and_doubted_runs;
     crates/registry-coordinator/src/definition.rs DEFINITION_REFUSED, HELD_RUN_ADVICE, timezone_finding. */}
 
 ### Calendar checks
@@ -314,7 +356,7 @@ A due check admits only the latest due occurrence, adds older missed occurrences
 Changing cron or timezone resets the cursor to current database time without admitting an occurrence and audits `calendar-reschedule`.
 Recovery-only mode and active holds run no calendar checks.
 
-{/* Evidence: crates/registry-coordinator/src/service.rs calendar_loop;
+{/* Evidence: crates/registry-coordinator/src/service.rs sweep_loop;
     crates/registry-coordinator/src/calendar_trigger.rs;
     crates/registry-coordinator/tests/calendar_trigger_authoring.rs calendar-reschedule, an_audit_outage_admits_and_reschedules_nothing. */}
 
@@ -718,6 +760,7 @@ Inspect the run before choosing a recovery action.
   Without that route, the cancelled run is handed to the `deadlineFollowUp` office. It stays on the office list until the work is settled.
   It answers `run.cancel-refused` while a review may still be open and no `onCancel` route applies. After a correction, the latest request of each question decides. A question that timed out blocks a cancel until it is asked again and answered. `effects` in the inspection lists its step as accepted.
   Reconcile an uncertain submission first. Otherwise wait for the decision or for the wait to expire.
+  It can be bound to what you inspected: see [Held runs](#held-runs).
 
 ```sh
 coordinatorctl reconcile --run <run-id> --reason-code response-lost --operator-reference INC-2026-10-12 \

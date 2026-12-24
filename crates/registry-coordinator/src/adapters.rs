@@ -1215,6 +1215,12 @@ impl AdapterSet for HttpAdapters {
             .unwrap_or_else(|_| "invalid-workflow-binding".into())
     }
 
+    fn binding_digest_of(&self, connections: &BTreeMap<String, String>) -> String {
+        self.config
+            .binding_digest_of(connections)
+            .unwrap_or_else(|_| "invalid-workflow-binding".into())
+    }
+
     async fn prepare(
         &self,
         request: &CallRequest,

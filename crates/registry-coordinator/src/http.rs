@@ -2,6 +2,7 @@
 //! Authenticated, bounded Coordinator service surface.
 use crate::{
     access::{Action, Authenticator, Caller, REQUEST_CALL_CONTEXT},
+    definition::DEFINITION_REFUSED,
     deployment::{self, Workflows},
     metrics::AuthenticationRefusal,
     problem::{for_error, type_uri, ProblemCode},
@@ -9,7 +10,7 @@ use crate::{
     reason::{parse_wire_reason, CoordinatorReasonCode, OPERATOR_REFERENCE_PATTERN},
     runtime::RuntimeConfig,
     store::{
-        ExpectedRetry, ProposalTurn, RanOut, RetryBlockReason, RunCountQuery, RunInspection,
+        ExpectedCancel, ExpectedRetry, ProposalTurn, RanOut, RetryBlockReason, RunCountQuery, RunInspection,
         RunListFilter, RunListOrder, RunListState, RunStatus, Store,
     },
     CoordinatorError, Result,
@@ -134,6 +135,37 @@ fn expected_retry<'de, D: serde::Deserializer<'de>>(
     let expected = ExpectedRetry::deserialize(fields).map_err(serde::de::Error::custom)?;
     if expected.generation <= 0 || !crate::definition::valid_name(&expected.step) {
         return Err(serde::de::Error::custom("invalid retry confirmation"));
+    }
+    Ok(Some(expected))
+}
+
+#[derive(Deserialize)]
+#[serde(remote = "Self", rename_all = "camelCase", deny_unknown_fields)]
+struct CancelRun {
+    reason_code: String,
+    operator_reference: Option<String>,
+    #[serde(default, deserialize_with = "expected_cancel")]
+    expected: Option<ExpectedCancel>,
+}
+
+impl<'de> Deserialize<'de> for CancelRun {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        // The derived decoder alone also accepts a positional array.
+        let fields = serde_json::Map::deserialize(deserializer)?;
+        CancelRun::deserialize(fields).map_err(serde::de::Error::custom)
+    }
+}
+
+/// `expected_retry` for a cancel: a present confirmation is a valid one.
+fn expected_cancel<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<ExpectedCancel>, D::Error> {
+    let fields = serde_json::Map::deserialize(deserializer)?;
+    let expected = ExpectedCancel::deserialize(fields).map_err(serde::de::Error::custom)?;
+    if expected.generation <= 0 || !crate::definition::valid_name(&expected.step) {
+        return Err(serde::de::Error::custom("invalid cancel confirmation"));
     }
     Ok(Some(expected))
 }
@@ -1805,6 +1837,33 @@ mod problem_tests {
     }
 
     #[test]
+    fn a_cancel_confirmation_names_every_field() {
+        let decode = |body: Value| request_body::<CancelRun>(Ok(Bytes::from(body.to_string())));
+        let mut body = json!({"reasonCode": "request-withdrawn", "operatorReference": "OPS-31"});
+        let parsed = decode(body.clone()).unwrap();
+        assert_eq!(parsed.operator_reference.as_deref(), Some("OPS-31"));
+        assert!(parsed.expected.is_none());
+        body["expected"] = json!({"step": "notify", "generation": 2, "held": false});
+        let expected = decode(body.clone()).unwrap().expected.unwrap();
+        assert_eq!((expected.step.as_str(), expected.generation), ("notify", 2));
+        assert!(!expected.held);
+        for invalid in [
+            Value::Null,
+            json!(["notify", 2, false]),
+            json!({"step": "notify", "generation": 2}),
+            json!({"step": "notify", "held": false}),
+            json!({"generation": 2, "held": false}),
+            json!({"step": "notify", "generation": 0, "held": false}),
+            json!({"step": "has space", "generation": 2, "held": false}),
+            json!({"step": "notify", "generation": 2, "held": false, "more": 1}),
+        ] {
+            body["expected"] = invalid;
+            assert!(decode(body.clone()).is_err(), "{body}");
+        }
+        assert!(decode(json!(["request-withdrawn", "OPS-31"])).is_err());
+    }
+
+    #[test]
     fn openapi_problem_schema_is_the_closed_vocabulary() {
         let document = openapi();
         let schema = &document["components"]["schemas"]["Problem"];
@@ -1820,7 +1879,7 @@ mod problem_tests {
     }
 
     #[test]
-    fn openapi_limits_the_optional_confirmation_to_retry_same() {
+    fn openapi_limits_the_optional_confirmation_to_retry_same_and_cancel() {
         let doc = openapi();
         let schemas = &doc["components"]["schemas"];
         let recovery = &schemas["RunInspection"]["properties"]["recovery"];
@@ -1837,6 +1896,17 @@ mod problem_tests {
         assert_eq!(
             retry["properties"]["expected"]["required"],
             json!(["step", "generation"])
+        );
+        let request = &doc["paths"]["/v1/runs/{runId}/cancel"]["post"]["requestBody"];
+        assert_eq!(
+            request["content"]["application/json"]["schema"]["$ref"],
+            "#/components/schemas/CancelRun"
+        );
+        let cancel = &schemas["CancelRun"];
+        assert_eq!(cancel["required"], json!(["reasonCode"]));
+        assert_eq!(
+            cancel["properties"]["expected"]["required"],
+            json!(["step", "generation", "held"])
         );
         assert!(schemas["Reason"]["properties"].get("expected").is_none());
     }
@@ -2796,10 +2866,15 @@ async fn cancel(
         async {
             let (c, run) = run_recovery_caller(&s, &headers, run, Action::Cancel).await?;
             let run = run.run_id;
-            let body: Reason = json_body(&headers, body).await?;
+            let body: CancelRun = json_body(&headers, body).await?;
             let reason =
                 parse_wire_reason(&body.reason_code, body.operator_reference.as_deref(), false)?;
-            encode(s.store.cancel_owned(run, &c.actor, &reason).await?)
+            let expected = body.expected.as_ref();
+            encode(
+                s.store
+                    .cancel_owned_if(run, &c.actor, &reason, expected)
+                    .await?,
+            )
         }
         .await,
     )
@@ -2817,18 +2892,20 @@ async fn reconcile(
             let body: Reason = json_body(&headers, body).await?;
             let reason =
                 parse_wire_reason(&body.reason_code, body.operator_reference.as_deref(), false)?;
-            encode_inspection(
-                &c,
-                s.store
-                    .reconcile_owned(
-                        run,
-                        &binding(&s, run, &c).await?,
-                        &c.actor,
-                        &reason,
-                        s.adapters.as_ref(),
-                    )
-                    .await?,
-            )
+            let adapters = s.adapters.as_ref();
+            let inspection = match binding(&s, run, &c).await {
+                Err(refusal) if refusal.code == DEFINITION_REFUSED => {
+                    s.store
+                        .reconcile_ended(run, &c.actor, &reason, adapters, refusal)
+                        .await?
+                }
+                binding => {
+                    s.store
+                        .reconcile_owned(run, &binding?, &c.actor, &reason, adapters)
+                        .await?
+                }
+            };
+            encode_inspection(&c, inspection)
         }
         .await,
     )
@@ -3561,7 +3638,7 @@ pub fn openapi() -> Value {
             "/v1/runs/{runId}/cancel",
             "post",
             "cancelRun",
-            Some("Reason"),
+            Some("CancelRun"),
             "RunStatus",
             [
                 &BODY_PROBLEMS[..],
@@ -3847,7 +3924,7 @@ pub fn openapi() -> Value {
     schemas["RunInspection"]["properties"]["followUp"]["properties"]["continuation"] = json!({"type":"string","format":"uuid","description":"One linked continuation of the original review. The original run remains closed."});
     schemas["OfficeDisposition"] = json!({"type":"object","additionalProperties":false,"required":["reasonCode","operatorReference"],"properties":{"reasonCode":{"const":"other"},"operatorReference":{"$ref":"#/components/schemas/OperatorReference"}}});
     schemas["RunInspection"]["properties"]["followUp"]["properties"]["noticeRequired"] = json!({"type":"boolean","description":"The receipt arrived after the deadline. The office must record the outcome and notice."});
-    schemas["RunInspection"]["properties"]["followUp"]["properties"]["requestMayBeOpen"] = json!({"type":"boolean","description":"The review request may still be open, because its withdrawal was never confirmed. Look in Casework before closing the work. Absent once the work is closed."});
+    schemas["RunInspection"]["properties"]["followUp"]["properties"]["requestMayBeOpen"] = json!({"type":"boolean","description":"The review request may still be open, because its withdrawal was never confirmed or because nobody withdrew it. Look in Casework before closing the work. Absent once the work is closed."});
     schemas["RunInspection"]["properties"]["recovery"]["properties"]["nextAction"] = json!({"const":"reconcile","description":"Check the original Action receipt without resending the command."});
     schemas["RunInspection"]["properties"]["receiptCheck"] = json!({"type":"object","additionalProperties":false,"required":["result","lasting"],"description":"Only in the answer of reconcile: what the lookup of the original receipt found. It never permits anything: offer a retry only when retryAllowed and retryAuthorized are true.","properties":{"result":{"type":"string","enum":["confirmed","not-confirmed","still-unknown","unavailable"],"description":"confirmed: the original receipt matched and the step is settled. not-confirmed: the service cannot match a receipt, or it expired. This does not show that the request never arrived. still-unknown: the payment service has this request and does not know how it ended. Money may have moved. unavailable: the lookup gave no usable answer, which says nothing about the request."},"lasting":{"type":"boolean","description":"True only with unavailable, when a later lookup meets the same cause. An administrator has to look at the connection or the service. False with unavailable means that a later lookup can succeed."}}});
     schemas["OfficeException"] = json!({"type":"object","additionalProperties":false,"required":["outcomeReference","noticeReference"],"properties":{"outcomeReference":{"$ref":"#/components/schemas/OperatorReference"},"noticeReference":{"$ref":"#/components/schemas/OperatorReference"}}});
@@ -3857,6 +3934,7 @@ pub fn openapi() -> Value {
     schemas["OperatorReference"] = json!({"type":"string","minLength":1,"maxLength":64,"pattern":OPERATOR_REFERENCE_PATTERN,"description":"The identifier of the operator's change or incident record in an external tracker: 1 to 64 ASCII letters, digits, and . _ : / # -, starting with a letter or a digit. Recorded in the audit journal in clear."});
     schemas["Reason"] = json!({"type":"object","additionalProperties":false,"required":["reasonCode"],"properties":{"reasonCode":{"$ref":"#/components/schemas/ReasonCode"},"operatorReference":{"$ref":"#/components/schemas/OperatorReference"}},"allOf":[{"if":{"required":["reasonCode"],"properties":{"reasonCode":{"const":"other"}}},"then":{"required":["operatorReference"]}}]});
     schemas["RetrySame"] = schemas["Reason"].clone();
+    schemas["CancelRun"] = schemas["Reason"].clone();
     let optional_date = json!({"type":["string","null"],"format":"date-time"});
     schemas["RunCounts"] = json!({"type":"object","additionalProperties":false,"required":["observedAt","scope","truncated","deadlineBefore","waitEndsBefore","groups","officeWork","runsWithUnconfirmedReminder","ranOut"],"properties":{"observedAt":date,"scope":{"type":"object","additionalProperties":false,"required":["workflows"],"description":"The workflows that these numbers cover: those that the caller may inspect.","properties":{"workflows":{"type":"array","maxItems":64,"items":{"type":"string"}}}},"truncated":{"type":"boolean","description":"More than 1000 groups, 1000 entries of office work or 1000 steps of ranOut exist. The answer keeps stopped runs first and then the nearest time limit, the oldest office work, and the steps with the most runs."},"deadlineBefore":{"type":"string","format":"date-time","description":"The time that deadlineSoon used. Pass it to listRuns to open the same runs."},"waitEndsBefore":{"type":"string","format":"date-time","description":"The time that waiting.endingSoon used. Pass it to listRuns to open the same runs."},"groups":{"type":"array","maxItems":1000,"items":{"$ref":"#/components/schemas/RunGroup"}},"officeWork":{"type":"array","maxItems":1000,"items":{"$ref":"#/components/schemas/OfficeWorkCount"}},"runsWithUnconfirmedReminder":{"type":"integer","minimum":0,"description":"Runs, not reminders. listRuns with reminder=unknown returns them."},"ranOut":{"type":"object","additionalProperties":false,"required":["from","to","steps"],"description":"Runs that ran out of time in the period, among the runs still kept: retention erases this record with the run.","properties":{"from":date,"to":{"type":"string","format":"date-time","description":"The period does not include this time."},"steps":{"type":"array","maxItems":1000,"items":{"$ref":"#/components/schemas/RanOutStep"}}}}}});
     schemas["RanOutStep"] = json!({"type":"object","additionalProperties":false,"description":"Runs, not visits: a run whose wait ran out twice at one step counts once. listRuns with workflow, workflowRevision, ranOutStep, ranOut, ranOutAfter=from and ranOutBefore=to returns them.","required":["workflow","workflowRevision","step","byCaseLimit","byWaitLimit"],"properties":{"workflow":{"type":"string"},"workflowRevision":{"type":"string"},"step":{"type":"string","description":"The step where the runs were then. They can be at another step now."},"byCaseLimit":{"type":"integer","minimum":0,"description":"Runs that reached their deadlineAt before they had ended. Includes a run in attention with the code deadline-reached, whose result is unknown. ranOut=case opens them."},"byWaitLimit":{"type":"integer","minimum":0,"description":"Runs with a wait that reached its own time limit. A wait that ended for the case limit or for a deadline that its service set is not one. ranOut=wait opens them."}}});
@@ -3872,12 +3950,21 @@ pub fn openapi() -> Value {
             "generation":{"type":"integer","minimum":1,"format":"int64"}
         }
     });
+    schemas["CancelRun"]["properties"]["expected"] = json!({
+        "type":"object","additionalProperties":false,"required":["step","generation","held"],
+        "description":"Confirm what the inspection showed: the current step, its generation, and whether the run is held. A mismatch refuses the cancel with 409 run.cancel-refused and changes nothing. Each check of a wait raises the generation, so inspect directly before the cancel. A run that has ended answers with its status.",
+        "properties":{
+            "step":{"type":"string","pattern":"^[A-Za-z0-9_-]{1,64}$"},
+            "generation":{"type":"integer","minimum":1,"format":"int64"},
+            "held":{"type":"boolean","description":"Whether failureCode of the run is definition-refused. A held run ends without the cancel route of its workflow."}
+        }
+    });
     schemas["ReferencedReason"] = json!({"type":"object","additionalProperties":false,"required":["reasonCode","operatorReference"],"properties":{"reasonCode":{"$ref":"#/components/schemas/ReasonCode"},"operatorReference":{"$ref":"#/components/schemas/OperatorReference"}}});
     schemas["ExecutionRecovery"] = json!({"type":"object","additionalProperties":false,"required":["reasonCode","operatorReference","executionHistoryComplete","priorDeploymentFenced"],"properties":{"reasonCode":{"$ref":"#/components/schemas/ReasonCode"},"operatorReference":{"$ref":"#/components/schemas/OperatorReference"},"executionHistoryComplete":{"type":"boolean"},"priorDeploymentFenced":{"type":"boolean"}}});
     schemas["AdmissionRelease"] = json!({"type":"object","additionalProperties":false,"required":["reasonCode","operatorReference","admissionHistoryComplete","priorDeploymentFenced"],"properties":{"reasonCode":{"$ref":"#/components/schemas/ReasonCode"},"operatorReference":{"$ref":"#/components/schemas/OperatorReference"},"admissionHistoryComplete":{"type":"boolean"},"priorDeploymentFenced":{"type":"boolean"}}});
     let count = json!({"type":"integer","minimum":0});
     schemas["HeldRuns"] = json!({"type":"array","maxItems":100,"description":"The first live runs by run id held because this Coordinator version does not restore their retained definition; heldRunCount counts them all.","items":{"$ref":"#/components/schemas/HeldRun"}});
-    schemas["HeldRun"] = json!({"type":"object","description":"A live run held because this Coordinator version does not restore its retained definition. Nothing runs for it; every other run continues.","required":["runId","workflow","workflowRevision","reason","findingCode","advice"],"additionalProperties":false,"properties":{"runId":{"type":"string","format":"uuid"},"workflow":{"type":"string"},"workflowRevision":{"type":"string"},"reason":{"const":"definition-refused"},"findingCode":{"type":"string"},"advice":{"type":"string"}}});
+    schemas["HeldRun"] = json!({"type":"object","description":"A live run held because this Coordinator version does not restore its retained definition. Nothing runs for it; every other run continues. It ends by a cancel or at its deadline, or goes on when a release that restores the definition starts.","required":["runId","workflow","workflowRevision","reason","findingCode","advice"],"additionalProperties":false,"properties":{"runId":{"type":"string","format":"uuid"},"workflow":{"type":"string"},"workflowRevision":{"type":"string"},"reason":{"const":"definition-refused"},"findingCode":{"type":"string"},"advice":{"type":"string"}}});
     schemas["ProposalWaitsByTurn"] = json!({"type":"object","description":"BReg Proposal waits by the turn their last answered read showed, counted from stored rows.","required":["party","official","nobody","unobserved"],"additionalProperties":false,"properties":{"party":count,"official":count,"nobody":count,"unobserved":count}});
     schemas["CheckNow"] = json!({"type":"object","additionalProperties":false,"required":["step"],"properties":{"step":{"type":"string","minLength":1,"maxLength":64,"pattern":"^[A-Za-z0-9_-]+$","description":"The waiting step to read now, as inspect lists it under waits."}}});
     schemas["CheckNowResult"] = json!({"type":"object","required":["runId","step","nextObservationAt","observations","observationLimit"],"properties":{"runId":{"type":"string","format":"uuid"},"step":{"type":"string"},"nextObservationAt":{"type":["string","null"],"format":"date-time","description":"When the early read is due, no sooner than the read floor after the last read; null while a read is already in flight."},"observations":{"type":"integer","minimum":0},"observationLimit":{"type":"integer","minimum":1}}});

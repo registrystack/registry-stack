@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The run retains its own office handover and one reminder receipt per visit.
 //! Neither a receipt read nor an office acknowledgment can advance the run.
-use super::*;
+use super::{
+    held::{self, REVIEW_LEFT_OPEN},
+    *,
+};
 use crate::{
     definition::{FollowUp, WorkResolution},
     protocol::{AdapterSet, ReceiptCheckResult, ReconciliationOutcome},
@@ -57,9 +60,11 @@ impl ResolvedBy {
 }
 
 /// What closes this work. No service can confirm the duty of a stopped case,
-/// so a person may. An ending keeps the rule that its workflow declares.
-fn closing_rule(work: &FollowUp, finished: bool) -> WorkResolution {
-    if finished || work.confirmation.is_some() {
+/// so a person may. An ending keeps the rule that its workflow declares. A
+/// confirmation takes the definition, so without it a person closes the work of
+/// a stopped case that would have one.
+fn closing_rule(work: &FollowUp, finished: bool, readable: bool) -> WorkResolution {
+    if finished || readable && work.confirmation.is_some() {
         work.resolution
     } else {
         WorkResolution::RecordedReference
@@ -177,9 +182,14 @@ impl Store {
         if matches!(snapshot, RunSnapshot::Continuation { .. }) {
             return Ok(());
         }
-        let definition = self
-            .definition(&snapshot)
-            .map_err(|_| DispatchError::Unavailable)?;
+        let Ok(definition) = self.definition(&snapshot) else {
+            // The work of the limit does not depend on the rest of a
+            // definition that this version refuses.
+            let facts = crate::definition::FrozenFacts::read(&snapshot);
+            return self
+                .record_handover(tx, run, step, facts.deadline_follow_up.as_ref())
+                .await;
+        };
         self.record_handover(
             tx,
             run,
@@ -218,8 +228,9 @@ impl Store {
         &self,
         tx: &Transaction<'_>,
         run: Uuid,
+        readable: bool,
     ) -> Result<(Option<FollowUpStatus>, Vec<ReminderStatus>)> {
-        let rows=tx.query(&format!("SELECT w.step,w.visit,w.state,w.recorded_at,w.resolved_at,CASE WHEN w.visit=0 THEN w.body END,w.resolved_by,r.state='finished',r.failure_code IS NOT DISTINCT FROM '{WITHDRAWAL_UNCONFIRMED}' FROM {0}.run_work w JOIN {0}.runs r USING(run_id) WHERE w.run_id=$1 ORDER BY w.step,w.visit",self.namespace),&[&run]).await.map_err(unavailable)?;
+        let rows=tx.query(&format!("SELECT w.step,w.visit,w.state,w.recorded_at,w.resolved_at,CASE WHEN w.visit=0 THEN w.body END,w.resolved_by,r.state='finished',COALESCE(r.failure_code IN ('{WITHDRAWAL_UNCONFIRMED}','{REVIEW_LEFT_OPEN}'),false) FROM {0}.run_work w JOIN {0}.runs r USING(run_id) WHERE w.run_id=$1 ORDER BY w.step,w.visit",self.namespace),&[&run]).await.map_err(unavailable)?;
         let mut follow_up = None;
         let mut reminders = vec![];
         for row in rows {
@@ -228,7 +239,7 @@ impl Store {
             if visit == 0 {
                 let (work, continuation, confirmed) =
                     self.handover(run, &step, &row.get::<_, Value>(5))?;
-                let resolution = closing_rule(&work, row.get(7));
+                let resolution = closing_rule(&work, row.get(7), readable);
                 let open = row.get::<_, &str>(2) == "open";
                 follow_up = Some(FollowUpStatus {
                     notice_required: confirmed && open,
@@ -343,10 +354,9 @@ impl Store {
             let row=tx.query_opt(&format!(
                 "SELECT r.binding_digest,w.step,w.body,r.snapshot,r.state,w.state,w.receipt FROM {0}.runs r JOIN {0}.run_work w USING(run_id)
                  WHERE r.run_id=$1 AND w.visit=0 AND r.state IN ('finished','expired','failed','cancelled','cancelled-after-effect')
-                   AND NOT {1}
                    AND NOT r.restore_review_required
                    AND NOT EXISTS(SELECT 1 FROM {0}.jobs j WHERE j.run_id=r.run_id AND j.state IN ('pending','leased','unknown'))
-                 FOR UPDATE OF r,w",self.namespace,Self::held("r.")),&[&run]).await.map_err(unavailable)?
+                 FOR UPDATE OF r,w",self.namespace),&[&run]).await.map_err(unavailable)?
                 .ok_or_else(||refused("handover-refused","this run has no work to close. Inspect it, then retry or cancel it first."))?;
             let step: &str = row.get(1);
             let mut evidence = json!({"actorRef":self.reference("actor-v1",&self.owner(actor)?)});
@@ -365,20 +375,21 @@ impl Store {
             let (work, _, _) = self.handover(run, step, &row.get::<_, Value>(2))?;
             let snapshot: RunSnapshot =
                 self.open_value(run, "snapshot", "", &row.get::<_, Value>(3))?;
-            let definition = self.definition(&snapshot).map_err(|_| {
-                refused(
-                    "handover-refused",
-                    "restore the original handover definition",
-                )
-            })?;
+            // The work saved its own rule when it opened. The definition proves
+            // that rule again as long as this version reads it.
+            let definition = self.definition(&snapshot).ok();
             let finished = row.get::<_, &str>(4) == "finished";
-            let pinned = if finished {
-                definition.workflow.follow_up.get(step)
-            } else {
-                definition.workflow.deadline_follow_up.as_ref()
-            };
-            if pinned != Some(&work)
-                || closing_rule(&work, finished) != WorkResolution::RecordedReference
+            let pinned = definition.as_ref().is_none_or(|definition| {
+                let pinned = if finished {
+                    definition.workflow.follow_up.get(step)
+                } else {
+                    definition.workflow.deadline_follow_up.as_ref()
+                };
+                pinned == Some(&work)
+            });
+            if !pinned
+                || closing_rule(&work, finished, definition.is_some())
+                    != WorkResolution::RecordedReference
             {
                 return Err(refused("handover-refused","this work needs source confirmation and must remain open. Check the owning service with the responsible office."));
             }
@@ -534,13 +545,12 @@ impl Store {
             self.authorize_run(&tx, run, actor).await?;
             self.require_unheld(&tx).await?;
             let row=tx.query_opt(&format!(
-                "SELECT r.snapshot,r.binding_digest,w.body FROM {0}.runs r JOIN {0}.run_work w USING(run_id)
-                 WHERE r.run_id=$1 AND w.step=$2 AND w.visit=$3 AND w.state='unknown'",self.namespace),
+                "SELECT r.snapshot,r.binding_digest,w.body,(r.state IN ({ENDED_STATES}) OR ({1})) FROM {0}.runs r JOIN {0}.run_work w USING(run_id)
+                 WHERE r.run_id=$1 AND w.step=$2 AND w.visit=$3 AND w.state='unknown'",self.namespace,self.settled_jobs_predicate()),
                 &[&run,&step,&visit]).await.map_err(unavailable)?
                 .ok_or_else(||refused("reminder-refused","select an uncertain reminder by step and visit"))?;
             let snapshot: RunSnapshot =
                 self.open_value(run, "snapshot", "", &row.get::<_, Value>(0))?;
-            let definition = self.definition(&snapshot)?;
             let binding: String = row.get(1);
             let request: CallRequest = self.open_value(
                 run,
@@ -548,20 +558,48 @@ impl Store {
                 &format!("{step}/{visit}"),
                 &row.get::<_, Value>(2),
             )?;
-            let reminder = definition.workflow.reminders.get(step).ok_or_else(|| {
-                refused(
-                    "reconcile-refused",
-                    "restore the original reminder definition",
-                )
-            })?;
-            if adapters.binding_digest_for(&definition.workflow) != binding
-                || request.connection != reminder.call.connection
-                || request.operation != reminder.call.operation
-            {
-                return Err(refused(
-                    "binding-conflict",
-                    "restore the original reminder binding",
-                ));
+            let definition = match self.definition(&snapshot) {
+                Ok(definition) => Some(definition),
+                // The saved request says enough about a run that has ended, also
+                // by a failure that nobody can recover.
+                Err(_) if row.get(3) => {
+                    self.require_original_connection(
+                        run,
+                        Some(&row.get(0)),
+                        &binding,
+                        &request,
+                        adapters,
+                    )?;
+                    None
+                }
+                Err(refusal) => return Err(refusal),
+            };
+            let reminder = definition
+                .as_ref()
+                .map(|definition| {
+                    definition
+                        .workflow
+                        .reminders
+                        .get(step)
+                        .map(|reminder| (definition, reminder))
+                        .ok_or_else(|| {
+                            refused(
+                                "reconcile-refused",
+                                "restore the original reminder definition",
+                            )
+                        })
+                })
+                .transpose()?;
+            if let Some((definition, reminder)) = reminder {
+                if adapters.binding_digest_for(&definition.workflow) != binding
+                    || request.connection != reminder.call.connection
+                    || request.operation != reminder.call.operation
+                {
+                    return Err(refused(
+                        "binding-conflict",
+                        "restore the original reminder binding",
+                    ));
+                }
             }
             tx.commit().await.map_err(unavailable)?;
             drop(client);
@@ -596,12 +634,15 @@ impl Store {
                     ));
                 }
             };
-            definition
-                .operation_contract(&reminder.call)?
-                .check_output(&value)
-                .map_err(|_| {
-                    refused("reconcile-refused", "verify the original Messaging receipt")
-                })?;
+            match reminder {
+                Some((definition, reminder)) => definition
+                    .operation_contract(&reminder.call)?
+                    .check_output(&value)
+                    .map_err(|_| {
+                        refused("reconcile-refused", "verify the original Messaging receipt")
+                    })?,
+                None => held::check_saved_answer(&request, &value)?,
+            }
             keep().await?;
             self.record_reminder(run, step, visit, Some(&value), "accepted", None)
                 .await

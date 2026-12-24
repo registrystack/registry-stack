@@ -718,6 +718,38 @@ test('retrySameIf sends the expected step and generation exactly once', async (c
   assert.equal(requests.length, 1);
 });
 
+test('cancelIf sends the inspected state exactly once', async (context) => {
+  const cancelled = { ...STATUS, cancelRequested: true };
+  const { baseUrl, requests } = await serve(context, () => ({ status: 200, document: cancelled }));
+  const { CoordinatorClient, CoordinatorClientError } = require('../client');
+  const client = new CoordinatorClient({ baseUrl });
+  const expected = { step: 'read-record', generation: 7, held: true };
+
+  assert.deepEqual(
+    await client.cancelIf('cancel-secret', RUN_ID, REASON_WITHDRAWN, expected),
+    { kind: 'complete', value: cancelled },
+  );
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].path.endsWith(`/v1/runs/${RUN_ID}/cancel`), true);
+  assert.deepEqual(JSON.parse(requests[0].body), { ...REASON_WITHDRAWN, expected });
+
+  for (const invalid of [
+    null,
+    ['read-record', 7, false],
+    { step: 'read-record', generation: 7 },
+    { step: 'has space', generation: 1, held: false },
+    { step: 'read-record', generation: 0, held: false },
+    { step: 'read-record', generation: 1, held: 'no' },
+    { step: 'read-record', generation: 1, held: false, extra: true },
+  ]) {
+    await assert.rejects(
+      async () => client.cancelIf('cancel-secret', RUN_ID, REASON_WITHDRAWN, invalid),
+      (error) => error instanceof CoordinatorClientError && error.kind === 'invalid-request',
+    );
+  }
+  assert.equal(requests.length, 1);
+});
+
 test('a list limit outside one to one hundred fails before I/O', async (context) => {
   const { baseUrl, requests } = await serve(context, () => ({ status: 200, document: { runs: [] } }));
   const { CoordinatorClient, CoordinatorClientError } = require('../client');

@@ -19,6 +19,7 @@ export declare class CoordinatorClient {
   retrySame(token: string, runId: import('./client').RunId, reason: import('./client').OperatorReason): Promise<import('./client').CoordinatorOutcome<import('./client').RetryScheduled>>
   retrySameIf(token: string, runId: import('./client').RunId, reason: import('./client').OperatorReason, expected: import('./client').ExpectedRetry): Promise<import('./client').CoordinatorOutcome<import('./client').RetryScheduled>>
   cancel(token: string, runId: import('./client').RunId, reason: import('./client').OperatorReason): Promise<import('./client').CoordinatorOutcome<import('./client').RunStatus>>
+  cancelIf(token: string, runId: import('./client').RunId, reason: import('./client').OperatorReason, expected: import('./client').ExpectedCancel): Promise<import('./client').CoordinatorOutcome<import('./client').RunStatus>>
 }
 
 export interface CoordinatorOutcome {

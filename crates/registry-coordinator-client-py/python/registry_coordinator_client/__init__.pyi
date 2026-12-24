@@ -48,6 +48,12 @@ class ExpectedRetry(TypedDict):
     step: str
     generation: int
 
+# held says whether the inspected run had the failure code definition-refused.
+class ExpectedCancel(TypedDict):
+    step: str
+    generation: int
+    held: bool
+
 class WorkflowContract(TypedDict):
     workflow: str
     workflowRevision: str
@@ -454,6 +460,10 @@ class CoordinatorClient:
     # Stop further progression; never undoes a product effect. Takes no key,
     # so it is sent exactly once. `reason` is checked as for `retry_same`.
     def cancel(self, token: str, run_id: RunId, reason: OperatorReason) -> Complete[RunStatus]: ...
+    # Cancel only while the step, its generation and the hold of the run are
+    # still those that the caller inspected. A held run ends without the cancel
+    # route of its workflow, and a cancel cannot be undone.
+    def cancel_if(self, token: str, run_id: RunId, reason: OperatorReason, expected: ExpectedCancel) -> Complete[RunStatus]: ...
     # The five actions below take no key and are sent exactly once. After an
     # error whose `outcome_unknown` is True, inspect the run before asking
     # again. An office reference follows the `operatorReference` syntax and is

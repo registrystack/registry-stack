@@ -36,6 +36,65 @@
         ],
         "type": "object"
       },
+      "CancelRun": {
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "reasonCode": {
+                  "const": "other"
+                }
+              },
+              "required": [
+                "reasonCode"
+              ]
+            },
+            "then": {
+              "required": [
+                "operatorReference"
+              ]
+            }
+          }
+        ],
+        "properties": {
+          "expected": {
+            "additionalProperties": false,
+            "description": "Confirm what the inspection showed: the current step, its generation, and whether the run is held. A mismatch refuses the cancel with 409 run.cancel-refused and changes nothing. Each check of a wait raises the generation, so inspect directly before the cancel. A run that has ended answers with its status.",
+            "properties": {
+              "generation": {
+                "format": "int64",
+                "minimum": 1,
+                "type": "integer"
+              },
+              "held": {
+                "description": "Whether failureCode of the run is definition-refused. A held run ends without the cancel route of its workflow.",
+                "type": "boolean"
+              },
+              "step": {
+                "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "step",
+              "generation",
+              "held"
+            ],
+            "type": "object"
+          },
+          "operatorReference": {
+            "$ref": "#/components/schemas/OperatorReference"
+          },
+          "reasonCode": {
+            "$ref": "#/components/schemas/ReasonCode"
+          }
+        },
+        "required": [
+          "reasonCode"
+        ],
+        "type": "object"
+      },
       "CheckNow": {
         "additionalProperties": false,
         "properties": {
@@ -377,7 +436,7 @@
       },
       "HeldRun": {
         "additionalProperties": false,
-        "description": "A live run held because this Coordinator version does not restore its retained definition. Nothing runs for it; every other run continues.",
+        "description": "A live run held because this Coordinator version does not restore its retained definition. Nothing runs for it; every other run continues. It ends by a cancel or at its deadline, or goes on when a release that restores the definition starts.",
         "properties": {
           "advice": {
             "type": "string"
@@ -1646,7 +1705,7 @@
                 "type": "string"
               },
               "requestMayBeOpen": {
-                "description": "The review request may still be open, because its withdrawal was never confirmed. Look in Casework before closing the work. Absent once the work is closed.",
+                "description": "The review request may still be open, because its withdrawal was never confirmed or because nobody withdrew it. Look in Casework before closing the work. Absent once the work is closed.",
                 "type": "boolean"
               },
               "resolution": {
@@ -5968,7 +6027,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Reason"
+                "$ref": "#/components/schemas/CancelRun"
               }
             }
           },

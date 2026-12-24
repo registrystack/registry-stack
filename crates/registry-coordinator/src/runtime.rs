@@ -1381,11 +1381,8 @@ impl RuntimeConfig {
 
     /// Retained Runs require their effect bindings, independently of whether
     /// the event source that admitted them is still enabled for new starts.
-    fn validate_workflow_effect_bindings(
-        &self,
-        workflow: &crate::definition::Workflow,
-    ) -> Result<()> {
-        for (name, interface) in &workflow.connections {
+    fn validate_interfaces(&self, connections: &BTreeMap<String, String>) -> Result<()> {
+        for (name, interface) in connections {
             if self
                 .connections
                 .get(name)
@@ -1396,6 +1393,14 @@ impl RuntimeConfig {
                     .suggest("Configure the same logical name and required connection type in runtime.yaml before admission."));
             }
         }
+        Ok(())
+    }
+
+    fn validate_workflow_effect_bindings(
+        &self,
+        workflow: &crate::definition::Workflow,
+    ) -> Result<()> {
+        self.validate_interfaces(&workflow.connections)?;
         for (name, step) in &workflow.steps {
             if let crate::definition::Step::Call { call, .. } = step {
                 let authorization = self
@@ -1550,6 +1555,16 @@ impl RuntimeConfig {
     pub fn binding_digest_for(&self, workflow: &crate::definition::Workflow) -> Result<String> {
         self.validate_workflow_effect_bindings(workflow)?;
         self.binding_digest_names(workflow.connections.keys().map(String::as_str))
+    }
+
+    /// `binding_digest_for` for a run whose definition cannot be read. Only its
+    /// connections are known, by name and interface.
+    pub(crate) fn binding_digest_of(
+        &self,
+        connections: &BTreeMap<String, String>,
+    ) -> Result<String> {
+        self.validate_interfaces(connections)?;
+        self.binding_digest_names(connections.keys().map(String::as_str))
     }
 
     fn binding_digest_names<'a>(&self, names: impl Iterator<Item = &'a str>) -> Result<String> {

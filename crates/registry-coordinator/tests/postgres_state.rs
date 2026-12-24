@@ -28,6 +28,9 @@ fn command(kind: &str) -> &'static str {
         "appointment" => {
             r#"#{ appointment: #{ admission: #{ offering: "synthetic-offering", start: "2026-10-11T09:00:00Z", party: #{ recipients: 1, attendees: 1 }, policyRevision: 1, capabilities: [], prerequisites: [] } }, grant: #{ id: "00000000-0000-4000-8000-000000000000", expiresAt: 1 } }"#
         }
+        "payment" => {
+            r#"#{ instructionRecordId: "00000000-0000-4000-8000-000000000001", instructionVersion: 7 }"#
+        }
         "action" => {
             r#"#{ input: #{ applicationId: "00000000-0000-4000-8000-000000000001", reason: "Synthetic recovery proof" } }"#
         }
@@ -2678,7 +2681,7 @@ async fn inspection_refuses_recovery_after_deadline_receipt_expiry_and_unsupport
     }
     let advice = refusal.suggested_action.as_deref().unwrap();
     assert!(
-        advice.contains("https://docs.registrystack.org/operate/coordinator/#apply-and-start"),
+        advice.contains("https://docs.registrystack.org/operate/coordinator/#held-runs"),
         "{advice}"
     );
     assert!(
@@ -2687,9 +2690,9 @@ async fn inspection_refuses_recovery_after_deadline_receipt_expiry_and_unsupport
     );
     assert_eq!(old.store.status(run).await.unwrap().state, "attention");
     assert!(old.store.status(run).await.unwrap().uncertain);
-    // Cancel refuses the same way: the refused definition's cleanup never
+    // A cancel ends the run without the refused definition: its cleanup never
     // runs, and the uncertain step is kept.
-    let refusal = old
+    let status = old
         .store
         .cancel_owned(
             run,
@@ -2697,13 +2700,11 @@ async fn inspection_refuses_recovery_after_deadline_receipt_expiry_and_unsupport
             &attested_reason(CoordinatorReasonCode::RequestWithdrawn, "withdraw-held-run"),
         )
         .await
-        .unwrap_err();
-    assert_eq!(refusal.code, "definition-refused", "{refusal:?}");
-    assert!(refusal.message.contains("definition.abi"), "{refusal:?}");
-    let status = old.store.status(run).await.unwrap();
-    assert_eq!(status.state, "attention");
+        .unwrap();
+    assert_eq!(status.state, "cancelled-after-effect");
+    assert_eq!(status.failure_code.as_deref(), Some("cancelled"));
     assert!(status.uncertain);
-    assert!(!status.cancel_requested);
+    assert!(status.cancel_requested);
 
     // A worker that claims a run whose definition does not restore holds it
     // with the reason, keeps its uncertainty, and makes no call.
@@ -2728,7 +2729,16 @@ async fn inspection_refuses_recovery_after_deadline_receipt_expiry_and_unsupport
         .await
         .unwrap_err();
     assert_eq!(refusal.code, "definition-refused", "{refusal:?}");
-    let refusal = pending
+    let status = pending.store.status(run).await.unwrap();
+    assert_eq!(
+        (status.state.as_str(), status.failure_code.as_deref()),
+        ("attention", Some("definition-refused"))
+    );
+    assert!(
+        !worker.tick().await.unwrap(),
+        "a held run is not claimed again"
+    );
+    let status = pending
         .store
         .cancel_owned(
             run,
@@ -2736,18 +2746,9 @@ async fn inspection_refuses_recovery_after_deadline_receipt_expiry_and_unsupport
             &attested_reason(CoordinatorReasonCode::RequestWithdrawn, "withdraw-held-run"),
         )
         .await
-        .unwrap_err();
-    assert_eq!(refusal.code, "definition-refused", "{refusal:?}");
-    let status = pending.store.status(run).await.unwrap();
-    assert_eq!(
-        (status.state.as_str(), status.failure_code.as_deref()),
-        ("attention", Some("definition-refused"))
-    );
-    assert!(!status.cancel_requested);
-    assert!(
-        !worker.tick().await.unwrap(),
-        "a held run is not claimed again"
-    );
+        .unwrap();
+    assert_eq!(status.state, "cancelled", "nothing was ever sent");
+    assert!(!worker.tick().await.unwrap());
     assert!(fake.requests.lock().unwrap().is_empty());
 }
 

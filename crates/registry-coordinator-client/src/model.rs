@@ -1254,6 +1254,32 @@ impl<'de> Deserialize<'de> for ExpectedRetry {
     }
 }
 
+/// What the inspection showed before a cancel, which cannot be undone.
+/// Coordinator refuses the cancel when any of it has changed.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct ExpectedCancel {
+    pub step: String,
+    pub generation: i64,
+    /// Whether the run was held with `definition-refused`. A held run ends
+    /// without the cancel route of its workflow.
+    pub held: bool,
+}
+
+impl<'de> Deserialize<'de> for ExpectedCancel {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(remote = "ExpectedCancel", deny_unknown_fields)]
+        struct Fields {
+            step: String,
+            generation: i64,
+            held: bool,
+        }
+
+        let fields = serde_json::Map::deserialize(deserializer)?;
+        Fields::deserialize(fields).map_err(serde::de::Error::custom)
+    }
+}
+
 // Inputs and authored outputs can carry protected source values. Debug is
 // intentionally not derived for those documents.
 

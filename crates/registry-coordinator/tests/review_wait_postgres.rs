@@ -16,7 +16,7 @@ use registry_coordinator::{
         ReconciliationOutcome,
     },
     reason::{CoordinatorReason, CoordinatorReasonCode, OperatorReference},
-    store::{Actor, RunListFilter, Store},
+    store::{Actor, ExpectedCancel, RunListFilter, Store},
     worker::Worker,
 };
 use registry_platform_crypto::delivery_signature::{sign, DeliveryKey, DeliveryKeys};
@@ -879,39 +879,16 @@ async fn one_reminder_and_one_handover_survive_restarts() {
         .resolve_follow_up_owned(run, &requester, &reason)
         .await
         .is_err());
-    let original = h
-        .client()
-        .await
-        .query_one(
-            &format!("SELECT snapshot FROM {}.runs WHERE run_id=$1", h.namespace),
-            &[&run],
-        )
-        .await
-        .unwrap()
-        .get::<_, Value>(0);
+    // The work keeps the rule that it was opened with, so a definition that
+    // this version refuses does not keep it open.
     h.incompatible_snapshot(run).await;
-    assert!(h
-        .store
-        .resolve_follow_up_owned(run, &operator(), &reason)
-        .await
-        .is_err());
     assert_eq!(h.store.doctor().await.unwrap().held_run_count, 1);
     assert_eq!(h.store.status(run).await.unwrap().state, "finished");
-    h.client()
-        .await
-        .execute(
-            &format!(
-                "UPDATE {}.runs SET snapshot=$2 WHERE run_id=$1",
-                h.namespace
-            ),
-            &[&run, &original],
-        )
-        .await
-        .unwrap();
     h.store
         .resolve_follow_up_owned(run, &operator(), &reason)
         .await
         .unwrap();
+    assert_eq!(h.store.doctor().await.unwrap().held_run_count, 0);
     assert!(h
         .store
         .list_owned_page(10, None, office, &operator(), &flows)
@@ -1196,11 +1173,17 @@ impl Harness {
     /// Replace the run's retained definition with one this version refuses to
     /// restore, sealed the way the store seals it.
     async fn incompatible_snapshot(&self, run: Uuid) {
+        self.change_snapshot(run, |_| {}).await;
+    }
+
+    /// Save a definition that this version refuses, with one more change.
+    async fn change_snapshot(&self, run: Uuid, change: impl FnOnce(&mut Value)) {
         use base64::Engine as _;
         use registry_platform_crypto::sealed_value::{seal, Context};
         let mut snapshot: Value =
             serde_json::from_str(&self.definition.snapshot().unwrap()).unwrap();
         snapshot["interpreterAbi"] = json!("unsupported-interpreter-abi");
+        change(&mut snapshot);
         let id = run.to_string();
         let envelope = seal(
             &[0x11; 32],
@@ -2188,7 +2171,7 @@ async fn cancelling_a_wait_whose_definition_does_not_restore_never_routes_its_cl
     let (calls, reads) = (fake.requests().len(), fake.reads());
     h.incompatible_snapshot(run).await;
 
-    let refusal = h
+    let status = h
         .store
         .cancel_owned(
             run,
@@ -2196,14 +2179,16 @@ async fn cancelling_a_wait_whose_definition_does_not_restore_never_routes_its_cl
             &reason(CoordinatorReasonCode::Incident, "synthetic-held-wait"),
         )
         .await
-        .expect_err("a refused definition's cleanup must never run");
-    assert_eq!(refusal.code, "definition-refused", "{refusal:?}");
-    assert!(refusal.message.contains("definition.abi"), "{refusal:?}");
-    let status = h.store.status(run).await.unwrap();
+        .expect("a cancel ends a run whose definition is refused");
     assert_eq!(status.step, "await-review");
-    assert!(!status.cancel_requested);
+    assert_eq!(status.state, "cancelled-after-effect");
+    assert_eq!(
+        status.failure_code.as_deref(),
+        Some("review-left-open"),
+        "nobody withdraws the review, so the run names it"
+    );
     assert!(!status.authored_cancel_requested);
-    assert!(h.wait_row(run).await.is_some());
+    assert!(h.wait_row(run).await.is_none());
     h.drain(&worker).await;
     assert_eq!((fake.requests().len(), fake.reads()), (calls, reads));
 }
@@ -3705,6 +3690,377 @@ async fn a_run_held_for_its_definition_still_names_its_office() {
     assert_eq!(h.permits_list().await, [run]);
 }
 
+/// A run that ends without its definition still hands its work to the office of
+/// its limit, and a person closes it. An office that cannot be read gets none.
+#[tokio::test]
+async fn the_office_of_a_held_run_gets_its_work_and_a_person_closes_it() {
+    for (by_cancel, readable_office) in [(true, true), (false, true), (true, false), (false, false)]
+    {
+        let h = unrouted_wait().await;
+        let worker = Worker::new(h.store.clone(), Fake::new(vec![]));
+        let run = h.admit().await;
+        h.drain(&worker).await;
+        h.incompatible_snapshot(run).await;
+        if !readable_office {
+            h.change_snapshot(run, |snapshot| {
+                snapshot["workflow"]["deadlineFollowUp"] = json!("not readable");
+            })
+            .await;
+        }
+        h.make_due(run).await;
+        h.drain(&worker).await;
+        if by_cancel {
+            assert_eq!(
+                cancel_open_review(&h, run).await.unwrap(),
+                "cancelled-after-effect"
+            );
+        } else {
+            h.sql("UPDATE {schema}.runs SET deadline_at=clock_timestamp()")
+                .await;
+            assert!(!h.store.sweep_held_runs().await);
+            assert_eq!(status(&h, run).await.0, "expired");
+        }
+        assert_eq!(h.handovers(run).await, i64::from(readable_office));
+        if !readable_office {
+            continue;
+        }
+        let inspected = h.store.inspect(run, "binding-a").await.unwrap();
+        let work = inspected.follow_up.unwrap();
+        assert_eq!(work.office, LIMIT_OFFICE);
+        // Nobody withdrew the review, after a cancel and at the limit.
+        assert!(work.request_may_be_open, "by a cancel: {by_cancel}");
+        assert_eq!(h.erase().await, 0, "open work keeps the run");
+        h.close(run, "OFFICE-1").await.unwrap();
+        assert_eq!(h.erase().await, 1);
+    }
+}
+
+/// A held withdrawal follows the rule of a readable one at the limit: the
+/// office finds out whether the request is closed.
+#[tokio::test]
+async fn a_held_withdrawal_goes_to_the_office_at_the_limit() {
+    let h = answerable_withdrawal(true).await;
+    let fake = Fake::new(vec![CompletionObservation::Pending { retry_after: None }]);
+    let run = h.admit().await;
+    let worker = Worker::new(h.store.clone(), fake.clone());
+    h.drain(&worker).await;
+    h.time_out(run).await;
+    fake.cancel_results.lock().unwrap().push_back(unclear());
+    h.drain(&worker).await;
+    let before = h.store.status(run).await.unwrap();
+    assert_eq!((before.step.as_str(), before.uncertain), ("withdraw", true));
+    h.incompatible_snapshot(run).await;
+    h.withdraw_again().await;
+    h.drain(&worker).await;
+    assert_eq!(
+        status(&h, run).await.2.as_deref(),
+        Some("definition-refused")
+    );
+    h.sql("UPDATE {schema}.runs SET deadline_at=clock_timestamp()")
+        .await;
+    assert!(!h.store.sweep_held_runs().await);
+    assert_unconfirmed(&h, run).await;
+    let ended = h.store.inspect(run, "binding-a").await.unwrap();
+    assert!(!ended.run.uncertain);
+    assert!(ended.follow_up.unwrap().request_may_be_open);
+    assert_eq!(h.open_and_unconfirmed().await, [[run], [run]]);
+    h.close(run, "OFFICE-1").await.unwrap();
+    assert_eq!(h.open_and_unconfirmed().await, [vec![], vec![run]]);
+}
+
+/// Without an office, the lists keep a held withdrawal that nobody confirmed
+/// until the case is erased. A cancel before the limit ends it the same way.
+#[tokio::test]
+async fn a_held_withdrawal_without_an_office_stays_in_the_lists() {
+    for by_cancel in [true, false] {
+        let h = answerable_withdrawal(false).await;
+        let run = h.held_withdrawal(unclear()).await;
+        if by_cancel {
+            assert_eq!(
+                cancel_open_review(&h, run).await.unwrap(),
+                "cancelled-after-effect"
+            );
+        } else {
+            h.sql("UPDATE {schema}.runs SET deadline_at=clock_timestamp()")
+                .await;
+            assert!(!h.store.sweep_held_runs().await);
+            assert_unconfirmed(&h, run).await;
+        }
+        let ended = h.store.status(run).await.unwrap();
+        assert_eq!(
+            ended.failure_code.as_deref(),
+            Some("withdrawal-unconfirmed")
+        );
+        assert!(!ended.uncertain, "a mark that nobody could clear");
+        assert_eq!(h.open_and_unconfirmed().await, [[run], [run]]);
+        assert_eq!(h.erase().await, 1);
+        assert!(h.open_and_unconfirmed().await[0].is_empty());
+    }
+}
+
+/// A failure that nobody can recover has ended. Its unknown reminder settles
+/// from the saved request, so the office can close the work.
+#[tokio::test]
+async fn an_unknown_reminder_of_a_settled_failure_settles_without_the_definition() {
+    // The wait has no route for its time limit, so the run fails for good.
+    let h = conditional_wait().await.edited(|flow| {
+        let wait = flow["steps"]["await-review"].as_object_mut().unwrap();
+        wait.remove("onTimeout");
+        flow["steps"].as_object_mut().unwrap().remove("overdue");
+        flow["outcomes"].as_object_mut().unwrap().remove("overdue");
+        flow.as_object_mut().unwrap().remove("followUp");
+    });
+    let run = h.admit().await;
+    let fake = Fake::new(vec![CompletionObservation::Pending { retry_after: None }]);
+    fake.message_results.lock().unwrap().push_back(unclear());
+    let worker = Worker::new(h.store.clone(), fake.clone());
+    assert!(worker.tick().await.unwrap());
+    h.sql("UPDATE {schema}.completion_waits SET started_at=clock_timestamp()-interval '7 days'")
+        .await;
+    h.drain(&worker).await;
+    h.time_out(run).await;
+    h.drain(&worker).await;
+    let failed = ("failed".into(), None, Some("wait-timed-out".into()));
+    assert_eq!(status(&h, run).await, failed);
+    assert_eq!(h.handovers(run).await, 1);
+
+    h.incompatible_snapshot(run).await;
+    assert!(
+        h.close(run, "OFFICE-1").await.is_err(),
+        "not while the reminder is unknown"
+    );
+    let why = reason(CoordinatorReasonCode::ResponseLost, "notice-1");
+    let settled = h
+        .store
+        .reconcile_reminder_owned(run, "await-review", 1, &operator(), &why, fake.as_ref())
+        .await
+        .unwrap();
+    assert_eq!(settled.reminders[0].state, "accepted");
+    h.close(run, "OFFICE-1").await.unwrap();
+    assert_eq!(h.erase().await, 1);
+}
+
+/// Each check of a wait raises the generation, so a confirmation from an
+/// earlier inspection cancels nothing.
+#[tokio::test]
+async fn a_check_of_a_wait_makes_an_earlier_cancel_confirmation_stale() {
+    let h = harness_with_cancel(true, true).await;
+    let run = h.admit().await;
+    let pending = || CompletionObservation::Pending { retry_after: None };
+    let worker = Worker::new(h.store.clone(), Fake::new(vec![pending(), pending()]));
+    h.drain(&worker).await;
+    let inspected = || async {
+        let seen = h.store.inspect(run, "binding-a").await.unwrap();
+        let step = seen.steps.iter().find(|s| s.step == "await-review");
+        ExpectedCancel {
+            step: "await-review".into(),
+            generation: step.unwrap().generation,
+            held: false,
+        }
+    };
+    let expected = inspected().await;
+    h.make_due(run).await;
+    h.drain(&worker).await;
+    let why = reason(CoordinatorReasonCode::RequestWithdrawn, "withdrawal-1");
+    let actor = operator();
+    let cancel = |expected: ExpectedCancel| {
+        let (store, why, actor) = (&h.store, &why, &actor);
+        async move {
+            store
+                .cancel_owned_if(run, actor, why, Some(&expected))
+                .await
+        }
+    };
+    let refusal = cancel(expected).await.unwrap_err();
+    assert_eq!(refusal.code, "cancel-refused");
+    assert!(refusal.message.contains("generation"), "{refusal:?}");
+    cancel(inspected().await).await.unwrap();
+}
+
+/// Without an office, the lists keep a review that a held run left open until
+/// the case is erased.
+#[tokio::test]
+async fn a_review_left_open_without_an_office_stays_in_the_lists() {
+    for step in ["await-review", "withdraw"] {
+        for by_cancel in [true, false] {
+            let h = harness(true).await;
+            let worker = Worker::new(h.store.clone(), Fake::new(vec![]));
+            let run = h.admit().await;
+            h.drain(&worker).await;
+            if step == "withdraw" {
+                // The wait is over, and its withdrawal was not prepared yet.
+                h.time_out(run).await;
+                assert!(worker.tick().await.unwrap());
+            }
+            assert_eq!(h.store.status(run).await.unwrap().step, step);
+            h.incompatible_snapshot(run).await;
+            h.sql(
+                "UPDATE {schema}.runs SET hold_code='definition-refused',held_at=clock_timestamp()",
+            )
+            .await;
+            let state = if by_cancel {
+                cancel_open_review(&h, run).await.unwrap()
+            } else {
+                h.sql("UPDATE {schema}.runs SET deadline_at=clock_timestamp()")
+                    .await;
+                assert!(!h.store.sweep_held_runs().await);
+                status(&h, run).await.0
+            };
+            let expected = if by_cancel {
+                "cancelled-after-effect"
+            } else {
+                "expired"
+            };
+            assert_eq!(state, expected, "{step}");
+            let code = status(&h, run).await.2;
+            assert_eq!(code.as_deref(), Some("review-left-open"), "{step}, {state}");
+            assert_eq!(h.open_and_unconfirmed().await[0], [run]);
+            assert_eq!(h.erase().await, 1);
+            assert!(h.open_and_unconfirmed().await[0].is_empty());
+        }
+    }
+}
+
+/// The office still has the review, and a message has no known result. The
+/// limit names the review, and the message keeps its doubt.
+#[tokio::test]
+async fn a_held_run_can_end_with_an_open_review_and_an_unknown_call() {
+    let h = harness(false).await.edited(|flow| {
+        let mut call = flow["steps"]["notify"].clone();
+        call["input"] = json!({"type":"literal","value":{
+            "senderProfile":"transactional","to":{"email":"permits@example.invalid"},
+            "template":{"id":"check-the-review","version":"1"},"locale":"en",
+            "data":{"office":"permits"}
+        }});
+        call["next"] = json!("overdue");
+        flow["steps"]["tell-office"] = call;
+        flow["steps"]["await-review"]["onTimeout"] = json!("tell-office");
+        flow["steps"]["overdue"] = json!({"type":"finish","outcome":"overdue"});
+        flow["outcomes"]["overdue"] = json!({"type":"null"});
+    });
+    let fake = Fake::new(vec![]);
+    let lost = CallOutcome::Uncertain {
+        code: "transport-uncertain".into(),
+    };
+    fake.message_results.lock().unwrap().push_back(lost);
+    let worker = Worker::new(h.store.clone(), fake);
+    let run = h.admit().await;
+    h.drain(&worker).await;
+    h.time_out(run).await;
+    h.drain(&worker).await;
+    h.incompatible_snapshot(run).await;
+    h.sql("UPDATE {schema}.runs SET hold_code='definition-refused',held_at=clock_timestamp(),deadline_at=clock_timestamp()").await;
+    assert!(!h.store.sweep_held_runs().await);
+
+    let ended = h.store.status(run).await.unwrap();
+    assert_eq!(
+        (ended.state.as_str(), ended.step.as_str()),
+        ("expired", "tell-office")
+    );
+    assert_eq!(ended.failure_code.as_deref(), Some("review-left-open"));
+    assert!(ended.uncertain);
+    assert_eq!(h.step_state(run, "tell-office").await, "unknown");
+    assert_eq!(h.open_and_unconfirmed().await[0], [run]);
+    assert_eq!(h.erase().await, 0, "the doubt keeps the case");
+}
+
+/// A failure that nobody can recover keeps its state and its reason.
+#[tokio::test]
+async fn the_limit_never_rewrites_a_failed_run_that_was_handed_over() {
+    let h = unrouted_wait().await;
+    let worker = Worker::new(h.store.clone(), Fake::new(vec![]));
+    let run = h.admit().await;
+    h.drain(&worker).await;
+    h.sql("UPDATE {schema}.completion_waits SET timeout_at=clock_timestamp()-interval '1 second', started_at=clock_timestamp()-interval '1209601 seconds'").await;
+    h.make_due(run).await;
+    h.drain(&worker).await;
+    let failed = ("failed".into(), None, Some("wait-timed-out".into()));
+    assert_eq!(status(&h, run).await, failed);
+    assert_eq!(h.handovers(run).await, 1);
+
+    h.incompatible_snapshot(run).await;
+    h.sql("UPDATE {schema}.runs SET hold_code='definition-refused',held_at=clock_timestamp(),deadline_at=clock_timestamp()").await;
+    assert!(!h.store.sweep_held_runs().await);
+    let row = h
+        .client()
+        .await
+        .query_one(
+            &format!(
+                "SELECT state,failure_code FROM {}.runs WHERE run_id=$1",
+                h.namespace
+            ),
+            &[&run],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        (row.get::<_, String>(0), row.get::<_, String>(1)),
+        ("failed".to_owned(), "wait-timed-out".to_owned())
+    );
+}
+
+/// Casework no longer keeps the result, which proves that the request has
+/// ended. The office is not sent to look for it.
+#[tokio::test]
+async fn a_held_withdrawal_of_an_ended_request_leaves_nothing_open() {
+    for by_cancel in [true, false] {
+        let h = answerable_withdrawal(true).await;
+        let run = h.held_withdrawal(refusal("review-result-expired")).await;
+        if by_cancel {
+            cancel_open_review(&h, run).await.unwrap();
+        } else {
+            h.sql("UPDATE {schema}.runs SET deadline_at=clock_timestamp()")
+                .await;
+            assert!(!h.store.sweep_held_runs().await);
+        }
+        let ended = h.store.inspect(run, "binding-a").await.unwrap();
+        let expected = if by_cancel {
+            ("cancelled-after-effect", "cancelled")
+        } else {
+            ("expired", "deadline-reached")
+        };
+        assert_eq!(
+            (
+                ended.run.state.as_str(),
+                ended.run.failure_code.as_deref().unwrap()
+            ),
+            expected
+        );
+        assert!(!ended.run.uncertain);
+        assert!(!ended.follow_up.unwrap().request_may_be_open);
+    }
+}
+
+/// A reminder without an answer does not keep a run open for ever.
+#[tokio::test]
+async fn an_unknown_reminder_of_an_ended_run_settles_without_the_definition() {
+    let h = conditional_wait().await;
+    let run = h.admit().await;
+    let fake = Fake::new(vec![CompletionObservation::Pending { retry_after: None }]);
+    fake.message_results.lock().unwrap().push_back(unclear());
+    let worker = Worker::new(h.store.clone(), fake.clone());
+    assert!(worker.tick().await.unwrap());
+    h.sql("UPDATE {schema}.completion_waits SET started_at=clock_timestamp()-interval '7 days'")
+        .await;
+    h.drain(&worker).await;
+    h.incompatible_snapshot(run).await;
+    h.make_due(run).await;
+    h.drain(&worker).await;
+    let why = reason(CoordinatorReasonCode::ResponseLost, "notice-1");
+    let who = operator();
+    let check = || {
+        h.store
+            .reconcile_reminder_owned(run, "await-review", 1, &who, &why, fake.as_ref())
+    };
+    let refusal = check().await.unwrap_err();
+    assert_eq!(refusal.code, "definition.abi", "the run is still held");
+    cancel_open_review(&h, run).await.unwrap();
+    assert!(h.close(run, "OFFICE-1").await.is_err(), "not while unknown");
+    let settled = check().await.unwrap();
+    assert_eq!(settled.reminders[0].state, "accepted");
+    h.close(run, "OFFICE-1").await.unwrap();
+}
+
 #[tokio::test]
 async fn a_stopped_run_without_a_deadline_office_names_none() {
     let h = harness(false).await;
@@ -4980,6 +5336,23 @@ impl Harness {
         found
     }
 
+    /// A run whose withdrawal got this reply, held before the next attempt.
+    async fn held_withdrawal(&self, reply: CallOutcome) -> Uuid {
+        let fake = Fake::with_cancel(vec![], vec![reply]);
+        let worker = Worker::new(self.store.clone(), fake);
+        let run = self.admit().await;
+        self.drain(&worker).await;
+        self.time_out(run).await;
+        self.drain(&worker).await;
+        assert_eq!(self.store.status(run).await.unwrap().step, "withdraw");
+        self.incompatible_snapshot(run).await;
+        self.sql(
+            "UPDATE {schema}.runs SET hold_code='definition-refused',held_at=clock_timestamp()",
+        )
+        .await;
+        run
+    }
+
     async fn unconfirmed(&self) -> i64 {
         self.store
             .run_holds(registry_platform_metrics::ScrapeDeadline::from(
@@ -5026,6 +5399,9 @@ async fn an_answer_before_the_withdrawal_is_the_result_of_the_wait() {
     let steps = effects.as_array().unwrap().iter();
     let steps: Vec<_> = steps.map(|effect| effect["step"].clone()).collect();
     assert_eq!(steps, ["submit-review", "notify"]);
+    let readable = effects;
+    h.incompatible_snapshot(run).await;
+    assert_eq!(h.inspected(run).await["effects"], readable);
     // The answer counts from when Casework recorded it, not from the reply.
     assert_eq!(
         finished.output,

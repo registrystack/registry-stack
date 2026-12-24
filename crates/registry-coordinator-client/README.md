@@ -108,7 +108,10 @@ The reviewed Workflow declares any terminal output projection.
 request to the exact Coordinator step name and positive generation from the
 latest inspection, and Coordinator refuses it if either value is stale. The
 legacy `retry_same` remains available for callers that do not supply that
-freshness check. Inspection's optional `recovery.retry_authorized` member is
+freshness check. `cancel_if` does the same for a cancel, which cannot be undone.
+Its `held` says whether the inspected run had the failure code
+`definition-refused`: such a run ends without its cancel route.
+Inspection's optional `recovery.retry_authorized` member is
 absent for an older Coordinator and otherwise preserves the caller-specific
 `true` or `false`. An explicit `null` is refused as a malformed response.
 
@@ -151,7 +154,7 @@ their explicit record-to-run correlation before displaying selected progress.
 The same holds for start input: Coordinator does not compare the identifiers a
 backend passes with its subject, so the backend authorizes them first.
 
-`reconcile`, `reconcile_reminder`, `retry_same`, `retry_same_if` and `cancel` take a `CoordinatorReason`
+`reconcile`, `reconcile_reminder`, `retry_same`, `retry_same_if`, `cancel` and `cancel_if` take a `CoordinatorReason`
 (`OperatorReason<CoordinatorReasonCode>`) with one of Coordinator's closed reason
 codes and an optional `OperatorReference` (1 to 64 ASCII letters, digits, and
 `. _ : / # -`, starting with a letter or digit; required with `other`), checked

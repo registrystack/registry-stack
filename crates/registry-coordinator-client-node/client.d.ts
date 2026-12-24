@@ -57,6 +57,14 @@ export interface ExpectedRetry {
   generation: SafeInteger
 }
 
+/** What the inspection showed before a cancel, which cannot be undone. */
+export interface ExpectedCancel {
+  step: string
+  generation: SafeInteger
+  /** Whether the run was held with `definition-refused`. It then ends without the cancel route of its workflow. */
+  held: boolean
+}
+
 /** The active compiled contract under current start authority. */
 export interface WorkflowContract {
   workflow: string
@@ -513,4 +521,9 @@ export class CoordinatorClient {
    * sending (`operatorReference` is required with `'other'`).
    */
   cancel(token: string, runId: RunId, reason: OperatorReason): Promise<CoordinatorOutcome<RunStatus>>
+  /**
+   * Cancel only when the current step, its generation and the hold of the run
+   * still match `expected`. Sent exactly once and takes no idempotency key.
+   */
+  cancelIf(token: string, runId: RunId, reason: OperatorReason, expected: ExpectedCancel): Promise<CoordinatorOutcome<RunStatus>>
 }

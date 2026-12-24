@@ -814,6 +814,34 @@ class NativeRequestTests(unittest.TestCase):
         self.assertEqual(observed["idempotency_key"], "")
         self.assertEqual(json.loads(observed["body"]), REASON_WITHDRAWN)
 
+    def test_cancel_if_posts_the_inspected_state_once(self) -> None:
+        expected = {"step": "read-record", "generation": 7, "held": True}
+        cancelled = {**STATUS, "cancelRequested": True}
+        self.service.script(ok(cancelled))
+
+        outcome = self.client.cancel_if("cancel-token", RUN, REASON_WITHDRAWN, expected)
+
+        self.assertEqual(outcome, {"kind": "complete", "value": cancelled})
+        (observed,) = self.observed()
+        self.assertEqual(observed["path"], f"/deployment/v1/runs/{RUN}/cancel")
+        self.assertEqual(observed["idempotency_key"], "")
+        self.assertEqual(json.loads(observed["body"]), {**REASON_WITHDRAWN, "expected": expected})
+
+        for invalid in (
+            None,
+            ["read-record", 7, False],
+            {"step": "read-record", "generation": 7},
+            {"step": "has space", "generation": 1, "held": False},
+            {"step": "read-record", "generation": 0, "held": False},
+            {"step": "read-record", "generation": 1, "held": 1},
+            {"step": "read-record", "generation": 1, "held": False, "extra": True},
+        ):
+            with self.subTest(expected=invalid):
+                with self.assertRaises(CoordinatorClientError) as refused:
+                    self.client.cancel_if("cancel-token", RUN, REASON_WITHDRAWN, invalid)
+                self.assertEqual(refused.exception.kind, "invalid-request")
+        self.assertEqual(len(self.observed()), 1)
+
     def test_a_list_limit_outside_one_to_one_hundred_is_refused_before_io(self) -> None:
         for limit in (0, 101, -1, 2**32, True, 1.0, "5", None):
             with self.subTest(limit=limit):

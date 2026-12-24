@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- A run that this release holds because it cannot read its definition now has a
+  way out. `cancel` ends it, and it ends at its deadline. It ends as `cancelled`
+  only when no call that writes can have been sent, and otherwise as
+  `cancelled-after-effect`. The new `failureCode` `review-left-open` says that a
+  review of the run may still be open, after a cancel and at its deadline. Such a run counts as current until its
+  office closes the work, or without an office until retention erases it. A run
+  whose withdrawal Casework did not
+  confirm ends with `withdrawal-unconfirmed`, as without a hold. The hold keeps
+  the state of the run, and the start of a release that reads the definition
+  lifts it, with the audit action `definition-hold-lifted`. `retry-same` and `reconcile` stay refused
+  while the run is held. After the end, `reconcile` and `reconcile-reminder`
+  settle an unknown result from the saved command, on the original connections.
+  While the definition cannot be read, a person can close the office work of a
+  cancelled, expired or failed run with a reference, also with `confirmation`.
+- `coordinatorctl cancel --expected-step --expected-generation --expected-held`,
+  `expected` in `POST /v1/runs/{runId}/cancel` and `cancel_if` or `cancelIf` in
+  the clients cancel a run only while it is as the operator inspected it.
+  Otherwise the answer is `run.cancel-refused`, and nothing changes. Each check
+  of a wait raises the generation, so inspect directly before the cancel. A cancel
+  without them works as before.
+- One held run no longer stops `complete-execution-recovery`, and an ended run
+  with an unknown result no longer stops `release-restore-hold`.
 - One ending can let a person close its work with a reference, also in a
   workflow that can change records: `resolution: recorded-reference` on its
   `followUp`, in the finish binding or in `choices.json`. The choice is part of

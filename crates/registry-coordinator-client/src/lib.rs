@@ -47,7 +47,7 @@ pub use config::CoordinatorClientConfig;
 pub use error::{CoordinatorClientError, CoordinatorProtocolFailure};
 pub use model::{
     CoordinatorReason, CoordinatorReasonCode, CountScope, EffectKind, EffectState, EffectStatus,
-    ExpectedRetry, FollowUpStatus, HistoryEntry, HoldDetail, KeyRequirement, LastObservation,
+    ExpectedCancel, ExpectedRetry, FollowUpStatus, HistoryEntry, HoldDetail, KeyRequirement, LastObservation,
     OfficeWorkCount, OperationIdentity, ProposalTurn, RanOut, RanOutCounts, RanOutStep,
     ReceiptCheck, ReceiptCheckResult, RecoveryAction, RecoverySemantics, RecoveryStatus,
     ReminderState, ReminderStatus, ResolvedBy, RetryBlockReason, RetryScheduled, RunCountQuery,

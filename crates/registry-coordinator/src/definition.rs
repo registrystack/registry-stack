@@ -47,7 +47,7 @@ pub const DEFINITION_REFUSED: &str = "definition-refused";
 
 /// Operator advice for a run held because its retained definition does not
 /// restore.
-pub const HELD_RUN_ADVICE: &str = "Coordinator cannot restore this run's pinned definition, so nothing will run for it. Preserve the original definition and bindings. Retry, reconciliation and cancellation stay blocked until the definition can be restored. See https://docs.registrystack.org/operate/coordinator/#apply-and-start.";
+pub const HELD_RUN_ADVICE: &str = "Coordinator cannot restore this run's pinned definition, so nothing will run for it. Preserve the original definition and bindings: a service start that can restore them lets the run go on. A cancel ends the run, and so does its deadline. Retry and reconciliation stay blocked while it is held. See https://docs.registrystack.org/operate/coordinator/#held-runs.";
 
 /// Operator advice for a pinned package this version does not restore.
 const PACKAGE_REFUSED_ADVICE: &str = "The service does not start on this package. Correct the workflow project until coordinatorctl check accepts it, then package and apply it. See https://docs.registrystack.org/operate/coordinator/#apply-and-start.";
@@ -816,6 +816,54 @@ pub(crate) struct SnapshotSummary {
     pub connections: BTreeMap<String, String>,
 }
 
+/// What a sealed snapshot says without being compiled, for a run whose
+/// definition this version refuses. A part that cannot be read is absent.
+#[derive(Default)]
+pub(crate) struct FrozenFacts {
+    /// The interface of each connection by its name, or none if it is unknown.
+    pub connections: Option<BTreeMap<String, String>>,
+    /// The work of the run limit.
+    pub deadline_follow_up: Option<FollowUp>,
+    /// The step whose request each wait follows.
+    pub waits: BTreeMap<String, String>,
+    /// The operation revision that each call was reviewed with.
+    pub revisions: BTreeMap<String, String>,
+}
+
+impl FrozenFacts {
+    pub(crate) fn read(snapshot: &str) -> Self {
+        fn part<T: serde::de::DeserializeOwned>(value: &Value) -> Option<T> {
+            T::deserialize(value).ok()
+        }
+        let snapshot: Value = serde_json::from_str(snapshot).unwrap_or_default();
+        let workflow = &snapshot["workflow"];
+        Self {
+            connections: part(&workflow["connections"]),
+            deadline_follow_up: part(&workflow["deadlineFollowUp"]),
+            waits: workflow["steps"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter_map(|(wait, step)| {
+                    Some((
+                        wait.clone(),
+                        step["completion"]["step"].as_str()?.to_owned(),
+                    ))
+                })
+                .collect(),
+            revisions: workflow["steps"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter_map(|(name, step)| {
+                    let operation = &workflow["operations"][step["call"]["alias"].as_str()?];
+                    Some((name.clone(), operation["revision"].as_str()?.to_owned()))
+                })
+                .collect(),
+        }
+    }
+}
+
 /// The authored label of a step.
 pub(crate) fn step_label(steps: &BTreeMap<String, Value>, step: &str) -> Option<String> {
     steps.get(step)?.get("label")?.as_str().map(str::to_owned)
@@ -1287,7 +1335,7 @@ impl Definition {
         CoordinatorError::new(
             "definition-refused",
             format!(
-                "run {run} of workflow {workflow} is held: this Coordinator version does not restore its retained definition ({})",
+                "this Coordinator version does not restore the retained definition of run {run} of workflow {workflow} ({})",
                 finding.code
             ),
         )
