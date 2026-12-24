@@ -503,16 +503,24 @@ pub(crate) fn field_rule_is_readable(
             .all(|subject| readable_fields.contains(subject))
 }
 
-/// [`field_rule_is_readable`] through the profile's own Get or List grant.
+/// [`field_rule_is_readable`] for every field rule of the Record type, through
+/// the profile's own Get or List grant.
 #[cfg(feature = "runtime")]
-pub(crate) fn profile_reads_field_rule(
-    profile: &crate::contract::AccessProfileSource,
-    field_id: &str,
-    expr: &registry_platform_predicate::PredicateExpr,
+pub(crate) fn profile_reads_every_field_rule(
+    entity: &crate::model::CompiledEntity,
+    access_profile: &str,
 ) -> bool {
     use crate::contract::Operation;
-    (profile.operations.contains(&Operation::Get) || profile.operations.contains(&Operation::List))
-        && field_rule_is_readable(&profile.readable_fields, field_id, expr)
+    let profile = entity.access_profiles.get(access_profile);
+    entity.fields.values().all(|field| {
+        field.field_rules().all(|(_, expr)| {
+            profile.is_some_and(|profile| {
+                (profile.operations.contains(&Operation::Get)
+                    || profile.operations.contains(&Operation::List))
+                    && field_rule_is_readable(&profile.readable_fields, &field.id, expr)
+            })
+        })
+    })
 }
 
 /// Canonical contract rule id (`<field>.required-when` or `<field>.allowed-when`, #3523 D12).

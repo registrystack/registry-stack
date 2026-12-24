@@ -658,6 +658,451 @@ async fn a_failed_guard_stays_generic_on_a_record_that_only_the_action_reaches()
     fixture.finish().await;
 }
 
+/// A clerk who reads target Records in their own zone while their Actions and
+/// Proposals reach every zone. Both Actions write two fixed values, and each
+/// value is allowed only beside a stored value the clerk never sends: `flag`
+/// for an open target and `mark` for a capacity of at least 10. The `intake`
+/// profile has the same Proposals and reads neither stored value.
+fn field_rule_project() -> Value {
+    let mut source = guard_project(
+        &["name", "status", "capacity", "jurisdiction", "flag", "mark"],
+        None,
+    );
+    let target = source["recordTypes"]["target"].as_object_mut().unwrap();
+    // An immediate Action may not write a Record type that needs a Proposal.
+    target.remove("mutationPolicy");
+    target["fields"].as_array_mut().unwrap().extend([
+        json!({"id":"flag","type":"string","maximumLength":16,"classification":"internal",
+            "allowedWhen":{"field":"status","equals":"open"}}),
+        json!({"id":"mark","type":"string","maximumLength":16,"classification":"internal",
+            "allowedWhen":{"field":"capacity","atLeast":10}}),
+    ]);
+    let action = &mut source["actions"]["correct-name"];
+    action.as_object_mut().unwrap().remove("commitGuards");
+    let set = &mut action["plan"]["effects"][0]["set"];
+    set["flag"] = json!({"value":"set"});
+    set["mark"] = json!({"value":"set"});
+    let mut immediate = action.clone();
+    immediate["execution"] = json!({"mode":"immediate"});
+    source["actions"]["correct-now"] = immediate;
+    let clerk = &mut source["accessProfiles"]["clerk"];
+    let permissions = &mut clerk["permissions"];
+    permissions["records"][0]["writableFields"] =
+        json!(["name", "status", "capacity", "jurisdiction", "flag", "mark"]);
+    permissions["actions"][0]["targets"][0]["rowBoundaries"] = json!("unrestricted");
+    permissions["proposals"][0]["targets"][0]["rowBoundaries"] = json!("unrestricted");
+    let mut intake = clerk.clone();
+    intake["default"] = json!(false);
+    intake["permissions"]["records"][0] = json!({"recordType":"target","operations":["get"],
+        "readableFields":["name","jurisdiction"],
+        "rowBoundaries":[{"field":"jurisdiction","claim":"jurisdiction","operator":"equals"}]});
+    clerk["permissions"]["actions"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"action":"correct-now","operations":["invoke"],
+            "targets":[{"recordType":"target","rowBoundaries":"unrestricted"}]}));
+    source["accessProfiles"]["intake"] = intake;
+    source
+}
+
+/// Move a Record out of the clerk's zone, and so out of their Record read.
+async fn move_to_other_zone(fixture: &client_http::ClientFixture, record_id: &str) {
+    let entity = &fixture.registry.entities()["target"];
+    fixture
+        .database
+        .admin
+        .execute(
+            &format!(
+                "UPDATE registry_data.\"{}\" SET \"{}\" = 'zone-b' WHERE record_id = $1::text::uuid",
+                entity.physical_table, entity.fields["jurisdiction"].physical_name
+            ),
+            &[&record_id],
+        )
+        .await
+        .unwrap();
+    let (status, _) = get_json(
+        &fixture.http.base_url,
+        &format!("/v1/records/targets/{record_id}"),
+    )
+    .await;
+    assert_eq!(status, 404);
+}
+
+async fn post_json(
+    fixture: &client_http::ClientFixture,
+    path: &str,
+    profile: &str,
+    key: &str,
+    body: &Value,
+) -> (u16, Value) {
+    let response = registry_platform_httputil::reqwest_client()
+        .post(format!("{}{path}", fixture.http.base_url))
+        .query(&[("accessProfile", profile)])
+        .header("idempotency-key", key)
+        .json(body)
+        .send()
+        .await
+        .unwrap();
+    let status = response.status().as_u16();
+    (status, response.json().await.unwrap())
+}
+
+/// The Submit answer for a draft that `profile` starts from `input`.
+async fn start_and_submit(
+    fixture: &client_http::ClientFixture,
+    action: &str,
+    profile: &str,
+    input: &Value,
+    key: &str,
+) -> (u16, Value) {
+    let (status, proposal) = post_json(
+        fixture,
+        &format!("/v1/actions/{action}/proposals"),
+        profile,
+        &format!("{key}-start"),
+        &json!({"input":input}),
+    )
+    .await;
+    assert_eq!(status, 201, "{proposal}");
+    raw_transition(
+        fixture,
+        &serde_json::from_value(proposal).unwrap(),
+        "submit",
+        json!({}),
+        &format!("{key}-submit"),
+    )
+    .await
+}
+
+/// A refused field rule that tells the caller only that some rule refused.
+fn assert_unnamed_field_rule((status, problem): &(u16, Value)) {
+    assert_eq!(*status, 422, "{problem}");
+    let mut problem = problem.clone();
+    problem.as_object_mut().unwrap().remove("traceId");
+    assert_eq!(
+        problem,
+        json!({"type":"https://id.registrystack.org/problems/registry-breg/field/rule-failed",
+            "title":"Unprocessable Entity","status":422,"detail":"A field rule was not satisfied.",
+            "code":"field.rule-failed"})
+    );
+}
+
+fn assert_named_field_rule((status, problem): &(u16, Value), field: &str) {
+    assert_eq!(*status, 422, "{problem}");
+    assert_eq!(problem["code"], "field.rule-failed", "{problem}");
+    assert_eq!(problem["rule"], "allowed-when", "{problem}");
+    assert_eq!(problem["fieldPath"], format!("/{field}"), "{problem}");
+    assert_eq!(
+        problem["constraint"],
+        json!({"recordType":"target","constraintId":format!("{field}.allowed-when"),"field":field}),
+        "{problem}"
+    );
+}
+
+/// The wider reach of a Proposal never names a rule for a Record outside the
+/// caller's own read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failed_field_rule_is_named_only_on_a_record_the_caller_may_read() {
+    let fixture =
+        client_http::ClientFixture::start(compile_source(field_rule_project()), claims()).await;
+    for (status, capacity, field) in [("retired", 10, "flag"), ("open", 5, "mark")] {
+        let (visible, _) = draft(&fixture, status, capacity, &format!("rule-seen-{field}")).await;
+        let refusal = raw_transition(
+            &fixture,
+            &visible,
+            "submit",
+            json!({}),
+            &format!("rule-seen-{field}-submit"),
+        )
+        .await;
+        assert_named_field_rule(&refusal, field);
+    }
+    for (status, capacity, field) in [("retired", 10, "flag"), ("open", 5, "mark")] {
+        let (hidden, hidden_id) =
+            draft(&fixture, status, capacity, &format!("rule-hidden-{field}")).await;
+        move_to_other_zone(&fixture, &hidden_id).await;
+        let refusal = raw_transition(
+            &fixture,
+            &hidden,
+            "submit",
+            json!({}),
+            &format!("rule-hidden-{field}-submit"),
+        )
+        .await;
+        assert_unnamed_field_rule(&refusal);
+    }
+    fixture.finish().await;
+}
+
+/// The other answers about a Record that only the Action reaches: Apply
+/// refuses the changed Record, Invoke names no rule, and availability conceals
+/// the Record.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn apply_invoke_and_availability_name_no_field_rule_outside_the_record_read() {
+    let fixture =
+        client_http::ClientFixture::start(compile_source(field_rule_project()), claims()).await;
+    let (open, id) = draft(&fixture, "open", 10, "rule-apply").await;
+    move_to_other_zone(&fixture, &id).await;
+    let submitted = submit(&fixture, &open, "rule-apply-submit").await.unwrap();
+    set_status(&fixture, &id, "retired").await;
+    let refusal = raw_transition(
+        &fixture,
+        &submitted,
+        "apply",
+        json!({"submissionVersion":submitted.submission_version(),
+            "effectDigest":submitted.effect_digest().unwrap()}),
+        "rule-apply-key",
+    )
+    .await;
+    // Apply compares the Record with the submitted one before any rule.
+    assert_eq!(refusal.0, 412, "{}", refusal.1);
+    assert_eq!(refusal.1["code"], "precondition.failed", "{}", refusal.1);
+
+    let input = json!({"target":id,"value":"After","minimum":5});
+    let (status, conditions) = post_json(
+        &fixture,
+        "/v1/actions/correct-now/target-conditions",
+        "clerk",
+        "rule-conditions",
+        &json!({"input":{"target":id}}),
+    )
+    .await;
+    assert_eq!(status, 200, "{conditions}");
+    let refusal = post_json(
+        &fixture,
+        "/v1/actions/correct-now",
+        "clerk",
+        "rule-invoke",
+        &json!({"input":input,"preconditions":conditions["preconditions"]}),
+    )
+    .await;
+    assert_unnamed_field_rule(&refusal);
+
+    let (status, problem) = post_json(
+        &fixture,
+        "/v1/actions/correct-now/availability",
+        "clerk",
+        "rule-availability",
+        &json!({"targetInput":"target","input":input}),
+    )
+    .await;
+    assert_eq!(status, 404, "{problem}");
+    assert_eq!(problem["code"], "resource.not-found", "{problem}");
+    fixture.finish().await;
+}
+
+/// The caller may read the Record but not every stored value its rules test:
+/// never, or not while a disclosure condition withholds one. A rule is named
+/// only to a caller who reads the fields of every rule of the Record type.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failed_field_rule_stays_unnamed_where_the_caller_cannot_read_every_rule_field() {
+    let reading = |fields: Value| {
+        let mut source = field_rule_project();
+        source["accessProfiles"]["intake"]["permissions"]["records"][0]["readableFields"] = fields;
+        source
+    };
+    let mut withheld = reading(json!([
+        "name",
+        "status",
+        "capacity",
+        "jurisdiction",
+        "flag",
+        "mark"
+    ]));
+    let target = &mut withheld["recordTypes"]["target"];
+    target["fields"][1]["required"] = json!(false);
+    target["disclosureConditions"] = json!({
+        "hide-status":{"when":{"field":"name","equals":"Before"},"withhold":"fields",
+            "fields":["status"],"exemptProfiles":["clerk"]}});
+    for source in [
+        reading(json!(["name", "jurisdiction"])),
+        reading(json!(["name", "capacity", "jurisdiction", "flag", "mark"])),
+        withheld,
+    ] {
+        let fixture = client_http::ClientFixture::start(compile_source(source), claims()).await;
+        for (status, capacity) in [("retired", 10), ("open", 5)] {
+            let name = format!("rule-unread-{status}");
+            let (_, id) = draft(&fixture, status, capacity, &name).await;
+            let response = registry_platform_httputil::reqwest_client()
+                .get(format!("{}/v1/records/targets/{id}", fixture.http.base_url))
+                .query(&[("accessProfile", "intake")])
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), 200);
+            let record: Value = response.json().await.unwrap();
+            assert!(record["data"]["domainData"]["status"].is_null(), "{record}");
+            let refusal = start_and_submit(
+                &fixture,
+                "correct-name",
+                "intake",
+                &json!({"target":id,"value":"After","minimum":5}),
+                &name,
+            )
+            .await;
+            assert_unnamed_field_rule(&refusal);
+        }
+        fixture.finish().await;
+    }
+}
+
+/// An input that the plan writes straight to the governed field keeps its path
+/// on a Record outside the caller's read. The path names a value they sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failed_field_rule_keeps_the_path_of_the_input_outside_the_record_read() {
+    let mut source = field_rule_project();
+    source["recordTypes"]["target"]["fields"][4]["maximumLength"] = json!(64);
+    source["actions"]["correct-name"]["plan"]["effects"][0]["set"]["flag"] =
+        json!({"fromInput":"value"});
+    let fixture = client_http::ClientFixture::start(compile_source(source), claims()).await;
+    let (proposal, id) = draft(&fixture, "retired", 10, "rule-input").await;
+    let refusal = raw_transition(
+        &fixture,
+        &proposal,
+        "submit",
+        json!({}),
+        "rule-input-visible",
+    )
+    .await;
+    assert_named_field_rule(&refusal, "flag");
+    move_to_other_zone(&fixture, &id).await;
+    // The refused Submit left the draft as it was.
+    let (status, mut problem) = raw_transition(
+        &fixture,
+        &proposal,
+        "submit",
+        json!({}),
+        "rule-input-unread",
+    )
+    .await;
+    assert_eq!(problem["fieldPath"], "/value", "{problem}");
+    problem.as_object_mut().unwrap().remove("fieldPath");
+    assert_unnamed_field_rule(&(status, problem));
+    fixture.finish().await;
+}
+
+/// A Record that the Proposal creates holds no stored value, so its rule is
+/// named even where the caller's read would not return the Record.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failed_field_rule_is_named_on_a_record_the_proposal_creates() {
+    let mut source = field_rule_project();
+    source["actions"]["add-target"] = json!({
+        "execution":source["actions"]["correct-name"]["execution"],
+        "inputs":[{"id":"value","type":"string","required":true,"maximumLength":64,"classification":"internal"}],
+        "plan":{"type":"fixed","effects":[{"id":"added","target":{"recordType":"target"},"operation":"create",
+            "set":{"name":{"fromInput":"value"},"status":{"value":"retired"},"capacity":{"value":10},
+                "jurisdiction":{"value":"zone-b"},"flag":{"value":"set"},"mark":{"value":"set"}}}]}});
+    let permissions = &mut source["accessProfiles"]["clerk"]["permissions"];
+    for (kind, inputs) in [("actions", None), ("proposals", Some(json!(["value"])))] {
+        let mut grant = permissions[kind][0].clone();
+        grant["action"] = json!("add-target");
+        if let Some(inputs) = inputs {
+            grant["readableInputs"] = inputs;
+        }
+        permissions[kind].as_array_mut().unwrap().push(grant);
+    }
+    let fixture = client_http::ClientFixture::start(compile_source(source), claims()).await;
+    let refusal = start_and_submit(
+        &fixture,
+        "add-target",
+        "clerk",
+        &json!({"value":"Added"}),
+        "rule-created",
+    )
+    .await;
+    assert_named_field_rule(&refusal, "flag");
+    fixture.finish().await;
+}
+
+/// The rule is named only against the revision it was tested on. A writer that
+/// waits for the table behind Submit runs before the reads that follow it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failed_field_rule_stays_unnamed_when_the_record_changed_after_the_check() {
+    let fixture =
+        client_http::ClientFixture::start(compile_source(field_rule_project()), claims()).await;
+    let (proposal, id) = draft(&fixture, "retired", 10, "rule-changed").await;
+    let table = format!(
+        "registry_data.\"{}\"",
+        fixture.registry.entities()["target"].physical_table
+    );
+    let (mut first, first_task) = fixture.database.connect_admin().await;
+    let (second, second_task) = fixture.database.connect_admin().await;
+    let blocker = first.transaction().await.unwrap();
+    let blocker_pid: i32 = blocker
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .unwrap()
+        .get(0);
+    // Only the check inside Submit asks for the row lock.
+    blocker
+        .execute(
+            &format!("SELECT 1 FROM {table} WHERE record_id = $1::text::uuid FOR UPDATE"),
+            &[&id],
+        )
+        .await
+        .unwrap();
+    let waiting = async |count: i64, seconds: u64| {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(seconds);
+        loop {
+            let blocked: i64 = fixture
+                .database
+                .admin
+                .query_one(
+                    "SELECT count(*) FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid))",
+                    &[&blocker_pid],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            if blocked == count {
+                return;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "{blocked} of {count} sessions wait"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    };
+    let (refusal, ()) = tokio::join!(
+        raw_transition(
+            &fixture,
+            &proposal,
+            "submit",
+            json!({}),
+            "rule-changed-submit"
+        ),
+        async {
+            // Covers the whole request up to the row lock.
+            waiting(1, 5).await;
+            let write = format!(
+                "BEGIN; LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE; \
+                 UPDATE {table} SET record_revision = record_revision + 1 WHERE record_id = '{id}'; COMMIT"
+            );
+            let (written, ()) = tokio::join!(second.batch_execute(&write), async {
+                // Shorter than the lock timeout under which Submit waits.
+                waiting(2, 1).await;
+                blocker.rollback().await.unwrap();
+            });
+            written.unwrap();
+        }
+    );
+    first_task.abort();
+    second_task.abort();
+    assert_unnamed_field_rule(&refusal);
+
+    let refusal = raw_transition(
+        &fixture,
+        &proposal,
+        "submit",
+        json!({}),
+        "rule-changed-again",
+    )
+    .await;
+    assert_named_field_rule(&refusal, "flag");
+    fixture.finish().await;
+}
+
 /// Remove the per-request `traceId` from a JSON problem body and normalize its
 /// raw wire bytes so two refusals can be compared for byte-identity.
 fn strip_trace_bytes(raw: &[u8]) -> (Vec<u8>, Value) {

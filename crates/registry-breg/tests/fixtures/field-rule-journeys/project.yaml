@@ -52,6 +52,20 @@ actions:
       type: fixed
       effects:
         - {id: corrected, target: {fromInput: note}, operation: patch, set: {late-reason: {fromInput: new-reason}, shelf-mark: {fromInput: new-shelf-mark}}}
+  # Creates the Record whose rule the given reason breaks.
+  add-early-note:
+    execution:
+      mode: proposal
+      proposal:
+        review: {type: none}
+        application: {mode: manual}
+        retention: {mode: retain}
+    inputs:
+      - {id: new-reason, type: string, maximumLength: 64, required: true, classification: internal}
+    plan:
+      type: fixed
+      effects:
+        - {id: added, target: {recordType: note}, operation: create, set: {kind: {value: early}, late-reason: {fromInput: new-reason}}}
 accessProfiles:
   clerk:
     default: true
@@ -64,8 +78,10 @@ accessProfiles:
       actions:
         - {action: file-note, operations: [invoke], targets: [{recordType: note, rowBoundaries: unrestricted}]}
         - {action: correct-reason, operations: [start], targets: [{recordType: note, rowBoundaries: unrestricted}]}
+        - {action: add-early-note, operations: [start], targets: [{recordType: note, rowBoundaries: unrestricted}]}
       proposals:
         - {action: correct-reason, party: owner, operations: [get, submit, apply], readableInputs: [note, new-reason, new-shelf-mark], targets: [{recordType: note, rowBoundaries: unrestricted}]}
+        - {action: add-early-note, party: owner, operations: [get, submit], readableInputs: [new-reason], targets: [{recordType: note, rowBoundaries: unrestricted}]}
   # Files notes and reads none.
   intake:
     principalClaim: registry_principal
@@ -74,6 +90,18 @@ accessProfiles:
     permissions:
       actions:
         - {action: file-note, operations: [invoke], targets: [{recordType: note, rowBoundaries: unrestricted}]}
+        - {action: correct-reason, operations: [start], targets: [{recordType: note, rowBoundaries: unrestricted}]}
+      proposals:
+        - {action: correct-reason, party: owner, operations: [get, submit], readableInputs: [note, new-reason, new-shelf-mark], targets: [{recordType: note, rowBoundaries: unrestricted}]}
+  # Reads late notes only and corrects every note.
+  late-desk:
+    principalClaim: registry_principal
+    requiredPurposes: [note-handling]
+    requiredScopes: ['notes:file']
+    permissions:
+      records:
+        - {recordType: note, operations: [get], readableFields: [kind, late-reason], rowBoundaries: [{field: kind, operator: equals, value: late}]}
+      actions:
         - {action: correct-reason, operations: [start], targets: [{recordType: note, rowBoundaries: unrestricted}]}
       proposals:
         - {action: correct-reason, party: owner, operations: [get, submit], readableInputs: [note, new-reason, new-shelf-mark], targets: [{recordType: note, rowBoundaries: unrestricted}]}

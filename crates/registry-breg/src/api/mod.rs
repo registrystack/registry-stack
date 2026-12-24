@@ -7588,6 +7588,10 @@ fn mutation_problem_response(error: MutationError) -> Response {
         MutationError::FieldRuleFailed(failure) => {
             crate::correlation::field_rule_failed_response(failure)
         }
+        // Only `api::proposals::field_rule_failure_response` may name the rule.
+        MutationError::ProposalFieldRuleFailed(failure) => {
+            crate::correlation::field_rule_failed_response(Box::new(failure.unnamed))
+        }
         MutationError::FieldEncryptionUnavailable => {
             fixed_problem(ProblemCode::RuntimeFieldEncryptionUnavailable)
         }
