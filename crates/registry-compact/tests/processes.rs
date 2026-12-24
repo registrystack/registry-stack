@@ -23,10 +23,12 @@ const SERVICE: &str = r#"#!/usr/bin/env python3
 import http.server, json, os, signal, sys, time
 here = os.path.dirname(os.path.abspath(__file__))
 environment = open("/proc/self/environ").read().split("\0")
+# The runtime of a host built for coverage sets this one, not the host.
+coverage = "__LLVM_PROFILE_RT_INIT_ONCE=__LLVM_PROFILE_RT_INIT_ONCE"
 with open(here + "/started.tmp", "w") as started:
     fds = [fd for fd in os.listdir("/proc/self/fd") if int(fd) != started.fileno()]
     json.dump({"pid": os.getpid(), "args": sys.argv[1:], "fds": len(fds),
-               "environment": sorted(entry for entry in environment if entry)}, started)
+               "environment": sorted(entry for entry in environment if entry and entry != coverage)}, started)
 os.rename(here + "/started.tmp", here + "/started")
 text = open(sys.argv[sys.argv.index("--runtime-config") + 1]).read()
 address, port = text.split("bind: ")[1].split()[0].split(":")
