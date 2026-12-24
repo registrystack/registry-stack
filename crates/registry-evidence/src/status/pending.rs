@@ -28,15 +28,26 @@ pub struct PendingReinstatement {
 }
 
 impl StatusLedger {
-    /// Every suspended live entry whose subject's latest observation maps to
-    /// VALID and is newer than the suspension, by list and index.
+    /// The suspended live entries whose subject's latest observation maps to
+    /// VALID and is newer than the suspension, by list and index: those after
+    /// `after`, or from the first, and at most `limit`, or all of them.
     pub async fn pending_reinstatements(
         &self,
         pool: &ReservedPool,
+        after: Option<&StatusEntry>,
+        limit: Option<u32>,
     ) -> Result<Vec<PendingReinstatement>, StatusError> {
+        // The empty list identifier sorts before every stored one.
+        let (list_id, idx) = match after {
+            Some(entry) => (entry.list_id().as_str(), entry.idx_column()?),
+            None => ("", 0),
+        };
         let client = pool.client().await?;
         client
-            .query(&self.statements.pending_reinstatements, &[])
+            .query(
+                &self.statements.pending_reinstatements,
+                &[&list_id, &idx, &limit.map(i64::from)],
+            )
             .await
             .map_err(|error| StatusError::database(&error))?
             .iter()

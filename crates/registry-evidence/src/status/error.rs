@@ -49,6 +49,13 @@ pub enum StatusError {
     /// registered one, so it may not apply mapped status.
     #[error("mapping version {presented} is not the highest registered mapping version")]
     MappingVersionNotCurrent { presented: u32 },
+    /// This process's current pseudonym key version is not the highest
+    /// registered one. Entries move to the current key, so this process may not
+    /// match subjects to them.
+    #[error(
+        "pseudonym key version {presented} is not the highest registered pseudonym key version"
+    )]
+    PseudonymKeyNotCurrent { presented: u32 },
     /// The status entry does not exist.
     #[error("the status entry does not exist")]
     UnknownEntry,

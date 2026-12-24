@@ -488,7 +488,9 @@ async fn begin_transaction_with_backstops(
     Ok(())
 }
 
-/// Under the subject's shared pseudonym locks, which an observation being
+/// Refuse when a higher pseudonym key version is registered, since
+/// observations move a subject's entries to the newer key.
+/// Then, under the subject's shared pseudonym locks, which an observation being
 /// recorded holds exclusively, give the batch the status it inherits from
 /// the latest observation for its requirement, then commit. An observation,
 /// inherited or not, also records its revision and mapping version, so a
@@ -508,6 +510,12 @@ async fn inherit_and_commit(
         )
         .await
         .map_err(failed)?;
+    let highest = client
+        .query_opt(&ledger.statements.share_highest_pseudonym_key, &[])
+        .await
+        .map_err(failed)?
+        .map(|row| row.get(0));
+    ledger.require_current_pseudonym_key(highest)?;
     client
         .execute(
             SHARE_PSEUDONYMS,

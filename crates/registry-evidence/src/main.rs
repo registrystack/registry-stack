@@ -1212,6 +1212,9 @@ async fn run_credential_status_command(
             return Ok(ExitCode::from(3));
         }
     };
+    if let Some(warning) = status.unheld_pseudonym_keys_warning() {
+        eprintln!("evidence: warning: {warning}");
+    }
 
     let audit = if matches!(plan, StatusPlan::Pending(_)) {
         None

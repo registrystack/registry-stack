@@ -1451,7 +1451,8 @@ pub enum StatusRunOutcome {
     /// The run changed what the extract called for.
     Applied,
     /// The run would have suspended more than the mapping's share of live
-    /// entries, and changed nothing.
+    /// entries, or valid entries as absent under a pseudonym key its ring
+    /// lacks, and changed nothing.
     GuardStopped,
     /// The extract was refused, and nothing changed.
     Refused,
@@ -1472,6 +1473,10 @@ pub struct StatusRunGuard {
     /// The count an operator accepted for this run, when one was given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accepted_bound: Option<u64>,
+    /// The pseudonym key versions the run's ring lacked, that valid entries
+    /// it would suspend as absent are under.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub missing_pseudonym_key_versions: BTreeSet<u32>,
 }
 
 /// What one reconciliation run counted. It holds no value from the extract.

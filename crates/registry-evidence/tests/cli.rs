@@ -9621,6 +9621,68 @@ mod credential_status_commands {
         drop(holder);
     }
 
+    /// A command whose key ring lacks a key that live credentials were issued
+    /// under names the version, and says nothing once the key is retained. A
+    /// file from before the rotation is refused.
+    #[test]
+    fn a_command_names_a_pseudonym_key_its_ring_lacks() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let url = runtime.block_on(fresh_database());
+        let deployment = stage_credential_status_deployment();
+        declare_credential_status(&deployment);
+        deployment.replace(
+            "runtime.yaml",
+            "    migrationUrlRef: secret:file/status-migration-url\n",
+            "    migrationUrlRef: secret:file/status-migration-url\n    transport: loopback-plaintext\n",
+        );
+        for member in ["status-runtime-url", "status-migration-url"] {
+            deployment.write_secret(member, &url);
+        }
+        deployment.write_secret(
+            "status-pseudonym-key-2",
+            "status-pseudonym-key-2-32-bytes-minimum-value",
+        );
+        let pending = || {
+            deployment.seal();
+            let output = invoke_credential_status(&deployment.path("runtime.yaml"), "pending", &[]);
+            deployment.unseal();
+            let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+            (output.status.code(), stderr)
+        };
+        assert_eq!(pending(), (Some(0), String::new()));
+        allocate(&runtime, &deployment, &url, chrono::Utc::now());
+
+        let earlier = "      version: 1\n      keyRef: secret:file/status-pseudonym-key\n";
+        let alone = "      version: 2\n      keyRef: secret:file/status-pseudonym-key-2\n";
+        let retained = format!(
+            "{alone}    retained:\n      - version: 1\n        \
+             keyRef: secret:file/status-pseudonym-key\n"
+        );
+        deployment.replace("runtime.yaml", earlier, alone);
+        assert_eq!(
+            pending(),
+            (
+                Some(0),
+                "evidence: warning: live credentials were issued under status pseudonym key \
+                 versions this process does not hold: 1; keep those keys under \
+                 credentialStatus.pseudonymKeys.retained\n"
+                    .to_owned()
+            )
+        );
+        deployment.replace("runtime.yaml", alone, &retained);
+        assert_eq!(pending(), (Some(0), String::new()));
+        deployment.replace("runtime.yaml", &retained, earlier);
+        assert_eq!(
+            pending(),
+            (
+                Some(3),
+                "evidence: the credential status database is unavailable: pseudonym key version \
+                 1 is not the highest registered pseudonym key version\n"
+                    .to_owned()
+            )
+        );
+    }
+
     #[test]
     fn an_operator_changes_status_through_the_evidence_binary() {
         let runtime = tokio::runtime::Runtime::new().unwrap();

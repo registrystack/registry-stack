@@ -215,8 +215,9 @@ pub enum CredentialStatusCommand {
     /// entries; an entry whose subject has no record is suspended; a record
     /// mapped to valid lifts nothing. A run never revokes and never
     /// reinstates. If the run would suspend more than the mapping's
-    /// `maximumChangePercent` of live entries, it changes nothing, reports
-    /// how many it would suspend and exits 4. A person who accepts that
+    /// `maximumChangePercent` of live entries, or a valid entry as absent
+    /// that is under a pseudonym key missing from the key ring, it changes
+    /// nothing, reports how many it would suspend and exits 4. A person who accepts that
     /// count reruns with `--accept-guard <count>`, against a fresh extract
     /// if need be. The extract file is removed when the command ends,
     /// whatever the outcome. Exits 0 when applied, 1 when refused or

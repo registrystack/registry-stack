@@ -94,7 +94,10 @@ impl StatusLedger {
         self.clock_skew
     }
 
-    /// The live entries and the observations of `requirement_id`.
+    /// The live entries and the observations of `requirement_id`. Refused
+    /// once a higher pseudonym key version is registered: an entry under a key
+    /// this process does not hold would read as a subject the source no longer
+    /// has.
     pub async fn reconciliation_view(
         &self,
         pool: &ReservedPool,
@@ -138,6 +141,12 @@ impl StatusLedger {
                 },
             );
         }
+        let highest = client
+            .query_opt(&self.statements.highest_pseudonym_key, &[])
+            .await
+            .map_err(|error| failed(&error))?
+            .map(|row| row.get(0));
+        self.require_current_pseudonym_key(highest)?;
         Ok(view)
     }
 

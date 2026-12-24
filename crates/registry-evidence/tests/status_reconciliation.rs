@@ -14,8 +14,9 @@ use chrono::{DateTime, DurationRound, TimeDelta, Utc};
 use registry_evidence::audit::{EvidenceAuditLog, STATUS_AUDIT_SCHEMA, STATUS_RUN_AUDIT_SCHEMA};
 use registry_evidence::config::{AssuranceProfile, SourceChangeMapping};
 use registry_evidence::status::{
-    CaseReference, CredentialMembers, EntryStatus, Observation, OperatorAction, OperatorActor,
-    OperatorChange, Provenance, StatusEntry, StatusTarget, TransitionOutcome, TransitionRequest,
+    CaseReference, CredentialMembers, EntryStatus, KeyRing, Observation, OperatorAction,
+    OperatorActor, OperatorChange, Provenance, PseudonymKeyRing, StatusEntry, StatusTarget,
+    TransitionOutcome, TransitionRequest,
 };
 use registry_evidence::status_reconciliation::{
     decide_run, parse_digest, reconcile, ReconcileReport, ReconcileRequest, RunDecision, RunOutcome,
@@ -24,9 +25,10 @@ use registry_evidence::status_source_changes::RequirementMapping;
 use registry_platform_audit::operator_reason::OperatorReference;
 use serde_json::{json, Value};
 use status_support::{
-    allocate_issued_at, allocate_under, dump_schema, extract_read, http_read, inspector, ledger,
-    mapping_version, now, reason, revision, rows, selector_profile, subject, text, DumpedRow,
-    TestLedger, SELECTOR_PROFILE_ID,
+    allocate_issued_at, allocate_under, dump_schema, extract_read, http_read, inspector, key,
+    ledger, ledger_on, mapping_version, now, reason, revision, rows, selector_profile, subject,
+    text, DumpedRow, TestLedger, PROMOTED_PSEUDONYM_KEY_BYTE, PSEUDONYM_KEY_BYTE,
+    SELECTOR_PROFILE_ID,
 };
 use uuid::Uuid;
 
@@ -1160,5 +1162,165 @@ async fn sec_status_extract_no_values_retained() {
     ));
     for record in test.audit_records(STATUS_AUDIT_SCHEMA) {
         assert!(transitions.is_valid(&record), "{record}");
+    }
+}
+
+/// A run whose key a rotation superseded reads entries it cannot match to the
+/// extract. It fails and suspends none of them as absent.
+#[tokio::test]
+async fn a_run_on_a_superseded_key_suspends_nothing() {
+    let test = Harness::new().await;
+    let entry = test.allocate("person-0001").await;
+    let promoted = status_support::promoted_ledger(&test.ledger).await;
+    promoted
+        .register_mapping_version(&test.ledger.reserved, mapping_version(1), &[REQUIREMENT])
+        .await
+        .unwrap();
+    let published = now() - TimeDelta::minutes(5);
+    promoted
+        .record_observation(
+            &test.ledger.reserved,
+            REQUIREMENT,
+            &subject("person-0001"),
+            &Observation {
+                status: EntryStatus::Valid,
+                revision: revision(1),
+                captured_at: published,
+                mapping_version: mapping_version(1),
+            },
+        )
+        .await
+        .unwrap();
+    let before = test.ledger_rows().await;
+    let extract = Extract::published_at(published, vec![(1, record("person-0001", "active"))])
+        .write(test.directory.path());
+
+    // The guard would stop a run that suspends every entry; accept it.
+    let report = test.run(&mapping(5), &extract, Some(1)).await;
+
+    assert_eq!(report.outcome, RunOutcome::Failed);
+    assert_eq!(report.suspended, 0);
+    assert!(!report.staleness_clock_advanced);
+    assert_eq!(test.status_of(&entry).await, EntryStatus::Valid);
+    assert_eq!(test.ledger_rows().await, before);
+}
+
+/// One entry under key 1 and four under key 2, in a ledger whose process
+/// holds key 2 and `retained`.
+async fn after_rotation(
+    retained: Vec<registry_evidence::status::StatusKey>,
+) -> (Harness, StatusEntry, Vec<StatusEntry>) {
+    let mut test = Harness::new().await;
+    let earlier = test.allocate("person-earlier").await;
+    let keys =
+        PseudonymKeyRing::new(KeyRing::new(key(2, PROMOTED_PSEUDONYM_KEY_BYTE), retained).unwrap());
+    test.ledger.ledger = ledger_on(&test.ledger.schema, keys);
+    test.ledger
+        .ledger
+        .register_pseudonym_key(&test.ledger.reserved)
+        .await
+        .unwrap();
+    let mut later = Vec::new();
+    for person in ["person-1", "person-2", "person-3", "person-4"] {
+        later.push(test.allocate(person).await);
+    }
+    (test, earlier, later)
+}
+
+/// An extract that pauses `person-1`, and holds `person-earlier` in the state
+/// `earlier` or not at all.
+fn rotation_extract(test: &Harness, earlier: Option<&str>) -> PathBuf {
+    let mut records = vec![
+        (2, record("person-1", "paused")),
+        (2, record("person-2", "active")),
+        (2, record("person-3", "active")),
+        (2, record("person-4", "active")),
+    ];
+    records.extend(earlier.map(|state| (2, record("person-earlier", state))));
+    Extract::new(records).write(test.directory.path())
+}
+
+fn missing_versions(report: &ReconcileReport) -> Value {
+    serde_json::to_value(report).unwrap()["guard"]["missingPseudonymKeyVersions"].clone()
+}
+
+/// A run cannot tell whether the source still has the person behind an entry
+/// under a key its ring lacks. Below the percentage it stops all the same,
+/// until an operator accepts the count, and the accepted entries stop no
+/// later run.
+#[tokio::test]
+async fn sec_status_missing_pseudonym_key_guarded() {
+    let (test, earlier, later) = after_rotation(Vec::new()).await;
+    let before = test.ledger_rows().await;
+
+    // Two of five entries is within the mapping's 50 percent.
+    for accept in [None, Some(1)] {
+        let stopped = test
+            .run(
+                &mapping(50),
+                &rotation_extract(&test, Some("active")),
+                accept,
+            )
+            .await;
+        assert_eq!(stopped.outcome, RunOutcome::GuardStopped);
+        assert_eq!(stopped.exit_code(), 4);
+        assert_eq!(stopped.guard.would_suspend, 2);
+        assert_eq!(stopped.rerun_with.as_deref(), Some("--accept-guard 2"));
+        assert_eq!(missing_versions(&stopped), json!([1]));
+        assert_eq!(test.ledger_rows().await, before);
+    }
+
+    let accepted = test
+        .run(
+            &mapping(50),
+            &rotation_extract(&test, Some("active")),
+            Some(2),
+        )
+        .await;
+    assert_eq!(accepted.outcome, RunOutcome::Applied);
+    assert_eq!(accepted.suspended, 2);
+    assert_eq!(missing_versions(&accepted), json!([1]));
+    assert_eq!(test.status_of(&earlier).await, EntryStatus::Suspended);
+    assert_eq!(test.status_of(&later[0]).await, EntryStatus::Suspended);
+    assert_eq!(test.status_of(&later[1]).await, EntryStatus::Valid);
+
+    let next = test
+        .run(&mapping(50), &rotation_extract(&test, Some("active")), None)
+        .await;
+    assert_eq!(next.outcome, RunOutcome::Applied);
+    assert_eq!(next.suspended, 0);
+    assert_eq!(missing_versions(&next), Value::Null);
+
+    let records = test.audit_records(STATUS_RUN_AUDIT_SCHEMA);
+    let audited: Vec<Value> = records
+        .iter()
+        .map(|record| record["guard"]["missingPseudonymKeyVersions"].clone())
+        .collect();
+    assert_eq!(audited, [json!([1]), json!([1]), json!([1]), Value::Null]);
+    let contract = contract_validator(include_bytes!(
+        "../../../products/evidence/contracts/status-reconciliation-run-audit-event.schema.yaml"
+    ));
+    for record in &records {
+        assert!(contract.is_valid(record), "{record}");
+    }
+}
+
+/// With every key in the ring, only the percentage stops a run: it matches the
+/// entry under the retained key, and suspends it once its record is gone.
+#[tokio::test]
+async fn a_ring_with_every_key_is_guarded_by_the_percentage_alone() {
+    let retained = || vec![key(1, PSEUDONYM_KEY_BYTE)];
+    for (state, suspended, status) in [
+        (Some("active"), 1, EntryStatus::Valid),
+        (None, 2, EntryStatus::Suspended),
+    ] {
+        let (test, earlier, _) = after_rotation(retained()).await;
+        let report = test
+            .run(&mapping(50), &rotation_extract(&test, state), None)
+            .await;
+        assert_eq!(report.outcome, RunOutcome::Applied);
+        assert_eq!(report.suspended, suspended);
+        assert_eq!(missing_versions(&report), Value::Null);
+        assert_eq!(test.status_of(&earlier).await, status);
     }
 }

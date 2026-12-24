@@ -651,8 +651,9 @@ image with a private-key JWT, and its `reconcile` container runs
 sensitive as the register, so it stays in a memory-backed volume and the
 reconcile command removes it when a run ends. Scheduled runs never overlap and are not
 retried, and a run that hangs ends after an hour. Exit 4 is a guard stop that
-changes nothing: a person reads the count from the job's JSON report and, if
-they accept it, starts one Job from the CronJob with the report's
+changes nothing. If the job's JSON report names missing pseudonym key versions
+in `guard.missingPseudonymKeyVersions`, restore those keys first. Otherwise a
+person reads the count from the report and, if they accept it, starts one Job from the CronJob with the report's
 `--accept-guard <count>` flag added to the `reconcile` container. The status database URLs and
 `credentialStatus.hookSources[].hmacSha256KeyRef` keys are ordinary secret
 references in `evidence.runtimeSecrets`. Admit the status database in

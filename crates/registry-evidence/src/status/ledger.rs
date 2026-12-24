@@ -331,9 +331,13 @@ pub(crate) struct Statements {
     pub(crate) highest_mapping_version: String,
     pub(crate) share_highest_mapping_version: String,
     pub(crate) register_mapping_version: String,
+    pub(crate) highest_pseudonym_key: String,
+    pub(crate) share_highest_pseudonym_key: String,
+    pub(crate) register_pseudonym_key: String,
     pub(crate) latest_observation_provenance: String,
     pub(crate) latest_observation: String,
     pub(crate) upsert_observation: String,
+    pub(crate) rekey_live_entries: String,
     pub(crate) live_key_versions: String,
     pub(crate) purge_observations: String,
     pub(crate) purge_operator_requests: String,
@@ -443,8 +447,25 @@ impl Statements {
                  SET highest = GREATEST(registered.highest, EXCLUDED.highest) \
                  RETURNING highest"
             ),
+            highest_pseudonym_key: format!(
+                "SELECT highest FROM {s}.pseudonym_key_versions WHERE singleton"
+            ),
+            // Held until the observation or the issuance commits, so a
+            // registration of a higher version waits for it and every later
+            // transaction sees the new version.
+            share_highest_pseudonym_key: format!(
+                "SELECT highest FROM {s}.pseudonym_key_versions WHERE singleton FOR SHARE"
+            ),
+            register_pseudonym_key: format!(
+                "INSERT INTO {s}.pseudonym_key_versions AS registered (singleton, highest) \
+                 VALUES (true, $1) \
+                 ON CONFLICT (singleton) DO UPDATE \
+                 SET highest = GREATEST(registered.highest, EXCLUDED.highest) \
+                 RETURNING highest"
+            ),
             latest_observation_provenance: format!(
-                "SELECT source_revision, mapping_version FROM {s}.observations \
+                "SELECT source_revision, mapping_version, pseudonym_key_version \
+                 FROM {s}.observations \
                  WHERE requirement_id = $1 AND selector_pseudonym = ANY($2::bytea[]) \
                  ORDER BY source_revision DESC, mapping_version DESC LIMIT 1"
             ),
@@ -465,6 +486,15 @@ impl Statements {
                      source_revision = EXCLUDED.source_revision, \
                      captured_at = EXCLUDED.captured_at, \
                      mapping_version = EXCLUDED.mapping_version"
+            ),
+            // Move one subject's live entries of one requirement from the
+            // pseudonyms under retained keys ($4) to the one under the
+            // current key ($2, $3). Nothing about an entry's status changes.
+            rekey_live_entries: format!(
+                "UPDATE {s}.allocations \
+                 SET selector_pseudonym = $2, pseudonym_key_version = $3 \
+                 WHERE requirement_id = $1 AND selector_pseudonym = ANY($4::bytea[]) \
+                   AND status <> 1 AND not_after > statement_timestamp()"
             ),
             // The (requirement, key version) pairs of live entries, read
             // once at the start of a purge pass.
@@ -574,12 +604,6 @@ impl Statements {
                    AND status <> 1 AND not_after > statement_timestamp() \
                  ORDER BY list_id, idx"
             ),
-            // A suspended live entry whose subject's latest observation maps
-            // to VALID and is newer than the suspension: than the source
-            // revision a mapped suspension applied, or than the time of an
-            // operator's suspension. An entry suspended by inheritance has
-            // no suspension row; its applied revision decides. No observed
-            // revision the entry already reflects is newer.
             requirement_live_entries: format!(
                 "SELECT list_id, idx, selector_pseudonym, pseudonym_key_version, status, issued_at, \
                         source_read_hour \
@@ -607,6 +631,16 @@ impl Statements {
                              > (t.occurred_at, t.transition_id)) \
                  ORDER BY t.list_id, t.idx"
             ),
+            // A suspended live entry whose subject's latest observation maps
+            // to VALID and is newer than the suspension: than the source
+            // revision a mapped suspension applied, or than the time of an
+            // operator's suspension. An entry suspended by inheritance has
+            // no suspension row; its applied revision decides. No observed
+            // revision the entry already reflects is newer. The join is on
+            // equal pseudonyms: recording an observation keys the subject's
+            // live entries as the observation is keyed. Reads the entries
+            // after ($1, $2) in primary key order, $3 of them at most, or
+            // all of them when $3 is null.
             pending_reinstatements: format!(
                 "SELECT a.list_id, a.idx, a.requirement_id, o.source_revision, o.captured_at \
                  FROM {s}.allocations a \
@@ -618,13 +652,14 @@ impl Statements {
                      WHERE t.list_id = a.list_id AND t.idx = a.idx AND t.to_status = 2 \
                      ORDER BY t.occurred_at DESC, t.transition_id DESC LIMIT 1 \
                  ) suspension ON true \
-                 WHERE a.status = 2 AND a.not_after > statement_timestamp() \
+                 WHERE (a.list_id, a.idx) > ($1::text, $2::integer) \
+                   AND a.status = 2 AND a.not_after > statement_timestamp() \
                    AND o.status = 0 \
                    AND o.source_revision > COALESCE(a.last_applied_source_revision, 0) \
                    AND (suspension.occurred_at IS NULL \
                         OR suspension.source_revision IS NOT NULL \
                         OR o.captured_at > suspension.occurred_at) \
-                 ORDER BY a.list_id, a.idx"
+                 ORDER BY a.list_id, a.idx LIMIT $3::bigint"
             ),
             claim_operator_request: format!(
                 "INSERT INTO {s}.operator_requests \

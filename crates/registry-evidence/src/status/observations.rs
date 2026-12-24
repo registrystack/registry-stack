@@ -11,8 +11,10 @@
 //! visible to whoever applies the observation to live allocations, or reads
 //! the observation before it commits. Hook intake therefore records the
 //! observation before it looks up live allocations. Two processes meet on a
-//! lock only through a pseudonym key both hold, so a pseudonym key rotation
-//! deploys the new key as retained on every process before promoting it.
+//! lock only through a pseudonym key both hold. A ring retains lower versions
+//! only, so a process cannot hold a newer key before it is promoted, and a
+//! rotation stops every process first. The key version registry
+//! (`key_versions`) refuses a process that still runs on the earlier key.
 //!
 //! The staleness clock holds the last successful source observation time per
 //! reconciliation extract, the one place an exact extract `publishedAt` may
@@ -137,7 +139,14 @@ impl StatusLedger {
     /// source revision is newer than every one the store holds for that
     /// requirement and subject under any retained pseudonym key, or if it
     /// remaps the latest revision under a higher mapping version. The mapping
-    /// version must be the highest registered one.
+    /// version must be the highest registered one, and so must this process's
+    /// current pseudonym key version.
+    ///
+    /// A subject's live entries can only be matched to its observations by
+    /// pseudonym, and only here are its pseudonyms under every ring key at
+    /// hand. So the entries a retained key wrote move to the current key when
+    /// the latest observation is under it, whether this call recorded that
+    /// observation or found it stored.
     pub async fn record_observation(
         &self,
         pool: &ReservedPool,
@@ -165,11 +174,13 @@ impl StatusLedger {
         let pseudonym = *lookups.first().ok_or(StatusError::InvalidInput(
             "a keyed subject has its pseudonym under the current key",
         ))?;
+        let key_version = version_column(pseudonym.key_version())?;
         let lock_keys = pseudonym_lock_keys(lookups);
         let lookups: Vec<&[u8]> = lookups
             .iter()
             .map(|pseudonym| pseudonym.as_bytes().as_slice())
             .collect();
+        let retained = &lookups[1..];
         let mut client = pool.client().await?;
         let transaction = client
             .build_transaction()
@@ -179,46 +190,67 @@ impl StatusLedger {
             .map_err(|error| failed(&error))?;
         self.require_current_mapping(&transaction, observation.mapping_version)
             .await?;
+        let highest = transaction
+            .query_opt(&self.statements.share_highest_pseudonym_key, &[])
+            .await
+            .map_err(|error| failed(&error))?
+            .map(|row| row.get(0));
+        self.require_current_pseudonym_key(highest)?;
         transaction
             .execute(LOCK_PSEUDONYMS, &[&PSEUDONYM_LOCK_CLASS, &lock_keys])
             .await
             .map_err(|error| failed(&error))?;
-        let latest: Option<(i64, i32)> = transaction
+        let latest: Option<((i64, i32), i32)> = transaction
             .query_opt(
                 &self.statements.latest_observation_provenance,
                 &[&requirement_id, &lookups],
             )
             .await
             .map_err(|error| failed(&error))?
-            .map(|row| (row.get(0), row.get(1)));
+            .map(|row| ((row.get(0), row.get(1)), row.get(2)));
         let incoming = (
             observation.revision.get(),
             observation.mapping_version.column(),
         );
-        if latest.is_some_and(|latest| latest >= incoming) {
+        let stored = latest.filter(|(latest, _)| *latest >= incoming);
+        if stored.is_none() {
             transaction
-                .rollback()
+                .execute(
+                    &self.statements.upsert_observation,
+                    &[
+                        &requirement_id,
+                        &pseudonym.as_bytes().as_slice(),
+                        &key_version,
+                        &status_column(observation.status),
+                        &observation.revision.get(),
+                        &observation.captured_at,
+                        &observation.mapping_version.column(),
+                    ],
+                )
                 .await
                 .map_err(|error| failed(&error))?;
-            return Ok(ObservationOutcome::Stale);
         }
-        transaction
-            .execute(
-                &self.statements.upsert_observation,
-                &[
-                    &requirement_id,
-                    &pseudonym.as_bytes().as_slice(),
-                    &version_column(pseudonym.key_version())?,
-                    &status_column(observation.status),
-                    &observation.revision.get(),
-                    &observation.captured_at,
-                    &observation.mapping_version.column(),
-                ],
-            )
-            .await
-            .map_err(|error| failed(&error))?;
+        let latest_is_current = stored.is_none_or(|(_, version)| version == key_version);
+        if latest_is_current && !retained.is_empty() {
+            transaction
+                .execute(
+                    &self.statements.rekey_live_entries,
+                    &[
+                        &requirement_id,
+                        &pseudonym.as_bytes().as_slice(),
+                        &key_version,
+                        &retained,
+                    ],
+                )
+                .await
+                .map_err(|error| failed(&error))?;
+        }
         transaction.commit().await.map_err(|error| failed(&error))?;
-        Ok(ObservationOutcome::Recorded)
+        Ok(if stored.is_some() {
+            ObservationOutcome::Stale
+        } else {
+            ObservationOutcome::Recorded
+        })
     }
 
     /// The latest observation of `subject`'s record for `requirement_id`
@@ -257,7 +289,9 @@ impl StatusLedger {
     /// The live entries allocated for `subject` under `requirement_id`, under
     /// any retained pseudonym key: neither revoked nor past their validity.
     /// Hook intake reads them after it records its observation, so an
-    /// allocation that commits later inherits the observation instead.
+    /// allocation that commits later inherits the observation instead. Refused
+    /// once a higher pseudonym key version is registered, so an entry under a
+    /// key this process does not hold never reads as no entry.
     pub async fn live_entries(
         &self,
         pool: &ReservedPool,
@@ -271,10 +305,17 @@ impl StatusLedger {
             .map(|pseudonym| pseudonym.as_bytes().as_slice())
             .collect();
         let client = pool.client().await?;
-        client
+        let entries = client
             .query(&self.statements.live_entries, &[&requirement_id, &lookups])
             .await
+            .map_err(|error| failed(&error))?;
+        let highest = client
+            .query_opt(&self.statements.highest_pseudonym_key, &[])
+            .await
             .map_err(|error| failed(&error))?
+            .map(|row| row.get(0));
+        self.require_current_pseudonym_key(highest)?;
+        entries
             .iter()
             .map(|row| {
                 let list_id = StatusListId::parse(row.get(0))?;
@@ -291,17 +332,19 @@ impl StatusLedger {
     /// transaction, and locks only the rows it deletes. An observation whose
     /// subject has a live entry stays: its source revision is how a late or
     /// repeated delivery is recognised as old. After a pseudonym key rotation
-    /// an entry under an older key cannot be matched to observations under
-    /// the current one, so every observation of a requirement stays while it
-    /// has a live entry under another key version. Returns how many were
-    /// deleted.
+    /// an entry still under an older key cannot be matched to observations
+    /// under the current one, so every observation of a requirement stays
+    /// while it has a live entry under another key version. Returns how many
+    /// were deleted.
     ///
     /// The live key versions are read once, when the pass starts. A pair
-    /// that appears later belongs to an allocation under the current key
-    /// committed after that read. Its evaluation read the source at most the
-    /// largest extract age and the signing deadline before it committed, and
-    /// its stored read hour is at most an hour earlier still; the retention
-    /// floor covers both and the clock skew. Every observation the pass
+    /// that appears later belongs to an entry an observation moved to the
+    /// current key, which its earlier pair and its own pseudonym protect, or
+    /// to an allocation under the current key committed after that read. An
+    /// allocation's evaluation read the source at most the largest extract
+    /// age and the signing deadline before it committed, and its stored read
+    /// hour is at most an hour earlier still; the retention floor covers both
+    /// and the clock skew. Every observation the pass
     /// deletes was captured more than the retention before the pass started,
     /// so a late delivery older than one of them is older than the entry's
     /// read hour less the skew, and is refused as stale by its source time

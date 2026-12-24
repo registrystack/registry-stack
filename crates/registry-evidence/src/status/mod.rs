@@ -14,6 +14,7 @@ mod database;
 mod error;
 mod inheritance;
 mod issuance;
+mod key_versions;
 mod keys;
 mod ledger;
 mod observations;
