@@ -328,13 +328,27 @@ class OfficeWorkCount(TypedDict):
 class CountScope(TypedDict):
     workflows: list[str]
 
+class RanOutStep(TypedDict):
+    """Runs, not visits, by the step where they were when they ran out of time."""
+
+    workflow: str
+    workflowRevision: str
+    step: str
+    # Includes runs that reached their limit with an unknown result.
+    byCaseLimit: int
+    byWaitLimit: int
+
+# The period does not include "to".
+RanOutCounts = TypedDict("RanOutCounts", {"from": str, "to": str, "steps": list[RanOutStep]})
+
 class RunCounts(TypedDict):
     """One run can be in each of these numbers, so do not add them up."""
 
     observedAt: str
     scope: CountScope
-    # More groups or offices exist than the answer holds. It keeps stopped runs
-    # first and then the nearest time limit, and the oldest office work.
+    # More groups, offices or steps exist than the answer holds. It keeps
+    # stopped runs first and then the nearest time limit, the oldest office
+    # work, and the steps with the most runs.
     truncated: bool
     deadlineBefore: str
     waitEndsBefore: str
@@ -342,6 +356,8 @@ class RunCounts(TypedDict):
     officeWork: list[OfficeWorkCount]
     # Runs, not reminders.
     runsWithUnconfirmedReminder: int
+    # Among the runs still kept.
+    ranOut: RanOutCounts
 
 class HistoryEntry(TypedDict):
     """One thing that happened to a run. Accept a kind or cause that you do not know."""
@@ -465,8 +481,10 @@ class CoordinatorClient:
     def resolve_late_decision(self, token: str, run_id: RunId, outcome_reference: str, notice_reference: str) -> Complete[RunInspection]: ...
     # Current runs, open office work and unconfirmed reminders in the workflows
     # that the caller may inspect. deadline_before and wait_ends_before are
-    # RFC 3339 times, 24 hours and two days ahead if absent.
-    def counts(self, token: str, workflow: str | None = None, deadline_before: str | None = None, wait_ends_before: str | None = None) -> Complete[RunCounts]: ...
+    # RFC 3339 times, 24 hours and two days ahead if absent. ran_out_after and
+    # ran_out_before are the period for runs that ran out of time: both or
+    # none, at most 31 days apart, and the last seven days if absent.
+    def counts(self, token: str, workflow: str | None = None, deadline_before: str | None = None, wait_ends_before: str | None = None, ran_out_after: str | None = None, ran_out_before: str | None = None) -> Complete[RunCounts]: ...
 
     # One stable page of caller-visible runs. Pass nextCursor unchanged with
     # the same caller, filters and order. All filters apply together.
@@ -487,10 +505,14 @@ class CoordinatorClient:
     # wait_ends_before are RFC 3339 times. open_work=True selects runs with an
     # open handover, and with office leaves out its stopped runs. current,
     # waiting, wait_ends_before and open_work require inspection access.
+    # ran_out "wait" selects runs that had a wait which reached its own limit,
+    # and "case" runs that reached the limit of the case, from ran_out_after
+    # until ran_out_before, at most 31 days. ran_out_step is the step where the
+    # run was then, and needs workflow. ran_out requires inspection access.
     # order "deadline" gives the nearest time limit first, and only runs that
     # have not ended.
     # Declared last: mypy reads `list` in any later annotation in this class
     # as this method.
-    def list(self, token: str, limit: int, cursor: str | None = None, state: RunListState | None = None, attention: bool | None = None, proposal: str | None = None, turn: ProposalTurn | None = None, outcome: str | None = None, office: str | None = None, unknown_reminders: bool | None = None, workflow: str | None = None, workflow_revision: str | None = None, step: str | None = None, failure_code: str | None = None, uncertain: bool | None = None, current: bool | None = None, waiting: bool | None = None, deadline_before: str | None = None, wait_ends_before: str | None = None, open_work: bool | None = None, order: RunListOrder | None = None) -> Complete[RunList]: ...
+    def list(self, token: str, limit: int, cursor: str | None = None, state: RunListState | None = None, attention: bool | None = None, proposal: str | None = None, turn: ProposalTurn | None = None, outcome: str | None = None, office: str | None = None, unknown_reminders: bool | None = None, workflow: str | None = None, workflow_revision: str | None = None, step: str | None = None, failure_code: str | None = None, uncertain: bool | None = None, current: bool | None = None, waiting: bool | None = None, deadline_before: str | None = None, wait_ends_before: str | None = None, open_work: bool | None = None, order: RunListOrder | None = None, ran_out: Literal["wait", "case"] | None = None, ran_out_step: str | None = None, ran_out_after: str | None = None, ran_out_before: str | None = None) -> Complete[RunList]: ...
 
 __version__: str

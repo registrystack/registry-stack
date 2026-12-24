@@ -616,7 +616,8 @@ class NativeRequestTests(unittest.TestCase):
             "token", 5, workflow="permit", workflow_revision=revision, step="await-review",
             failure_code="none", uncertain=False, current=True, waiting=True, open_work=True,
             deadline_before="2026-10-10T14:00:00+02:00", wait_ends_before="2026-10-11T12:00:00Z",
-            order="deadline",
+            order="deadline", ran_out="wait", ran_out_step="await-payment",
+            ran_out_after="2026-10-01T14:00:00+02:00", ran_out_before="2026-10-08T12:00:00Z",
         )
         self.client.list("token", 5, current=False, waiting=None, open_work=False)
         filtered, plain = self.observed()
@@ -627,6 +628,8 @@ class NativeRequestTests(unittest.TestCase):
                 "failureCode": "none", "uncertain": "false", "current": "true", "waiting": "true",
                 "openWork": "true", "deadlineBefore": "2026-10-10T12:00:00Z",
                 "waitEndsBefore": "2026-10-11T12:00:00Z", "order": "deadline",
+                "ranOut": "wait", "ranOutStep": "await-payment",
+                "ranOutAfter": "2026-10-01T12:00:00Z", "ranOutBefore": "2026-10-08T12:00:00Z",
             },
         )
         self.assertEqual(plain["path"], "/deployment/v1/runs?limit=5")
@@ -635,6 +638,9 @@ class NativeRequestTests(unittest.TestCase):
             {"step": "await-review"}, {"workflow_revision": revision},
             {"workflow": "permit", "workflow_revision": "sha256:00"}, {"failure_code": ""},
             {"deadline_before": "tomorrow"}, {"order": "newest"}, {"uncertain": "false"}, {"current": 1},
+            {"ran_out": "wait"},
+            {"ran_out": "both", "ran_out_after": "2026-10-01T12:00:00Z", "ran_out_before": "2026-10-08T12:00:00Z"},
+            {"ran_out": "case", "ran_out_after": "2026-10-01T12:00:00Z", "ran_out_before": "2026-11-08T12:00:00Z"},
         ):
             with self.subTest(filters=filters):
                 with self.assertRaises(CoordinatorClientError) as raised:
@@ -663,18 +669,29 @@ class NativeRequestTests(unittest.TestCase):
                 "oldestRecordedAt": "2026-10-02T12:00:00Z",
             }],
             "runsWithUnconfirmedReminder": 1,
+            "ranOut": {
+                "from": "2026-10-03T12:00:00Z", "to": "2026-10-10T12:00:00Z",
+                "steps": [{
+                    "workflow": "permit", "workflowRevision": "sha256:" + "0a" * 32, "step": "await-review",
+                    "byCaseLimit": 0, "byWaitLimit": 4,
+                }],
+            },
         }
         self.service.script(ok(counts), ok(counts))
         self.assertEqual(self.client.counts("token"), {"kind": "complete", "value": counts})
-        self.client.counts("token", workflow="permit", deadline_before="2026-10-11T14:00:00+02:00")
+        self.client.counts("token", workflow="permit", deadline_before="2026-10-11T14:00:00+02:00",
+                           ran_out_after="2026-10-01T12:00:00Z", ran_out_before="2026-10-08T12:00:00Z")
         plain, filtered = self.observed()
         self.assertEqual(plain["path"], "/deployment/v1/run-counts")
         self.assertEqual(
             dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(filtered["path"]).query)),
-            {"workflow": "permit", "deadlineBefore": "2026-10-11T12:00:00Z"},
+            {"workflow": "permit", "deadlineBefore": "2026-10-11T12:00:00Z",
+             "ranOutAfter": "2026-10-01T12:00:00Z", "ranOutBefore": "2026-10-08T12:00:00Z"},
         )
         self.service.script()
-        for query in ({"workflow": "a.b"}, {"deadline_before": "tomorrow"}):
+        for query in (
+            {"workflow": "a.b"}, {"deadline_before": "tomorrow"}, {"ran_out_after": "2026-10-01T12:00:00Z"},
+        ):
             with self.subTest(query=query):
                 with self.assertRaises(CoordinatorClientError) as raised:
                     self.client.counts("token", **query)

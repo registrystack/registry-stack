@@ -12,7 +12,8 @@ use chrono::{DateTime, Duration, Utc};
 use registry_coordinator::{
     definition::Definition,
     store::{
-        Actor, RunCountQuery, RunCounts, RunGroup, RunListFilter, RunListOrder, RunListState, Store,
+        Actor, RanOut, RunCountQuery, RunCounts, RunGroup, RunListFilter, RunListOrder,
+        RunListState, Store,
     },
 };
 use registry_platform_crypto::sealed_value::{seal, Context};
@@ -402,6 +403,23 @@ impl World {
         }
     }
 
+    /// Tell in the history that something happened at a step, this long ago.
+    async fn tell(&self, run: Uuid, kind: &str, step: &str, cause: Option<&str>, hours: i64) {
+        let added = self
+            .client
+            .execute(
+                &format!(
+                    "INSERT INTO {0}.run_history(run_id,workflow_id,recorded_at,kind,step,cause)
+                     SELECT run_id,workflow_id,clock_timestamp()-$2::bigint*interval '1 hour',$3,$4,$5 FROM {0}.runs WHERE run_id=$1",
+                    self.namespace
+                ),
+                &[&run, &hours, &kind, &step, &cause],
+            )
+            .await
+            .unwrap();
+        assert_eq!(added, 1);
+    }
+
     async fn work(&self, run: Uuid, visit: i32, state: &str, body: &Value) {
         let added = self
             .client
@@ -493,6 +511,15 @@ impl World {
                 None => return runs,
             }
         }
+    }
+}
+
+fn out_of_time(which: RanOut, after: DateTime<Utc>, before: DateTime<Utc>) -> RunListFilter {
+    RunListFilter {
+        ran_out: Some(which),
+        ran_out_after: Some(after),
+        ran_out_before: Some(before),
+        ..RunListFilter::default()
     }
 }
 
@@ -830,6 +857,226 @@ async fn every_count_opens_its_exact_runs() {
     }
 }
 
+/// The runs are at another step now, or have ended. The number and its list
+/// both speak of the time when the run ran out.
+#[tokio::test]
+async fn each_number_of_runs_out_of_time_opens_its_exact_runs() {
+    let world = World::populated().await;
+    let find = |workflow: &str, shape: Shape| {
+        let run = world
+            .runs
+            .iter()
+            .find(|run| run.workflow == workflow && run.shape == shape);
+        run.unwrap().run
+    };
+    let waits = |run| (run, "wait-ended", WAIT, Some("time-limit"));
+    let limits = |run, step| (run, "limit-reached", step, None);
+    let (went_on, came_back) = (find(ALPHA, Shape::Running), find(ALPHA, Shape::Finished));
+    let (unknown, expired) = (find(BETA, Shape::Unknown), find(ALPHA, Shape::Unconfirmed));
+    let told = [
+        (waits(went_on), 3),
+        // Two visits of one run, and then its case limit at another step.
+        (waits(came_back), 100),
+        (waits(came_back), 5),
+        (limits(came_back, CALL), 2),
+        (limits(expired, WAIT), 24),
+        // A stop for a person at the limit of the case.
+        (limits(unknown, CALL), 30),
+        (waits(find(HIDDEN, Shape::Finished)), 4),
+        // Longer ago than seven days.
+        (waits(find(ALPHA, Shape::Failed)), 10 * 24),
+        (limits(find(BETA, Shape::Running), CALL), 20 * 24),
+        // None of these is the time limit of the wait.
+        ((expired, "wait-ended", WAIT, Some("case-limit")), 24),
+        ((unknown, "wait-ended", WAIT, Some("service-deadline")), 6),
+        ((unknown, "wait-ended", WAIT, Some("answer")), 6),
+        ((unknown, "stopped", CALL, Some(LATE)), 6),
+    ];
+    for ((run, kind, step, cause), hours) in told {
+        world.tell(run, kind, step, cause, hours).await;
+    }
+
+    let month = RunCountQuery {
+        ran_out_after: Some(Utc::now() - Duration::days(31)),
+        ran_out_before: Some(Utc::now() - Duration::days(1)),
+        ..RunCountQuery::default()
+    };
+    let old = &world.runs[0].revision;
+    let new = &world.active.as_ref().unwrap().digest;
+    let beta = world.runs.iter().find(|run| run.workflow == BETA).unwrap();
+    let hidden = world
+        .runs
+        .iter()
+        .find(|run| run.workflow == HIDDEN)
+        .unwrap();
+    let week_of = |allowed: &[&str]| {
+        // Most runs first, then by workflow, revision and step.
+        let mut steps = vec![
+            (ALPHA, old, WAIT, vec![expired], vec![came_back]),
+            (ALPHA, old, CALL, vec![came_back], vec![]),
+            (ALPHA, new, WAIT, vec![], vec![went_on]),
+            (BETA, &beta.revision, CALL, vec![unknown], vec![]),
+            (
+                HIDDEN,
+                &hidden.revision,
+                WAIT,
+                vec![],
+                vec![find(HIDDEN, Shape::Finished)],
+            ),
+        ];
+        steps.retain(|step| allowed.contains(&step.0));
+        steps.sort_by_key(|(workflow, revision, step, case, wait)| {
+            (
+                std::cmp::Reverse(case.len() + wait.len()),
+                *workflow,
+                (*revision).clone(),
+                *step,
+            )
+        });
+        steps
+    };
+    let mut month_steps = vec![
+        (
+            ALPHA,
+            old,
+            WAIT,
+            vec![expired],
+            vec![came_back, find(ALPHA, Shape::Failed)],
+        ),
+        (
+            BETA,
+            &beta.revision,
+            CALL,
+            vec![unknown, find(BETA, Shape::Running)],
+            vec![],
+        ),
+    ];
+    month_steps.sort_by_key(|step| std::cmp::Reverse(step.3.len() + step.4.len()));
+    for (query, allowed, expected) in [
+        (
+            RunCountQuery::default(),
+            &[ALPHA, BETA, HIDDEN][..],
+            week_of(&[ALPHA, BETA, HIDDEN]),
+        ),
+        (
+            RunCountQuery::default(),
+            &[ALPHA, BETA][..],
+            week_of(&[ALPHA, BETA]),
+        ),
+        (RunCountQuery::default(), &[BETA][..], week_of(&[BETA])),
+        (month, &[ALPHA, BETA][..], month_steps),
+    ] {
+        let counts = world.counted(&query, allowed).await;
+        let (from, to) = (counts.ran_out.from, counts.ran_out.to);
+        if query.ran_out_after.is_none() {
+            assert_eq!((from, to), (to - Duration::days(7), counts.observed_at));
+        } else {
+            assert_eq!(Some(from), query.ran_out_after);
+            assert_eq!(Some(to), query.ran_out_before);
+        }
+        let counted: Vec<_> = counts
+            .ran_out
+            .steps
+            .iter()
+            .map(|step| {
+                (
+                    step.workflow.as_str(),
+                    &step.workflow_revision,
+                    step.step.as_str(),
+                    step.by_case_limit,
+                    step.by_wait_limit,
+                )
+            })
+            .collect();
+        let numbers: Vec<_> = expected
+            .iter()
+            .map(|(workflow, revision, step, case, wait)| {
+                let (case, wait) = (case.len() as i64, wait.len() as i64);
+                (*workflow, *revision, *step, case, wait)
+            })
+            .collect();
+        assert_eq!(counted, numbers, "{query:?} over {allowed:?}");
+        for (workflow, revision, step, case, wait) in &expected {
+            for (which, runs) in [(RanOut::Case, case), (RanOut::Wait, wait)] {
+                let filter = RunListFilter {
+                    workflow: Some((*workflow).into()),
+                    workflow_revision: Some((*revision).clone()),
+                    ran_out_step: Some((*step).into()),
+                    ..out_of_time(which, from, to)
+                };
+                assert_eq!(
+                    world.listed(1, &filter, &actor(true), allowed).await,
+                    world.expected(RunListOrder::Admitted, |run| runs.contains(&run.run)),
+                    "{filter:?}"
+                );
+            }
+        }
+    }
+    // Without a step the list holds every run that ran out, and other filters
+    // still speak of the run as it is now.
+    let (after, before) = (Utc::now() - Duration::days(7), Utc::now());
+    for (state, runs) in [
+        (None, vec![went_on, came_back]),
+        (Some(RunListState::Running), vec![went_on]),
+    ] {
+        let filter = RunListFilter {
+            state,
+            ..out_of_time(RanOut::Wait, after, before)
+        };
+        assert_eq!(
+            world
+                .listed(10, &filter, &actor(true), &[ALPHA, BETA])
+                .await,
+            world.expected(RunListOrder::Admitted, |run| runs.contains(&run.run))
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_time_when_runs_ran_out_needs_a_period_of_at_most_31_days() {
+    let world = World::empty().await;
+    let now = Utc::now();
+    let counted = |after: Option<DateTime<Utc>>, before: Option<DateTime<Utc>>| RunCountQuery {
+        ran_out_after: after,
+        ran_out_before: before,
+        ..RunCountQuery::default()
+    };
+    for query in [
+        counted(Some(now), None),
+        counted(None, Some(now)),
+        counted(Some(now), Some(now)),
+        counted(
+            Some(now - Duration::days(31) - Duration::seconds(1)),
+            Some(now),
+        ),
+    ] {
+        let listed = RunListFilter {
+            ran_out: Some(RanOut::Case),
+            ran_out_after: query.ran_out_after,
+            ran_out_before: query.ran_out_before,
+            ..RunListFilter::default()
+        };
+        let served = flows(&[ALPHA]);
+        let refused = world
+            .store
+            .list_owned_page(5, None, listed, &actor(true), &served)
+            .await;
+        assert_eq!(refused.unwrap_err().code, "request.invalid");
+        let refused = world
+            .store
+            .count_owned(&query, &actor(true), &served, |_| None)
+            .await;
+        assert_eq!(refused.unwrap_err().code, "request.invalid");
+    }
+    let longest = counted(Some(now - Duration::days(31)), Some(now));
+    assert!(world
+        .counted(&longest, &[ALPHA])
+        .await
+        .ran_out
+        .steps
+        .is_empty());
+}
+
 #[tokio::test]
 async fn an_ended_run_stays_current_until_its_doubt_is_cleared() {
     let mut world = World::empty().await;
@@ -959,6 +1206,7 @@ async fn counts_name_their_groups_and_put_the_most_urgent_first() {
         workflow: Some(ALPHA.into()),
         deadline_before: Some(Utc::now()),
         wait_ends_before: Some(Utc::now() + Duration::days(30)),
+        ..RunCountQuery::default()
     };
     let narrowed = world.counted(&times, &served).await;
     assert_eq!(narrowed.scope.workflows, [ALPHA]);
@@ -994,10 +1242,17 @@ async fn counts_of_a_workflow_outside_the_policy_look_like_an_absent_one() {
         for time in ["observedAt", "deadlineBefore", "waitEndsBefore"] {
             assert!(answer.as_object_mut().unwrap().remove(time).is_some());
         }
+        for time in ["from", "to"] {
+            assert!(answer["ranOut"]
+                .as_object_mut()
+                .unwrap()
+                .remove(time)
+                .is_some());
+        }
         assert_eq!(
             answer,
             json!({"scope": {"workflows": []}, "truncated": false, "groups": [],
-                "officeWork": [], "runsWithUnconfirmedReminder": 0}),
+                "officeWork": [], "runsWithUnconfirmedReminder": 0, "ranOut": {"steps": []}}),
             "{name}"
         );
     }
@@ -1179,6 +1434,7 @@ async fn a_requester_finds_own_runs_and_no_operator_facts() {
             wait_ends_before: Some(Utc::now()),
             ..of(BETA)
         },
+        out_of_time(RanOut::Wait, Utc::now() - Duration::days(7), Utc::now()),
         RunListFilter {
             open_work: true,
             ..of(BETA)
@@ -1248,6 +1504,11 @@ async fn a_cursor_continues_only_the_list_that_gave_it() {
         RunListFilter {
             open_work: true,
             ..base.clone()
+        },
+        RunListFilter {
+            current: true,
+            workflow: Some(ALPHA.into()),
+            ..out_of_time(RanOut::Wait, now - Duration::days(7), now)
         },
         RunListFilter {
             order: RunListOrder::Deadline,
@@ -1340,7 +1601,23 @@ async fn reads_of_a_large_installation_follow_the_runs_that_they_need() {
            AND run_id<>ALL(ARRAY['{applicant}'::uuid,md5('{applicant}'||1)::uuid,md5('{applicant}'||2)::uuid])"
     );
     world.client.batch_execute(&own).await.unwrap();
-    for table in ["runs", "jobs", "completion_waits", "run_work"] {
+    // Every run ran out of a wait when it was admitted, so two hours of the
+    // busy workflow hold about 120 of them.
+    world
+        .client
+        .batch_execute(&format!(
+            "INSERT INTO {ns}.run_history(run_id,workflow_id,recorded_at,kind,step,cause)
+             SELECT run_id,workflow_id,admitted_at,'wait-ended','{WAIT}','time-limit' FROM {ns}.runs"
+        ))
+        .await
+        .unwrap();
+    for table in [
+        "runs",
+        "jobs",
+        "completion_waits",
+        "run_work",
+        "run_history",
+    ] {
         world
             .client
             .batch_execute(&format!("VACUUM ANALYZE {}.{table}", world.namespace))
@@ -1444,6 +1721,25 @@ async fn reads_of_a_large_installation_follow_the_runs_that_they_need() {
             .unwrap();
         plans.push((name, plan, most));
     }
+    let after = Utc::now() - Duration::days(60);
+    let before = after + Duration::hours(2);
+    let plan = world
+        .store
+        .explain_run_list(
+            50,
+            &out_of_time(RanOut::Wait, after, before),
+            &operator,
+            &everything,
+        )
+        .await
+        .unwrap();
+    plans.push(("runs out of time in two hours", plan, 1_000.0));
+    let plan = world
+        .store
+        .explain_ran_out_counts(&everything, after, before)
+        .await
+        .unwrap();
+    plans.push(("counts of two hours out of time", plan, 1_000.0));
     for (name, allowed, most) in [
         ("counts of everything", &everything, f64::INFINITY),
         ("counts of a small workflow", &narrow, 500.0),

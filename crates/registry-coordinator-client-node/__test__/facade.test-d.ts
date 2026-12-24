@@ -71,12 +71,17 @@ client.list('token', 20, { office: ['permits'] })
 const late: Promise<CoordinatorOutcome<RunList>> = client.list(
   'token', 20, { workflow: 'permit', step: 'await-review', current: true, order: 'deadline' },
 )
+const overdue: Promise<CoordinatorOutcome<RunList>> = client.list('token', 20, {
+  workflow: 'permit', ranOut: 'wait', ranOutStep: 'await-review', ranOutAfter: '2026-10-01T12:00:00Z', ranOutBefore: '2026-10-08T12:00:00Z',
+})
+// @ts-expect-error what a run ran out of is a closed set
+client.list('token', 20, { ranOut: true })
 // @ts-expect-error the order is a closed set
 client.list('token', 20, { order: 'newest' })
 const counted: Promise<CoordinatorOutcome<RunCounts>> = client.counts('token', { workflow: 'permit' })
 // @ts-expect-error counts take no step
 client.counts('token', { step: 'await-review' })
-void [late, counted]
+void [late, overdue, counted]
 const past: Promise<CoordinatorOutcome<RunHistory>> = client.history(
   'token', '00000000-0000-4000-8000-000000000001', 20, null,
 )

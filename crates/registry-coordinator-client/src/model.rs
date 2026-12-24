@@ -788,6 +788,25 @@ pub enum RunListOrder {
     Deadline,
 }
 
+/// What a run ran out of.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum RanOut {
+    /// The time limit of a wait. The run can have gone on since.
+    Wait,
+    /// The time limit of the case.
+    Case,
+}
+
+impl RanOut {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Wait => "wait",
+            Self::Case => "case",
+        }
+    }
+}
+
 /// One caller-controlled page request. A continuation must preserve every
 /// filter that produced its cursor, and the order. `proposal` selects runs
 /// waiting on that Proposal; `turn` selects runs whose Proposal wait last showed that turn;
@@ -846,6 +865,14 @@ pub struct RunListQuery {
     /// Select only waiting runs whose wait ends before this. Needs inspection
     /// access.
     pub wait_ends_before: Option<DateTime<Utc>>,
+    /// Select only runs that ran out of this in the period from `ran_out_after`
+    /// until `ran_out_before`, which it needs. Needs inspection access.
+    pub ran_out: Option<RanOut>,
+    /// The step where the run was then. It needs `ran_out` and `workflow`.
+    pub ran_out_step: Option<String>,
+    pub ran_out_after: Option<DateTime<Utc>>,
+    /// At most 31 days after `ran_out_after`, and not part of the period.
+    pub ran_out_before: Option<DateTime<Utc>>,
     /// Select only runs with an open handover. With `office`, leave out its
     /// stopped runs. Needs inspection access.
     pub open_work: bool,
@@ -874,6 +901,10 @@ impl RunListQuery {
             waiting: false,
             deadline_before: None,
             wait_ends_before: None,
+            ran_out: None,
+            ran_out_step: None,
+            ran_out_after: None,
+            ran_out_before: None,
             open_work: false,
             order: RunListOrder::Admitted,
         }
@@ -966,6 +997,26 @@ impl RunListQuery {
         self.wait_ends_before = Some(value);
         self
     }
+    /// Select runs that ran out of `value` from `after` until `before`, at most
+    /// 31 days later.
+    #[must_use]
+    pub fn with_ran_out(
+        mut self,
+        value: RanOut,
+        after: DateTime<Utc>,
+        before: DateTime<Utc>,
+    ) -> Self {
+        self.ran_out = Some(value);
+        self.ran_out_after = Some(after);
+        self.ran_out_before = Some(before);
+        self
+    }
+    /// Select by the step where the run was when it ran out of time.
+    #[must_use]
+    pub fn with_ran_out_step(mut self, value: impl Into<String>) -> Self {
+        self.ran_out_step = Some(value.into());
+        self
+    }
     #[must_use]
     pub fn with_open_work(mut self) -> Self {
         self.open_work = true;
@@ -988,14 +1039,18 @@ pub struct RunList {
 }
 
 /// What the run counts look at. The default covers every workflow that the
-/// caller may inspect, limits in the next 24 hours, and waits that end in the
-/// next two days.
+/// caller may inspect, limits in the next 24 hours, waits that end in the next
+/// two days, and runs that ran out of time in the last seven days.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct RunCountQuery {
     pub workflow: Option<String>,
     pub deadline_before: Option<DateTime<Utc>>,
     pub wait_ends_before: Option<DateTime<Utc>>,
+    /// The period of `RunCounts::ran_out`: both times or none, and at most 31
+    /// days apart.
+    pub ran_out_after: Option<DateTime<Utc>>,
+    pub ran_out_before: Option<DateTime<Utc>>,
 }
 
 impl RunCountQuery {
@@ -1018,9 +1073,16 @@ impl RunCountQuery {
         self.wait_ends_before = Some(value);
         self
     }
+    #[must_use]
+    pub fn with_ran_out_period(mut self, after: DateTime<Utc>, before: DateTime<Utc>) -> Self {
+        self.ran_out_after = Some(after);
+        self.ran_out_before = Some(before);
+        self
+    }
 }
 
-/// Current runs, office work and unconfirmed reminders. One run can be in each
+/// Current runs, office work, unconfirmed reminders and runs that ran out of
+/// time. One run can be in each
 /// of these numbers, so do not add them up. Each opens its own runs through a
 /// [`RunListQuery`].
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -1028,8 +1090,9 @@ impl RunCountQuery {
 pub struct RunCounts {
     pub observed_at: DateTime<Utc>,
     pub scope: CountScope,
-    /// More groups or offices exist than the answer holds. It keeps stopped
-    /// runs first and then the nearest time limit, and the oldest office work.
+    /// More groups, offices or steps exist than the answer holds. It keeps
+    /// stopped runs first and then the nearest time limit, the oldest office
+    /// work, and the steps with the most runs.
     pub truncated: bool,
     /// The time that `deadline_soon` used.
     pub deadline_before: DateTime<Utc>,
@@ -1039,6 +1102,31 @@ pub struct RunCounts {
     pub office_work: Vec<OfficeWorkCount>,
     /// Runs, not reminders. `with_unknown_reminders` lists them.
     pub runs_with_unconfirmed_reminder: u64,
+    pub ran_out: RanOutCounts,
+}
+
+/// The runs that ran out of time from `from` until `to`, among the runs still
+/// kept.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RanOutCounts {
+    pub from: DateTime<Utc>,
+    /// Not part of the period.
+    pub to: DateTime<Utc>,
+    pub steps: Vec<RanOutStep>,
+}
+
+/// Runs, not visits, by the step where they were when they ran out of time.
+/// `with_ran_out` and `with_ran_out_step` list them.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RanOutStep {
+    pub workflow: String,
+    pub workflow_revision: String,
+    pub step: String,
+    /// Includes runs that reached their limit with an unknown result.
+    pub by_case_limit: u64,
+    pub by_wait_limit: u64,
 }
 
 /// The workflows that the counts cover: those that the caller may inspect.

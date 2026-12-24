@@ -7,6 +7,7 @@ mod story;
 mod support;
 
 use axum::http::{Request as HttpRequest, StatusCode};
+use chrono::Utc;
 use registry_casework_client::{submission_digest, ReviewCreateRequest};
 use registry_coordinator::{
     adapters::{ConnectionConfig, HttpAdapters},
@@ -16,7 +17,7 @@ use registry_coordinator::{
     protocol::AdapterSet,
     reason::{CoordinatorReason, CoordinatorReasonCode},
     runtime::{CaseworkConnectionConfig, RuntimeConfig},
-    store::{Actor, Store},
+    store::{Actor, RanOut, RunListFilter, Store},
     worker::Worker,
 };
 use registry_platform_crypto::delivery_signature::{sign, DeliveryKey, DeliveryKeys};
@@ -1219,6 +1220,27 @@ async fn the_history_tells_a_corrected_case_that_ran_out_of_time() {
         "the resent call is the same one"
     );
     assert_eq!(visits("wait-ended", "read-application"), [Some(1), Some(2)]);
+
+    // The run has ended at another step, and is still found by the wait that
+    // ran out.
+    let workflow = h.store.status(h.run).await.unwrap().workflow;
+    let now = Utc::now();
+    for (step, found) in [("read-application", 1), ("await-review", 0)] {
+        let filter = RunListFilter {
+            workflow: Some(workflow.clone()),
+            ran_out: Some(RanOut::Wait),
+            ran_out_step: Some(step.into()),
+            ran_out_after: Some(now - chrono::Duration::days(1)),
+            ran_out_before: Some(now + chrono::Duration::minutes(1)),
+            ..RunListFilter::default()
+        };
+        let page = h
+            .store
+            .list_owned_page(10, None, filter, &office(), std::slice::from_ref(&workflow))
+            .await
+            .unwrap();
+        assert_eq!(page.runs.len(), found, "{step}");
+    }
 }
 
 /// An operator's cancel, which names no withdrawal route in this example.

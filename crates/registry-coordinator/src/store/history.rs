@@ -111,6 +111,24 @@ const WAKES_A_READ: &str = "EXISTS(SELECT 1 FROM {ns}.completion_waits w JOIN {n
 const NO_WAIT: &str =
     "NOT EXISTS(SELECT 1 FROM {ns}.completion_waits w WHERE w.run_id=$1 AND w.step=$3)";
 
+/// The entries that say that a run ran out of time: of its own limit, of the
+/// limit of a wait, or without `which` of either. `alias` ends with a dot, or
+/// is empty in the index on these entries. A query uses that index only with
+/// these same words.
+fn ran_out(which: Option<RanOut>, alias: &str) -> String {
+    let case = format!("{alias}kind='{}'", kind::LIMIT_REACHED);
+    let wait = format!(
+        "{alias}kind='{}' AND {alias}cause='{}'",
+        kind::WAIT_ENDED,
+        cause::TIME_LIMIT
+    );
+    match which {
+        Some(RanOut::Case) => case,
+        Some(RanOut::Wait) => wait,
+        None => format!("{case} OR {wait}"),
+    }
+}
+
 pub(super) fn history_schema(ns: &str) -> String {
     // No check beyond NOT NULL and no foreign key. An entry that the database
     // refuses would take the change with it, and with an accepted answer the
@@ -120,7 +138,9 @@ pub(super) fn history_schema(ns: &str) -> String {
            seq bigint GENERATED ALWAYS AS IDENTITY, run_id uuid NOT NULL, workflow_id text NOT NULL,
            recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
            kind text NOT NULL, step text NOT NULL, visit integer, attempts integer,
-           result text, cause text, detail jsonb, PRIMARY KEY(run_id,seq))"
+           result text, cause text, detail jsonb, PRIMARY KEY(run_id,seq));
+         CREATE INDEX run_history_ran_out_idx ON {ns}.run_history (workflow_id,recorded_at) WHERE {ran_out}",
+        ran_out = ran_out(None, "")
     )
 }
 
@@ -226,6 +246,41 @@ pub(super) fn wait_end(written: &str, detail: &Detail) -> &'static str {
     } else {
         cause::TIME_LIMIT
     }
+}
+
+/// The runs of the workflow `flow.id` that ran out of time in the period from
+/// `after` until `before`, as a query of their identifiers. `step` is the step
+/// where the run was then. All three are placeholders.
+pub(super) fn ran_out_runs(
+    ns: &str,
+    which: RanOut,
+    step: Option<&str>,
+    after: &str,
+    before: &str,
+) -> String {
+    let at_step = step.map_or_else(String::new, |step| format!(" AND h.step={step}"));
+    format!(
+        "SELECT h.run_id FROM {ns}.run_history h
+         WHERE h.workflow_id=flow.id AND h.recorded_at>={after} AND h.recorded_at<{before}{at_step} AND {entries}",
+        entries = ran_out(Some(which), "h.")
+    )
+}
+
+/// The runs of the workflows `$1` that ran out of time from `$2` until `$3`, by
+/// the step where they were then, the steps with the most runs first. A run
+/// that came back to a step counts once.
+pub(super) fn ran_out_counts(ns: &str) -> String {
+    format!(
+        "SELECT h.workflow_id,r.definition_digest,h.step,
+           count(DISTINCT h.run_id) FILTER (WHERE {case}),count(DISTINCT h.run_id) FILTER (WHERE {wait})
+         FROM {ns}.run_history h JOIN {ns}.runs r ON r.run_id=h.run_id
+         WHERE h.workflow_id=ANY($1) AND h.recorded_at>=$2 AND h.recorded_at<$3 AND ({either})
+         GROUP BY h.workflow_id,r.definition_digest,h.step
+         ORDER BY count(DISTINCT h.run_id) DESC,h.workflow_id,r.definition_digest,h.step LIMIT $4",
+        case = ran_out(Some(RanOut::Case), "h."),
+        wait = ran_out(Some(RanOut::Wait), "h."),
+        either = ran_out(None, "h.")
+    )
 }
 
 impl Store {

@@ -46,7 +46,10 @@ mod confirmation;
 mod continuity;
 mod find;
 mod history;
-pub use find::{CountScope, OfficeWorkCount, RunCountQuery, RunCounts, RunGroup, WaitingCount};
+pub use find::{
+    CountScope, OfficeWorkCount, RanOutCounts, RanOutStep, RunCountQuery, RunCounts, RunGroup,
+    WaitingCount,
+};
 #[cfg(test)]
 pub(crate) use history::HISTORY_KINDS;
 pub(crate) use history::HISTORY_TABLE;
@@ -405,6 +408,16 @@ impl RunListOrder {
     }
 }
 
+/// What a run ran out of.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RanOut {
+    /// The time limit of a wait. The run can have gone on since.
+    Wait,
+    /// The time limit of the case.
+    Case,
+}
+
 /// The optional filters a run-list page applies, all together. A cursor is
 /// valid only with the filters and the order that produced it.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
@@ -429,6 +442,13 @@ pub struct RunListFilter {
     pub deadline_before: Option<DateTime<Utc>>,
     /// Waiting runs whose wait ends before this time.
     pub wait_ends_before: Option<DateTime<Utc>>,
+    /// Runs that ran out of this in the period from `ran_out_after` until
+    /// `ran_out_before`. It needs both.
+    pub ran_out: Option<RanOut>,
+    /// The step where the run was then. It needs `workflow`.
+    pub ran_out_step: Option<String>,
+    pub ran_out_after: Option<DateTime<Utc>>,
+    pub ran_out_before: Option<DateTime<Utc>>,
     /// Leaves out the stopped runs that `office` selects by itself.
     pub open_work: bool,
     pub order: RunListOrder,
@@ -5512,7 +5532,7 @@ mod tests {
             (SCHEMA_VERSION, digest.as_str()),
             (
                 11,
-                "e85bc86b198b42aaf8d958393398693c4399469549fb53c0ec3771558236df98"
+                "d01496566ea61b72804534e502191e1334634df314f65db4b88a643584595e80"
             ),
             "{MIGRATION_PIN_RULE}"
         );

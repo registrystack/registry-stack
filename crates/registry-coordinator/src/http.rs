@@ -9,8 +9,8 @@ use crate::{
     reason::{parse_wire_reason, CoordinatorReasonCode, OPERATOR_REFERENCE_PATTERN},
     runtime::RuntimeConfig,
     store::{
-        ExpectedRetry, ProposalTurn, RetryBlockReason, RunCountQuery, RunInspection, RunListFilter,
-        RunListOrder, RunListState, RunStatus, Store,
+        ExpectedRetry, ProposalTurn, RanOut, RetryBlockReason, RunCountQuery, RunInspection,
+        RunListFilter, RunListOrder, RunListState, RunStatus, Store,
     },
     CoordinatorError, Result,
 };
@@ -166,6 +166,11 @@ struct List {
     waiting: bool,
     deadline_before: Option<chrono::DateTime<chrono::Utc>>,
     wait_ends_before: Option<chrono::DateTime<chrono::Utc>>,
+    ran_out: Option<RanOut>,
+    #[serde(default, deserialize_with = "declared_name")]
+    ran_out_step: Option<String>,
+    ran_out_after: Option<chrono::DateTime<chrono::Utc>>,
+    ran_out_before: Option<chrono::DateTime<chrono::Utc>>,
     #[serde(default, deserialize_with = "only_true")]
     open_work: bool,
     #[serde(default)]
@@ -239,6 +244,8 @@ struct Counts {
     workflow: Option<String>,
     deadline_before: Option<chrono::DateTime<chrono::Utc>>,
     wait_ends_before: Option<chrono::DateTime<chrono::Utc>>,
+    ran_out_after: Option<chrono::DateTime<chrono::Utc>>,
+    ran_out_before: Option<chrono::DateTime<chrono::Utc>>,
 }
 impl List {
     fn filter(self) -> RunListFilter {
@@ -252,6 +259,10 @@ impl List {
             waiting: self.waiting,
             deadline_before: self.deadline_before,
             wait_ends_before: self.wait_ends_before,
+            ran_out: self.ran_out,
+            ran_out_step: self.ran_out_step,
+            ran_out_after: self.ran_out_after,
+            ran_out_before: self.ran_out_before,
             open_work: self.open_work,
             order: self.order,
             office: self.office,
@@ -1934,6 +1945,7 @@ mod problem_tests {
         let answer = serde_json::to_value(crate::store::RunCounts::example()).unwrap();
         assert_eq!(answer["groups"].as_array().unwrap().len(), 1);
         assert_eq!(answer["officeWork"].as_array().unwrap().len(), 1);
+        assert_eq!(answer["ranOut"]["steps"].as_array().unwrap().len(), 1);
         check(schemas, &schemas["RunCounts"], &answer);
         assert_eq!(
             schemas["RunCounts"]["properties"]["groups"]["maxItems"],
@@ -2305,7 +2317,8 @@ mod list_query_tests {
         let query = parse(&format!(
             "/v1/runs?workflow=permit&workflowRevision={revision}&step=await-review&failureCode=none\
              &uncertain=false&current=true&waiting=true&openWork=true&order=deadline\
-             &deadlineBefore=2026-10-10T12:00:00Z&waitEndsBefore=2026-10-11T12:00:00Z"
+             &deadlineBefore=2026-10-10T12:00:00Z&waitEndsBefore=2026-10-11T12:00:00Z\
+             &ranOut=wait&ranOutStep=await-payment&ranOutAfter=2026-10-01T12:00:00Z&ranOutBefore=2026-10-08T12:00:00Z"
         ))
         .unwrap();
         let filter = query.0.filter();
@@ -2317,13 +2330,40 @@ mod list_query_tests {
         assert!(filter.current && filter.waiting && filter.open_work);
         assert_eq!(filter.order, RunListOrder::Deadline);
         assert!(filter.deadline_before < filter.wait_ends_before);
+        assert_eq!(filter.ran_out, Some(RanOut::Wait));
+        assert_eq!(filter.ran_out_step.as_deref(), Some("await-payment"));
+        assert!(filter.ran_out_after < filter.ran_out_before);
         assert!(filter.check().is_ok());
+        let period = "ranOutAfter=2026-10-01T12:00:00Z&ranOutBefore=2026-11-01T12:00:00Z";
+        for accepted in [
+            format!("ranOut=case&{period}"),
+            format!("ranOut=wait&workflow=permit&ranOutStep=await-review&{period}"),
+        ] {
+            let filter = parse(&format!("/v1/runs?{accepted}")).unwrap().0.filter();
+            assert!(filter.check().is_ok(), "{accepted}");
+            assert!(filter.reads_operator_facts());
+        }
         for refused in [
             "step=await-review".to_owned(),
             format!("workflowRevision=sha256:{}", "0a".repeat(32)),
+            period.to_owned(),
+            "ranOut=wait".to_owned(),
+            "ranOut=wait&ranOutAfter=2026-10-01T12:00:00Z".to_owned(),
+            "ranOut=wait&ranOutBefore=2026-10-01T12:00:00Z".to_owned(),
+            format!("ranOut=wait&ranOutStep=await-review&{period}"),
+            "workflow=permit&ranOutStep=await-review".to_owned(),
+            format!("workflow=permit&ranOutStep=await-review&{period}"),
+            "ranOut=wait&ranOutAfter=2026-10-01T12:00:00Z&ranOutBefore=2026-10-01T12:00:00Z"
+                .to_owned(),
+            "ranOut=wait&ranOutAfter=2026-10-01T12:00:00Z&ranOutBefore=2026-11-01T12:00:01Z"
+                .to_owned(),
         ] {
             let filter = parse(&format!("/v1/runs?{refused}")).unwrap().0.filter();
-            assert_eq!(filter.check().unwrap_err().code, "request.invalid");
+            assert_eq!(
+                filter.check().unwrap_err().code,
+                "request.invalid",
+                "{refused}"
+            );
         }
         let parse_counts = |uri: &str| {
             let uri: axum::http::Uri = uri.parse().unwrap();
@@ -2351,6 +2391,9 @@ mod list_query_tests {
             "/v1/runs?current=false",
             "/v1/runs?waiting=false",
             "/v1/runs?openWork=false",
+            "/v1/runs?ranOut=true",
+            "/v1/runs?ranOutStep=a.b",
+            "/v1/runs?ranOutAfter=2026-10-10",
             "/v1/runs?order=newest",
             "/v1/runs?deadlineBefore=tomorrow",
             "/v1/runs?waitEndsBefore=2026-10-10",
@@ -2966,6 +3009,8 @@ async fn run_counts(
                 workflow: q.workflow,
                 deadline_before: q.deadline_before,
                 wait_ends_before: q.wait_ends_before,
+                ran_out_after: q.ran_out_after,
+                ran_out_before: q.ran_out_before,
             };
             let counts = s
                 .store
@@ -3632,11 +3677,13 @@ pub fn openapi() -> Value {
             ]);
         }
         if id == "runCounts" {
-            op["description"] = json!("Requires inspection access, and covers only the workflows that the caller may inspect. Each number opens its own runs with listRuns. One run can be in a group, in officeWork and in runsWithUnconfirmedReminder, so do not add these numbers up. Answers 503 service.unavailable when counting takes longer than five seconds.");
+            op["description"] = json!("Requires inspection access, and covers only the workflows that the caller may inspect. Each number opens its own runs with listRuns. One run can be in a group, in officeWork, in runsWithUnconfirmedReminder and in ranOut, so do not add these numbers up. Answers 503 service.unavailable when counting takes longer than five seconds.");
             op["parameters"] = json!([
                 {"name":"workflow","in":"query","description":"Counts only this workflow. A workflow that the caller may not inspect gives an empty scope, like one that does not exist.","schema":{"type":"string","pattern":"^[A-Za-z0-9_-]{1,64}$"}},
                 {"name":"deadlineBefore","in":"query","description":"deadlineSoon counts limits before this time. Without it, 24 hours after observedAt.","schema":{"type":"string","format":"date-time"}},
-                {"name":"waitEndsBefore","in":"query","description":"waiting.endingSoon counts waits that end before this time. Without it, two days after observedAt.","schema":{"type":"string","format":"date-time"}}
+                {"name":"waitEndsBefore","in":"query","description":"waiting.endingSoon counts waits that end before this time. Without it, two days after observedAt.","schema":{"type":"string","format":"date-time"}},
+                {"name":"ranOutAfter","in":"query","description":"The start of the period of ranOut. Requires ranOutBefore, at most 31 days later. Without both, seven days before observedAt.","schema":{"type":"string","format":"date-time"}},
+                {"name":"ranOutBefore","in":"query","description":"The end of the period of ranOut, which it does not include. Requires ranOutAfter. Without both, observedAt.","schema":{"type":"string","format":"date-time"}}
             ]);
         }
         if id == "listRuns" {
@@ -3653,6 +3700,10 @@ pub fn openapi() -> Value {
                 {"name":"waiting","in":"query","description":"Selects runs that wait now for an answer at their current step. A timer step is not such a wait. Requires inspection access.","schema":{"type":"boolean","const":true}},
                 {"name":"deadlineBefore","in":"query","description":"Selects runs that have not ended and whose deadlineAt is before this time.","schema":{"type":"string","format":"date-time"}},
                 {"name":"waitEndsBefore","in":"query","description":"Selects waiting runs whose wait ends before this time, as waiting does. Requires inspection access.","schema":{"type":"string","format":"date-time"}},
+                {"name":"ranOut","in":"query","description":"Selects runs that ran out of time in the period from ranOutAfter until ranOutBefore, which it requires. wait selects runs that had a wait which reached its own time limit, also if they went on since. case selects runs that reached their deadlineAt before they had ended. A run that retention erased is not found. Requires inspection access.","schema":{"type":"string","enum":["wait","case"]}},
+                {"name":"ranOutStep","in":"query","description":"Selects by the step where the run was when it ran out of time. The run can be at another step now. Requires ranOut and workflow.","schema":{"type":"string","pattern":"^[A-Za-z0-9_-]{1,64}$"}},
+                {"name":"ranOutAfter","in":"query","description":"The start of the period of ranOut. Requires ranOut.","schema":{"type":"string","format":"date-time"}},
+                {"name":"ranOutBefore","in":"query","description":"The end of the period of ranOut, which it does not include. At most 31 days after ranOutAfter. Requires ranOut.","schema":{"type":"string","format":"date-time"}},
                 {"name":"openWork","in":"query","description":"Selects runs with an open handover. With office, only the open handovers of that office and not its stopped runs. Requires inspection access.","schema":{"type":"boolean","const":true}},
                 {"name":"state","in":"query","schema":run_state},
                 {"name":"office","in":"query","description":"Work this office must act on in this workflow operator list: open handovers, including those of closed runs, and stopped runs that name it for the run deadline. Requires inspection access.","schema":{"type":"string","pattern":"^[A-Za-z0-9_-]{1,64}$"}},
@@ -3807,7 +3858,8 @@ pub fn openapi() -> Value {
     schemas["Reason"] = json!({"type":"object","additionalProperties":false,"required":["reasonCode"],"properties":{"reasonCode":{"$ref":"#/components/schemas/ReasonCode"},"operatorReference":{"$ref":"#/components/schemas/OperatorReference"}},"allOf":[{"if":{"required":["reasonCode"],"properties":{"reasonCode":{"const":"other"}}},"then":{"required":["operatorReference"]}}]});
     schemas["RetrySame"] = schemas["Reason"].clone();
     let optional_date = json!({"type":["string","null"],"format":"date-time"});
-    schemas["RunCounts"] = json!({"type":"object","additionalProperties":false,"required":["observedAt","scope","truncated","deadlineBefore","waitEndsBefore","groups","officeWork","runsWithUnconfirmedReminder"],"properties":{"observedAt":date,"scope":{"type":"object","additionalProperties":false,"required":["workflows"],"description":"The workflows that these numbers cover: those that the caller may inspect.","properties":{"workflows":{"type":"array","maxItems":64,"items":{"type":"string"}}}},"truncated":{"type":"boolean","description":"More than 1000 groups or 1000 entries of office work exist. The answer keeps stopped runs first and then the nearest time limit, and the oldest office work."},"deadlineBefore":{"type":"string","format":"date-time","description":"The time that deadlineSoon used. Pass it to listRuns to open the same runs."},"waitEndsBefore":{"type":"string","format":"date-time","description":"The time that waiting.endingSoon used. Pass it to listRuns to open the same runs."},"groups":{"type":"array","maxItems":1000,"items":{"$ref":"#/components/schemas/RunGroup"}},"officeWork":{"type":"array","maxItems":1000,"items":{"$ref":"#/components/schemas/OfficeWorkCount"}},"runsWithUnconfirmedReminder":{"type":"integer","minimum":0,"description":"Runs, not reminders. listRuns with reminder=unknown returns them."}}});
+    schemas["RunCounts"] = json!({"type":"object","additionalProperties":false,"required":["observedAt","scope","truncated","deadlineBefore","waitEndsBefore","groups","officeWork","runsWithUnconfirmedReminder","ranOut"],"properties":{"observedAt":date,"scope":{"type":"object","additionalProperties":false,"required":["workflows"],"description":"The workflows that these numbers cover: those that the caller may inspect.","properties":{"workflows":{"type":"array","maxItems":64,"items":{"type":"string"}}}},"truncated":{"type":"boolean","description":"More than 1000 groups, 1000 entries of office work or 1000 steps of ranOut exist. The answer keeps stopped runs first and then the nearest time limit, the oldest office work, and the steps with the most runs."},"deadlineBefore":{"type":"string","format":"date-time","description":"The time that deadlineSoon used. Pass it to listRuns to open the same runs."},"waitEndsBefore":{"type":"string","format":"date-time","description":"The time that waiting.endingSoon used. Pass it to listRuns to open the same runs."},"groups":{"type":"array","maxItems":1000,"items":{"$ref":"#/components/schemas/RunGroup"}},"officeWork":{"type":"array","maxItems":1000,"items":{"$ref":"#/components/schemas/OfficeWorkCount"}},"runsWithUnconfirmedReminder":{"type":"integer","minimum":0,"description":"Runs, not reminders. listRuns with reminder=unknown returns them."},"ranOut":{"type":"object","additionalProperties":false,"required":["from","to","steps"],"description":"Runs that ran out of time in the period, among the runs still kept: retention erases this record with the run.","properties":{"from":date,"to":{"type":"string","format":"date-time","description":"The period does not include this time."},"steps":{"type":"array","maxItems":1000,"items":{"$ref":"#/components/schemas/RanOutStep"}}}}}});
+    schemas["RanOutStep"] = json!({"type":"object","additionalProperties":false,"description":"Runs, not visits: a run whose wait ran out twice at one step counts once. listRuns with workflow, workflowRevision, ranOutStep, ranOut, ranOutAfter=from and ranOutBefore=to returns them.","required":["workflow","workflowRevision","step","byCaseLimit","byWaitLimit"],"properties":{"workflow":{"type":"string"},"workflowRevision":{"type":"string"},"step":{"type":"string","description":"The step where the runs were then. They can be at another step now."},"byCaseLimit":{"type":"integer","minimum":0,"description":"Runs that reached their deadlineAt before they had ended. Includes a run in attention with the code deadline-reached, whose result is unknown. ranOut=case opens them."},"byWaitLimit":{"type":"integer","minimum":0,"description":"Runs with a wait that reached its own time limit. A wait that ended for the case limit or for a deadline that its service set is not one. ranOut=wait opens them."}}});
     schemas["RunGroup"] = json!({"type":"object","additionalProperties":false,"description":"Current runs with the same workflow, revision, step, state, failure code and doubt. listRuns with current=true and these values returns them. Use failureCode=none when it is null.","required":["workflow","workflowLabel","workflowRevision","step","stepLabel","state","failureCode","uncertain","connection","count","earliestAdmittedAt","latestAdmittedAt","earliestStoppedAt","latestStoppedAt","nearestDeadlineAt","deadlineSoon","waiting"],"properties":{"workflow":{"type":"string"},"workflowLabel":{"type":["string","null"],"description":"From the active package if it has this revision, and otherwise from the newest run of the group's revision."},"workflowRevision":{"type":"string"},"step":{"type":"string"},"stepLabel":{"type":["string","null"]},"state":run_state,"failureCode":{"type":["string","null"]},"uncertain":{"type":"boolean"},"connection":{"type":["string","null"],"description":"The configured name of the connection that the step calls. For a wait it is the connection of the step it observes. Null for a step that calls nothing, and when the stored definition cannot be opened."},"count":{"type":"integer","minimum":1},"earliestAdmittedAt":date,"latestAdmittedAt":date,"earliestStoppedAt":optional_date,"latestStoppedAt":optional_date,"nearestDeadlineAt":{"type":["string","null"],"format":"date-time","description":"Null for runs that have ended."},"deadlineSoon":{"type":"integer","minimum":0,"description":"Runs of the group whose limit is before deadlineBefore, including limits that have passed. Add deadlineBefore to the group's list to open them."},"waiting":{"type":"object","additionalProperties":false,"required":["count","oldestStartedAt","endingSoon"],"properties":{"count":{"type":"integer","minimum":0,"description":"Runs of the group that wait now for an answer. Add waiting=true to the group's list to open them."},"oldestStartedAt":optional_date,"endingSoon":{"type":"integer","minimum":0,"description":"Waits that end before waitEndsBefore. Add waitEndsBefore to the group's list to open them."}}}}});
     schemas["RunHistory"] = json!({"type":"object","additionalProperties":false,"required":["runId","workflow","workflowRevision","complete","entries"],"properties":{"runId":{"type":"string","format":"uuid"},"workflow":{"type":"string"},"workflowRevision":{"type":"string","description":"The revision that the run was admitted with. A run keeps it."},"complete":{"type":"boolean","description":"Whether the history begins with the start of the run."},"entries":{"type":"array","maxItems":100,"items":{"$ref":"#/components/schemas/HistoryEntry"}},"nextCursor":{"type":"string","description":"Present when more entries follow."}}});
     schemas["HistoryEntry"] = json!({"type":"object","additionalProperties":false,"description":"One thing that happened to a run. It never holds an input, an output, a person or text from a service. Accept a kind and a cause that you do not know.","required":["recordedAt","kind","step","stepLabel","visit","attempts","result","cause","reasonCode","operatorReference"],"properties":{"recordedAt":date,"kind":{"type":"string","description":"started, call-sent, call-accepted, call-refused, call-uncertain, call-failed, route-chosen, timer-passed, wait-started, wait-ended, correction-asked, correction-received, operator-action, requester-action, receipt-check, work-opened, work-closed, reminder-sent, reminder-settled, limit-reached, held, hold-lifted, stopped or ended. call-sent stands only for a call that changes something. call-failed can also mean that the call was not made."},"step":{"type":"string"},"stepLabel":{"type":["string","null"]},"visit":{"type":["integer","null"],"minimum":1,"description":"Counts repeated calls, waits and corrections of the same step, from 1."},"attempts":{"type":["integer","null"],"minimum":0,"description":"The attempts of a call, or how often a wait read its service."},"result":{"type":["string","null"],"description":"The next step, the action, the state, or what a check found."},"cause":{"type":["string","null"],"description":"A failure code, or for example answer, time-limit or case-limit when a wait ended."},"reasonCode":{"type":["string","null"],"description":"The reason that the operator or requester gave for an action."},"operatorReference":{"type":["string","null"],"description":"The external reference that came with the reason."}}});

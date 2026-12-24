@@ -40,12 +40,14 @@ selects runs waiting on that Proposal, and `turn` (`party`, `official` or
 `nobody`) selects runs whose Proposal wait last showed that turn. The client
 cannot check those two filters against a returned run, so it trusts the
 runtime for them. The same holds for the operator filters `with_current`,
-`with_waiting`, `with_wait_ends_before` and `with_open_work`. A returned page
+`with_waiting`, `with_wait_ends_before`, `with_open_work` and `with_ran_out`. A returned page
 must match the other requested filters and list distinct runs in strictly
 descending `(admittedAt, runId)` order, the order its cursor continues from.
 With `RunListOrder::Deadline` the order is strictly ascending
 `(deadlineAt, runId)`, and the page holds only runs that have not ended.
-`with_workflow_revision` and `with_step` need `with_workflow`.
+`with_workflow_revision`, `with_step` and `with_ran_out_step` need
+`with_workflow`. `with_ran_out` takes a period of at most 31 days, and
+`with_ran_out_step` is the step where the run was then.
 
 The computed Workflow revision identifies execution semantics, including the typed input,
 graph, declared outcomes, used Operation and Function revisions, and host execution contracts.

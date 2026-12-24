@@ -16133,6 +16133,45 @@
               "environment": null
             },
             {
+              "display": "--ran-out <RAN_OUT>",
+              "description": "Return only runs that ran out of this time in the given period. Requires workflow inspection access",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [
+                "wait",
+                "case"
+              ],
+              "environment": null
+            },
+            {
+              "display": "--ran-out-step <RAN_OUT_STEP>",
+              "description": "Return only runs that were at this step when they ran out of time",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--ran-out-after <RAN_OUT_AFTER>",
+              "description": "Start of the period of --ran-out, as an RFC 3339 timestamp",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--ran-out-before <RAN_OUT_BEFORE>",
+              "description": "End of the period of --ran-out, as an RFC 3339 timestamp, at most 31 days after its start",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
               "display": "--open-work",
               "description": "Return only runs with an open handover. With --office, leave out its stopped runs. Requires workflow inspection access",
               "always_required": false,
@@ -16317,6 +16356,24 @@
               "kind": "requires-all",
               "when": "--step <STEP>",
               "arguments": [
+                "--workflow <WORKFLOW>"
+              ]
+            },
+            {
+              "kind": "requires-all",
+              "when": "--ran-out <RAN_OUT>",
+              "arguments": [
+                "--ran-out-after <RAN_OUT_AFTER>",
+                "--ran-out-before <RAN_OUT_BEFORE>"
+              ]
+            },
+            {
+              "kind": "requires-all",
+              "when": "--ran-out-step <RAN_OUT_STEP>",
+              "arguments": [
+                "--ran-out-after <RAN_OUT_AFTER>",
+                "--ran-out-before <RAN_OUT_BEFORE>",
+                "--ran-out <RAN_OUT>",
                 "--workflow <WORKFLOW>"
               ]
             }
@@ -17415,7 +17472,7 @@
         {
           "name": "counts",
           "invocation": "coordinatorctl counts",
-          "about": "Count current runs by step and reason, open office work, and unconfirmed reminders. Requires workflow inspection access",
+          "about": "Count current runs by step and reason, open office work, unconfirmed reminders, and runs that ran out of time. Requires workflow inspection access",
           "long_about": null,
           "usage": "coordinatorctl counts [OPTIONS]",
           "arguments": [],
@@ -17441,6 +17498,24 @@
             {
               "display": "--wait-ends-before <WAIT_ENDS_BEFORE>",
               "description": "Count waits that end before this RFC 3339 timestamp as ending soon. Two days ahead by default",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--ran-out-after <RAN_OUT_AFTER>",
+              "description": "Start of the period for runs that ran out of time, as an RFC 3339 timestamp. Seven days ago by default",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--ran-out-before <RAN_OUT_BEFORE>",
+              "description": "End of that period, as an RFC 3339 timestamp, at most 31 days after its start. Now by default",
               "always_required": false,
               "repeatable": false,
               "default_values": [],
