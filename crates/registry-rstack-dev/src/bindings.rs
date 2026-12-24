@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::{btree_map::Entry, BTreeMap, BTreeSet},
-    net::{Ipv4Addr, TcpListener},
+    net::TcpListener,
     path::Path,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
@@ -2181,12 +2181,12 @@ struct PreviewTokenState {
 }
 
 pub(super) fn start_preview_coordinator_issuer(
+    listener: TcpListener,
     issuer: &Arc<Issuer>,
     issuer_id: &str,
     audience: String,
     clients: Vec<PreviewCoordinatorClient>,
 ) -> Result<TokenServer> {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     listener.set_nonblocking(true)?;
     let endpoint = format!("http://{}/oauth2/token", listener.local_addr()?);
     let state = Arc::new(PreviewTokenState {
@@ -3176,6 +3176,7 @@ mod tests {
     use registry_platform_crypto::{jws::sign_compact_jws, LocalJwkSigner, PrivateJwk};
     use registry_platform_httputil::{OAuthErrorCode, PrivateKeyJwt, TokenProvider};
     use serde_json::{Map, Value};
+    use std::net::Ipv4Addr;
     use std::{collections::BTreeMap, path::PathBuf};
 
     fn grant(profile: &str, scope: &str) -> Grant {
@@ -3943,6 +3944,7 @@ mod tests {
         let issuer_id = "https://preview.example";
         let client_id = "coordinator-permit-flow";
         let server = start_preview_coordinator_issuer(
+            TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap(),
             &issuer,
             issuer_id,
             audience.to_owned(),

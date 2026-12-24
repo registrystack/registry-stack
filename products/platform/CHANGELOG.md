@@ -11,11 +11,12 @@
   `--deny-warnings` refuses. The JSON reports list the equal contracts under
   `actionContracts`.
 - `rstack dev` keeps the loopback ports of the products and of its token
-  endpoint for a project that has a Coordinator and keeps its data, so that a
-  live run continues after a stop and a start. If a kept port is in use, the
-  start refuses at once and names the port. `--clean` chooses new ports. A
-  project that an earlier version ran gets its kept ports at the next start, so
-  a run that waits from before can still be refused once.
+  endpoints for a project that has a Coordinator and keeps its data, so that a
+  live run continues after a stop and a start. This includes the token endpoint
+  that a Coordinator uses to call functions of the project's own preview. If a
+  kept port is in use, the start refuses at once and names the port. `--clean`
+  chooses new ports. A project that an earlier version ran gets its kept ports
+  at the next start, so a run that waits from before can still be refused once.
 - When a Coordinator refuses the start of `rstack dev` because of live runs, the
   message names up to five of them and says how to continue. The log of a
   product tool that fails now holds the tool's report as well as its error
