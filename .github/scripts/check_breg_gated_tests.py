@@ -91,6 +91,7 @@ from pathlib import Path
 from typing import Any
 
 from ci_changes import SHARDS
+from rust_tests import SourceError as GateError, cfg_holds, feature_closure
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -117,16 +118,11 @@ KNOWN_UNSELECTED: dict[str, str] = {
     ),
 }
 
-# What the Linux target of every CI test build of the crate answers for the
-# predicates that are not features.
-CI_TARGET_FLAGS = {"test": True, "unix": True, "windows": False}
-CI_TARGET_VALUES = {"target_os": "linux", "target_family": "unix"}
 BARE_CARGO_FLAGS = frozenset({"--locked", "--frozen", "--offline", "--quiet", "-q", "--no-fail-fast"})
 BARE_HARNESS_FLAGS = frozenset({"--include-ignored", "--nocapture", "--no-capture", "--show-output"})
 
 CARGO_TEST = re.compile(r"\bcargo test\b")
 NAMES_CRATE = re.compile(rf"(?:-p|--package)[ =]{re.escape(CRATE)}(?![\w-])")
-CFG_TOKEN = re.compile(r'\s*(?:(\w+)|"([^"]*)"|([(),=]))')
 CFG_LINE = re.compile(r"^#(!?)\[cfg\((.*)\)\]$")
 FEATURE = re.compile(r'\bfeature\s*=\s*"([^"]*)"')
 TEST_ATTRIBUTE = re.compile(r"^#\[(?:tokio::)?test\b")
@@ -138,10 +134,6 @@ FOLDED_SCALAR = re.compile(r"^(\s*)(?:- )?run: >[-+]?\s*$")
 PROGRAM_ROOT = re.compile(r"tests/[^/]+/main\.rs")
 PROGRAM_MODULE = re.compile(r'#\[path = "\.\./(\w+)\.rs"\] mod \w+;')
 ITEM = re.compile(r"^(?:pub(?:\([^)]*\))?\s+)?(?:(?:async\s+)?fn\s+(\w+)|mod\s+(\w+))")
-
-
-class GateError(Exception):
-    """The gate met input it refuses to interpret."""
 
 
 @dataclass(frozen=True)
@@ -167,73 +159,6 @@ class GatedTest:
     conditions: tuple[str, ...]
     # Binary target name; None for the library and for an integration target.
     binary: str | None = None
-
-
-def feature_closure(
-    table: Mapping[str, Iterable[str]], requested: Iterable[str], *, default_features: bool
-) -> frozenset[str]:
-    enabled = set(requested)
-    if default_features and "default" in table:
-        enabled.add("default")
-    pending = list(enabled)
-    while pending:
-        for implied in table.get(pending.pop(), ()):
-            if implied in table and implied not in enabled:
-                enabled.add(implied)
-                pending.append(implied)
-    return frozenset(enabled)
-
-
-def cfg_holds(expression: str, features: frozenset[str]) -> bool:
-    """Evaluate a `cfg` predicate for a CI test build with these features."""
-    tokens: list[str] = []
-    position = 0
-    while position < len(expression):
-        match = CFG_TOKEN.match(expression, position)
-        if match is None or match.end() == position:
-            if expression[position:].strip():
-                raise GateError(f"unreadable cfg predicate: {expression}")
-            break
-        position = match.end()
-        tokens.append(f'"{match[2]}"' if match[2] is not None else match[1] or match[3])
-
-    def take(expected: str | None = None) -> str:
-        if not tokens or (expected is not None and tokens[0] != expected):
-            raise GateError(f"unreadable cfg predicate: {expression}")
-        return tokens.pop(0)
-
-    def predicate() -> bool:
-        name = take()
-        if name in ("all", "any", "not"):
-            take("(")
-            values = []
-            while tokens and tokens[0] != ")":
-                values.append(predicate())
-                if tokens and tokens[0] == ",":
-                    take(",")
-            take(")")
-            if name == "not":
-                if len(values) != 1:
-                    raise GateError(f"unreadable cfg predicate: {expression}")
-                return not values[0]
-            return all(values) if name == "all" else any(values)
-        if tokens[:1] == ["="]:
-            take("=")
-            value = take()
-            if not value.startswith('"'):
-                raise GateError(f"unreadable cfg predicate: {expression}")
-            if name == "feature":
-                return value.strip('"') in features
-            if name in CI_TARGET_VALUES:
-                return value.strip('"') == CI_TARGET_VALUES[name]
-        elif name in CI_TARGET_FLAGS:
-            return CI_TARGET_FLAGS[name]
-        raise GateError(f"unsupported cfg predicate `{name}` in: {expression}")
-
-    result = predicate()
-    if tokens:
-        raise GateError(f"unreadable cfg predicate: {expression}")
-    return result
 
 
 def read_invocation(

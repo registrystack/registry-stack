@@ -92,15 +92,24 @@ suite, and release smoke still uses the delivered examples.
 Scheduling, Messaging and Document Store PostgreSQL checkpoints include
 contract validation and its tests. Scheduling also checks schema drift there.
 CI validates the Scheduling and Messaging contracts in their own jobs, beside
-the checkpoints, because listing the cited tests compiles other products. A
+the checkpoints, so a wrong citation fails before the database suites finish. A
 checkpoint still validates them when that job is not selected. CI runs the
 standalone Document Store contracts when their checkpoint is absent, when the
 entry points change and on full sweeps.
 
+Every ignored test needs a run. `.github/scripts/check_test_runs.py` reads the
+tests from the source and the commands from CI, and refuses an ignored test that
+no command runs. Add the command, or add the test to
+`.github/scripts/manual_tests.toml` with the reason. A test that a product
+contract or a documentation page cites as evidence must run in CI, so it cannot
+be on that list. The check reads commands, not results, so keep the guard that
+expects the exact number of passing tests beside a filtered command.
+
 Two jobs share a suite only when each runs tests the other cannot. The
 Coordinator PostgreSQL job runs the database tests of the library and the
 procedure drafts, and the package tests run the rest. A second part of that
-job runs the office journeys against a built Casework and Messaging. The Base
+job runs the office journeys against a built Casework and Messaging, and a
+third runs the register journeys against a built Base Registry Engine. The Base
 Registry Engine PostgreSQL shards leave the server targets to the package tests
 whenever CI selects them. Name every feature that gates an integration test in
 the `required-features` of its target, so jobs without the feature skip it

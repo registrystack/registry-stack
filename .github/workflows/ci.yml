@@ -282,6 +282,15 @@ jobs:
       - name: Check feature-gated Base Registry Engine tests are selected
         run: python3 .github/scripts/check_breg_gated_tests.py
 
+      - name: Test the Rust test reader
+        run: python3 .github/scripts/test_rust_tests.py
+
+      - name: Test the check that ignored and cited tests run
+        run: uv run --no-project --with PyYAML==6.0.2 python .github/scripts/test_check_test_runs.py
+
+      - name: Check that every ignored or cited test has a run
+        run: uv run --no-project --with PyYAML==6.0.2 python .github/scripts/check_test_runs.py
+
       - name: Test the README start path
         run: python3 -I -m unittest discover -s products/platform/scripts -p test_readme_start_path.py
 
@@ -1053,6 +1062,19 @@ jobs:
       - name: Test affected packages
         run: python3 .github/scripts/run_cargo_packages.py test
 
+      # These plan checks read the reports of the bregctl and documentsctl
+      # built above, so the package run leaves them out.
+      - name: Test the rstack dev mandate checks against the built tools
+        if: matrix.name == 'developer-tools' && contains(matrix.packages, 'registry-rstack')
+        env:
+          RSTACK_BREGCTL_BIN: ${{ github.workspace }}/target/debug/bregctl
+          RSTACK_DOCUMENTSCTL_BIN: ${{ github.workspace }}/target/debug/documentsctl
+        run: |
+          set -euo pipefail
+          cargo test --locked -p registry-rstack-dev --lib plan:: -- --ignored \
+            | tee "${RUNNER_TEMP}/rstack-dev-mandate-checks.log"
+          grep -q 'test result: ok\. 14 passed' "${RUNNER_TEMP}/rstack-dev-mandate-checks.log" || { echo "::error::expected the 14 mandate checks of rstack dev to pass"; exit 1; }
+
       - name: Test the synthetic authorization server
         if: matrix.name == 'platform' && contains(matrix.packages, 'registry-platform-testing')
         run: cargo test --locked -p registry-platform-testing --features test-authorization-server --test test_authorization_server
@@ -1476,8 +1498,8 @@ jobs:
   scheduling-contracts:
     name: Scheduling product contracts
     needs: changes
-    # Compiles every cited test target to list its tests, which takes longer
-    # than the PostgreSQL suites, so the two run in parallel.
+    # Reads the cited tests from their source and needs no database, so it
+    # answers before the PostgreSQL suites do.
     if: needs.changes.outputs.scheduling_contracts == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -1614,8 +1636,8 @@ jobs:
   messaging-contracts:
     name: Messaging product contracts and vendor neutrality
     needs: changes
-    # Compiles every cited test target to list its tests, which takes longer
-    # than the PostgreSQL suites, so the two run in parallel.
+    # Reads the cited tests from their source and needs no database, so it
+    # answers before the PostgreSQL suites do.
     if: needs.changes.outputs.messaging_contracts == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -2131,9 +2153,10 @@ jobs:
     strategy:
       fail-fast: false
       # The office journeys build Casework and wait for its real polling
-      # intervals, so they run beside the runtime suite instead of after it.
+      # intervals, and the register journeys build BReg, so each runs beside
+      # the runtime suite instead of after it.
       matrix:
-        part: [runtime, office]
+        part: [runtime, office, register]
     services:
       postgres:
         image: docker.io/library/postgres:17.11@sha256:67f41722b7a8cbdb868a44a4995c846eddfdc2973bccb291ce937dce88ad5675
@@ -2194,6 +2217,15 @@ jobs:
         run: |
           products/coordinator/scripts/test-office-answer.sh
           products/coordinator/scripts/test-office-answer.sh --reminder
+      - name: Change a real BReg register through reviewed decisions and events
+        if: matrix.part == 'register'
+        env:
+          COORDINATOR_TEST_DATABASE_URL: postgresql://coordinator:coordinator_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/coordinator
+          COORDINATOR_CASEWORK_TEST_DATABASE_URL: postgresql://coordinator:coordinator_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/coordinator_casework
+          COORDINATOR_MESSAGING_TEST_DATABASE_URL: postgresql://coordinator:coordinator_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/coordinator_messaging
+        run: |
+          products/coordinator/scripts/test-office-answer.sh --disposition
+          python3 products/coordinator/scripts/test-breg-action.py
 
   session-gateway:
     name: Registry Session gateway filters
@@ -3610,6 +3642,29 @@ jobs:
             -- --ignored --exact \
             | tee "${RUNNER_TEMP}/evidence-wallet-device-run.log"
           grep -q 'test result: ok\. 1 passed' "${RUNNER_TEMP}/evidence-wallet-device-run.log" || { echo "::error::expected exactly one passing test for a_simulated_wallet_completes_the_device_run_harness"; exit 1; }
+          cargo test --locked -p registry-evidence-oid4vp --test evidence_journey \
+            wrong_resident_session_reference_is_refused_without_disclosure_or_canary_leak \
+            -- --ignored --exact \
+            | tee "${RUNNER_TEMP}/evidence-wallet-wrong-resident.log"
+          grep -q 'test result: ok\. 1 passed' "${RUNNER_TEMP}/evidence-wallet-wrong-resident.log" || { echo "::error::expected exactly one passing test for wrong_resident_session_reference_is_refused_without_disclosure_or_canary_leak"; exit 1; }
+
+      # The security and acceptance contracts cite these: tokens from the
+      # pinned stock issuer, checked by the real runtime and offer boundary.
+      - name: Test Evidence against the pinned stock issuer
+        shell: bash
+        env:
+          EVIDENCE_BIN: ${{ github.workspace }}/target/debug/evidence
+        run: |
+          set -euo pipefail
+          cargo test --locked -p registry-evidence-client --test against_a_real_deployment \
+            -- --ignored --test-threads=1 \
+            | tee "${RUNNER_TEMP}/evidence-stock-issuer.log"
+          grep -q 'test result: ok\. 3 passed' "${RUNNER_TEMP}/evidence-stock-issuer.log" || { echo "::error::expected the three stock issuer tests of against_a_real_deployment to pass"; exit 1; }
+          cargo test --locked -p registry-evidence-oid4vci --test offer_authorization \
+            stock_issuer_service_token_authorizes_the_offer_boundary \
+            -- --ignored --exact \
+            | tee "${RUNNER_TEMP}/evidence-stock-issuer-offer.log"
+          grep -q 'test result: ok\. 1 passed' "${RUNNER_TEMP}/evidence-stock-issuer-offer.log" || { echo "::error::expected exactly one passing test for stock_issuer_service_token_authorizes_the_offer_boundary"; exit 1; }
 
       - name: Execute the Evidence tutorials on rstack dev
         shell: bash

@@ -868,7 +868,7 @@ class CiChangesTest(unittest.TestCase):
         # Deployment, the reference host and the chart cluster await the
         # shared binaries before exercising them.
         self.assertLessEqual(slots, 60)
-        self.assertEqual(44, slots)
+        self.assertEqual(45, slots)
 
     def test_deferred_ci_work_keeps_its_selector_and_explicit_status_guard(
         self,
@@ -1104,6 +1104,15 @@ class CiChangesTest(unittest.TestCase):
                     self.assertTrue(out["standalone_contracts"])
                     self.assertTrue(out[f"{product}_contracts"])
                     self.assertTrue(out[f"{product}_postgres"])
+
+    def test_a_changed_test_reader_runs_the_contract_checks_that_use_it(self) -> None:
+        for script in ("cited_tests.py", "rust_tests.py"):
+            with self.subTest(script=script):
+                out = classify(self.workspace, (f".github/scripts/{script}",))
+                self.assertTrue(out["standalone_contracts"])
+                for product in ("scheduling", "messaging", "documents"):
+                    self.assertTrue(out[f"{product}_contracts"])
+                    self.assertFalse(out[f"{product}_postgres"])
 
     def test_event_tiers_reach_the_workflow(self) -> None:
         workflow = yaml.safe_load(Path(".github/workflows/ci.yml").read_text())
@@ -2495,7 +2504,7 @@ class CiChangesTest(unittest.TestCase):
     def test_coordinator_postgres_proof_has_its_own_database_job(self) -> None:
         job = self.workflow_jobs["coordinator-postgres"]
         proof = next(step for step in job["steps"] if step.get("run") == "products/coordinator/scripts/test-postgres.sh")
-        self.assertEqual(["runtime", "office"], job["strategy"]["matrix"]["part"])
+        self.assertEqual(["runtime", "office", "register"], job["strategy"]["matrix"]["part"])
         self.assertEqual("matrix.part == 'runtime'", proof["if"])
         # A Coordinator change pays only for its own suite, never Messaging's.
         self.assertNotIn("coordinator", self.workflow_jobs["messaging-postgres"]["if"])
@@ -2525,8 +2534,7 @@ class CiChangesTest(unittest.TestCase):
     def test_coordinator_office_journeys_run_every_ignored_casework_test(self) -> None:
         job = self.workflow_jobs["coordinator-postgres"]
         path = "products/coordinator/scripts/test-office-answer.sh"
-        [office] = [step for step in job["steps"] if path in step.get("run", "")]
-        self.assertEqual("matrix.part == 'office'", office["if"])
+        [office] = [step for step in job["steps"] if step.get("if") == "matrix.part == 'office'"]
         self.assertEqual([path, f"{path} --reminder"], office["run"].splitlines())
         names = [name for name in office["env"] if name.endswith("_DATABASE_URL")]
         self.assertEqual(3, len({office["env"][name] for name in names}))
@@ -2539,6 +2547,29 @@ class CiChangesTest(unittest.TestCase):
             source = Path(f"crates/registry-coordinator/tests/{target}.rs").read_text()
             self.assertEqual(source.count("#[tokio::test"), source.count("#[ignore"), target)
             self.assertRegex(script, rf"--test {target} -- --ignored")
+
+    def test_coordinator_register_journeys_run_against_a_real_register(self) -> None:
+        job = self.workflow_jobs["coordinator-postgres"]
+        [register] = [step for step in job["steps"] if "test-breg-action.py" in step.get("run", "")]
+        self.assertEqual("matrix.part == 'register'", register["if"])
+        self.assertEqual(
+            [
+                "products/coordinator/scripts/test-office-answer.sh --disposition",
+                "python3 products/coordinator/scripts/test-breg-action.py",
+            ],
+            register["run"].splitlines(),
+        )
+        names = [name for name in register["env"] if name.endswith("_DATABASE_URL")]
+        self.assertEqual(3, len({register["env"][name] for name in names}))
+
+    def test_every_ignored_or_cited_test_has_a_run(self) -> None:
+        # Any crate, contract or page can add an ignored test or a citation, so
+        # the check runs on every event.
+        commands = [step.get("run") for step in self.workflow_jobs["repository-checks"]["steps"]]
+        runner = "uv run --no-project --with PyYAML==6.0.2 python .github/scripts/"
+        self.assertIn(f"{runner}check_test_runs.py", commands)
+        self.assertIn(f"{runner}test_check_test_runs.py", commands)
+        self.assertIn("python3 .github/scripts/test_rust_tests.py", commands)
 
     def test_registry_session_and_its_dependencies_select_the_gateway_filter_job(
         self,

@@ -17,7 +17,7 @@ python3 products/scheduling/scripts/generate_openapi.py --check
 python3 products/scheduling/scripts/check_dependency_direction.py
 python3 products/scheduling/scripts/check_database_test_isolation.py
 python3 -m unittest discover -s products/scheduling/scripts -p 'test_*.py'
-# CI compiles the cited test targets in the scheduling-contracts job beside this one.
+# CI checks the cited tests in the scheduling-contracts job beside this one.
 # Local runs, and CI runs without that job, validate them here.
 if [ "${CONTRACTS_CHECKED_SEPARATELY:-false}" != true ]; then
   python3 products/scheduling/scripts/validate_contracts.py
