@@ -3044,7 +3044,12 @@ class CiChangesTest(unittest.TestCase):
         expected = test_variables(pull_request, "Enforce platform line coverage")
         self.assertTrue(expected)
         self.assertLessEqual(provision_test_variables(), set(expected))
-        self.assertEqual(test_variables(nightly, "Run shard with coverage"), expected)
+        # Only the nightly shard also holds registry-session, whose store tests
+        # use the same server in schemas of their own.
+        self.assertEqual(
+            test_variables(nightly, "Run shard with coverage"),
+            {**expected, "SESSION_TEST_DATABASE_URL": expected["DISPATCH_TEST_DATABASE_URL"]},
+        )
 
         # The provisioning servers' steps match key for key. In the nightly
         # sweep only the platform shard, built with --all-features, runs them.
