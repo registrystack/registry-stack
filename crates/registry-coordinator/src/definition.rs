@@ -649,6 +649,10 @@ pub struct ResolvedOperation {
     /// Present only on `casework.submit-review-request/v1`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub own_work: bool,
+    /// The run keeps only the declared fields of the reply. Present only on
+    /// calls to an outside service, and in the revision only when it is written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep: Option<crate::kept::Keep>,
     /// Exact reviewed Evidence question, without personal bindings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evidence: Option<crate::evidence::Question>,
@@ -1530,6 +1534,7 @@ impl Definition {
                 operation.action.clone(),
             )
             .and_then(|contract| contract.with_response(operation.response.as_ref()))
+            .map(|contract| contract.with_keep(operation.keep, operation.response.as_ref()))
             {
                 Ok(contract) => {
                     // Only the native contract can tell us whether the Action
@@ -3398,6 +3403,9 @@ fn seal_revisions(workflow: &mut Workflow, sources: &BTreeMap<String, String>) -
         if operation.own_work {
             identity["ownWork"] = serde_json::json!(true);
         }
+        if let Some(keep) = operation.keep {
+            identity["keep"] = serde_json::json!(keep);
+        }
         if let Some(question) = &operation.evidence {
             identity["evidence"] = serde_json::json!(question);
         }
@@ -3909,6 +3917,25 @@ fn workflow_findings(flow: &Workflow, functions: Option<&Transforms>) -> Vec<Coo
                 "Remove ownWork, or use casework.submit-review-request/v1.",
             ));
         }
+        if operation.keep.is_some() {
+            let declared = operation.response.as_ref().unwrap_or(&operation.output);
+            let refusal = if operation.uses.hears_an_outside_reply() {
+                crate::kept::undeclared(declared).map(|(place, reason)| {
+                    let place = if place.is_empty() { "/" } else { place.as_str() };
+                    format!("keep needs to know each field that stays. In responseSchema at {place}, {reason}.")
+                })
+            } else {
+                Some("Only external.get/v1, external.command/v1 and service.invoke-function/v1 accept keep.".to_owned())
+            };
+            if let Some(refusal) = refusal {
+                findings.push(authored(
+                    "definition.abi",
+                    &format!("/operations/{alias}/keep"),
+                    &refusal,
+                    "Describe each field that the run needs in responseSchema, or remove keep.",
+                ));
+            }
+        }
         let names_function = operation
             .service_function
             .as_deref()
@@ -3924,6 +3951,23 @@ fn workflow_findings(flow: &Workflow, functions: Option<&Transforms>) -> Vec<Coo
                 "Recompile the canonical project with its checked service function name.",
             ));
         }
+    }
+    // A command keeps only what its Transform makes of the reply.
+    let kept_reads = flow
+        .steps
+        .values()
+        .filter(|step| {
+            matches!(step, Step::Call { call, .. } if call.operation == Operation::ExternalGet
+                && flow.operations.get(&call.alias).is_some_and(|operation| operation.keep.is_some()))
+        })
+        .count();
+    if kept_reads > crate::kept::MAXIMUM_KEPT_READS {
+        findings.push(authored(
+            "definition.kept-reads",
+            "steps",
+            &format!("{kept_reads} steps read with keep. A run keeps the replies of at most {} such steps.", crate::kept::MAXIMUM_KEPT_READS),
+            "Read with fewer steps, or move some of them to a follow-up workflow.",
+        ));
     }
     for (name, step) in &flow.steps {
         if let Step::Call { call, .. } = step {

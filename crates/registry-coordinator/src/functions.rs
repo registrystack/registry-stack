@@ -424,33 +424,60 @@ fn syntax_refusal(base: &RhaiProfile, source: &str) -> String {
 /// Bound structured values before conversion and after execution as well as
 /// the engine's individual container limits. Errors never render the value.
 pub(crate) fn check_value(value: &Value) -> Result<()> {
-    fn walk(value: &Value, depth: usize, nodes: &mut usize) -> bool {
+    measure(value).map_err(|limit| {
+        failure(match limit {
+            ValueLimit::Parts | ValueLimit::Bytes => "transform.value-limit",
+            ValueLimit::Number => "transform.json",
+        })
+    })
+}
+
+/// Which limit of the bounded JSON contract a value breaks.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ValueLimit {
+    /// Its entries, members, values or levels.
+    Parts,
+    /// The bytes of one text, or of the whole value.
+    Bytes,
+    /// A number that no other reader would read the same way.
+    Number,
+}
+
+pub(crate) fn measure(value: &Value) -> std::result::Result<(), ValueLimit> {
+    fn text(text: &str) -> std::result::Result<(), ValueLimit> {
+        if text.len() > MAXIMUM_VALUE_STRING_BYTES {
+            return Err(ValueLimit::Bytes);
+        }
+        Ok(())
+    }
+    fn walk(value: &Value, depth: usize, nodes: &mut usize) -> std::result::Result<(), ValueLimit> {
         *nodes += 1;
         if depth > MAXIMUM_VALUE_DEPTH || *nodes > MAXIMUM_VALUE_NODES {
-            return false;
+            return Err(ValueLimit::Parts);
         }
         match value {
-            Value::Array(items) => {
-                items.len() <= MAXIMUM_VALUE_ARRAY_ITEMS
-                    && items.iter().all(|v| walk(v, depth + 1, nodes))
+            Value::Array(items) if items.len() > MAXIMUM_VALUE_ARRAY_ITEMS => {
+                Err(ValueLimit::Parts)
             }
-            Value::Object(items) => {
-                items.len() <= MAXIMUM_VALUE_OBJECT_MEMBERS
-                    && items.iter().all(|(k, v)| {
-                        k.len() <= MAXIMUM_VALUE_STRING_BYTES && walk(v, depth + 1, nodes)
-                    })
+            Value::Array(items) => items
+                .iter()
+                .try_for_each(|item| walk(item, depth + 1, nodes)),
+            Value::Object(items) if items.len() > MAXIMUM_VALUE_OBJECT_MEMBERS => {
+                Err(ValueLimit::Parts)
             }
-            Value::String(text) => text.len() <= MAXIMUM_VALUE_STRING_BYTES,
-            _ => true,
+            Value::Object(items) => items.iter().try_for_each(|(name, item)| {
+                text(name)?;
+                walk(item, depth + 1, nodes)
+            }),
+            Value::String(content) => text(content),
+            _ => Ok(()),
         }
     }
-    if !walk(value, 0, &mut 0) {
-        return Err(failure("transform.value-limit"));
-    }
+    walk(value, 0, &mut 0)?;
     let bytes = registry_platform_canonical_json::canonicalize_json(value)
-        .map_err(|_| failure("transform.json"))?;
+        .map_err(|_| ValueLimit::Number)?;
     if bytes.len() > MAXIMUM_VALUE_BYTES {
-        return Err(failure("transform.value-limit"));
+        return Err(ValueLimit::Bytes);
     }
     Ok(())
 }

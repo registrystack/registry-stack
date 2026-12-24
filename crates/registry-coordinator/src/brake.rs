@@ -97,6 +97,8 @@ const UNUSABLE: &[&str] = &[
     "external-interpretation-failed",
     "external-invalid-response",
     "external-redirect",
+    "external-response-too-complex",
+    "external-response-too-large",
     "external-uncertain",
     "function-answer-encoded",
     "invalid-response",

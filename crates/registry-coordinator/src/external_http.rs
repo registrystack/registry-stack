@@ -32,7 +32,10 @@ use registry_platform_config::SecretReference;
 const DEFAULT_ATTEMPT_TIMEOUT_MILLISECONDS: u64 = 10_000;
 const MAXIMUM_ATTEMPT_TIMEOUT_MILLISECONDS: u64 = 120_000;
 const DEFAULT_RESPONSE_BYTES: u64 = 65_536;
-const MAXIMUM_RESPONSE_BYTES: u64 = 65_536;
+const MAXIMUM_RESPONSE_BYTES: u64 = 1_048_576;
+/// What a receipt may have, and a reply to a schema that refers to itself.
+/// Neither follows the setting.
+const SMALL_RESPONSE_BYTES: u64 = 65_536;
 
 /// What an attempt has beside its call: five seconds to look up the destination
 /// and sign in, and one second to mark the command as sent.
@@ -301,6 +304,10 @@ impl ExternalHttpConfig {
         }
         if crate::definition::compile_schema(&self.response_schema.0).is_err() {
             refuse("responseSchema", "Declare a local JSON Schema for {status, body}; external references and schema resource identifiers are unsupported.");
+        } else if self.maximum_response_bytes.get() > SMALL_RESPONSE_BYTES
+            && crate::kept::comes_back(&self.response_schema.0).is_some()
+        {
+            refuse("responseSchema", "Remove the $ref that leads back to itself, or set maximumResponseBytes to 65536 or less. The check of such a schema has no time limit, so it takes no larger response.");
         }
         if let Some(authorization) = &self.authorization {
             let field = if prefix.is_empty() {
@@ -320,7 +327,7 @@ impl ExternalHttpConfig {
 pub struct ExternalHttpConnection {
     config: ExternalHttpConfig,
     base: ServiceBaseUrl,
-    response_schema: JSONSchema,
+    response_schema: Arc<JSONSchema>,
     tokens: Option<Arc<dyn TokenProvider>>,
     is_service_function: bool,
 }
@@ -339,9 +346,24 @@ pub(crate) struct GetRequest {
 #[derive(Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub(crate) struct ExternalResponse {
-    status: u16,
+    pub(crate) status: u16,
     /// The parsed JSON response body, or null for an empty body.
-    body: Value,
+    pub(crate) body: Value,
+}
+
+impl ExternalResponse {
+    /// The value that a step reads. The body moves, because a second copy of a
+    /// large one would not be counted.
+    pub(crate) fn into_value(self) -> Value {
+        Value::Object(
+            [
+                ("status".to_owned(), self.status.into()),
+                ("body".to_owned(), self.body),
+            ]
+            .into_iter()
+            .collect(),
+        )
+    }
 }
 
 impl ExternalHttpConnection {
@@ -367,7 +389,9 @@ impl ExternalHttpConnection {
                     "invalid service base URL",
                 )
             })?,
-            response_schema: crate::definition::compile_schema(&config.response_schema.0)?,
+            response_schema: Arc::new(crate::definition::compile_schema(
+                &config.response_schema.0,
+            )?),
             tokens,
             is_service_function: false,
         })
@@ -395,6 +419,16 @@ impl ExternalHttpConnection {
     /// `Retry-After` names; on the final attempt the workflow receives it as
     /// it receives every other status.
     pub async fn get(&self, input: &Value, final_attempt: bool) -> CallOutcome {
+        self.get_kept(input, final_attempt, None).await
+    }
+
+    /// [`Self::get`] that keeps only what `declared` names.
+    pub(crate) async fn get_kept(
+        &self,
+        input: &Value,
+        final_attempt: bool,
+        declared: Option<&Arc<Value>>,
+    ) -> CallOutcome {
         let request: GetRequest = match serde_json::from_value(input.clone()) {
             Ok(request) => request,
             Err(_) => return refused("external-invalid-command"),
@@ -425,9 +459,15 @@ impl ExternalHttpConnection {
             url.query_pairs_mut().extend_pairs(&request.query);
         }
         let timeout = Duration::from_millis(self.config.attempt_timeout_milliseconds.get());
-        match tokio::time::timeout(timeout, self.fetch(url, timeout, final_attempt)).await {
-            Ok(outcome) => outcome,
-            Err(_) => unavailable(),
+        let answer = tokio::time::timeout(timeout, self.fetch(url, timeout, final_attempt))
+            .await
+            .unwrap_or_else(|_| Err(unavailable()));
+        match answer {
+            Ok((status, bytes)) => self
+                .reply(status, bytes, declared)
+                .await
+                .map_or_else(refused, CallOutcome::Success),
+            Err(outcome) => outcome,
         }
     }
 
@@ -458,6 +498,7 @@ impl ExternalHttpConnection {
                 request_id,
                 final_attempt,
                 None,
+                None,
             )
             .await
         {
@@ -480,6 +521,7 @@ impl ExternalHttpConnection {
                 request_id,
                 final_attempt,
                 Some(attempt),
+                None,
             )
             .await
         {
@@ -490,7 +532,8 @@ impl ExternalHttpConnection {
 
     /// Look up and check the destination, then sign in. The call that comes
     /// back goes to the addresses that were checked here, and has its whole
-    /// time from the moment it is sent.
+    /// time from the moment it is sent. The time that the answer takes to parse
+    /// comes after it, within the attempt.
     pub(crate) async fn ready_command<'a>(
         &'a self,
         operation: Operation,
@@ -498,6 +541,7 @@ impl ExternalHttpConnection {
         request_id: &str,
         final_attempt: bool,
         attempt: Option<&'a FunctionAttempt<'a>>,
+        declared: Option<&'a Arc<Value>>,
     ) -> std::result::Result<ReadyCall<'a>, CallOutcome> {
         let Some(path) = &self.config.command_path else {
             return Err(refused("operation-unbound"));
@@ -541,9 +585,17 @@ impl ExternalHttpConnection {
                     None => return unavailable(),
                 };
             }
-            tokio::time::timeout_at(deadline, self.send_command(request, final_attempt))
-                .await
-                .unwrap_or_else(|_| uncertain("attempt-timeout"))
+            let answer =
+                tokio::time::timeout_at(deadline, self.send_command(request, final_attempt))
+                    .await
+                    .unwrap_or_else(|_| Err(uncertain("attempt-timeout")));
+            match answer {
+                Ok((status, bytes)) => self
+                    .reply(status, bytes, declared)
+                    .await
+                    .map_or_else(uncertain, CallOutcome::Success),
+                Err(outcome) => outcome,
+            }
         })
         .signed_in_as(caller))
     }
@@ -552,13 +604,13 @@ impl ExternalHttpConnection {
         &self,
         request: reqwest::RequestBuilder,
         final_attempt: bool,
-    ) -> CallOutcome {
+    ) -> std::result::Result<Answer, CallOutcome> {
         let response = match request.send().await {
             Ok(response) => response,
             // A refused or failed connection carried no request.
-            Err(error) if error.is_connect() => return unavailable(),
-            Err(error) if error.is_timeout() => return uncertain("attempt-timeout"),
-            Err(_) => return uncertain("transport-uncertain"),
+            Err(error) if error.is_connect() => return Err(unavailable()),
+            Err(error) if error.is_timeout() => return Err(uncertain("attempt-timeout")),
+            Err(_) => return Err(uncertain("transport-uncertain")),
         };
         let headers = response.headers();
         let outcome_unknown = self.is_service_function
@@ -569,23 +621,23 @@ impl ExternalHttpConnection {
                 .any(|value| value.trim_ascii().eq_ignore_ascii_case(b"unknown"));
         let status = response.status();
         if outcome_unknown {
-            return retry_or_report_uncertain(status, headers, final_attempt);
+            return Err(retry_or_report_uncertain(status, headers, final_attempt));
         }
         match command_status(status) {
             CommandStatus::Interpreted => {}
             // A redirect is never followed. It may answer an accepted command.
-            CommandStatus::Redirect => return uncertain("external-redirect"),
+            CommandStatus::Redirect => return Err(uncertain("external-redirect")),
             CommandStatus::RateLimited => {
-                return CallOutcome::Retryable {
+                return Err(CallOutcome::Retryable {
                     code: "external-rate-limited".into(),
                     retry_after: command_retry_after(headers),
-                }
+                })
             }
             CommandStatus::Unavailable => {
-                return retry_or_report_uncertain(status, headers, final_attempt);
+                return Err(retry_or_report_uncertain(status, headers, final_attempt));
             }
-            CommandStatus::Gateway => return uncertain("transport-uncertain"),
-            CommandStatus::ServerFailure => return uncertain("external-uncertain"),
+            CommandStatus::Gateway => return Err(uncertain("transport-uncertain")),
+            CommandStatus::ServerFailure => return Err(uncertain("external-uncertain")),
         }
         if self.is_service_function
             && headers
@@ -595,34 +647,28 @@ impl ExternalHttpConnection {
                 .map(<[u8]>::trim_ascii)
                 .any(|coding| !coding.is_empty() && !coding.eq_ignore_ascii_case(b"identity"))
         {
-            return uncertain("function-answer-encoded");
+            return Err(uncertain("function-answer-encoded"));
         }
-        let bytes = match read_bounded(response, self.config.maximum_response_bytes.get()).await {
-            Ok(bytes) => bytes,
-            Err(BoundedReadError::Transport(_)) => return uncertain("transport-uncertain"),
-            Err(_) => return uncertain("external-invalid-response"),
-        };
-        match self.reply(status, &bytes) {
-            Some(reply) => CallOutcome::Success(reply),
-            None => uncertain("external-invalid-response"),
+        match read_bounded(response, self.config.maximum_response_bytes.get()).await {
+            Ok(bytes) => Ok((status, bytes)),
+            Err(BoundedReadError::Transport(_)) => Err(uncertain("transport-uncertain")),
+            Err(_) => Err(uncertain(crate::kept::TOO_LARGE)),
         }
     }
 
-    async fn fetch(&self, url: Url, timeout: Duration, final_attempt: bool) -> CallOutcome {
-        let request = match self
+    async fn fetch(
+        &self,
+        url: Url,
+        timeout: Duration,
+        final_attempt: bool,
+    ) -> std::result::Result<Answer, CallOutcome> {
+        let (request, _) = self
             .request(url, reqwest::Method::GET, timeout, timeout)
-            .await
-        {
-            Ok((request, _)) => request,
-            Err(outcome) => return outcome,
-        };
-        let response = match request.send().await {
-            Ok(response) => response,
-            Err(_) => return unavailable(),
-        };
+            .await?;
+        let response = request.send().await.map_err(|_| unavailable())?;
         let status = response.status();
         if status.is_redirection() {
-            return refused("external-redirect");
+            return Err(refused("external-redirect"));
         }
         if !final_attempt {
             // A gateway's error page is rarely JSON, so a retried status is
@@ -633,17 +679,13 @@ impl ExternalHttpConnection {
                 _ => None,
             };
             if let Some(code) = code {
-                return busy(code, response.headers());
+                return Err(busy(code, response.headers()));
             }
         }
-        let bytes = match read_bounded(response, self.config.maximum_response_bytes.get()).await {
-            Ok(bytes) => bytes,
-            Err(BoundedReadError::Transport(_)) => return unavailable(),
-            Err(_) => return refused("external-invalid-response"),
-        };
-        match self.reply(status, &bytes) {
-            Some(reply) => CallOutcome::Success(reply),
-            None => refused("external-invalid-response"),
+        match read_bounded(response, self.config.maximum_response_bytes.get()).await {
+            Ok(bytes) => Ok((status, bytes)),
+            Err(BoundedReadError::Transport(_)) => Err(unavailable()),
+            Err(_) => Err(refused(crate::kept::TOO_LARGE)),
         }
     }
 
@@ -694,7 +736,14 @@ impl ExternalHttpConnection {
             if response.headers().contains_key("registry-function-outcome") {
                 return refused("external-receipt-refused");
             }
-            match read_bounded(response, self.config.maximum_response_bytes.get()).await {
+            // A receipt goes to a person in one request, without a permit, a
+            // schema or a cut. So it stays small.
+            let limit = self
+                .config
+                .maximum_response_bytes
+                .get()
+                .min(SMALL_RESPONSE_BYTES);
+            match read_bounded(response, limit).await {
                 Ok(bytes) => parse_json_strict(&bytes).map_or_else(
                     |_| refused("external-invalid-response"),
                     CallOutcome::Success,
@@ -762,21 +811,21 @@ impl ExternalHttpConnection {
     }
 
     /// The typed `{status, body}` reply, when the body is strict JSON (or
-    /// empty) and the operator's response schema accepts it.
-    fn reply(&self, status: reqwest::StatusCode, bytes: &[u8]) -> Option<Value> {
-        let body = if bytes.is_empty() {
-            Value::Null
-        } else {
-            parse_json_strict(bytes).ok()?
-        };
-        let reply = serde_json::to_value(ExternalResponse {
-            status: status.as_u16(),
-            body,
-        })
-        .ok()?;
-        self.response_schema.is_valid(&reply).then_some(reply)
+    /// empty) and the operator's response schema accepts it. With `declared`
+    /// only the fields that it names are left.
+    async fn reply(
+        &self,
+        status: reqwest::StatusCode,
+        bytes: Vec<u8>,
+        declared: Option<&Arc<Value>>,
+    ) -> std::result::Result<Value, &'static str> {
+        let whole = Arc::clone(&self.response_schema);
+        crate::kept::reply(status.as_u16(), bytes, whole, declared.cloned()).await
     }
 }
+
+/// The status and the bytes of a reply that is not parsed yet.
+type Answer = (reqwest::StatusCode, Vec<u8>);
 
 /// What a command attempt does with the provider's HTTP status before any
 /// body is read. Only [`CommandStatus::Interpreted`] reaches the
@@ -853,6 +902,10 @@ pub fn interpret_command(
             Some(400..=499)
         );
     let inputs = serde_json::json!({"command":command,"response":response});
+    // The Transform gets both as one value, so they share its limits.
+    if let Err(code) = crate::kept::fits(&inputs) {
+        return uncertain(code);
+    }
     let Ok(mut value) = definition.evaluate_function(interpret, &inputs, synthetic) else {
         return uncertain(FAILED);
     };
@@ -964,6 +1017,67 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    /// 300 KB, of which only `total` is declared.
+    #[tokio::test]
+    async fn a_read_a_command_and_a_function_keep_only_what_is_declared() {
+        use registry_platform_httputil::client::StaticToken;
+        use wiremock::{matchers::any, Mock, MockServer, ResponseTemplate};
+
+        let rows = vec![json!({"person": "undeclared", "note": "x".repeat(270)}); 1_000];
+        let server = MockServer::start().await;
+        Mock::given(any())
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(json!({"total": 1_000, "rows": rows})),
+            )
+            .expect(4)
+            .mount(&server)
+            .await;
+        let limits = json!({"baseUrl": server.uri(), "maximumResponseBytes": 1_048_576,
+            "responseSchema": {"type": "object"}});
+        let mut plain = limits.clone();
+        plain["paths"] = json!(["report"]);
+        plain["commandPath"] = json!("report");
+        let plain =
+            ExternalHttpConnection::new(&serde_json::from_value(plain).unwrap(), None).unwrap();
+        let mut function = limits;
+        function["function"] = json!("report");
+        function["hostKeyRef"] = json!("secret:env/HOST_KEY");
+        let function = ExternalHttpConnection::service_function(
+            &serde_json::from_value(function).unwrap(),
+            Arc::new(StaticToken::new("synthetic-host-key").unwrap()),
+        )
+        .unwrap();
+        let declared = Arc::new(json!({"type": "object", "properties": {
+            "status": {"type": "integer"},
+            "body": {"type": "object", "properties": {"total": {"type": "integer"}}}
+        }}));
+        let command = async |connection: &ExternalHttpConnection, operation, declared| {
+            let ready = connection
+                .ready_command(operation, &json!({}), "key", false, None, declared)
+                .await;
+            match ready {
+                Ok(call) => call.go().await,
+                Err(outcome) => outcome,
+            }
+        };
+        let read = json!({"path": "report"});
+        for outcome in [
+            plain.get_kept(&read, false, Some(&declared)).await,
+            command(&plain, Operation::ExternalCommand, Some(&declared)).await,
+            command(&function, Operation::InvokeServiceFunction, Some(&declared)).await,
+        ] {
+            let CallOutcome::Success(reply) = outcome else {
+                panic!("the declared part fits");
+            };
+            assert_eq!(reply, json!({"status": 200, "body": {"total": 1_000}}));
+        }
+        // Without the word nothing is cut, and 1,000 rows do not fit.
+        assert!(
+            matches!(plain.get(&read, false).await, CallOutcome::Refused { code }
+                if code == crate::kept::TOO_COMPLEX)
+        );
+    }
 
     /// The members that are left of a connection in its identity.
     fn members(value: &impl Serialize) -> Vec<String> {

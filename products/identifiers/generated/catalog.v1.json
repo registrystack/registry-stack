@@ -7752,7 +7752,7 @@
       "description": "Registry Coordinator deterministic fixture authoring JSON Schema.",
       "source": {
         "path": "crates/registry-coordinator/src/scenarios.rs",
-        "sha256": "c3b3717caf51100ef1a4d44e615c5c3047539e3aa6446c1d413d4505794e4e2c"
+        "sha256": "cb9ee113a3f86d1f6e9bebef563a658117e86122d64801cf657909169aa67f52"
       },
       "artifact": {
         "path": "products/coordinator/generated/fixture/fixture.schema.json",
@@ -7788,11 +7788,11 @@
       "description": "Registry Coordinator portable project authoring JSON Schema.",
       "source": {
         "path": "crates/registry-coordinator/src/authoring.rs",
-        "sha256": "ab60199a33825c9e8c873ec58e403adf09c5e7cb8bc37d2ed04fcf09dfc3ce63"
+        "sha256": "ec859a8281e090dbea04a387a22cf413d80e5e812fa9dfba14c205bfcb2023f0"
       },
       "artifact": {
         "path": "products/coordinator/generated/project/project.schema.json",
-        "sha256": "2c257be9264d59d056aec8d50e9f9c585053a1a1aeb3880ac04fb553923bd521",
+        "sha256": "0640080fa8f7a7e4a01c9b3d2b4a2a9b87b0af64bda585a5befc617074c9656b",
         "mediaType": "application/schema+json"
       }
     },
@@ -7810,7 +7810,7 @@
       },
       "artifact": {
         "path": "products/coordinator/generated/runtime/runtime.schema.json",
-        "sha256": "089a6224484a9ecbc3ac65ccff4b62e38d81ce45a4b4975ef0d20407d7ffe45a",
+        "sha256": "765871c32f3417412b867ed8c19c692068e55914b374c899a1ba75c5d12fcdcc",
         "mediaType": "application/schema+json"
       }
     },

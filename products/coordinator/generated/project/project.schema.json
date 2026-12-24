@@ -477,6 +477,10 @@
           "$ref": "#/$defs/LocalId",
           "description": "The typed pure Transform that interprets an external command's provider\nresponse into an accepted result, a declared refusal or an uncertain\noutcome. Required on, and accepted only on, `external.command/v1` and\n`service.invoke-function/v1`."
         },
+        "keep": {
+          "$ref": "#/$defs/Keep",
+          "description": "`declared` keeps only the fields of a reply that `responseSchema` names,\nand drops the rest before a Transform or the case sees it. The whole\nreply may then have more than the bounded value limits allow. Every part\nof the schema has to name its fields."
+        },
         "label": {
           "$ref": "#/$defs/DisplayText",
           "description": "An optional human label; it changes neither stable identity nor behavior revision."
@@ -1464,6 +1468,16 @@
       "maxLength": 256,
       "pattern": "^/([^~]|~[01])*$",
       "type": "string"
+    },
+    "Keep": {
+      "description": "How much of a reply an operation keeps, when its author says so.",
+      "oneOf": [
+        {
+          "const": "declared",
+          "description": "Only the fields that `responseSchema` names.",
+          "type": "string"
+        }
+      ]
     },
     "Kind": {
       "enum": [

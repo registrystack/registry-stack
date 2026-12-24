@@ -479,7 +479,7 @@
             "maximumResponseBytes": {
               "default": 65536,
               "format": "uint64",
-              "maximum": 65536,
+              "maximum": 1048576,
               "minimum": 1,
               "type": "integer"
             },
@@ -562,7 +562,7 @@
             "maximumResponseBytes": {
               "default": 65536,
               "format": "uint64",
-              "maximum": 65536,
+              "maximum": 1048576,
               "minimum": 1,
               "type": "integer"
             },
