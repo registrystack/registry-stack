@@ -15,6 +15,7 @@ Upgrade one release at a time. If you [keep a Base Registry Engine (BReg) databa
 check which versions can read its sealed package before you schedule downtime.
 Check the [target release notes](https://github.com/registrystack/registry-stack/releases) before stopping a service.
 A release that needs a fresh database cannot carry your pending work across the switch.
+For v0.62.0, [upgrade Casework first](#upgrade-from-v0610-to-v0620) and back up its database before you do.
 For v0.61.0, [prepare the upgrade from v0.60.x](#upgrade-from-v060x-to-v0610) before the maintenance window.
 If you run Coordinator, finish its open cases first. They [do not survive this upgrade](#replace-the-coordinator-database).
 If you're [retiring a service](#retire-a-deployment), stop its callers first.
@@ -99,6 +100,9 @@ If the deadline has passed, an operator
 with `bregctl review-recovery resubmit`. A producer on an earlier release still works with a
 later Casework: its resubmissions start at the first stage.
 
+While BReg v0.62.0 waits for such an upgrade, its log says [`remote-outdated`](../../breg-monitor/)
+for the review. Earlier releases say `remote-uncertain`.
+
 Update the Casework producer pin and any authored initiator mapping, then
 recheck and package with the target release. Follow the Casework release notes
 for its retained-state requirements before restarting the paired runtimes and
@@ -139,7 +143,7 @@ Reloading Records changes their IDs. Stop if you cannot remap references or acco
    Stop the wallet adapter before Evidence. Drain Evidence calls that read BReg before stopping BReg.
    After the last write, refresh your backups.
 3. [Upgrade BReg](#upgrade-a-retained-breg-database) before its callers.
-   For v0.61.0, stop the old Casework before you run `caseworkctl apply`, and start the upgraded one before BReg.
+   For v0.61.0 and v0.62.0, stop the old Casework before you run `caseworkctl apply`, and start the upgraded one before BReg.
    Check the active digest and read a Record created before the upgrade if you retained the database.
    [Pair Casework](../../casework/#plan-apply-and-serve) with the matching BReg context before starting it.
 4. For Evidence, keep the previous bundle, authority store and both audit streams.
@@ -164,6 +168,53 @@ Reloading Records changes their IDs. Stop if you cannot remap references or acco
     crates/registry-messaging/src/receipts.rs, ReceiptOutcome::Unmatched;
     crates/registry-messaging/src/http.rs, receiveProviderCallback;
     docs/site/src/content/docs/configure/evidence-oid4vci.mdx, Operational limits. */}
+
+## Upgrade from v0.61.0 to v0.62.0
+
+Upgrade Casework before BReg, Coordinator and every other service that submits reviews to it.
+From v0.62.0, a review request can [name the piece of work it is for](../../../configure/casework/#let-several-procedures-use-one-policy) in `work`.
+Casework v0.61.0 refuses such a request.
+
+:::caution[There is no way back without a backup]
+`caseworkctl apply` changes the Casework database, and v0.61.0 then refuses to start on it.
+To go back, you restore the backup from before `apply`. Reviews and decisions accepted after that backup are then missing.
+:::
+
+1. Rehearse steps 4 to 6 on a [restored copy](../back-up-and-restore/#restore-registry-casework) and note how long `apply` takes.
+   Choose a quiet window that is longer. Nobody can work in Casework between steps 3 and 6.
+2. Pause the services that submit reviews. A BReg that keeps running sends its reviews again once Casework is back.
+   Coordinator tries a call 10 times over several minutes and then [holds the case](../../coordinator/#recover-a-run).
+3. Stop `registry-mcp` if you run it. Then stop **every** v0.61.0 Casework instance and start none again.
+   An older instance that still runs can close an open question that has `work`, when a request without `work` arrives for the same subject and policy. The question then reads `superseded`, although nobody asked it again.
+4. Now that nothing writes, [back up Casework](../back-up-and-restore/#registry-casework-state): its database, active package, runtime file, audit key and audit journal.
+   Keep the v0.61.0 binaries or image.
+5. With the v0.62.0 tools, [apply the database change](../../casework/#plan-apply-and-serve), also if your package did not change. Name your backup in `--backup-reference`:
+
+   ```sh
+   caseworkctl apply --runtime-config FILE --backup-reference BACKUP_ID
+   caseworkctl status --runtime-config FILE
+   ```
+
+   Go on when `status` shows `208` as the schema version.
+   If `apply` stops because another session holds a lock for more than five seconds, the database is unchanged. End that session and run `apply` again.
+6. Start Casework v0.62.0 and check `/ready`. Then start `registry-mcp` v0.62.0.
+7. If you run BReg, upgrade it now. If your alerts match `remote-uncertain`, add [`remote-outdated`](../../breg-monitor/).
+   BReg v0.62.0 records it when Casework doesn't know a part of the review request, which usually means that Casework is older than BReg.
+8. Upgrade every Coordinator replica. Only then apply a workflow that [asks an office a question of its own](../../../reference/coordinator-configuration/#let-an-owner-write-a-question-for-an-office), because these questions send `work`.
+   Upgrade your own services that submit reviews before they send `work`.
+9. Send one test review and decide it. Then let callers back in.
+   If a check fails, keep callers paused and [assess rollback](#roll-back).
+
+{/* Evidence: crates/registry-casework/migrations/0208_review_work.sql;
+    crates/registry-casework/src/store.rs, MIGRATIONS, migrate_in, refuse_unsupported_schema and StoreError::SchemaNewer;
+    crates/registry-casework/src/activation.rs, ActivationStatus;
+    crates/registry-platform-postgres/src/lib.rs, migration_lock_timeout_sql;
+    crates/registry-review-protocol/src/lib.rs, ReviewWork;
+    crates/registry-casework/tests/support/office_work.rs, requests_with_and_without_work_never_meet;
+    crates/registry-breg/src/review_store.rs, outdated_authority_error;
+    crates/registry-coordinator/src/store.rs, MAXIMUM_ATTEMPTS;
+    crates/registry-coordinator/src/own_work.rs, complete, CASEWORK_TOO_OLD;
+    products/casework/CHANGELOG.md. */}
 
 ## Upgrade from v0.60.x to v0.61.0
 
@@ -602,7 +653,7 @@ If a client or test expects 400 `request.invalid` when a direct write needs a Pr
 2. If BReg submits reviews to Casework, stop the old Casework, [apply Casework's database changes](#apply-the-database-changes-before-restarting) and start Casework v0.61.0 now, while BReg is stopped. It starts without BReg.
    Keep callers paused until both run v0.61.0. A v0.60.x Casework refuses every review request from BReg v0.61.0.
    BReg sends the request again until the [deadline for the review](#upgrade-workflows-that-submit-reviews), so the review is late but not lost.
-   In that wrong order, the BReg log repeats `remote-uncertain`. The applicant sees `submitted` and the officer sees nothing. `bregctl doctor` does not report it. Once Casework v0.61.0 runs, the review arrives by itself.
+   In that wrong order, the log of BReg v0.61.0 repeats `remote-uncertain`. The applicant sees `submitted` and the officer sees nothing. `bregctl doctor` does not report it. Once Casework v0.61.0 runs, the review arrives by itself.
 3. If BReg hooks start Coordinator workflows, start Coordinator v0.61.0 now too. It also starts without BReg.
    If BReg starts first, an event saved by v0.60.x that finds no Coordinator is tried up to 5 times in about 15 seconds and then becomes a dead letter. Its case opens only when you replay the event.
    BReg v0.61.0 tries an event it saves itself for 88 hours, once you remove `maximumAttempts` in step 4. Its case then opens late, up to an hour after Coordinator is back.
@@ -1584,6 +1635,7 @@ If you cannot account for every effect, keep traffic stopped and repair the upgr
   To go back, start the v0.60.x binaries or image with the untouched old namespace, state keys, packages and runtime file.
   Start it after BReg and the other services it calls are back on v0.60.x.
   Cases started on v0.61.0 stay in the new database. Settle them before you switch.
+- For Casework, restore its database from before `caseworkctl apply`. v0.61.0 refuses to start on the database of v0.62.0.
 - For BReg and Casework, reconcile Records, Proposals, review decisions and pending webhooks together.
   Restore the matching pair. To undo a model change alone,
   [activate a successor](../../breg-changes/#roll-back-by-rolling-forward).
