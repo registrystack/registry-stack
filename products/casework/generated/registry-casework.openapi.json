@@ -1531,6 +1531,7 @@
             "default": 1,
             "description": "A request that leaves the round out means round 1, and has the same\nsubmission digest as one that names it.",
             "format": "uint32",
+            "maximum": 4294967295,
             "minimum": 1,
             "type": "integer"
           },

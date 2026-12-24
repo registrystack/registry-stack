@@ -1,5 +1,5 @@
 // Generated for Stack version 0.62.0, client version 0.62.0.
-// Source SHA-256 df676fa5872db355df3435452d4251ed06a30d7a8589cb5563185659aef8201c
+// Source SHA-256 ab5b0463e30b2be6ab5113edd58ba53b4de56dcc10073a89e2e3316bb150d4d5
 // Unconstrained JSON /components/schemas/ReviewHistoryEntry/properties/detail
 // Unconstrained JSON /components/schemas/ReviewPolicy/properties/displaySchema
 // Unconstrained JSON /components/schemas/ReviewPolicy/properties/resultSchema
@@ -395,7 +395,7 @@ const rules: Record<string, unknown> = Object.fromEntries([
   ["/components/schemas/InputReviewTaskMarker", JSON.parse("{\"enum\":[\"waiting\",\"answered\",\"expired\"],\"type\":\"string\"}")],
   ["/components/schemas/InputReviewTaskOwnership", JSON.parse("{\"enum\":[\"assigned-to-me\",\"unclaimed\"],\"type\":\"string\"}")],
   ["/components/schemas/InputReviewTaskSort", JSON.parse("{\"enum\":[\"due\",\"subject\",\"reference\"],\"type\":\"string\"}")],
-  ["/components/schemas/InputReviewWork", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"procedure\":{\"maxLength\":128,\"minLength\":1,\"pattern\":\"^[^\\\\u0000-\\\\u001F\\\\u007F-\\\\u009F]+$\",\"type\":\"string\"},\"round\":{\"minimum\":1,\"type\":\"integer\"},\"step\":{\"maxLength\":128,\"minLength\":1,\"pattern\":\"^[^\\\\u0000-\\\\u001F\\\\u007F-\\\\u009F]+$\",\"type\":\"string\"}},\"required\":[\"procedure\",\"step\"],\"type\":\"object\"}")],
+  ["/components/schemas/InputReviewWork", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"procedure\":{\"maxLength\":128,\"minLength\":1,\"pattern\":\"^[^\\\\u0000-\\\\u001F\\\\u007F-\\\\u009F]+$\",\"type\":\"string\"},\"round\":{\"maximum\":4294967295,\"minimum\":1,\"type\":\"integer\"},\"step\":{\"maxLength\":128,\"minLength\":1,\"pattern\":\"^[^\\\\u0000-\\\\u001F\\\\u007F-\\\\u009F]+$\",\"type\":\"string\"}},\"required\":[\"procedure\",\"step\"],\"type\":\"object\"}")],
   ["/components/schemas/InputSourceContextBinding", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"reference\":{\"type\":\"string\"}},\"required\":[\"reference\"],\"type\":\"object\"}")],
   ["/components/schemas/InputSubjectBinding", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"digest\":{\"$ref\":\"/components/schemas/InputContentDigest\"},\"id\":{\"type\":\"string\"},\"source\":{\"type\":\"string\"},\"type\":{\"type\":\"string\"},\"version\":{\"type\":\"string\"}},\"required\":[\"source\",\"type\",\"id\",\"version\",\"digest\"],\"type\":\"object\"}")],
   ["/components/schemas/IssuerPrincipal", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"issuer\":{\"type\":\"string\"},\"subject\":{\"type\":\"string\"}},\"required\":[\"issuer\",\"subject\"],\"type\":\"object\"}")],
