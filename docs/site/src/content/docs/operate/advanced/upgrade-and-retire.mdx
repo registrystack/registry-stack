@@ -233,6 +233,8 @@ Finish every open case on the old version first:
    The BReg v0.61.0 points there apply only if you also come from v0.60.x.
 3. At step 8 of the [upgrade](#upgrade-from-v0610-to-v0620), with the v0.62.0 tools, [plan and apply](../../coordinator/#apply-and-start) the new installation. Expect `schema.pending` to contain only `11`. Then start Coordinator.
 
+A package in which an ending sets [`resolution` on its `followUp`](../../../reference/coordinator-configuration/#let-a-person-close-the-work-of-one-ending) needs v0.62.0. An older version refuses it, so keep the previous package for going back.
+
 Keep the old database, state keys, packages, runtime file and binaries. You need them to look up an old case and to go back.
 Never run v0.61.0 on the new database or v0.62.0 on the old one. Neither can read the other. Cases that started on v0.62.0 stay in its database, so finish them before you go back.
 

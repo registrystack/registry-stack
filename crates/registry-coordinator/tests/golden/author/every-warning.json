@@ -952,7 +952,7 @@
       "source": {
         "file": "choices.json"
       },
-      "suggestedAction": "Add an office with the work of telling the applicant to this ending."
+      "suggestedAction": "Add an office with the work of telling the applicant to this ending. That work stays open until somebody closes it. If an activity already tells the applicant, ask its implementer to declare that, or keep this."
     },
     {
       "code": "procedure.decision.earlier-reading",

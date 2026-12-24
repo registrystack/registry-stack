@@ -64,6 +64,9 @@ pub(super) struct Handover {
     /// Optional check with the service that issued a receipt.
     #[serde(default)]
     confirmation: Option<Confirmation>,
+    /// What closes the work of this ending, in place of the rule of its office.
+    #[serde(default)]
+    resolution: Option<WorkResolution>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -141,7 +144,8 @@ impl Handover {
                 late_decision,
                 office: self.office.into_string(),
                 work: self.work.into_string(),
-                resolution: list.resolution,
+                resolution: self.resolution.unwrap_or(list.resolution),
+                closed_by_person: self.resolution == Some(WorkResolution::RecordedReference),
                 confirmation: self.confirmation,
             },
         ))

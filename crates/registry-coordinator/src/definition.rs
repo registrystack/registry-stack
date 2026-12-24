@@ -185,6 +185,10 @@ pub struct FollowUp {
     pub resolution: WorkResolution,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirmation: Option<Confirmation>,
+    /// This ending chose that a person closes its work, also when a step can
+    /// change records. The rule of an office never sets it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub closed_by_person: bool,
 }
 
 /// How an operator asks the service that issued a receipt whether the work is
@@ -1215,6 +1219,7 @@ impl Definition {
         acting_for_warnings(&definition.workflow, &mut document);
         unowned_stop_warning(&definition.workflow, &mut document);
         case_limit_warnings(&definition.workflow, &mut document);
+        person_close_warnings(&definition.workflow, &mut document);
         Ok((definition, document))
     }
 
@@ -3595,13 +3600,23 @@ fn workflow_findings(flow: &Workflow, functions: Option<&Transforms>) -> Vec<Coo
         // ending can wrongly promise that a reference confirms the source.
         if target.is_some()
             && work.resolution == WorkResolution::RecordedReference
+            && !work.closed_by_person
             && flow.steps.values().any(
                 |step| matches!(step, Step::Call { call, .. } if call.operation.writes_records()),
             )
         {
             findings.push(authored("definition.follow-up-evidence", &format!("workLists.{}.resolution",work.office),
                 "This procedure can change a record. An operator reference cannot confirm the source outcome.",
-                "Remove recorded-reference and keep the handover open for source confirmation."));
+                "Remove recorded-reference and keep the handover open for source confirmation. If a person may close the work of one ending, set resolution on its followUp."));
+        }
+        if work.closed_by_person
+            && (target.is_none()
+                || work.late_decision.is_some()
+                || work.resolution != WorkResolution::RecordedReference)
+        {
+            findings.push(authored("definition.follow-up-evidence", &target.map_or_else(|| "deadlineFollowUp.resolution".into(), |name| format!("steps.{name}.followUp.resolution")),
+                "Only an ending without a late decision can let a person close its work with a reference.",
+                "Remove resolution. A person may always close the work of a case that stopped at its limit, and a late decision closes its own work."));
         }
         if target.is_some_and(|name| !matches!(flow.steps.get(name), Some(Step::Finish { .. })))
             || LocalId::new(work.office.as_str()).is_err()
@@ -4066,6 +4081,135 @@ fn check_mappings(flow: &Workflow) -> Vec<CoordinatorError> {
         call.alias = alias;
     }
     crate::mapping_check::check(&checked)
+}
+
+/// Endings whose work a person closes with a reference, although a change can
+/// be missing or a request can be open without an answer. Nothing else would
+/// show that afterwards.
+fn person_close_warnings(flow: &Workflow, document: &mut Document) {
+    for (end, _) in flow
+        .follow_up
+        .iter()
+        .filter(|(_, work)| work.closed_by_person)
+    {
+        let (mut refused, mut unanswered) = (Vec::new(), Vec::new());
+        for (name, step) in &flow.steps {
+            match step {
+                Step::Call {
+                    call,
+                    on_failure,
+                    on_declared_refusal,
+                    ..
+                } if call.operation.writes_records() => {
+                    let mut routes = on_failure.iter().chain(on_declared_refusal);
+                    if routes.any(|next| reachable_from(flow, next).contains(end.as_str())) {
+                        refused.push(name.as_str());
+                    }
+                }
+                Step::WaitFor { wait_for, .. } if ends_unanswered(flow, step, wait_for, end) => {
+                    unanswered.push(name.as_str());
+                }
+                _ => {}
+            }
+        }
+        let mut reasons = Vec::new();
+        if !refused.is_empty() {
+            reasons.push(format!(
+                "a change was refused or failed at {}",
+                listed(refused)
+            ));
+        }
+        if !unanswered.is_empty() {
+            reasons.push(format!(
+                "a payment or request got no final answer at {}",
+                listed(unanswered)
+            ));
+        }
+        if reasons.is_empty() {
+            continue;
+        }
+        let warning = document.diagnostic_at_value(
+            Severity::Warning,
+            UNSETTLED_WORK_HIDDEN,
+            &format!("/workflow/bindings/{end}/followUp/resolution"),
+            &format!(
+                "A person can close the work of {end} with a reference although {}.",
+                reasons.join(", or ")
+            ),
+            "Give this result an ending of its own without resolution. Keep this if the office checks the change, the payment or the request itself before it closes the work.",
+        );
+        document.push_warning(warning);
+    }
+}
+
+pub(crate) const UNSETTLED_WORK_HIDDEN: &str = "coordinator.follow-up.unsettled-work-hidden";
+
+/// Whether a case can come to this ending from this wait while its payment,
+/// review or Proposal has no final answer. A later answer to the same request
+/// settles it, and so does an accepted withdrawal.
+fn ends_unanswered(
+    flow: &Workflow,
+    step: &Step,
+    wait_for: &CompletionReference,
+    end: &str,
+) -> bool {
+    let Step::WaitFor {
+        on_timeout,
+        on_cancel,
+        ..
+    } = step
+    else {
+        return false;
+    };
+    let withdrawal = match flow.completion(wait_for).map(|completion| &completion.kind) {
+        Some(CompletionKind::CaseworkResult {}) => {
+            Some((Operation::CancelReviewRequest, "request"))
+        }
+        Some(CompletionKind::BregProposal {}) => Some((Operation::CancelProposal, "proposalId")),
+        Some(CompletionKind::PaymentCollection {} | CompletionKind::PaymentDisbursement {}) => None,
+        _ => return false,
+    };
+    // The withdrawal names the step that opened the request it takes back.
+    let settles = |step: &Step, member: &str| {
+        match step {
+        Step::WaitFor { wait_for: next, .. } => member == "next" && next.step == wait_for.step,
+        Step::Call {
+            call,
+            input: Mapping::Fields { fields },
+            ..
+        } => {
+            matches!(member, "next" | "resultOf")
+                && withdrawal.is_some_and(|(operation, request)| {
+                    call.operation == operation
+                        && matches!(fields.get(request), Some(Member::Reference(Reference::Step { step, .. })) if *step == wait_for.step)
+                })
+        }
+        _ => false,
+    }
+    };
+    let deadline = flow.service_deadline.as_ref().map(|limit| &limit.next);
+    let mut open: Vec<&str> = on_timeout
+        .iter()
+        .chain(on_cancel)
+        .chain(deadline)
+        .map(String::as_str)
+        .collect();
+    let mut seen = BTreeSet::new();
+    while let Some(name) = open.pop() {
+        if name == end {
+            return true;
+        }
+        if seen.insert(name) {
+            let step = &flow.steps[name];
+            let edges = flow.edges(name).into_iter();
+            open.extend(
+                edges
+                    .filter(|(member, _)| !settles(step, member))
+                    .map(|(_, next)| next),
+            );
+        }
+    }
+    false
 }
 
 /// Warnings about the time for the whole case. A run that was admitted under
@@ -5029,6 +5173,22 @@ mod correction_tests {
         assert!(
             matches!(Definition::from_snapshot(&selected.to_string()), Err(error) if error.code=="definition.follow-up-evidence")
         );
+        // An ending that itself chose a person is an open statement, not a promise.
+        selected["workflow"]["followUp"]["review-timed-out"]["closedByPerson"] =
+            serde_json::json!(true);
+        assert!(Definition::from_snapshot(&selected.to_string()).is_ok());
+        let mut mixed = selected.clone();
+        mixed["workflow"]["followUp"]["review-timed-out"]["resolution"] =
+            serde_json::json!("source-confirmation-required");
+        let mut deadline = selected.clone();
+        deadline["workflow"]["deadlineFollowUp"]["resolution"] =
+            serde_json::json!("recorded-reference");
+        deadline["workflow"]["deadlineFollowUp"]["closedByPerson"] = serde_json::json!(true);
+        for wrong in [mixed, deadline] {
+            assert!(
+                matches!(Definition::from_snapshot(&wrong.to_string()), Err(error) if error.code=="definition.follow-up-evidence")
+            );
+        }
         // A person may close the duty of a stopped case in any procedure.
         let mut stopped: Value = serde_json::from_str(&source.snapshot().unwrap()).unwrap();
         stopped["workflow"]["deadlineFollowUp"]["resolution"] =
@@ -5555,6 +5715,57 @@ mod correction_tests {
         let alias = call.alias.clone();
         flow.operations.get_mut(&alias).unwrap().own_work = true;
         flow
+    }
+
+    /// Only the withdrawal of the same request settles it.
+    #[test]
+    fn the_withdrawal_of_another_request_leaves_this_one_open() {
+        let examples =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../products/coordinator/examples");
+        for (example, opened, wait, withdrawal, member, end) in [
+            (
+                "reviewed-notice",
+                "submit-review",
+                "await-review",
+                "withdraw-timeout",
+                "request",
+                "timeout-withdrawn",
+            ),
+            (
+                "seed-production",
+                "start-inspection",
+                "inspection-settled",
+                "withdraw-inspection-late",
+                "proposalId",
+                "no-response",
+            ),
+        ] {
+            let mut flow = Definition::load(&examples.join(example)).unwrap().workflow;
+            let unanswered = |flow: &Workflow| {
+                let step = &flow.steps[wait];
+                let Step::WaitFor { wait_for, .. } = step else {
+                    unreachable!()
+                };
+                ends_unanswered(flow, step, wait_for, end)
+            };
+            assert!(!unanswered(&flow), "{example}");
+            let again = flow.steps[opened].clone();
+            flow.steps.insert("open-other".into(), again);
+            let Some(Step::Call {
+                input: Mapping::Fields { fields },
+                ..
+            }) = flow.steps.get_mut(withdrawal)
+            else {
+                unreachable!()
+            };
+            let Some(Member::Reference(Reference::Step { step, .. })) = fields.get_mut(member)
+            else {
+                unreachable!()
+            };
+            assert_eq!(step, opened);
+            *step = "open-other".into();
+            assert!(unanswered(&flow), "{example}");
+        }
     }
 
     #[test]

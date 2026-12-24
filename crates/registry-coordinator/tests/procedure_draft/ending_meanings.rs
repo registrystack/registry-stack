@@ -520,3 +520,70 @@ fn a_draft_places_no_withdrawal_that_a_proposal_would_have_to_read() {
     let found = &refused["diagnostics"][0];
     assert_eq!(found["path"], "/placements/0/resultOf", "{refused}");
 }
+
+/// Both findings of the laboratory end as refused, and no office tells anyone.
+fn refused_by_the_laboratory() -> Value {
+    let temp = order::laboratory();
+    let mut edit = order::json_file(temp.path(), "choices.json");
+    for ending in edit["endings"].as_array_mut().unwrap() {
+        if ending["id"] != "end-3" {
+            ending["meaning"] = json!("refused");
+            ending.as_object_mut().unwrap().remove("followUp");
+        }
+    }
+    edit
+}
+
+fn untold(report: &Value) -> Vec<&str> {
+    let found = codes(report).into_iter();
+    found
+        .filter(|(code, _)| *code == NOT_TOLD)
+        .map(|(_, path)| path)
+        .collect()
+}
+
+#[test]
+fn an_activity_that_tells_the_applicant_counts_only_after_its_accepted_result() {
+    let temp = order::laboratory();
+    let root = temp.path();
+    let edit = refused_by_the_laboratory();
+    let silent = plan(root, &edit, true);
+    assert_eq!(untold(&silent), ["/endings/0", "/endings/1", "/endings/3"]);
+    assert!(silent.get("applicantToldBy").is_none(), "{silent}");
+
+    order::vary(root, |service| {
+        service["offers"]["order"]["function"]["tellsApplicant"] = json!(true);
+    });
+    let report = plan(root, &edit, true);
+    // The order went out before the finding, so it told nobody about the
+    // refusal. Neither did the refused order.
+    assert_eq!(untold(&report), ["/endings/0", "/endings/1", "/endings/3"]);
+    assert!(report.get("applicantToldBy").is_none(), "{report}");
+    // The declaration is a statement about the service, not about the run. Only
+    // the digest of the installed packages follows it.
+    let written = |report: &Value| {
+        let mut files = report["files"].clone();
+        let workflow = files["workflow.yaml"].as_str().unwrap().lines();
+        files["workflow.yaml"] = workflow
+            .filter(|line| !line.starts_with("  dependencies: sha256:"))
+            .collect();
+        files
+    };
+    assert_eq!(written(&report), written(&silent));
+}
+
+#[test]
+fn a_function_after_a_decision_can_tell_the_applicant_too() {
+    let mut service = service_function::grant_service();
+    service["offers"]["request-grant"]["function"]["tellsApplicant"] = json!(true);
+    let temp = disposition::install_service(&service, &disposition::action_contract());
+    let mut choices = service_function::grant_journey();
+    let report = plan(temp.path(), &choices, true);
+    assert_eq!(report["applicantToldBy"], json!({"end-1":["work-4"]}));
+
+    // One way that tells nobody is enough: the refused call told nobody.
+    choices["endings"].as_array_mut().unwrap().pop();
+    choices["joins"] = json!([{"from":"work-4","exit":"refused","to":"end-1"}]);
+    let report = plan(temp.path(), &choices, true);
+    assert!(report.get("applicantToldBy").is_none(), "{report}");
+}

@@ -4,7 +4,7 @@
 //! observed reports, then review the diff.
 use super::{
     late_steps, observations, officer_decision as permits, owner_question,
-    repeated_checks as copies, *,
+    repeated_checks as copies, service_function, *,
 };
 use registry_platform_config::sha256_uri;
 use std::collections::BTreeSet;
@@ -256,7 +256,16 @@ fn a_draft_with_every_warning() {
     let temp = late_steps::installed();
     let root = temp.path();
     let own = sample("owner-warnings", root, plan(root, &careless(), true));
-    let codes = [&report, &own].map(|report| list(report, "diagnostics"));
+    // Only a service function can refuse a change on the way to an ending.
+    let temp = service_function::grant_installation();
+    let refusable = service_function::closed_by_a_person("end-7");
+    let hidden = plan(temp.path(), &refusable, true);
+    let hidden = sample("refused-change-warning", temp.path(), hidden);
+    let temp = service_function::grant_installation();
+    let unanswered = service_function::closed_without_an_answer();
+    let open = plan(temp.path(), &unanswered, true);
+    let open = sample("open-request-warning", temp.path(), open);
+    let codes = [&report, &own, &hidden, &open].map(|report| list(report, "diagnostics"));
     let codes = codes.into_iter().flatten();
     let codes = codes.map(|finding| finding["code"].as_str().unwrap());
     // The planner source holds each code once, so a new one needs a sample.

@@ -58,6 +58,10 @@ pub(super) enum ServiceFunction {
         /// Non-empty, finite list of declared business refusal codes routed to `refused`.
         #[cfg_attr(feature = "schema", schemars(length(min = 1, max = 32)))]
         refusals: Vec<String>,
+        /// The accepted result means that the applicant has been told. This only
+        /// silences a warning of the author report. It proves no delivery.
+        #[serde(default)]
+        tells_applicant: bool,
     },
     /// Order work from the inputs of this activity.
     Order {
@@ -74,6 +78,10 @@ pub(super) enum ServiceFunction {
         /// Non-empty, finite list of declared business refusal codes routed to `refused`.
         #[cfg_attr(feature = "schema", schemars(length(min = 1, max = 32)))]
         refusals: Vec<String>,
+        /// The accepted result means that the applicant has been told. This only
+        /// silences a warning of the author report. It proves no delivery.
+        #[serde(default)]
+        tells_applicant: bool,
     },
 }
 registry_platform_yaml::tagged_union!(ServiceFunction);
@@ -126,6 +134,18 @@ impl ServiceFunction {
         match self {
             Self::AfterDisposition { .. } => None,
             Self::Order { receipt, .. } => Some(receipt),
+        }
+    }
+
+    /// Whether an accepted result says that the applicant has been told.
+    pub(super) fn tells_applicant(&self) -> bool {
+        match self {
+            Self::AfterDisposition {
+                tells_applicant, ..
+            }
+            | Self::Order {
+                tells_applicant, ..
+            } => *tells_applicant,
         }
     }
 

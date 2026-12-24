@@ -1172,6 +1172,11 @@
               "minItems": 1,
               "type": "array"
             },
+            "tellsApplicant": {
+              "default": false,
+              "description": "The accepted result means that the applicant has been told. This only\nsilences a warning of the author report. It proves no delivery.",
+              "type": "boolean"
+            },
             "type": {
               "const": "after-disposition",
               "type": "string"
@@ -1219,6 +1224,11 @@
                 ]
               },
               "type": "object"
+            },
+            "tellsApplicant": {
+              "default": false,
+              "description": "The accepted result means that the applicant has been told. This only\nsilences a warning of the author report. It proves no delivery.",
+              "type": "boolean"
             },
             "type": {
               "const": "order",

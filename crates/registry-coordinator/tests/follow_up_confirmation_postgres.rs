@@ -3,6 +3,8 @@
 //! issued the receipt reports the declared state for that exact receipt.
 //! Real HTTP and durable PostgreSQL.
 #![cfg(feature = "postgres-test")]
+#[path = "support/database_clock.rs"]
+mod database_clock;
 mod support;
 
 use std::{
@@ -123,6 +125,11 @@ impl Harness {
     /// A run that has issued its receipt and left the handover open, or one
     /// whose issuing call answered with `status`.
     async fn new(status: u16) -> (Self, Uuid) {
+        let definition = Definition::load(&project()).expect("the fixture compiles");
+        Self::with(definition, status).await
+    }
+
+    async fn with(definition: Definition, status: u16) -> (Self, Uuid) {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/functions/issue-grant"))
@@ -133,7 +140,6 @@ impl Harness {
             )
             .mount(&server)
             .await;
-        let definition = Definition::load(&project()).expect("the fixture compiles");
         let url = std::env::var("COORDINATOR_TEST_DATABASE_URL")
             .expect("disposable PostgreSQL is required");
         let namespace = format!("coordinator_{}", Uuid::new_v4().simple());
@@ -352,6 +358,69 @@ async fn the_receipt_read_carries_the_issuing_call_context() {
     let remaining: u64 = header(&read[0], "registry-run-timeout").parse().unwrap();
     assert!((1..=10_000).contains(&remaining), "{remaining}");
     assert!(!read[0].headers.contains_key("idempotency-key"));
+}
+
+/// The same procedure, whose ending lets a person close its work.
+fn closed_by_a_person() -> Definition {
+    let dir = tempfile::tempdir().unwrap();
+    for file in ["procedure.bpmn", "functions.rhai"] {
+        std::fs::copy(project().join(file), dir.path().join(file)).unwrap();
+    }
+    let workflow = std::fs::read_to_string(project().join("workflow.yaml")).unwrap();
+    let confirmation = "confirmation: {receipt: issue, state: revoked, at: revokedAt}";
+    assert_eq!(workflow.matches(confirmation).count(), 1);
+    let workflow = workflow.replace(confirmation, "resolution: recorded-reference");
+    std::fs::write(dir.path().join("workflow.yaml"), workflow).unwrap();
+    Definition::load(dir.path()).expect("an ending can choose a person")
+}
+
+#[tokio::test]
+async fn a_person_closes_the_work_of_an_ending_that_allows_it_after_a_change() {
+    let manual = CoordinatorReason {
+        reason_code: CoordinatorReasonCode::SettledOutOfBand,
+        operator_reference: Some(OperatorReference::parse("OFFICE-1").unwrap()),
+    };
+    let (h, run) = Harness::with(closed_by_a_person(), 200).await;
+    let open = h.inspect(run).await;
+    assert_eq!(open["run"]["state"], "finished");
+    assert_eq!(open["followUp"]["resolution"], "recorded-reference");
+    let (client, connection) = tokio_postgres::connect(&h.url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(async move { connection.await.unwrap() });
+    // Open work keeps the personal data of the case, and closed work does not.
+    let erase = || async {
+        let cutoff = database_clock::retention_cutoff(&client).await;
+        h.store
+            .retain_terminal(cutoff, 10, &operator())
+            .await
+            .unwrap()
+    };
+    assert_eq!(erase().await, 0);
+    // No service confirms this work.
+    assert_eq!(h.confirm(run).await, Err("handover-refused".into()));
+    let closed = h
+        .store
+        .resolve_follow_up_owned(run, &operator(), &manual)
+        .await
+        .unwrap();
+    let closed = serde_json::to_value(closed).unwrap();
+    assert_eq!(closed["followUp"]["resolvedBy"], "person", "{closed}");
+    assert_eq!(closed["run"]["state"], "finished");
+    assert_eq!(erase().await, 1);
+    assert_eq!(erase().await, 0);
+    let erased = h.inspect(run).await;
+    assert_eq!(erased["recovery"]["reason"], "payload-erased", "{erased}");
+
+    // A call without a known result keeps the work open for a person too.
+    let (h, run) = Harness::with(closed_by_a_person(), 503).await;
+    assert_eq!(h.inspect(run).await["run"]["uncertain"], true);
+    let refused = h
+        .store
+        .resolve_follow_up_owned(run, &operator(), &manual)
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, "handover-call-uncertain");
 }
 
 #[tokio::test]

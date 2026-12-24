@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- One ending can let a person close its work with a reference, also in a
+  workflow that can change records: `resolution: recorded-reference` on its
+  `followUp`, in the finish binding or in `choices.json`. The choice is part of
+  the version and of `workflowRevision`. The setting of a whole office is still
+  refused there. It cannot stand beside `confirmation` or `lateDecision`, or on
+  `deadlineFollowUp`. `author` names every ending that uses it and warns with
+  `procedure.ending.refused-change-hidden` when a change was refused or failed
+  on a way there, and with `procedure.ending.open-request-hidden` when a request
+  got no answer in time. `coordinatorctl check` gives the warning
+  `coordinator.follow-up.unsettled-work-hidden` for both, also for a payment, in
+  every workflow. An older release refuses a package that uses it.
+- A service function in `service.yaml` can declare `tellsApplicant: true`. The
+  warning `procedure.ending.applicant-not-told` goes away for an ending when
+  each way there passes such an activity with its accepted result after the last
+  result that decided the ending, and
+  `applicantToldBy` in the `author` report names it. The compiled workflow does
+  not change.
 - A `casework.submit-review-request/v1` operation accepts `ownWork: true` for a
   question that the owner of the procedure wrote. Coordinator then names the
   procedure and step in `work` and computes the subject digest over the subject,

@@ -191,3 +191,104 @@ fn check_accepts_a_read_only_procedure_without_an_office() {
         .unwrap();
     assert!(output.status.success(), "{output:?}");
 }
+
+/// `check` also reads workflows that no planner wrote. A person may close the
+/// work of an ending, but the author learns what that would hide.
+#[test]
+fn check_names_what_a_person_would_hide_by_closing_the_work() {
+    let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../products/coordinator/examples");
+    let follow_up = |office: &str| {
+        format!("      followUp:\n        office: {office}\n        work: Check it.\n        resolution: recorded-reference\n")
+    };
+    let changed = "a change was refused or failed at ";
+    let open = "a payment or request got no final answer at ";
+    for (example, end, office, reasons) in [
+        // The wait for the payment ran out. Nobody knows whether money moved.
+        (
+            "g2p-disbursements",
+            "disbursement-unresolved",
+            "payments",
+            vec![(open, "await-disbursement")],
+        ),
+        (
+            "g2p-disbursements",
+            "disbursement-failed",
+            "payments",
+            vec![],
+        ),
+        // The request stays open in Casework after the limit.
+        (
+            "permit-decision",
+            "review-timed-out",
+            "permits",
+            vec![(open, "await-review")],
+        ),
+        // An accepted withdrawal closes the request.
+        (
+            "reviewed-notice",
+            "review-timeout-withdrawn",
+            "review",
+            vec![],
+        ),
+        (
+            "seed-production",
+            "no-response-in-time",
+            "certification-office",
+            vec![],
+        ),
+    ] {
+        let project = tempfile::tempdir().unwrap();
+        copy_project(&examples.join(example), project.path());
+        let path = project.path().join("workflow.yaml");
+        let mut workflow = std::fs::read_to_string(&path).unwrap();
+        let outcome = format!("      outcome: {end}\n");
+        assert_eq!(workflow.matches(&outcome).count(), 1, "{example}");
+        let existing = format!("{outcome}      followUp:\n        office: {office}\n");
+        workflow = if workflow.contains(&existing) {
+            let chosen = format!("{existing}        resolution: recorded-reference\n");
+            workflow.replace(&existing, &chosen)
+        } else {
+            workflow.replace(&outcome, &format!("{outcome}{}", follow_up(office)))
+        };
+        std::fs::write(&path, workflow).unwrap();
+        Definition::load(project.path()).unwrap();
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_coordinatorctl"))
+            .args(["--format", "json", "check"])
+            .arg(project.path())
+            .output()
+            .unwrap();
+        let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(output.status.success(), "{report}");
+        let found: Vec<_> = report["diagnostics"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|finding| finding["code"] == "coordinator.follow-up.unsettled-work-hidden")
+            .collect();
+        assert_eq!(found.len(), usize::from(!reasons.is_empty()), "{report}");
+        for finding in found {
+            let path = finding["path"].as_str().unwrap();
+            assert!(path.ends_with("/followUp/resolution"), "{path}");
+            let message = finding["message"].as_str().unwrap();
+            for (reason, step) in &reasons {
+                assert!(message.contains(&format!("{reason}{step}")), "{message}");
+            }
+            assert!(!message.contains(changed), "{message}");
+        }
+    }
+}
+
+/// The files that `check` reads, without the fixtures.
+fn copy_project(source: &std::path::Path, target: &std::path::Path) {
+    for entry in std::fs::read_dir(source).unwrap() {
+        let entry = entry.unwrap();
+        let to = target.join(entry.file_name());
+        if entry.file_name() == "generated" {
+            std::fs::create_dir(&to).unwrap();
+            copy_project(&entry.path(), &to);
+        } else if entry.file_type().unwrap().is_file() {
+            std::fs::copy(entry.path(), to).unwrap();
+        }
+    }
+}

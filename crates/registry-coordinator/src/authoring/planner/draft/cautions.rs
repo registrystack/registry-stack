@@ -139,14 +139,82 @@ fn ways<'a>(
             found.extend(way);
             continue;
         }
-        let placed = choices.placements.iter().filter(|p| p.id == from);
-        let joined = choices.joins.iter().filter(|join| join.to == from);
-        let before = placed
-            .map(|p| (p.from.as_str(), p.exit.as_str()))
-            .chain(joined.map(|join| (join.from.as_str(), join.exit.as_str())));
+        let before = before(from, choices).into_iter();
         open.extend(before.map(|(from, exit)| (from, exit, way.clone(), recorded_for.clone())));
     }
     found
+}
+
+/// Every step and result on the ways back from these results to the start, as
+/// far as `stop` lets each way go. The flag says whether a way reached the start.
+fn back<'a>(
+    arrivals: &[Arrival<'a>],
+    choices: &'a Choices,
+    stop: impl Fn(&str, &str) -> bool,
+) -> (BTreeSet<(&'a str, &'a str)>, bool) {
+    let mut open = arrivals
+        .iter()
+        .map(|a| (a.from, a.exit))
+        .collect::<Vec<_>>();
+    let (mut seen, mut started) = (BTreeSet::new(), false);
+    while let Some((from, exit)) = open.pop() {
+        if !seen.insert((from, exit)) || stop(from, exit) {
+            continue;
+        }
+        started |= from == "start";
+        open.extend(before(from, choices));
+    }
+    (seen, started)
+}
+
+/// The results that lead into this step.
+fn before<'a>(id: &str, choices: &'a Choices) -> Vec<(&'a str, &'a str)> {
+    let placed = choices.placements.iter().filter(|p| p.id == id);
+    let joined = choices.joins.iter().filter(|join| join.to == id);
+    placed
+        .map(|p| (p.from.as_str(), p.exit.as_str()))
+        .chain(joined.map(|join| (join.from.as_str(), join.exit.as_str())))
+        .collect()
+}
+
+/// Whether the accepted result of this step means that the applicant was told.
+fn tells(from: &str, exit: &str, choices: &Choices, offers: &Offers) -> bool {
+    exit == NEXT_EXIT
+        && offered(from, choices, offers)
+            .and_then(|offer| offer.work.function.as_ref())
+            .is_some_and(|function| function.tells_applicant())
+}
+
+/// Whether this result decides something, as `ways` reads it. What told the
+/// applicant before it could not know it.
+fn decides(from: &str, exit: &str, choices: &Choices, offers: &Offers) -> bool {
+    from != "start"
+        && (exit != NEXT_EXIT
+            || offered(from, choices, offers).is_some_and(|o| o.disposition().is_some()))
+}
+
+/// For each ending, the activities that tell the applicant, if each way by
+/// itself passes one of them with an accepted result after the last result that
+/// decided the ending.
+pub(super) fn told_by<'a>(
+    choices: &'a Choices,
+    offers: &Offers,
+) -> BTreeMap<&'a str, BTreeSet<&'a str>> {
+    let tells = |from: &str, exit: &str| tells(from, exit, choices, offers);
+    let decides = |from: &str, exit: &str| decides(from, exit, choices, offers);
+    let stop = |from: &str, exit: &str| tells(from, exit) || decides(from, exit);
+    let endings = choices.endings.iter().enumerate();
+    endings
+        .filter_map(|(index, ending)| {
+            let (passed, started) = back(&arrivals(index, ending, choices), choices, stop);
+            let (telling, other): (Vec<_>, Vec<_>) = passed
+                .into_iter()
+                .partition(|(from, exit)| tells(from, exit));
+            let untold = started || other.iter().any(|(from, exit)| decides(from, exit));
+            let telling: BTreeSet<_> = telling.into_iter().map(|(from, _)| from).collect();
+            (!untold && !telling.is_empty()).then_some((ending.id.as_str(), telling))
+        })
+        .collect()
 }
 
 /// What a result means for the person whose case it is. An answer in the words
@@ -343,14 +411,15 @@ fn meanings(
     }
     // The words of the remaining work are the author's own and are not judged.
     let told = !matches!(meaning, Meaning::Refused | Meaning::ClosedWithoutDecision)
-        || ending.follow_up.is_some();
+        || ending.follow_up.is_some()
+        || told_by(choices, offers).contains_key(id.as_str());
     // Without an answer in time, the missing office is already pointed out.
     if !told && arrivals.iter().all(|a| a.awaited(choices).is_none()) {
         found.push(warning(
             "procedure.ending.applicant-not-told",
             &format!("/endings/{index}"),
             format!("{id} {says}, and no office has the work of telling the applicant."),
-            "Add followUp (an office with the work of telling the applicant) to this ending.",
+            "Add followUp (an office with the work of telling the applicant) to this ending. That work stays open until somebody closes it. If an activity already tells the applicant, ask its implementer to declare that, or keep this.",
         ));
     }
     found
@@ -389,6 +458,83 @@ fn not_checked(
                 "Give this result an ending of its own, or a next step that settles the question. Keep it if it is intended.",
             ));
         }
+    }
+    found
+}
+
+const CHANGE_HIDDEN: &str = "procedure.ending.refused-change-hidden";
+const REQUEST_HIDDEN: &str = "procedure.ending.open-request-hidden";
+
+/// The checker says this about the finished workflow too. The owner has read it
+/// about the choices, so the same ending is not named twice.
+pub(super) fn said_about_choices(
+    finding: &Diagnostic,
+    said: &[Diagnostic],
+    choices: &Choices,
+) -> bool {
+    finding.code == crate::definition::UNSETTLED_WORK_HIDDEN
+        && choices.endings.iter().enumerate().any(|(index, ending)| {
+            finding.path == format!("/workflow/bindings/{}/followUp/resolution", ending.id)
+                && said.iter().any(|other| {
+                    [CHANGE_HIDDEN, REQUEST_HIDDEN].contains(&other.code.as_str())
+                        && other.path == format!("/endings/{index}/followUp/resolution")
+                })
+        })
+}
+
+/// Work that a person closes with a reference. A change that was refused on a
+/// way there would be hidden by it, and so would a request that nobody
+/// answered. Each such step is named.
+fn closed_by_person(
+    (index, ending): (usize, &Ending),
+    arrivals: &[Arrival],
+    choices: &Choices,
+    offers: &Offers,
+) -> Vec<Diagnostic> {
+    if !ending
+        .follow_up
+        .as_ref()
+        .is_some_and(super::Duty::closed_by_person)
+    {
+        return Vec::new();
+    }
+    let changes = |from: &str| {
+        offered(from, choices, offers)
+            .is_some_and(|offer| offer.disposition().is_some() || offer.work.function.is_some())
+    };
+    let (passed, _) = back(arrivals, choices, |_, _| false);
+    let steps = |hidden: &dyn Fn(&str, &str) -> bool| {
+        let found = passed.iter().filter(|(from, exit)| hidden(from, exit));
+        found
+            .map(|(from, _)| named(from, choices, offers))
+            .collect::<BTreeSet<_>>()
+    };
+    let path = format!("/endings/{index}/followUp/resolution");
+    let id = &ending.id;
+    let mut found = Vec::new();
+    let refused = steps(&|from, exit| ![NEXT_EXIT, PENDING_EXIT].contains(&exit) && changes(from));
+    if !refused.is_empty() {
+        found.push(warning(
+            CHANGE_HIDDEN,
+            &path,
+            format!(
+                "A person can close the work of {id} although the change at {} was refused or failed.",
+                located::listed(refused)
+            ),
+            "Give this result an ending of its own, whose work a person cannot close. Keep this if the office checks the change itself.",
+        ));
+    }
+    let unanswered = steps(&|_, exit| exit == PENDING_EXIT);
+    if !unanswered.is_empty() {
+        found.push(warning(
+            REQUEST_HIDDEN,
+            &path,
+            format!(
+                "A person can close the work of {id} although the request at {} got no answer in time and can still be open.",
+                located::listed(unanswered)
+            ),
+            "Give this result an ending of its own, whose work a person cannot close. Keep this if the office looks for the open request itself.",
+        ));
     }
     found
 }
@@ -472,6 +618,12 @@ pub(super) fn check(
         }
         found.extend(not_checked(
             ending, &arrivals, choices, offers, offices, records,
+        ));
+        found.extend(closed_by_person(
+            (index, ending),
+            &arrivals,
+            choices,
+            offers,
         ));
         let shared = !answers.is_empty();
         found.extend(meanings(
