@@ -267,13 +267,14 @@ Without it, an example starts on 1 January 2026.
 
 | Member | Content |
 | --- | --- |
-| `step` | The wait, such as `wait-work-1`. Absent for the whole procedure |
+| `step` | The step in `choices.json`, such as `work-1`. Absent for the whole procedure |
 | `lastDay` | The last day of this limit, which counts in full. The whole case or the service deadline can end earlier, and the wait then ends with it |
 | `endsAt` | The first moment after it, in UTC |
 | `timezone` | The time zone of that midnight |
 
-`coordinatorctl test` lists the same dates for each example.
-They hold for that example only. Weekends and holidays count, and the law can say something else, so don't copy one into a letter.
+`coordinatorctl test` and `author PROJECT --rehearse` list the same dates. There, `step` is the wait in the saved version, such as `wait-work-1`.
+With `--example`, `case.reminders` names the step of each notice in the same way as `lastDays`. `case.path` lists the generated steps of the workflow, so it also has `wait-work-1` and `result-work-1`.
+The last days hold for that example only. Weekends and holidays count, and the law can say something else, so don't copy one into a letter.
 
 A saved version keeps the time zone it was saved with. If IT changes the time zone, the next version you save uses the changed one.
 An editor can read `calendarLimits` in the report of `--plan` and `--draft`: the time zone, the least and the most of each unit, and the anchor for the whole procedure.

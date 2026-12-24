@@ -2261,6 +2261,15 @@ pub(super) fn run(
         case["status"] = json!("not-confirmed");
         case["sent"] = json!(sent);
     }
+    for member in ["lastDays", "reminders"] {
+        let entries = case.get_mut(member).and_then(Value::as_array_mut);
+        let entries = entries.into_iter().flatten();
+        // The simulator names the wait that the draft writes for a step.
+        for step in entries.filter_map(|entry| entry.get_mut("step")) {
+            let wait = step.as_str().unwrap_or_default();
+            *step = json!(wait.strip_prefix("wait-").unwrap_or(wait));
+        }
+    }
     if case.get("lastDays").is_some() {
         case["lastDaysNote"] = json!("These are the last days of this example only. Another case starts on another day. Weekends and holidays count like every other day, and the law can say something else.");
     }

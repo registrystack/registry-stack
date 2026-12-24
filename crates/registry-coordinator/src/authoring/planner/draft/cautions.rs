@@ -14,7 +14,7 @@ use crate::{
     authoring::{activities::CLOSED_STATUSES, procedure::packs::Office},
     definition::Meaning,
 };
-use registry_platform_yaml::{Diagnostic, LocalId, Source};
+use registry_platform_yaml::{Diagnostic, LocalId, Related, Source};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// One result that leads to an ending, and where the author wrote it.
@@ -448,7 +448,7 @@ fn not_checked(
         let ways = ways(arrival.from, arrival.exit, choices, offers, records);
         for id in ways.iter().filter_map(unable).collect::<BTreeSet<_>>() {
             let office = offices.get(&id).map_or(id.as_str(), |o| o.label.as_str());
-            found.push(warning(
+            let mut caution = warning(
                 "procedure.ending.not-checked",
                 &arrival.path,
                 format!(
@@ -456,7 +456,15 @@ fn not_checked(
                     meaning.as_str()
                 ),
                 "Give this result an ending of its own, or a next step that settles the question. Keep it if it is intended.",
-            ));
+            );
+            caution.related.push(Related {
+                file: located::CHOICES.into(),
+                line: None,
+                column: None,
+                path: String::new(),
+                message: ending.id.clone(),
+            });
+            found.push(caution);
         }
     }
     found

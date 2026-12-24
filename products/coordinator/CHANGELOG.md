@@ -9,6 +9,10 @@
   generated fixture before. The code of a missing reply to a notice is now
   `coordinator.scenario.reminder-reply`, also in `test`. It was
   `coordinator.scenario.reply`.
+- `author --example` names the step of the owner, such as `work-1`, in `step` of
+  `lastDays` and `reminders`. Before, it was the wait of the workflow, such as
+  `wait-work-1`, which `test` still shows. The warning
+  `procedure.ending.not-checked` has the ID of the ending in `related`.
 
 ## 0.62.0
 

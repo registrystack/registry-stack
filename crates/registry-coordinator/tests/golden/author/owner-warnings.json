@@ -607,6 +607,13 @@
       "code": "procedure.ending.not-checked",
       "message": "If Fire safety office cannot do this check, the case ends as refused. Is that intended?",
       "path": "/endings/1",
+      "related": [
+        {
+          "file": "choices.json",
+          "message": "end-2",
+          "path": ""
+        }
+      ],
       "severity": "warning",
       "source": {
         "file": "choices.json"

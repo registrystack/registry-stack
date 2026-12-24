@@ -97,6 +97,9 @@ fn an_answer_after_the_owners_days_still_counts() {
     ];
     let tried = try_example(root, &example("day-fifteen", reads, "end-1"), true);
     assert_eq!(tried["case"]["outcome"], "end-1", "{tried}");
+    let reminders = tried["case"]["reminders"].as_array().unwrap();
+    assert_eq!(reminders.len(), 1, "{tried}");
+    assert_eq!(reminders[0]["step"], "work-1", "{tried}");
 }
 
 // Test 33.
@@ -626,10 +629,7 @@ fn an_office_can_have_a_month_before_the_case_closes() {
     let tried = try_example(root, &silent, true);
     assert_eq!(tried["case"]["outcome"], "end-6", "{tried}");
     let days = tried["case"]["lastDays"].as_array().unwrap();
-    let day = days
-        .iter()
-        .find(|day| day["step"] == "wait-work-1")
-        .unwrap();
+    let day = days.iter().find(|day| day["step"] == "work-1").unwrap();
     assert_eq!(day["lastDay"], "2027-02-28", "{tried}");
 
     let promoted = promote(root, &examples(), true);
