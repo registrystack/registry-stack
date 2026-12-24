@@ -1206,6 +1206,103 @@ fn reminder(step: &str, visit: Value, state: &str) -> Value {
     json!({"step": step, "visit": visit, "state": state, "recordedAt": "2026-10-30T10:00:00Z"})
 }
 
+/// The statement goes out once. Only an answer that shows this message as
+/// closed, or as accepted by a receipt, counts.
+#[tokio::test]
+async fn settle_reminder_sends_one_statement_and_checks_the_message_it_names() {
+    let server = MockServer::start().await;
+    let root = tempfile::tempdir().unwrap();
+    for (state, by, closed) in [
+        ("unknown", Some("person"), true),
+        ("accepted", None, true),
+        ("unknown", None, false),
+        ("rejected", None, false),
+    ] {
+        production_probe(&server).await;
+        let mut message = reminder(REMINDER_STEP, json!(2), state);
+        if let Some(by) = by {
+            message["resolvedBy"] = json!(by);
+        }
+        let answer = json!({"run": {"runId": RUN, "state": "finished"}, "steps": [],
+            "reminders": [message]});
+        Mock::given(method("POST"))
+            .and(path(format!("/v1/runs/{RUN}/settle-reminder")))
+            .and(body_json(json!({"step": REMINDER_STEP, "visit": 2,
+                "reasonCode": "settled-out-of-band", "operatorReference": "INC-1"})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(&answer))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let arguments = [
+            "--run",
+            RUN,
+            "--step",
+            REMINDER_STEP,
+            "--visit",
+            "2",
+            "--operator-reference",
+            "INC-1",
+        ];
+        let output = remote_json(&server, root.path(), "settle-reminder", &arguments).await;
+        assert_eq!(output.status.success(), closed, "{state}, {by:?}");
+        assert_one_run_request(&server, "settle-reminder").await;
+        server.verify().await;
+        server.reset().await;
+    }
+}
+
+/// A refusal closed nothing. An outage can also hide that the message was
+/// closed, so its advice claims nothing and names the repeat, which is safe.
+#[tokio::test]
+async fn settle_reminder_says_what_a_refusal_and_an_outage_mean() {
+    let server = MockServer::start().await;
+    let root = tempfile::tempdir().unwrap();
+    for (status, code, wanted) in [
+        (
+            409,
+            "reconcile.refused",
+            ["without resolvedBy", "review after a restore"],
+        ),
+        (
+            503,
+            "service.unavailable",
+            ["could not confirm", "run the same command again"],
+        ),
+    ] {
+        production_probe(&server).await;
+        Mock::given(method("POST"))
+            .and(path(format!("/v1/runs/{RUN}/settle-reminder")))
+            .respond_with(ResponseTemplate::new(status).set_body_json(json!({
+                "detail": "the requested operation could not complete", "code": code
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let arguments = [
+            "--run",
+            RUN,
+            "--step",
+            REMINDER_STEP,
+            "--visit",
+            "2",
+            "--operator-reference",
+            "INC-1",
+        ];
+        let output = remote_json(&server, root.path(), "settle-reminder", &arguments).await;
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let action = report["diagnostics"][0]["suggestedAction"]
+            .as_str()
+            .unwrap();
+        for phrase in wanted {
+            assert!(action.contains(phrase), "{code}: {action}");
+        }
+        let closed_nothing = action.contains("Nothing was closed");
+        assert_eq!(closed_nothing, status == 409, "{code}: {action}");
+        server.verify().await;
+        server.reset().await;
+    }
+}
+
 /// A success that does not show this run's reminder as accepted confirms
 /// nothing, so it is reported as a failure that sends the operator to inspect.
 #[tokio::test]

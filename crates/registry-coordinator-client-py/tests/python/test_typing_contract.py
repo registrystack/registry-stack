@@ -52,6 +52,7 @@ class TypingContractTests(unittest.TestCase):
         caller = [("self", None), ("token", "str"), ("run_id", "RunId")]
         for name, selectors, answer in (
             ("reconcile_reminder", [("step", "str"), ("visit", "int"), ("reason", "OperatorReason")], "RunInspection"),
+            ("settle_reminder", [("step", "str"), ("visit", "int"), ("operator_reference", "str")], "RunInspection"),
             ("resolve_follow_up", [("operator_reference", "str")], "RunInspection"),
             ("confirm_follow_up", [("reason_code", "SourceConfirmationReason")], "RunInspection"),
             ("accept_late_decision", [("operator_reference", "str")], "RunStatus"),
@@ -81,6 +82,7 @@ class TypingContractTests(unittest.TestCase):
         })
         self.assertEqual(fields["ReminderStatus"], {
             "step": "str", "visit": "int", "state": "ReminderState", "recordedAt": "Instant",
+            "resolvedAt": "NotRequired[Instant]", "resolvedBy": "NotRequired[Literal['person']]",
         })
         aliases = {
             node.target.id: ast.unparse(node.value) for node in stub.body

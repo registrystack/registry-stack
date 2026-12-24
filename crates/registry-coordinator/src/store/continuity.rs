@@ -15,9 +15,9 @@ use serde_json::json;
 
 /// `visit=0` is the handover to an office, every other visit is a message.
 /// `retry` is for a message that certainly was not sent and may be sent again.
-/// Nothing writes `resolved` for a message. The table allows it, so that a
-/// release can let a person settle a message that nobody can confirm without a
-/// new database. It needs who, when and a sealed reference, as for a handover.
+/// `resolved` for a message says that a person closed it after Messaging had no
+/// receipt. It needs who, when and a sealed reference, as for a handover, and
+/// never says whether the message was sent.
 /// `log_code` is the last code that the service log named for a message.
 pub(super) fn office_work_schema(ns: &str) -> String {
     format!(
@@ -131,6 +131,13 @@ pub struct ReminderStatus {
     pub visit: i32,
     pub state: String,
     pub recorded_at: DateTime<Utc>,
+    /// Set when a person closed a message without a receipt. The state stays
+    /// `unknown`, because nobody knows whether the message arrived. Clients that
+    /// do not know these two members still read the state.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolved_at: Option<DateTime<Utc>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolved_by: Option<ResolvedBy>,
 }
 
 #[derive(Serialize)]
@@ -269,6 +276,10 @@ impl Store {
         for row in rows {
             let step: String = row.get(0);
             let visit: i32 = row.get(1);
+            let resolved_by = row
+                .get::<_, Option<&str>>(6)
+                .map(ResolvedBy::parse)
+                .transpose()?;
             if visit == 0 {
                 let (work, continuation, confirmed) =
                     self.handover(run, &step, &row.get::<_, Value>(5))?;
@@ -284,17 +295,21 @@ impl Store {
                     request_link: None,
                     recorded_at: row.get(3),
                     resolved_at: row.get(4),
-                    resolved_by: row
-                        .get::<_, Option<&str>>(6)
-                        .map(ResolvedBy::parse)
-                        .transpose()?,
+                    resolved_by,
                 });
             } else {
+                let state: String = row.get(2);
                 reminders.push(ReminderStatus {
                     step,
                     visit,
-                    state: row.get(2),
+                    state: if state == "resolved" {
+                        "unknown".into()
+                    } else {
+                        state
+                    },
                     recorded_at: row.get(3),
+                    resolved_at: row.get(4),
+                    resolved_by,
                 });
             }
         }
@@ -748,7 +763,8 @@ impl Store {
         Ok(unsent.iter().map(|message| message.get(0)).collect())
     }
 
-    /// Record the result of a message. A receipt always counts. Any other result
+    /// Record the result of a message. A receipt always counts, also after a
+    /// person closed the message without one. Any other result
     /// of an attempt that lost its lease does not if a later attempt may have
     /// sent the message since then. The answer says whether the attempt names a
     /// code that the log does not have yet.
@@ -797,7 +813,7 @@ impl Store {
             )
             .await?;
         }
-        let changed = tx.execute(&format!("UPDATE {}.run_work SET state=$4,receipt=$5 WHERE run_id=$1 AND step=$2 AND visit=$3 AND state='unknown'",self.namespace),
+        let changed = tx.execute(&format!("UPDATE {}.run_work SET state=$4,receipt=$5,resolved_at=NULL,resolved_by=NULL WHERE run_id=$1 AND step=$2 AND visit=$3 AND (state='unknown' OR state='resolved' AND $4='accepted')",self.namespace),
             &[&run,&step,&visit,&state,&receipt]).await?;
         let code = attempt.as_ref().and_then(|attempt| attempt.code);
         let news = changed == 1
@@ -863,17 +879,62 @@ impl Store {
         reason: &CoordinatorReason,
         adapters: &dyn AdapterSet,
     ) -> Result<RunInspection> {
-        Self::operator(actor)?;
         validate_reason(reason, false)?;
+        self.look_up_reminder(run, (step, visit), actor, reason, adapters, false)
+            .await
+    }
+
+    /// Close a message that nobody can confirm, on an authorized person's word.
+    /// Messaging is asked first. A receipt settles the message instead, and
+    /// only the answer that no receipt exists lets the person close it.
+    pub async fn settle_reminder_owned(
+        &self,
+        run: Uuid,
+        step: &str,
+        visit: i32,
+        actor: &Actor,
+        reason: &CoordinatorReason,
+        adapters: &dyn AdapterSet,
+    ) -> Result<RunInspection> {
+        validate_reason(reason, true)?;
+        if reason.reason_code != CoordinatorReasonCode::SettledOutOfBand {
+            return Err(refused(
+                "reminder-refused",
+                "confirm the settlement and supply its external evidence reference",
+            ));
+        }
+        self.look_up_reminder(run, (step, visit), actor, reason, adapters, true)
+            .await
+    }
+
+    async fn look_up_reminder(
+        &self,
+        run: Uuid,
+        (step, visit): (&str, i32),
+        actor: &Actor,
+        reason: &CoordinatorReason,
+        adapters: &dyn AdapterSet,
+        settle: bool,
+    ) -> Result<RunInspection> {
+        Self::operator(actor)?;
         let lookup = async {
             let mut client = self.client().await.map_err(unavailable)?;
             let tx = client.transaction().await.map_err(unavailable)?;
             self.authorize_run(&tx, run, actor).await?;
             self.require_unheld(&tx).await?;
+            if settle
+                && self
+                    .settled_before(&tx, run, (step, visit), actor, reason)
+                    .await?
+            {
+                tx.commit().await.map_err(unavailable)?;
+                drop(client);
+                return self.inspect(run, adapters.binding_digest()).await;
+            }
             let row=tx.query_opt(&format!(
                 "SELECT r.snapshot,r.binding_digest,w.body,(r.state IN ({ENDED_STATES}) OR ({1})) FROM {0}.runs r JOIN {0}.run_work w USING(run_id)
-                 WHERE r.run_id=$1 AND w.step=$2 AND w.visit=$3 AND w.state='unknown'",self.namespace,self.settled_jobs_predicate()),
-                &[&run,&step,&visit]).await.map_err(unavailable)?
+                 WHERE r.run_id=$1 AND w.step=$2 AND w.visit=$3 AND (w.state='unknown' OR w.state='resolved' AND NOT $4)",self.namespace,self.settled_jobs_predicate()),
+                &[&run,&step,&visit,&settle]).await.map_err(unavailable)?
                 .ok_or_else(||refused("reminder-refused","select an uncertain reminder by step and visit"))?;
             let snapshot: RunSnapshot =
                 self.open_value(run, "snapshot", "", &row.get::<_, Value>(0))?;
@@ -926,6 +987,9 @@ impl Store {
                     ));
                 }
             }
+            if settle {
+                self.require_ended(&tx, run).await?;
+            }
             tx.commit().await.map_err(unavailable)?;
             drop(client);
             let observation =
@@ -941,6 +1005,19 @@ impl Store {
             }
             let value = match observation {
                 Ok(ReconciliationOutcome::Confirmed(value)) => value,
+                Ok(ReconciliationOutcome::Unresolved { .. })
+                    if settle && check.result == ReceiptCheckResult::NotConfirmed =>
+                {
+                    self.close_reminder(run, (step, visit), actor, reason)
+                        .await?;
+                    return self.inspect(run, &binding).await;
+                }
+                _ if settle => {
+                    return Err(refused(
+                        "reminder-unanswered",
+                        "Messaging did not say whether it holds a receipt, so nothing was closed.",
+                    ));
+                }
                 Ok(ReconciliationOutcome::Unresolved { code })
                     if !matches!(
                         code.as_str(),
@@ -985,8 +1062,130 @@ impl Store {
             }
             Ok(inspected)
         };
-        self.audited("reconcile-reminder", actor, Some(run), Some(reason), lookup)
+        let action = if settle {
+            "settle-reminder"
+        } else {
+            "reconcile-reminder"
+        };
+        self.audited(action, actor, Some(run), Some(reason), lookup)
             .await
+    }
+
+    fn settlement(&self, actor: &Actor, reason: &CoordinatorReason) -> Result<Value> {
+        let mut evidence = json!({"actorRef":self.reference("actor-v1",&self.owner(actor)?)});
+        reason.name_in(&mut evidence);
+        Ok(evidence)
+    }
+
+    /// Whether the same person already closed this message with the same
+    /// statement, as after a lost reply.
+    async fn settled_before(
+        &self,
+        tx: &Transaction<'_>,
+        run: Uuid,
+        (step, visit): (&str, i32),
+        actor: &Actor,
+        reason: &CoordinatorReason,
+    ) -> Result<bool> {
+        let Some(row) = tx
+            .query_opt(
+                &format!(
+                    "SELECT receipt FROM {}.run_work WHERE run_id=$1 AND step=$2 AND visit=$3 AND visit>0 AND state='resolved'",
+                    self.namespace
+                ),
+                &[&run, &step, &visit],
+            )
+            .await
+            .map_err(unavailable)?
+        else {
+            return Ok(false);
+        };
+        let recorded: Value =
+            self.open_value(run, "resolution", &format!("{step}/{visit}"), &row.get(0))?;
+        if recorded == self.settlement(actor, reason)? {
+            return Ok(true);
+        }
+        Err(refused(
+            "reminder-refused",
+            "a person already closed this message. Inspect the run",
+        ))
+    }
+
+    /// Nothing sends a message after its run has ended. Before that, a later
+    /// attempt can still bring the receipt.
+    async fn require_ended(&self, tx: &Transaction<'_>, run: Uuid) -> Result<()> {
+        let ended: bool = tx
+            .query_one(
+                &format!(
+                    "SELECT (r.state IN ({ENDED_STATES}) OR ({})) AND NOT r.restore_review_required FROM {}.runs r WHERE r.run_id=$1",
+                    self.settled_jobs_predicate(),
+                    self.namespace
+                ),
+                &[&run],
+            )
+            .await
+            .map_err(unavailable)?
+            .get(0);
+        if ended {
+            return Ok(());
+        }
+        Err(refused(
+            "reminder-open",
+            "the run has not ended, or it waits for its review after a restore",
+        ))
+    }
+
+    /// Close an unconfirmed message. A receipt that arrived meanwhile wins.
+    async fn close_reminder(
+        &self,
+        run: Uuid,
+        (step, visit): (&str, i32),
+        actor: &Actor,
+        reason: &CoordinatorReason,
+    ) -> Result<()> {
+        let evidence = self.settlement(actor, reason)?;
+        let mut client = self.client().await.map_err(unavailable)?;
+        let tx = client.transaction().await.map_err(unavailable)?;
+        self.verify_transaction(&tx).await.map_err(unavailable)?;
+        self.require_unheld(&tx).await?;
+        tx.query_opt(
+            &format!(
+                "SELECT 1 FROM {}.runs WHERE run_id=$1 FOR UPDATE",
+                self.namespace
+            ),
+            &[&run],
+        )
+        .await
+        .map_err(unavailable)?;
+        self.require_ended(&tx, run).await?;
+        let sealed = self.seal(run, "resolution", &format!("{step}/{visit}"), &evidence)?;
+        let closed = tx
+            .execute(
+                &format!(
+                    "UPDATE {}.run_work SET state='resolved',receipt=$4,resolved_at=clock_timestamp(),resolved_by='person'
+                     WHERE run_id=$1 AND step=$2 AND visit=$3 AND state='unknown'",
+                    self.namespace
+                ),
+                &[&run, &step, &visit, &sealed],
+            )
+            .await
+            .map_err(unavailable)?;
+        if closed != 1 {
+            return Err(refused(
+                "reconcile-raced",
+                "the reminder changed during receipt lookup. Inspect the run again.",
+            ));
+        }
+        self.note_action(&tx, run, step, "settle-reminder", Some(actor), Some(reason))
+            .await
+            .map_err(unavailable)?;
+        let entry = history::Entry {
+            visit: Some(visit),
+            result: Some("resolved-by-person"),
+            ..history::Entry::at(history::kind::REMINDER_SETTLED, step)
+        };
+        self.note(&tx, run, entry).await.map_err(unavailable)?;
+        tx.commit().await.map_err(unavailable)
     }
 }
 

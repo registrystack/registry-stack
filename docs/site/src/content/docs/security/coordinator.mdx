@@ -729,15 +729,15 @@ Residuals reference these obligations by number. Secret files follow [Secret fil
     a_function_that_names_a_piece_of_work_is_refused_and_not_corrected,
     a_request_without_the_mark_cannot_name_a_piece_of_work. */}
 
-### `COORDINATOR-RES-35`: an unconfirmed message keeps its case
+### `COORDINATOR-RES-35`: an unconfirmed message keeps its case until a person closes it
 
-- **Condition**: a message about a correction, or a reminder to an office, has no known result, and Messaging holds no receipt for it. An ordinary outage is enough: Messaging answers with `5xx` or not in time, and the wait ends before Messaging is back. The message may never have arrived. A lost answer whose receipt has expired has the same effect.
-- **Consequence**: the message stays `unknown`. Retention does not erase the case, so the applicant's address and the officer's text stay in the sealed state for longer than the retention period. The work of the office cannot be closed and the workflow cannot be removed. `reconcile-reminder` accepts only a receipt, and no person can settle the message instead.
-- **Mitigation**: restore Messaging while the waits for a correction are open, because the next check then settles their messages. A reminder to an office is sent only once. Use `coordinatorctl list --unknown-reminders` during and after an outage and before each retention run, and run `reconcile-reminder` while Messaging still holds the receipt. Keep the receipts in Messaging for longer than the longest wait of a workflow.
+- **Condition**: a message about a correction, or a reminder to an office, has no known result, and Messaging holds no receipt for it. An ordinary outage is enough: Messaging answers with `5xx` or not in time, and the wait ends before Messaging is back. The message may never have arrived. A lost answer has the same effect when its receipt has expired, or was lost because Messaging was restored or got a new database.
+- **Consequence**: the message stays `unknown`. Retention does not erase the case, so the applicant's address and the officer's text stay in the sealed state for longer than the retention period. The work of the office cannot be closed and the workflow cannot be removed. `reconcile-reminder` accepts only a receipt. After the end of the run, `settle-reminder` lets an operator in `recoveryProfiles` close the message with a reference, but only when Messaging answers that it holds no receipt. The message then reads `unknown` with `resolvedBy: person`: a person closed it, and nobody knows whether it arrived. A receipt that is found later wins. Until a person does this, the case still stays.
+- **Mitigation**: restore Messaging while the waits for a correction are open, because the next check then settles their messages. A reminder to an office is sent only once. Use `coordinatorctl list --unknown-reminders` during and after an outage and before each retention run. Run `reconcile-reminder` while Messaging still holds the receipt, and `settle-reminder` when it holds none. Keep the receipts in Messaging for longer than the longest wait of a workflow.
 
-{/* Evidence: crates/registry-coordinator/src/store/continuity.rs record_reminder, stop_repeating, reconcile_reminder_owned;
+{/* Evidence: crates/registry-coordinator/src/store/continuity.rs record_reminder, stop_repeating, reconcile_reminder_owned, settle_reminder_owned;
     crates/registry-coordinator/src/store/recovery.rs terminal_retention_predicate;
-    crates/registry-coordinator/tests/support/correction_notices.rs a_refusal_after_a_lost_reply_leaves_the_message_unconfirmed, a_restore_leaves_an_unsent_message_unconfirmed. */}
+    crates/registry-coordinator/tests/support/correction_notices.rs a_refusal_after_a_lost_reply_leaves_the_message_unconfirmed, a_restore_leaves_an_unsent_message_unconfirmed, a_person_closes_a_message_only_after_messaging_has_no_receipt. */}
 
 ## Report a vulnerability
 

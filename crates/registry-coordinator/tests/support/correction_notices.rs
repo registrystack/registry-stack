@@ -2,7 +2,9 @@
 //! A request for a correction tells the applicant once, and the case goes on
 //! whatever becomes of the message.
 use super::*;
-use registry_coordinator::{store::RunListFilter, CoordinatorError};
+use registry_coordinator::{
+    protocol::ReconciliationOutcome, store::RunListFilter, CoordinatorError,
+};
 use registry_platform_testing::CapturedDiagnosticLogs;
 
 const NO_REASON: &str = "The office gave no reason. Please check the whole application.";
@@ -357,6 +359,155 @@ async fn an_answered_outage_leaves_the_message_unconfirmed_after_the_wait() {
     assert_eq!(h.notices().await, [(1, "unknown".into())]);
     assert!(h.listed(unknown()).await);
     assert_eq!(h.store.doctor().await.unwrap().terminal_payloads, 0);
+}
+
+/// What Messaging says about the receipt. It sends nothing.
+struct Receipts(ReconciliationOutcome);
+
+#[async_trait]
+impl AdapterSet for Receipts {
+    fn binding_digest(&self) -> &str {
+        "binding-a"
+    }
+    async fn call(&self, _: &CallRequest) -> CallOutcome {
+        panic!("a settlement sends no message")
+    }
+    async fn reconcile(&self, _: &CallRequest, _: Option<&Value>) -> ReconciliationOutcome {
+        match &self.0 {
+            ReconciliationOutcome::Confirmed(value) => {
+                ReconciliationOutcome::Confirmed(value.clone())
+            }
+            ReconciliationOutcome::Unresolved { code } => no_receipt(code),
+        }
+    }
+}
+
+fn no_receipt(code: &str) -> ReconciliationOutcome {
+    ReconciliationOutcome::Unresolved { code: code.into() }
+}
+
+fn settled(reference: &str) -> CoordinatorReason {
+    CoordinatorReason {
+        reason_code: CoordinatorReasonCode::SettledOutOfBand,
+        operator_reference: Some(OperatorReference::parse(reference).unwrap()),
+    }
+}
+
+/// A person closes a message that nobody can confirm. Messaging is asked first,
+/// and only its answer that no receipt exists lets the person close it.
+#[tokio::test]
+async fn a_person_closes_a_message_only_after_messaging_has_no_receipt() {
+    for receipt in [false, true] {
+        let h = Journey::telling().await;
+        let lost = || {
+            MessageFault::Answer(CallOutcome::Uncertain {
+                code: "transport-uncertain".into(),
+            })
+        };
+        h.return_it(None, vec![lost(), lost()]).await;
+        let settle = |answer: ReconciliationOutcome, reference: &'static str| {
+            let (h, answer) = (&h, Receipts(answer));
+            async move {
+                h.store
+                    .settle_reminder_owned(
+                        h.run,
+                        "await-revision",
+                        1,
+                        &operator(),
+                        &settled(reference),
+                        &answer,
+                    )
+                    .await
+            }
+        };
+        let missing = || no_receipt("receipt-unresolved");
+        let open = settle(missing(), "outage-1").await.unwrap_err();
+        assert_eq!(open.code, "reminder-open", "the service still sends it");
+        h.resubmit().await;
+        h.decide(REVIEW, "approved").await;
+        assert_eq!(h.inspect().await.run.state, "finished");
+        for (restoring, over, refusal) in [
+            (
+                "UPDATE {schema}.control SET restore_hold=true",
+                "UPDATE {schema}.control SET restore_hold=false",
+                "restore-hold",
+            ),
+            (
+                "UPDATE {schema}.runs SET restore_review_required=true",
+                "UPDATE {schema}.runs SET restore_review_required=false",
+                "reminder-open",
+            ),
+        ] {
+            h.sql(restoring).await;
+            let refused = settle(missing(), "outage-1").await.unwrap_err();
+            assert_eq!(refused.code, refusal);
+            assert_eq!(h.notices().await, [(1, "unknown".into())], "{refusal}");
+            h.sql(over).await;
+        }
+
+        for code in [
+            "observation-unavailable",
+            "observation-refused",
+            "outcome-unknown",
+        ] {
+            let refusal = settle(no_receipt(code), "outage-1").await.unwrap_err();
+            assert_eq!(refusal.code, "reminder-unanswered", "{code}");
+            assert_eq!(h.notices().await, [(1, "unknown".into())], "{code}");
+        }
+        assert_eq!(h.store.doctor().await.unwrap().terminal_payloads, 0);
+        if receipt {
+            let answer = ReconciliationOutcome::Confirmed(support::receipt());
+            let kept = settle(answer, "outage-1").await.unwrap();
+            assert_eq!(kept.reminders[0].state, "accepted", "a receipt wins");
+            let late = settle(missing(), "outage-1").await.unwrap_err();
+            assert_eq!(late.code, "reminder-refused");
+        } else {
+            for _ in 0..2 {
+                // The second is the same request after a lost answer.
+                let closed = settle(missing(), "outage-1").await.unwrap();
+                let message = serde_json::to_value(&closed.reminders[0]).unwrap();
+                assert_eq!(message["state"], "unknown", "nobody knows it");
+                assert_eq!(message["resolvedBy"], "person");
+                assert!(message["resolvedAt"].is_string());
+            }
+            let other = settle(missing(), "outage-2").await.unwrap_err();
+            assert_eq!(other.code, "reminder-refused");
+            let story = h
+                .store
+                .history_owned(h.run, 100, None, &operator())
+                .await
+                .unwrap();
+            let story = serde_json::to_value(story).unwrap();
+            let results = |kind: &str| -> Vec<Value> {
+                let entries = story["entries"].as_array().unwrap().iter();
+                entries
+                    .filter(|entry| entry["kind"] == kind)
+                    .map(|entry| entry["result"].clone())
+                    .collect()
+            };
+            assert_eq!(results("reminder-settled"), [json!("resolved-by-person")]);
+            assert_eq!(results("operator-action"), [json!("settle-reminder")]);
+        }
+        let unknown = RunListFilter {
+            unknown_reminders: true,
+            ..RunListFilter::default()
+        };
+        assert!(!h.listed(unknown).await && !h.listed(rejected()).await);
+        assert_eq!(h.sent().len(), 2, "nothing was sent again");
+        assert_eq!(h.store.doctor().await.unwrap().terminal_payloads, 1);
+        if !receipt {
+            // Messaging finds the receipt after all. It wins over the person.
+            let answer = Receipts(ReconciliationOutcome::Confirmed(support::receipt()));
+            let (who, why) = (operator(), settled("outage-1"));
+            let found = h
+                .store
+                .reconcile_reminder_owned(h.run, "await-revision", 1, &who, &why, &answer)
+                .await
+                .unwrap();
+            assert_eq!(found.reminders[0].state, "accepted");
+            assert!(found.reminders[0].resolved_by.is_none());
+        }
+    }
 }
 
 /// The wait ends first, so nothing sends the message any more and nothing

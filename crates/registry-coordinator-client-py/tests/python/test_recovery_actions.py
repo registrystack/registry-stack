@@ -56,6 +56,11 @@ SETTLED = {
         if name != "continuation"
     },
 }
+# A person closed the message, because Messaging holds no receipt.
+CLOSED_MESSAGE = {
+    **CHECKED,
+    "reminders": [{**entry, "state": "unknown", "resolvedAt": "2026-10-10T12:04:00Z", "resolvedBy": "person"} if entry["visit"] == 256 else entry for entry in CHECKED["reminders"]],
+}
 LINKED_STATUS = {**STATUS, "runId": LINKED_RUN}
 
 # Each action as (route, call, complete answer, the only body it may send).
@@ -89,6 +94,12 @@ ACTIONS = (
         lambda client, token, run: client.resolve_late_decision(token, run, "OFFICE-1", "NOTICE-2"),
         RESOLVED,
         {"outcomeReference": "OFFICE-1", "noticeReference": "NOTICE-2"},
+    ),
+    (
+        "settle-reminder",
+        lambda client, token, run: client.settle_reminder(token, run, "notify", 256, "OFFICE-1"),
+        CLOSED_MESSAGE,
+        {"step": "notify", "visit": 256, "reasonCode": "settled-out-of-band", "operatorReference": "OFFICE-1"},
     ),
 )
 
@@ -160,6 +171,13 @@ class RecoveryActionTests(unittest.TestCase):
                 RESOLVED,
                 ACTIONS[4][3],
             ),
+            (
+                lambda: self.client.settle_reminder(
+                    token="token", run_id=RUN, step="notify", visit=256, operator_reference="OFFICE-1"
+                ),
+                CLOSED_MESSAGE,
+                ACTIONS[5][3],
+            ),
         ):
             with self.subTest(body=body):
                 self.service.script(ok(answer))
@@ -176,6 +194,11 @@ class RecoveryActionTests(unittest.TestCase):
             "accept-late-decision": (STATUS, INSPECTION),
             "resolve-late-decision": (INSPECTION, OPEN_WORK, {**RESOLVED, "run": {**RESOLVED["run"], "runId": LINKED_RUN}}),
         }
+        # An unknown message that nobody closed, and a closed one of another run.
+        still_open = [{**entry, "state": "unknown"} for entry in CHECKED["reminders"]]
+        false_successes["settle-reminder"] = (
+            OPEN_WORK, {**CHECKED, "reminders": still_open}, {**CLOSED_MESSAGE, "run": other_run},
+        )
         for route, call, _, _ in ACTIONS:
             for index, answer in enumerate(false_successes[route]):
                 with self.subTest(route=route, answer=index):
@@ -226,6 +249,7 @@ class RecoveryActionTests(unittest.TestCase):
                 self.refused_before_io(lambda: call(client, "token", run), run=run, route=route)
         for step in ("", "not/a/name", "has space", "a" * 65):
             self.refused_before_io(lambda: client.reconcile_reminder("token", RUN, step, 1, REASON), step=step[:12])
+            self.refused_before_io(lambda: client.settle_reminder("token", RUN, step, 1, "OFFICE-1"), step=step[:12])
         for visit in (True, False, 0, 257, -1, 65536, 2**64, 1.0, "1", None):
             self.refused_before_io(
                 lambda: client.reconcile_reminder("token", RUN, "notify", visit, REASON), visit=repr(visit)

@@ -341,6 +341,7 @@ pub fn router(state: HttpState) -> Router {
             "/v1/runs/{run}/reconcile-reminder",
             post(reconcile_reminder),
         )
+        .route("/v1/runs/{run}/settle-reminder", post(settle_reminder))
         .route("/v1/runs/{run}/resolve-follow-up", post(resolve_follow_up))
         .route("/v1/runs/{run}/confirm-follow-up", post(confirm_follow_up))
         .route(
@@ -566,7 +567,12 @@ pub(crate) fn problem(error: CoordinatorError) -> Response {
         ),
         "handover-reminder-uncertain" => problem_response_detail(
             problem,
-            "A reminder of this run may have been sent, so its work stays open. Inspect the run and find the reminder with state unknown. Look up its receipt with reconcile-reminder and do not send it again.",
+            "A reminder of this run may have been sent, so its work stays open. Inspect the run and find the reminder with state unknown. Look up its receipt with reconcile-reminder and do not send it again. If Messaging holds no receipt, settle-reminder closes it.",
+            None,
+        ),
+        "reminder-open" => problem_response_detail(
+            problem,
+            "The run has not ended, or it waits for its review after a restore. Settle the message after that.",
             None,
         ),
         "reminder-refused" => problem_response_detail(
@@ -577,6 +583,11 @@ pub(crate) fn problem(error: CoordinatorError) -> Response {
         "reminder-uncertain" => problem_response_detail(
             problem,
             "Messaging could not confirm the original reminder. Inspect the run and do not send the reminder again.",
+            None,
+        ),
+        "reminder-unanswered" => problem_response_detail(
+            problem,
+            "Messaging did not say whether it holds a receipt for this message, so nothing was closed. Check Messaging, then settle the message again.",
             None,
         ),
         "observation-unavailable" => problem_response_detail(
@@ -1273,8 +1284,10 @@ mod problem_tests {
             ("start-conflict", 409, "idempotency.key-reused"),
             ("store-unavailable", 503, "service.unavailable"),
             ("observation-unavailable", 503, "service.unavailable"),
+            ("reminder-unanswered", 503, "service.unavailable"),
             ("reminder-uncertain", 409, "mutation.uncertain"),
             ("reminder-refused", 409, "reconcile.refused"),
+            ("reminder-open", 409, "reconcile.refused"),
             ("handover-closed", 409, "reconcile.refused"),
             ("handover-call-uncertain", 409, "reconcile.refused"),
             ("handover-reminder-uncertain", 409, "reconcile.refused"),
@@ -1610,7 +1623,7 @@ mod problem_tests {
     #[test]
     fn openapi_uses_explicit_path_identifier_names() {
         let document = openapi();
-        let operations: [(&str, &str, &str, &[&str]); 14] = [
+        let operations: [(&str, &str, &str, &[&str]); 15] = [
             (
                 "/v1/runs/{runId}/resolve-late-decision",
                 "post",
@@ -1639,6 +1652,12 @@ mod problem_tests {
                 "/v1/runs/{runId}/reconcile-reminder",
                 "post",
                 "reconcileReminder",
+                &["runId"],
+            ),
+            (
+                "/v1/runs/{runId}/settle-reminder",
+                "post",
+                "settleReminder",
                 &["runId"],
             ),
             (
@@ -1711,6 +1730,7 @@ mod problem_tests {
             "resolve-follow-up",
             "confirm-follow-up",
             "reconcile-reminder",
+            "settle-reminder",
             "accept-late-decision",
             "resolve-late-decision",
         ] {
@@ -1719,7 +1739,7 @@ mod problem_tests {
                 ["application/problem+json"]["schema"]["allOf"][1]["properties"]["code"]["enum"]
                 .as_array()
                 .unwrap();
-            if action == "reconcile-reminder" {
+            if matches!(action, "reconcile-reminder" | "settle-reminder") {
                 assert!(codes
                     .iter()
                     .any(|code| code == ProblemCode::ReconcileRaced.code()));
@@ -2926,15 +2946,7 @@ async fn reconcile_reminder(
     answer(
         async {
             let (c, run) = run_recovery_caller(&s, &headers, run, Action::Reconcile).await?;
-            let body: ReminderLookup = json_body(&headers, body).await?;
-            if !(1..=256).contains(&body.visit) || !crate::definition::valid_name(&body.step) {
-                return Err(CoordinatorError::new(
-                    "request.invalid",
-                    "supply the waiting step and visit from reminder inspection",
-                ));
-            }
-            let reason =
-                parse_wire_reason(&body.reason_code, body.operator_reference.as_deref(), false)?;
+            let (body, reason) = reminder_lookup(&headers, body, false).await?;
             encode_inspection(
                 &c,
                 s.store
@@ -2951,6 +2963,56 @@ async fn reconcile_reminder(
         }
         .await,
     )
+}
+
+/// Close a message without a receipt. The store asks Messaging first.
+async fn settle_reminder(
+    State(s): State<HttpState>,
+    headers: HeaderMap,
+    run: RunPath,
+    body: BoundedBody,
+) -> Response {
+    answer(
+        async {
+            let (c, run) = run_recovery_caller(&s, &headers, run, Action::Reconcile).await?;
+            let (body, reason) = reminder_lookup(&headers, body, true).await?;
+            encode_inspection(
+                &c,
+                s.store
+                    .settle_reminder_owned(
+                        run.run_id,
+                        &body.step,
+                        body.visit,
+                        &c.actor,
+                        &reason,
+                        s.adapters.as_ref(),
+                    )
+                    .await?,
+            )
+        }
+        .await,
+    )
+}
+
+/// The message that a caller names, and why.
+async fn reminder_lookup(
+    headers: &HeaderMap,
+    body: BoundedBody,
+    reference: bool,
+) -> Result<(ReminderLookup, crate::reason::CoordinatorReason)> {
+    let body: ReminderLookup = json_body(headers, body).await?;
+    if !(1..=256).contains(&body.visit) || !crate::definition::valid_name(&body.step) {
+        return Err(CoordinatorError::new(
+            "request.invalid",
+            "supply the waiting step and visit from reminder inspection",
+        ));
+    }
+    let reason = parse_wire_reason(
+        &body.reason_code,
+        body.operator_reference.as_deref(),
+        reference,
+    )?;
+    Ok((body, reason))
 }
 
 #[derive(Deserialize)]
@@ -3374,6 +3436,7 @@ fn summary(operation_id: &str) -> &'static str {
         "reconcileRun" => "Reconcile an uncertain step against its receipt",
         "confirmFollowUp" => "Close a handover on the issuing service's own confirmation",
         "reconcileReminder" => "Check a specific reminder against its original Messaging receipt",
+        "settleReminder" => "Close a message that Messaging holds no receipt for",
         "acceptLateDecision" => "Authorize one continuation using the original Casework decision",
         "resolveLateDecision" => {
             "Record the office outcome and notice after an exceptional decision"
@@ -3398,7 +3461,7 @@ pub fn openapi() -> Value {
     let run_state = json!({"type":"string","enum":["running","finished","failed","cancelled","cancelled-after-effect","expired","attention","cancel-requested"]});
     let run_param = json!({"name":"runId","in":"path","required":true,"schema":{"type":"string","format":"uuid"}});
     let mut paths = serde_json::Map::new();
-    let operations: [DocumentedOperation; 23] = [
+    let operations: [DocumentedOperation; 24] = [
         (
             "/v1/runs/{runId}/resolve-late-decision",
             "post",
@@ -3445,6 +3508,27 @@ pub fn openapi() -> Value {
             "post",
             "reconcileReminder",
             Some("ReminderLookup"),
+            "RunInspection",
+            [
+                &BODY_PROBLEMS[..],
+                &RUN_PROBLEMS[..],
+                &[
+                    P::RequestReasonInvalid,
+                    P::MutationUncertain,
+                    P::ReconcileRaced,
+                    P::ReconcileRefused,
+                    P::BindingConflict,
+                    P::ExecutionHeld,
+                    P::DeploymentActivationChanged,
+                ],
+            ]
+            .concat(),
+        ),
+        (
+            "/v1/runs/{runId}/settle-reminder",
+            "post",
+            "settleReminder",
+            Some("ReminderSettlement"),
             "RunInspection",
             [
                 &BODY_PROBLEMS[..],
@@ -3925,9 +4009,10 @@ pub fn openapi() -> Value {
     schemas["OfficeResolution"] = json!({"type":"object","additionalProperties":false,"required":["reasonCode","operatorReference"],"properties":{"reasonCode":{"const":"settled-out-of-band"},"operatorReference":{"$ref":"#/components/schemas/OperatorReference"}}});
     schemas["SourceConfirmation"] = json!({"type":"object","additionalProperties":false,"required":["reasonCode"],"properties":{"reasonCode":{"$ref":"#/components/schemas/ReasonCode","not":{"const":"other"}}}});
     schemas["ReminderLookup"] = json!({"type":"object","additionalProperties":false,"required":["step","visit","reasonCode"],"properties":{"step":{"type":"string","pattern":"^[A-Za-z0-9_-]{1,64}$"},"visit":{"type":"integer","minimum":1,"maximum":256},"reasonCode":{"$ref":"#/components/schemas/ReasonCode"},"operatorReference":{"$ref":"#/components/schemas/OperatorReference"}},"allOf":[{"if":{"properties":{"reasonCode":{"const":"other"}}},"then":{"required":["operatorReference"]}}]});
+    schemas["ReminderSettlement"] = json!({"type":"object","additionalProperties":false,"required":["step","visit","reasonCode","operatorReference"],"properties":{"step":{"type":"string","pattern":"^[A-Za-z0-9_-]{1,64}$"},"visit":{"type":"integer","minimum":1,"maximum":256},"reasonCode":{"const":"settled-out-of-band"},"operatorReference":{"$ref":"#/components/schemas/OperatorReference"}}});
     schemas["RunInspection"]["properties"]["followUp"] = json!({"type":"object","required":["office","work","resolution","recordedAt","resolvedAt"],"properties":{"office":{"type":"string"},"work":{"type":"string"},"resolution":{"enum":["source-confirmation-required","recorded-reference"]},"recordedAt":date,"resolvedAt":{"type":["string","null"],"format":"date-time"},"resolvedBy":{"type":"string","enum":["service","person"],"description":"Who closed the work, once it is closed. With service, the owning service confirmed the outcome. With person, an authorized operator recorded a reference and no service confirmed it."}}});
     schemas["RunInspection"]["properties"]["followUp"]["properties"]["requestLink"] = json!({"type":"string","format":"uri","description":"The original Casework request for this unresolved handover, when the pinned connection provides a staff link."});
-    schemas["RunInspection"]["properties"]["reminders"] = json!({"type":"array","items":{"type":"object","required":["step","visit","state","recordedAt"],"properties":{"step":{"type":"string"},"visit":{"type":"integer","minimum":1,"maximum":256},"state":{"enum":["unknown","retry","accepted","rejected"],"description":"The message of the wait at step: the reminder of a review or the notice of a correction. retry is a notice that was not sent yet and goes out at a later check of the correction. rejected was not sent."},"recordedAt":date}}});
+    schemas["RunInspection"]["properties"]["reminders"] = json!({"type":"array","items":{"type":"object","required":["step","visit","state","recordedAt"],"properties":{"step":{"type":"string"},"visit":{"type":"integer","minimum":1,"maximum":256},"state":{"enum":["unknown","retry","accepted","rejected"],"description":"The message of the wait at step: the reminder of a review or the notice of a correction. retry is a notice that was not sent yet and goes out at a later check of the correction. rejected was not sent. With resolvedBy, a person closed an unknown message for which Messaging holds no receipt, and nobody knows whether it arrived."},"recordedAt":date,"resolvedAt":date,"resolvedBy":{"const":"person"}}}});
     schemas["RunInspection"]["properties"]["followUp"]["properties"]["continuation"] = json!({"type":"string","format":"uuid","description":"One linked continuation of the original review. The original run remains closed."});
     schemas["OfficeDisposition"] = json!({"type":"object","additionalProperties":false,"required":["reasonCode","operatorReference"],"properties":{"reasonCode":{"const":"other"},"operatorReference":{"$ref":"#/components/schemas/OperatorReference"}}});
     schemas["RunInspection"]["properties"]["followUp"]["properties"]["noticeRequired"] = json!({"type":"boolean","description":"The receipt arrived after the deadline. The office must record the outcome and notice."});

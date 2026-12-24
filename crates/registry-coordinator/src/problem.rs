@@ -527,6 +527,7 @@ pub(crate) fn for_error(code: &str) -> Option<ProblemCode> {
         "access.denied" => ProblemCode::OperationNotAuthorized,
         "access.unavailable"
         | "observation-unavailable"
+        | "reminder-unanswered"
         | "store-unavailable"
         | "protected-state-unavailable"
         | "audit-unavailable" => ProblemCode::ServiceUnavailable,
@@ -571,6 +572,7 @@ pub(crate) fn for_error(code: &str) -> Option<ProblemCode> {
         "live-binding-conflict" => ProblemCode::BindingLiveConflict,
         "reconcile-refused"
         | "reminder-refused"
+        | "reminder-open"
         | "handover-refused"
         | "handover-closed"
         | "handover-call-uncertain"

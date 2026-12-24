@@ -696,8 +696,7 @@ Check the original receipt before taking action. Do not send another reminder.
    A `409 reconcile.raced` means the record changed during the lookup. Check the current step and visit.
    A `503 service.unavailable` means the check could not complete. Restore access and check the original receipt again.
    None of these responses proves the reminder went unsent.
-   If the submission still reads `unknown`, keep it open and do not resend.
-   If Messaging can never supply a receipt, the obligation can block erasure and workflow removal indefinitely.
+   If the submission still reads `unknown`, do not resend it. After the run has ended, [close the message](#messages-about-a-correction) with `settle-reminder` if Messaging holds no receipt.
 
 Check `followUp.resolution` before trying to close a handover.
 
@@ -733,7 +732,7 @@ Check `followUp.resolution` before trying to close a handover.
   It cannot change the register, decide a case or restart the run.
 
   Coordinator refuses while a call or reminder of the run is uncertain. Inspect the run to find it.
-  Use `reconcile` for a step with `uncertain: true`, or `reconcile-reminder` for a reminder that reads `unknown`.
+  Use `reconcile` for a step with `uncertain: true`, or `reconcile-reminder` for a reminder that reads `unknown`. If Messaging holds no receipt for that reminder, use `settle-reminder`.
   A review request to Casework has no receipt lookup. While the run limit has not passed, `retry-same` resends the original request, and Casework returns the review that it already created.
   After the limit Coordinator does not send it again, and the work stays open. Ask a Casework supervisor to look for a review of the same record, and deal with it there. Record what they found in your own ticket. Keep the run and its workflow version, because Coordinator cannot close this work.
 
@@ -1164,6 +1163,7 @@ A procedure can tell the applicant that a correction is asked. Read `reminders` 
 | `accepted` | Messaging accepted the message. This does not prove delivery | Nothing |
 | `retry` | The message certainly did not go out: Messaging could not be reached, asked to wait, or refused the access of the Coordinator service. Coordinator sends it at a later check of the register, until the wait ends | Restore Messaging. With `notice-not-allowed` in the service log, restore the access of the Coordinator service to Messaging. `coordinatorctl list --retry-reminders` shows these cases |
 | `unknown` | Nobody knows whether the message arrived. Messaging answered with an error of its own (`5xx`), as in most outages, did not answer in time, or its answer was lost. Coordinator sends the same message with the same key at each later check, and Messaging keeps one | Restore Messaging while the wait is still open: the next check settles the message. `coordinatorctl list --unknown-reminders` shows these cases. After the wait, [check the receipt](#check-an-offices-work-list). With `notice-unconfirmed` in the service log, Messaging no longer holds the receipt and Coordinator does not ask again. Look for the message in Messaging. With `notice-not-allowed` or `notice-refused`, a repeated attempt was refused. Repair the access, or look for the first attempt in Messaging |
+| `unknown` with `resolvedBy: person` | A person closed the message, because Messaging holds no receipt. Nobody knows whether it arrived | Nothing. `--unknown-reminders` no longer lists the case |
 | `rejected` | Messaging refused the message, Coordinator could not build it, or the wait ended before it went out. Coordinator does not send it again | Contact the applicant in another way |
 
 Use `coordinatorctl list --rejected-reminders --current` or `GET /v1/runs?reminder=rejected&current=true` to find the open cases whose applicant was not told. The list also holds reminders to an office that were not sent.
@@ -1175,8 +1175,20 @@ After you set a restore hold, a message in `retry` becomes `unknown`, because it
 A message that the backup does not know yet is different: it can end with `notice-not-sent`, although it went out after the backup. `rejected` is therefore not certain for a case that was restored. Look in Messaging before you tell the applicant again.
 
 A message that stays `unknown` keeps the case. An ordinary outage is enough: Messaging answers `503`, and the wait ends before Messaging is back. Retention does not erase the case, the workflow cannot be removed, and the office's work cannot be closed. The stored message holds the applicant's address and the text of the officer.
-If Messaging holds no receipt for it, `reconcile-reminder` cannot settle it, and this release has no other command that does.
-See the [accepted risk](../../security/coordinator/#coordinator-res-35-an-unconfirmed-message-keeps-its-case).
+If Messaging holds no receipt for it, close the message after the run has ended. `settle-reminder` asks Messaging first. If Messaging holds a receipt after all, the message becomes `accepted` instead:
+
+```sh
+coordinatorctl settle-reminder --run "$RUN_ID" --step "$STEP" --visit "$VISIT" \
+  --operator-reference INC-1482 \
+  --url "$URL" --token-file "$TOKEN_FILE"
+```
+
+It needs a profile in the workflow's `recoveryProfiles`. The message is not sent again and no longer keeps the case. Its state stays `unknown`, because nobody knows whether it arrived, and `resolvedBy: person` and `resolvedAt` stand beside it. Contact the applicant in another way if that matters.
+The audit journal has the reference, the reason code and a keyed reference to the person, like for other work. The history shows `settle-reminder`, and `reminder-settled` with `resolved-by-person`.
+The command is refused while the run has not ended, because the message can still be sent or confirmed. If Messaging does not say whether it holds a receipt, nothing is closed. Run the command again later.
+If two people do it at once, one of them closes the message and the other is refused. If a receipt is found afterwards, `reconcile-reminder` still settles the message as `accepted`.
+Without this command, such a case stays. Look through `--unknown-reminders` regularly.
+See the [accepted risk](../../security/coordinator/#coordinator-res-35-an-unconfirmed-message-keeps-its-case-until-a-person-closes-it).
 
 The case goes on in every state, and its limit does not move.
 Messaging recognises a used key for as long as it keeps its database, also after [retention](../../reference/messaging-configuration/#retention) erased the receipt and the message. If you restore Messaging from a backup, it has lost the keys used since then, and a message that reads `unknown` can reach the applicant twice.

@@ -248,6 +248,9 @@ export interface ReminderStatus {
   visit: SafeInteger
   state: ReminderState
   recordedAt: Instant
+  /** Set when a person closed an `unknown` message for which Messaging holds no receipt. Nobody knows whether it arrived. */
+  resolvedAt?: Instant
+  resolvedBy?: 'person'
 }
 
 /** With `not-confirmed`, the request may still have arrived. With `still-unknown`, the payment service has the request and does not know how it ended, so money may have moved. `unavailable` says nothing about the request. */
@@ -487,6 +490,8 @@ export class CoordinatorClient {
   reconcile(token: string, runId: RunId, reason: OperatorReason): Promise<CoordinatorOutcome<RunInspection>>
   /** Look up the original Messaging receipt for this waiting step and visit. Never sends a reminder. */
   reconcileReminder(token: string, runId: RunId, step: string, visit: SafeInteger, reason: OperatorReason): Promise<CoordinatorOutcome<RunInspection>>
+  /** Close one unconfirmed message of an ended run with a reference. The service asks Messaging first: with a receipt the answer shows `accepted`. Without one the state stays `unknown` with `resolvedBy: 'person'`. */
+  settleReminder(token: string, runId: RunId, step: string, visit: SafeInteger, operatorReference: string): Promise<CoordinatorOutcome<RunInspection>>
   /** Record an office's external settlement of a handover that accepts a recorded reference. */
   resolveFollowUp(token: string, runId: RunId, operatorReference: string): Promise<CoordinatorOutcome<RunInspection>>
   /** Ask the service that issued a handover's receipt to confirm the work. A refusal leaves the handover open. */

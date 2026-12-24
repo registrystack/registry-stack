@@ -532,6 +532,8 @@ pub enum ReminderState {
     /// A notice of a correction that was not sent yet. It goes out at a later
     /// check of the correction.
     Retry,
+    /// Nobody knows whether the message arrived. With `resolved_by`, a person
+    /// closed it, because Messaging holds no receipt.
     Unknown,
 }
 
@@ -544,6 +546,11 @@ pub struct ReminderStatus {
     pub visit: u16,
     pub state: ReminderState,
     pub recorded_at: DateTime<Utc>,
+    /// Set when a person closed a message without a receipt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_by: Option<ResolvedBy>,
 }
 
 /// Which evidence the office needs to resolve a handover.

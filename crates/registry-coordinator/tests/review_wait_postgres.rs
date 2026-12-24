@@ -530,8 +530,8 @@ async fn a_refused_reminder_counts_also_without_the_lease() {
     assert_eq!(seen.reminders[0].state, "rejected");
 }
 
-/// Nothing writes `resolved` for a message yet. If a row had it, it would need
-/// who, when and a reference, and every reader would treat it as settled.
+/// The table itself asks for who, when and a reference, whoever writes the row,
+/// and every reader treats such a message as settled.
 #[tokio::test]
 async fn a_message_can_be_resolved_only_with_who_when_and_a_reference() {
     let h = conditional_wait().await;
@@ -591,7 +591,8 @@ async fn a_message_can_be_resolved_only_with_who_when_and_a_reference() {
     cancel_open_review(&h, run).await.unwrap();
     assert_eq!(status(&h, run).await.0, "cancelled-after-effect");
     let seen = h.store.inspect(run, "binding-a").await.unwrap();
-    assert_eq!(seen.reminders[0].state, "resolved");
+    assert_eq!(seen.reminders[0].state, "unknown");
+    assert!(seen.reminders[0].resolved_by.is_some());
     // It keeps neither the work of the office nor the case.
     let settled = reason(CoordinatorReasonCode::SettledOutOfBand, "OFFICE-1");
     h.store
@@ -4178,6 +4179,120 @@ async fn an_unknown_reminder_of_an_ended_run_settles_without_the_definition() {
     let settled = check().await.unwrap();
     assert_eq!(settled.reminders[0].state, "accepted");
     h.close(run, "OFFICE-1").await.unwrap();
+}
+
+/// Messaging has no receipt. Two people hear so before one of them closes the
+/// message.
+struct NoReceipt(tokio::sync::Barrier);
+
+#[async_trait]
+impl AdapterSet for NoReceipt {
+    fn binding_digest(&self) -> &str {
+        "binding-a"
+    }
+    async fn call(&self, _: &CallRequest) -> CallOutcome {
+        panic!("a settlement sends no message")
+    }
+    async fn reconcile(&self, _: &CallRequest, _: Option<&Value>) -> ReconciliationOutcome {
+        self.0.wait().await;
+        ReconciliationOutcome::Unresolved {
+            code: "receipt-unresolved".into(),
+        }
+    }
+}
+
+/// A closed message keeps neither the work of the office, nor the workflow, nor
+/// the case. Of two people, one closes it.
+#[tokio::test]
+async fn a_message_closed_by_one_of_two_people_keeps_nothing_open() {
+    let h = conditional_wait().await;
+    let run = h.admit().await;
+    let fake = Fake::new(vec![CompletionObservation::Pending { retry_after: None }]);
+    fake.message_results.lock().unwrap().push_back(unclear());
+    let worker = Worker::new(h.store.clone(), fake.clone());
+    assert!(worker.tick().await.unwrap());
+    h.sql("UPDATE {schema}.completion_waits SET started_at=clock_timestamp()-interval '7 days'")
+        .await;
+    h.drain(&worker).await;
+    h.time_out(run).await;
+    h.drain(&worker).await;
+    assert_eq!(status(&h, run).await.0, "finished");
+    h.close(run, "OFFICE-1").await.unwrap_err();
+    let kept = || async { h.store.doctor().await.unwrap().revisions.len() };
+    assert_eq!(kept().await, 1, "the workflow is still needed");
+
+    let sent = fake.requests().len();
+    let service = NoReceipt(tokio::sync::Barrier::new(2));
+    let settle = |ticket: &'static str| {
+        let (store, service) = (&h.store, &service);
+        async move {
+            let why = reason(CoordinatorReasonCode::SettledOutOfBand, ticket);
+            store
+                .settle_reminder_owned(run, "await-review", 1, &operator(), &why, service)
+                .await
+        }
+    };
+    let (one, two) = tokio::join!(settle("ticket-1"), settle("ticket-2"));
+    let (closed, refusal) = match (one, two) {
+        (Ok(closed), Err(refusal)) | (Err(refusal), Ok(closed)) => (closed, refusal),
+        both => panic!("exactly one of them closes it: {both:?}"),
+    };
+    assert_eq!(refusal.code, "reconcile-raced");
+    let shown = read_by_the_client(closed);
+    assert_eq!(shown["reminders"][0]["state"], "unknown");
+    assert_eq!(shown["reminders"][0]["resolvedBy"], "person");
+    assert_eq!(fake.requests().len(), sent, "nothing was sent again");
+
+    assert_eq!(kept().await, 1, "the work of the office is still open");
+    h.close(run, "OFFICE-1").await.unwrap();
+    assert_eq!(kept().await, 0, "the workflow can be removed");
+    assert_eq!(h.erase().await, 1);
+}
+
+/// A worker stands still past its lease, the wait ends without it, and a person
+/// closes the message. The receipt that the worker still brings wins.
+#[tokio::test]
+async fn a_receipt_from_a_late_worker_wins_over_the_person() {
+    let h = conditional_wait().await;
+    let run = h.admit().await;
+    let fake = Arc::new(Fake {
+        pause_message: Some(Semaphore::new(0)),
+        ..Fake::with(vec![], vec![], false, None)
+    });
+    let worker = Worker::new(h.store.clone(), fake.clone());
+    assert!(worker.tick().await.unwrap());
+    h.sql("UPDATE {schema}.completion_waits SET started_at=clock_timestamp()-interval '7 days'")
+        .await;
+    let late = async { while worker.tick().await.is_ok_and(|worked| worked) {} };
+    tokio::pin!(late);
+    tokio::select! {
+        _ = &mut late => panic!("the answer is late"),
+        () = fake.call_entered.notified() => {}
+    }
+    h.lapse().await;
+    let other = Worker::new(h.store.clone(), Fake::new(vec![]));
+    h.drain(&other).await;
+    assert_eq!(status(&h, run).await.0, "attention");
+    h.store.retry_same(run, "binding-a").await.unwrap();
+    h.time_out(run).await;
+    h.drain(&other).await;
+    assert_eq!(status(&h, run).await.0, "finished");
+    let service = NoReceipt(tokio::sync::Barrier::new(1));
+    let why = reason(CoordinatorReasonCode::SettledOutOfBand, "ticket-1");
+    let closed = h
+        .store
+        .settle_reminder_owned(run, "await-review", 1, &operator(), &why, &service)
+        .await
+        .unwrap();
+    assert_eq!(closed.reminders[0].state, "unknown");
+    assert!(closed.reminders[0].resolved_by.is_some());
+
+    fake.pause_message.as_ref().unwrap().add_permits(1);
+    late.await;
+    let seen = h.store.inspect(run, "binding-a").await.unwrap();
+    assert_eq!(seen.reminders[0].state, "accepted");
+    assert!(seen.reminders[0].resolved_by.is_none());
+    assert_eq!(status(&h, run).await.0, "finished");
 }
 
 #[tokio::test]

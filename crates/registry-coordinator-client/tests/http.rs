@@ -15,8 +15,8 @@ use axum::{
 use registry_coordinator_client::{
     BearerToken, CoordinatorClient, CoordinatorClientConfig, CoordinatorClientError,
     CoordinatorReason, CoordinatorReasonCode, DateTime, ExpectedCancel, ExpectedRetry,
-    OperatorReference, ProposalTurn, RanOut, RunCountQuery, RunListOrder, RunListQuery,
-    RunListState, StartRunRequest, Utc, Uuid,
+    OperatorReference, ProposalTurn, RanOut, ReminderState, ResolvedBy, RunCountQuery,
+    RunListOrder, RunListQuery, RunListState, StartRunRequest, Utc, Uuid,
 };
 use serde_json::{json, Value};
 use tokio::task::JoinHandle;
@@ -1320,6 +1320,25 @@ async fn office_actions_send_only_the_selected_evidence_and_return_the_correlate
         .unwrap();
     assert_eq!(checked.value.reminders[1].visit, 256);
 
+    let mut closed = inspection_with_work();
+    closed["reminders"][1]["visit"] = json!(256);
+    closed["reminders"][1]["state"] = json!("unknown");
+    server.answer(200, "application/json", &closed.to_string());
+    let open = client
+        .settle_reminder(&token(), run, "notify", 256, &reference)
+        .await;
+    assert!(open.is_err(), "nobody closed this message");
+    closed["reminders"][1]["resolvedAt"] = json!("2026-10-10T12:04:00Z");
+    closed["reminders"][1]["resolvedBy"] = json!("person");
+    server.answer(200, "application/json", &closed.to_string());
+    let closed = client
+        .settle_reminder(&token(), run, "notify", 256, &reference)
+        .await
+        .unwrap();
+    let closed = &closed.value.reminders[1];
+    assert_eq!(closed.state, ReminderState::Unknown);
+    assert_eq!(closed.resolved_by, Some(ResolvedBy::Person));
+
     let mut administrative = resolved_handover();
     administrative["followUp"]["resolution"] = json!("recorded-reference");
     administrative["followUp"]
@@ -1359,6 +1378,14 @@ async fn office_actions_send_only_the_selected_evidence_and_return_the_correlate
         (
             "reconcile-reminder",
             json!({"step":"notify","visit":256,"reasonCode":"response-lost","operatorReference":"INC-1"}),
+        ),
+        (
+            "settle-reminder",
+            json!({"step":"notify","visit":256,"reasonCode":"settled-out-of-band","operatorReference":"OFFICE-1"}),
+        ),
+        (
+            "settle-reminder",
+            json!({"step":"notify","visit":256,"reasonCode":"settled-out-of-band","operatorReference":"OFFICE-1"}),
         ),
         (
             "resolve-follow-up",
@@ -3102,6 +3129,9 @@ fn dto_contract_tracks_the_runtime_generated_schema() {
     let mut event_problem = problem_document(400, "event.invalid");
     event_problem["pointer"] = json!("/subject");
     event_problem["failedCheck"] = json!("sensitive-canary check");
+    let mut closed_message = inspection_with_work()["reminders"][0].clone();
+    closed_message["resolvedAt"] = json!("2026-10-10T12:04:00Z");
+    closed_message["resolvedBy"] = json!("person");
     let mut checked = inspection_with_work();
     checked["receiptCheck"] = json!({"result":"unavailable","lasting":true});
     for (schema, value) in [
@@ -3117,7 +3147,7 @@ fn dto_contract_tracks_the_runtime_generated_schema() {
         ),
         (
             &schemas["RunInspection"]["properties"]["reminders"]["items"],
-            inspection_with_work()["reminders"][0].clone(),
+            closed_message,
         ),
         (&schemas["StepStatus"], held_step()),
         (
