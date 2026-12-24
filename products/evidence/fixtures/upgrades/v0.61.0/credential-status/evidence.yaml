@@ -1,0 +1,143 @@
+apiVersion: id.registrystack.org/formats/evidence/bundle/v1
+assuranceProfile: local
+audit:
+  hashKeyRef: secret:file/audit-hmac-key
+  hashKeyVersion: 1
+authentication:
+  oidc:
+    evidenceAudienceClaim: evidence_audience
+    issuers:
+      primary:
+        accessTokenType: at+jwt
+        algorithms:
+          - RS256
+        allowedClients: unrestricted
+        audience: urn:example:resource:operator-evidence
+        issuer: http://127.0.0.1:8082
+        jwksSource:
+          type: uri
+          uri: http://127.0.0.1:8082/oauth2/jwks
+        maximumTokenLifetimeSeconds: 300
+        revokedKeyIds: []
+    principalClaim: sub
+    requesterTagsClaim: evidence_tags
+    requiredScopes:
+      - evidence:request
+authorityProfiles: {}
+issuer:
+  uri: urn:example:issuer:operator-evidence
+kind: EvidenceBundle
+lookups:
+  operator-by-id:
+    fields:
+      operator-id:
+        maximumBytes: 64
+        minimumBytes: 1
+        type: string
+    maximumAggregateBytes: 64
+project: operator-evidence
+rateLimits:
+  burstPerPrincipal: 16
+  failedSelectorAttemptsPerPrincipalAuthorityPerMinute: 10
+  requestsPerPrincipalPerMinute: 60
+requirements:
+  - acquisition:
+      source: operator-register
+    concepts:
+      - constraints: {}
+        handle: operator-active
+        required: true
+        type: boolean
+        uri: urn:example:concept:operator-active:v1
+    credentialStatus:
+      sourceChanges:
+        fields:
+          operator-id: operatorId
+        mappingVersion: 1
+        publisher: https://registry.example.org
+        recordType: operator
+        statusField: status
+        statusValues:
+          active: valid
+          paused: suspended
+          withdrawn: revoked
+    derivation:
+      parameters: {}
+      script: derivations/operator-active.rhai
+    disclosureGuard:
+      families:
+        - urn:example:requirement:operator-active:v1
+    evidenceType: urn:example:evidence-type:operator-active:v1
+    existenceDisclosure: collapse-unresolved
+    fixtures: fixtures/operator-active.yaml
+    grantCeiling:
+      actorKinds:
+        - service
+      audiences:
+        - urn:example:audience:facility-app
+      authorities:
+        - organizational
+      valueOrigins:
+        - request
+    handle: operator-active
+    kind: criterion
+    observationTimezone: UTC
+    purposes:
+      - facility-administration
+    question: Is this operator active for facility administration?
+    referenceFrameworks:
+      - urn:example:framework:facility-administration:v1
+    representations:
+      - sd-jwt-vc
+    subjectBinding: audience-scoped
+    subjectRoles:
+      - cardinality: one
+        lookups:
+          - operator-by-id
+        role: operator
+    uri: urn:example:requirement:operator-active:v1
+    validitySeconds: 300
+responseFormats:
+  - sd-jwt-vc
+  - signed-jws
+service:
+  providerId: https://evidence.example.org
+  publicOrigin: http://127.0.0.1:8080
+  trustDomain: urn:example:trust:operator-evidence
+signing:
+  activePublicJwkFile: public-keys/f9q8UXX_tnTexXDoD6CfOWhAguckvpKHsk7E1l_LHAw.jwk.json
+  algorithm: ES256
+  format: flattened-jws-json
+  jwksPath: /.well-known/evidence/jwks.json
+  maximumAssertionValiditySeconds: 300
+  publishedPublicJwkFiles: []
+  revokedKeyIds: []
+  verifierClockSkewSeconds: 30
+sourceConnections:
+  operator-http:
+    endpoints:
+      - authentication:
+          type: static-authorization
+        baseUrl: http://127.0.0.1:8081
+        clientIdentity: forbidden
+        endpoint: operator-register
+sources:
+  operator-register:
+    connection: operator-http
+    factSchema: schemas/source-facts/operator-register.schema.json
+    inputs:
+      operatorId:
+        selector:
+          field: operator-id
+          profile: operator-by-id
+          role: operator
+    pack:
+      artifactPrefix: adapter-packs/operator-register/aa96de3bccb8a87a578030433da9b152c04d27e80f0f6dbb8ed9ec2d4f17192f
+      digest: sha256:aa96de3bccb8a87a578030433da9b152c04d27e80f0f6dbb8ed9ec2d4f17192f
+      id: operator-register
+      version: '1'
+    posture: record-transformed
+    route: operator-active
+subjectBinding:
+  keyVersion: 1
+  secretRef: secret:file/subject-binding-hmac-key

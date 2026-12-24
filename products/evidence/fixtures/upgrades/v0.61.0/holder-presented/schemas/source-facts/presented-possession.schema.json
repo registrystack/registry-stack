@@ -1,0 +1,12 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "presented": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "presented"
+  ],
+  "type": "object"
+}
