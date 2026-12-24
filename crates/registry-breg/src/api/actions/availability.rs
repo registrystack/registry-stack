@@ -932,8 +932,13 @@ async fn observe_inner(
     }
 
     let mutations = service.mutations.as_ref().ok_or_else(unavailable)?;
-    let read_claims = build_read_claims(&service.registry, &action.context, entity, &boundaries)
-        .map_err(|response| *response)?;
+    let read_claims = build_read_claims(
+        &service.registry,
+        &action.context,
+        entity,
+        &observed.read_boundaries,
+    )
+    .map_err(|response| *response)?;
     let pool = mutations.pool();
     let expected = mutations.expected();
     let lock_key = mutations.lock_key();
@@ -1145,7 +1150,7 @@ async fn evaluate_stages_readonly(
         row_fields.insert(field_id.clone());
     }
 
-    let Some(obs) = observe_target_guards_and_row(
+    let observation = observe_target_guards_and_row(
         tx,
         &service.registry,
         entity,
@@ -1158,8 +1163,21 @@ async fn evaluate_stages_readonly(
         now,
         &row_fields,
     )
-    .await?
-    else {
+    .await?;
+    // The row policies of this transaction hold the profile's Record
+    // boundaries. The Action's own boundaries are tested here, because the row
+    // may have changed since `observe_target` tested them.
+    let within_target = match &observation {
+        Some(obs) => crate::postgres::snapshot_matches_boundaries(
+            entity,
+            &obs.row_values,
+            record_uuid,
+            boundaries,
+        )
+        .map_err(|_| AvailabilityReadError::Unavailable)?,
+        None => false,
+    };
+    let Some(obs) = observation.filter(|_| within_target) else {
         populate_skipped_stages(
             &service.registry,
             action.action,
@@ -1955,11 +1973,14 @@ fn build_action_claims(
     .map_err(|_| Box::new(unavailable()))
 }
 
+/// The claims that open one Record as the selected profile reads it.
+/// `read_boundaries` are the row boundaries of the profile's Record grant,
+/// never those of the Action's target, which may reach further.
 fn build_read_claims(
     registry: &CompiledRegistry,
     context: &AuthorizedActionContext,
     entity: &CompiledEntity,
-    boundaries: &[crate::postgres::RowBoundaryContext],
+    read_boundaries: &[crate::postgres::RowBoundaryContext],
 ) -> Result<ClaimContext, Box<Response>> {
     ClaimContext::for_compiled(
         registry,
@@ -1967,7 +1988,7 @@ fn build_read_claims(
         Some(context.principal().to_owned()),
         context.selected_profile(),
         context.purpose().map(str::to_owned),
-        boundaries.to_vec(),
+        read_boundaries.to_vec(),
     )
     .map(|claims| {
         claims
@@ -1983,6 +2004,8 @@ fn build_read_claims(
 pub(in crate::api) struct ObservedTarget {
     pub(in crate::api) revision: u64,
     pub(in crate::api) current: Map<String, Value>,
+    /// The row boundaries of the profile's Record grant that admitted the read.
+    read_boundaries: Vec<crate::postgres::RowBoundaryContext>,
 }
 
 /// Re-read one target under the selected profile only, never the GET route's
@@ -2060,6 +2083,13 @@ pub(in crate::api) async fn observe_target(
         surface.context = surface.context.with_acting_for(Some(party));
         super::super::acting_for::mark_acting_for_bound(party);
     }
+    let read_boundaries = surface
+        .context
+        .row_boundaries()
+        .iter()
+        .map(crate::postgres::api_boundary)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| unavailable())?;
     let membership_context =
         (!memberships.is_empty()).then(|| surface.context.clone().with_acting_for(acting_for));
     let read = service
@@ -2170,7 +2200,11 @@ pub(in crate::api) async fn observe_target(
             }
         }
     }
-    Ok(Some(ObservedTarget { revision, current }))
+    Ok(Some(ObservedTarget {
+        revision,
+        current,
+        read_boundaries,
+    }))
 }
 
 #[cfg(test)]
