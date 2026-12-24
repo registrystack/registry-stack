@@ -148,6 +148,11 @@ path = "tests/external_wait_postgres.rs"
 required-features = ["postgres-test"]
 
 [[test]]
+name = "larger_replies_postgres"
+path = "tests/larger_replies_postgres.rs"
+required-features = ["postgres-test"]
+
+[[test]]
 name = "external_command_postgres"
 path = "tests/external_command_postgres.rs"
 required-features = ["postgres-test"]

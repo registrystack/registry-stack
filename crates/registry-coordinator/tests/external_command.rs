@@ -415,14 +415,26 @@ async fn an_oversize_or_unusable_response_is_held_without_releasing_its_body() {
     let mut config = config(&server.uri());
     config.maximum_response_bytes = 128.try_into().unwrap();
     let connection = connection(&config);
-    for response in [
-        ResponseTemplate::new(201).set_body_string(format!(
-            "{{\"canary\":\"{}\"}}",
-            "response-body-canary".repeat(8)
-        )),
-        ResponseTemplate::new(201).set_body_string("response-body-canary"),
-        ResponseTemplate::new(201).set_body_string(r#"{"a":"response-body-canary","a":1}"#),
-        ResponseTemplate::new(201).set_body_json(json!(["response-body-canary"])),
+    for (response, code) in [
+        (
+            ResponseTemplate::new(201).set_body_string(format!(
+                "{{\"canary\":\"{}\"}}",
+                "response-body-canary".repeat(8)
+            )),
+            "external-response-too-large",
+        ),
+        (
+            ResponseTemplate::new(201).set_body_string("response-body-canary"),
+            "external-invalid-response",
+        ),
+        (
+            ResponseTemplate::new(201).set_body_string(r#"{"a":"response-body-canary","a":1}"#),
+            "external-invalid-response",
+        ),
+        (
+            ResponseTemplate::new(201).set_body_json(json!(["response-body-canary"])),
+            "external-invalid-response",
+        ),
     ] {
         Mock::given(method("POST"))
             .respond_with(response)
@@ -430,11 +442,7 @@ async fn an_oversize_or_unusable_response_is_held_without_releasing_its_body() {
             .mount(&server)
             .await;
         let outcome = connection.command(&bill(), REQUEST_ID, false).await;
-        assert!(
-            uncertain(&outcome, "external-invalid-response"),
-            "{}",
-            describe(&outcome)
-        );
+        assert!(uncertain(&outcome, code), "{}", describe(&outcome));
         assert!(!describe(&outcome).contains("canary"));
         server.verify().await;
         server.reset().await;

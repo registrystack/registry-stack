@@ -386,7 +386,7 @@ async fn redirects_do_not_follow_or_leak_a_configured_credential() {
 }
 
 #[tokio::test]
-async fn invalid_shape_duplicate_json_and_large_bodies_are_not_released() {
+async fn invalid_shape_and_duplicate_json_are_not_released() {
     let server = MockServer::start().await;
     let mut config = config(&server.uri());
     config.maximum_response_bytes = 128.try_into().unwrap();
@@ -397,7 +397,6 @@ async fn invalid_shape_duplicate_json_and_large_bodies_are_not_released() {
         ResponseTemplate::new(200).set_body_json(json!({"items":[{"id":7}]})),
         ResponseTemplate::new(200)
             .set_body_json(json!({"items":[],"sensitiveCanary":"must-not-release"})),
-        ResponseTemplate::new(200).set_body_string("x".repeat(129)),
     ] {
         Mock::given(method("GET"))
             .respond_with(response)
@@ -557,7 +556,7 @@ async fn streamed_bodies_are_bounded_without_a_content_length_header() {
     ));
     assert!(
         matches!(connection.get(&json!({"path":"offices"}), false).await,
-        CallOutcome::Refused { code } if code == "external-invalid-response")
+        CallOutcome::Refused { code } if code == "external-response-too-large")
     );
     server.await.unwrap();
 }
@@ -596,11 +595,18 @@ fn external_config_schema_declares_safe_defaults_and_bounded_sets() {
         .unwrap();
     let original = serde_json::to_value(config("https://directory.example.test")).unwrap();
     assert!(validator.is_valid(&original));
+    let mut largest = original.clone();
+    largest["maximumResponseBytes"] = json!(1_048_576);
+    assert!(validator.is_valid(&largest));
+    serde_json::from_value::<ExternalHttpConfig>(largest)
+        .unwrap()
+        .validate()
+        .unwrap();
     for (field, value) in [
         ("attemptTimeoutMilliseconds", json!(0)),
         ("attemptTimeoutMilliseconds", json!(120_001)),
         ("maximumResponseBytes", json!(0)),
-        ("maximumResponseBytes", json!(65537)),
+        ("maximumResponseBytes", json!(1_048_577)),
         ("paths", json!([])),
         ("baseUrl", json!("https://directory.example.test\n")),
         ("baseUrl", json!("https://directory.example.test\\offices")),
