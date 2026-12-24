@@ -180,10 +180,10 @@ impl Store {
             "SELECT r.binding_digest,w.step,w.body,r.snapshot,r.state,r.outputs,w.state FROM {0}.runs r JOIN {0}.run_work w USING(run_id)
              WHERE r.run_id=$1 AND w.visit=0 AND r.state IN ('finished','expired','failed','cancelled','cancelled-after-effect')
                AND r.payload_erased_at IS NULL
-               AND r.failure_code IS DISTINCT FROM '{DEFINITION_REFUSED}'
+               AND NOT {1}
                AND NOT r.restore_review_required
                AND NOT EXISTS(SELECT 1 FROM {0}.jobs j WHERE j.run_id=r.run_id AND j.state IN ('pending','leased','unknown'))
-             FOR UPDATE OF r,w",self.namespace),&[&run]).await.map_err(unavailable)?
+             FOR UPDATE OF r,w",self.namespace,Self::held("r.")),&[&run]).await.map_err(unavailable)?
             .ok_or_else(|| refused("handover-refused", "This run has no work to confirm. Inspect it, then retry or cancel it first."))?;
         let binding: String = row.get(0);
         let end: String = row.get(1);

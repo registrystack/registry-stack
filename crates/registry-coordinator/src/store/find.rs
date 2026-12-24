@@ -462,10 +462,10 @@ impl Store {
             None => {}
         }
         match filter.failure_code.as_deref() {
-            Some(NO_FAILURE_CODE) => found.require("r.failure_code IS NULL"),
+            Some(NO_FAILURE_CODE) => found.require(format!("({}) IS NULL", Self::shown_failure())),
             Some(code) => {
                 let code = found.bind(code.to_owned());
-                found.require(format!("r.failure_code={code}"));
+                found.require(format!("({})={code}", Self::shown_failure()));
             }
             None => {}
         }
@@ -853,8 +853,8 @@ impl Store {
     fn group_select(&self) -> String {
         format!(
             "WITH found AS (
-               SELECT r.run_id,r.workflow_id,r.definition_digest,r.step,{shown} AS state,r.failure_code,j.uncertain,r.admitted_at,
-                 CASE WHEN {shown} IN ({STOP_STATES}) THEN r.state_since END AS stopped_at,
+               SELECT r.run_id,r.workflow_id,r.definition_digest,r.step,{shown} AS state,{failure} AS failure_code,j.uncertain,r.admitted_at,
+                 {stop} AS stopped_at,
                  CASE WHEN {shown} NOT IN ({ENDED_STATES}) THEN r.deadline_at END AS deadline_at,
                  w.started_at,w.timeout_at
                FROM {ns}.runs r JOIN {ns}.jobs j ON j.run_id=r.run_id AND j.step=r.step
@@ -869,6 +869,8 @@ impl Store {
              ORDER BY state NOT IN ('attention','failed'),min(deadline_at) NULLS LAST,
                workflow_id,definition_digest,step,state,failure_code,uncertain LIMIT $4",
             shown = Self::status_state(),
+            failure = Self::shown_failure(),
+            stop = Self::shown_stop(),
             current = self.current_runs("=ANY($1)"),
             ns = self.namespace,
         )

@@ -512,8 +512,7 @@ impl Store {
                  SELECT r.run_id,r.workflow_id,CASE WHEN r.state IN ({ENDED_STATES}) THEN '{ended}' ELSE '{stopped}' END,r.step,
                    r.state,CASE WHEN r.state='finished' THEN r.outcome ELSE r.failure_code END
                  FROM {ns}.runs r
-                 WHERE r.run_id=$1 AND r.payload_erased_at IS NULL AND r.state IN ({STOP_STATES})
-                   AND r.failure_code IS DISTINCT FROM '{DEFINITION_REFUSED}'",
+                 WHERE r.run_id=$1 AND r.payload_erased_at IS NULL AND r.state IN ({STOP_STATES})",
                 ended = kind::ENDED,
                 stopped = kind::STOPPED
             ),

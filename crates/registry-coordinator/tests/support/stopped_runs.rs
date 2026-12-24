@@ -212,7 +212,7 @@ async fn a_restore_hold_over_many_runs_writes_one_line_with_the_number() {
     );
 }
 
-fn forbidden() -> CallOutcome {
+pub(super) fn forbidden() -> CallOutcome {
     CallOutcome::Refused {
         code: "product-forbidden".into(),
     }
