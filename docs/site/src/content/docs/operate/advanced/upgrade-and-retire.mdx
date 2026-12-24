@@ -903,9 +903,10 @@ Run the procedure on an isolated restored copy before repeating it on the deploy
    application with matching clients before reopening traffic.
 
 {/* Evidence: crates/registry-breg/src/package.rs validate_predecessor_compiler_release() and load_package();
-    crates/registry-breg/src/package/tests/predecessor_sources.rs, marked_predecessors_follow_the_forward_release_policy();
+    crates/registry-breg/src/package/tests/predecessor_sources.rs, marked_predecessors_follow_the_forward_release_policy()
+    and unmarked_predecessors_are_supported_only_during_the_v055_release_line();
     crates/registry-bregctl/src/lib.rs, PlanSuccessReport and StatusReport;
-    products/breg/scripts/test-released-predecessors.py, exercise();
+    products/breg/scripts/test-released-predecessors.py, exercise(), a manual v0.53.0 to v0.55.0 check that no workflow runs;
     docs/site/src/content/docs/operate/advanced/back-up-and-restore.mdx. */}
 
 ## Move a retained BReg database to v0.56.0

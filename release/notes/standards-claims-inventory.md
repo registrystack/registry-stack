@@ -1,11 +1,16 @@
-# Standards and Specification Claims Inventory
+# Historical standards and specification claims inventory
 
 Issue: [#199](https://github.com/registrystack/registry-stack/issues/199)
 
-This is the release-readiness inventory for standards and specification claims
-in the docs site, product docs, and crate READMEs. It records the claim wording
-as it exists today and classifies evidence as `none`, `test vectors`,
-`conformance run`, or `interop`.
+This is a historical record, not evidence for the current release. For current
+claims and evidence links, see the
+[standards register](../../docs/site/src/data/standards.yaml).
+
+The inventory began on 9 July 2026 and was last updated in November 2026. It
+records claims in the docs site, product docs, and crate READMEs as they were
+worded at the time, and classifies evidence as `none`, `test vectors`,
+`conformance run`, or `interop`. Many rows name Registry Relay or Registry
+Notary, which are retired, and link to files that have been removed.
 
 The evidence status is intentionally narrow. A `conformance run` row means a
 selected artifact or profile has saved external validator evidence, not that the
@@ -77,12 +82,12 @@ that shipped them.
 ## Follow-Up Notes
 
 - The generated standards register is broad but does not cover every crate and
-  product README claim. This inventory adds those surfaces explicitly.
+  product README claim. This inventory added those surfaces explicitly.
 - OID4VCI Draft 13 should stay scoped until the implementation evidence anchors
   the draft revision as directly as the product docs do.
 - WCAG, OpenSSF, SLSA, DPI Safeguards, GDPR, OOTS, eIDAS, GovStack, and X-Road
   rows are claim-boundary rows. They should prevent accidental upgrade to
   conformance language.
-- `release/READINESS.md` should treat the inventory as complete, while leaving
-  per-claim evidence review open until maintainers accept or downgrade the
-  statuses above.
+- When this inventory was written, it recommended that `release/READINESS.md`
+  treat it as complete and leave per-claim evidence review open until
+  maintainers accepted or downgraded the statuses above.
