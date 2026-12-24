@@ -149,13 +149,16 @@ static REPEATED_COMMAND: ExplicitProductionSetting = ExplicitProductionSetting {
     summary: "Commands without a known result are sent to this service again, because the operator declares that it does the work once for each key",
 };
 
-/// What IT declares about a service that gets the same command again.
+/// What the operator declares about a service that gets the same command again.
+/// Coordinator then sends a command without a known result again by itself.
 ///
-/// Ask the team of the service all four questions, and write this only after
-/// four times yes: Does it do the work once for one Idempotency-Key? Also when
-/// the second request comes while the first one still runs? Does it answer the
-/// second request with the result of the first? Does it keep the key at least
-/// this long, also over a restart? Never write it for a service that pays out.
+/// Coordinator cannot check it. If it is wrong, an order, a letter or a payment
+/// can happen twice, and nobody is told. Ask the provider first: Is the work done
+/// only once for one `Idempotency-Key`, also while the first request is still
+/// running? Also after a restart of the service, and whichever copy of it
+/// answers? For how many hours at least is the key recognised? Does the header
+/// reach the service through every gateway, and is nothing else sent out twice?
+/// Never declare it for a service that pays out.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]

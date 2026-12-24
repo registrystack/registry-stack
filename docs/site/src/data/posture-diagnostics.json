@@ -9,6 +9,7 @@
     "crates/registry-breg/src/field_encryption.rs",
     "crates/registry-breg/src/runtime_config.rs",
     "crates/registry-casework/src/config/issuers.rs",
+    "crates/registry-coordinator/src/external_http.rs",
     "crates/registry-discovery/src/model.rs",
     "crates/registry-documents/src/config.rs",
     "crates/registry-evidence-oid4vci/src/config.rs",
@@ -255,6 +256,14 @@
       "condition": "A profile admits declared-kind tokens with no scope and no row rule keyed on the subject",
       "crates": [
         "registry-breg"
+      ]
+    },
+    {
+      "code": "coordinator.posture.repeated-command",
+      "key": "repeatedCommand",
+      "condition": "Commands without a known result are sent to this service again, because the operator declares that it does the work once for each key",
+      "crates": [
+        "registry-coordinator"
       ]
     },
     {
