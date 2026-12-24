@@ -937,13 +937,15 @@ If the service sends 1,000 rows beside `total`, Coordinator drops them before a 
 `external.get/v1`, `external.command/v1` and `service.invoke-function/v1` accept the word. For a bounded poll, each check is cut in the same way.
 
 - Name every field that you need. `check` refuses a `responseSchema` that leaves something open, for example an object without `properties`, a field without `type`, `patternProperties`, or `additionalProperties` with another value than `false`. With an open word the service would choose the names that stay.
+- The branches of `oneOf` and `anyOf` count together. A field that only one branch names also stays in a reply of the other kind. If it must not, write `additionalProperties: false` in each branch. Such a reply is then refused.
 - What you keep must still fit the limits. 300 declared rows are refused with `external-response-too-complex`, and more than 131,072 bytes or one text over 16,384 bytes with `external-response-too-large`. A read then fails, and a command is held in doubt.
-- A Transform that interprets a command or a function gets the command and the reply as one value. Both together must fit the limits. The same holds for two large reads that you give to one Transform.
+- A Transform that interprets a command or a function gets the command and the reply as one value. Both together must fit the limits: a command of 60 KB leaves about 70 KB for the reply. The same holds for two large reads that you give to one Transform.
 - If the service renames a required field, the reply is refused with `external-invalid-response` or `invalid-response`. A renamed optional field only looks like a missing one. Make each field that you need `required`.
+- A whole number above 9,007,199,254,740,991 that a program can't read exactly refuses the whole reply, also in a field that you don't keep. Ask the service to send long numbers, such as record numbers, as text.
 - At most 8 steps of one workflow can read with `keep`.
 - A fixture can have the whole reply. `coordinatorctl test` cuts it like the service does, and lists the fields that it leaves out under `leftOut`.
 
-{/* Evidence: crates/registry-coordinator/src/kept.rs undeclared, cut, fits, MAXIMUM_KEPT_READS;
+{/* Evidence: crates/registry-coordinator/src/kept.rs undeclared, cut, cut_and_name, fits, MAXIMUM_KEPT_READS;
     crates/registry-coordinator/tests/larger_replies.rs;
     crates/registry-coordinator/tests/larger_replies_postgres.rs. */}
 

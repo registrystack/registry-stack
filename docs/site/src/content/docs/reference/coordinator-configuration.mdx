@@ -1738,7 +1738,11 @@ An `external-http` connection serves `external.get/v1` (`paths`, optional `query
 - `attemptTimeoutMilliseconds` is the time of one call, 10,000 by default and at most 120,000 ([Time of one call](#time-of-one-call)). For a read it includes DNS and token acquisition. For a command it starts when the command is sent, and DNS and token acquisition must end within 5 seconds from the start of the attempt.
 - `maximumResponseBytes` is the largest reply, 65,536 by default and at most 1,048,576. A command request has at most 65,536 bytes. A longer reply ends with `external-response-too-large`. A reply that would take more than 64 MB in memory, or has more than 32 levels, ends with `external-response-too-complex`. Coordinator parses one reply at a time.
 - A Transform and the case can take only 131,072 bytes. For a larger reply the workflow needs [`keep: declared`](../../configure/coordinator/#keep-only-a-part-of-a-large-reply).
-- `responseSchema` validates the whole `{status, body}`, also the fields that the workflow does not keep. Above 65,536 bytes it can't have a `$ref` that leads back to itself.
+- `responseSchema` validates the whole `{status, body}`, also the fields that the workflow does not keep. Coordinator checks one reply at a time, so a slow check would hold up the replies of all outside services. Above 65,536 bytes, `check` therefore refuses a schema with one of these:
+  - a `$ref` that leads back to itself
+  - `uniqueItems: true`
+  - `format: regex`
+  - a `pattern` or a name in `patternProperties` with look-around, a back reference, an atomic group, a possessive repeat such as `a++`, a word boundary such as `\b`, or the flag `(?x)`
 - Omit `commandPath` to keep a connection read-only, and use separate connections when commands need different credentials or scopes.
 - Providers behind `external.command/v1` must deduplicate on `Idempotency-Key` through the run deadline (Coordinator resends the same key across restarts and `retry-same`) and must never return HTTP 429 after applying a command. If a provider cannot deduplicate, never use `retry-same`.
 
