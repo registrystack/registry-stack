@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import copy
 import hashlib
 import importlib.util
 import io
@@ -2213,11 +2214,26 @@ class SchedulingUpgradeTest(unittest.TestCase):
     PREDECESSOR = "sha256:" + "a" * 64
     SUCCESSOR = "sha256:" + "b" * 64
     POLICY = "sha256:" + "c" * 64
-    COUNTS = {"locations": 2, "pools": 2, "members": 3, "exceptions": 1}
+    COUNTS = {"locations": 2, "pools": 2, "members": 3, "exceptions": 1, "windows": 0}
+    # The keyed starter supply as `schedulingctl init` writes it, closure date moved.
+    KEYED_SUPPLY = {
+        "apiVersion": "id.registrystack.org/formats/scheduling/records/v1alpha1",
+        "kind": "SchedulingRecords",
+        "locations": {"bangkok-counter": {"timezone": "Asia/Bangkok"},
+                      "new-york-hall": {"timezone": "America/New_York"}},
+        "pools": {"update-stations": {"members": {"station-1": {"available": True},
+                                                  "station-2": {"available": True}}},
+                  "hall-stations": {"members": {"hall-station-1": {"available": True}}}},
+        "exceptions": {"hall-prep": {"location": "new-york-hall", "kind": "closure",
+                                     "date": "2027-11-07", "startTime": "00:15",
+                                     "endTime": "00:45"}},
+    }
 
     def rehearse(self, *, pending: list[int] | None = None, after_view: Any = None,
                  plan_change: dict[str, Any] | None = None,
-                 lost_table: bool = False, impacts: int = 0) -> dict[str, Any]:
+                 lost_table: bool = False, impacts: int = 0,
+                 bad_restore: bool = False, changed_supply: bool = False,
+                 conversion_impacts: int = 0, missing_policy: bool = False) -> dict[str, Any]:
         pending = [] if pending is None else pending
         first = {"activationId": "first", "packageDigest": self.PREDECESSOR}
         second = {"activationId": "second", "packageDigest": self.SUCCESSOR,
@@ -2231,7 +2247,7 @@ class SchedulingUpgradeTest(unittest.TestCase):
         after = {"activePackage": second, "history": [first, second],
                  "schemaVersion": 201 + len(pending), "pendingSchemaVersions": [],
                  "roleMode": "split"}
-        effects = {"policyDigest": self.POLICY, "policyRevision": 1,
+        effects = {"policyDigest": None if missing_policy else self.POLICY, "policyRevision": 1,
                    "policyRevisionAdvanced": False}
         calls: list[tuple[str, tuple[str, ...]]] = []
 
@@ -2241,6 +2257,14 @@ class SchedulingUpgradeTest(unittest.TestCase):
                 args = args[2:] if args[:2] == ("--format", "json") else args
                 calls.append((label, args))
                 command = args[0] if args[0] != "records" else "records " + args[1]
+                if command == "init":
+                    project = Path(args[1])
+                    project.mkdir()
+                    MODULE.dump_yaml(project / "scheduling.yaml", policy)
+                    supply = copy.deepcopy(self.KEYED_SUPPLY)
+                    if changed_supply:
+                        supply["locations"]["new-york-hall"]["timezone"] = "UTC"
+                    MODULE.dump_yaml(project / "records.yaml", supply)
                 if command == "package":
                     if label == "to":
                         self.assertEqual(args[-2:], ("--revision", "upgrade-rehearsal"))
@@ -2254,7 +2278,10 @@ class SchedulingUpgradeTest(unittest.TestCase):
                             "predecessorPackageDigest": self.PREDECESSOR, "roleMode": "split",
                             "schemaVersionsApplied": pending, "effects": effects}
                 if command == "records apply":
-                    total = impacts if label == "to" else 0
+                    if str(work / "runtime-restored.yaml") in args:
+                        total = conversion_impacts
+                    else:
+                        total = impacts if label == "to" else 0
                     return {"applied": dict(self.COUNTS), "resourceImpacts": {
                         "total": total, "items": [{"claimId": "claim"}] * total}}
                 if command == "status":
@@ -2270,10 +2297,13 @@ class SchedulingUpgradeTest(unittest.TestCase):
         keys.mint.side_effect = lambda _alg, _kid, claims, **_: json.dumps(claims)
         postgres = unittest.mock.Mock()
         postgres.ca_file.read_bytes.return_value = b"test CA"
-        postgres.url.return_value = postgres.admin_url.return_value = "synthetic database URL"
+        postgres.url.side_effect = lambda role, password, database: database
+        postgres.admin_url.return_value = "synthetic database URL"
         counts = [{"public.claims": 1, "public.facts": 3},
                   {"public.facts": 3} if lost_table else {"public.claims": 1, "public.facts": 3}]
-        postgres.row_counts.side_effect = counts
+        source, restored = "scheduling_rehearsal", "scheduling_restored"
+        postgres.row_counts.side_effect = [
+            counts[0], {} if bad_restore else counts[0], counts[1], counts[0]]
         policy = {"offerings": {"registry-update-30": {"service": "registry-update",
                                                        "location": "bangkok-counter"}}}
         slot = {"kind": "slot", "start": "2027-01-04T02:00:00Z",
@@ -2322,16 +2352,21 @@ class SchedulingUpgradeTest(unittest.TestCase):
         report: dict[str, Any] = {}
         patch = unittest.mock.patch.object
         with tempfile.TemporaryDirectory() as temporary, \
-                patch(MODULE, "load_yaml", return_value=policy), \
                 patch(MODULE, "Service", side_effect=serve), \
                 patch(MODULE, "http", side_effect=http):
             work = Path(temporary) / "scheduling"
             MODULE.rehearse_scheduling(work, keys, postgres, old, new, report)
-            # load_yaml is patched to serve the policy, so read the runtime files directly.
-            import yaml
-
-            runtime_from = yaml.safe_load((work / "runtime-from.yaml").read_text(encoding="utf-8"))
-            runtime_to = yaml.safe_load((work / "runtime-to.yaml").read_text(encoding="utf-8"))
+            postgres.restore_database.assert_called_once_with(source, restored)
+            self.assertEqual([call.args[0] for call in postgres.row_counts.call_args_list],
+                             [source, restored, restored, source])
+            runtime_from = MODULE.load_yaml(work / "runtime-from.yaml")
+            runtime_to = MODULE.load_yaml(work / "runtime-to.yaml")
+            for runtime, database in [(runtime_from, source), (runtime_to, restored),
+                                      (MODULE.load_yaml(work / "runtime-restored.yaml"), restored)]:
+                for key in ("runtimeUrlRef", "migrationUrlRef"):
+                    ref = runtime["database"][key].removeprefix("secret:file/")
+                    self.assertEqual((work / "secrets" / ref).read_text(), database)
+            self.assertEqual(MODULE.load_yaml(work / "project/records.yaml"), self.KEYED_SUPPLY)
         return {"calls": calls, "requests": requests, "report": report, "work": work,
                 "runtimes": (runtime_from, runtime_to)}
 
@@ -2342,6 +2377,8 @@ class SchedulingUpgradeTest(unittest.TestCase):
         self.assertEqual(commands, [
             ("from", "init"), ("from", "package"), ("from", "provision"), ("from", "apply"),
             ("from", "records apply"), ("from", "status"),
+            ("from", "provision"), ("to", "check"), ("to", "test"),
+            ("from", "records apply"),
             ("to", "package"), ("to", "plan"), ("to", "apply"), ("to", "records apply"),
             ("to", "status"),
         ])
@@ -2349,9 +2386,12 @@ class SchedulingUpgradeTest(unittest.TestCase):
         by_command = {(label, args[0]): args for label, args in run["calls"]}
         self.assertEqual(by_command[("from", "init")][-2:], ("--template", "standalone-exact-time"))
         self.assertIn(str(work / "runtime-from.yaml"), by_command[("from", "apply")])
-        for command in ("plan", "apply", "records", "status"):
+        supplies = [args for _, args in run["calls"] if args[0] == "records"]
+        for args, runtime in zip(supplies, ("from", "restored", "to"), strict=True):
+            self.assertIn(str(work / f"runtime-{runtime}.yaml"), args)
+            self.assertEqual(args[-1], str(work / "project/records.yaml"))
+        for command in ("plan", "apply", "status"):
             self.assertIn(str(work / "runtime-to.yaml"), by_command[("to", command)])
-        self.assertEqual(by_command[("to", "records")][-1], by_command[("from", "records")][-1])
         runtime_from, runtime_to = run["runtimes"]
         self.assertEqual(runtime_from["package"],
                          {"root": str(work / "package"), "expectedDigest": self.PREDECESSOR})
@@ -2381,8 +2421,31 @@ class SchedulingUpgradeTest(unittest.TestCase):
             "predecessorPackageDigest": self.PREDECESSOR, "activePackageDigest": self.SUCCESSOR,
             "policyDigest": self.POLICY, "predecessorSchemaVersion": 201, "schemaVersion": 201,
             "schemaVersionsApplied": [], "activationCount": 2, "appointmentsRetained": 1,
-            "availabilityItems": 1, "tables": 2,
+            "availabilityItems": 1, "tables": 2, "restoredTables": 2,
+            "supplySource": "v0.55.1", "convertedSupply": self.COUNTS,
         })
+
+    def test_conversion_requires_the_pinned_list_fixture(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            fixture = Path(temporary) / "records.yaml"
+            fixture.write_bytes(MODULE.SCHEDULING_LIST_RECORDS.read_bytes() + b"\n")
+            with unittest.mock.patch.object(MODULE, "SCHEDULING_LIST_RECORDS", fixture), \
+                    self.assertRaisesRegex(Error, "differs from the tagged records"):
+                MODULE.convert_scheduling_supply(fixture)
+
+    def test_incomplete_restore_fails_before_upgrade(self) -> None:
+        with self.assertRaisesRegex(Error, "restored table counts"):
+            self.rehearse(bad_restore=True)
+
+    def test_conversion_must_match_the_predecessor_and_have_no_impacts(self) -> None:
+        with self.assertRaisesRegex(Error, "converted supply differs"):
+            self.rehearse(changed_supply=True)
+        with self.assertRaisesRegex(Error, "converted supply.*impact"):
+            self.rehearse(conversion_impacts=1)
+
+    def test_missing_policy_digest_on_both_sides_is_not_evidence(self) -> None:
+        with self.assertRaisesRegex(Error, "policy digest"):
+            self.rehearse(missing_policy=True)
 
     def test_pending_migrations_are_applied_and_reported(self) -> None:
         run = self.rehearse(pending=[202])

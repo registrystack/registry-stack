@@ -13,8 +13,9 @@ database and both audit streams and checks that retained views still agree and
 no table lost a row. BReg applies a tested successor to the active sealed
 predecessor and reads a Record written before the upgrade. Casework checks the
 active package, completes a retained review and checks audit continuity.
-Scheduling activates a successor package with the same policy over the
-predecessor's ledger, reapplies its supply records, and checks that a retained
+Scheduling restores the predecessor's ledger into a second database, converts
+list-form supply under the active package, activates a successor with the same
+policy, reapplies the converted records, and checks that a retained
 appointment and the availability view still agree and no table lost a row.
 A product the previous release did not ship, or whose contract starts at a
 new baseline, has no supported state to carry forward. Its leg is omitted and
@@ -867,6 +868,14 @@ class Postgres:
 
     def admin_url(self) -> str:
         return self.url("postgres", self._admin_password, "postgres")
+
+    def restore_database(self, source: str, target: str) -> None:
+        """Copy one database into another that holds the same roles and no tables."""
+
+        # The dump stays inside the container, out of the work directory and the report.
+        copy = ('set -o pipefail; pg_dump -U postgres --format=custom "$1" | '
+                'pg_restore -U postgres --exit-on-error --single-transaction -d "$2"')
+        run(["docker", "exec", self.name, "bash", "-c", copy, "restore", source, target])
 
     def row_counts(self, database: str) -> dict[str, int]:
         output = self.sql(database, """
@@ -2600,6 +2609,31 @@ SCHEDULING_APPOINTMENT_FIELDS = ("appointmentId", "offering", "start", "end", "u
                                  "revision", "state", "policyRevision", "createdAt")
 
 
+# The shallow workflow checkout has no historic tags. Keep the exact bytes of
+# v0.55.1:products/scheduling/examples/standalone-exact-time/records.yaml.
+SCHEDULING_LIST_RECORDS = SCRIPT_DIR / "fixtures/scheduling-v0.55.1/records.yaml"
+SCHEDULING_LIST_SHA256 = "d5c88054dfc3c1d7736f8f16fcb683141ec49eb8b3073071cdecc9078cf74e8f"
+
+
+def convert_scheduling_supply(records: Path) -> None:
+    """Convert the exact-time sample, which has no arrival windows or subquotas."""
+    if hashlib.sha256(SCHEDULING_LIST_RECORDS.read_bytes()).hexdigest() != SCHEDULING_LIST_SHA256:
+        raise RehearsalError("Scheduling v0.55.1 list fixture differs from the tagged records")
+    supply = load_yaml(SCHEDULING_LIST_RECORDS)
+    for name in ("locations", "pools", "exceptions"):
+        supply[name] = {item.pop("id"): item for item in supply[name]}
+    for pool in supply["pools"].values():
+        pool["members"] = {item.pop("resourceId"): item for item in pool["members"]}
+
+    # init moves the hall closure to the next New York clock change. Only
+    # that date moves in records.yaml. Every other value must match the release.
+    active = load_yaml(records)
+    supply["exceptions"]["hall-prep"]["date"] = active["exceptions"]["hall-prep"]["date"]
+    if supply != active:
+        raise RehearsalError("Scheduling converted supply differs from the predecessor starter")
+    dump_yaml(records, supply)
+
+
 def rehearse_scheduling(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Side,
                         report: dict[str, Any]) -> None:
     private_directory(work)
@@ -2612,9 +2646,12 @@ def rehearse_scheduling(work: Path, keys: Keys, postgres: Postgres, old: Side, n
     digest = old.run_json("schedulingctl", "--format", "json", "package", str(project),
                           "--output", str(package))["packageDigest"]
     database = "scheduling_rehearsal"
+    restored = "scheduling_restored"
     for role in ("runtime", "migration"):
-        write_secret(secret_dir / f"{role}-database-url",
-                     postgres.url(f"{database}_{role}", secrets.token_hex(16), database))
+        password = secrets.token_hex(16)
+        for target in (database, restored):
+            write_secret(secret_dir / f"{target}-{role}",
+                         postgres.url(f"{database}_{role}", password, target))
     write_secret(secret_dir / "postgres-ca.pem", postgres.ca_file.read_bytes())
     write_secret(secret_dir / "audit-key", secrets.token_hex(32))
     write_secret(secret_dir / "jwks.json", json.dumps({"keys": [keys.rsa_jwk(SCHEDULING_KID)]}))
@@ -2622,7 +2659,7 @@ def rehearse_scheduling(work: Path, keys: Keys, postgres: Postgres, old: Side, n
     port = free_port()
     origin = f"http://127.0.0.1:{port}"
 
-    def runtime_config(name: str, root: Path, expected: str) -> list[str]:
+    def runtime_config(name: str, root: Path, expected: str, target: str) -> list[str]:
         path = work / f"{name}.yaml"
         dump_yaml(path, {
             "apiVersion": "id.registrystack.org/formats/scheduling/runtime/v1alpha1",
@@ -2631,8 +2668,8 @@ def rehearse_scheduling(work: Path, keys: Keys, postgres: Postgres, old: Side, n
             "identity": {"databaseId": "scheduling-upgrade-rehearsal"},
             "listener": {"bind": f"127.0.0.1:{port}", "tlsTermination": "loopback-plaintext"},
             "secretProviders": {"file": {"root": str(secret_dir)}},
-            "database": {"runtimeUrlRef": "secret:file/runtime-database-url",
-                         "migrationUrlRef": "secret:file/migration-database-url",
+            "database": {"runtimeUrlRef": f"secret:file/{target}-runtime",
+                         "migrationUrlRef": f"secret:file/{target}-migration",
                          "caBundleRef": "secret:file/postgres-ca.pem"},
             "authentication": {"oidc": {"issuers": {"main": {
                 "issuer": SCHEDULING_ISSUER, "audience": SCHEDULING_AUDIENCE,
@@ -2647,11 +2684,13 @@ def rehearse_scheduling(work: Path, keys: Keys, postgres: Postgres, old: Side, n
         })
         return ["--runtime-config", str(path)]
 
-    old_runtime = runtime_config("runtime-from", package, digest)
+    old_runtime = runtime_config("runtime-from", package, digest, database)
     old.run("schedulingctl", "provision", *old_runtime, "--admin-url-file", str(admin))
     activated = old.run_json("schedulingctl", "--format", "json", "apply", *old_runtime,
                              "--operator-reference", "upgrade-rehearsal")
     policy = activated["effects"]["policyDigest"]
+    if not policy:
+        raise RehearsalError("Scheduling predecessor did not report a policy digest")
     applied = old.run_json("schedulingctl", "--format", "json", "records", "apply",
                            *old_runtime, str(records))["applied"]
     before = old.run_json("schedulingctl", "--format", "json", "status", *old_runtime)
@@ -2719,12 +2758,27 @@ def rehearse_scheduling(work: Path, keys: Keys, postgres: Postgres, old: Side, n
     finally:
         service.stop()
     before_counts = postgres.row_counts(database)
+    restored_runtime = runtime_config("runtime-restored", package, digest, restored)
+    old.run("schedulingctl", "provision", *restored_runtime, "--admin-url-file", str(admin))
+    postgres.restore_database(database, restored)
+    restored_counts = postgres.row_counts(restored)
+    if restored_counts != before_counts:
+        raise RehearsalError("Scheduling restored table counts differ from the predecessor")
+
+    # Convert under the unchanged package before the candidate can migrate the schema.
+    convert_scheduling_supply(records)
+    new.run("schedulingctl", "check", str(project))
+    new.run("schedulingctl", "test", str(project))
+    converted = old.run_json("schedulingctl", "--format", "json", "records", "apply",
+                             *restored_runtime, str(records))
+    if converted["applied"] != applied or converted["resourceImpacts"]["total"] != 0:
+        raise RehearsalError("Scheduling converted supply changed counts or had a resource impact")
 
     successor = work / "successor-package"
     successor_digest = new.run_json("schedulingctl", "--format", "json", "package", str(project),
                                     "--output", str(successor),
                                     "--revision", SCHEDULING_REVISION)["packageDigest"]
-    new_runtime = runtime_config("runtime-to", successor, successor_digest)
+    new_runtime = runtime_config("runtime-to", successor, successor_digest, restored)
     plan = new.run_json("schedulingctl", "--format", "json", "plan", *new_runtime)
     pending = plan["pendingSchemaVersions"]
     if (successor_digest == digest or not plan["activePackage"]
@@ -2754,9 +2808,11 @@ def rehearse_scheduling(work: Path, keys: Keys, postgres: Postgres, old: Side, n
             or history[-1]["packageDigest"] != successor_digest):
         raise RehearsalError("Scheduling status did not show the successor over the retained "
                              "activation history")
-    losses = row_count_losses(before_counts, postgres.row_counts(database))
+    losses = row_count_losses(before_counts, postgres.row_counts(restored))
     if losses:
         raise RehearsalError("Scheduling database lost rows across the upgrade: " + "; ".join(losses))
+    if postgres.row_counts(database) != before_counts:
+        raise RehearsalError("Scheduling upgrade changed the source database row counts")
     service = Service(new, "scheduling", [*new_runtime, "serve"], work / "scheduling-to.log", ready)
     try:
         differences = view_differences(before_view, retained(appointment_id))
@@ -2770,6 +2826,8 @@ def rehearse_scheduling(work: Path, keys: Keys, postgres: Postgres, old: Side, n
         "policyDigest": policy, "predecessorSchemaVersion": before["schemaVersion"],
         "schemaVersion": status["schemaVersion"], "schemaVersionsApplied": pending,
         "activationCount": len(history), "appointmentsRetained": 1,
+        "restoredTables": len(restored_counts), "supplySource": "v0.55.1",
+        "convertedSupply": converted["applied"],
         "availabilityItems": len(before_view["availability"]), "tables": len(before_counts),
     }
 

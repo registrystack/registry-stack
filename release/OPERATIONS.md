@@ -1338,12 +1338,28 @@ the committed claim and decision in order for the same review and task.
 Scheduling joins the default rehearsal from `v0.60.0`. The starting release
 initializes the `standalone-exact-time` starter, activates its package,
 applies its supply records, and books one appointment through the runtime
-API. The candidate rebuilds the same project with a new package revision, so
+API. The rehearsal then stops the service, dumps the database, and restores it
+into a second database in the same PostgreSQL container. Every table count
+must match before the upgrade continues on the restored database.
+
+There the rehearsal converts supply from lists to maps keyed by ID, as the
+v0.56.0 upgrade instructions describe. It converts the
+[v0.55.1 supply file](https://github.com/registrystack/registry-stack/blob/v0.55.1/products/scheduling/examples/standalone-exact-time/records.yaml)
+of the same starter, with the closure date that `init` chose, and the result
+must equal the starting release's supply. Only that file comes from `v0.55.1`.
+The candidate runs `schedulingctl check` and `schedulingctl test` on the
+converted project, and the starting release applies the converted records under
+its still active package.
+
+The candidate rebuilds the same project with a new package revision, so
 the package digest changes and the policy digest does not. It plans and
-applies that successor over the retained ledger and reapplies the same supply
+applies that successor over the restored ledger and reapplies the converted
 records. The rehearsal checks the activation history, that no table lost a
 row, and that the service document, the appointment, and the availability view
-read the same before and after the upgrade.
+read the same before and after the upgrade. In the report's `scheduling`
+section, `restoredTables` counts the restored tables, `supplySource` names the
+release of the list-form file, and `convertedSupply` counts the converted
+records that were applied.
 
 With `--casework-v053-migration`, the rehearsal also downloads and verifies the
 published v0.53.0 Casework binaries, including their checksum provenance, then creates a separate disposable
