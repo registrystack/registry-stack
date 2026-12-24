@@ -787,6 +787,8 @@ You can still open and change such a draft or checked version. Choose another of
 The warning `procedure.decision.same-office-again` names both requests in two other cases:
 
 - Only some routes pass both requests. A case on such a route stops before the second request is sent.
+  A version that v0.61.0 saved with an example on such a route does not open in v0.62.0. `author` answers `coordinator.scenario.call-input` and changes no file.
+  Open the version with `coordinatorctl` v0.61.0, choose another office or another route for the second request, and save it. v0.62.0 can then open it.
 - The same office decides or answers again on a later reading. The case stops if the record has no newer version by then.
 
 Choose another office, or read a newer version first.
