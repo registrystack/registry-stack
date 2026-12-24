@@ -223,10 +223,9 @@ fn reminders_count_visits_and_start_at_wait_entry() {
 fn a_due_reminder_requires_a_checked_reply() {
     let definition = review();
     let mut doc = fixture("no-answer");
-    assert_eq!(
-        run(&definition, &doc).unwrap_err().field.as_deref(),
-        Some("/replies")
-    );
+    let missing = run(&definition, &doc).unwrap_err();
+    assert_eq!(missing.code, "scenario.reminder-reply");
+    assert_eq!(missing.field.as_deref(), Some("/replies"));
     doc["replies"]["await-review"] = json!([{"type":"success","value":{}}]);
     let problem = run(&definition, &doc).unwrap_err();
     assert!(problem

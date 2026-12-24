@@ -187,7 +187,7 @@ fn a_rehearsal_asks_for_the_reply_and_for_a_required_reason() {
         .unwrap()
         .remove("await-revision");
     let error = run(&definition, &silent).unwrap_err();
-    assert!(error.code.ends_with("scenario.reply"), "{error}");
+    assert!(error.code.ends_with("scenario.reminder-reply"), "{error}");
 
     let required = load(&changed(REASON_TEXT, "        reasonRequired: true\n")).unwrap();
     let error = run(&required, &fixture()).unwrap_err();

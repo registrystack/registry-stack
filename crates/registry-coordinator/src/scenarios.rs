@@ -4324,7 +4324,7 @@ impl ScenarioReport {
             ) => ReminderStatus::Uncertain,
             _ => {
                 return Err(error(
-                    "scenario.reply",
+                    "scenario.reminder-reply",
                     if replies.is_some() {
                         format!("/replies/{step}")
                     } else {

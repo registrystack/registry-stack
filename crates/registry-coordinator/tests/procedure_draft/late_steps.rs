@@ -314,6 +314,47 @@ fn a_notice_has_to_come_before_the_limit_of_the_case() {
     assert!(report.get("rehearsalBlocker").is_none(), "{report}");
 }
 
+// The simulator only misses a reply, and the owner has to see at which step.
+#[test]
+fn a_notice_that_goes_out_needs_its_result_at_its_own_step() {
+    let temp = installed();
+    let root = temp.path();
+    save(root, &plan(root, &patient(10), true));
+    let silent = on_day(place("free", None), 15, None);
+    let mut open = never(place("free", None));
+    open.as_object_mut().unwrap().remove("reminder");
+    let cases = [
+        example("silent", vec![silent, decided("approved")], "end-1"),
+        unanswered("open", vec![open]),
+    ];
+    for case in &cases {
+        let refused = try_example(root, case, false);
+        let finding = &refused["diagnostics"][0];
+        assert_eq!(
+            finding["code"], "coordinator.scenario.reminder-reply",
+            "{refused}"
+        );
+        assert_eq!(finding["path"], "/expect/reads/0/reminder", "{refused}");
+        assert_eq!(finding["source"]["file"], "example.json");
+        assert_eq!(
+            finding["message"],
+            "In this example the notice about \"Check the place\" goes out, because the office has not answered by then."
+        );
+        assert_eq!(refused["case"]["status"], "not-playable", "{refused}");
+    }
+    let mut collection = kept(examples());
+    let index = collection.len();
+    collection.push(cases[0].clone());
+    let refused = promote(root, &collection, false);
+    let finding = &refused["diagnostics"][0];
+    assert_eq!(
+        finding["path"],
+        format!("/examples/{index}/reads/0/reminder"),
+        "{refused}"
+    );
+    assert_eq!(finding["source"]["file"], "examples.json");
+}
+
 // Test 37.
 #[test]
 fn both_choices_are_saved_and_follow_the_limit_and_the_notice() {

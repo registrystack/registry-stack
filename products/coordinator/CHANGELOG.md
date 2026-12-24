@@ -4,6 +4,11 @@
 
 - `author` says a time limit in days, hours or minutes and no longer in raw
   seconds, also when a wait or a notice comes too late for the whole procedure.
+- `author --example` and `--promote` name the step of a notice that goes out
+  without a `reminder` in the example. They pointed at the replies of the
+  generated fixture before. The code of a missing reply to a notice is now
+  `coordinator.scenario.reminder-reply`, also in `test`. It was
+  `coordinator.scenario.reply`.
 
 ## 0.62.0
 

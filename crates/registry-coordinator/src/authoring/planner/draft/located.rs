@@ -170,7 +170,7 @@ pub(super) fn result_of(exit: &str, from: &str, choices: &Choices, offers: &Offe
 
 /// Members of the choices that a text names. The words for the owner follow in
 /// parentheses, because they differ with the sentence.
-pub(super) const MEMBERS: [&str; 21] = [
+pub(super) const MEMBERS: [&str; 22] = [
     "afterSeconds",
     "ask",
     "comparisonReads",
@@ -187,6 +187,7 @@ pub(super) const MEMBERS: [&str; 21] = [
     "output",
     "pending",
     "refusalCode",
+    "reminder",
     "reminderAfterSeconds",
     "sources",
     "tell",

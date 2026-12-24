@@ -2053,6 +2053,22 @@ impl Example {
         None
     }
 
+    /// The first entry whose step is still open when its notice is due, and
+    /// that does not say what happens to the notice. The simulator decides
+    /// whether a notice goes out, and knows only the reply that is missing.
+    fn notice_without_result(&self, choices: &Choices) -> Option<usize> {
+        self.reads.iter().position(|read| {
+            let mut placed = choices.placements.iter();
+            let step = placed.find(|p| p.id == read.id.as_str());
+            let after = step.and_then(|step| step.reminder_after_seconds.as_ref());
+            let open = |after: u32| match &read.response {
+                Some(response) => response.after_seconds.get() > after,
+                None => [PENDING_EXIT, DEADLINE_RESULT].contains(&read.result.as_str()),
+            };
+            read.reminder.is_none() && after.is_some_and(|after| open(after.get()))
+        })
+    }
+
     // The simulator numbers only the reads. Point at the owner's own entry,
     // which also counts each request to an office. Findings in another
     // fixture, or about anything the owner did not predict, stay as they are.
@@ -2078,7 +2094,13 @@ impl Example {
                 })
         });
         let entries = reads.map(|(index, _)| index).collect::<Vec<_>>();
-        let place = |path: &str| {
+        let notice = self.notice_without_result(choices);
+        // Only a notice that goes out without its reply has this code.
+        let is_notice = |code: &str| code.ends_with("scenario.reminder-reply");
+        let place = |code: &str, path: &str| {
+            if let Some(read) = notice.filter(|_| is_notice(code)) {
+                return Some(format!("/expect/reads/{read}/reminder"));
+            }
             let nth_read = |step: &str, nth: usize| {
                 self.reads
                     .iter()
@@ -2136,16 +2158,30 @@ impl Example {
             Some(format!("/expect/reads/{read}"))
         };
         // Only a collection of examples needs the entry in front.
-        let place = |path: &str| {
-            let path = place(path)?;
+        let place = |code: &str, path: &str| {
+            let path = place(code, path)?;
             let pointer = owner_pointer(&path)?;
             Some(entry.map_or(path.clone(), |entry| format!("{entry}{pointer}")))
+        };
+        // The owner knows a notice, and no reply of another product.
+        let words = |code: &str| {
+            let read = notice.filter(|_| is_notice(code))?;
+            let step = named(self.reads[read].id.as_str(), choices, offers);
+            Some((
+                format!("In this example the notice about {step} goes out, because the office has not answered by then."),
+                "Write reminder (what happened to the notice) for this step: accepted, refused, retryable or uncertain. Or let the office answer earlier.",
+            ))
         };
         let ours = error
             .file
             .as_ref()
             .is_some_and(|f| f.as_os_str() == fixture);
-        if let Some(path) = error.field.as_deref().filter(|_| ours).and_then(place) {
+        if let Some((message, action)) = words(&error.code).filter(|_| ours) {
+            error.message = message;
+            error.suggested_action = Some(action.into());
+        }
+        let field = error.field.as_deref().filter(|_| ours);
+        if let Some(path) = field.and_then(|field| place(&error.code, field)) {
             error.file = Some(Box::new(file.into()));
             error.field = Some(path.into());
         }
@@ -2153,7 +2189,11 @@ impl Example {
             let Some(source) = finding.source.as_mut().filter(|s| s.file == fixture) else {
                 continue;
             };
-            if let Some(path) = place(&finding.path) {
+            if let Some((message, action)) = words(&finding.code) {
+                finding.message = message;
+                finding.suggested_action = action.into();
+            }
+            if let Some(path) = place(&finding.code, &finding.path) {
                 finding.path = path;
                 // The generated fixture's own lines mean nothing to the owner.
                 *source = registry_platform_yaml::Source {
