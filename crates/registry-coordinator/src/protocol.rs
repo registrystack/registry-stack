@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use registry_platform_dispatch::postgres::Fence;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
-use std::{future::Future, pin::Pin, time::Duration};
+use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 
 use crate::brake::Asks;
 use crate::store::{CallPermit, Sending};
@@ -142,6 +142,12 @@ impl Operation {
     /// through the operation's pinned interpretation Transform.
     pub fn interprets_response(self) -> bool {
         matches!(self, Self::ExternalCommand | Self::InvokeServiceFunction)
+    }
+
+    /// Calls to a service outside of the products. Only their replies can be
+    /// cut to the declared fields.
+    pub(crate) fn hears_an_outside_reply(self) -> bool {
+        self == Self::ExternalGet || self.interprets_response()
     }
 
     pub fn is_read(self) -> bool {
@@ -819,6 +825,21 @@ pub trait AdapterSet: Send + Sync {
         final_attempt: bool,
     ) -> CallOutcome {
         self.call_attempt(request, None, final_attempt).await
+    }
+
+    /// The same for a call to an outside service whose author keeps only
+    /// declared fields: a read, each check of a wait, a command or, with its
+    /// `attempt`, a function. `declared` comes from the sealed definition and is
+    /// no part of the request, which is stored. An adapter that cannot cut a
+    /// reply refuses here, so nothing is kept whole by accident.
+    async fn ready_kept<'a>(
+        &'a self,
+        _request: &'a CallRequest,
+        _declared: &'a Arc<Value>,
+        _attempt: Option<&'a FunctionAttempt<'a>>,
+        _final_attempt: bool,
+    ) -> Result<ReadyCall<'a>, CallOutcome> {
+        Err(crate::adapters::refused("operation-unbound"))
     }
 
     /// Any `accepted` receipt comes from protected durable state, never operator

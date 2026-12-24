@@ -602,6 +602,16 @@ fn notice_state(
 }
 
 impl Worker {
+    /// Count a reply of which only declared fields stay. No name of a field
+    /// goes anywhere.
+    fn note_missing(&self, connection: &str, declared: Option<&Arc<Value>>, reply: &Value) {
+        if let Some(declared) = declared {
+            self.store
+                .metrics()
+                .record_kept_reply(connection, crate::kept::lacks_a_field(declared, reply));
+        }
+    }
+
     /// Send the notice of the correction that this read waits for, unless it is
     /// settled. Messaging recognizes the key of an earlier attempt, so an
     /// attempt whose answer was lost goes out again without a second message.
@@ -917,6 +927,11 @@ impl Worker {
                         recheck_seconds,
                     ));
                 };
+                let declared_reply = definition
+                    .operation_contract(call)
+                    .map_err(|_| DispatchError::Unavailable)?
+                    .declared_reply
+                    .as_ref();
                 let read = tokio::time::timeout(budget, async {
                     if matches!(completion.kind, CompletionKind::BoundedPoll { .. }) {
                         // The only repeated command is the immutable read frozen
@@ -928,15 +943,31 @@ impl Worker {
                                 code: "operation-unbound".into(),
                             };
                         }
-                        match self.adapters.call(request).await {
-                            CallOutcome::Success(response) => crate::completion::interpret_poll(
-                                &definition,
-                                request,
-                                wait_for,
-                                response,
-                                false,
-                                &payload.outputs,
-                            ),
+                        let answer = match declared_reply {
+                            Some(declared) => {
+                                match self
+                                    .adapters
+                                    .ready_kept(request, declared, None, false)
+                                    .await
+                                {
+                                    Ok(call) => call.go().await,
+                                    Err(outcome) => outcome,
+                                }
+                            }
+                            None => self.adapters.call(request).await,
+                        };
+                        match answer {
+                            CallOutcome::Success(response) => {
+                                self.note_missing(&request.connection, declared_reply, &response);
+                                crate::completion::interpret_poll(
+                                    &definition,
+                                    request,
+                                    wait_for,
+                                    response,
+                                    false,
+                                    &payload.outputs,
+                                )
+                            }
                             outcome => CompletionObservation::from_failure(outcome),
                         }
                     } else {
@@ -1533,6 +1564,10 @@ impl Worker {
                     number: job.attempt,
                     deadline,
                 };
+                let contract = definition
+                    .operation_contract(call)
+                    .map_err(|_| DispatchError::Unavailable)?;
+                let declared_reply = contract.declared_reply.as_ref();
                 // Whether this attempt says anything about the service.
                 let mut asked = true;
                 let ready = tokio::time::timeout_at(ready_by, async {
@@ -1545,6 +1580,13 @@ impl Worker {
                             )),
                             None => Err(crate::adapters::refused("evidence-unavailable")),
                         }
+                    } else if let Some(declared) = declared_reply {
+                        let function = (request.operation
+                            == crate::protocol::Operation::InvokeServiceFunction)
+                            .then_some(&function);
+                        self.adapters
+                            .ready_kept(request, declared, function, adapter_final_attempt)
+                            .await
                     } else if request.operation == crate::protocol::Operation::InvokeServiceFunction
                     {
                         self.adapters
@@ -1619,6 +1661,9 @@ impl Worker {
                         }
                     }
                 };
+                if let CallOutcome::Success(response) = &result {
+                    self.note_missing(&request.connection, declared_reply, response);
+                }
                 // A command's provider response becomes its step result only
                 // through the project's pinned interpretation Transform.
                 let result = match result {
@@ -1633,9 +1678,6 @@ impl Worker {
                     }
                     result => result,
                 };
-                let contract = definition
-                    .operation_contract(call)
-                    .map_err(|_| DispatchError::Unavailable)?;
                 let valid = match &result {
                     CallOutcome::Success(value) => {
                         contract.check_output(value).is_ok()

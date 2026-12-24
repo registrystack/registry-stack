@@ -1227,6 +1227,7 @@ impl HttpAdapters {
                         command_key(request)?,
                         final_attempt,
                         None,
+                        None,
                     )
                     .await
             }
@@ -1657,8 +1658,39 @@ impl AdapterSet for HttpAdapters {
                 command_key(request)?,
                 final_attempt,
                 Some(attempt),
+                None,
             )
             .await
+    }
+
+    async fn ready_kept<'a>(
+        &'a self,
+        request: &'a CallRequest,
+        declared: &'a Arc<serde_json::Value>,
+        attempt: Option<&'a crate::protocol::FunctionAttempt<'a>>,
+        final_attempt: bool,
+    ) -> std::result::Result<ReadyCall<'a>, CallOutcome> {
+        match (self.connections.get(&request.connection), request.operation) {
+            (Some(Connection::External(connection)), Operation::ExternalGet) => Ok(ReadyCall::new(
+                request.operation,
+                Duration::ZERO,
+                connection.get_kept(&request.input, final_attempt, Some(declared)),
+            )),
+            (Some(Connection::External(connection)), Operation::ExternalCommand)
+            | (Some(Connection::ServiceFunction(connection)), Operation::InvokeServiceFunction) => {
+                connection
+                    .ready_command(
+                        request.operation,
+                        &request.input,
+                        command_key(request)?,
+                        final_attempt,
+                        attempt,
+                        Some(declared),
+                    )
+                    .await
+            }
+            _ => Err(refused("operation-unbound")),
+        }
     }
 
     async fn observe_completion(

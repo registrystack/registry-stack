@@ -193,7 +193,7 @@ impl ComparisonRead {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 struct FixtureSource {
@@ -454,7 +454,7 @@ struct AuthoredExpectation {
     follow_up_absent: Option<bool>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ExpectedRequest {
@@ -466,7 +466,7 @@ pub struct ExpectedRequest {
     pub input: ForeignValue,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ExpectedReminder {
@@ -550,7 +550,7 @@ pub struct ScenarioDocument {
     pub cases: Vec<Scenario>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Scenario {
     pub name: String,
@@ -571,7 +571,7 @@ pub struct Scenario {
 /// after a retryable reply, or after an uncertain one where the operation
 /// allows it; `reconcile` reads the product's receipt for an uncertain
 /// command, for operations that keep one.
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum Recovery {
@@ -579,7 +579,7 @@ pub enum Recovery {
     Reconcile,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
 pub enum Reply {
     Observed {
@@ -612,7 +612,7 @@ pub enum Reply {
 }
 
 /// What a wait-for step receives, including the opening read of a bounded poll.
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Wait {
     Event {
@@ -646,7 +646,7 @@ pub enum Wait {
     Cancel,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Expectation {
     pub input: Option<Value>,
@@ -699,6 +699,10 @@ pub struct ScenarioReport {
     /// The last day of each calendar limit that this case started.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub last_days: Vec<LastDay>,
+    /// Fields of the synthetic replies of each step that `keep: declared` does
+    /// not hand on. A star stands for each entry of a list.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub left_out: BTreeMap<String, BTreeSet<String>>,
 }
 
 /// Where a limit in calendar dates ends in one case.
@@ -2880,6 +2884,73 @@ impl Scenario {
     }
 }
 
+impl Scenario {
+    /// The case with every reply cut as the worker cuts it, when an operation
+    /// keeps only declared fields. `left_out` gets the fields that went.
+    fn kept(
+        &self,
+        definition: &Definition,
+        left_out: &mut BTreeMap<String, BTreeSet<String>>,
+    ) -> Result<Option<Self>> {
+        let flow = &definition.workflow;
+        if flow
+            .operations
+            .values()
+            .all(|operation| operation.keep.is_none())
+        {
+            return Ok(None);
+        }
+        let mut case = self.clone();
+        let mut cut = |step: &str, replies: Vec<&mut Value>| -> Result<()> {
+            let Some(Step::Call { call, .. }) = flow.steps.get(step) else {
+                return Ok(());
+            };
+            let Some(declared) = &definition.operation_contract(call)?.declared_reply else {
+                return Ok(());
+            };
+            let names = replies
+                .into_iter()
+                .flat_map(|reply| crate::kept::cut_and_name(declared, reply))
+                .collect::<BTreeSet<_>>();
+            if !names.is_empty() {
+                left_out.entry(step.to_owned()).or_default().extend(names);
+            }
+            Ok(())
+        };
+        for (step, replies) in &mut case.replies {
+            // A command takes only a response reply. The check of the case
+            // refuses a success there.
+            let interprets = matches!(flow.steps.get(step),
+                Some(Step::Call { call, .. }) if call.operation.interprets_response());
+            let replies = replies
+                .iter_mut()
+                .filter_map(|reply| match reply {
+                    Reply::Success { success } | Reply::Observed { success, .. } if !interprets => {
+                        Some(success)
+                    }
+                    Reply::Response { response } => Some(response),
+                    _ => None,
+                })
+                .collect();
+            cut(step, replies)?;
+        }
+        for (step, wait) in &mut case.waits {
+            let Some(Step::WaitFor { wait_for, .. }) = flow.steps.get(step) else {
+                continue;
+            };
+            let replies = match wait {
+                Wait::Observations { responses }
+                | Wait::TimedObservations { responses, .. }
+                | Wait::CancelAfterPending { responses } => responses.iter_mut().collect(),
+                Wait::RepeatedObservations { visits } => visits.iter_mut().flatten().collect(),
+                _ => continue,
+            };
+            cut(&wait_for.step, replies)?;
+        }
+        Ok(Some(case))
+    }
+}
+
 /// Only a call that leads into its own bounded wait uses the wait's responses.
 /// A direct read may use the same operation without selecting a completion.
 fn poll_wait<'a>(definition: &'a Definition, step: &str) -> Option<&'a str> {
@@ -2933,6 +3004,9 @@ fn play(
     scenario: &Scenario,
     cause: &mut Option<CoordinatorError>,
 ) -> Result<(ScenarioReport, Option<CoordinatorError>)> {
+    let mut left_out = BTreeMap::new();
+    let cut = scenario.kept(definition, &mut left_out)?;
+    let scenario = cut.as_ref().unwrap_or(scenario);
     let input = scenario.start_input(definition)?;
     let call_steps = || {
         definition
@@ -3200,6 +3274,7 @@ fn play(
         reminders: Vec::new(),
         follow_up: None,
         last_days: Vec::new(),
+        left_out,
     };
     report.starts_limit(definition, None, scenario.admitted_at)?;
     'execution: for _ in 0..=64 {
@@ -5261,6 +5336,10 @@ pub(crate) fn run_fixtures(
                     // decide these dates.
                     if !report.last_days.is_empty() {
                         case["lastDays"] = json!(report.last_days);
+                    }
+                    // Names from the synthetic replies of the fixture itself.
+                    if !report.left_out.is_empty() {
+                        case["leftOut"] = json!(report.left_out);
                     }
                     (case, findings)
                 }

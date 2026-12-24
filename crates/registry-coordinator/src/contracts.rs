@@ -30,6 +30,9 @@ pub struct OperationContract {
     /// The complete provider response an `external.command/v1` interpretation
     /// Transform reads, before it becomes an accepted result or a refusal.
     response_validator: Option<JSONSchema>,
+    /// The schema of the reply of the outside service, when the author keeps
+    /// only what it names.
+    pub(crate) declared_reply: Option<std::sync::Arc<Value>>,
 }
 
 /// Where a value leaves a contract. The path is an RFC 6901 pointer into the
@@ -161,6 +164,7 @@ impl OperationContract {
             output_validator,
             refusal_validator,
             response_validator: None,
+            declared_reply: None,
         })
     }
 
@@ -170,6 +174,19 @@ impl OperationContract {
             .map(crate::definition::compile_schema)
             .transpose()?;
         Ok(self)
+    }
+
+    /// Keeps only the declared fields of a reply: of the response that a
+    /// Transform reads, or of the output of a read.
+    pub(crate) fn with_keep(
+        mut self,
+        keep: Option<crate::kept::Keep>,
+        response: Option<&Value>,
+    ) -> Self {
+        self.declared_reply = keep.map(|crate::kept::Keep::Declared| {
+            std::sync::Arc::new(response.unwrap_or(&self.output).clone())
+        });
+        self
     }
 
     /// Checks a provider response before an interpretation Transform reads it.

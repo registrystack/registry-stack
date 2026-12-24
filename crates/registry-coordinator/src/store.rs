@@ -4038,6 +4038,10 @@ impl Store {
         if let Some(next) = detail.next.as_deref() {
             definition.workflow.start_visit(step, next, &mut outputs);
         }
+        // A check that leaves its wait open learned nothing. Each new text of
+        // the same state would go into the log of the database and into every
+        // backup.
+        let learned_nothing = detail.output.is_none() && detail.next.is_none();
         // A known successful step must commit even when the authored mapping
         // for its following wait is invalid, or its review request cannot be
         // correlated. Keep the delivered step current; no runnable wait job or
@@ -4158,17 +4162,20 @@ impl Store {
         } else {
             None
         };
-        let sealed_outputs = self
-            .seal(
-                id,
-                "outputs",
-                "",
-                &StoredOutputs {
-                    outputs,
-                    review_ids,
-                    review_history,
-                },
-            )
+        let sealed_outputs = (!learned_nothing)
+            .then(|| {
+                self.seal(
+                    id,
+                    "outputs",
+                    "",
+                    &StoredOutputs {
+                        outputs,
+                        review_ids,
+                        review_history,
+                    },
+                )
+            })
+            .transpose()
             .map_err(|_| DispatchError::Unavailable)?;
         let outcome = if cancelled {
             None
@@ -4179,7 +4186,7 @@ impl Store {
             .execute(
                 &format!(
                     "UPDATE {}.runs
-                     SET outputs=$2,
+                     SET outputs=COALESCE($2,outputs),
                          step=$3,
                          state=$4,
                          outcome=$5,

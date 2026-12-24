@@ -104,6 +104,9 @@ pub struct Metrics {
     paused: Mutex<BTreeMap<String, bool>>,
     /// Whether this process was started without sending.
     sending_held: AtomicBool,
+    /// Replies that lacked a declared field, of each connection that keeps only
+    /// declared fields.
+    incomplete: Mutex<BTreeMap<String, u64>>,
 }
 
 impl fmt::Debug for Metrics {
@@ -148,6 +151,7 @@ impl Default for Metrics {
             refusals_by_check: Arc::new(RefusalRecorder::new("coordinator").expect(DECLARATION)),
             paused: Mutex::default(),
             sending_held: AtomicBool::default(),
+            incomplete: Mutex::default(),
         }
     }
 }
@@ -373,6 +377,16 @@ impl Metrics {
         self.sending_held.store(true, Ordering::Relaxed);
     }
 
+    /// Count one reply of which only declared fields stay, and whether one of
+    /// them was missing. A connection is exposed from its first such reply.
+    pub(crate) fn record_kept_reply(&self, connection: &str, incomplete: bool) {
+        let mut replies = self
+            .incomplete
+            .lock()
+            .expect("the incomplete replies are never held across a panic");
+        *replies.entry(connection.to_owned()).or_default() += u64::from(incomplete);
+    }
+
     /// Say whether this process holds back the steps of a connection.
     pub(crate) fn set_connection_paused(&self, connection: &str, paused: bool) {
         self.paused
@@ -566,6 +580,25 @@ impl Metrics {
                 "coordinator_connection_paused",
                 &[("connection", connection)],
                 u8::from(*paused),
+            )
+            .expect(DECLARATION);
+        }
+        out.header(
+            "coordinator_replies_missing_declared_field_total",
+            Some("Replies of a configured connection without a field that the workflow declares and keeps. The service may have renamed it."),
+            MetricKind::Counter,
+        )
+        .expect(DECLARATION);
+        for (connection, replies) in self
+            .incomplete
+            .lock()
+            .expect("the incomplete replies are never held across a panic")
+            .iter()
+        {
+            out.sample(
+                "coordinator_replies_missing_declared_field_total",
+                &[("connection", connection)],
+                *replies,
             )
             .expect(DECLARATION);
         }
@@ -817,6 +850,8 @@ mod tests {
         let metrics = Metrics::default();
         metrics.set_connection_paused("casework", false);
         metrics.set_connection_paused("office", true);
+        metrics.record_kept_reply("office", false);
+        metrics.record_kept_reply("office", true);
         metrics.record_run_admitted();
         metrics.record_run_admitted();
         metrics.record_run_finished(RunOutcome::CancelledAfterEffect);
@@ -922,6 +957,9 @@ coordinator_connection_running_steps{connection=\"office\"} 2
 # TYPE coordinator_connection_paused gauge
 coordinator_connection_paused{connection=\"casework\"} 0
 coordinator_connection_paused{connection=\"office\"} 1
+# HELP coordinator_replies_missing_declared_field_total Replies of a configured connection without a field that the workflow declares and keeps. The service may have renamed it.
+# TYPE coordinator_replies_missing_declared_field_total counter
+coordinator_replies_missing_declared_field_total{connection=\"office\"} 1
 ";
         assert_eq!(text, format!("{head}{refusals_by_check}{tail}"));
     }

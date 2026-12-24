@@ -2935,7 +2935,7 @@ fn tagged_connections_share_one_namespace_and_preserve_variant_checks() {
         assert!(validator.is_valid(&document));
     }
     for (connection, member, value) in [
-        ("directory", "maximumResponseBytes", json!(65537)),
+        ("directory", "maximumResponseBytes", json!(1_048_577)),
         ("assessor", "attemptTimeoutMilliseconds", json!(8001)),
         ("notices", "producer", json!("coordinator")),
         ("directory", "type", json!("messaging")),

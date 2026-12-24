@@ -432,6 +432,8 @@ pub fn failure_code(code: &str) -> Option<&'static str> {
         "external-destination-refused" => Some("external-destination-refused"),
         "external-redirect" => Some("external-redirect"),
         "external-invalid-response" => Some("external-invalid-response"),
+        "external-response-too-large" => Some("external-response-too-large"),
+        "external-response-too-complex" => Some("external-response-too-complex"),
         "function-answer-encoded" => Some("function-answer-encoded"),
         "external-unavailable" => Some("external-unavailable"),
         "external-rate-limited" => Some("external-rate-limited"),

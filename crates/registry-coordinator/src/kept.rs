@@ -1,0 +1,498 @@
+// SPDX-License-Identifier: Apache-2.0
+//! What stays of a reply of an outside service. A reply may have up to 1 MB and
+//! become much larger in memory, so one reply at a time is parsed in this
+//! process, on a thread of its own and under a counted limit. With
+//! `keep: declared` everything that the author did not declare is dropped
+//! there. The worker and the offline check cut with the same function.
+
+use std::{collections::BTreeSet, sync::Arc};
+
+use jsonschema::JSONSchema;
+use registry_platform_canonical_json::{parse_json_strict_within, LimitedJsonError, ParseLimits};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use tokio::sync::Semaphore;
+
+use crate::{
+    external_http::ExternalResponse,
+    functions::{measure, ValueLimit},
+};
+
+pub(crate) const INVALID: &str = "external-invalid-response";
+pub(crate) const TOO_LARGE: &str = "external-response-too-large";
+pub(crate) const TOO_COMPLEX: &str = "external-response-too-complex";
+
+/// The memory of one parsed reply, and its levels.
+const LIMITS: ParseLimits = ParseLimits {
+    memory: 64 * 1024 * 1024,
+    depth: 32,
+};
+
+/// How many reads of one workflow may use `keep`. Each keeps at most 131,072
+/// bytes, so all of them together add at most 1 MB to the state of a case.
+pub(crate) const MAXIMUM_KEPT_READS: usize = 8;
+
+/// How much of a reply an operation keeps, when its author says so.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "kebab-case")]
+pub enum Keep {
+    /// Only the fields that `responseSchema` names.
+    Declared,
+}
+
+/// The one reply that this process parses at a time.
+static ONE_REPLY: Semaphore = Semaphore::const_new(1);
+
+/// Run `job` alone. The permit belongs to the job and not to its caller: a
+/// caller that runs out of time does not make room for a second reply while
+/// the first one is still in memory.
+async fn alone<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let permit = ONE_REPLY.acquire().await.ok()?;
+    tokio::task::spawn_blocking(move || {
+        let done = job();
+        drop(permit);
+        done
+    })
+    .await
+    .ok()
+}
+
+/// The `{status, body}` value of a reply, or the code that says why there is
+/// none. `whole` is the schema of the operator and checks the whole reply, so a
+/// service that breaks its contract is noticed also in a field that is dropped.
+pub(crate) async fn reply(
+    status: u16,
+    bytes: Vec<u8>,
+    whole: Arc<JSONSchema>,
+    declared: Option<Arc<Value>>,
+) -> Result<Value, &'static str> {
+    alone(move || {
+        let body = if bytes.is_empty() {
+            Value::Null
+        } else {
+            parse_json_strict_within(&bytes, LIMITS).map_err(|error| match error {
+                LimitedJsonError::LimitExceeded => TOO_COMPLEX,
+                _ => INVALID,
+            })?
+        };
+        drop(bytes);
+        let mut reply = ExternalResponse { status, body }.into_value();
+        if !whole.is_valid(&reply) {
+            return Err(INVALID);
+        }
+        if let Some(declared) = declared {
+            cut(&declared, &mut reply);
+        }
+        fits(&reply)?;
+        Ok(reply)
+    })
+    .await
+    .unwrap_or(Err(INVALID))
+}
+
+/// Whether a value may go on to a Transform and into the case.
+pub(crate) fn fits(value: &Value) -> Result<(), &'static str> {
+    measure(value).map_err(|limit| match limit {
+        ValueLimit::Parts => TOO_COMPLEX,
+        ValueLimit::Bytes => TOO_LARGE,
+        ValueLimit::Number => INVALID,
+    })
+}
+
+/// Drop everything from `value` that `declared` does not name. All branches of
+/// a union count together. The full schema decides afterwards.
+pub(crate) fn cut(declared: &Value, value: &mut Value) {
+    Cut {
+        root: declared,
+        left_out: None,
+    }
+    .value(&[declared], value, "");
+}
+
+/// [`cut`] for synthetic data, with the places of what it dropped. A star
+/// stands for each entry of a list.
+pub(crate) fn cut_and_name(declared: &Value, value: &mut Value) -> BTreeSet<String> {
+    let mut cut = Cut {
+        root: declared,
+        left_out: Some(BTreeSet::new()),
+    };
+    cut.value(&[declared], value, "");
+    cut.left_out.unwrap_or_default()
+}
+
+struct Cut<'a> {
+    root: &'a Value,
+    left_out: Option<BTreeSet<String>>,
+}
+
+impl<'a> Cut<'a> {
+    fn value(&mut self, schemas: &[&'a Value], value: &mut Value, place: &str) {
+        let schemas = same_place(self.root, schemas, &["allOf", "anyOf", "oneOf"]);
+        match value {
+            Value::Object(members) => members.retain(|name, member| {
+                let below = schemas
+                    .iter()
+                    .filter_map(|schema| schema.get("properties")?.get(name))
+                    .collect::<Vec<_>>();
+                let place = self.below(place, name);
+                if below.is_empty() {
+                    if let Some(left_out) = &mut self.left_out {
+                        left_out.insert(place);
+                    }
+                    return false;
+                }
+                self.value(&below, member, &place);
+                true
+            }),
+            Value::Array(items) => {
+                let below = schemas
+                    .iter()
+                    .filter_map(|schema| schema.get("items"))
+                    .collect::<Vec<_>>();
+                let place = self.below(place, "*");
+                if below.is_empty() {
+                    items.clear();
+                }
+                for item in items {
+                    self.value(&below, item, &place);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// A place costs nothing when nobody asks for it.
+    fn below(&self, place: &str, name: &str) -> String {
+        if self.left_out.is_none() {
+            return String::new();
+        }
+        format!("{place}/{}", name.replace('~', "~0").replace('/', "~1"))
+    }
+}
+
+/// `schemas`, and every schema that holds at the same place through a `$ref` or
+/// one of `unions`, each once.
+fn same_place<'a>(root: &'a Value, schemas: &[&'a Value], unions: &[&str]) -> Vec<&'a Value> {
+    let mut found: Vec<&Value> = Vec::new();
+    let mut open = schemas.to_vec();
+    while let Some(schema) = open.pop() {
+        if found.iter().any(|known| std::ptr::eq(*known, schema)) {
+            continue;
+        }
+        found.push(schema);
+        open.extend(target(root, schema));
+        for union in unions {
+            open.extend(
+                schema
+                    .get(union)
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten(),
+            );
+        }
+    }
+    found
+}
+
+/// What the local `$ref` of a schema points to.
+fn target<'a>(root: &'a Value, schema: &Value) -> Option<&'a Value> {
+    let reference = schema.get("$ref")?.as_str()?;
+    root.pointer(reference.strip_prefix('#')?)
+}
+
+/// Whether a declared field is missing that the schema allows to be missing. It
+/// can be a field that the service renamed. Only a field that is declared
+/// outside of `oneOf` and `anyOf` counts, since each branch lacks the others.
+pub(crate) fn lacks_a_field(declared: &Value, value: &Value) -> bool {
+    fn lacks<'a>(root: &'a Value, schemas: &[&'a Value], value: &Value) -> bool {
+        let schemas = same_place(root, schemas, &["allOf"]);
+        match value {
+            Value::Object(members) => schemas
+                .iter()
+                .filter_map(|schema| schema.get("properties")?.as_object())
+                .flatten()
+                .any(|(name, schema)| match members.get(name) {
+                    Some(member) => lacks(root, &[schema], member),
+                    None => true,
+                }),
+            Value::Array(items) => {
+                let below = schemas
+                    .iter()
+                    .filter_map(|schema| schema.get("items"))
+                    .collect::<Vec<_>>();
+                items.iter().any(|item| lacks(root, &below, item))
+            }
+            _ => false,
+        }
+    }
+    lacks(declared, &[declared], value)
+}
+
+/// Why nobody can say which fields a schema names: the place in it, and the
+/// reason. With an open word the service would choose the names that stay in
+/// the case, and these can be identity numbers. So only listed words pass.
+pub(crate) fn undeclared(schema: &Value) -> Option<(String, String)> {
+    open_word(schema, schema, "")
+        .or_else(|| comes_back(schema).map(|place| (place, "$ref comes back to itself".into())))
+}
+
+fn open_word(root: &Value, schema: &Value, place: &str) -> Option<(String, String)> {
+    let refuse = |reason: String| Some((place.to_owned(), reason));
+    let Some(words) = schema.as_object() else {
+        return refuse(format!("{schema} allows any value"));
+    };
+    for (word, value) in words {
+        let known = match word.as_str() {
+            "type" | "properties" | "required" | "items" | "$ref" | "$defs" | "oneOf" | "anyOf"
+            | "allOf" | "format" | "pattern" | "minimum" | "maximum" | "exclusiveMinimum"
+            | "exclusiveMaximum" | "multipleOf" | "minLength" | "maxLength" | "minItems"
+            | "maxItems" | "minProperties" | "maxProperties" | "title" | "description"
+            | "$comment" => true,
+            "additionalProperties" => *value == Value::Bool(false),
+            "const" => simple(value),
+            "enum" => value
+                .as_array()
+                .is_some_and(|values| values.iter().all(simple)),
+            _ => false,
+        };
+        if !known {
+            return refuse(match word.as_str() {
+                "additionalProperties" => "additionalProperties can only be false".into(),
+                "const" | "enum" => {
+                    format!("{word} can only list texts, numbers, true, false and null")
+                }
+                _ => format!("{word} is not a word that says which fields stay"),
+            });
+        }
+    }
+    if words.contains_key("$ref") && target(root, schema).is_none() {
+        return refuse("$ref names nothing in this schema".into());
+    }
+    let has_type = |name: &str| match words.get("type") {
+        Some(Value::String(kind)) => kind == name,
+        Some(Value::Array(kinds)) => kinds.iter().any(|kind| kind == name),
+        _ => false,
+    };
+    if !["type", "$ref", "oneOf", "anyOf", "allOf"]
+        .iter()
+        .any(|word| words.contains_key(*word))
+    {
+        return refuse("a type is missing".into());
+    }
+    if has_type("object") && !words.contains_key("properties") {
+        return refuse("an object needs properties".into());
+    }
+    if has_type("array") && !words.contains_key("items") {
+        return refuse("an array needs items".into());
+    }
+    below(schema).find_map(|(name, schema)| open_word(root, schema, &format!("{place}{name}")))
+}
+
+fn simple(value: &Value) -> bool {
+    !value.is_object() && !value.is_array()
+}
+
+/// The schemas directly inside a schema of the listed words, with their places.
+fn below(schema: &Value) -> impl Iterator<Item = (String, &Value)> {
+    let named = ["properties", "$defs"].into_iter().flat_map(move |word| {
+        let members = schema.get(word).and_then(Value::as_object);
+        members.into_iter().flatten().map(move |(name, schema)| {
+            let name = name.replace('~', "~0").replace('/', "~1");
+            (format!("/{word}/{name}"), schema)
+        })
+    });
+    let numbered = ["oneOf", "anyOf", "allOf"]
+        .into_iter()
+        .flat_map(move |word| {
+            let branches = schema.get(word).and_then(Value::as_array);
+            branches
+                .into_iter()
+                .flatten()
+                .enumerate()
+                .map(move |(index, schema)| (format!("/{word}/{index}"), schema))
+        });
+    let items = schema
+        .get("items")
+        .map(|items| ("/items".to_owned(), items));
+    named.chain(numbered).chain(items)
+}
+
+/// The place of a `$ref` whose check can lead back to it. Everything inside a
+/// value counts as a part of it, so no word of JSON Schema is overlooked. The
+/// check of such a schema has no limit in time.
+pub(crate) fn comes_back(root: &Value) -> Option<String> {
+    struct Walk<'a> {
+        root: &'a Value,
+        open: Vec<&'a Value>,
+        done: Vec<*const Value>,
+    }
+    impl<'a> Walk<'a> {
+        fn enter(&mut self, value: &'a Value, place: &str) -> Option<String> {
+            if self.open.iter().any(|known| std::ptr::eq(*known, value)) {
+                return Some(place.to_owned());
+            }
+            if simple(value) || self.done.iter().any(|known| std::ptr::eq(*known, value)) {
+                return None;
+            }
+            // A reference that is not a plain path in this schema can lead
+            // anywhere.
+            let text = |word| value.get(word).is_some_and(Value::is_string);
+            if text("$dynamicRef")
+                || text("$recursiveRef")
+                || text("$ref") && target(self.root, value).is_none()
+            {
+                return Some(place.to_owned());
+            }
+            self.open.push(value);
+            let found = match value {
+                Value::Object(members) => members.iter().find_map(|(name, member)| {
+                    let name = name.replace('~', "~0").replace('/', "~1");
+                    self.enter(member, &format!("{place}/{name}"))
+                }),
+                Value::Array(items) => items
+                    .iter()
+                    .enumerate()
+                    .find_map(|(index, item)| self.enter(item, &format!("{place}/{index}"))),
+                _ => None,
+            }
+            .or_else(|| self.enter(target(self.root, value)?, place));
+            self.open.pop();
+            self.done.push(value);
+            found
+        }
+    }
+    Walk {
+        root,
+        open: Vec::new(),
+        done: Vec::new(),
+    }
+    .enter(root, "")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::{
+        sync::atomic::{AtomicUsize, Ordering},
+        time::Duration,
+    };
+
+    fn declared() -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "total": {"type": "integer"},
+                "rows": {"type": "array", "items": {"$ref": "#/$defs/row"}},
+                "end": {"oneOf": [
+                    {"type": "null"},
+                    {"type": "object", "properties": {"on": {"type": "string"}}},
+                    {"allOf": [{"type": "object", "properties": {"by": {"type": "string"}}}]}
+                ]}
+            },
+            "$defs": {"row": {"type": "object", "properties": {"id": {"type": "string"}}}}
+        })
+    }
+
+    #[test]
+    fn everything_that_is_not_declared_goes_and_is_named_only_on_request() {
+        let whole = json!({
+            "total": 2, "a/b": 1,
+            "rows": [{"id": "a", "person": "x"}, {"id": "b", "person": {"id": "y"}}],
+            "end": {"on": "2026-01-01", "by": "office", "why": "private"}
+        });
+        let kept = json!({
+            "total": 2, "rows": [{"id": "a"}, {"id": "b"}],
+            "end": {"on": "2026-01-01", "by": "office"}
+        });
+        let mut value = whole.clone();
+        cut(&declared(), &mut value);
+        assert_eq!(value, kept);
+        let mut value = whole;
+        let left_out = cut_and_name(&declared(), &mut value);
+        assert_eq!(value, kept);
+        assert_eq!(
+            left_out.into_iter().collect::<Vec<_>>(),
+            ["/a~1b", "/end/why", "/rows/*/person"]
+        );
+    }
+
+    /// The author's schema refuses such a value afterwards. Nothing that is
+    /// inside of it may reach that check.
+    #[test]
+    fn a_value_of_another_type_loses_what_is_inside() {
+        let mut value = json!({"total": {"secret": 1}, "rows": {"id": 1}, "end": ["secret"]});
+        cut(&declared(), &mut value);
+        assert_eq!(value, json!({"total": {}, "rows": {}, "end": []}));
+    }
+
+    #[test]
+    fn a_missing_optional_field_is_noticed_outside_of_a_union() {
+        for (value, lacks) in [
+            (json!({"total": 1, "rows": [], "end": null}), false),
+            (
+                json!({"total": 1, "rows": [{"id": "a"}], "end": {"on": "b"}}),
+                false,
+            ),
+            (
+                json!({"total": 1, "rows": [{"id": "a"}, {}], "end": null}),
+                true,
+            ),
+            (json!({"rows": [], "end": null}), true),
+        ] {
+            assert_eq!(lacks_a_field(&declared(), &value), lacks, "{value}");
+        }
+    }
+
+    #[test]
+    fn the_same_definition_twice_is_no_way_back() {
+        assert_eq!(undeclared(&declared()), None);
+        assert_eq!(comes_back(&declared()), None);
+        for schema in [
+            json!({"$ref": "#"}),
+            json!({"items": {"not": {"$ref": "#/items"}}}),
+            json!({"$dynamicRef": "#node"}),
+            json!({"$ref": "#node", "$defs": {"node": {"$anchor": "node"}}}),
+        ] {
+            assert!(comes_back(&schema).is_some(), "{schema}");
+        }
+    }
+
+    #[test]
+    fn a_value_says_which_limit_it_breaks() {
+        for (value, code) in [
+            (json!(vec![0; 257]), TOO_COMPLEX),
+            (json!(vec![vec![0; 200]; 21]), TOO_COMPLEX),
+            (json!("x".repeat(16_385)), TOO_LARGE),
+            (json!(vec!["x".repeat(16_000); 9]), TOO_LARGE),
+        ] {
+            assert_eq!(fits(&value), Err(code));
+        }
+        assert_eq!(fits(&json!(vec![0; 256])), Ok(()));
+    }
+
+    /// The caller gives up while its reply is parsed. The next reply starts
+    /// only when the first one is gone from memory.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_caller_that_gives_up_makes_no_room_for_a_second_reply() {
+        static RUNNING: AtomicUsize = AtomicUsize::new(0);
+        let work = || {
+            let others = RUNNING.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(300));
+            RUNNING.fetch_sub(1, Ordering::SeqCst);
+            others
+        };
+        // The first job has started when its caller gives up.
+        let (started, has_started) = tokio::sync::oneshot::channel();
+        let first = tokio::spawn(alone(move || {
+            started.send(()).unwrap();
+            work()
+        }));
+        has_started.await.unwrap();
+        first.abort();
+        assert!(first.await.unwrap_err().is_cancelled());
+        let (second, third) = tokio::join!(alone(work), alone(work));
+        assert_eq!((second, third), (Some(0), Some(0)));
+    }
+}

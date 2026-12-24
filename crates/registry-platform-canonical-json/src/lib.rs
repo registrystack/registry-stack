@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! RFC 8785 JSON Canonicalization Scheme shared across Registry Stack.
 
-use std::fmt;
+use std::{cell::Cell, fmt};
 
-use serde::de::{self, MapAccess, SeqAccess, Visitor};
+use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value};
 use thiserror::Error;
@@ -265,6 +265,182 @@ impl<'de> Visitor<'de> for DuplicateFreeJsonValueVisitor {
     }
 }
 
+/// What one parsed value may take. The caller still bounds the bytes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ParseLimits {
+    /// Memory of the parsed value, counted with fixed costs, not measured.
+    pub memory: usize,
+    /// Levels of arrays and objects around the innermost value.
+    pub depth: usize,
+}
+
+/// Failure to decode one value within its [`ParseLimits`].
+#[derive(Debug, Error)]
+#[non_exhaustive]
+pub enum LimitedJsonError {
+    /// The value is well formed so far, and needs more than it may take.
+    #[error("the JSON value exceeds its memory or depth limit")]
+    LimitExceeded,
+    #[error(transparent)]
+    Strict(#[from] StrictJsonError),
+}
+
+/// [`parse_json_strict`] that stops as soon as the value takes more than
+/// `limits`. One megabyte of small objects can become a hundred megabytes in
+/// memory, so a limit on the bytes alone does not bound the memory.
+pub fn parse_json_strict_within(
+    bytes: &[u8],
+    limits: ParseLimits,
+) -> Result<Value, LimitedJsonError> {
+    reject_inexact_raw_integer_tokens(bytes)?;
+    let budget = Budget {
+        left: Cell::new(limits.memory),
+        exceeded: Cell::new(false),
+    };
+    let mut deserializer = serde_json::Deserializer::from_slice(bytes);
+    let parsed = LimitedValue {
+        budget: &budget,
+        depth: limits.depth,
+    }
+    .deserialize(&mut deserializer)
+    .and_then(|value| deserializer.end().map(|()| value));
+    parsed.map_err(|error| {
+        if budget.exceeded.get() {
+            LimitedJsonError::LimitExceeded
+        } else {
+            StrictJsonError::from(error).into()
+        }
+    })
+}
+
+/// What a part of a value costs. `serde_json` keeps the members of an object in
+/// blocks with room for eleven, also when there is only one. The numbers are
+/// rounded up from the layout of a 64-bit build.
+const VALUE_COST: usize = 64;
+const TEXT_COST: usize = 32;
+const ARRAY_COST: usize = 128;
+const OBJECT_COST: usize = 704;
+const MEMBER_COST: usize = 120;
+const MEMBERS_IN_OBJECT_COST: usize = 11;
+
+struct Budget {
+    left: Cell<usize>,
+    exceeded: Cell<bool>,
+}
+
+impl Budget {
+    fn take<E: de::Error>(&self, cost: usize) -> Result<(), E> {
+        match self.left.get().checked_sub(cost) {
+            Some(left) => {
+                self.left.set(left);
+                Ok(())
+            }
+            None => Err(self.exceed()),
+        }
+    }
+
+    fn exceed<E: de::Error>(&self) -> E {
+        self.exceeded.set(true);
+        E::custom("JSON value limit exceeded")
+    }
+}
+
+/// One value at a place that has `depth` more levels below it.
+#[derive(Clone, Copy)]
+struct LimitedValue<'a> {
+    budget: &'a Budget,
+    depth: usize,
+}
+
+impl LimitedValue<'_> {
+    fn below<E: de::Error>(self) -> Result<Self, E> {
+        match self.depth.checked_sub(1) {
+            Some(depth) => Ok(Self { depth, ..self }),
+            None => Err(self.budget.exceed()),
+        }
+    }
+
+    fn simple<E: de::Error>(self, value: Value) -> Result<Value, E> {
+        self.budget.take::<E>(VALUE_COST)?;
+        Ok(value)
+    }
+
+    fn text<E: de::Error>(self, length: usize) -> Result<(), E> {
+        self.budget.take(length.saturating_add(TEXT_COST))
+    }
+}
+
+impl<'de> DeserializeSeed<'de> for LimitedValue<'_> {
+    type Value = Value;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Value, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for LimitedValue<'_> {
+    type Value = Value;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a duplicate-free JSON value")
+    }
+
+    fn visit_bool<E: de::Error>(self, value: bool) -> Result<Value, E> {
+        self.simple(Value::Bool(value))
+    }
+
+    fn visit_i64<E: de::Error>(self, value: i64) -> Result<Value, E> {
+        self.simple(Value::Number(value.into()))
+    }
+
+    fn visit_u64<E: de::Error>(self, value: u64) -> Result<Value, E> {
+        self.simple(Value::Number(value.into()))
+    }
+
+    fn visit_f64<E: de::Error>(self, value: f64) -> Result<Value, E> {
+        let number = serde_json::Number::from_f64(value)
+            .ok_or_else(|| E::custom("non-finite JSON number"))?;
+        self.simple(Value::Number(number))
+    }
+
+    fn visit_str<E: de::Error>(self, value: &str) -> Result<Value, E> {
+        self.text::<E>(value.len())?;
+        self.simple(Value::String(value.to_owned()))
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<Value, E> {
+        self.simple(Value::Null)
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut sequence: A) -> Result<Value, A::Error> {
+        self.budget.take::<A::Error>(ARRAY_COST)?;
+        let below = self.below::<A::Error>()?;
+        let mut values = Vec::new();
+        while let Some(value) = sequence.next_element_seed(below)? {
+            values.push(value);
+        }
+        Ok(Value::Array(values))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut object: A) -> Result<Value, A::Error> {
+        self.budget.take::<A::Error>(OBJECT_COST)?;
+        let below = self.below::<A::Error>()?;
+        let mut values = Map::new();
+        while let Some(key) = object.next_key::<String>()? {
+            if values.contains_key(&key) {
+                return Err(de::Error::custom("duplicate JSON object member"));
+            }
+            self.text::<A::Error>(key.len())?;
+            if values.len() >= MEMBERS_IN_OBJECT_COST {
+                self.budget.take::<A::Error>(MEMBER_COST)?;
+            }
+            let value = object.next_value_seed(below)?;
+            values.insert(key, value);
+        }
+        Ok(Value::Object(values))
+    }
+}
+
 /// Failures while canonicalizing an already parsed I-JSON value.
 #[derive(Debug, Error)]
 #[non_exhaustive]
@@ -390,6 +566,62 @@ fn write_canonical_object(map: &Map<String, Value>, out: &mut Vec<u8>) -> Result
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_limited_value_is_the_strict_value_or_nothing() {
+        let limits = ParseLimits {
+            memory: 4_096,
+            depth: 3,
+        };
+        let raw = br#"{"a":[1,-2,0.5,"text",null,true],"b":{"c":{}}}"#;
+        assert_eq!(
+            parse_json_strict_within(raw, limits).unwrap(),
+            parse_json_strict(raw).unwrap()
+        );
+        for refused in [
+            br#"{"a":1,"a":2}"#.as_slice(),
+            br#"{"a":9007199254740993}"#,
+            b"{} {}",
+            b"{",
+            b"",
+        ] {
+            assert!(matches!(
+                parse_json_strict_within(refused, limits),
+                Err(LimitedJsonError::Strict(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn a_limited_value_counts_each_part_and_each_level() {
+        let fits = |raw: &str, memory, depth| match parse_json_strict_within(
+            raw.as_bytes(),
+            ParseLimits { memory, depth },
+        ) {
+            Ok(_) => true,
+            Err(LimitedJsonError::LimitExceeded) => false,
+            Err(error) => panic!("{raw}: {error}"),
+        };
+        let twelve = (0..12)
+            .map(|member| format!("\"{member:02}\":0"))
+            .collect::<Vec<_>>()
+            .join(",");
+        for (raw, cost) in [
+            ("0", 64),
+            ("\"abc\"", 3 + 32 + 64),
+            ("[]", 128),
+            ("[0,0]", 128 + 2 * 64),
+            ("{}", 704),
+            ("{\"\":0}", 704 + 32 + 64),
+            (&format!("{{{twelve}}}"), 704 + 12 * (2 + 32 + 64) + 120),
+        ] {
+            assert!(fits(raw, cost, 1), "{raw}");
+            assert!(!fits(raw, cost - 1, 1), "{raw}");
+        }
+        assert!(fits("[[0]]", 4_096, 2));
+        assert!(!fits("[[0]]", 4_096, 1));
+        assert!(!fits("{}", 4_096, 0));
+    }
 
     #[test]
     fn preserving_integer_decoder_keeps_native_values_without_relaxing_jcs() {

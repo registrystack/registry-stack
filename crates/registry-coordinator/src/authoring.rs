@@ -204,6 +204,12 @@ struct AuthoredOperation {
     /// or external command Operation, or the service function Operation.
     #[serde(default)]
     response_schema: Option<Schema>,
+    /// `declared` keeps only the fields of a reply that `responseSchema` names,
+    /// and drops the rest before a Transform or the case sees it. The whole
+    /// reply may then have more than the bounded value limits allow. Every part
+    /// of the schema has to name its fields.
+    #[serde(default)]
+    keep: Option<crate::kept::Keep>,
     /// The typed pure Transform that interprets an external command's provider
     /// response into an accepted result, a declared refusal or an uncertain
     /// outcome. Required on, and accepted only on, `external.command/v1` and
@@ -1772,6 +1778,7 @@ fn compile(
                 evidence: operation.evidence,
                 service_function: operation.service_function.map(LocalId::into_string),
                 own_work: operation.own_work,
+                keep: operation.keep,
                 action: contract.action,
                 label: operation.label,
                 description: operation.description,
