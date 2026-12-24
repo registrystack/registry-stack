@@ -16,7 +16,10 @@
   is saved, and name the examples that cannot be read any more. `--promote` warns
   too. `check`, `test`, `package`, and the other steps of `author` without a
   saved draft still refuse such a version. The tool cannot find every change by
-  hand in such a version, and says so.
+  hand in such a version, and says so. This also opens a version of v0.61.0 that
+  asks twice under one policy, for example after the later question got a policy
+  of its own. If only some routes pass both questions, open and save the version
+  with v0.61.0 before you change the policy.
 - `author --draft` and `--plan` now succeed with a warning in these cases, where
   they failed before. A script that used the failure as a check needs
   `--deny-warnings`.

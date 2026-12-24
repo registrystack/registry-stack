@@ -2226,6 +2226,9 @@ fn version_outdated(version: &str, outdated: &checked::Outdated) -> Diagnostic {
             "A choice of the version no longer fits, so the tool cannot compare the rest.",
         ),
     }
+    if !outdated.played {
+        message.push_str(" The examples of the version were not played, because it asks the same question twice under one policy.");
+    }
     message.push_str(" The tool cannot find every change by hand, and the next version keeps what it does not find.");
     if !outdated.unread.is_empty() {
         let unread = listed(outdated.unread.iter().map(LocalId::as_str));

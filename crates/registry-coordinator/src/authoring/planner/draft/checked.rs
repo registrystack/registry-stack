@@ -87,6 +87,8 @@ pub(super) struct Base {
 pub(super) struct Outdated {
     /// The examples that cannot be read with the services of now.
     pub unread: Vec<LocalId>,
+    /// Whether its examples ran. Those of a version that asks twice cannot.
+    pub played: bool,
     pub rest: Rest,
 }
 
@@ -361,6 +363,13 @@ fn sources(workflow: &Value) -> Result<Vec<String>> {
     Ok(named)
 }
 
+/// Whether a version is refused only because it asks one question twice.
+fn asks_twice(error: &CoordinatorError) -> bool {
+    let mut findings = error.diagnostics.iter();
+    !error.diagnostics.is_empty()
+        && findings.all(|finding| finding.code == "coordinator.definition.repeated-question")
+}
+
 /// Read the version in the project with the services and offices of now. A
 /// version that was saved with other ones is read too, and says so: only its
 /// owner may go on from it.
@@ -593,25 +602,30 @@ pub(super) fn open(
         examples::require_coverage(&choices, offers, &choices.examples)?;
     }
     // The version runs on its own, so its files prove that they still belong
-    // together, whatever is installed now.
-    if runs {
+    // together, whatever is installed now. With other services, only its own
+    // files can say whether it asks twice.
+    let mut played = false;
+    if runs || !current {
         let mut diagnostics = Report::default();
-        let cases = crate::scenarios::check_promotion(
+        let cases = match crate::scenarios::check_promotion(
             &workflow,
             &bpmn,
             &functions,
             &contracts,
             &files,
             &mut diagnostics,
-        )?;
+        ) {
+            Err(error) if asks_twice(&error) => None,
+            cases => Some(cases?),
+        };
+        played = cases.is_some();
         // The files are the ones the owner saved. A warning about them, also one
         // that a later release adds, is for the reader of `check`.
-        if diagnostics.has_errors()
-            || choices
-                .endings
-                .iter()
-                .any(|end| !cases.iter().any(|case| case["outcome"] == end.id))
-        {
+        let missed = |cases: Vec<Value>| {
+            let mut endings = choices.endings.iter();
+            endings.any(|end| !cases.iter().any(|case| case["outcome"] == end.id))
+        };
+        if diagnostics.has_errors() || cases.is_some_and(missed) {
             return Err(changed());
         }
     }
@@ -653,7 +667,11 @@ pub(super) fn open(
             .iter()
             .map(|e| (e.id.clone(), e.events.keys().cloned().collect()))
             .collect(),
-        outdated: (!current).then_some(Outdated { unread, rest }),
+        outdated: (!current).then_some(Outdated {
+            unread,
+            played,
+            rest,
+        }),
     };
     base.version()?;
     Ok((Some(base), choices))
