@@ -243,7 +243,7 @@ struct Start {
     /// The record that the event is about, with its version. An owner's
     /// question needs it when no record read supplies one.
     #[serde(default)]
-    subject: Option<identity::Identity>,
+    subject: Option<identity::RecordSubject>,
 }
 
 #[derive(Debug, Deserialize, Serialize, PartialEq, Eq)]

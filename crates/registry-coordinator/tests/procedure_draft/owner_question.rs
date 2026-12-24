@@ -193,15 +193,15 @@ fn a_start_names_the_record_and_the_version_it_is_about() {
     type Edit = fn(&mut Value);
     let cases: &[(&str, Edit, &str)] = &[
         (
-            "/starts/submitted/subject/version",
+            "/starts/submitted/subject/versionField",
             |subject| {
-                subject.as_object_mut().unwrap().remove("version");
+                subject.as_object_mut().unwrap().remove("versionField");
             },
-            "needs version",
+            "needs versionField",
         ),
         (
-            "/starts/submitted/subject/reference",
-            |subject| subject["reference"] = json!("caretaker"),
+            "/starts/submitted/subject/referenceField",
+            |subject| subject["referenceField"] = json!("caretaker"),
             "no required text field caretaker",
         ),
         (
@@ -974,7 +974,7 @@ fn reads(service: &mut Value, by: &str, source: &str, kind: &str) {
                 "facts":{"record":"/data/recordId","revision":"/data/revisionId",
                     "name":"/data/domainData/name"},
                 "produces":produces,
-                "subject":{"source":source,"type":kind,"reference":"name"}}});
+                "subject":{"source":source,"type":kind,"referenceField":"name"}}});
     };
     offer("read", "application", "event-application", by, "reading");
     offer("again", "earlier", "reading", "record", "later-reading");

@@ -6,4 +6,4 @@ id: event-applications
 version: 1.0.0
 entry: service.yaml
 members:
-  service.yaml: sha256:0b1ff3148be0f0c304c6cdec2bdbdb6de380f48e18a59d9978857d108409271d
+  service.yaml: sha256:ec1ed231fcbafddc25c475e6c65b2fcac14a0169d6caeb3a371efd82093949df

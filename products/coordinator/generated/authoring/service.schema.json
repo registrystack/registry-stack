@@ -491,37 +491,6 @@
       },
       "type": "object"
     },
-    "Identity": {
-      "additionalProperties": false,
-      "description": "The record that the supplied information is about, for questions that an\nowner writes. Each field is a required text field of the produced type.",
-      "properties": {
-        "id": {
-          "$ref": "#/$defs/FieldName",
-          "description": "Field with the identifier of the record. A record read has its own."
-        },
-        "reference": {
-          "$ref": "#/$defs/FieldName",
-          "description": "Field that staff know the work by. Without it, the identifier."
-        },
-        "source": {
-          "$ref": "#/$defs/LocalId",
-          "description": "Source of the record, as registered with the review service."
-        },
-        "type": {
-          "$ref": "#/$defs/LocalId",
-          "description": "Type of the record in that source."
-        },
-        "version": {
-          "$ref": "#/$defs/FieldName",
-          "description": "Field with the version of the record. A record read has its own."
-        }
-      },
-      "required": [
-        "source",
-        "type"
-      ],
-      "type": "object"
-    },
     "JsonPointer": {
       "description": "An RFC 6901 JSON Pointer into the referenced value, such as /member/0. Omit path to use the whole value.",
       "maxLength": 256,
@@ -922,7 +891,7 @@
           "description": "Optional register fields for waiting on a corrected resubmission after a\nchanges-requested decision on this record read."
         },
         "subject": {
-          "$ref": "#/$defs/Identity",
+          "$ref": "#/$defs/RecordSubject",
           "description": "What the review service calls this record, for questions that an owner\nwrites. The identifier and the version are those of the read."
         }
       },
@@ -931,6 +900,37 @@
         "idFrom",
         "facts",
         "produces"
+      ],
+      "type": "object"
+    },
+    "RecordSubject": {
+      "additionalProperties": false,
+      "description": "The record that the supplied information is about, for questions that an\nowner writes. Each field is a required text field of the produced type.",
+      "properties": {
+        "idField": {
+          "$ref": "#/$defs/FieldName",
+          "description": "Field with the identifier of the record. A record read has its own."
+        },
+        "referenceField": {
+          "$ref": "#/$defs/FieldName",
+          "description": "Field that staff know the work by. Without it, the identifier."
+        },
+        "source": {
+          "$ref": "#/$defs/LocalId",
+          "description": "Source of the record, as registered with the review service."
+        },
+        "type": {
+          "$ref": "#/$defs/LocalId",
+          "description": "Type of the record in that source."
+        },
+        "versionField": {
+          "$ref": "#/$defs/FieldName",
+          "description": "Field with the version of the record. A record read has its own."
+        }
+      },
+      "required": [
+        "source",
+        "type"
       ],
       "type": "object"
     },
@@ -1285,7 +1285,7 @@
           "description": "Logical producer binding, verified separately for each deployment."
         },
         "subject": {
-          "$ref": "#/$defs/Identity",
+          "$ref": "#/$defs/RecordSubject",
           "description": "The record that the event is about, with its version. An owner's\nquestion needs it when no record read supplies one."
         }
       },
