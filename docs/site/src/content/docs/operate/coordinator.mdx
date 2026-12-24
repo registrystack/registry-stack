@@ -565,7 +565,7 @@ This happens when a run has an unknown result, an operator uses `retry-same`, an
 - **Avoid it:** use `retry-same` only while Coordinator runs without a restore hold, and well before `deadlineAt`. Until the retry has started, do not use `cancel` and do not set a restore hold, because the retry then never starts. If you did, use `reconcile` before `deadlineAt`.
 - **Recognise it:** the log repeats `worker poll failed` with `worker-unavailable`. In the inspection, `deadlineAt` of the run is in the past, and its current step has `state: pending`, `attempt: 0` and `uncertain: true`. Several runs can be in this state.
 - **Free the worker:** use `reconcile` on each of these runs. Only a confirmed receipt helps. `cancel`, a restart, a restore hold and `complete-execution-recovery` do not.
-- **If no receipt can be confirmed:** no `coordinatorctl` command frees the worker.
+- **If no receipt can be confirmed:** no `coordinatorctl` command frees the worker. [Free a stopped worker](#free-a-stopped-worker) in the database.
 
 On later releases, such a run goes to `attention` with `deadline-reached`, the retry is not sent, and the other runs go on.
 The step then shows `expired`. `uncertain: true` still means that the first call may have taken effect.
@@ -604,6 +604,102 @@ Never infer success or absence from an ordinary record read.
     crates/registry-coordinator/src/authoring/planner/draft/candidate.rs check_facts;
     crates/registry-coordinator/tests/read_lease_recovery.rs;
     crates/registry-coordinator/tests/deployment_postgres.rs reconcile. */}
+
+### Free a stopped worker
+
+This corrects the attempt count of one blocking run in the database. Use it only when `reconcile` finds no confirmed receipt.
+The same version of Coordinator then holds the run as `unknown`, sends nothing for it, and goes on with the other runs.
+
+It was tried with v0.60.0 and v0.61.0. v0.57.0 to v0.59.0 have the same schema number as v0.60.0, but it was not tried there.
+
+Connect as the migration role: set `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER` and `PGPASSFILE`. If the database requires TLS, also set `PGSSLMODE` and `PGSSLROOTCERT`.
+In the commands, `<namespace>` is the `namespace` of your runtime file.
+
+1. **Find the runs.** Save this query as `find-runs.sql`:
+
+   ```sql
+   SELECT r.run_id, j.step, r.deadline_at, r.deadline_at <= clock_timestamp() AS blocks_now
+     FROM :"schema".jobs j JOIN :"schema".runs r USING (run_id)
+    WHERE j.step = r.step AND j.state = 'pending' AND j.attempt = 0 AND j.uncertain
+      AND r.failure_code IS DISTINCT FROM 'definition-refused'
+    ORDER BY r.deadline_at;
+   ```
+
+   ```sh
+   psql -X -v ON_ERROR_STOP=1 -v schema=<namespace> -f find-runs.sql
+   ```
+
+   A run with `t` in `blocks_now` stops the worker. A run with `f` does not yet: its retry starts when the worker runs again. If the run was cancelled or is under a restore hold, the retry never starts, and the run blocks when its `deadline_at` passes.
+
+2. **Leave a reason.** Use `reconcile` on each run in the list, with `--reason-code incident` and a separate `--operator-reference` for each run. A confirmed receipt settles the run. Otherwise check that the audit journal contains your reference before you go on. The statement in step 4 leaves no trace there, and the journal shows the run only as a keyed code.
+3. **Stop** every Coordinator service that uses this database. Back up the database and the audit journal.
+4. **Correct each run with `t`.** Save this statement as `free-worker.sql`:
+
+   ```sql
+   \set QUIET on
+   BEGIN;
+   SET LOCAL lock_timeout = '5s';
+   SET LOCAL search_path = :"schema";
+   SELECT set_config('repair.run', :'run', true) \g /dev/null
+   LOCK TABLE jobs IN SHARE ROW EXCLUSIVE MODE;
+   DO $$
+   DECLARE
+     the_run uuid := current_setting('repair.run')::uuid;
+     the_role text := (SELECT runtime_role FROM coordinator_activations ORDER BY apply_order DESC LIMIT 1);
+     the_step text;
+     changed integer;
+   BEGIN
+     IF (SELECT schema_version FROM control) NOT IN (8, 10) THEN
+       RAISE EXCEPTION 'nothing changed: this statement is only for schema 8 and 10';
+     END IF;
+     IF the_role IS NULL OR NOT has_table_privilege(the_role, 'jobs', 'UPDATE') THEN
+       RAISE EXCEPTION 'nothing changed: the runtime role of this Coordinator is not known';
+     END IF;
+     IF EXISTS (SELECT 1 FROM pg_stat_activity
+                WHERE datname = current_database() AND usename = the_role AND pid <> pg_backend_pid()) THEN
+       RAISE EXCEPTION 'nothing changed: stop every Coordinator service of this database first';
+     END IF;
+     IF EXISTS (SELECT 1 FROM jobs WHERE state = 'leased' AND lease_expires_at > clock_timestamp()) THEN
+       RAISE EXCEPTION 'nothing changed: a call is still leased, wait a minute and try again';
+     END IF;
+     UPDATE jobs j SET attempt = 1
+       FROM runs r
+      WHERE r.run_id = the_run AND j.run_id = r.run_id AND j.step = r.step
+        AND j.state = 'pending' AND j.attempt = 0 AND j.uncertain
+        AND r.deadline_at <= clock_timestamp()
+        AND r.failure_code IS DISTINCT FROM 'definition-refused'
+     RETURNING j.step INTO the_step;
+     GET DIAGNOSTICS changed = ROW_COUNT;
+     IF changed <> 1 THEN
+       RAISE EXCEPTION 'nothing changed: run % does not block the worker', the_run;
+     END IF;
+     RAISE NOTICE 'changed: run %, step %, attempt 0 to 1', the_run, the_step;
+   END
+   $$;
+   COMMIT;
+   ```
+
+   ```sh
+   psql -X -v ON_ERROR_STOP=1 -v schema=<namespace> -v run=<run-id> -f free-worker.sql
+   ```
+
+   Every `ERROR` means that nothing changed:
+
+   | You see | Meaning |
+   |---|---|
+   | `NOTICE: changed: run ..., step ..., attempt 0 to 1` | Done for this run. |
+   | `ERROR: nothing changed: run ... does not block the worker` | The run ID is wrong, its limit has not passed, or it is already corrected. Run the query of step 1 again. |
+   | `ERROR: nothing changed: stop every Coordinator service ...` | The runtime role still has a connection. Stop the service, or close the connections that a pooler still holds. |
+   | `ERROR: nothing changed: a call is still leased ...` | A call was running when the service stopped. Wait a minute. |
+   | `ERROR: relation "jobs" does not exist` | `schema` is wrong. |
+   | `ERROR: invalid input syntax for type uuid` | The run ID has a typing error. |
+
+5. **Run the query of step 1 again.** The limit of another run can pass while the service is stopped. Start Coordinator only when no run has `t`.
+6. **Start the same version and check.** The log shows no new `worker poll failed` for one minute, and `coordinatorctl inspect --run <run-id>` shows the step as `unknown`. If a poll fails again, repeat from step 1. On v0.61.0, the corrected runs change only after all blocking runs are corrected.
+
+The run is then in `attention` with `deadline-reached` and `uncertain: true`. It shows `attempt: 1`, although the retry was never sent.
+Treat it like any other run with an unknown result. A later `reconcile` can still settle it, `retry-same` is refused, and retention keeps it until it is settled.
+Under a restore hold, the other runs wait until the hold is released. It cannot be released while such a run is open.
 
 ### External reads and commands
 
