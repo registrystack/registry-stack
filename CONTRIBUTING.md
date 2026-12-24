@@ -61,7 +61,7 @@ Rust test shards run at most six at a time to reduce competition with the longer
 product integration jobs. The longest suites appear first in the matrix, and
 all selected shards still execute.
 
-The workflow tests hold immediate fanout at 43 slots, below the 60 concurrent
+The workflow tests hold immediate fanout at 44 slots, below the 60 concurrent
 jobs the plan allows. The longest jobs decide when a run finishes, so they
 start as soon as change classification does. Shorter and later-stage jobs wait
 for the existing Rust policy check, which leaves the first runners to the
@@ -99,11 +99,12 @@ entry points change and on full sweeps.
 
 Two jobs share a suite only when each runs tests the other cannot. The
 Coordinator PostgreSQL job runs the database tests of the library and the
-procedure drafts, and the package tests run the rest. The Base Registry Engine
-PostgreSQL shards leave the server targets to the package tests whenever CI
-selects them. Name every feature that gates an integration test in the
-`required-features` of its target, so jobs without the feature skip it instead
-of linking an empty program.
+procedure drafts, and the package tests run the rest. A second part of that
+job runs the office journeys against a built Casework and Messaging. The Base
+Registry Engine PostgreSQL shards leave the server targets to the package tests
+whenever CI selects them. Name every feature that gates an integration test in
+the `required-features` of its target, so jobs without the feature skip it
+instead of linking an empty program.
 
 A new Base Registry Engine test file in `crates/registry-breg/tests/` that needs
 no database, server or process state joins `tests/contract/main.rs`, where one

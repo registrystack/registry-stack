@@ -2123,11 +2123,17 @@ jobs:
         run: products/adapter/scripts/test-payments-openbao.sh
 
   coordinator-postgres:
-    name: Coordinator PostgreSQL runtime
+    name: Coordinator PostgreSQL (${{ matrix.part }})
     needs: changes
     if: needs.changes.outputs.coordinator == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      # The office journeys build Casework and wait for its real polling
+      # intervals, so they run beside the runtime suite instead of after it.
+      matrix:
+        part: [runtime, office]
     services:
       postgres:
         image: docker.io/library/postgres:17.11@sha256:67f41722b7a8cbdb868a44a4995c846eddfdc2973bccb291ce937dce88ad5675
@@ -2159,8 +2165,9 @@ jobs:
           cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      # The suite composes with real Messaging and Scheduling runtimes, which
-      # each need a database of their own beside the Coordinator's.
+      # The suites compose with real Messaging, Scheduling and Casework
+      # runtimes, which each need a database of their own beside the
+      # Coordinator's.
       - name: Prepare the product test databases
         env:
           PGHOST: 127.0.0.1
@@ -2170,12 +2177,23 @@ jobs:
         run: |
           createdb coordinator_messaging
           createdb coordinator_scheduling
+          createdb coordinator_casework
       - name: Verify coordinator restart, fencing, and native product recovery
+        if: matrix.part == 'runtime'
         env:
           COORDINATOR_TEST_DATABASE_URL: postgresql://coordinator:coordinator_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/coordinator
           COORDINATOR_MESSAGING_TEST_DATABASE_URL: postgresql://coordinator:coordinator_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/coordinator_messaging
           COORDINATOR_SCHEDULING_TEST_DATABASE_URL: postgresql://coordinator:coordinator_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/coordinator_scheduling
         run: products/coordinator/scripts/test-postgres.sh
+      - name: Ask, answer and withdraw through a real Casework and Messaging
+        if: matrix.part == 'office'
+        env:
+          COORDINATOR_TEST_DATABASE_URL: postgresql://coordinator:coordinator_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/coordinator
+          COORDINATOR_CASEWORK_TEST_DATABASE_URL: postgresql://coordinator:coordinator_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/coordinator_casework
+          COORDINATOR_MESSAGING_TEST_DATABASE_URL: postgresql://coordinator:coordinator_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/coordinator_messaging
+        run: |
+          products/coordinator/scripts/test-office-answer.sh
+          products/coordinator/scripts/test-office-answer.sh --reminder
 
   session-gateway:
     name: Registry Session gateway filters

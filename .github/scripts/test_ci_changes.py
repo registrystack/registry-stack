@@ -868,7 +868,7 @@ class CiChangesTest(unittest.TestCase):
         # Deployment, the reference host and the chart cluster await the
         # shared binaries before exercising them.
         self.assertLessEqual(slots, 60)
-        self.assertEqual(43, slots)
+        self.assertEqual(44, slots)
 
     def test_deferred_ci_work_keeps_its_selector_and_explicit_status_guard(
         self,
@@ -2495,7 +2495,8 @@ class CiChangesTest(unittest.TestCase):
     def test_coordinator_postgres_proof_has_its_own_database_job(self) -> None:
         job = self.workflow_jobs["coordinator-postgres"]
         proof = next(step for step in job["steps"] if step.get("run") == "products/coordinator/scripts/test-postgres.sh")
-        self.assertNotIn("if", proof)
+        self.assertEqual(["runtime", "office"], job["strategy"]["matrix"]["part"])
+        self.assertEqual("matrix.part == 'runtime'", proof["if"])
         # A Coordinator change pays only for its own suite, never Messaging's.
         self.assertNotIn("coordinator", self.workflow_jobs["messaging-postgres"]["if"])
         self.assertIn("COORDINATOR_TEST_DATABASE_URL", proof["env"])
@@ -2520,6 +2521,24 @@ class CiChangesTest(unittest.TestCase):
         self.assertIn("--test process_restart", script)
         self.assertIn("--test deployment_postgres", script)
         self.assertIn("cargo build --locked -p registry-messaging -p registry-messagingctl", script)
+
+    def test_coordinator_office_journeys_run_every_ignored_casework_test(self) -> None:
+        job = self.workflow_jobs["coordinator-postgres"]
+        path = "products/coordinator/scripts/test-office-answer.sh"
+        [office] = [step for step in job["steps"] if path in step.get("run", "")]
+        self.assertEqual("matrix.part == 'office'", office["if"])
+        self.assertEqual([path, f"{path} --reminder"], office["run"].splitlines())
+        names = [name for name in office["env"] if name.endswith("_DATABASE_URL")]
+        self.assertEqual(3, len({office["env"][name] for name in names}))
+        preparation = "\n".join(step.get("run", "") for step in job["steps"])
+        self.assertIn("createdb coordinator_casework", preparation)
+        # These programs need a built Casework, so every test in them is
+        # ignored and no other job runs them.
+        script = Path(path).read_text().replace("\\\n", " ")
+        for target in ("withdrawal_native", "owner_question_native"):
+            source = Path(f"crates/registry-coordinator/tests/{target}.rs").read_text()
+            self.assertEqual(source.count("#[tokio::test"), source.count("#[ignore"), target)
+            self.assertRegex(script, rf"--test {target} -- --ignored")
 
     def test_registry_session_and_its_dependencies_select_the_gateway_filter_job(
         self,
