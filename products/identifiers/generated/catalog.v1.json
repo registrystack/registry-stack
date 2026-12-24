@@ -7752,7 +7752,7 @@
       "description": "Registry Coordinator deterministic fixture authoring JSON Schema.",
       "source": {
         "path": "crates/registry-coordinator/src/scenarios.rs",
-        "sha256": "eaa7bcd5281026e0bdf72879a11c65c6d82e04025b4758a07960122c021cd00a"
+        "sha256": "f13fc025a7cab493e288c908c01e6eef132e616aa684ef6326fe721e6e6c92d6"
       },
       "artifact": {
         "path": "products/coordinator/generated/fixture/fixture.schema.json",
