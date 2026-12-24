@@ -40,7 +40,9 @@ jobs:
     name: Rust coverage (${{ matrix.name }})
     needs: plan
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # BReg takes up to about 24 minutes, and developer-tools compiles the
+    # development hosts besides its tests.
+    timeout-minutes: 45
     permissions:
       contents: read
       id-token: write
@@ -232,6 +234,28 @@ jobs:
           fi
 
           cargo llvm-cov clean --workspace
+          # The rstack tests drive the development hosts built beside rstack, as
+          # in ci.yml. The clean above would remove them, so build them here, with
+          # the instrumentation of the coverage run.
+          if [[ "${{ matrix.name }}" == developer-tools ]]; then
+            coverage_env="$(cargo llvm-cov show-env --sh)"
+            (
+              eval "${coverage_env}"
+              cargo build --locked --bins \
+                --target-dir "${CARGO_TARGET_DIR}/llvm-cov-target" \
+                -p registry-bregctl \
+                -p registry-caseworkctl \
+                -p registry-evidencectl \
+                -p registry-evidence \
+                -p registry-messagingctl \
+                -p registry-schedulingctl \
+                -p registry-documentsctl \
+                -p registry-coordinator \
+                -p registry-adapterctl \
+                -p registry-render \
+                -p registry-discoveryctl
+            )
+          fi
           cargo llvm-cov --locked \
             "${package_args[@]}" \
             "${feature_args[@]}" \
