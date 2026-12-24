@@ -38,6 +38,32 @@ impl OwnDatabase {
         }
     }
 
+    /// A second database with the content that this one has now. It ends every
+    /// connection to this one, because PostgreSQL copies only a database that
+    /// nobody uses.
+    pub async fn copy(&self) -> Self {
+        let original = &self.name;
+        let name = format!("{original}_copy");
+        for statement in [
+            format!("ALTER DATABASE {original} ALLOW_CONNECTIONS false"),
+            format!(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='{original}'"
+            ),
+            format!("CREATE DATABASE {name} TEMPLATE {original}"),
+            format!("ALTER DATABASE {original} ALLOW_CONNECTIONS true"),
+        ] {
+            self.server.batch_execute(&statement).await.unwrap();
+        }
+        let shared = std::env::var("COORDINATOR_TEST_DATABASE_URL").unwrap();
+        let mut url = url::Url::parse(&self.url).unwrap();
+        url.set_path(&name);
+        Self {
+            url: url.into(),
+            name,
+            server: connect(&shared).await,
+        }
+    }
+
     pub async fn drop(self) {
         self.server
             .batch_execute(&format!("DROP DATABASE {} WITH (FORCE)", self.name))
