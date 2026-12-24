@@ -698,3 +698,78 @@ fn the_command_path_is_an_exact_operator_owned_relative_path() {
         );
     }
 }
+
+/// A repeat after an update of Coordinator has to be the same request for the
+/// service, byte for byte. The saved command is JSON, so its text is pinned.
+#[tokio::test]
+async fn the_bytes_of_a_command_are_pinned() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({})))
+        .mount(&server)
+        .await;
+    let input = json!({"reference":"é/\n","amount":2.50,"lines":[{"b":1,"a":null}],"large":1e3});
+    connection(&config(&server.uri()))
+        .command(&input, REQUEST_ID, false)
+        .await;
+    let received = server.received_requests().await.unwrap();
+    assert_eq!(
+        std::str::from_utf8(&received[0].body).unwrap(),
+        r#"{"amount":2.5,"large":1000.0,"lines":[{"a":null,"b":1}],"reference":"é/\n"}"#
+    );
+}
+
+fn repeated(hours: u32) -> Value {
+    json!({
+        "acknowledgement":"service-acts-once-per-key-also-while-running",
+        "keyRecognizedHours":hours
+    })
+}
+
+/// What IT declares about the service changes no command, so an open run goes
+/// on after the word is written, changed or removed.
+#[test]
+fn the_declared_repeat_is_bounded_and_stays_outside_the_identity() {
+    let with = |repeated: Option<Value>| {
+        let mut document = runtime_document("https://payments.example.test/v1/");
+        if let Some(repeated) = repeated {
+            document["connections"]["payments"]["repeatedCommand"] = repeated;
+        }
+        document
+    };
+    let identity = load(&with(None)).unwrap().binding_digest().unwrap();
+    for hours in [1, 24, 8_760] {
+        let runtime = load(&with(Some(repeated(hours)))).unwrap();
+        assert_eq!(runtime.binding_digest().unwrap(), identity, "{hours}");
+    }
+    let mut other_word = repeated(24);
+    other_word["acknowledgement"] = json!("yes");
+    for (name, refused) in [
+        ("no time", repeated(0)),
+        ("more than a year", repeated(8_761)),
+        ("another word", other_word),
+        (
+            "without the time",
+            json!({"acknowledgement":repeated(1)["acknowledgement"]}),
+        ),
+        ("without the word", json!({"keyRecognizedHours":24})),
+        ("switched on", json!(true)),
+    ] {
+        assert!(load(&with(Some(refused))).is_err(), "{name}");
+    }
+}
+
+#[test]
+fn a_connection_that_sends_no_command_declares_no_repeat() {
+    let mut document = runtime_document("https://payments.example.test/v1/");
+    let payments = document["connections"]["payments"].as_object_mut().unwrap();
+    payments.remove("commandPath");
+    payments.insert("repeatedCommand".into(), repeated(24));
+    let error = load(&document)
+        .err()
+        .expect("a read is not repeated as a command");
+    assert_eq!(
+        error.field.as_deref(),
+        Some("/connections/payments/repeatedCommand")
+    );
+}

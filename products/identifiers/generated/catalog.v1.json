@@ -7810,7 +7810,7 @@
       },
       "artifact": {
         "path": "products/coordinator/generated/runtime/runtime.schema.json",
-        "sha256": "765871c32f3417412b867ed8c19c692068e55914b374c899a1ba75c5d12fcdcc",
+        "sha256": "f9bb5692b4a3dec1c0ff2c5f76069be1012bbaffe5d48149f5576377ec453e7e",
         "mediaType": "application/schema+json"
       }
     },

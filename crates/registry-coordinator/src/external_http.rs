@@ -13,7 +13,9 @@ use registry_platform_httputil::{
     client::{RetryAfter, TokenProvider},
     read_bounded, BoundedReadError, FetchUrlError, ServiceBaseUrl,
 };
-use registry_platform_yaml::{BoundedU64, ExternalId, ForeignValue, LocalId, UniqueList};
+use registry_platform_yaml::{
+    BoundedU32, BoundedU64, ExternalId, ForeignValue, LocalId, UniqueList,
+};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use url::Url;
@@ -23,7 +25,7 @@ use crate::{
     runtime::AuthorizationConfig,
     CoordinatorError, Result,
 };
-use registry_platform_config::SecretReference;
+use registry_platform_config::{ExplicitClass, ExplicitProductionSetting, SecretReference, Stated};
 
 // What a deployment may write for an external read, an external command or a
 // service function, and what it gets when it writes nothing. The numbers of
@@ -87,6 +89,11 @@ pub struct ExternalHttpConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(extend("default" = crate::runtime::DEFAULT_OUTSIDE_CALLS)))]
     pub maximum_concurrent_calls: Option<crate::runtime::OutsideCalls>,
+    /// What the service does with a command that it gets again under the same
+    /// key. Omission means that nobody knows, and after a lost answer a person
+    /// decides. It changes no command, so it stays outside the binding digest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeated_command: Option<Stated<RepeatedCommand>>,
 }
 
 /// One service function, bound by the deployment to its function host and to a
@@ -129,6 +136,53 @@ pub struct ServiceFunctionConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(extend("default" = crate::runtime::DEFAULT_OUTSIDE_CALLS)))]
     pub maximum_concurrent_calls: Option<crate::runtime::OutsideCalls>,
+    /// What the service does with a command that it gets again under the same
+    /// key. Omission means that nobody knows, and after a lost answer a person
+    /// decides. It changes no command, so it stays outside the binding digest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeated_command: Option<Stated<RepeatedCommand>>,
+}
+
+static REPEATED_COMMAND: ExplicitProductionSetting = ExplicitProductionSetting {
+    code: "coordinator.posture.repeated-command",
+    key: "repeatedCommand",
+    summary: "Commands without a known result are sent to this service again, because the operator declares that it does the work once for each key",
+};
+
+/// What IT declares about a service that gets the same command again.
+///
+/// Ask the team of the service all four questions, and write this only after
+/// four times yes: Does it do the work once for one Idempotency-Key? Also when
+/// the second request comes while the first one still runs? Does it answer the
+/// second request with the result of the first? Does it keep the key at least
+/// this long, also over a restart? Never write it for a service that pays out.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RepeatedCommand {
+    pub acknowledgement: RepeatAcknowledgement,
+    /// How long the service recognises a key, counted from the first request.
+    /// Coordinator uses nine tenths of it.
+    pub key_recognized_hours: BoundedU32<1, 8_760>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "kebab-case")]
+pub enum RepeatAcknowledgement {
+    /// The service does the work once for one key, also when the second
+    /// request comes while the first one still runs.
+    ServiceActsOncePerKeyAlsoWhileRunning,
+}
+
+impl ExplicitClass for RepeatedCommand {
+    const SETTINGS: &'static [&'static ExplicitProductionSetting] = &[&REPEATED_COMMAND];
+
+    fn explicit_setting(&self) -> Option<&'static ExplicitProductionSetting> {
+        match self.acknowledgement {
+            RepeatAcknowledgement::ServiceActsOncePerKeyAlsoWhileRunning => Some(&REPEATED_COMMAND),
+        }
+    }
 }
 
 impl ServiceFunctionConfig {
@@ -147,6 +201,7 @@ impl ServiceFunctionConfig {
             attempt_timeout_milliseconds: self.attempt_timeout_milliseconds,
             maximum_response_bytes: self.maximum_response_bytes,
             maximum_concurrent_calls: self.maximum_concurrent_calls,
+            repeated_command: self.repeated_command.clone(),
         }
     }
 
@@ -194,10 +249,12 @@ fn default_response_bytes() -> BoundedU64<1, MAXIMUM_RESPONSE_BYTES> {
 /// Count the limits of a connection in its identity only up to the numbers the
 /// operation contract is sealed with. A lower limit is part of what a live run
 /// started under. A higher one, or a higher default, is not, so raising it
-/// strands no run. How many calls go out at once is no part of it at all.
+/// strands no run. How many calls go out at once and what the service does with
+/// a repeated command are no part of it at all.
 pub(crate) fn cap_identity_limits(identity: &mut Value) {
     if let Some(members) = identity.as_object_mut() {
         members.remove("maximumConcurrentCalls");
+        members.remove("repeatedCommand");
     }
     for (member, counted) in [
         (
@@ -284,6 +341,12 @@ impl ExternalHttpConfig {
                     .is_ok_and(|base| base.join(path.as_str()).is_err())
         }) {
             refuse("commandPath", "Declare one exact relative service path without empty or dot segments, query, fragment or backslashes, or omit commandPath to keep the connection read-only.");
+        }
+        if self.repeated_command.is_some() && self.command_path.is_none() {
+            refuse(
+                "repeatedCommand",
+                "Remove repeatedCommand; without commandPath this connection sends no command.",
+            );
         }
         if self
             .query_parameters
@@ -1103,7 +1166,7 @@ mod tests {
     /// Every member that is written here enters the identity of a connection,
     /// and a change of it refuses the open runs. A setting that only tunes how
     /// calls are made has to be taken out in `cap_identity_limits`, as
-    /// `maximumConcurrentCalls` is.
+    /// `maximumConcurrentCalls` and `repeatedCommand` are.
     #[test]
     fn the_members_that_enter_a_binding_identity_are_named() {
         let authorization = json!({
@@ -1112,11 +1175,15 @@ mod tests {
             "signingKeyRef":"secret:file/reader", "resource":"urn:example:directory",
             "scopes":["directory:read"]
         });
+        let repeated = json!({
+            "acknowledgement":"service-acts-once-per-key-also-while-running",
+            "keyRecognizedHours":24
+        });
         let external: ExternalHttpConfig = serde_json::from_value(json!({
             "baseUrl":"https://directory.example.test", "paths":["offices"],
             "queryParameters":["district"], "authorization":authorization,
             "commandPath":"requests", "responseSchema":{"type":"object"},
-            "maximumConcurrentCalls":3
+            "maximumConcurrentCalls":3, "repeatedCommand":repeated
         }))
         .unwrap();
         // Without `..`, so that a new member has to be decided here.
@@ -1130,6 +1197,7 @@ mod tests {
             attempt_timeout_milliseconds: _,
             maximum_response_bytes: _,
             maximum_concurrent_calls: _,
+            repeated_command: _,
         } = &external;
         assert_eq!(
             members(&external),
@@ -1147,7 +1215,8 @@ mod tests {
         let function: ServiceFunctionConfig = serde_json::from_value(json!({
             "baseUrl":"https://functions.example.test", "function":"draft-notice",
             "authorization":authorization, "hostKeyRef":"secret:file/host-key",
-            "responseSchema":{"type":"object"}, "maximumConcurrentCalls":3
+            "responseSchema":{"type":"object"}, "maximumConcurrentCalls":3,
+            "repeatedCommand":repeated
         }))
         .unwrap();
         let ServiceFunctionConfig {
@@ -1159,6 +1228,7 @@ mod tests {
             attempt_timeout_milliseconds: _,
             maximum_response_bytes: _,
             maximum_concurrent_calls: _,
+            repeated_command: _,
         } = &function;
         assert_eq!(
             members(&function),
