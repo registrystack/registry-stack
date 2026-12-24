@@ -78,13 +78,14 @@ warnings:
   detail: Coordinator v0.62.0 creates state schema 11 and refuses the database of v0.61.0 and every earlier
     version. There is no upgrade in place and open cases do not continue. The new database does not know
     earlier starts, so a repeated start opens a second case. v0.61.0 cannot use the new database.
-  action: Stop new cases and finish or end every open case on the old version. Close the office work
-    that ended cases left open or give it to the office, check their messages with reconcile-reminder,
-    write down the cases whose message stays unconfirmed, and run retain. Stop Coordinator and back up
-    its database, keys, packages, runtime file and audit journal. Set an unused namespace, then plan
-    and apply with the v0.62.0 tools. Check deployment-status, start Coordinator, then let callers,
-    calendars and hooks start cases again. Keep the old installation to look up old cases, and set the
-    date on which you delete it.
+  action: Stop new cases, also those of calendars and hooks, but keep Coordinator running. Finish or
+    end every open case on the old version. Close the office work that ended cases left open or give it
+    to the office, check their messages with reconcile-reminder, write down the cases whose message
+    stays unconfirmed, and run retain. Stop Coordinator and back up its database, keys, packages,
+    runtime file and audit journal. Set an unused namespace, then plan and apply with the v0.62.0
+    tools. Check deployment-status, start Coordinator, then let callers, calendars and hooks start
+    cases again. Replay the dead letters of BReg hooks that opened no case. Keep the old installation
+    to look up old cases, and set the date on which you delete it.
   notes: Coordinator
   check:
   - coordinatorctl --format json --runtime-config "$PWD/runtime.yaml" plan
@@ -94,11 +95,12 @@ warnings:
   surface: deployment
   products:
   - coordinator
-  detail: A package that v0.62.0 builds holds the names of its offices, and v0.61.0 refuses such a package.
-    A package with a review request gets a new digest and a new workflowRevision when you build it again,
-    also from unchanged files.
-  action: Keep the packages of v0.61.0 for going back. After you build a package again, review it, update
-    expectedDigest in the runtime file, and give your callers the new workflowRevision.
+  detail: Packages of v0.61.0 work without building them again. A package that v0.62.0 builds for a
+    workflow with offices holds their names, so it gets a new digest, and v0.61.0 refuses it. A
+    workflow with a review request also gets a new workflowRevision, from unchanged files too.
+  action: Keep the packages of v0.61.0 for going back. If you build a package again, review it, update
+    expectedDigest in the runtime file for each new digest, and give your callers each new
+    workflowRevision.
   notes: Coordinator
   check:
   - coordinatorctl --format json check .
@@ -107,12 +109,15 @@ warnings:
   surface: state
   products:
   - coordinator
-  detail: A review withdrawal without a clear reply no longer holds the case. Coordinator repeats it until
-    Casework confirms or the case reaches its limit, and the case stays running. At the limit it ends as expired
-    with withdrawal-unconfirmed. A review request or withdrawal that Casework cannot read now holds the
-    case with casework-contract-differs, where the case failed.
-  action: Alert on coordinator_withdrawals_unconfirmed above zero. Tell the office named in deadlineFollowUp
-    to look in Casework before it closes such work.
+  detail: A review withdrawal without a clear reply no longer holds the case. Coordinator repeats it
+    until Casework confirms or the case reaches its limit, and the case stays running. At the limit it
+    ends as expired with withdrawal-unconfirmed. A review request or withdrawal that Casework cannot
+    read now holds the case with casework-contract-differs, or with casework-too-old for a question
+    that the owner of the procedure wrote. Before, the case could fail.
+  action: Alert on coordinator_withdrawals_unconfirmed above zero. It counts a withdrawal after ten
+    failed attempts. Tell the office named in deadlineFollowUp to look in Casework before it closes
+    such work. Without such an office, look at coordinatorctl list --failure-code
+    withdrawal-unconfirmed.
   notes: Coordinator
   check:
   - curl -fsS "$COORDINATOR_METRICS_URL/metrics" | grep coordinator_withdrawals_unconfirmed
@@ -161,10 +166,11 @@ warnings:
   - casework
   detail: Migration 0208 changes the Casework database and blocks Casework while it rebuilds indexes. It
     goes one way. v0.61.0 refuses to start on schema version 208.
-  action: Stop registry-mcp, then every old Casework instance, and back up Casework. Run caseworkctl apply
-    --runtime-config "$PWD/runtime.yaml" in a quiet window, also for an unchanged package, and confirm
-    schema version 208. Start the new Casework, then the new registry-mcp. To go back, restore the backup.
-    Requests and decisions accepted after it are then missing.
+  action: If you run Coordinator, finish its open cases and stop it first. Stop registry-mcp, then
+    every old Casework instance, and back up Casework. Run caseworkctl apply --runtime-config
+    "$PWD/runtime.yaml" in a quiet window, also for an unchanged package, and confirm schema version
+    208. Start the new Casework, then the new registry-mcp. To go back, restore the backup. Requests
+    and decisions accepted after it are then missing.
   notes: Casework
   check:
   - caseworkctl --format json status --runtime-config "$PWD/runtime.yaml"

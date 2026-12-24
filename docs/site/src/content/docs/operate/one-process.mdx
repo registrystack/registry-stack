@@ -298,7 +298,7 @@ An upgrade stops every product in the shared process.
 Take the new `registry-compact` and the tools you migrate with from the same release.
 Follow the order for [upgrading a deployment](../advanced/upgrade-and-retire/#upgrade-in-this-order), with these differences:
 
-- Do the work that the old release can serve through first, such as creating the BReg policy roles.
+- Do the work that the old release can serve through first, such as creating the BReg policy roles and [finishing the open Coordinator cases](../advanced/upgrade-and-retire/#upgrade-coordinator-to-v0620).
 - Stop `registry-compact` before you apply a change that needs one product to stop. This stops all of them.
 - Take a backup of every product's database while the process is stopped.
 - Apply all changes, then start the new `registry-compact`.
