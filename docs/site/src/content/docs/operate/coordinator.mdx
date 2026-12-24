@@ -636,6 +636,7 @@ No label carries a workflow, run, or caller identifier. Every label is closed, e
 | `coordinator_connection_oldest_due_age_seconds` | gauge | `connection` |
 | `coordinator_connection_running_steps` | gauge | `connection` |
 | `coordinator_connection_paused` | gauge | `connection` |
+| `coordinator_replies_missing_declared_field_total` | counter | `connection` |
 
 Counters are per process and reset on restart.
 Database-backed gauges (`coordinator_dispatch_jobs`, `coordinator_runs_attention`, `coordinator_runs_restore_review_required`, `coordinator_hold_active`, `coordinator_oldest_due_age_seconds`, `coordinator_withdrawals_unconfirmed`, `coordinator_connection_oldest_due_age_seconds`, `coordinator_connection_running_steps`) share a 5-second read deadline per scrape and are never capped at 100 like `doctor`.
@@ -643,6 +644,8 @@ When a database query fails or times out, those gauges are omitted rather than z
 `coordinator_oldest_due_age_seconds` counts only claimable steps (excluding held, cancelled, restore-review, or erased runs).
 `coordinator_connection_oldest_due_age_seconds` says for each connection how long the oldest step that needs it has been due. If it grows for one connection and stays low for the others, look at that service first. `coordinator_connection_running_steps` says how many steps call it now, for all `coordinator` processes together. The limits count for each process.
 `coordinator_connection_paused` is 1 while this process holds back the steps of a connection, because [its service is down](#a-service-that-is-down). It is read from memory, so it is there also when the database does not answer.
+
+`coordinator_replies_missing_declared_field_total` counts the replies of a connection that lacked a field that the workflow declares and [keeps](../../configure/coordinator/#keep-only-a-part-of-a-large-reply). A connection appears with its first such reply. If the number begins to rise, ask the service whether it renamed a field. No name of a field is shown.
 `coordinator_withdrawals_unconfirmed` counts review withdrawals that failed ten times and are still sent again. These runs are not held, so alert when it stays above zero ([Unconfirmed withdrawals](#unconfirmed-withdrawals)).
 
 {/* Evidence: crates/registry-coordinator/src/metrics.rs coordinator_runs_admitted_total, coordinator_runs_finished_total,

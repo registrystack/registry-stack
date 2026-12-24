@@ -899,13 +899,53 @@ Coordinator sends a stable `Idempotency-Key` on every attempt, so the provider m
 Return unencoded JSON for Coordinator's `Accept-Encoding: identity` request.
 `Registry-Function-Outcome: unknown` takes precedence even on a 429.
 Otherwise Coordinator handles redirects, 429 and 5xx before checking the encoding.
-If the answer needs interpretation, any coding other than `identity` holds the step as uncertain (`function-answer-encoded`), as does an unencoded body over `maximumResponseBytes` (`external-invalid-response`).
+If the answer needs interpretation, any coding other than `identity` holds the step as uncertain (`function-answer-encoded`), as does an unencoded body over `maximumResponseBytes` (`external-response-too-large`).
 Neither reaches the Transform. See [service function connections](../../reference/coordinator-configuration/#service-function-connections) before retrying.
 
 {/* Evidence: crates/registry-coordinator/src/external_http.rs command_path, send_command, command_status;
     crates/registry-coordinator/tests/service_function.rs encoded_503_keeps_its_status_class, identity_content_encoding_is_read;
     crates/registry-coordinator/tests/external_command_project.rs scenario.reply;
     crates/registry-coordinator/tests/service_function_project.rs. */}
+
+## Keep only a part of a large reply
+
+A reply of an outside service can have up to 1 MB, when the operator raises [`maximumResponseBytes`](../../reference/coordinator-configuration/#external-provider-connections).
+A Transform and the case can take only 131,072 bytes, 256 entries in one list and 4,096 values.
+Set `keep: declared` on the operation to read a larger reply and keep only the fields that you name in `responseSchema`:
+
+```yaml
+operations:
+  read-report:
+    uses: external.get/v1
+    connection: reports
+    keep: declared
+    responseSchema:
+      type: object
+      required: [status, body]
+      properties:
+        status:
+          type: integer
+        body:
+          type: object
+          required: [total]
+          properties:
+            total:
+              type: integer
+```
+
+If the service sends 1,000 rows beside `total`, Coordinator drops them before a Transform reads the reply. They reach no case, history or log.
+`external.get/v1`, `external.command/v1` and `service.invoke-function/v1` accept the word. For a bounded poll, each check is cut in the same way.
+
+- Name every field that you need. `check` refuses a `responseSchema` that leaves something open, for example an object without `properties`, a field without `type`, `patternProperties`, or `additionalProperties` with another value than `false`. With an open word the service would choose the names that stay.
+- What you keep must still fit the limits. 300 declared rows are refused with `external-response-too-complex`, and more than 131,072 bytes or one text over 16,384 bytes with `external-response-too-large`. A read then fails, and a command is held in doubt.
+- A Transform that interprets a command or a function gets the command and the reply as one value. Both together must fit the limits. The same holds for two large reads that you give to one Transform.
+- If the service renames a required field, the reply is refused with `external-invalid-response` or `invalid-response`. A renamed optional field only looks like a missing one. Make each field that you need `required`.
+- At most 8 steps of one workflow can read with `keep`.
+- A fixture can have the whole reply. `coordinatorctl test` cuts it like the service does, and lists the fields that it leaves out under `leftOut`.
+
+{/* Evidence: crates/registry-coordinator/src/kept.rs undeclared, cut, fits, MAXIMUM_KEPT_READS;
+    crates/registry-coordinator/tests/larger_replies.rs;
+    crates/registry-coordinator/tests/larger_replies_postgres.rs. */}
 
 ## Package and export a typed caller
 

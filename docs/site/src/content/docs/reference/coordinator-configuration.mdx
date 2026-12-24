@@ -1736,7 +1736,9 @@ A `breg` connection serves `breg.invoke-action/v1` and Proposal operations using
 An `external-http` connection serves `external.get/v1` (`paths`, optional `queryParameters`) and optionally `external.command/v1` (exact relative `commandPath` for POST). Omitting `authorization` makes a public read. `authorization.taskAuthority` is refused.
 
 - `attemptTimeoutMilliseconds` is the time of one call, 10,000 by default and at most 120,000 ([Time of one call](#time-of-one-call)). For a read it includes DNS and token acquisition. For a command it starts when the command is sent, and DNS and token acquisition must end within 5 seconds from the start of the attempt.
-- Defaults: 65,536-byte response limit, and 65,536-byte command request limit. `responseSchema` validates `{status, body}`.
+- `maximumResponseBytes` is the largest reply, 65,536 by default and at most 1,048,576. A command request has at most 65,536 bytes. A longer reply ends with `external-response-too-large`. A reply that would take more than 64 MB in memory, or has more than 32 levels, ends with `external-response-too-complex`. Coordinator parses one reply at a time.
+- A Transform and the case can take only 131,072 bytes. For a larger reply the workflow needs [`keep: declared`](../../configure/coordinator/#keep-only-a-part-of-a-large-reply).
+- `responseSchema` validates the whole `{status, body}`, also the fields that the workflow does not keep. Above 65,536 bytes it can't have a `$ref` that leads back to itself.
 - Omit `commandPath` to keep a connection read-only, and use separate connections when commands need different credentials or scopes.
 - Providers behind `external.command/v1` must deduplicate on `Idempotency-Key` through the run deadline (Coordinator resends the same key across restarts and `retry-same`) and must never return HTTP 429 after applying a command. If a provider cannot deduplicate, never use `retry-same`.
 
@@ -1746,7 +1748,7 @@ An `external-http` connection serves `external.get/v1` (`paths`, optional `query
 
 ### Service function connections
 
-A `service-function` connection binds one function (`function`) on `baseUrl` for `service.invoke-function/v1`, posting to `functions/<function>` with the same timeout and body limits as `external.command/v1` and required `responseSchema`. Authenticate with either `authorization` (OAuth client, `taskAuthority` refused) or `hostKeyRef` (bearer key accepted only by the function host).
+A `service-function` connection binds one function (`function`) on `baseUrl` for `service.invoke-function/v1`, posting to `functions/<function>` with the same timeout and body limits as `external.command/v1` and required `responseSchema`. A receipt that you read from a function has at most 65,536 bytes, whatever `maximumResponseBytes` is. Authenticate with either `authorization` (OAuth client, `taskAuthority` refused) or `hostKeyRef` (bearer key accepted only by the function host).
 
 A function has a time of its own, `timeoutSeconds` in `service.yaml`, 10 seconds by default. For a slow function, raise both. Set `attemptTimeoutMilliseconds` 3 seconds above `timeoutSeconds`, so that the answer of the function host arrives first. The longest useful `timeoutSeconds` is therefore 117.
 A function that a page can call too ends after at most 60 seconds. If the work takes longer, give Coordinator a function of its own.
