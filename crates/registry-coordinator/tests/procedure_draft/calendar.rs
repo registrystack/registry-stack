@@ -240,6 +240,7 @@ fn a_procedure_that_reaches_its_last_day_is_an_example_too() {
     again["id"] = json!("work-3");
     again["from"] = json!("work-1");
     again["exit"] = json!("approved");
+    again["office"] = json!("coastal");
     choices["placements"][1]["from"] = json!("work-3");
     let placed = choices["placements"].as_array_mut().unwrap();
     placed.insert(1, again);
@@ -268,7 +269,7 @@ fn a_procedure_that_reaches_its_last_day_is_an_example_too() {
     let route = opened["choices"]["placements"].as_array().unwrap();
     let second = route
         .iter()
-        .find(|p| p["exit"] == "approved" && p["office"] == "central");
+        .find(|p| p["exit"] == "approved" && p["office"] == "coastal");
     input["reads"][1]["id"] = second.unwrap()["id"].clone();
     let tried = try_example(root, &input, true)["case"].clone();
     assert_eq!(tried["state"], "deadline-exceeded");

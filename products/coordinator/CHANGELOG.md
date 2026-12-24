@@ -4,6 +4,39 @@
 
 ## 0.62.0
 
+- BREAKING: No two steps of a workflow can ask Casework under the same policy
+  about the same version of a subject. To update a workflow, give the later
+  question a review policy of its own, in Casework and in the step or office
+  that asks it. Before, only a workflow with a correction refused
+  this. In any other workflow the later step got the first request and its
+  answer back, so the run went on with the old approval and no officer was asked.
+  With another text, the run failed with `product-refused`.
+  - This also holds after a cancelled request. A workflow that asks, cancels the
+    request at the time limit and then asks the same office again got the
+    cancelled request back. Now the later question is refused.
+  - A workflow that asks, reaches the time limit without a cancellation and asks
+    again only to wait longer is refused too. Use a second `wait-for` on the
+    first request instead.
+  - `check` refuses the later step with
+    `coordinator.definition.repeated-question` when every route to it passes the
+    first one and the mappings prove the repetition.
+  - `author` lists such an activity in `problems`, with the new reason
+    `same-office-again`. A saved draft or version that has one still opens, so
+    that the owner can choose another office. `--example` and `--promote` refuse
+    it until then. When only some routes pass both, `author` warns with
+    `procedure.decision.same-office-again`.
+  - In all other cases `test` refuses the example, and the run fails with
+    `review-already-requested` before the second request is sent. This holds for
+    open runs and stored packages from the upgrade on. Their digests and
+    definitions do not change, and a request that was already sent is recovered
+    as before.
+  - Ways that work: a question of the owner's own (`ownWork: true`), another
+    policy, or a newer version of the subject. A question of the owner's own
+    brings an answer and no approval, so no register change can follow it.
+  - Two steps that use different connections are not compared before the request
+    is sent. If Casework then returns a request that another step of the run
+    already has, the run stops for an operator with `invalid-response`. This
+    check now holds for every workflow, not only for one with a correction.
 - A `wait-for-revision` binding can carry a `notice`: one message to the
   applicant for each request for a correction, sent before the first look at the
   register. It can read the public reason of the decision. `withoutReason` is

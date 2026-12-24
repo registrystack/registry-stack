@@ -37,6 +37,8 @@ mod database_clock;
 mod story;
 mod support;
 
+const CLEANUP_POLICY: &str = "cleanup-review";
+const OTHER_REQUEST: &str = "7b2e5f90-3c1d-4a68-8e47-5d9f0a1b2c3e";
 const REQUEST: &str = "6f1d4c1e-2b7a-4c55-9a3e-1d2c3b4a5f60";
 const RESULT: &str = "0b9e8d7c-6a5f-4e3d-8c2b-1a0f9e8d7c6b";
 const MESSAGE: &str = "3c2b1a0f-9e8d-4c7b-a6f5-e4d3c2b1a0f9";
@@ -67,13 +69,15 @@ fn workflow_with_cancel(on_timeout: bool, on_cancel: bool, cleanup_wait: bool) -
         steps.insert("withdrawn".into(),json!({"type":"finish","outcome":"withdrawn","output":{"type":"fields","fields":{"cancellation":{"type":"step","step":"withdraw","path":"/outcome"}}}}));
         if cleanup_wait {
             // A cancellable wait must directly follow the call it observes, so
-            // give cleanup-wait its own independent submission step.
+            // give cleanup-wait its own independent submission step. It asks
+            // under a policy of its own, or Casework would return the first
+            // request.
             steps.insert(
                 "cleanup-submit".into(),
                 json!({
                     "type": "call",
                     "operation": "submit-review-request",
-                    "input": {"type": "transform", "transform": "review-request", "inputs": {"input": {"type": "input"}}},
+                    "input": {"type": "transform", "transform": "cleanup-request", "inputs": {"input": {"type": "input"}}},
                     "next": "cleanup-wait",
                 }),
             );
@@ -92,6 +96,12 @@ fn workflow_with_cancel(on_timeout: bool, on_cancel: bool, cleanup_wait: bool) -
     if on_cancel {
         steps.get_mut("await-review").unwrap()["onCancel"] = json!("withdraw");
     }
+    if on_timeout && cleanup_wait {
+        let mut transform = project["transforms"]["review-request"].clone();
+        transform["source"] = json!("cleanup.rhai");
+        project["transforms"]["cleanup-request"] = transform;
+    }
+    let workflow = &mut project["workflow"];
     let outcomes = workflow["outcomes"].as_object_mut().unwrap();
     outcomes.remove("decided-late");
     if on_timeout {
@@ -115,6 +125,27 @@ fn accepted() -> Value {
             "digest": format!("sha256:{}", "b".repeat(64))},
         "submissionDigest": format!("sha256:{}", "c".repeat(64)),
     })
+}
+
+/// The cleanup question has a policy of its own, so Casework opens another
+/// request for it.
+fn accepted_under(policy: &str) -> Value {
+    let mut accepted = accepted();
+    if policy == CLEANUP_POLICY {
+        accepted["requestId"] = json!(OTHER_REQUEST);
+        accepted["policy"]["id"] = json!(policy);
+    }
+    accepted
+}
+
+/// The end of the cleanup question.
+fn cleanup_result(status: &str) -> Value {
+    let mut result = result(status);
+    let accepted = accepted_under(CLEANUP_POLICY);
+    for member in ["requestId", "policy"] {
+        result[member] = accepted[member].clone();
+    }
+    result
 }
 
 fn result(status: &str) -> Value {
@@ -277,7 +308,11 @@ impl AdapterSet for Fake {
                         .lock()
                         .unwrap()
                         .pop_front()
-                        .unwrap_or_else(|| CallOutcome::Success(accepted()))
+                        .unwrap_or_else(|| {
+                            CallOutcome::Success(accepted_under(
+                                request.input["policy"]["id"].as_str().unwrap(),
+                            ))
+                        })
                 }
             }
             Operation::CancelReviewRequest => {
@@ -328,7 +363,8 @@ impl AdapterSet for Fake {
     ) -> CompletionObservation {
         let connection = request.connection.as_str();
         assert_eq!(connection, "review");
-        assert_eq!(accepted_request, &accepted());
+        let policy = accepted_request["policy"]["id"].as_str().unwrap();
+        assert_eq!(accepted_request, &accepted_under(policy));
         self.read_count.fetch_add(1, Ordering::SeqCst);
         if let Some(release) = &self.release {
             self.entered.notify_one();
@@ -1131,6 +1167,16 @@ async fn harness_with_cancel(on_timeout: bool, on_cancel: bool) -> Harness {
 }
 
 async fn harness_with_options(on_timeout: bool, on_cancel: bool, cleanup_wait: bool) -> Harness {
+    let cleanup = FUNCTIONS.replace("application-review", CLEANUP_POLICY);
+    harness_with_cleanup(on_timeout, on_cancel, cleanup_wait, &cleanup).await
+}
+
+async fn harness_with_cleanup(
+    on_timeout: bool,
+    on_cancel: bool,
+    cleanup_wait: bool,
+    cleanup: &str,
+) -> Harness {
     let url = std::env::var("COORDINATOR_TEST_DATABASE_URL").expect(
         "COORDINATOR_TEST_DATABASE_URL must name a disposable synthetic PostgreSQL 17+ database",
     );
@@ -1148,6 +1194,9 @@ async fn harness_with_options(on_timeout: bool, on_cancel: bool, cleanup_wait: b
     )
     .expect("workflow");
     std::fs::write(project.path().join("functions.rhai"), FUNCTIONS).expect("transforms");
+    if on_timeout && cleanup_wait {
+        std::fs::write(project.path().join("cleanup.rhai"), cleanup).expect("cleanup transform");
+    }
     let definition = Definition::load(project.path()).expect("valid synthetic definition");
     Harness {
         url,
@@ -1419,6 +1468,98 @@ async fn the_first_read_catches_a_result_completed_before_the_wait_started() {
         h.wait_row(run).await.is_none(),
         "a settled wait ends its row"
     );
+}
+
+/// Casework would return the first request and its answer, or refuse another
+/// text about the same version. The run stops before it sends either.
+#[tokio::test]
+async fn a_second_question_under_the_same_policy_and_version_is_never_sent() {
+    let other_text = FUNCTIONS.replace(
+        "applicationId: input.applicationId,\n",
+        "applicationId: \"another text\",\n",
+    );
+    assert_ne!(other_text, FUNCTIONS);
+    // The first request was withdrawn by a person or at the time limit. Its
+    // answer is final either way, and Casework keeps it.
+    for (cleanup, at_the_limit) in [(FUNCTIONS, false), (&other_text, false), (FUNCTIONS, true)] {
+        let h = harness_with_cleanup(true, true, true, cleanup).await;
+        let fake = Fake::new(vec![]);
+        let worker = Worker::new(h.store.clone(), fake.clone());
+        let run = h.admit().await;
+        assert!(worker.tick().await.unwrap(), "submit the review request");
+        if at_the_limit {
+            h.sql("UPDATE {schema}.completion_waits SET timeout_at=clock_timestamp()-interval '1 second', started_at=clock_timestamp()-interval '1209601 seconds'")
+                .await;
+            h.make_due(run).await;
+        } else {
+            h.store
+                .cancel_owned(
+                    run,
+                    &operator(),
+                    &reason(
+                        CoordinatorReasonCode::RequestWithdrawn,
+                        "synthetic-second-question",
+                    ),
+                )
+                .await
+                .unwrap();
+        }
+        h.drain(&worker).await;
+        let stopped = h.store.status(run).await.unwrap();
+        assert_eq!(
+            (stopped.state.as_str(), stopped.step.as_str()),
+            ("failed", "cleanup-submit")
+        );
+        assert_eq!(
+            stopped.failure_code.as_deref(),
+            Some("review-already-requested")
+        );
+        assert!(!stopped.uncertain);
+        assert_eq!(
+            fake.operations(),
+            [
+                Operation::SubmitReviewRequest,
+                Operation::CancelReviewRequest
+            ]
+        );
+    }
+}
+
+/// Two connections can lead to one Casework, which then returns the request of
+/// the first step. Whatever Casework compares, no step takes over the request
+/// of another one, because its answer would count twice.
+#[tokio::test]
+async fn a_step_never_takes_over_the_request_of_another_step() {
+    let h = harness_with_options(true, true, true).await;
+    let mut again = accepted_under(CLEANUP_POLICY);
+    again["requestId"] = json!(REQUEST.to_uppercase());
+    let replies = vec![
+        CallOutcome::Success(accepted()),
+        CallOutcome::Success(again),
+    ];
+    let fake = Fake::with_submit(replies, vec![], None);
+    let worker = Worker::new(h.store.clone(), fake.clone());
+    let run = h.admit().await;
+    h.drain(&worker).await;
+    h.store
+        .cancel_owned(
+            run,
+            &operator(),
+            &reason(
+                CoordinatorReasonCode::RequestWithdrawn,
+                "synthetic-returned-request",
+            ),
+        )
+        .await
+        .unwrap();
+    h.drain(&worker).await;
+    let held = h.store.status(run).await.unwrap();
+    assert_eq!(
+        (held.state.as_str(), held.step.as_str()),
+        ("attention", "cleanup-submit")
+    );
+    assert_eq!(held.failure_code.as_deref(), Some("invalid-response"));
+    assert_eq!(fake.reads(), 1, "the answer of the first step is not read");
 }
 
 #[tokio::test]
@@ -2183,7 +2324,7 @@ async fn an_operator_cancel_wins_over_a_later_service_deadline() {
         let fake = Fake::new(vec![
             CompletionObservation::Pending { retry_after: None },
             CompletionObservation::Pending { retry_after: None },
-            CompletionObservation::Settled(result("cancelled")),
+            CompletionObservation::Settled(cleanup_result("cancelled")),
         ]);
         let worker = Worker::new(h.store.clone(), fake.clone());
         let run = h.admit().await;

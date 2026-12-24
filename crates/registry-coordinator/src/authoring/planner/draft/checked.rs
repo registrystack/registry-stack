@@ -385,6 +385,9 @@ pub(super) fn open(
         super::Picker::Verify,
     )
     .map_err(unfit)?;
+    // An earlier version saved procedures that ask one office twice about one
+    // reading. Their examples cannot run, and the owner opens them for repair.
+    let runs = preview.repeated.is_empty();
     let mut candidate =
         rehearsal::prepare(&choices, preview, installation, starts, offers).map_err(unfit)?;
     candidate.workflow["project"] = json!(identity);
@@ -477,24 +480,26 @@ pub(super) fn open(
     }
     examples::validate_collection(&choices.examples)?;
     examples::require_coverage(&choices, offers, &choices.examples)?;
-    let mut diagnostics = Report::default();
-    let cases = crate::scenarios::check_promotion(
-        &workflow,
-        &bpmn,
-        &functions,
-        &candidate.contracts,
-        &files,
-        &mut diagnostics,
-    )?;
-    // The files are the ones the owner saved. A warning about them, also one
-    // that a later release adds, is for the reader of `check`.
-    if diagnostics.has_errors()
-        || choices
-            .endings
-            .iter()
-            .any(|end| !cases.iter().any(|case| case["outcome"] == end.id))
-    {
-        return Err(changed());
+    if runs {
+        let mut diagnostics = Report::default();
+        let cases = crate::scenarios::check_promotion(
+            &workflow,
+            &bpmn,
+            &functions,
+            &candidate.contracts,
+            &files,
+            &mut diagnostics,
+        )?;
+        // The files are the ones the owner saved. A warning about them, also one
+        // that a later release adds, is for the reader of `check`.
+        if diagnostics.has_errors()
+            || choices
+                .endings
+                .iter()
+                .any(|end| !cases.iter().any(|case| case["outcome"] == end.id))
+        {
+            return Err(changed());
+        }
     }
     let mut read = BTreeMap::from([
         (WORKFLOW.to_owned(), sha256_uri(&workflow)),

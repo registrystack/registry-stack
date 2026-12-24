@@ -1537,6 +1537,7 @@ impl Worker {
                                 job.key.part(),
                                 &request.input,
                                 value,
+                                &payload.outputs,
                                 &mut payload.review_ids,
                             )
                     }

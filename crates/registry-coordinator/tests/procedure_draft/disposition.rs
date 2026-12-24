@@ -1124,7 +1124,10 @@ fn superseded_decision_and_consumed_revision_require_current_unconsumed_approval
         };
 
     // Part A: Later same-decision review supersedes earlier approval on the same read.
-    let temp = installation();
+    let temp = install_service(
+        &with_second_office(base_service(), "decision"),
+        &action_contract(),
+    );
     let root = temp.path();
 
     let re_reviewed = json!({
@@ -1146,7 +1149,7 @@ fn superseded_decision_and_consumed_revision_require_current_unconsumed_approval
                 "offer": "copies.decision",
                 "from": "work-2",
                 "exit": "approved",
-                "office": "central",
+                "office": "intake",
                 "waitSeconds": 1_209_600
             },
             {"id": "work-4", "offer": "copies.record-approval", "from": "work-3", "exit": "approved"}
@@ -1544,6 +1547,15 @@ fn superseded_decision_and_consumed_revision_require_current_unconsumed_approval
     assert!(missing_c.is_empty(), "{missing_c:?}");
 }
 
+/// The intake desk decides too, under a policy of its own.
+fn with_second_office(mut service: Value, offer: &str) -> Value {
+    let offices = &mut service["offers"][offer]["review"]["offices"];
+    let mut second = offices["central"].clone();
+    second["policy"]["id"] = json!("intake-copy-decision");
+    offices["intake"] = second;
+    service
+}
+
 fn service_with_other_decision() -> Value {
     let mut service = base_service();
     let mut other_decision = service["offers"]["decision"].clone();
@@ -1777,7 +1789,10 @@ fn reread_rejection_blocks_shared_routes_while_preserving_unrelated_subjects_and
 
 #[test]
 fn join_with_consumed_approval_on_one_route_blocks_disposition() {
-    let temp = install_service(&service_with_other_decision(), &action_contract());
+    let temp = install_service(
+        &with_second_office(service_with_other_decision(), "other-decision"),
+        &action_contract(),
+    );
     let root = temp.path();
 
     let consumed_on_one_route = json!({
@@ -1808,7 +1823,7 @@ fn join_with_consumed_approval_on_one_route_blocks_disposition() {
                 "offer": "copies.other-decision",
                 "from": "work-3",
                 "exit": "rejected",
-                "office": "central",
+                "office": "intake",
                 "waitSeconds": 604_800
             },
             {"id": "work-6", "offer": "copies.record-approval", "from": "work-5", "exit": "approved"}

@@ -773,6 +773,21 @@ fn a_decision_activity_cannot_replace_the_recorded_status() {
 fn a_shared_ending_cannot_reduce_the_minimum_examples_for_distinct_decisions() {
     let temp = installation();
     let root = temp.path();
+    // Each decision goes to an office of its own.
+    vary(root, |service| {
+        let offices = &mut service["offers"]["decision"]["review"]["offices"];
+        for number in 2..=13 {
+            let mut office = offices["central"].clone();
+            office["policy"]["id"] = json!(format!("permit-decision-{number}"));
+            offices[format!("office-{number}")] = office;
+        }
+    });
+    let mut dependencies = read_yaml(&root.join("dependencies.yaml"));
+    for number in 2..=13 {
+        dependencies["workLists"][format!("office-{number}")] =
+            json!({"label": format!("Office {number}")});
+    }
+    fs::write(root.join("dependencies.yaml"), dependencies.to_string()).unwrap();
     let mut choices = journey();
     let fee = choices["placements"].as_array_mut().unwrap().pop().unwrap();
     choices["joins"] = json!([]);
@@ -782,6 +797,7 @@ fn a_shared_ending_cannot_reduce_the_minimum_examples_for_distinct_decisions() {
         next["id"] = json!(id);
         next["from"] = choices["placements"].as_array().unwrap().last().unwrap()["id"].clone();
         next["exit"] = json!("approved");
+        next["office"] = json!(format!("office-{number}"));
         choices["placements"].as_array_mut().unwrap().push(next);
         for (exit, end) in [
             ("rejected", 3),
