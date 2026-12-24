@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- A run whose time limit passes after `retry-same` and before the retry starts no
+  longer stops the worker for every other run. It goes to `attention` with
+  `deadline-reached`, keeps its unknown result, and the retry is not sent. The
+  step shows `expired`, and `uncertain: true` still means that the first call may
+  have taken effect.
+
 ## 0.61.0
 
 - BREAKING: Running cases do not survive this upgrade. This version refuses a

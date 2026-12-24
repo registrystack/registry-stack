@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `registry-platform-dispatch` no longer fails its expiry sweep on a requeued
+  job that expires before its first attempt. It expired nothing and claimed
+  nothing while such a job was there. The job now becomes `expired`.
+
 ## 0.61.0
 
 - The `list_my_review_tasks` tool of `registry-mcp` now tells an assistant to

@@ -6382,6 +6382,129 @@ async fn sql_count(client: &tokio_postgres::Client, ns: &str, sql: &str, run: Op
     row.get(0)
 }
 
+/// A run with an unknown result and an allowed retry that has not started.
+async fn unstarted_retry(h: &Harness) -> Uuid {
+    let run = h.admit().await;
+    let worker = Worker::new(h.store.clone(), Fake::new(vec![uncertain()]));
+    while worker.tick().await.unwrap() {}
+    assert_eq!(h.store.status(run).await.unwrap().state, "attention");
+    h.store.retry_same(run, "binding-a").await.unwrap();
+    run
+}
+
+async fn pass_every_limit(h: &Harness) {
+    h.sql("UPDATE {schema}.runs SET deadline_at=clock_timestamp()-interval '1 second'")
+        .await;
+}
+
+/// The run needs a person, and its first result still counts as unknown.
+async fn assert_unknown_after_the_limit(h: &Harness, run: Uuid) {
+    let status = h.store.status(run).await.unwrap();
+    assert_eq!(
+        (status.state.as_str(), status.failure_code.as_deref()),
+        ("attention", Some("deadline-reached"))
+    );
+    assert!(status.uncertain, "the first result is still unknown");
+    let inspected = h.store.inspect(run, "binding-a").await.unwrap();
+    let inspected = serde_json::to_value(inspected).unwrap();
+    let step = inspected["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|step| step["step"] == "message")
+        .unwrap();
+    assert_eq!(step["uncertain"], true, "{step}");
+    assert_eq!(inspected["effects"][0]["step"], "message", "{inspected}");
+    assert_eq!(inspected["effects"][0]["state"], "unknown", "{inspected}");
+    assert_eq!(inspected["recovery"]["retryAllowed"], false, "{inspected}");
+}
+
+/// An allowed retry has not started when its case reaches the limit. The case
+/// needs a person, because the first result is still unknown, and the worker
+/// goes on with every other case.
+#[tokio::test]
+async fn a_case_at_its_limit_before_an_allowed_retry_does_not_stop_the_worker() {
+    let h = harness().await;
+    let run = unstarted_retry(&h).await;
+    pass_every_limit(&h).await;
+    let other = admit_run(&h, &actor("synthetic-producer", false), "other", true).await;
+
+    let fake = Fake::new(vec![]);
+    let worker = Worker::new(h.store.clone(), fake.clone());
+    while worker.tick().await.unwrap() {}
+
+    assert_eq!(h.store.status(other).await.unwrap().state, "finished");
+    assert_unknown_after_the_limit(&h, run).await;
+    let messages = fake
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|request| request.operation != Operation::ReadRecord)
+        .count();
+    assert_eq!(messages, 1, "only the other case sent its message");
+
+    // A receipt check can still settle the first result.
+    let settled = h
+        .store
+        .reconcile_owned(
+            run,
+            "binding-a",
+            &actor("operator", true),
+            &attested_reason(CoordinatorReasonCode::ResponseLost, "checked-receipt"),
+            &ReceiptObservation,
+        )
+        .await
+        .unwrap();
+    assert!(!settled.run.uncertain, "{settled:?}");
+}
+
+/// A cancelled run never starts its retry, so its limit always finds it like
+/// this. The first result stays unknown, and the worker goes on.
+#[tokio::test]
+async fn a_cancelled_retry_at_its_limit_does_not_stop_the_worker() {
+    let h = harness().await;
+    let run = unstarted_retry(&h).await;
+    let withdrawn = attested_reason(CoordinatorReasonCode::RequestWithdrawn, "withdrawn");
+    let status = h
+        .store
+        .cancel_owned(run, &actor("operator", true), &withdrawn)
+        .await
+        .unwrap();
+    assert_eq!(status.state, "attention");
+    let fake = Fake::new(vec![]);
+    let worker = Worker::new(h.store.clone(), fake.clone());
+    while worker.tick().await.unwrap() {}
+    assert!(fake.requests.lock().unwrap().is_empty(), "no retry starts");
+
+    pass_every_limit(&h).await;
+    let other = admit_run(&h, &actor("synthetic-producer", false), "other", true).await;
+    while worker.tick().await.unwrap() {}
+    assert_eq!(h.store.status(other).await.unwrap().state, "finished");
+    assert_unknown_after_the_limit(&h, run).await;
+}
+
+/// A cancel after the limit does not turn an unknown result into "cancelled".
+#[tokio::test]
+async fn a_cancel_after_the_limit_keeps_the_unknown_result() {
+    let h = harness().await;
+    let run = unstarted_retry(&h).await;
+    pass_every_limit(&h).await;
+    let fake = Fake::new(vec![]);
+    let worker = Worker::new(h.store.clone(), fake.clone());
+    while worker.tick().await.unwrap() {}
+    let withdrawn = attested_reason(CoordinatorReasonCode::RequestWithdrawn, "withdrawn");
+    let status = h
+        .store
+        .cancel_owned(run, &actor("operator", true), &withdrawn)
+        .await
+        .unwrap();
+    assert_eq!(status.state, "attention");
+    while worker.tick().await.unwrap() {}
+    assert!(fake.requests.lock().unwrap().is_empty(), "nothing is sent");
+    assert_unknown_after_the_limit(&h, run).await;
+}
+
 async fn admit_run(
     h: &Harness,
     owner: &registry_coordinator::store::Actor,

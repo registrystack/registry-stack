@@ -326,8 +326,9 @@ pub enum JobState {
     Delivered,
     /// Stopped by a permanent failure or an exhausted attempt budget.
     DeadLettered,
-    /// Stopped before it could be sent, or by a retry that would have landed
-    /// after its expiry.
+    /// Its generation was stopped before it could be sent, or by a retry that
+    /// would have landed after its expiry. An earlier generation may have been
+    /// sent.
     Expired,
     /// Stopped because an attempt's fate is unknown and its policy holds
     /// uncertain attempts rather than sending them again.
