@@ -148,11 +148,13 @@
   Each code writes at most five lines in a minute and then one with the number
   of the others. Before, only the audit journal, the metric and `doctor` showed
   such a run.
-- BREAKING: Coordinator creates protected state schema 11 and refuses schema 10,
-  the layout of v0.61.0. There is no upgrade in place, and running cases do not
-  survive. Finish or settle every open case on the old version, then apply this
-  version in an unused namespace. Keep the old database, keys and binaries to
-  look up earlier cases. A project that `rstack dev` keeps needs one
+- BREAKING: Coordinator creates protected state schema 11 and does not take over
+  the database of v0.61.0 or any earlier version. There is no upgrade in place,
+  and running cases do not survive. Finish or settle every open case on the old
+  version first, then apply this version in an unused namespace. This version
+  cannot free an old Coordinator whose worker has stopped for every run: free it
+  on the old version, as the operations guide shows, and then finish its cases.
+  Keep the old database, keys and binaries to look up earlier cases. A project that `rstack dev` keeps needs one
   `rstack dev start . --clean`, which deletes its development data.
 - The run status and list show `stoppedAt`: when the run entered `attention`,
   `failed` or its end state. A run that stops again after a retry has the time
