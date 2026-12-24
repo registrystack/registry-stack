@@ -174,7 +174,7 @@ Reloading Records changes their IDs. Stop if you cannot remap references or acco
 Upgrade Casework before BReg, Coordinator and every other service that submits reviews to it.
 From v0.62.0, a review request can [name the piece of work it is for](../../../configure/casework/#let-several-procedures-use-one-policy) in `work`.
 Casework v0.61.0 refuses such a request.
-If you run Coordinator, [finish its open cases](#upgrade-coordinator-to-v0620) before step 2, while the services that they need still run.
+If you run Coordinator, [finish its open cases and stop it](#upgrade-coordinator-to-v0620) before step 2, while the services that the cases need still run.
 
 :::caution[There is no way back without a backup]
 `caseworkctl apply` changes the Casework database, and v0.61.0 then refuses to start on it.
@@ -184,10 +184,10 @@ To go back, you restore the backup from before `apply`. Reviews and decisions ac
 1. Rehearse steps 4 to 6 on a [restored copy](../back-up-and-restore/#restore-registry-casework) and note how long `apply` takes.
    Choose a quiet window that is longer. Nobody can work in Casework between steps 3 and 6.
 2. Pause the services that submit reviews. A BReg that keeps running sends its reviews again once Casework is back.
-   Coordinator tries a call up to 10 times over several minutes and then [holds the case](../../coordinator/#recover-a-run).
+   A Coordinator that still runs tries a call up to 10 times over several minutes and then [holds the case](../../coordinator/#recover-a-run).
 3. Stop `registry-mcp` if you run it. Then stop **every** v0.61.0 Casework instance and start none again.
    An older instance that still runs can close an open question that has `work`, when a request without `work` arrives for the same subject and policy. The question then reads `superseded`, although nobody asked it again.
-   If you run Casework in `registry-compact`, you can't stop it alone. [Finish the open Coordinator cases](#upgrade-coordinator-to-v0620) first. Then stop the whole process, back up every database, apply all changes, and start the new [`registry-compact`](../../one-process/#upgrade).
+   If you run Casework in `registry-compact`, you can't stop it alone. [Finish the open Coordinator cases and run `retain`](#upgrade-coordinator-to-v0620) first. Then stop the whole process and back up each database. Apply the Casework change, and plan and apply Coordinator in its new namespace. Then start the new [`registry-compact`](../../one-process/#upgrade). Freeing a stopped Coordinator also stops every product for that time.
 4. Now that nothing writes, [back up Casework](../back-up-and-restore/#registry-casework-state): its database, active package, runtime file, audit key and audit journal.
    Keep the v0.61.0 binaries or image.
 5. With the v0.62.0 tools, [apply the database change](../../casework/#plan-apply-and-serve), also if your package did not change. Name your backup in `--backup-reference`:
@@ -201,12 +201,13 @@ To go back, you restore the backup from before `apply`. Reviews and decisions ac
    If `apply` stops because another session holds a lock for more than five seconds, the database is unchanged. End that session and run `apply` again.
 6. Start Casework v0.62.0 and check `/ready`. Then start `registry-mcp` v0.62.0.
 7. If you run BReg, [upgrade it](#upgrade-a-retained-breg-database) now. v0.62.0 has no new BReg database schema.
+   If BReg hooks start your workflows, start Coordinator before BReg: do step 8 first.
    If your alerts match `remote-uncertain`, add [`remote-outdated`](../../breg-monitor/).
    BReg v0.62.0 records it when Casework doesn't know a part of the review request, which usually means that Casework is older than BReg.
 8. If you run Coordinator, [start v0.62.0 in a new namespace](#upgrade-coordinator-to-v0620). Only then apply a workflow that [asks an office a question of its own](../../../reference/coordinator-configuration/#let-an-owner-write-a-question-for-an-office), because these questions send `work`.
    Coordinator v0.61.0 also refuses a package with a [calendar `limit`](../../../reference/coordinator-configuration/#calendar-limits) or with [`resultOf`](../../../configure/coordinator/#take-a-review-request-back), so start v0.62.0 everywhere before you apply one.
    Upgrade your own services that submit reviews before they send `work`.
-9. Send one test review and decide it. Then let callers back in, and switch the calendars and BReg hooks that start Coordinator cases on again.
+9. Send one test review and decide it. Then let callers back in, and switch the calendars and BReg hooks that you stopped on again.
    If a check fails, keep callers paused and [assess rollback](#roll-back).
 
 The other products have no database change in this release.
@@ -235,7 +236,7 @@ Finish every open case on the old version first:
 
 1. If the old Coordinator has stopped working on all its cases, free it before anything else. Installing v0.62.0 does not help these cases, because it can't read them.
    This can happen after `retry-same`, when the time limit of the case passes before the retry starts. [Free the stopped worker](../../coordinator/#free-a-stopped-worker) on the version you run now, and start that same version again.
-2. Follow steps 1 and 2 of [Replace the Coordinator database](#replace-the-coordinator-database): stop new cases and let the open ones finish.
+2. Follow steps 1 and 2 of [Replace the Coordinator database](#replace-the-coordinator-database): stop new cases, but keep Coordinator running, and let the open ones finish. A calendar runs inside Coordinator, so activate a package without its `calendarTriggers`.
    The BReg v0.61.0 points there apply only if you also come from v0.60.x.
 3. Look for work that ended cases still leave open. The lists of the step before do not show it, and the lists of the new version start empty.
    - `coordinatorctl list --office OFFICE`, for each office: close the work, or give it to the office with its record number.
@@ -245,18 +246,20 @@ Finish every open case on the old version first:
    `retain` leaves out cases with open office work or an unconfirmed message. Their data stays until you delete the old database.
 5. Follow steps 3, 4 and 6 of [Replace the Coordinator database](#replace-the-coordinator-database): stop Coordinator, back it up and choose an unused namespace.
 6. At step 8 of the [upgrade](#upgrade-from-v0610-to-v0620), with the v0.62.0 tools, [plan and apply](../../coordinator/#apply-and-start) the new installation. Expect `schema.pending` to contain only `11`.
-   Check `deployment-status` and start Coordinator. Only then, at step 9 of the upgrade, switch the callers, calendars and BReg hooks on again. If you activated a package without `calendarTriggers` to stop the calendars, apply the one that has them.
+   Check `deployment-status` and start Coordinator. Only then, at step 9 of the upgrade, switch the callers, calendars and BReg hooks that you stopped on again. For a calendar, apply the package that has it.
+   If BReg hooks start your cases, look at [`bregctl hook list`](../../breg-webhooks/#inspect-and-recover-deliveries) afterwards. Replay the dead letters that opened no case, neither in the old Coordinator nor in the new one.
 
 A package in which an ending sets [`resolution` on its `followUp`](../../../reference/coordinator-configuration/#let-a-person-close-the-work-of-one-ending) needs v0.62.0. An older version refuses it, so keep the previous package for going back.
-v0.61.0 also refuses a package that v0.62.0 built for a workflow with offices, because it holds their names.
-A package with a review request gets a new digest and a new `workflowRevision` when you build it again. Update `expectedDigest` in the runtime file, and the callers that send the revision.
+You can use your v0.61.0 packages without building them again.
+If you do build again, a workflow with offices gets a new digest, because the package now holds their names, and v0.61.0 refuses it. A workflow with a review request also gets a new `workflowRevision`.
+Update `expectedDigest` in the runtime file for each new digest, and your callers for each new `workflowRevision`.
 
 Run `check` and `test` of the v0.62.0 `coordinatorctl` on your projects before the upgrade:
 
 - `check` has new warnings. They stop a pipeline that uses `--deny-warnings`.
 - `test` and `package` now refuse an example whose reply to a [review withdrawal](../../../configure/coordinator/#take-a-review-request-back) doesn't match the request it withdraws. Copy `requestId`, `subject`, `policy` and `submissionDigest` from the accepted request.
 
-Alert on `coordinator_withdrawals_unconfirmed`. A case with an [unconfirmed withdrawal](../../coordinator/#unconfirmed-withdrawals) stays `running`, so an alert on `attention` doesn't show it.
+Alert on `coordinator_withdrawals_unconfirmed`, which counts a withdrawal after ten failed attempts. A case with an [unconfirmed withdrawal](../../coordinator/#unconfirmed-withdrawals) stays `running`, so an alert on `attention` doesn't show it. Without an office in `deadlineFollowUp` nobody is told at the limit, so look at `coordinatorctl list --failure-code withdrawal-unconfirmed`.
 Upgrade the clients before you apply a workflow that [tells the applicant about a correction](../../coordinator/#messages-about-a-correction) (`notice`). An older client can't read a case whose message is in the state `retry`.
 
 Keep the old database, state keys, packages, runtime file and binaries. You need them to look up an old case and to go back.
