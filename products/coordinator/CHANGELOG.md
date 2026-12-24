@@ -47,6 +47,11 @@
   `lastDays` and `reminders`. Before, it was the wait of the workflow, such as
   `wait-work-1`, which `test` still shows. The warning
   `procedure.ending.not-checked` has the ID of the ending in `related`.
+- `check` and `package` accept a workflow with both `serviceDeadlineSeconds` and
+  `eventTriggers`. They ended with `coordinatorctl.internal-error` before, and
+  also when an event starts a procedure whose correction gateway has the ID
+  `event-input`. The digest of a package that could be built before stays the
+  same.
 
 ## 0.62.0
 

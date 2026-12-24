@@ -59,6 +59,18 @@ fn fixture() -> Value {
     })
 }
 
+fn cli(command: &str, root: &Path, more: &[&str]) -> Value {
+    let result = Command::new(env!("CARGO_BIN_EXE_coordinatorctl"))
+        .args(["--format", "json", command])
+        .arg(root)
+        .args(more)
+        .output()
+        .unwrap();
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert!(result.status.success(), "{command}: {report}");
+    report
+}
+
 #[test]
 fn the_procedure_checks_tests_and_packages_from_an_event_offline() {
     let root = project();
@@ -67,17 +79,14 @@ fn the_procedure_checks_tests_and_packages_from_an_event_offline() {
     fs::create_dir(&dir).unwrap();
     fs::write(dir.join("application.yaml"), fixture().to_string()).unwrap();
     let output = tempfile::tempdir().unwrap();
-    for command in ["check", "explain", "test", "package"] {
-        let mut cli = Command::new(env!("CARGO_BIN_EXE_coordinatorctl"));
-        cli.args(["--format", "json", command]).arg(root.path());
-        if command == "check" {
-            cli.arg("--explain");
-        } else if command == "package" {
-            cli.arg("--output").arg(output.path().join("package"));
-        }
-        let result = cli.output().unwrap();
-        let report: Value = serde_json::from_slice(&result.stdout).unwrap();
-        assert!(result.status.success(), "{command}: {report}");
+    let package = output.path().join("package");
+    for (command, more) in [
+        ("check", &["--explain"][..]),
+        ("explain", &[]),
+        ("test", &[]),
+        ("package", &["--output", package.to_str().unwrap()]),
+    ] {
+        let report = cli(command, root.path(), more);
         for private in [EVENT, RECORD, "private-district"] {
             assert!(!report.to_string().contains(private));
         }
@@ -91,6 +100,60 @@ fn the_procedure_checks_tests_and_packages_from_an_event_offline() {
             );
         }
     }
+}
+
+// The check of a trigger's mapping looks at the mapping only. The target of the
+// service limit is a step of the procedure, which that check does not hold.
+#[test]
+fn an_event_starts_a_procedure_with_a_service_limit() {
+    let root = project();
+    let path = root.path().join("workflow.yaml");
+    let mut project: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    project["workflow"]["bindings"] = json!({
+        "wait":{"type":"wait-until","waitUntil":{"type":"literal","value":"2026-10-14T00:10:00Z"}},
+        "ready":{"type":"finish","outcome":"received"},
+        "escalate":{"type":"finish","outcome":"late"}
+    });
+    project["workflow"]["outcomes"]["late"] = json!({"type":"null"});
+    fs::write(&path, project.to_string()).unwrap();
+    fs::write(root.path().join("procedure.bpmn"), r#"
+        <definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+            xmlns:rs="https://id.registrystack.org/formats/coordinator/procedure/v1" targetNamespace="urn:applications">
+          <process id="applications" isExecutable="true" rs:serviceDeadlineSeconds="60" rs:onDeadline="escalate">
+            <startEvent id="Start"/>
+            <sequenceFlow id="Begin" sourceRef="Start" targetRef="wait"/>
+            <intermediateCatchEvent id="wait"><timerEventDefinition><timeDate>waitUntil</timeDate></timerEventDefinition></intermediateCatchEvent>
+            <sequenceFlow id="Flow" sourceRef="wait" targetRef="ready"/>
+            <endEvent id="ready" name="Application received"/>
+            <endEvent id="escalate" name="Application late"/>
+          </process>
+        </definitions>"#).unwrap();
+    let mut case = fixture();
+    case["expect"]["path"] = json!(["wait", "escalate"]);
+    case["expect"]["outcome"]["value"] = json!("late");
+    fs::create_dir(root.path().join("fixtures")).unwrap();
+    fs::write(root.path().join("fixtures/late.yaml"), case.to_string()).unwrap();
+    let checked = cli("check", root.path(), &["--explain"]);
+    assert_eq!(checked["procedureCases"][0]["outcome"], "late", "{checked}");
+    cli("test", root.path(), &[]);
+    let output = tempfile::tempdir().unwrap();
+    let package = output.path().join("package");
+    cli(
+        "package",
+        root.path(),
+        &["--output", package.to_str().unwrap()],
+    );
+
+    let mapped = "/workflow/eventTriggers/submitted/input/fields/application";
+    *project.pointer_mut(&format!("{mapped}/path")).unwrap() = json!("/data/unknown");
+    fs::write(&path, project.to_string()).unwrap();
+    let error = Definition::load(root.path())
+        .err()
+        .expect("a wrong mapping");
+    assert_eq!(
+        error.field.as_deref(),
+        Some(format!("{mapped}/path").as_str())
+    );
 }
 
 #[test]
@@ -189,6 +252,10 @@ fn fixture_refusals_identify_the_field_without_disclosing_event_or_input_values(
 
 /// A hand-written workflow that reads a record, started by a register event.
 fn started_by(schema: &str, input: Value, reads: &str) -> registry_coordinator::Result<Definition> {
+    Definition::load(project_started_by(schema, input, reads).path())
+}
+
+fn project_started_by(schema: &str, input: Value, reads: &str) -> tempfile::TempDir {
     let source = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../products/coordinator/examples/revise-application");
     let root = tempfile::tempdir().unwrap();
@@ -214,7 +281,21 @@ fn started_by(schema: &str, input: Value, reads: &str) -> registry_coordinator::
         "source":"registry","eventType":"application-created-v1","dataSchema":schema,
         "event":event,"input":{"type":"fields","fields":input}}});
     fs::write(root.path().join("workflow.yaml"), project.to_string()).unwrap();
-    Definition::load(root.path())
+    root
+}
+
+// A step may have any name, also one that the check of a mapping uses itself.
+#[test]
+fn an_event_starts_a_procedure_whose_correction_gateway_has_any_name() {
+    let input = json!({"applicationId":{"type":"input","path":"/data/recordId"}});
+    let root = project_started_by(SCHEMA, input, "/applicationId");
+    for file in ["workflow.yaml", "procedure.bpmn"] {
+        let path = root.path().join(file);
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\"decide\""), "{file}");
+        fs::write(path, text.replace("\"decide\"", "\"event-input\"")).unwrap();
+    }
+    Definition::load(root.path()).unwrap();
 }
 
 const RECORD_EVENT: &str =
