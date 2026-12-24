@@ -701,6 +701,7 @@ mod tests {
         "scenario.read",
         "scenario.receipt-expired",
         "scenario.recovery",
+        "scenario.reminder-reply",
         "scenario.reply",
         "scenario.reply-output",
         "scenario.reply-step",
