@@ -564,7 +564,17 @@ mod tests {
     fn doctor_shows_the_limits_in_use() {
         let example = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../products/coordinator/examples/external-directory/runtime.yaml");
-        let runtime = RuntimeConfig::load(&example.canonicalize().unwrap()).unwrap();
+        let mut runtime = RuntimeConfig::load(&example.canonicalize().unwrap()).unwrap();
+        let laboratory = serde_json::from_value(serde_json::json!({
+            "type":"external-http", "baseUrl":"http://127.0.0.1:9", "paths":["status"],
+            "commandPath":"orders", "responseSchema":{"type":"object"},
+            "repeatedCommand":{
+                "acknowledgement":"service-acts-once-per-key-also-while-running",
+                "keyRecognizedHours":24
+            }
+        }))
+        .unwrap();
+        runtime.connections.insert("laboratory".into(), laboratory);
         let metrics = Metrics::default();
         metrics.set_connection_paused("directory", true);
         assert_eq!(
@@ -574,6 +584,12 @@ mod tests {
                 "paused":true,
                 "attemptTimeoutMilliseconds":10_000,
                 "maximumResponseBytes":65_536,
+            }, "laboratory":{
+                "maximumConcurrentCalls":2,
+                "paused":false,
+                "attemptTimeoutMilliseconds":10_000,
+                "maximumResponseBytes":65_536,
+                "keyRecognizedHours":24,
             }})
         );
     }

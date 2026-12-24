@@ -12,6 +12,7 @@ use registry_coordinator::{
     definition::Definition,
     external_http::{ExternalHttpConnection, ServiceFunctionConfig},
     protocol::{AdapterSet, CallOutcome, CallRequest, FunctionAttempt, Operation},
+    runtime::ConnectionConfig,
     store::Store,
     worker::Worker,
 };
@@ -405,6 +406,69 @@ async fn function_worker_retries_unknown_outcomes_and_holds_for_same_command_rec
             assert_eq!(key, &keys[0], "each attempt uses the frozen request id");
             assert_eq!(request.headers["idempotency-key"], key.as_str());
         }
+    }
+}
+
+/// The first request can still run after an answer without a result, so the
+/// declared repeat waits longer than an ordinary attempt.
+#[tokio::test]
+async fn a_declared_function_command_goes_again_by_itself_after_a_pause() {
+    let unknown = ResponseTemplate::new(409)
+        .insert_header("registry-function-outcome", "unknown")
+        .set_body_json(json!({"reason":"not-eligible"}));
+    for unclear in [unknown, ResponseTemplate::new(504)] {
+        let mut h = Harness::new().await;
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/functions/draft-notice"))
+            .respond_with(unclear)
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/functions/draft-notice"))
+            .and(body_json(json!({"reference":REFERENCE})))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"draftId":"draft-001"})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let connection: ConnectionConfig = serde_json::from_value(json!({
+            "type":"service-function", "baseUrl":server.uri(), "function":"draft-notice",
+            "responseSchema":{"type":"object"},
+            "authorization":{
+                "tokenEndpoint":"http://127.0.0.1:9999/token",
+                "clientId":"coordinator-functions",
+                "clientAssertionAudience":"http://127.0.0.1:9999",
+                "signingKeyRef":"secret:file/function-client-key",
+                "resource":"urn:example:notice-functions", "scopes":["functions:invoke"]
+            },
+            "repeatedCommand":{
+                "acknowledgement":"service-acts-once-per-key-also-while-running",
+                "keyRecognizedHours":24
+            }
+        }))
+        .unwrap();
+        let connections = [("notices".to_owned(), connection)].into();
+        h.store = Arc::new((*h.store).clone().with_connections(&connections));
+
+        let run = h.admit().await;
+        let worker = h.worker(&server.uri());
+        assert!(worker.tick().await.unwrap());
+        let status = h.store.status(run).await.unwrap();
+        assert_eq!(status.state, "running");
+        assert!(status.uncertain);
+        let pause = (status.next_due_at.unwrap() - chrono::Utc::now()).as_seconds_f64();
+        assert!((28.0..=30.5).contains(&pause), "{pause}");
+
+        // The last of the ten attempts goes by itself, too.
+        h.due_on_final_attempt(run).await;
+        assert!(worker.tick().await.unwrap());
+        assert!(worker.tick().await.unwrap());
+        assert_eq!(h.store.status(run).await.unwrap().state, "finished");
+        let keys = h.keys.lock().unwrap();
+        assert_eq!(keys.len(), 2);
+        assert_eq!(keys[0], keys[1]);
     }
 }
 

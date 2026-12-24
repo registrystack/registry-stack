@@ -1777,15 +1777,10 @@ async fn a_repeat_that_comes_too_late_says_nothing_about_the_service() {
     assert_eq!((heard.reply, heard.asked), (Reply::Clear, Asks::Work));
 }
 
-/// The oldest command in doubt is the one try of a paused connection, but its
-/// declared time is over. It goes to a person, and the next case tries at once
-/// instead of after another pause.
-#[tokio::test]
-async fn a_declared_time_that_is_over_leaves_the_try_to_the_next_case() {
-    // A failed try would hold everything back for longer than this test lasts.
-    const PAUSE: &[Duration] = &[Duration::from_millis(400), Duration::from_secs(3600)];
-    let services = Services::new(&[("tax", Answer::Lost)]);
-    let mut rig = Rig::new(services.clone()).await;
+/// A rig whose outside service `tax` recognises a key for 24 hours, and a
+/// workflow that sends it one command.
+async fn declared(services: Arc<Services>) -> (Rig, Definition) {
+    let mut rig = Rig::new(services).await;
     let connection: ConnectionConfig = serde_json::from_value(json!({
         "type": "external-http", "baseUrl": "http://127.0.0.1:9", "paths": ["bills/status"],
         "commandPath": "bills", "responseSchema": {"type": "object"},
@@ -1801,6 +1796,55 @@ async fn a_declared_time_that_is_over_leaves_the_try_to_the_next_case() {
         &COMMAND.replace("connection: payments", "connection: tax"),
         COMMAND_FUNCTIONS,
     );
+    (rig, command)
+}
+
+/// A declared command in doubt waits for its repeat behind the brake. When the
+/// limit of its case passes meanwhile, a person has to look at the service.
+#[tokio::test]
+async fn a_case_in_doubt_that_was_held_back_until_its_limit_needs_a_person() {
+    let services = Services::new(&[("tax", Answer::Lost)]);
+    let (rig, command) = declared(services.clone()).await;
+    let bill = json!({"applicationId": "synthetic-application", "amount": 2500});
+    let mut runs = Vec::new();
+    for _ in 0..3 {
+        runs.push(rig.admit(&command, bill.clone()).await);
+    }
+    let _loop = Loop::start(&rig.lanes_with(&[("tax", 2, true)]));
+    until("the connection is paused", || async {
+        rig.store.metrics().connection_paused("tax")
+    })
+    .await;
+    rig.due_now().await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    for run in &runs {
+        let status = rig.store.status(*run).await.unwrap();
+        assert_eq!((status.state.as_str(), status.uncertain), ("running", true));
+    }
+
+    rig.sql("UPDATE {schema}.runs SET deadline_at=clock_timestamp()-interval '1 second'")
+        .await;
+    for run in runs {
+        until("a person has to look", || async {
+            rig.state(run).await == "attention"
+        })
+        .await;
+        let status = rig.store.status(run).await.unwrap();
+        assert!(status.uncertain);
+        assert_eq!(status.failure_code.as_deref(), Some("deadline-reached"));
+    }
+    assert_eq!(services.calls_to("tax"), 3, "nothing more was sent");
+}
+
+/// The oldest command in doubt is the one try of a paused connection, but its
+/// declared time is over. It goes to a person, and the next case tries at once
+/// instead of after another pause.
+#[tokio::test]
+async fn a_declared_time_that_is_over_leaves_the_try_to_the_next_case() {
+    // A failed try would hold everything back for longer than this test lasts.
+    const PAUSE: &[Duration] = &[Duration::from_millis(400), Duration::from_secs(3600)];
+    let services = Services::new(&[("tax", Answer::Lost)]);
+    let (rig, command) = declared(services.clone()).await;
     let bill = json!({"applicationId": "synthetic-application", "amount": 2500});
 
     // Sent 22 hours ago without an answer, and not due yet.
