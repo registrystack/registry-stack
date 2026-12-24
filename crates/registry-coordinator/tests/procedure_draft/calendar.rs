@@ -166,7 +166,7 @@ fn an_owner_sets_a_month_and_reads_the_last_day_before_saving() {
         tried["lastDays"],
         json!([
             {"lastDay":"2027-03-31","endsAt":"2027-04-01T00:00:00Z","timezone":"Africa/Dakar"},
-            {"step":"wait-work-1","lastDay":"2027-02-28","endsAt":"2027-03-01T00:00:00Z",
+            {"step":"work-1","lastDay":"2027-02-28","endsAt":"2027-03-01T00:00:00Z",
                 "timezone":"Africa/Dakar"}
         ])
     );

@@ -592,6 +592,9 @@ fn a_check_that_nobody_could_do_never_grants_or_refuses_by_accident() {
         let found = cautions(&report);
         let found = found.iter().find(|d| d["code"] == NOT_CHECKED).unwrap();
         assert_eq!(found["path"], "/joins/0");
+        // The text names no ending, so a program finds it here.
+        assert_eq!(found["related"].as_array().unwrap().len(), 1, "{found}");
+        assert_eq!(found["related"][0]["message"], end, "{found}");
         assert_eq!(
             found["message"],
             format!("If Public places office cannot do this check, the case ends as {says}. Is that intended?")
