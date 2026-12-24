@@ -18,7 +18,7 @@ use super::{
 };
 use registry_coordinator::definition::Definition;
 use serde_json::{json, Value};
-use std::{collections::BTreeMap, fs};
+use std::{collections::BTreeMap, fs, process::Command};
 
 const DISPOSITION_APPLICATION_ID: &str = "00000000-0003-4000-8000-000000000003";
 const RECEIPT_ID: &str = "00000000-0004-4000-8000-000000000001";
@@ -29,7 +29,7 @@ const REFUSALS: [&str; 4] = [
     "custody.grant-revoked",
 ];
 
-fn grant_service() -> Value {
+pub(super) fn grant_service() -> Value {
     let mut service = base_service();
     service["operations"]["issue-copy-grant"] = json!({
         "uses": "service.invoke-function/v1",
@@ -1026,4 +1026,132 @@ fn a_confirmation_cannot_read_its_time_from_another_member() {
             .contains("definition.follow-up-evidence"),
         "{refused}"
     );
+}
+
+/// The given ending lets a person close its work.
+pub(super) fn closed_by_a_person(end: &str) -> Value {
+    let mut choices = grant_journey();
+    let endings = choices["endings"].as_array_mut().unwrap();
+    let ending = endings.iter_mut().find(|e| e["id"] == end).unwrap();
+    ending["followUp"]["resolution"] = json!("recorded-reference");
+    choices
+}
+
+/// A person closes the work of the ending for a request without an answer.
+pub(super) fn closed_without_an_answer() -> Value {
+    let mut choices = grant_journey();
+    let late = &mut choices["endings"][5];
+    assert_eq!(late["exit"], "pending-at-limit");
+    late["followUp"] = json!({
+        "office": "intake", "work": "Ask the office.", "resolution": "recorded-reference"
+    });
+    choices
+}
+
+const HIDDEN: &str = "procedure.ending.refused-change-hidden";
+const OPEN_REQUEST: &str = "procedure.ending.open-request-hidden";
+
+#[test]
+fn an_ending_can_let_a_person_close_its_work_in_a_procedure_that_changes_records() {
+    let temp = grant_installation();
+    let root = temp.path();
+    let choices = closed_by_a_person("end-1");
+    let report = plan(root, &choices, true);
+    assert_eq!(report["choices"], choices);
+    for code in [HIDDEN, OPEN_REQUEST] {
+        assert!(
+            !report["diagnostics"].to_string().contains(code),
+            "{report}"
+        );
+    }
+    save(root, &report);
+    // The saved draft gives the same choices back.
+    assert_eq!(run(root, "author", &["--draft"], true)["choices"], choices);
+
+    let files = promote(root, &grant_examples(), true)["files"].clone();
+    let project = standalone(&files);
+    let definition = Definition::load(project.path()).unwrap();
+    let work = serde_json::to_value(&definition.workflow.follow_up).unwrap();
+    assert_eq!(work["end-1"]["resolution"], "recorded-reference");
+    assert_eq!(work["end-1"]["closedByPerson"], true);
+    // Every other ending keeps its rule and its bytes.
+    for (end, work) in work.as_object().unwrap() {
+        if end != "end-1" {
+            assert!(work.get("resolution").is_none(), "{end}: {work}");
+            assert!(work.get("closedByPerson").is_none(), "{end}: {work}");
+        }
+    }
+
+    let text = Command::new(env!("CARGO_BIN_EXE_coordinatorctl"))
+        .args(["author", root.to_str().unwrap(), "--draft"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8(text.stdout).unwrap();
+    let line = "    A person closes this work with a reference. No service confirms it.\n";
+    assert_eq!(text.matches(line).count(), 1, "{text}");
+}
+
+#[test]
+fn work_that_a_person_closes_after_a_refused_change_is_pointed_out() {
+    let temp = grant_installation();
+    let report = plan(temp.path(), &closed_by_a_person("end-7"), true);
+    let found = report["diagnostics"].as_array().unwrap();
+    let hidden: Vec<_> = found.iter().filter(|f| f["code"] == HIDDEN).collect();
+    assert_eq!(hidden.len(), 1, "{report}");
+    assert_eq!(hidden[0]["severity"], "warning");
+    assert_eq!(hidden[0]["path"], "/endings/6/followUp/resolution");
+    let message = hidden[0]["message"].as_str().unwrap();
+    assert!(
+        message.contains("\"Request disclosure grant\" was refused or failed"),
+        "{message}"
+    );
+}
+
+/// The office may still answer a request whose time is over. The version says
+/// so once, about the choices.
+#[test]
+fn work_that_a_person_closes_without_an_answer_is_pointed_out() {
+    let temp = grant_installation();
+    let root = temp.path();
+    let choices = closed_without_an_answer();
+    let named = |report: &Value| {
+        let found = report["diagnostics"].as_array().unwrap().iter();
+        found
+            .filter(|f| {
+                let code = f["code"].as_str().unwrap();
+                code.ends_with("-hidden")
+            })
+            .map(|f| (f["code"].clone(), f["path"].clone()))
+            .collect::<Vec<_>>()
+    };
+    let expected = [(json!(OPEN_REQUEST), json!("/endings/5/followUp/resolution"))];
+    let report = plan(root, &choices, true);
+    assert_eq!(named(&report), expected, "{report}");
+    save(root, &report);
+    assert_eq!(named(&promote(root, &grant_examples(), false)), expected);
+    // Without `--deny-warnings` the finished workflow is checked too.
+    let saved = run(root, "author", &["--promote"], true);
+    assert_eq!(named(&saved), expected, "{saved}");
+}
+
+#[test]
+fn only_an_ending_without_its_own_check_can_choose_a_person() {
+    let temp = grant_installation();
+    let root = temp.path();
+    let mut deadline = grant_journey();
+    deadline["deadlineFollowUp"]["resolution"] = json!("recorded-reference");
+    let refused = plan(root, &deadline, false);
+    assert_diagnostic(
+        &refused,
+        "coordinator.procedure.draft",
+        Some("/deadlineFollowUp/resolution"),
+    );
+
+    // A service confirms this work, so a person cannot close it as well.
+    let mut both = closed_by_a_person("end-1");
+    both["endings"][0]["followUp"]["confirmation"] =
+        json!({"receipt":"work-4","state":"revoked","at":"revokedAt"});
+    save(root, &plan(root, &both, true));
+    let refused = promote(root, &grant_examples(), false);
+    assert_diagnostic(&refused, "coordinator.definition.follow-up-evidence", None);
 }

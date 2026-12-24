@@ -34,7 +34,7 @@ pub(super) fn laboratory() -> tempfile::TempDir {
 }
 
 /// Install a variation of the laboratory service under its own verified pins.
-fn vary(root: &Path, edit: impl FnOnce(&mut Value)) {
+pub(super) fn vary(root: &Path, edit: impl FnOnce(&mut Value)) {
     let dir = root.join("packs/laboratory");
     let mut service = read_yaml(&dir.join("service.yaml"));
     edit(&mut service);

@@ -275,7 +275,7 @@ An expired, failed or cancelled run hands its work to the `deadlineFollowUp` off
 service can confirm that work, so a person closes it, also when the workflow can change
 records. For the administrative work of a finish, a work list can declare
 `resolution: recorded-reference`. The checker refuses that on a workflow that can change
-records. After the responsible office settles the work and any uncertain effects are
+records. One ending can still choose it with `resolution` on its own `followUp`. After the responsible office settles the work and any uncertain effects are
 reconciled, a recovery operator can record the office's tracker reference with
 `POST /v1/runs/{runId}/resolve-follow-up`, `reasonCode: settled-out-of-band` and
 `operatorReference`. Use an opaque reference without personal data. This records the

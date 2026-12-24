@@ -550,6 +550,7 @@ An operator's reference cannot establish an authoritative decision.
 By default the open handover of a finished run can prevent erasure indefinitely, even if another service has closed the case.
 
 A recovery operator can close the work of an expired, failed or cancelled run with a reference, also in a workflow that can change records.
+An ending can allow the same for its own work with `resolution: recorded-reference`. The author of the procedure makes that choice for each ending, and it is part of the reviewed version. An office-wide setting is still refused in a workflow that can change records.
 Coordinator cannot check that statement. It refuses while a call or reminder of the run is uncertain, keeps the outcome, and records the operator, the reason and the reference in the audit journal.
 Inspection and lists show `person` instead of `service`, so the statement never reads as a confirmation.
 Closing the work also allows the run's erasure. Give `recoveryProfiles` only to people who may make that decision.

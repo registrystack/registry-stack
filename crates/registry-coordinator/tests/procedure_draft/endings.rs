@@ -106,7 +106,7 @@ fn every_ending_is_terminal_and_open_work_requires_a_prepared_office() {
         ),
         (
             "followUp",
-            json!({"office":"transport","work":"Review.","resolution":"recorded-reference"}),
+            json!({"office":"transport","work":"Review.","resolution":"anybody"}),
         ),
     ] {
         let mut edit = assigned();

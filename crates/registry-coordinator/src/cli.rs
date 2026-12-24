@@ -2717,6 +2717,12 @@ fn render_human(cli: &Cli, value: &Value) -> String {
                         },
                     };
                     out.push_str(&format!("  {} ({id}): {meaning}\n", text(&end["label"])));
+                    if let Some(told) = value["applicantToldBy"].get(&id) {
+                        out.push_str(&format!("    {} tells the applicant.\n", listed(told)));
+                    }
+                    if end["followUp"]["resolution"] == "recorded-reference" {
+                        out.push_str("    A person closes this work with a reference. No service confirms it.\n");
+                    }
                 }
                 out.push_str("Use --format json for the proposed files and missing inputs. ");
                 out.push_str(&author_output::changed(value));

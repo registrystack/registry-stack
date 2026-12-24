@@ -1394,6 +1394,10 @@
           "$ref": "#/$defs/LocalId",
           "description": "Local identifier of a prepared operator work list."
         },
+        "resolution": {
+          "$ref": "#/$defs/WorkResolution",
+          "description": "What closes the work of this ending, in place of the rule of its office."
+        },
         "work": {
           "$ref": "#/$defs/DisplayText",
           "description": "Outstanding work for that office."

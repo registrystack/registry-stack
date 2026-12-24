@@ -348,7 +348,8 @@ Declare each office under `workflow.workLists` with a `label`.
 `resolution` decides what closes the work that a finish hands over.
 The default `source-confirmation-required` keeps it open until its source confirms it.
 Only use `recorded-reference` for administrative work the office can confirm with a ticket.
-Coordinator rejects it on a finish when the workflow can change records.
+Coordinator rejects this setting of an office on a finish when the workflow can change records.
+To let a person close the work of one ending in such a workflow, set [`resolution` on that `followUp`](#let-a-person-close-the-work-of-one-ending).
 Use its key as `office` and describe the outstanding task in `work`.
 Set `workflow.deadlineFollowUp` to the office for the run limit. A decision cutoff requires it.
 The same office owns a run that stops before the limit, for example when an agency cannot be reached or a reply is lost.
@@ -370,6 +371,45 @@ review-timed-out:
     office: permits
     work: Check whether the officer task is still open.
 ```
+
+#### Let a person close the work of one ending
+
+Some work after an ending has no service that could confirm it, such as sending a letter.
+Set `resolution` on the `followUp` of that ending, in the finish binding or in `choices.json`:
+
+```yaml
+approved:
+  type: finish
+  outcome: approved
+  followUp:
+    office: permits
+    work: Send the applicant the letter.
+    resolution: recorded-reference
+```
+
+The choice of an ending wins over the `resolution` of its office.
+A recovery operator then [closes the work with a reference](../../operate/coordinator/#check-an-offices-work-list), also when the workflow can change records.
+No service confirms it, and Coordinator refuses while a call or reminder of the run is uncertain.
+You can't combine it with `confirmation` or `lateDecision`, or set it on `deadlineFollowUp`. A person may always close the work of a run that stopped.
+
+The `author` report prints `A person closes this work with a reference. No service confirms it.` for such an ending.
+Closing the work can hide what is not settled. Two warnings name the step, and the usual repair is an ending of its own without `resolution`:
+
+- `procedure.ending.refused-change-hidden`: a change was refused or failed on a way there.
+- `procedure.ending.open-request-hidden`: a request got no answer in time on a way there, and it can still be open.
+
+`coordinatorctl check` says the same about every workflow, also one that you wrote yourself, with `coordinator.follow-up.unsettled-work-hidden`. It follows a call that writes and was refused or failed, and a wait for a payment, a review or a Proposal that ended without an answer. A later answer to the same request and an accepted withdrawal settle it.
+
+Do not use `resolution` for an ending that a payment without a final answer can reach. A reference does not say whether money moved.
+
+A package with this choice needs Coordinator v0.62.0 or later. An older version refuses it.
+
+{/* Evidence: crates/registry-coordinator/src/definition.rs FollowUp, workflow_findings;
+    crates/registry-coordinator/src/definition.rs person_close_warnings, ends_unanswered;
+    crates/registry-coordinator/src/authoring/planner/draft/cautions.rs closed_by_person;
+    crates/registry-coordinator/tests/follow_up_confirmation_authoring.rs check_names_what_a_person_would_hide_by_closing_the_work;
+    crates/registry-coordinator/tests/procedure_draft/service_function.rs an_ending_can_let_a_person_close_its_work_in_a_procedure_that_changes_records;
+    crates/registry-coordinator/tests/follow_up_confirmation_postgres.rs a_person_closes_the_work_of_an_ending_that_allows_it_after_a_change. */}
 
 To remind the office while the review continues, attach a second timer with `cancelActivity="false"` to the review subprocess.
 Use a positive duration shorter than the interrupting timer, or than the shortest its [calendar limit](#calendar-limits) can be, and set `cutoff: completedAt` on the wait.
@@ -673,15 +713,32 @@ The time limit of the whole procedure (`limitSeconds`) is no ending, so you can'
 | Code | Meaning | Usual repair |
 | --- | --- | --- |
 | `procedure.ending.meaning-differs` | A result fits another meaning, such as a cancelled request that ends as refused or granted | Give the result its own ending, or correct `meaning` |
-| `procedure.ending.applicant-not-told` | An ending is refused or closed without a decision, and has no `followUp` | Give an office the work of telling the applicant |
+| `procedure.ending.applicant-not-told` | An ending is refused or closed without a decision, no `followUp`, and a way there on which no activity tells the applicant | Give an office the work of telling the applicant, or declare the activity that does |
 | `procedure.ending.meaning-not-confirmed` | With `--promote`, an ending has no `meaning`, so the version doesn't state one | Set `meaning` |
 
 These are warnings, so you can still save and promote unless you pass `--deny-warnings`.
 The first one can also appear after you change which results lead to an ending with a `meaning`.
 Coordinator doesn't read the text of the remaining work, so any `followUp` counts as telling the applicant.
 
+A service function can tell the applicant itself, for example with a letter or a message.
+The implementer then declares `tellsApplicant: true` under `function` in `service.yaml`:
+
+```yaml
+function:
+  type: after-disposition
+  after: record-approval
+  refusals: [custody.grant-revoked]
+  tellsApplicant: true
+```
+
+The second warning goes away for an ending when each way there passes such an activity with its accepted result, `next`, after the last result that decided the ending.
+An activity before that decision could not tell anybody about it. A refused call told nobody, so its way still counts as silent.
+`applicantToldBy` in the report names the activities for each ending.
+The declaration doesn't prove that a message arrived, and it isn't part of the version.
+You can also leave the warning. A `followUp` that you add only to silence it creates work that somebody has to close.
+
 {/* Evidence: crates/registry-coordinator/src/definition.rs Meaning;
-    crates/registry-coordinator/src/authoring/planner/draft/cautions.rs ways, meanings, unconfirmed;
+    crates/registry-coordinator/src/authoring/planner/draft/cautions.rs ways, told_by, meanings, unconfirmed;
     crates/registry-coordinator/tests/ending_meaning.rs;
     crates/registry-coordinator/tests/procedure_draft/ending_meanings.rs. */}
 

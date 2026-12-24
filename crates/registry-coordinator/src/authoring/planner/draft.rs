@@ -28,7 +28,7 @@ use super::{
 use crate::{
     definition::{
         CalendarAmount, Confirmation, Meaning, RunAnchorType, RunLimit, TimeLimit, WaitAnchorType,
-        WaitLimit,
+        WaitLimit, WorkResolution,
     },
     CoordinatorError, Result,
 };
@@ -165,9 +165,16 @@ struct Duty {
     /// Close the work only on the answer of the service that issued a receipt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     confirmation: Option<Confirmation>,
+    /// What closes the work of an ending. Without it, the office decides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    resolution: Option<WorkResolution>,
 }
 
 impl Duty {
+    fn closed_by_person(&self) -> bool {
+        self.resolution == Some(WorkResolution::RecordedReference)
+    }
+
     // The service answers for one accepted receipt. Every route into the ending
     // must have passed the call that returned it, or the work could never close.
     fn check_receipt(
@@ -1142,6 +1149,13 @@ fn calculate(
                 "/deadlineFollowUp/confirmation",
                 "The procedure can reach its limit before a service issues a receipt.",
                 "Set confirmation on an ending instead.",
+            ));
+        }
+        if duty.resolution.is_some() {
+            return Err(misplaced(
+                "/deadlineFollowUp/resolution",
+                "A person may always close the work of a case that stopped at its limit.",
+                "Remove resolution here. Set it on an ending instead.",
             ));
         }
         duty.declare(
@@ -2268,6 +2282,14 @@ pub(super) fn render(
                 json!({"capability":"procedure-rehearsal/v1","start":choices.start,"case":case})
             }
         };
+        let said = diagnostics.diagnostics().to_vec();
+        diagnostics = registry_platform_yaml::Report::new(
+            diagnostics
+                .into_diagnostics()
+                .into_iter()
+                .filter(|finding| !cautions::said_about_choices(finding, &said, &choices))
+                .collect(),
+        );
         for warning in diagnostics.diagnostics_mut() {
             if warning.code == cautions::LONG_CASE {
                 if let Some(caution) = cautions::long_case(&choices) {
@@ -2537,6 +2559,10 @@ pub(super) fn render(
                 Suggestion::Nothing => {}
             }
         }
+    }
+    let told = cautions::told_by(&choices, offers);
+    if !told.is_empty() {
+        report["applicantToldBy"] = json!(told);
     }
     if !preview.reasons.is_empty() {
         report["unavailableReasons"] = json!(preview.reasons);
