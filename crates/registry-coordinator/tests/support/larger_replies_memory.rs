@@ -18,6 +18,8 @@ const LANES: usize = 5;
 /// Reads with `keep` in one workflow, at most.
 const READS: usize = 8;
 const MEGABYTE: usize = 1_048_576;
+/// The name and the value of a field that nobody declared.
+const CANARY: &str = "undeclared-canary";
 /// What the memory may rise above that of the idle service.
 const ALLOWED: usize = 250 * MEGABYTE;
 
@@ -76,7 +78,10 @@ fn write_project(root: &Path) {
 fn body() -> String {
     let texts = vec!["x".repeat(16_000); 7];
     let tiny = format!("[{}]", vec![r#"{"":0}"#; 80_000].join(","));
-    let mut body = format!(r#"{{"texts":{},"tiny":{tiny},"filler":""#, json!(texts));
+    let mut body = format!(
+        r#"{{"texts":{},"tiny":{tiny},"{CANARY}":"{CANARY}"#,
+        json!(texts)
+    );
     body.push_str(&"y".repeat(MEGABYTE - body.len() - 2));
     body.push_str("\"}");
     assert_eq!(body.len(), MEGABYTE);
@@ -228,6 +233,14 @@ async fn five_large_replies_at_once_stay_within_the_memory_of_the_service() {
     );
     assert!(slowest < Duration::from_secs(1), "{slowest:?}");
     stop_service(&mut child).await;
+    while let Some(line) = lines.recv().await {
+        seen.push(line);
+    }
+    let audit = fs::read_to_string(f.root_path.join("audit.jsonl")).unwrap();
+    for (name, text) in [("log", seen.join("\n")), ("audit file", audit)] {
+        assert!(!text.is_empty(), "the {name} is empty");
+        assert!(!text.contains(CANARY), "the {name} has an undeclared field");
+    }
     provider.abort();
     f.stop().await;
 }

@@ -270,7 +270,11 @@ async fn a_command_reads_only_the_declared_part_of_its_reply() {
     let status = h.status(run).await;
     assert_eq!(status.state, "finished", "{:?}", status.failure_code);
     assert_eq!(status.output, Some(json!({"billId": "bill-001"})));
-    assert!(!h.everything().await.contains(CANARY));
+    // The state is sealed, so again the size shows that the rows are nowhere.
+    assert!(h.sealed_outputs(run).await.len() < 4_096);
+    let everything = h.everything().await;
+    assert!(everything.len() < 250_000, "{} bytes", everything.len());
+    assert!(!everything.contains(CANARY));
 }
 
 /// Nobody knows then whether the command had its effect.
