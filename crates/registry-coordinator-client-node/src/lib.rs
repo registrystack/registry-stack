@@ -143,6 +143,27 @@ impl CoordinatorClient {
     }
 
     #[napi(
+        ts_args_type = "token: string, runId: import('./client').RunId, limit: number, cursor?: string | null",
+        ts_return_type = "Promise<import('./client').CoordinatorOutcome<import('./client').RunHistory>>"
+    )]
+    pub async fn history(
+        &self,
+        token: String,
+        run_id: String,
+        limit: f64,
+        cursor: Option<String>,
+    ) -> Result<CoordinatorOutcome> {
+        let token = bearer(token)?;
+        let run_id = run_id_value(run_id)?;
+        let limit = request_u32(limit)?;
+        outcome(
+            self.inner
+                .history(&token, run_id, limit, cursor.as_deref())
+                .await,
+        )
+    }
+
+    #[napi(
         ts_args_type = "token: string, runId: import('./client').RunId, reason: import('./client').OperatorReason",
         ts_return_type = "Promise<import('./client').CoordinatorOutcome<import('./client').RunInspection>>"
     )]

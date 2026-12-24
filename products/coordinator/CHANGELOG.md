@@ -185,6 +185,11 @@
   opens its own runs with the filters of the list. A run that ended with
   `withdrawal-unconfirmed` counts as current until its office closes the work,
   or without an office until retention erases the run.
+- `coordinatorctl history`, `GET /v1/runs/{runId}/history` and `history()` in
+  the clients read what happened to a run: its calls, waits, corrections, stops
+  and what operators did, oldest first. An entry holds no input, answer or
+  person. Operators only, for their own workflows. Retention erases the history
+  with the case.
 
 ## 0.61.0
 

@@ -19,9 +19,9 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use crate::{
     BearerToken, CoordinatorClientConfig, CoordinatorClientError as Error,
     CoordinatorProtocolFailure as Failure, CoordinatorReason, CoordinatorReasonCode, ExpectedRetry,
-    OperatorReference, ReminderState, RetryScheduled, RunCountQuery, RunCounts, RunInspection,
-    RunList, RunListOrder, RunListQuery, RunStatus, StartRunRequest, Uuid, WorkResolution,
-    WorkflowContract,
+    OperatorReference, ReminderState, RetryScheduled, RunCountQuery, RunCounts, RunHistory,
+    RunInspection, RunList, RunListOrder, RunListQuery, RunStatus, StartRunRequest, Uuid,
+    WorkResolution, WorkflowContract,
 };
 
 const MAXIMUM_REQUEST_BYTES: usize = 65_536;
@@ -409,6 +409,46 @@ impl CoordinatorClient {
             )
             .await?;
         if value.run.run_id != run {
+            return Err(protocol(200, Failure::Body));
+        }
+        Ok(CoordinatorComplete { value })
+    }
+
+    /// One page of what happened to a run, oldest entry first. Requires
+    /// workflow inspection access. `limit` is 1 to 100. Pass `next_cursor` back
+    /// unchanged for the same run. The history never permits an action.
+    pub async fn history(
+        &self,
+        token: &BearerToken,
+        run: Uuid,
+        limit: u32,
+        cursor: Option<&str>,
+    ) -> Result<CoordinatorComplete<RunHistory>, Error> {
+        if !(1..=MAXIMUM_LIST_LIMIT).contains(&limit)
+            || cursor.is_some_and(|cursor| !valid_cursor(cursor))
+        {
+            return Err(Error::invalid_request("the run history query is invalid"));
+        }
+        let mut parameters = vec![("limit", limit.to_string())];
+        if let Some(cursor) = cursor {
+            parameters.push(("cursor", cursor.to_owned()));
+        }
+        let request = self
+            .prepare(
+                token,
+                Method::GET,
+                &format!("v1/runs/{run}/history"),
+                None,
+                None,
+            )?
+            .query(&parameters);
+        let value: RunHistory = self.answer(self.send(request).await?).await?;
+        if value.run_id != run
+            || value.entries.len() > limit as usize
+            || value.next_cursor.as_deref().is_some_and(|next| {
+                !valid_cursor(next) || value.entries.len() != limit as usize || cursor == Some(next)
+            })
+        {
             return Err(protocol(200, Failure::Body));
         }
         Ok(CoordinatorComplete { value })

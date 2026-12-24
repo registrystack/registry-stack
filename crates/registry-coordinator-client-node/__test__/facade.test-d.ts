@@ -9,6 +9,7 @@ import {
   type RetryScheduled,
   type RunInspection,
   type RunCounts,
+  type RunHistory,
   type RunList,
   type RunStatus,
   type RetryBlockReason,
@@ -76,6 +77,11 @@ const counted: Promise<CoordinatorOutcome<RunCounts>> = client.counts('token', {
 // @ts-expect-error counts take no step
 client.counts('token', { step: 'await-review' })
 void [late, counted]
+const past: Promise<CoordinatorOutcome<RunHistory>> = client.history(
+  'token', '00000000-0000-4000-8000-000000000001', 20, null,
+)
+// @ts-expect-error a page has a size
+client.history('token', '00000000-0000-4000-8000-000000000001')
 declare const inspection: RunInspection
 const handover: FollowUpStatus | undefined = inspection.followUp
 const resolution: WorkResolution | undefined = handover?.resolution

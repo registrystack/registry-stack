@@ -465,6 +465,18 @@ impl Store {
         )
         .await
         .map_err(unavailable)?;
+        self.note_action(
+            &tx,
+            run,
+            end,
+            "accept-late-decision",
+            Some(&caller.actor),
+            Some(reason),
+        )
+        .await
+        .map_err(unavailable)?;
+        self.note_start(&tx, child, entry, history::cause::LATE_DECISION)
+            .await?;
         tx.commit().await.map_err(unavailable)?;
         Ok(child)
     }
@@ -531,6 +543,7 @@ impl Store {
             }
             let evidence=json!({"actorRef":self.reference("actor-v1",&self.owner(&caller.actor)?),
                 "outcomeReference":outcome.as_str(),"noticeReference":notice.as_str(),"continuation":child,"registerConfirmed":confirmed});
+            self.note_action(&tx,run,end,"resolve-late-decision",Some(&caller.actor),Some(reason)).await.map_err(unavailable)?;
             self.close_handover(&tx,run,end,ResolvedBy::Person,&evidence).await.map_err(unavailable)?;
             tx.commit().await.map_err(unavailable)?;
             drop(client);

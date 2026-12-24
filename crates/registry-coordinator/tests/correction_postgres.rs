@@ -2,6 +2,8 @@
 //! Real PostgreSQL checkpoints and maintained HTTP clients. Only the remote
 //! products are replaced, with replies from the example's offline fixture.
 #![cfg(feature = "postgres-test")]
+#[path = "support/story.rs"]
+mod story;
 mod support;
 
 use axum::http::{Request as HttpRequest, StatusCode};
@@ -1133,6 +1135,90 @@ async fn correction_timeout_survives_a_failed_final_read_and_worker_restart() {
     assert_eq!(status.follow_up.unwrap().office, "permits");
     assert!(status.waits.is_empty());
     h.products.verify().await;
+}
+
+/// A corrected case with a lost reply, an operator who helps, a restart and a
+/// second correction that never comes.
+#[tokio::test]
+async fn the_history_tells_a_corrected_case_that_ran_out_of_time() {
+    let mut h = Journey::start().await;
+    h.first_correction().await;
+    // A read that finds nothing new is not an entry, and neither is a second
+    // request for the same early read.
+    h.read(0).await;
+    h.advance("read-application").await;
+    for _ in 0..2 {
+        h.store
+            .check_now_owned(h.run, "read-application", &office())
+            .await
+            .unwrap();
+    }
+    h.sql("UPDATE {schema}.completion_waits SET not_before=clock_timestamp(); UPDATE {schema}.jobs SET next_attempt_at=clock_timestamp() WHERE state='pending'").await;
+    h.read(1).await;
+    h.advance("request-review").await;
+    h.submit(1, true).await;
+    let lost = h.store.status(h.run).await.unwrap().failure_code.unwrap();
+    h.restart().await;
+    h.store.retry_same(h.run, &h.binding).await.unwrap();
+    let (second, _, _) = h.submit(1, false).await;
+    h.reply(&second, &second).await;
+    h.advance("decide").await;
+    h.advance("read-application").await;
+    h.sql("UPDATE {schema}.completion_waits SET timeout_at=clock_timestamp()-interval '1 minute',started_at=clock_timestamp()-interval '14 days 1 minute',not_before=clock_timestamp();
+           UPDATE {schema}.jobs SET next_attempt_at=clock_timestamp() WHERE state='pending'").await;
+    h.restart().await;
+    h.read(1).await;
+    h.advance("correction-overdue").await;
+    h.advance("correction-overdue").await;
+
+    let told = story::assert_tells_the_state(&h.store, h.run).await;
+    let uncertain = format!("call-uncertain request-review ({lost})");
+    let stopped = format!("stopped request-review > attention ({lost})");
+    assert_eq!(
+        told,
+        [
+            "started read-application (request)",
+            "call-accepted read-application > request-review",
+            "call-sent request-review",
+            "call-accepted request-review > await-review",
+            "wait-started await-review",
+            "wait-ended await-review (answer)",
+            "route-chosen decide > read-application",
+            "correction-asked read-application",
+            "wait-started read-application",
+            "operator-action read-application > check-now",
+            "correction-received read-application > request-review",
+            "wait-ended read-application (answer)",
+            "call-sent request-review",
+            &uncertain,
+            &stopped,
+            "operator-action request-review > retry-same",
+            "call-sent request-review",
+            "call-accepted request-review > await-review",
+            "wait-started await-review",
+            "wait-ended await-review (answer)",
+            "route-chosen decide > read-application",
+            "correction-asked read-application",
+            "wait-started read-application",
+            "wait-ended read-application (time-limit)",
+            "work-opened correction-overdue",
+            "ended correction-overdue > finished (correction-overdue)",
+        ]
+    );
+    let entries = story::entries(&h.store, h.run).await;
+    let visits = |kind: &str, step: &str| -> Vec<_> {
+        entries
+            .iter()
+            .filter(|entry| entry.kind == kind && entry.step == step)
+            .map(|entry| entry.visit)
+            .collect()
+    };
+    assert_eq!(
+        visits("call-sent", "request-review"),
+        [Some(1), Some(2), Some(2)],
+        "the resent call is the same one"
+    );
+    assert_eq!(visits("wait-ended", "read-application"), [Some(1), Some(2)]);
 }
 
 /// An operator's cancel, which names no withdrawal route in this example.

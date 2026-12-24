@@ -1574,6 +1574,40 @@ async fn counts_forward_their_workflow_and_times() {
 }
 
 #[tokio::test]
+async fn history_forwards_its_run_limit_and_cursor() {
+    let server = MockServer::start().await;
+    let root = tempfile::tempdir().unwrap();
+    Mock::given(method("GET"))
+        .and(path(format!("/v1/runs/{RUN}/history")))
+        .and(header("authorization", format!("Bearer {TOKEN}")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"entries":[]})))
+        .expect(2)
+        .mount(&server)
+        .await;
+    for (arguments, query) in [
+        (vec!["--run", RUN], "limit=20"),
+        (
+            vec!["--run", RUN, "--limit", "5", "--cursor", "opaque-next"],
+            "limit=5&cursor=opaque-next",
+        ),
+    ] {
+        let output = remote_json(&server, root.path(), "history", &arguments).await;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.last().unwrap().url.query(), Some(query));
+    }
+    for arguments in [vec!["--run", RUN, "--limit", "101"], vec!["--limit", "5"]] {
+        let output = remote_json(&server, root.path(), "history", &arguments).await;
+        assert_eq!(output.status.code(), Some(2));
+    }
+    server.verify().await;
+}
+
+#[tokio::test]
 async fn list_forwards_the_office_filter_beside_the_others_and_refuses_an_invalid_name() {
     let server = MockServer::start().await;
     let root = tempfile::tempdir().unwrap();

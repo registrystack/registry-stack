@@ -436,6 +436,20 @@ enum Command {
         #[command(flatten)]
         service: Service,
     },
+    /// Read what happened to a run, oldest entry first. Requires workflow inspection access.
+    History {
+        #[arg(long)]
+        /// Durable run UUID returned by admission.
+        run: Uuid,
+        #[arg(long,default_value_t=20,value_parser=clap::value_parser!(u32).range(1..=100))]
+        /// Number of entries to return, from 1 through 100.
+        limit: u32,
+        #[arg(long, value_parser = bounded_list_cursor)]
+        /// Opaque continuation returned as nextCursor by the preceding page of this run.
+        cursor: Option<String>,
+        #[command(flatten)]
+        service: Service,
+    },
     /// Retry only the original stored command identity under its recovery contract.
     RetrySame {
         #[arg(long)]
@@ -674,6 +688,7 @@ impl Command {
             Self::Status { .. } => "status",
             Self::List { .. } => "list",
             Self::Inspect { .. } => "inspect",
+            Self::History { .. } => "history",
             Self::RetrySame { .. } => "retry-same",
             Self::Cancel { .. } => "cancel",
             Self::Reconcile { .. } => "reconcile",
@@ -1798,6 +1813,19 @@ async fn execute(
                 peer,
             )
             .await
+        }
+        Command::History {
+            run,
+            limit,
+            cursor,
+            service,
+        } => {
+            let mut path = format!("/v1/runs/{run}/history?limit={limit}");
+            if let Some(cursor) = cursor {
+                path.push_str("&cursor=");
+                path.push_str(cursor);
+            }
+            remote(service, reqwest::Method::GET, &path, None, None, peer).await
         }
         Command::RetrySame {
             run,

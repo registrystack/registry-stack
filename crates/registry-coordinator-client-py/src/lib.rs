@@ -431,6 +431,27 @@ impl CoordinatorClient {
         )
     }
 
+    #[pyo3(signature = (token, run_id, limit, cursor=None))]
+    fn history<'py>(
+        &self,
+        py: Python<'py>,
+        token: &str,
+        run_id: &str,
+        limit: &Bound<'_, PyAny>,
+        cursor: Option<&str>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let token = bearer(py, token)?;
+        let run = parse_run_id(py, run_id)?;
+        let limit = list_limit(py, limit)?;
+        complete(
+            py,
+            py.detach(|| {
+                self.runtime
+                    .block_on(self.inner.history(&token, run, limit, cursor))
+            }),
+        )
+    }
+
     fn reconcile<'py>(
         &self,
         py: Python<'py>,

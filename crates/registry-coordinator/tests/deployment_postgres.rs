@@ -137,6 +137,7 @@ async fn assert_run_flow_refused(
     for (method, suffix) in [
         (reqwest::Method::GET, ""),
         (reqwest::Method::GET, "/inspect"),
+        (reqwest::Method::GET, "/history"),
         (reqwest::Method::POST, "/retry-same"),
         (reqwest::Method::POST, "/cancel"),
         (reqwest::Method::POST, "/reconcile"),
@@ -193,6 +194,7 @@ async fn assert_authenticated_run_validation(
     let routes = [
         ("GET", ""),
         ("GET", "/inspect"),
+        ("GET", "/history"),
         ("POST", "/retry-same"),
         ("POST", "/cancel"),
         ("POST", "/reconcile"),
@@ -1953,6 +1955,7 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
     assert_status_audit(&http, &denied_origin, &a, id, &audit_path, 404, "unknown").await;
     for (method, suffix) in [
         (reqwest::Method::GET, "/inspect"),
+        (reqwest::Method::GET, "/history"),
         (reqwest::Method::POST, "/retry-same"),
         (reqwest::Method::POST, "/cancel"),
         (reqwest::Method::POST, "/reconcile"),
@@ -2587,6 +2590,32 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
         .unwrap();
     assert_eq!(inspect.status(), 200);
     assert!(!inspect.text().await.unwrap().contains("recordId"));
+    let history = |query: &str| {
+        let request = http
+            .get(format!("{origin}/v1/runs/{id}/history{query}"))
+            .bearer_auth(&op);
+        async move { request.send().await.unwrap() }
+    };
+    let told = history("?limit=1").await;
+    assert_eq!(told.status(), 200);
+    assert_eq!(told.headers()["cache-control"], "no-store");
+    let told = told.json::<Value>().await.unwrap();
+    assert_eq!(told["runId"], *id);
+    assert_eq!(told["workflowRevision"], body["workflowRevision"]);
+    assert_eq!(told["complete"], true);
+    assert_eq!(told["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(told["entries"][0]["kind"], "started");
+    assert!(!told.to_string().contains("recordId"));
+    for (query, code) in [
+        ("?limit=0", "request.limit-out-of-range"),
+        ("?limit=many", "request.invalid"),
+        ("?cursor=another", "request.invalid"),
+        ("?step=wait", "request.invalid"),
+    ] {
+        let refused = history(query).await;
+        assert_eq!(refused.status(), 400, "{query}");
+        assert_eq!(refused.json::<Value>().await.unwrap()["code"], code);
+    }
     let duplicate = http
         .post(format!("{origin}/v1/runs"))
         .bearer_auth(&a)
@@ -4715,6 +4744,7 @@ async fn clients_sharing_a_subject_keep_distinct_run_ownership_and_admission_key
     assert_status_audit(&http, &origin, &second, &first_run, &audit, 404, "unknown").await;
     for (method, suffix) in [
         (reqwest::Method::GET, "/inspect"),
+        (reqwest::Method::GET, "/history"),
         (reqwest::Method::POST, "/retry-same"),
         (reqwest::Method::POST, "/cancel"),
         (reqwest::Method::POST, "/reconcile"),
@@ -8203,6 +8233,7 @@ async fn access_profile_roles_and_workflow_grants_enforce_every_route_boundary()
     // recovery, doctor, and deployment actions.
     for (method, path, body) in [
         ("GET", format!("/v1/runs/{delayed_run}/inspect"), None),
+        ("GET", format!("/v1/runs/{delayed_run}/history"), None),
         (
             "POST",
             format!("/v1/runs/{delayed_run}/check"),
@@ -8273,6 +8304,7 @@ async fn access_profile_roles_and_workflow_grants_enforce_every_route_boundary()
         for (method, path, body) in [
             ("GET", format!("/v1/runs/{hidden_run}"), None),
             ("GET", format!("/v1/runs/{hidden_run}/inspect"), None),
+            ("GET", format!("/v1/runs/{hidden_run}/history"), None),
             (
                 "POST",
                 format!("/v1/runs/{hidden_run}/check"),

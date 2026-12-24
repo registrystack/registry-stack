@@ -888,6 +888,7 @@ impl Store {
             drop(client);
             let mut owned = self.clone();
             owned.replay_actor = Some(actor.clone());
+            owned.replay_reason = Some(reason.clone());
             owned.retry_same_if(run, binding, expected).await
         })
         .await
@@ -923,7 +924,8 @@ impl Store {
         tx.execute(&format!("UPDATE {}.runs SET cancel_requested=true,state='expired',failure_code=$2,failure_path=NULL,completed_at=clock_timestamp(),state_since=transaction_timestamp() WHERE run_id=$1",self.namespace),&[&run,&code]).await?;
         self.settle_unsent(tx, run).await?;
         self.deadline_handover(tx, run, step, snapshot).await?;
-        self.end_waits(tx, run, step, false).await
+        self.end_waits(tx, run, step, None).await?;
+        self.note_state(tx, run).await
     }
     /// Stop further progression. An in-flight effect remains uncertain until an
     /// authoritative receipt is observed. Cancellation never undoes a product effect.
@@ -1006,6 +1008,7 @@ impl Store {
             // run will not learn more. Its code then says that the request may
             // still be open, so the call no longer has to. A result that
             // Casework no longer keeps proves that the request has ended.
+            let asked=||self.note_action(&tx,run,&step,"cancel",Some(actor),Some(reason));
             if let Some(sealed)=snapshot.as_ref().filter(|_|overdue_hold && definition.as_deref().is_some_and(|definition|definition.workflow.withdraws(&step).is_some())) {
                 let code=if row.get::<_,Option<&str>>(12)==Some(RESULT_EXPIRED) {
                     tx.execute(&format!("UPDATE {}.jobs SET uncertain=false WHERE run_id=$1 AND step=$2",self.namespace),&[&run,&step]).await.map_err(unavailable)?;
@@ -1014,6 +1017,7 @@ impl Store {
                     tx.execute(&format!("UPDATE {}.jobs SET uncertain=false,failure_code=$3,failure_path=NULL,hold_detail=NULL WHERE run_id=$1 AND step=$2",self.namespace),&[&run,&step,&WITHDRAWAL_UNCONFIRMED]).await.map_err(unavailable)?;
                     WITHDRAWAL_UNCONFIRMED
                 };
+                asked().await.map_err(unavailable)?;
                 self.expire_held(&tx,run,&step,code,sealed).await.map_err(unavailable)?;
                 tx.commit().await.map_err(unavailable)?;
                 drop(client);
@@ -1027,6 +1031,7 @@ impl Store {
             }
             let authored=definition.as_ref().filter(|_|waiting);
             if let Some(definition)=authored.filter(|definition|matches!(definition.workflow.steps.get(&step),Some(Step::WaitFor{on_cancel:Some(_),..}))) {
+                asked().await.map_err(unavailable)?;
                 if state=="leased" {
                     tx.execute(&format!("UPDATE {}.runs SET authored_cancel_requested=true,authored_cancel_pending_step=$2 WHERE run_id=$1 AND step=$2",self.namespace),&[&run,&step]).await.map_err(unavailable)?;
                 } else {
@@ -1047,6 +1052,7 @@ impl Store {
                     .and_then(|definition| Self::adjacent_cancellable_wait(definition, &step))
                     .is_some()
             {
+                asked().await.map_err(unavailable)?;
                 tx.execute(
                     &format!(
                         "UPDATE {}.runs
@@ -1073,6 +1079,7 @@ impl Store {
                     let Some(sealed)=snapshot.as_ref().filter(|_|overdue_hold) else {
                         return Err(refused("cancel-refused","a review may still be open and no onCancel route withdraws it"));
                     };
+                    asked().await.map_err(unavailable)?;
                     self.expire_held(&tx,run,&step,"deadline-reached",sealed).await.map_err(unavailable)?;
                     tx.commit().await.map_err(unavailable)?;
                     drop(client);
@@ -1093,7 +1100,13 @@ impl Store {
                 cancelled=Some(outcome);
                 outcome.as_str()
             };
-            // A cancel of a run that is in attention already is not another stop.
+            // Another cancel that changes nothing is not an entry of its own.
+            if !cancel_requested || run_state!=next {
+                asked().await.map_err(unavailable)?;
+            }
+            // The step is still running, or nobody knows how it ended. A cancel
+            // of a run that is in attention already is not another stop.
+            let stops=next=="attention" && run_state!="attention" && !row.get::<_,bool>(4);
             tx.execute(&format!("UPDATE {}.runs SET cancel_requested=true,state=$2,completed_at=CASE WHEN $2 IN ('cancelled','cancelled-after-effect') THEN transaction_timestamp() ELSE completed_at END,state_since=CASE WHEN $2='attention' AND (state='attention' OR restore_review_required) THEN state_since WHEN $2<>'cancel-requested' THEN transaction_timestamp() END WHERE run_id=$1",self.namespace),&[&run,&next]).await.map_err(unavailable)?;
             if cancelled.is_some() {
                 self.settle_unsent(&tx,run).await.map_err(unavailable)?;
@@ -1101,15 +1114,20 @@ impl Store {
             if let Some(sealed)=snapshot.as_ref().filter(|_|cancelled.is_some()) {
                 self.deadline_handover(&tx,run,&step,sealed).await.map_err(unavailable)?;
             }
-            self.end_waits(&tx,run,&step,false).await.map_err(unavailable)?;
+            self.end_waits(&tx,run,&step,None).await.map_err(unavailable)?;
+            if cancelled.is_some() {
+                self.note_state(&tx,run).await.map_err(unavailable)?;
+            } else if stops {
+                let entry=history::Entry{result:Some(next),cause:Some("cancel-requested"),..history::Entry::at(history::kind::STOPPED,&step)};
+                self.note(&tx,run,entry).await.map_err(unavailable)?;
+            }
             tx.commit().await.map_err(unavailable)?;
             drop(client);
             // A pending step is cancelled by Dispatch below, which counts it
             // and records its handover.
             if let Some(outcome)=cancelled { self.metrics.record_run_finished(outcome); }
-            // The step is still running, or nobody knows how it ended. A run
-            // that was in attention before has its line already.
-            if next=="attention" && run_state!="attention" && !row.get::<_,bool>(4) {
+            // A run that was in attention before has its line already.
+            if stops {
                 self.stops.write(&StoppedRun{run,workflow:row.get(8),step:step.clone(),state:next,code:"cancel-requested".to_owned()});
             }
             if state=="pending" && !row.get::<_,bool>(4) { let _outcome=self.dispatcher()?.cancel(&JobKey::new(run,step).map_err(unavailable)?).await.map_err(unavailable)?; }
@@ -1208,17 +1226,23 @@ impl Store {
                     current.get::<_, Option<String>>(6).as_deref(),
                     &step,
                 );
+                self.note_receipt_check(&tx,run,&step,None,check.result,reason).await.map_err(unavailable)?;
                 let written=self.apply_success(&tx,run,&step,payload,&detail,cancel).await.map_err(unavailable)?;
                 let mapping_failed=written=="failed";
                 tx.execute(&format!("UPDATE {}.jobs SET state='delivered',attempt=GREATEST(attempt,1),uncertain=false,next_attempt_at=NULL,attempt_started_at=NULL,lease_expires_at=NULL,lease_token=NULL,delivered_at=transaction_timestamp(),dead_lettered_at=NULL,expired_at=NULL,failure_code=NULL,failure_path=NULL,hold_detail=NULL WHERE run_id=$1 AND step=$2",self.namespace),&[&run,&step]).await.map_err(unavailable)?;
                 if mapping_failed || Self::no_external_calls_after(&definition,next) {
-                    tx.execute(&format!("UPDATE {}.runs SET restore_review_required=false WHERE run_id=$1",self.namespace),&[&run]).await.map_err(unavailable)?;
+                    self.lift_restore_review(&tx,run).await.map_err(unavailable)?;
+                }
+                if written!="running" {
+                    self.note_state(&tx,run).await.map_err(unavailable)?;
                 }
                 let stopped=self.stopped_run(&tx,run,written).await.map_err(unavailable)?;
                 tx.commit().await.map_err(unavailable)?;
                 drop(client);
                 if let Some(outcome)=RunOutcome::from_state(written) { self.metrics.record_run_finished(outcome); }
                 if let Some(stopped)=&stopped { self.stops.write(stopped); }
+            } else {
+                self.keep_receipt_check(run,&step,None,check.result,reason).await?;
             }
             // Missing, expired or unavailable receipts never prove no effect.
             let mut inspection=self.inspect(run,binding).await?;
@@ -1583,6 +1607,11 @@ impl Store {
             .map_err(|_| refused("audit-unavailable", "durable audit is unavailable"))?;
         let held = async {
             tx.execute(&format!("UPDATE {}.runs SET state='attention',failure_code='{DEFINITION_REFUSED}',failure_path=NULL,state_since=transaction_timestamp() WHERE run_id=$1",self.namespace),&[&run]).await.map_err(unavailable)?;
+            let entry = history::Entry {
+                cause: Some(DEFINITION_REFUSED),
+                ..history::Entry::at(history::kind::HELD, &step)
+            };
+            self.note(&tx, run, entry).await.map_err(unavailable)?;
             tx.commit().await.map_err(unavailable)
         }
         .await;
@@ -1706,7 +1735,17 @@ impl Store {
             .await
             .map_err(unavailable)?;
             // The hold stops a run that goes on. One that had stopped keeps its time.
-            let held = tx.execute(&format!("UPDATE {0}.runs r SET restore_review_required=true,state_since=CASE WHEN EXISTS(SELECT 1 FROM {0}.jobs j WHERE j.run_id=r.run_id AND j.step=r.step AND {1} IN ({STOP_STATES})) THEN r.state_since ELSE transaction_timestamp() END WHERE NOT r.restore_review_required AND (r.state NOT IN ('finished','cancelled','cancelled-after-effect') OR EXISTS(SELECT 1 FROM {0}.jobs j WHERE j.run_id=r.run_id AND (j.uncertain OR j.state IN ('pending','leased','unknown'))))",self.namespace,Self::status_state()),&[]).await.map_err(unavailable)?;
+            let update = format!("UPDATE {0}.runs r SET restore_review_required=true,state_since=CASE WHEN EXISTS(SELECT 1 FROM {0}.jobs j WHERE j.run_id=r.run_id AND j.step=r.step AND {1} IN ({STOP_STATES})) THEN r.state_since ELSE transaction_timestamp() END WHERE NOT r.restore_review_required AND (r.state NOT IN ('finished','cancelled','cancelled-after-effect') OR EXISTS(SELECT 1 FROM {0}.jobs j WHERE j.run_id=r.run_id AND (j.uncertain OR j.state IN ('pending','leased','unknown'))))",self.namespace,Self::status_state());
+            let held = self
+                .note_changed(
+                    &tx,
+                    &update,
+                    &[],
+                    history::kind::HELD,
+                    history::cause::RESTORE_REVIEW,
+                )
+                .await
+                .map_err(unavailable)?;
             tx.commit().await.map_err(unavailable)?;
             StopLog::write_many("restore-review-required", held);
             Ok(())
@@ -1760,7 +1799,8 @@ impl Store {
             // In particular, a live worker may return a definite retryable
             // mutation later; its prepared Pending command must be held by a
             // subsequent recovery decision before execution can reopen.
-            tx.execute(&format!("UPDATE {0}.runs r SET restore_review_required=false WHERE restore_review_required AND NOT EXISTS(SELECT 1 FROM {0}.jobs j WHERE j.run_id=r.run_id AND (j.uncertain OR j.state IN ('leased','unknown')))",self.namespace),&[]).await.map_err(unavailable)?;
+            let update=format!("UPDATE {0}.runs r SET restore_review_required=false WHERE restore_review_required AND NOT EXISTS(SELECT 1 FROM {0}.jobs j WHERE j.run_id=r.run_id AND (j.uncertain OR j.state IN ('leased','unknown')))",self.namespace);
+            self.note_changed(&tx,&update,&[],history::kind::HOLD_LIFTED,history::cause::RESTORE_REVIEW).await.map_err(unavailable)?;
             tx.commit().await.map_err(unavailable)?;
             let mut failed=BTreeMap::<_,u64>::new();
             for (outcome,code) in held {
@@ -1814,6 +1854,27 @@ impl Store {
             && command.preparation().is_some_and(|bytes| !bytes.is_empty()))
     }
 
+    /// End the restore review of one run, if it has one.
+    async fn lift_restore_review(
+        &self,
+        tx: &Transaction<'_>,
+        run: Uuid,
+    ) -> std::result::Result<(), DispatchError> {
+        let update = format!(
+            "UPDATE {}.runs r SET restore_review_required=false WHERE r.run_id=$1 AND r.restore_review_required",
+            self.namespace
+        );
+        self.note_changed(
+            tx,
+            &update,
+            &[&run],
+            history::kind::HOLD_LIFTED,
+            history::cause::RESTORE_REVIEW,
+        )
+        .await?;
+        Ok(())
+    }
+
     async fn review_cancelled_evaluations(&self, tx: &Transaction<'_>) -> Result<()> {
         let mut after = Uuid::nil();
         loop {
@@ -1828,15 +1889,9 @@ impl Store {
                     .cancelled_evaluation_abandoned(tx, run, &step, false)
                     .await?
                 {
-                    tx.execute(
-                        &format!(
-                            "UPDATE {}.runs SET restore_review_required=false WHERE run_id=$1",
-                            self.namespace
-                        ),
-                        &[&run],
-                    )
-                    .await
-                    .map_err(unavailable)?;
+                    self.lift_restore_review(tx, run)
+                        .await
+                        .map_err(unavailable)?;
                 }
                 after = run;
             }
@@ -1987,9 +2042,10 @@ impl Store {
                         .await
                         .map_err(unavailable)?;
                 }
-                self.end_waits(tx, run, &step, false)
+                self.end_waits(tx, run, &step, None)
                     .await
                     .map_err(unavailable)?;
+                self.note_state(tx, run).await.map_err(unavailable)?;
                 held.push((state, failure_code));
             }
         }
@@ -2226,6 +2282,7 @@ impl Store {
             .await
             .map_err(unavailable)?;
             tx.execute(&format!("DELETE FROM {}.run_work WHERE run_id=ANY($1::uuid[])",self.namespace),&[&eligible]).await.map_err(unavailable)?;
+            self.erase_history(&tx, &eligible).await?;
             tx.commit().await.map_err(unavailable)?;
             Ok(erased)
         })
@@ -2376,6 +2433,7 @@ mod tests {
             table: job_table(namespace).unwrap(),
             replay_binding: None,
             replay_actor: None,
+            replay_reason: None,
             security: Arc::new(StoreSecurity {
                 database_id: namespace.into(),
                 keys,

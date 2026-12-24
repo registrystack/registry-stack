@@ -120,6 +120,7 @@ for (const [method, jsonIndexes] of [
   ['workflow', []],
   ['status', []],
   ['inspect', []],
+  ['history', []],
   ['reconcile', [2]],
   ['reconcileReminder', [4]],
   ['resolveFollowUp', []],

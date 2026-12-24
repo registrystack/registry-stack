@@ -143,6 +143,16 @@ impl Store {
                 "source": answer,
             });
             reason.name_in(&mut evidence);
+            self.note_action(
+                &tx,
+                run,
+                &issued.step,
+                "confirm-follow-up",
+                Some(actor),
+                Some(reason),
+            )
+            .await
+            .map_err(unavailable)?;
             self.close_handover(&tx, run, &issued.step, ResolvedBy::Service, &evidence)
                 .await
                 .map_err(unavailable)?;

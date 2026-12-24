@@ -14,7 +14,7 @@ from registry_coordinator_client import (  # noqa: E402
 from scripted import INSPECTION, STATUS  # noqa: E402
 
 _METHODS = {
-    "start", "workflow", "status", "inspect", "reconcile", "counts", "list", "retry_same", "retry_same_if", "cancel",
+    "start", "workflow", "status", "inspect", "history", "reconcile", "counts", "list", "retry_same", "retry_same_if", "cancel",
     "reconcile_reminder", "resolve_follow_up", "confirm_follow_up", "accept_late_decision", "resolve_late_decision",
 }
 _STUB = (

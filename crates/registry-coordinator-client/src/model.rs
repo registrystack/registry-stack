@@ -1096,6 +1096,42 @@ pub struct OfficeWorkCount {
     pub oldest_recorded_at: DateTime<Utc>,
 }
 
+/// One page of what happened to a run, oldest first.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RunHistory {
+    #[serde(deserialize_with = "run_id")]
+    pub run_id: Uuid,
+    pub workflow: String,
+    /// The revision that the run was admitted with, and keeps.
+    pub workflow_revision: String,
+    /// Whether the history begins with the start of the run.
+    pub complete: bool,
+    pub entries: Vec<HistoryEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+}
+
+/// One thing that happened to a run. A later Coordinator can answer with a
+/// `kind` or a `cause` that this client does not know.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryEntry {
+    pub recorded_at: DateTime<Utc>,
+    pub kind: String,
+    pub step: String,
+    pub step_label: Option<String>,
+    /// Counts repeated calls, waits and corrections of the same step, from 1.
+    pub visit: Option<u32>,
+    /// The attempts of a call, or how often a wait read its service.
+    pub attempts: Option<u32>,
+    /// The next step, the action, the state, or what a check found.
+    pub result: Option<String>,
+    pub cause: Option<String>,
+    pub reason_code: Option<String>,
+    pub operator_reference: Option<String>,
+}
+
 /// The runtime accepted a same-command retry; the worker has not run it yet.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]

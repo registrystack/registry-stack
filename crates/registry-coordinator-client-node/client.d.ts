@@ -370,6 +370,35 @@ export interface RunCounts {
   runsWithUnconfirmedReminder: SafeInteger
 }
 
+/** One thing that happened to a run. Accept a `kind` or `cause` that you do not know. */
+export interface HistoryEntry {
+  recordedAt: string
+  kind: string
+  step: string
+  stepLabel: string | null
+  /** Counts repeated calls, waits and corrections of the same step, from 1. */
+  visit: SafeInteger | null
+  /** The attempts of a call, or how often a wait read its service. */
+  attempts: SafeInteger | null
+  /** The next step, the action, the state, or what a check found. */
+  result: string | null
+  cause: string | null
+  reasonCode: string | null
+  operatorReference: string | null
+}
+
+/** One page of what happened to a run, oldest first. */
+export interface RunHistory {
+  runId: RunId
+  workflow: string
+  /** The revision that the run was admitted with, and keeps. */
+  workflowRevision: string
+  /** Whether the history begins with the start of the run. */
+  complete: boolean
+  entries: ReadonlyArray<HistoryEntry>
+  nextCursor?: string
+}
+
 /** The runtime accepted a same-command retry; the worker has not run it yet. */
 export interface RetryScheduled { runId: RunId; status: 'retry-scheduled' }
 
@@ -416,6 +445,8 @@ export class CoordinatorClient {
   workflow(token: string, workflow: string): Promise<CoordinatorOutcome<WorkflowContract>>
   status(token: string, runId: RunId): Promise<CoordinatorOutcome<RunStatus>>
   inspect(token: string, runId: RunId): Promise<CoordinatorOutcome<RunInspection>>
+  /** What happened to a run, oldest entry first. `limit` is 1 to 100. Requires inspection access. Never permits an action. */
+  history(token: string, runId: RunId, limit: SafeInteger, cursor?: string | null): Promise<CoordinatorOutcome<RunHistory>>
   /** Read the original operation's receipt and update recovery state. Never resubmits the operation. */
   reconcile(token: string, runId: RunId, reason: OperatorReason): Promise<CoordinatorOutcome<RunInspection>>
   /** Look up the original Messaging receipt for this waiting step and visit. Never sends a reminder. */

@@ -1984,6 +1984,73 @@ async fn counts_send_their_query_and_stay_within_their_scope() {
     }
 }
 
+fn history() -> Value {
+    json!({
+        "runId": RUN,
+        "workflow": "permit",
+        "workflowRevision": format!("sha256:{}", "0a".repeat(32)),
+        "complete": true,
+        "entries": [{
+            "recordedAt": "2026-10-10T12:00:00Z",
+            "kind": "a-later-kind",
+            "step": "await-review",
+            "stepLabel": null,
+            "visit": 2,
+            "attempts": 3,
+            "result": "correct",
+            "cause": null,
+            "reasonCode": "dependency-recovered",
+            "operatorReference": "INC-1"
+        }],
+        "nextCursor": "next"
+    })
+}
+
+#[tokio::test]
+async fn a_history_page_belongs_to_its_run_and_its_limit() {
+    let server = Server::new(history()).await;
+    let client = server.client();
+    let run = Uuid::parse_str(RUN).unwrap();
+    let read = client
+        .history(&token(), run, 1, Some("opaque"))
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(serde_json::to_value(&read).unwrap(), history());
+    assert_eq!(
+        server.fixture.seen.lock().unwrap()[0].1,
+        format!("/deployment/v1/runs/{RUN}/history?limit=1&cursor=opaque")
+    );
+
+    let sent = server.count();
+    for (limit, cursor) in [(0, None), (101, None), (1, Some("")), (1, Some("a\nb"))] {
+        assert!(matches!(
+            client.history(&token(), run, limit, cursor).await,
+            Err(CoordinatorClientError::InvalidRequest { .. })
+        ));
+    }
+    assert_eq!(server.count(), sent);
+
+    // Another run, a page that is too long, a short page that goes on, and a
+    // cursor that leads back to the same page.
+    let mut another = history();
+    another["runId"] = json!(Uuid::nil());
+    let mut long = history();
+    long["entries"] = json!([history()["entries"][0], history()["entries"][0]]);
+    for (answer, limit, cursor) in [
+        (another, 1, None),
+        (long, 1, None),
+        (history(), 2, None),
+        (history(), 1, Some("next")),
+    ] {
+        server.answer(200, "application/json", &answer.to_string());
+        assert!(matches!(
+            client.history(&token(), run, limit, cursor).await,
+            Err(CoordinatorClientError::Protocol { .. })
+        ));
+    }
+}
+
 #[tokio::test]
 async fn pages_by_time_limit_must_strictly_ascend_by_limit_then_run_identity() {
     let server = Server::new(json!({"runs":[]})).await;
@@ -2962,6 +3029,8 @@ fn dto_contract_tracks_the_runtime_generated_schema() {
             json!({"runs":[status()],"nextCursor":"opaque-next"}),
         ),
         (&schemas["RetryScheduled"], retry_scheduled()),
+        (&schemas["RunHistory"], history()),
+        (&schemas["HistoryEntry"], history()["entries"][0].clone()),
         (&schemas["RunCounts"], counts()),
         (&schemas["RunGroup"], counts()["groups"][0].clone()),
         (
