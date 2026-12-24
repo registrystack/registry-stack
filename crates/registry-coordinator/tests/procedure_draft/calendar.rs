@@ -433,13 +433,20 @@ fn a_saved_version_keeps_its_time_zone_and_the_next_one_takes_the_installed_one(
     run(root, "check", &["--deny-warnings"], true);
     let opened = run(root, "author", &["--draft"], true);
     assert_eq!(opened["checkedBase"]["version"], "1");
+    // Every limit now ends at another midnight.
+    for zone in ["Africa/Dakar", "Asia/Bangkok"] {
+        assert!(words(rezoned(&opened)[0]).contains(zone), "{opened}");
+    }
     assert_eq!(
         workflow_file(&opened)["workflow"]["timezone"],
         "Asia/Bangkok"
     );
     save(root, &opened);
     let kept = opened["choices"]["examples"].as_array().unwrap().clone();
-    let next = promote(root, &kept, true);
+    // Whoever reviews the next version reads this, and can make it stop there.
+    rezoned(&promote(root, &kept, false));
+    let next = run(root, "author", &["--promote"], true);
+    assert_eq!(rezoned(&next), rezoned(&opened));
     assert_eq!(workflow_file(&next)["workflow"]["timezone"], "Asia/Bangkok");
     // A project that no longer names a time zone still opens what it saved.
     let path = root.join("dependencies.yaml");
@@ -447,6 +454,40 @@ fn a_saved_version_keeps_its_time_zone_and_the_next_one_takes_the_installed_one(
     source.as_object_mut().unwrap().remove("timezone");
     fs::write(path, source.to_string()).unwrap();
     run(root, "check", &["--deny-warnings"], true);
+}
+
+/// What a report says about another time zone than the one of the version.
+fn rezoned(report: &Value) -> Vec<&Value> {
+    let found = report["diagnostics"].as_array().unwrap().iter();
+    let found = found.filter(|w| w["code"] == "procedure.version.timezone-changed");
+    let found = found.collect::<Vec<_>>();
+    assert_eq!(found.len(), 1, "{report}");
+    found
+}
+
+#[test]
+fn an_owner_can_repair_a_version_after_its_time_zone_is_gone() {
+    let temp = local("Africa/Dakar");
+    let root = temp.path();
+    save(root, &plan(root, &dated(), true));
+    let files = promote(root, &examples(), true)["files"].clone();
+    // This installation has no time zone.
+    let checked = install(&files);
+    let root = checked.path();
+    run(root, "check", &["--deny-warnings"], true);
+    let opened = run(root, "author", &["--draft"], false);
+    assert_eq!(first(&opened)["path"], "/limit");
+    assert_eq!(opened["choices"]["limit"], dated()["limit"], "{opened}");
+    assert!(words(rezoned(&opened)[0]).contains("Africa/Dakar"));
+    let mut seconds = journey();
+    seconds["examples"] = json!(examples());
+    let planned = plan(root, &seconds, true);
+    // The repaired procedure has no such limit any more.
+    assert!(words(rezoned(&planned)[0]).contains("If the procedure still has such a limit"));
+    save(root, &planned);
+    rezoned(&promote(root, &examples(), false));
+    let next = run(root, "author", &["--promote"], true);
+    assert!(workflow_file(&next)["workflow"].get("timezone").is_none());
 }
 
 #[test]

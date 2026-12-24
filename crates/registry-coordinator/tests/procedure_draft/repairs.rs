@@ -442,7 +442,7 @@ fn a_hand_edit_names_the_file_and_the_place_that_changed() {
     service["offers"]["read-request"]["label"] = json!("Read the request again");
     let checked = disposition::install_service(&service, &disposition::action_contract());
     disposition::write_files(checked.path(), &files);
-    let report = run(checked.path(), "author", &["--draft"], false);
+    let report = run(checked.path(), "author", &["--promote"], false);
     repair(
         &report,
         ("workflow.yaml", "/authoring/dependencies"),

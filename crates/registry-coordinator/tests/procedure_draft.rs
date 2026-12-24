@@ -8,6 +8,8 @@ mod archives;
 mod calendar;
 #[path = "procedure_draft/cautions.rs"]
 mod cautions;
+#[path = "procedure_draft/changed_installation.rs"]
+mod changed_installation;
 #[path = "procedure_draft/correction.rs"]
 mod correction;
 #[path = "procedure_draft/disposition.rs"]
@@ -767,12 +769,13 @@ fn edited_dependencies_or_additional_draft_files_cannot_be_overwritten() {
     let pins = root.join("dependencies.yaml");
     let before = fs::read_to_string(&pins).unwrap();
     fs::write(&pins, format!("# changed\n{before}")).unwrap();
-    let error = plan(root, &edit, false);
+    // The preview says so, and only the owner writes it over the draft.
+    let preview = plan(root, &edit, true);
     assert_eq!(
-        error["diagnostics"][0]["code"],
-        "coordinator.procedure.draft"
+        preview["diagnostics"][0]["code"],
+        "procedure.draft.installation-changed"
     );
-    assert_eq!(error["diagnostics"][0]["path"], "/draft/dependencies");
+    assert_eq!(preview["diagnostics"][0]["path"], "/draft/dependencies");
     assert_eq!(
         fs::read_to_string(root.join("draft/workflow.yaml")).unwrap(),
         report["files"]["workflow.yaml"]

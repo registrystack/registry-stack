@@ -70,6 +70,23 @@ reviewed bytes. Check the publisher and deployment grants separately.
 A draft cannot start work. If a draft save stops partway through, the
 previously checked procedure can still run.
 
+A draft can be opened after `dependencies.yaml` changed. It is then worked out
+again from the choices of its owner. No case is tried and no version is saved
+or shared from it until the owner saves it again, and `--promote` always runs
+every case. For such a draft the command cannot find a change that somebody
+made by hand to a generated line. It writes the line again and warns. Keep
+drafts in Git too, so that such a change can be found.
+
+The same holds for a saved version whose services or offices changed. Its owner
+can open it as a draft, with a warning. `check`, `test`, `package` and the
+sharing of an activity still refuse it, and no command changes it before the
+next version is reviewed. In this state the command can't tell every edit of
+the version from the change of the installation. It still runs the examples of
+the version, refuses a question that differs from the request to the office, and
+a saved draft still names the exact version it came from. `--promote` repeats
+the warning, so whoever reviews the next version knows that the replaced one
+did not match, and `--deny-warnings` stops there.
+
 A promotion can replace the checked files in the project and remove the draft.
 It does so only when `--output` names the project and `--reviewed` carries the
 value of the version that was shown. That value proves that no file changed
@@ -89,6 +106,7 @@ An existing deployment continues to use its admitted definitions.
     crates/registry-coordinator/src/authoring/planner/draft/checked.rs open;
     crates/registry-coordinator/src/authoring/promotion.rs promote, a_late_finish_answers_what_is_in_the_project, a_marker_of_another_program_is_never_repaired;
     crates/registry-coordinator/src/project_read.rs ProjectRead;
+    crates/registry-coordinator/tests/procedure_draft/changed_installation.rs nothing_is_tried_saved_or_shared_before_the_draft_is_saved_again, a_version_opens_after_its_office_changed_and_becomes_the_next_version, a_version_that_was_edited_by_hand_is_refused_where_the_tool_can_tell, a_hand_edit_is_refused_while_the_installation_is_the_same;
     crates/registry-coordinator/tests/procedure_draft/revisions.rs an_interrupted_promotion_cannot_be_read_or_packaged_as_one_version;
     crates/registry-coordinator/src/definition.rs from_snapshot. */}
 

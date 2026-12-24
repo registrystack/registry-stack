@@ -215,8 +215,21 @@ fn identical_contracts_still_pin_the_provider_of_each_placement() {
         serde_norway::to_string(&swapped).unwrap(),
     )
     .unwrap();
-    run(root, "author", &["--draft"], false);
+    outdated(root);
     super::refuse_unverified_installation(root);
+}
+
+/// The reference of the version is not the one of this installation. Its owner
+/// can open it and is told, and nothing else accepts it.
+fn outdated(root: &Path) {
+    let opened = run(root, "author", &["--draft"], true);
+    let mut findings = opened["diagnostics"].as_array().unwrap().iter();
+    let code = "procedure.version.installation-changed";
+    let found = findings.find(|finding| finding["code"] == code).unwrap();
+    // The tool does not know the cause, so it names both of them.
+    for cause in ["changed since", "changed the version by hand"] {
+        assert!(super::words(found).contains(cause), "{opened}");
+    }
 }
 
 #[test]
@@ -238,7 +251,7 @@ fn repinning_a_used_release_even_with_identical_operations_requires_review() {
         let mut pins = yaml(&dependencies);
         pins["releases"][alias]["digest"] = json!(sha256_uri(changed.as_bytes()));
         fs::write(dependencies, serde_norway::to_string(&pins).unwrap()).unwrap();
-        run(root, "author", &["--draft"], false);
+        outdated(root);
         super::refuse_unverified_installation(root);
     }
 }
@@ -323,7 +336,7 @@ fn selection_preserves_the_offer_and_compiles_each_translation_separately() {
         serde_norway::to_string(&edited).unwrap(),
     )
     .unwrap();
-    run(checked.path(), "author", &["--draft"], false);
+    outdated(checked.path());
     super::refuse_unverified_installation(checked.path());
 }
 

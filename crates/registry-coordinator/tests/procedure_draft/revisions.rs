@@ -692,7 +692,17 @@ fn a_returned_draft_still_refuses_every_unsupported_or_stale_change() {
     )
     .unwrap();
     assert_ne!(fs::read_to_string(&pins).unwrap(), installed);
-    run(root, "author", &["--draft"], false);
+    // The version uses this office too, so neither of them fits any more.
+    let renamed = run(root, "author", &["--draft"], true);
+    let findings = renamed["diagnostics"].as_array().unwrap().iter();
+    let codes = findings.map(|finding| finding["code"].as_str().unwrap());
+    assert_eq!(
+        codes.take(2).collect::<Vec<_>>(),
+        [
+            "procedure.draft.installation-changed",
+            "procedure.version.installation-changed"
+        ]
+    );
     fs::write(&pins, installed).unwrap();
     let base = one["files"]["procedure.bpmn"].as_str().unwrap();
     fs::write(root.join("procedure.bpmn"), format!("{base}\n")).unwrap();
@@ -1080,11 +1090,18 @@ fn reopening_verifies_the_old_checked_sources_and_the_saved_base_independently()
     let root = checked.path();
     let start = run(root, "author", &["--draft"], true);
     save(root, &start);
+    // The version is tied to the releases and offices that it uses, and the
+    // draft beside it only warns about the rest of the installation.
+    let source = fs::read_to_string(root.join("dependencies.yaml")).unwrap();
+    fs::write(root.join("dependencies.yaml"), format!("{source}\n")).unwrap();
+    let opened = run(root, "author", &["--draft"], true);
+    assert_eq!(opened["checkedBase"], start["checkedBase"]);
+    assert_eq!(opened["diagnostics"][0]["path"], "/draft/dependencies");
+    fs::write(root.join("dependencies.yaml"), source).unwrap();
     for path in [
         "workflow.yaml",
         "procedure.bpmn",
         "functions.rhai",
-        "dependencies.yaml",
         "fixtures/served.yaml",
     ] {
         let source = fs::read_to_string(root.join(path)).unwrap();
@@ -1092,9 +1109,6 @@ fn reopening_verifies_the_old_checked_sources_and_the_saved_base_independently()
         let problem = run(root, "author", &["--draft"], false);
         assert!(problem.get("files").is_none());
         assert!(!problem.to_string().contains("application-21"));
-        if path == "dependencies.yaml" {
-            assert_eq!(problem["diagnostics"][0]["path"], "/draft/dependencies");
-        }
         fs::write(root.join(path), source).unwrap();
     }
     // A coherent second version can also arrive while the working copy is closed.
