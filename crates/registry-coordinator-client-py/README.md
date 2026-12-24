@@ -177,12 +177,15 @@ defect, a connection never established, and every 4xx refusal.
 `retry_same_if` binds acceptance to the exact Coordinator step name and
 positive generation from the caller's latest inspection. Coordinator refuses
 the request if either value is stale. The legacy `retry_same` remains
-available for callers that do not supply that freshness check. Inspection's
+available for callers that do not supply that freshness check. `cancel_if`
+does the same for a cancel, which cannot be undone. Its `held` says whether the
+inspected run had the failure code `definition-refused`: such a run ends without
+its cancel route. Inspection's
 optional `recovery.retryAuthorized` member is absent for an older Coordinator
 and otherwise preserves the caller-specific `True` or `False`. An explicit
 `None` is refused as a malformed response.
 
-`reconcile`, `retry_same`, `retry_same_if`, and `cancel` take a structured reason mapping
+`reconcile`, `retry_same`, `retry_same_if`, `cancel`, and `cancel_if` take a structured reason mapping
 `{"reasonCode": ..., "operatorReference": ...}` using Coordinator's closed reason
 codes and an optional `operatorReference` (1 to 64 ASCII letters, digits, and
 `. _ : / # -`, starting with a letter or digit, required when `reasonCode` is

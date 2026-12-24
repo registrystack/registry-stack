@@ -31,6 +31,8 @@ const SHUTDOWN_GRACE: Duration = ATTEMPT_TIMEOUT.saturating_add(LEASE_FINALIZATI
 /// Pause between calendar sweeps. An idle check reads one cursor row and an
 /// occurrence is due at most once a month, so a second is prompt enough.
 const CALENDAR_SWEEP_INTERVAL: Duration = Duration::from_secs(1);
+/// Pause between sweeps of the held runs that a cancel or their limit ends.
+const HELD_RUN_SWEEP_INTERVAL: Duration = Duration::from_secs(5);
 #[derive(Parser)]
 #[command(
     name = "coordinator",
@@ -219,12 +221,21 @@ async fn serve(
         };
         tokio::try_join!(public, metrics).map(|_| ())
     };
-    let calendar = calendar_loop(
+    let calendar = sweep_loop(
         CALENDAR_SWEEP_INTERVAL,
         recovery_only,
         stopped.clone(),
         || calendar_trigger::sweep(&store, &workflows, &runtime),
     );
+    let held_runs = sweep_loop(
+        HELD_RUN_SWEEP_INTERVAL,
+        recovery_only,
+        stopped.clone(),
+        || store.sweep_held_runs(),
+    );
+    let sweeps = async {
+        tokio::join!(calendar, held_runs);
+    };
     let worker = worker_loop(
         poll_interval,
         recovery_only,
@@ -244,35 +255,36 @@ async fn serve(
         recovery_only,
         "serving Registry Coordinator"
     );
-    serve_until(server, alongside(worker, calendar), shutdown, stop).await
+    serve_until(server, alongside(worker, sweeps), shutdown, stop).await
 }
 
-/// Run the worker loop and the calendar loop together, as one part of the
-/// service. A worker failure ends it at once, as it ends the service; once the
-/// worker has stopped, the calendar sweep in flight finishes first.
+/// Run the worker loop and the sweeps together, as one part of the service. A
+/// worker failure ends it at once, as it ends the service; once the worker has
+/// stopped, a sweep in flight finishes first.
 async fn alongside(
     worker: impl Future<Output = Result<()>>,
-    calendar: impl Future<Output = ()>,
+    sweeps: impl Future<Output = ()>,
 ) -> Result<()> {
-    tokio::pin!(worker, calendar);
+    tokio::pin!(worker, sweeps);
     tokio::select! {
         result = &mut worker => {
             result?;
-            calendar.await;
+            sweeps.await;
             Ok(())
         }
-        () = &mut calendar => worker.await,
+        () = &mut sweeps => worker.await,
     }
 }
 
-/// Sweep the calendar triggers every `interval` until a stop is requested,
-/// apart from the worker so neither waits on the other. A sweep with a refused
+/// Sweep every `interval` until a stop is requested, apart from the worker so
+/// neither waits on the other. The calendar triggers and the held runs each
+/// have a loop of their own. A sweep with a refused
 /// check pauses as a failed worker poll does, from one second doubling to the
 /// refresh interval, so an outage or a hold is not retried every second. Every
 /// fence is checked in the admitting transaction itself; a moved activation is
 /// also found by the worker loop's deployment check, which stops the service.
 /// A stop ends the loop at its next pause; a sweep in flight finishes first.
-async fn calendar_loop<S, SF>(
+async fn sweep_loop<S, SF>(
     interval: Duration,
     recovery_only: bool,
     stopped: watch::Receiver<bool>,
@@ -1080,7 +1092,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn the_calendar_is_swept_on_its_own_interval() {
         let sweeps = Arc::new(AtomicUsize::new(0));
-        let task = tokio::spawn(calendar_loop(Duration::from_secs(1), false, running(), {
+        let task = tokio::spawn(sweep_loop(Duration::from_secs(1), false, running(), {
             let sweeps = sweeps.clone();
             move || {
                 increment(&sweeps);
@@ -1101,7 +1113,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_refused_calendar_check_backs_off_like_a_failed_poll() {
         let sweeps = Arc::new(AtomicUsize::new(0));
-        let task = tokio::spawn(calendar_loop(Duration::from_secs(1), false, running(), {
+        let task = tokio::spawn(sweep_loop(Duration::from_secs(1), false, running(), {
             let sweeps = sweeps.clone();
             move || {
                 let sweep = sweeps.fetch_add(1, Ordering::SeqCst) + 1;
@@ -1133,7 +1145,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn recovery_only_never_sweeps_the_calendar() {
-        calendar_loop(Duration::from_secs(1), true, running(), || async {
+        sweep_loop(Duration::from_secs(1), true, running(), || async {
             panic!("recovery-only mode must never admit")
         })
         .await;
@@ -1144,7 +1156,7 @@ mod tests {
         let (stop, stopped) = watch::channel(false);
         let started = Arc::new(AtomicUsize::new(0));
         let finished = Arc::new(AtomicUsize::new(0));
-        let task = tokio::spawn(calendar_loop(Duration::from_secs(1), false, stopped, {
+        let task = tokio::spawn(sweep_loop(Duration::from_secs(1), false, stopped, {
             let (started, finished) = (started.clone(), finished.clone());
             move || {
                 let (started, finished) = (started.clone(), finished.clone());

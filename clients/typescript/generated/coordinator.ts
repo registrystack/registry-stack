@@ -1,5 +1,5 @@
 // Generated for Stack version 0.62.0, client version 0.62.0.
-// Source SHA-256 b361f21dfc1f83fbdbc4be2f2aa940cabeaa0c76d355698fbe3f39c99542a376
+// Source SHA-256 e5cf23f7c3e60984b1677d8d1e75fbee3b4d77ab1044309d1c195da950663e9b
 // Unconstrained JSON /components/schemas/HookEnvelope/properties/data
 // Unconstrained JSON /components/schemas/RunStatus/properties/output
 // Unconstrained JSON /components/schemas/Start/properties/input
@@ -9,6 +9,7 @@ import { validator } from "../schema.ts"
 
 export type Schema_AdmissionHold = ({ "admissionsHold": (boolean) })
 export type Schema_AdmissionRelease = ({ "admissionHistoryComplete": (boolean); "operatorReference": Schema_OperatorReference; "priorDeploymentFenced": (boolean); "reasonCode": Schema_ReasonCode })
+export type Schema_CancelRun = ({ "expected"?: ({ "generation": (number); "held": (boolean); "step": (string) }); "operatorReference"?: Schema_OperatorReference; "reasonCode": Schema_ReasonCode })
 export type Schema_CheckNow = ({ "step": (string) })
 export type Schema_CheckNowResult = ({ "nextObservationAt": (string | null); "observationLimit": (number); "observations": (number); "runId": (string); "step": (string) })
 export type Schema_CheckoutBill = ({ "billId": (string); "billVersion": (number) })
@@ -70,7 +71,7 @@ export interface Operations {
   "startRun": { input: CallOptions & ({ body: Schema_Start }) & { accept?: "application/json" | "*/*" }; required: true; output: Schema_RunStatus }
   "runStatus": { input: CallOptions & { path: { "runId": (string) } } & { accept?: "application/json" | "*/*" }; required: true; output: Schema_RunStatus }
   "acceptLateDecision": { input: CallOptions & { path: { "runId": (string) } } & ({ body: Schema_OfficeDisposition }) & { accept?: "application/json" | "*/*" }; required: true; output: Schema_RunStatus }
-  "cancelRun": { input: CallOptions & { path: { "runId": (string) } } & ({ body: Schema_Reason }) & { accept?: "application/json" | "*/*" }; required: true; output: Schema_RunStatus }
+  "cancelRun": { input: CallOptions & { path: { "runId": (string) } } & ({ body: Schema_CancelRun }) & { accept?: "application/json" | "*/*" }; required: true; output: Schema_RunStatus }
   "checkNow": { input: CallOptions & { path: { "runId": (string) } } & ({ body: Schema_CheckNow }) & { accept?: "application/json" | "*/*" }; required: true; output: Schema_CheckNowResult }
   "collectionCheckout": { input: CallOptions & { path: { "runId": (string) } } & ({ body: Schema_CheckoutBill }) & { accept?: "application/json" | "*/*" }; required: true; output: Schema_CollectionCheckout }
   "confirmFollowUp": { input: CallOptions & { path: { "runId": (string) } } & ({ body: Schema_SourceConfirmation }) & { accept?: "application/json" | "*/*" }; required: true; output: Schema_RunInspection }
@@ -87,6 +88,7 @@ export interface Operations {
 const rules: Record<string, unknown> = Object.fromEntries([
   ["/components/schemas/AdmissionHold", JSON.parse("{\"properties\":{\"admissionsHold\":{\"type\":\"boolean\"}},\"required\":[\"admissionsHold\"],\"type\":\"object\"}")],
   ["/components/schemas/AdmissionRelease", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"admissionHistoryComplete\":{\"type\":\"boolean\"},\"operatorReference\":{\"$ref\":\"/components/schemas/OperatorReference\"},\"priorDeploymentFenced\":{\"type\":\"boolean\"},\"reasonCode\":{\"$ref\":\"/components/schemas/ReasonCode\"}},\"required\":[\"reasonCode\",\"operatorReference\",\"admissionHistoryComplete\",\"priorDeploymentFenced\"],\"type\":\"object\"}")],
+  ["/components/schemas/CancelRun", JSON.parse("{\"additionalProperties\":false,\"allOf\":[{\"if\":{\"properties\":{\"reasonCode\":{\"const\":\"other\"}},\"required\":[\"reasonCode\"]},\"then\":{\"required\":[\"operatorReference\"]}}],\"properties\":{\"expected\":{\"additionalProperties\":false,\"properties\":{\"generation\":{\"minimum\":1,\"type\":\"integer\"},\"held\":{\"type\":\"boolean\"},\"step\":{\"pattern\":\"^[A-Za-z0-9_-]{1,64}$\",\"type\":\"string\"}},\"required\":[\"step\",\"generation\",\"held\"],\"type\":\"object\"},\"operatorReference\":{\"$ref\":\"/components/schemas/OperatorReference\"},\"reasonCode\":{\"$ref\":\"/components/schemas/ReasonCode\"}},\"required\":[\"reasonCode\"],\"type\":\"object\"}")],
   ["/components/schemas/CheckNow", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"step\":{\"maxLength\":64,\"minLength\":1,\"pattern\":\"^[A-Za-z0-9_-]+$\",\"type\":\"string\"}},\"required\":[\"step\"],\"type\":\"object\"}")],
   ["/components/schemas/CheckNowResult", JSON.parse("{\"properties\":{\"nextObservationAt\":{\"type\":[\"string\",\"null\"]},\"observationLimit\":{\"minimum\":1,\"type\":\"integer\"},\"observations\":{\"minimum\":0,\"type\":\"integer\"},\"runId\":{\"type\":\"string\"},\"step\":{\"type\":\"string\"}},\"required\":[\"runId\",\"step\",\"nextObservationAt\",\"observations\",\"observationLimit\"],\"type\":\"object\"}")],
   ["/components/schemas/CheckoutBill", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"billId\":{\"type\":\"string\"},\"billVersion\":{\"maximum\":9007199254740991,\"minimum\":1,\"type\":\"integer\"}},\"required\":[\"billId\",\"billVersion\"],\"type\":\"object\"}")],

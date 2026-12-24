@@ -45,6 +45,7 @@ mod check_now;
 mod confirmation;
 mod continuity;
 mod find;
+mod held;
 mod history;
 pub use find::{
     CountScope, OfficeWorkCount, RanOutCounts, RanOutStep, RunCountQuery, RunCounts, RunGroup,
@@ -563,6 +564,16 @@ pub struct RecoveryStatus {
 pub(crate) struct ExpectedRetry {
     pub step: String,
     pub generation: i64,
+}
+
+/// What a person inspected before a cancel, which cannot be undone. `held` is
+/// part of it, because a held run ends without the cancel route of its workflow.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExpectedCancel {
+    pub step: String,
+    pub generation: i64,
+    pub held: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -2824,6 +2835,15 @@ impl Store {
             .unzip();
         let mut effects = Vec::new();
         let mut waits = Vec::new();
+        if definition.is_none() {
+            let facts = restored
+                .as_deref()
+                .map(crate::definition::FrozenFacts::read)
+                .unwrap_or_default();
+            effects = self
+                .saved_effects(&tx, run, &facts, outputs.as_ref())
+                .await?;
+        }
         if let Some(definition) = &definition {
             for step in &steps {
                 let Some(Step::Call { call, .. }) = definition.workflow.steps.get(&step.step)
@@ -2846,10 +2866,21 @@ impl Store {
                 let open = review_ids
                     .as_ref()
                     .is_some_and(|ids| ids.open_request(&step.step).is_some());
+                // A receipt check of an ended run settles its last step and
+                // saves no output.
+                let settled_by_receipt = step.state == "delivered"
+                    && step.step == status.step
+                    && step.command_prepared
+                    && call.operation.supports_read_receipt()
+                    && matches!(
+                        status.state.as_str(),
+                        "cancelled" | "cancelled-after-effect" | "expired"
+                    );
                 let state = if step.uncertain {
                     Some(EffectState::Unknown)
                 } else if delivered
                     || open
+                    || settled_by_receipt
                     || (call.operation == crate::protocol::Operation::SubmitProposal
                         && step.command_prepared
                         && self
@@ -3041,7 +3072,7 @@ impl Store {
         } else {
             None
         };
-        let (mut follow_up, reminders) = self.inspect_work(&tx, run).await?;
+        let (mut follow_up, reminders) = self.inspect_work(&tx, run, definition.is_some()).await?;
         if let (Some(work), Some(definition), InspectionBinding::RecordedOrRuntime(runtime)) =
             (&mut follow_up, &definition, binding)
         {
@@ -5094,7 +5125,10 @@ impl DispatchStore for Store {
             .await?;
         let cancel_requested: bool = cancellation.get(0);
         let authored_cancel_step: Option<String> = cancellation.get(1);
-        if authored_cancel_step.as_deref() == Some(audit.key.part()) {
+        // Without its definition a cancelled run stays held here, because
+        // Dispatch has yet to move the job. The sweep of held runs ends it.
+        let unreadable = self.job_definition(audit.key.id(), &audit.record).is_err();
+        if authored_cancel_step.as_deref() == Some(audit.key.part()) && !unreadable {
             let definition = self.job_definition(audit.key.id(), &audit.record)?;
             if self
                 .route_authored_cancel(tx, audit.key.id(), audit.key.part(), &definition, false)
@@ -5117,11 +5151,12 @@ impl DispatchStore for Store {
         let uncertain = audit.record.uncertain && !unconfirmed;
         let convert_to_ordinary_cancel = !cancel_requested
             && authored_cancel_step.as_deref() == Some(audit.key.part())
+            && !unreadable
             && !uncertain;
         let state = if unconfirmed {
             "expired"
         } else if matches!(audit.transition, Transition::Cancelled)
-            || (cancel_requested || convert_to_ordinary_cancel) && !uncertain
+            || (cancel_requested || convert_to_ordinary_cancel) && !uncertain && !unreadable
         {
             let definition = self.job_definition(audit.key.id(), &audit.record)?;
             self.cancellation_outcome(tx, audit.key.id(), &definition)
@@ -5609,7 +5644,7 @@ mod tests {
             (SCHEMA_VERSION, digest.as_str()),
             (
                 11,
-                "f178f7337fa6d23916e8d69c39477a7ab349a05021f2b4bbbd8f7274d1449cf6"
+                "1bffec577b4ecab898440542101888f7b364683e6363dd9d67ffee2734fd4902"
             ),
             "{MIGRATION_PIN_RULE}"
         );

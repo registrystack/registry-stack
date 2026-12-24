@@ -8,7 +8,7 @@ use std::time::Duration;
 use coordinator_client_sdk::{
     BearerToken, CoordinatorClient as RustClient, CoordinatorClientConfig,
     CoordinatorClientError as RustClientError, CoordinatorComplete, CoordinatorProtocolFailure,
-    CoordinatorReason, DateTime, ExpectedRetry, OperatorReference, ProposalTurn, RanOut,
+    CoordinatorReason, DateTime, ExpectedCancel, ExpectedRetry, OperatorReference, ProposalTurn, RanOut,
     RunCountQuery, RunListOrder, RunListQuery, RunListState, StartRunRequest, Utc, Uuid,
 };
 use pyo3::{
@@ -637,6 +637,27 @@ impl CoordinatorClient {
             py.detach(|| {
                 self.runtime
                     .block_on(self.inner.cancel(&token, run, &reason))
+            }),
+        )
+    }
+
+    fn cancel_if<'py>(
+        &self,
+        py: Python<'py>,
+        token: &str,
+        run_id: &str,
+        reason: &Bound<'_, PyAny>,
+        expected: &Bound<'_, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let token = bearer(py, token)?;
+        let run = parse_run_id(py, run_id)?;
+        let reason: CoordinatorReason = input(py, reason)?;
+        let expected: ExpectedCancel = input(py, expected)?;
+        complete(
+            py,
+            py.detach(|| {
+                self.runtime
+                    .block_on(self.inner.cancel_if(&token, run, &reason, &expected))
             }),
         )
     }

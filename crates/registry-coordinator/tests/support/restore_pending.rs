@@ -2,17 +2,21 @@
 //! Real PostgreSQL recovery proofs sharing the durable Worker harness.
 use super::*;
 
-async fn pending_work(kind: &str, at: chrono::DateTime<Utc>) -> (Harness, Uuid, Arc<Fake>) {
+/// `kind` names the first step: a wait, a read, or a call that writes.
+pub(super) async fn pending_work(
+    kind: &str,
+    at: chrono::DateTime<Utc>,
+) -> (Harness, Uuid, Arc<Fake>) {
     let mut h = invalid_following_wait(
         match kind {
             "finish" => "choose",
-            "appointment" | "message" => "message",
+            "appointment" | "message" | "payment" => "message",
             other => other,
         },
         "input.at",
     )
     .await;
-    if matches!(kind, "finish" | "message" | "appointment") {
+    if matches!(kind, "finish" | "message" | "appointment" | "payment") {
         let path = h.project.path().join("workflow.yaml");
         let mut document: Value = registry_coordinator::authoring::parse_project(
             &path,
@@ -36,6 +40,10 @@ async fn pending_work(kind: &str, at: chrono::DateTime<Utc>) -> (Harness, Uuid, 
             if kind == "appointment" {
                 document["operations"][operation] =
                     json!({"uses":"scheduling.create-appointment/v1","connection":"messages"});
+            }
+            if kind == "payment" {
+                document["operations"][operation] =
+                    json!({"uses":"payments.request-disbursement/v1","connection":"messages"});
             }
             document["transforms"]["pending-command"] = json!({"runtime":"rhai","source":"functions.rhai","entrypoint":"pending_command","inputs":{"input":{"type":"object"}},"output":{"operationInput":operation}});
             let functions = h.project.path().join("functions.rhai");

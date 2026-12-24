@@ -14,7 +14,7 @@ from registry_coordinator_client import (  # noqa: E402
 from scripted import INSPECTION, STATUS  # noqa: E402
 
 _METHODS = {
-    "start", "workflow", "status", "inspect", "history", "reconcile", "counts", "list", "retry_same", "retry_same_if", "cancel",
+    "start", "workflow", "status", "inspect", "history", "reconcile", "counts", "list", "retry_same", "retry_same_if", "cancel", "cancel_if",
     "reconcile_reminder", "resolve_follow_up", "confirm_follow_up", "accept_late_decision", "resolve_late_decision",
 }
 _STUB = (
@@ -73,17 +73,21 @@ class CapabilityTests(unittest.TestCase):
         self.assertEqual(declared["RunInspection"], {*INSPECTION, "followUp", "reminders", "receiptCheck"})
         self.assertEqual(declared["ReceiptCheck"], {"result", "lasting"})
 
-    def test_the_stub_declares_the_conditional_retry_expectation(self) -> None:
+    def test_the_stub_declares_the_conditional_expectations(self) -> None:
         stub = ast.parse(_STUB.read_text(encoding="utf-8"))
-        expected = next(
-            node for node in stub.body
-            if isinstance(node, ast.ClassDef) and node.name == "ExpectedRetry"
-        )
-        self.assertEqual(
-            {field.target.id for field in expected.body
-             if isinstance(field, ast.AnnAssign) and isinstance(field.target, ast.Name)},
-            {"step", "generation"},
-        )
+        for name, fields in (
+            ("ExpectedRetry", {"step", "generation"}),
+            ("ExpectedCancel", {"step", "generation", "held"}),
+        ):
+            expected = next(
+                node for node in stub.body
+                if isinstance(node, ast.ClassDef) and node.name == name
+            )
+            self.assertEqual(
+                {field.target.id for field in expected.body
+                 if isinstance(field, ast.AnnAssign) and isinstance(field.target, ast.Name)},
+                fields,
+            )
 
     def test_the_stub_names_the_client_vocabularies(self) -> None:
         stub = _STUB.read_text(encoding="utf-8")

@@ -16,7 +16,7 @@ scoped to the caller and the workflow, so the same key under two workflows start
 runs, and an allowed workflow the deployment does not serve is refused with 404
 `workflow.not-served`, a known outcome never resent. All other methods send
 one request. `reconcile` reads the receipt for the original operation and updates
-recovery state without resubmitting the operation. `retrySame`, `retrySameIf`, and `cancel`
+recovery state without resubmitting the operation. `retrySame`, `retrySameIf`, `cancel`, and `cancelIf`
 take no idempotency key, so after an unknown outcome read the run before
 asking again. Use `coordinatorctl` for deployment, restore and retention.
 
@@ -25,6 +25,9 @@ form for an operator interface. The step must be a Coordinator name and the
 generation must be a positive safe integer. Coordinator refuses the request
 if either value no longer matches the current job. The legacy `retrySame`
 method remains available for callers that do not supply that freshness check.
+`cancelIf(token, runId, reason, { step, generation, held })` does the same for a
+cancel, which cannot be undone. `held` says whether the inspected run had the
+failure code `definition-refused`: such a run ends without its cancel route.
 Inspection's optional `recovery.retryAuthorized` is absent for an older
 Coordinator and otherwise preserves the caller-specific `true` or `false`.
 

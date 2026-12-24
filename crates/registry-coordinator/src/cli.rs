@@ -57,6 +57,26 @@ struct Cli {
     #[command(subcommand)]
     command: Command,
 }
+/// What the inspection showed before a cancel, which cannot be undone.
+#[derive(Args)]
+struct CancelExpectation {
+    /// Cancel only while the run is still at this step.
+    #[arg(long, value_name = "STEP", value_parser = workflow_name, requires = "expected_generation")]
+    expected_step: Option<String>,
+    /// Cancel only while that step still has this generation from the inspection.
+    /// Each check of a wait raises it, so inspect directly before the cancel.
+    #[arg(long, value_name = "NUMBER", value_parser = clap::value_parser!(i64).range(1..), requires = "expected_step")]
+    expected_generation: Option<i64>,
+    /// Say that the inspected run was held with definition-refused. Without it, a run that is held now is not cancelled.
+    #[arg(long, requires = "expected_step")]
+    expected_held: bool,
+}
+impl CancelExpectation {
+    fn body(&self) -> Option<Value> {
+        let (step, generation) = (self.expected_step.as_ref()?, self.expected_generation?);
+        Some(json!({"step":step,"generation":generation,"held":self.expected_held}))
+    }
+}
 /// The authenticated service a command calls; offline commands take neither.
 #[derive(Args)]
 struct Service {
@@ -502,6 +522,8 @@ enum Command {
         #[arg(long)]
         /// External change or incident identifier, such as INC-1482; required with --reason-code other.
         operator_reference: Option<OperatorReference>,
+        #[command(flatten)]
+        expected: CancelExpectation,
         #[command(flatten)]
         service: Service,
     },
@@ -1433,7 +1455,7 @@ fn refusal_advice(problem: ProblemCode) -> Option<&'static str> {
         ProblemCode::RestoreLeaseIncompatible => "Held work no longer matches its protected definition or prepared command; restore the run snapshots and prepared commands exactly as backed up, with the state keys and Coordinator version that wrote them, then run complete-execution-recovery again while execution hold remains.",
         ProblemCode::RestoreReviewRequired => "Pass --execution-history-complete and --prior-deployment-fenced only once both are established and recorded.",
         ProblemCode::RetryRefused => "Inspect the run: retry-same applies only to held work before its original deadline; cancel the run when no further execution is appropriate.",
-        ProblemCode::RunCancelRefused => "Inspect the run. Keep it waiting, or withdraw the open request in the service that holds it so the run can read the result.",
+        ProblemCode::RunCancelRefused => "Inspect the run and cancel directly after it: each check of a wait raises the generation. Keep the --expected options, because a cancel cannot be undone. If the run changed since you looked, decide again. Otherwise keep it waiting, or withdraw the open request in the service that holds it so the run can read the result.",
         ProblemCode::RunDefinitionIncompatible => crate::definition::HELD_RUN_ADVICE,
         ProblemCode::ReceiptExpired => "Consult the receiving product's own records for the original command rather than inferring it was not sent, and cancel the run when no further execution is appropriate.",
         ProblemCode::EventInvalid => "Correct the producer event contract or the reviewed trigger's event schema and input mapping before retrying delivery.",
@@ -1879,6 +1901,7 @@ async fn execute(
             reason_code,
             operator_reference,
             service,
+            ..
         }
         | Command::Reconcile {
             run,
@@ -1896,9 +1919,14 @@ async fn execute(
                 Command::Cancel { .. } => "cancel",
                 _ => "reconcile",
             };
-            let body = serde_json::to_value(&reason).map_err(|_| {
+            let mut body = serde_json::to_value(&reason).map_err(|_| {
                 CoordinatorError::new("output-unavailable", "cannot encode operator reason")
             })?;
+            if let Command::Cancel { expected, .. } = &cli.command {
+                if let Some(expected) = expected.body() {
+                    body["expected"] = expected;
+                }
+            }
             remote(
                 service,
                 reqwest::Method::POST,

@@ -1,6 +1,7 @@
 import { CoordinatorClient } from '../index'
 import type {
   CoordinatorOutcome,
+  ExpectedCancel,
   ExpectedRetry,
   RetryScheduled,
   RunInspection,
@@ -87,9 +88,16 @@ const cancelled: Promise<CoordinatorOutcome<RunStatus>> = client.cancel(
   '0f8c2a51-6d3e-4b7a-9c10-2e5f7a8b9c0d',
   { reasonCode: 'request-withdrawn', operatorReference: 'INC-1042' },
 )
+const expectedCancel: ExpectedCancel = { step: 'read-record', generation: 1, held: false }
+const conditionalCancel: Promise<CoordinatorOutcome<RunStatus>> = client.cancelIf(
+  'header.payload.signature',
+  '0f8c2a51-6d3e-4b7a-9c10-2e5f7a8b9c0d',
+  { reasonCode: 'request-withdrawn' },
+  expectedCancel,
+)
 declare const inspection: RunInspection
 const retryAuthorized: boolean | undefined = inspection.recovery.retryAuthorized
-void [started, status, inspected, reconciled, listed, attention, followed, finished, retried, conditionalRetry, cancelled, retryAuthorized]
+void [started, status, inspected, reconciled, listed, attention, followed, finished, retried, conditionalRetry, cancelled, conditionalCancel, retryAuthorized]
 
 // @ts-expect-error Coordinator start requires a caller-selected idempotency key.
 client.start('header.payload.signature', { workflow: 'decision-follow-up', "workflowRevision": "sha256:0000000000000000000000000000000000000000000000000000000000000000", input: {} })

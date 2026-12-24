@@ -14,7 +14,7 @@ use axum::{
 };
 use registry_coordinator_client::{
     BearerToken, CoordinatorClient, CoordinatorClientConfig, CoordinatorClientError,
-    CoordinatorReason, CoordinatorReasonCode, DateTime, ExpectedRetry, OperatorReference,
+    CoordinatorReason, CoordinatorReasonCode, DateTime, ExpectedCancel, ExpectedRetry, OperatorReference,
     ProposalTurn, RanOut, RunCountQuery, RunListOrder, RunListQuery, RunListState, StartRunRequest,
     Utc, Uuid,
 };
@@ -1677,6 +1677,49 @@ async fn conditional_retry_sends_the_expected_step_and_generation_once() {
             "reasonCode":"receiver-recovered",
             "operatorReference":"CHG-4821",
             "expected":{"step":"notify","generation":7}
+        })
+    );
+    assert!(seen[0].2.is_none());
+}
+
+#[tokio::test]
+async fn conditional_cancel_sends_the_inspected_state_once() {
+    let mut cancelled = status();
+    cancelled["cancelRequested"] = json!(true);
+    let server = Server::new(cancelled).await;
+    let client = server.client();
+    let run = Uuid::parse_str(RUN).unwrap();
+    let why = reason(CoordinatorReasonCode::RequestWithdrawn);
+    let expected = ExpectedCancel {
+        step: "notify".into(),
+        generation: 7,
+        held: true,
+    };
+    let answer = client
+        .cancel_if(&token(), run, &why, &expected)
+        .await
+        .unwrap();
+    assert!(answer.value.cancel_requested);
+    for (step, generation) in [("", 1), ("has space", 1), ("notify", 0)] {
+        let invalid = ExpectedCancel {
+            step: step.into(),
+            generation,
+            held: false,
+        };
+        assert!(matches!(
+            client.cancel_if(&token(), run, &why, &invalid).await,
+            Err(CoordinatorClientError::InvalidRequest { .. })
+        ));
+    }
+    let seen = server.fixture.seen.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].0, Method::POST);
+    assert_eq!(seen[0].1, format!("/deployment/v1/runs/{RUN}/cancel"));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&seen[0].3).unwrap(),
+        json!({
+            "reasonCode":"request-withdrawn",
+            "expected":{"step":"notify","generation":7,"held":true}
         })
     );
     assert!(seen[0].2.is_none());
@@ -3589,6 +3632,20 @@ async fn inspection_wait_budgets_are_validated_for_inspect_and_reconcile() {
                 "inspection and recovery never resend"
             );
         }
+    }
+}
+
+#[test]
+fn cancel_confirmation_decodes_only_named_fields() {
+    let object = json!({"step":"notify","generation":2,"held":false});
+    let expected: ExpectedCancel = serde_json::from_value(object.clone()).unwrap();
+    assert_eq!(serde_json::to_value(expected).unwrap(), object);
+    for invalid in [
+        json!(["notify", 2, false]),
+        json!({"step":"notify","generation":2}),
+        json!({"step":"notify","generation":2,"held":false,"extra":true}),
+    ] {
+        assert!(serde_json::from_value::<ExpectedCancel>(invalid).is_err());
     }
 }
 

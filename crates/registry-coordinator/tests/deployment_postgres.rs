@@ -3246,6 +3246,7 @@ impl TwoFlowFixture {
             "producer-b",
             "producer-wide",
             "operator-a",
+            "operator-b",
             "operator",
             "deployment-operator",
         ];
@@ -7698,7 +7699,7 @@ fn assert_held_run_with_finding(entry: &Value, run: Uuid, revision: &str, findin
     assert_eq!(entry["findingCode"], finding_code, "{entry}");
     let advice = entry["advice"].as_str().unwrap();
     assert!(
-        advice.contains("https://docs.registrystack.org/operate/coordinator/#apply-and-start"),
+        advice.contains("https://docs.registrystack.org/operate/coordinator/#held-runs"),
         "{advice}"
     );
     assert!(!advice.contains("Map request"), "{advice}");
@@ -7863,7 +7864,7 @@ async fn assert_held_run_recovery_refused(
     operator: &str,
     held: Uuid,
 ) {
-    for action in ["retry-same", "reconcile", "cancel"] {
+    for action in ["retry-same", "reconcile"] {
         let response = http
             .post(format!("{origin}/v1/runs/{held}/{action}"))
             .bearer_auth(operator)
@@ -8004,8 +8005,7 @@ async fn assert_retained_definition_refusal_holds_run_alone(
     assert_held_run_operator_views(&http, &origin, &operator, held, &revision, expected_finding)
         .await;
 
-    // Retry, reconcile and cancel refuse the held run with its reason; the
-    // refused definition's cleanup never runs.
+    // Retry and reconcile refuse the held run with its reason.
     assert_held_run_recovery_refused(&http, &origin, &operator, held).await;
     assert_eq!(f.run_progress(held).await, held_state);
     server.abort();
@@ -8065,7 +8065,10 @@ async fn a_run_whose_retained_definition_has_non_local_workflow_id_is_held_alone
 /// readiness check does not, so replicas of two versions do not undo each other.
 #[tokio::test]
 async fn a_start_lifts_the_hold_of_a_run_that_can_be_read_again() {
-    let f = TwoFlowFixture::start().await;
+    let mut f = TwoFlowFixture::start().await;
+    // This profile reads the runs of the workflow and may not recover them.
+    let readers = &mut f.workflow_profiles.get_mut(DELAYED).unwrap().1;
+    readers.push("operator-b".to_owned());
     let delayed = f.pin(&f.delayed_project, "lifted-delayed");
     let (_, runtime, workflows) = f.runtime("lifted.yaml", json!([delayed]));
     let migration = deployment::open_ctl(&runtime, true).await.unwrap();
@@ -8158,8 +8161,142 @@ async fn a_start_lifts_the_hold_of_a_run_that_can_be_read_again() {
     .unwrap();
     assert_eq!(audited.len(), 2, "one request and its response");
     assert_eq!(audited[1]["record"]["outcome"], "lifted");
+
+    // Whoever may only read the held run cannot end it.
+    let reader = f.token("operator-b", "operator-b", "coordinator:operate");
+    let seen = http
+        .get(format!("{origin}/v1/runs/{never}"))
+        .bearer_auth(&reader)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(seen.status(), 200);
+    let progress = f.run_progress(never).await;
+    let refused = http
+        .post(format!("{origin}/v1/runs/{never}/cancel"))
+        .bearer_auth(&reader)
+        .json(&json!({"reasonCode":"incident","operatorReference":"HELD-1"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), 403);
+    let problem: Value = refused.json().await.unwrap();
+    assert_eq!(problem["code"], "operation.not-authorized");
+    assert_eq!(f.run_progress(never).await, progress);
+    assert_eq!(held(list().await), [never]);
+
+    // The other run stays held, and a cancel ends it. Its step was never sent,
+    // so no receipt is left to check.
+    let act = |action: &str, expected: Option<Value>| {
+        let mut body = json!({"reasonCode":"incident","operatorReference":"HELD-2"});
+        if let Some(expected) = expected {
+            body["expected"] = expected;
+        }
+        let request = http
+            .post(format!("{origin}/v1/runs/{never}/{action}"))
+            .bearer_auth(&operator)
+            .json(&body);
+        async move {
+            let response = request.send().await.unwrap();
+            (response.status(), response.json::<Value>().await.unwrap())
+        }
+    };
+    // Whoever inspected the run before the hold counted on its cancel route.
+    let step = f.run_progress(never).await.2;
+    let kept = f.run_progress(never).await;
+    for (step, generation, held) in [
+        (step.as_str(), 1, false),
+        (step.as_str(), 2, true),
+        ("another-step", 1, true),
+    ] {
+        let expected = json!({"step":step,"generation":generation,"held":held});
+        let (code, body) = act("cancel", Some(expected)).await;
+        assert_eq!(code, 409, "{body}");
+        assert_eq!(body["code"], "run.cancel-refused");
+        assert_eq!(f.run_progress(never).await, kept);
+    }
+    let expected = json!({"step":step,"generation":1,"held":true});
+    let (code, body) = act("cancel", Some(expected.clone())).await;
+    assert_eq!(
+        (code, &body["state"]),
+        (reqwest::StatusCode::OK, &json!("cancelled")),
+        "{body}"
+    );
+    // The same request again, after a lost answer, shows how the run ended.
+    let (code, body) = act("cancel", Some(expected)).await;
+    assert_eq!(
+        (code, &body["state"]),
+        (reqwest::StatusCode::OK, &json!("cancelled")),
+        "{body}"
+    );
+    let (code, body) = act("reconcile", None).await;
+    assert_eq!(code, 409, "{body}");
+    assert_eq!(body["code"], "run.definition-incompatible");
+    assert!(held(list().await).is_empty());
     server.abort();
     let _ = server.await;
+    f.stop().await;
+}
+
+/// A failure that nobody can recover has ended, also while its office still has
+/// work. A start that cannot read its definition holds only the open runs.
+#[tokio::test]
+async fn a_start_does_not_hold_a_failed_run_that_was_handed_over() {
+    let f = TwoFlowFixture::start().await;
+    let delayed = f.pin(&f.delayed_project, "failed-delayed");
+    let (_, runtime, workflows) = f.runtime("failed.yaml", json!([delayed]));
+    let migration = deployment::open_ctl(&runtime, true).await.unwrap();
+    deployment::apply(&migration, &runtime, &workflows, &[], None)
+        .await
+        .unwrap();
+    let (origin, server) = serve_runtime(&runtime, &workflows).await;
+    let http = registry_platform_httputil::reqwest_client();
+    let producer = f.token("producer-a", "owner-a", "coordinator:start");
+    let mut runs = Vec::new();
+    for key in ["failed", "open"] {
+        let input = json!({"applicationId":"00000000-0000-4000-8000-000000000001","sendAfter":(Utc::now()+chrono::Duration::minutes(20)).to_rfc3339()});
+        let (status, body) = start_run(&http, &origin, &producer, key, DELAYED, input).await;
+        assert_eq!(status, 200, "{body}");
+        runs.push(Uuid::parse_str(body["runId"].as_str().unwrap()).unwrap());
+    }
+    server.abort();
+    let _ = server.await;
+    let [failed, open] = runs[..] else {
+        unreachable!()
+    };
+    f.admin
+        .batch_execute(&format!(
+            "UPDATE {0}.jobs SET state='delivered',attempt=1,next_attempt_at=NULL,delivered_at=clock_timestamp() WHERE run_id='{failed}';
+             UPDATE {0}.runs SET state='failed',failure_code='mapping-invalid',completed_at=clock_timestamp(),state_since=clock_timestamp() WHERE run_id='{failed}';
+             INSERT INTO {0}.run_work(run_id,workflow_id,step,visit,state,office_key,body)
+               SELECT run_id,workflow_id,step,0,'open','office','{{}}' FROM {0}.runs WHERE run_id='{failed}'",
+            f.namespace
+        ))
+        .await
+        .unwrap();
+    for run in runs {
+        f.replace_snapshot(run, &refused_snapshot::not_run_owned(), &[81; 32])
+            .await;
+    }
+    let store = deployment::open(&runtime, false).await.unwrap();
+    deployment::check_serving(&store, &runtime, workflows.digest())
+        .await
+        .unwrap();
+    let held: Vec<Uuid> = f
+        .admin
+        .query(
+            &format!(
+                "SELECT run_id FROM {}.runs WHERE hold_code IS NOT NULL",
+                f.namespace
+            ),
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    assert_eq!(held, [open]);
     f.stop().await;
 }
 

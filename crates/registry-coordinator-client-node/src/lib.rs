@@ -10,7 +10,7 @@ use napi_derive::napi;
 use registry_coordinator_client::{
     BearerToken, CoordinatorClient as CoreClient, CoordinatorClientConfig as CoreConfig,
     CoordinatorClientError, CoordinatorComplete, CoordinatorProtocolFailure, CoordinatorReason,
-    DateTime, ExpectedRetry, OperatorReference, ProposalTurn, RanOut, RunCountQuery, RunListOrder,
+    DateTime, ExpectedCancel, ExpectedRetry, OperatorReference, ProposalTurn, RanOut, RunCountQuery, RunListOrder,
     RunListQuery, RunListState, StartRunRequest, Utc,
 };
 use serde::{Deserialize, Serialize};
@@ -404,6 +404,29 @@ impl CoordinatorClient {
         let run_id = run_id_value(run_id)?;
         let reason: CoordinatorReason = input(reason)?;
         outcome(self.inner.cancel(&token, run_id, &reason).await)
+    }
+
+    #[napi(
+        js_name = "cancelIf",
+        ts_args_type = "token: string, runId: import('./client').RunId, reason: import('./client').OperatorReason, expected: import('./client').ExpectedCancel",
+        ts_return_type = "Promise<import('./client').CoordinatorOutcome<import('./client').RunStatus>>"
+    )]
+    pub async fn cancel_if(
+        &self,
+        token: String,
+        run_id: String,
+        reason: Value,
+        expected: Value,
+    ) -> Result<CoordinatorOutcome> {
+        let token = bearer(token)?;
+        let run_id = run_id_value(run_id)?;
+        let reason: CoordinatorReason = input(reason)?;
+        let expected: ExpectedCancel = input(expected)?;
+        outcome(
+            self.inner
+                .cancel_if(&token, run_id, &reason, &expected)
+                .await,
+        )
     }
 }
 

@@ -18,7 +18,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 use crate::{
     BearerToken, CoordinatorClientConfig, CoordinatorClientError as Error,
-    CoordinatorProtocolFailure as Failure, CoordinatorReason, CoordinatorReasonCode, ExpectedRetry,
+    CoordinatorProtocolFailure as Failure, CoordinatorReason, CoordinatorReasonCode, ExpectedCancel, ExpectedRetry,
     OperatorReference, ReminderState, RetryScheduled, RunCountQuery, RunCounts, RunHistory,
     RunInspection, RunList, RunListOrder, RunListQuery, RunStatus, StartRunRequest, Uuid,
     WorkResolution, WorkflowContract,
@@ -721,13 +721,49 @@ impl CoordinatorClient {
         run: Uuid,
         reason: &CoordinatorReason,
     ) -> Result<CoordinatorComplete<RunStatus>, Error> {
+        self.cancel_request(token, run, reason_body(reason)?).await
+    }
+
+    /// Cancel the run only if its current step, the generation of that step
+    /// and its hold still match the caller's latest inspection. This route is
+    /// sent exactly once, as [`Self::cancel`] is.
+    pub async fn cancel_if(
+        &self,
+        token: &BearerToken,
+        run: Uuid,
+        reason: &CoordinatorReason,
+        expected: &ExpectedCancel,
+    ) -> Result<CoordinatorComplete<RunStatus>, Error> {
+        if !valid_identifier(&expected.step) || expected.generation <= 0 {
+            return Err(Error::invalid_request("the cancel expectation is invalid"));
+        }
+        reason.check().map_err(|_| {
+            Error::invalid_request("the operator reason requires an operator reference")
+        })?;
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct CancelRequest<'a> {
+            #[serde(flatten)]
+            reason: &'a CoordinatorReason,
+            expected: &'a ExpectedCancel,
+        }
+        let body = request_bytes(&CancelRequest { reason, expected })?;
+        self.cancel_request(token, run, body).await
+    }
+
+    async fn cancel_request(
+        &self,
+        token: &BearerToken,
+        run: Uuid,
+        body: Vec<u8>,
+    ) -> Result<CoordinatorComplete<RunStatus>, Error> {
         let value: RunStatus = self
             .exchange(
                 token,
                 Method::POST,
                 &format!("v1/runs/{run}/cancel"),
                 None,
-                Some(reason_body(reason)?),
+                Some(body),
             )
             .await?;
         if value.run_id != run || !records_cancellation(&value) {

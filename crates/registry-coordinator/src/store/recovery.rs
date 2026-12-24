@@ -938,6 +938,17 @@ impl Store {
         actor: &Actor,
         reason: &CoordinatorReason,
     ) -> Result<RunStatus> {
+        self.cancel_owned_if(run, actor, reason, None).await
+    }
+    /// `cancel_owned` for what a person inspected. A live run that is no longer
+    /// like that is refused and stays as it is.
+    pub async fn cancel_owned_if(
+        &self,
+        run: Uuid,
+        actor: &Actor,
+        reason: &CoordinatorReason,
+        expected: Option<&ExpectedCancel>,
+    ) -> Result<RunStatus> {
         validate_reason(reason, false)?;
         self.audited("cancel",actor,Some(run), Some(reason),async {
             let mut client=self.client().await.map_err(unavailable)?;
@@ -963,7 +974,9 @@ impl Store {
                                 r.workflow_id,
                                 r.cancel_requested,r.outputs,
                                 EXISTS(SELECT 1 FROM {0}.run_work w WHERE w.run_id=j.run_id AND w.visit=0),
-                                j.failure_code
+                                j.failure_code,
+                                j.generation,
+                                r.hold_code IS NOT NULL
                          FROM {0}.jobs j
                          JOIN {0}.runs r ON r.run_id=j.run_id AND r.step=j.step
                          WHERE j.run_id=$1
@@ -992,15 +1005,30 @@ impl Store {
                 drop(client);
                 return self.status(run).await;
             }
+            let changed=||refused("cancel-refused","inspect the current step, its generation and whether the run is held before cancelling");
+            if expected.is_some_and(|e|e.step!=step || e.generation!=row.get::<_,i64>(13) || e.held!=row.get::<_,bool>(14)) {
+                return Err(changed());
+            }
             let waiting=row.get::<_,bool>(7);
-            // A live run whose retained definition this version refuses is
-            // held: cancel refuses it like retry and reconcile, so neither the
-            // refused definition's cleanup nor any other cancel step runs.
+            // A cancel is the way out for a live run whose retained definition
+            // this version refuses. It ends the run from what is stored, so
+            // the refused definition's own cancel route never runs.
             let snapshot:Option<Value>=row.get(5);
             let definition=match snapshot.as_ref() {
                 Some(sealed) => {
                     let snapshot=self.open_value::<RunSnapshot>(run,"snapshot","",sealed).map_err(unavailable)?;
-                    Some(self.definition(&snapshot).map_err(|finding|Definition::run_refused(&finding,run,row.get(8)))?)
+                    match self.definition(&snapshot) {
+                        Ok(definition) => Some(definition),
+                        // Another release admitted this run and none held it yet.
+                        Err(_) if expected.is_some_and(|e|!e.held) => return Err(changed()),
+                        Err(_) => {
+                            let ended=self.cancel_unreadable(&tx,run,&step,actor,reason).await?;
+                            tx.commit().await.map_err(unavailable)?;
+                            drop(client);
+                            if let Some(outcome)=ended { self.metrics.record_run_finished(outcome); }
+                            return self.status(run).await;
+                        }
+                    }
                 }
                 None if waiting => return Err(unavailable("active wait has no snapshot")),
                 _ => None,
@@ -1150,13 +1178,22 @@ impl Store {
             let mut client=self.client().await.map_err(unavailable)?;
             let tx=client.transaction().await.map_err(unavailable)?;
             self.authorize_run(&tx,run,actor).await?;
-            let row=tx.query_one(&format!("SELECT r.step,r.snapshot,j.command,j.generation,j.state,r.outputs,r.binding_digest,j.lease_expires_at>clock_timestamp(),r.workflow_id FROM {}.runs r JOIN {}.jobs j ON j.run_id=r.run_id AND j.step=r.step WHERE r.run_id=$1",self.namespace,self.namespace),&[&run]).await.map_err(unavailable)?;
+            let row=tx.query_one(&format!("SELECT r.step,r.snapshot,j.command,j.generation,j.state,r.outputs,r.binding_digest,j.lease_expires_at>clock_timestamp(),r.workflow_id,j.uncertain AND r.state IN ({ENDED_STATES}) FROM {}.runs r JOIN {}.jobs j ON j.run_id=r.run_id AND j.step=r.step WHERE r.run_id=$1",self.namespace,self.namespace),&[&run]).await.map_err(unavailable)?;
             let step:String=row.get(0);let generation:i64=row.get(3);
             if row.get::<_,String>(6)!=binding || row.get::<_,String>(4)=="leased" && row.get::<_,Option<bool>>(7).unwrap_or(true){return Err(refused("reconcile-refused","preserve the original binding and wait for the active lease to settle"));}
             // A run whose retained definition does not restore is refused with
             // that reason before anything about its command is considered.
             let snapshot:Option<RunSnapshot>=row.get::<_,Option<Value>>(1).map(|sealed|self.open_value(run,"snapshot","",&sealed)).transpose()?;
             let definition=snapshot.as_deref().map(|snapshot|self.definition(snapshot).map_err(|finding|Definition::run_refused(&finding,run,row.get(8)))).transpose()?;
+            // A run that ended with a doubt, while its definition could not be
+            // read, stays ended. Only a late decision goes on below, because its
+            // receipt also closes the work of another run.
+            let ended:bool=row.get(9);
+            if ended && !matches!(snapshot,Some(RunSnapshot::Continuation{..})) {
+                tx.commit().await.map_err(unavailable)?;
+                drop(client);
+                return self.check_ended_receipt(run,actor,reason,adapters,refused("reconcile-raced","run progress changed; inspect its current state")).await;
+            }
             let sealed:Option<Value>=row.get(2);
             let command:FrozenCommand=self.open_value(run,"command",&step,sealed.as_ref().ok_or_else(||refused("reconcile-refused","the run has no prepared product command"))?)?;
             if command.request().operation.is_read(){return Err(refused("reconcile-refused","use same-command retry for a read operation"));}
@@ -1225,7 +1262,7 @@ impl Store {
                 let payload=Payload{snapshot,input,outputs,review_ids,review_history,command:Some(command)};
                 let detail=Detail{next:Some(next.clone()),output:Some(value),outcome:None,failure_code:None,failure_path:None,routed_failure:false,service_deadline_routed:false,uncertain:false,recovery_hold:false,observation_pause_seconds:None,opening_interval:None,receipt_expired:false,completed_without_effect:false,draft_accepted:false,revision_read:None,recheck_seconds:None,follow:None,hold_detail:None,result_of:None};
                 let cancel = StepCancelIntent::for_step(
-                    current.get(4),
+                    ended || current.get(4),
                     current.get::<_, Option<String>>(6).as_deref(),
                     &step,
                 );
@@ -1614,7 +1651,8 @@ impl Store {
         // A closed run may retain a handover or unknown reminder. Doctor
         // reports it and recovery rechecks its definition. It has no pending
         // dispatch to hold, so preserve its original terminal status and code.
-        let Some(row) = tx.query_opt(&format!("SELECT r.step,r.workflow_id FROM {}.runs r WHERE r.run_id=$1 AND r.payload_erased_at IS NULL AND r.hold_code IS NULL AND r.state NOT IN ({ENDED_STATES}) AND NOT ({}) FOR UPDATE OF r",self.namespace,self.terminal_retention_predicate()),&[&run]).await.map_err(unavailable)? else {
+        // A failure that nobody can recover is closed too.
+        let Some(row) = tx.query_opt(&format!("SELECT r.step,r.workflow_id FROM {}.runs r WHERE r.run_id=$1 AND r.payload_erased_at IS NULL AND r.hold_code IS NULL AND r.state NOT IN ({ENDED_STATES}) AND NOT ({}) FOR UPDATE OF r",self.namespace,self.settled_jobs_predicate()),&[&run]).await.map_err(unavailable)? else {
             return Ok(());
         };
         let step: String = row.get(0);
@@ -1877,7 +1915,9 @@ impl Store {
             // In particular, a live worker may return a definite retryable
             // mutation later; its prepared Pending command must be held by a
             // subsequent recovery decision before execution can reopen.
-            let update=format!("UPDATE {0}.runs r SET restore_review_required=false WHERE restore_review_required AND NOT EXISTS(SELECT 1 FROM {0}.jobs j WHERE j.run_id=r.run_id AND (j.uncertain OR j.state IN ('leased','unknown')))",self.namespace);
+            // Nothing runs for a run that has ended, so a doubt that it keeps
+            // holds back neither its review nor the release.
+            let update=format!("UPDATE {0}.runs r SET restore_review_required=false WHERE restore_review_required AND NOT EXISTS(SELECT 1 FROM {0}.jobs j WHERE j.run_id=r.run_id AND (j.state='leased' OR (j.uncertain OR j.state='unknown') AND r.state NOT IN ({ENDED_STATES})))",self.namespace);
             self.note_changed(&tx,&update,&[],history::kind::HOLD_LIFTED,history::cause::RESTORE_REVIEW).await.map_err(unavailable)?;
             tx.commit().await.map_err(unavailable)?;
             let mut failed=BTreeMap::<_,u64>::new();
@@ -1919,7 +1959,10 @@ impl Store {
             return Ok(false);
         };
         let snapshot: RunSnapshot = self.open_value(run, "snapshot", "", &snapshot)?;
-        let definition = self.definition(&snapshot)?;
+        // Nothing is settled about a run whose definition cannot be read.
+        let Ok(definition) = self.definition(&snapshot) else {
+            return Ok(false);
+        };
         let command: FrozenCommand = self.open_value(run, "command", step, &command)?;
         let Some(Step::Call { call, .. }) = definition.workflow.steps.get(step) else {
             return Ok(false);
@@ -1981,7 +2024,7 @@ impl Store {
         let mut after = Uuid::nil();
         let mut after_step = String::new();
         loop {
-            let rows = tx.query(&format!("SELECT j.run_id,j.step FROM {0}.jobs j JOIN {0}.runs r ON r.run_id=j.run_id WHERE (j.run_id,j.step)>($1,$2) AND (j.uncertain OR j.state IN ('leased','unknown') OR r.restore_review_required) ORDER BY j.run_id,j.step LIMIT 100",self.namespace),&[&after,&after_step]).await.map_err(unavailable)?;
+            let rows = tx.query(&format!("SELECT j.run_id,j.step FROM {0}.jobs j JOIN {0}.runs r ON r.run_id=j.run_id WHERE (j.run_id,j.step)>($1,$2) AND (j.state='leased' OR r.restore_review_required OR (j.uncertain OR j.state='unknown') AND r.state NOT IN ({ENDED_STATES})) ORDER BY j.run_id,j.step LIMIT 100",self.namespace),&[&after,&after_step]).await.map_err(unavailable)?;
             if rows.is_empty() {
                 return Ok(false);
             }
@@ -2046,7 +2089,7 @@ impl Store {
                 let snapshot: RunSnapshot = self
                     .open_value(run, "snapshot", "", &sealed_snapshot)
                     .map_err(|_| invalid())?;
-                let definition = self.definition(&snapshot).map_err(|_| invalid())?;
+                let definition = self.definition(&snapshot).ok();
                 let sealed: Option<Value> = row.get(5);
                 let command: Option<FrozenCommand> = sealed
                     .as_ref()
@@ -2055,8 +2098,18 @@ impl Store {
                     .map_err(|_| invalid())?;
                 let pure: bool = row.get(6);
                 let pending = row.get::<_, String>(7) == "pending";
-                let safe = match definition.workflow.steps.get(&step) {
-                    Some(Step::Call { call, .. }) => {
+                let safe = match definition.as_ref().map(|d| d.workflow.steps.get(&step)) {
+                    // Without the definition the saved command tells what the
+                    // step does. The sweep of held runs ends a run whose cancel
+                    // was asked before.
+                    None => {
+                        !current.get::<_, bool>(2)
+                            && (pending
+                                || command
+                                    .as_ref()
+                                    .is_none_or(|command| command.request().operation.is_read()))
+                    }
+                    Some(Some(Step::Call { call, .. })) => {
                         if pure
                             || command.as_ref().is_some_and(|command| {
                                 command.request().operation != call.operation
@@ -2075,7 +2128,7 @@ impl Store {
                             call.operation.is_read() || command.is_none()
                         }
                     }
-                    Some(Step::WaitUntil { .. } | Step::WaitFor { .. }) => {
+                    Some(Some(Step::WaitUntil { .. } | Step::WaitFor { .. })) => {
                         // Waits have no remote effect, but their original
                         // deadline still applies, so Dispatch marks them non-pure.
                         // A wait-for reads a result and freezes no command.
@@ -2084,13 +2137,13 @@ impl Store {
                         }
                         true
                     }
-                    Some(Step::Choose { .. } | Step::Finish { .. }) => {
+                    Some(Some(Step::Choose { .. } | Step::Finish { .. })) => {
                         if !pure || command.is_some() {
                             return Err(invalid());
                         }
                         true
                     }
-                    None => return Err(invalid()),
+                    Some(None) => return Err(invalid()),
                 };
                 if !safe {
                     continue;

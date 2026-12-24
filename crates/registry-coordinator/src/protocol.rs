@@ -596,6 +596,15 @@ pub trait AdapterSet: Send + Sync {
         self.binding_digest().to_owned()
     }
 
+    /// The same digest from the connections alone, by name and interface, for a
+    /// run whose definition cannot be read.
+    fn binding_digest_of(
+        &self,
+        _connections: &std::collections::BTreeMap<String, String>,
+    ) -> String {
+        self.binding_digest().to_owned()
+    }
+
     async fn call(&self, request: &CallRequest) -> CallOutcome;
 
     /// Prepare inert exact-request evidence before dispatch. Preparation may
