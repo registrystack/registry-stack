@@ -161,6 +161,66 @@ fn a_schema_that_refers_to_itself_stays_at_65_536_bytes() {
     config.validate().unwrap();
 }
 
+/// One slow check would hold up the replies of all outside services. These
+/// words get slow with a reply that is made for it.
+#[test]
+fn a_schema_whose_check_can_be_slow_stays_at_65_536_bytes() {
+    let findings = |body: Value, bytes: usize| {
+        let mut config = configuration("https://reports.example.test", bytes);
+        config.response_schema =
+            serde_json::from_value(json!({"type": "object", "properties": {"body": body}}))
+                .unwrap();
+        config.findings("")
+    };
+    let mut slow = vec![
+        (json!({"type": "array", "uniqueItems": true}), "uniqueItems"),
+        (
+            json!({"allOf": [{"items": {"uniqueItems": true}}]}),
+            "uniqueItems",
+        ),
+        (json!({"type": "string", "format": "regex"}), "format"),
+        (
+            json!({"patternProperties": {"^(?!secret)": {}}}),
+            "patternProperties",
+        ),
+    ];
+    for pattern in [
+        "^(?=.*[0-9]).+$",
+        "^(?!eo:)",
+        "(?<=a)b",
+        "(?<!a)b",
+        r"^(a|b)\1$",
+        r"(?<name>a)\k<name>",
+        "(?P<name>a)(?P=name)",
+        "(?>a+)b",
+        "a++b",
+        "a{1,3}+b",
+        r"\bword",
+        "(?x) a",
+    ] {
+        slow.push((json!({"type": "string", "pattern": pattern}), "pattern"));
+    }
+    for (body, word) in slow {
+        assert!(findings(body.clone(), 65_536).is_empty(), "{body}");
+        let found = findings(body.clone(), 65_537);
+        assert_eq!(found.len(), 1, "{body}");
+        assert_eq!(found[0].field.as_deref(), Some("responseSchema"));
+        let action = found[0].suggested_action.as_deref().unwrap();
+        assert!(action.contains(word), "{body}: {action}");
+        assert!(action.contains("65536"), "{body}: {action}");
+    }
+    for body in [
+        json!({"type": "array", "uniqueItems": false}),
+        json!({"type": "string", "format": "date"}),
+        json!({"properties": {"pattern": {"type": "string"}, "format": {"type": "string"}}}),
+        json!({"patternProperties": {"^x-": {}}}),
+        json!({"type": "string", "pattern": r"^\+?[0-9]{2,4}(?:-\d+)*\+\+$"}),
+        json!({"type": "string", "pattern": r"^(?i:[a-z]+?)(?P<year>\d{4})(?<rest>.*)\\1$"}),
+    ] {
+        assert!(findings(body.clone(), MEGABYTE).is_empty(), "{body}");
+    }
+}
+
 /// A read whose author declares three fields of a report.
 fn read_project() -> Value {
     json!({
@@ -417,6 +477,38 @@ fn a_case_keeps_at_most_eight_cut_replies() {
     let (exit, findings) = steps(9);
     assert_eq!(exit, 1, "{findings}");
     assert!(findings.contains("keep"), "{findings}");
+}
+
+/// The worker stops its cut there, so the offline check does the same.
+#[test]
+fn the_offline_check_refuses_more_declared_values_than_a_value_may_have() {
+    let root = tempfile::tempdir().unwrap();
+    let mut project = read_project();
+    let declared = &mut project["types"]["report"]["properties"]["body"]["properties"];
+    declared["rows"] = json!({"type": "array", "items": {"type": "integer"}});
+    write(root.path(), &project);
+    fs::create_dir(root.path().join("fixtures")).unwrap();
+    let body = json!({"total": 1, "period": {"year": 2026}, "rows": vec![1; 5_000]});
+    let fixture = json!({
+        "apiVersion": "id.registrystack.org/formats/coordinator/fixture/v1",
+        "kind": "CoordinatorFixture",
+        "id": "reported", "admittedAt": "2026-10-27T00:00:00Z",
+        "input": {"path": "report"},
+        "replies": {"read": [{"type": "success", "value": {"status": 200, "body": body}}]},
+        "expect": {
+            "path": ["read", "done"], "state": "completed",
+            "outcome": {"type": "named", "value": "reported"}
+        }
+    });
+    fs::write(
+        root.path().join("fixtures/reported.yaml"),
+        fixture.to_string(),
+    )
+    .unwrap();
+    let (exit, report) = cli(&["test", root.path().to_str().unwrap()]);
+    assert_eq!(exit, 1, "{report}");
+    let text = report.to_string();
+    assert!(text.contains("external-response-too-complex"), "{text}");
 }
 
 /// The case of the offline check has the whole reply, and the check cuts it
