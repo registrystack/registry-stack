@@ -108,7 +108,11 @@ instead of linking an empty program.
 
 A new Base Registry Engine test file in `crates/registry-breg/tests/` that needs
 no database, server or process state joins `tests/contract/main.rs`, where one
-program holds them all. Any other test file declares its own target.
+program holds them all. A new PostgreSQL test file joins `database_records`,
+`database_proposals` or `database_packages` beside it, because every test there
+creates its own database and roles. A file declares its own target when it reads
+a process-wide counter, installs a log subscriber, changes the environment, or
+is named by a CI command.
 
 Adapter checks run as three groups for contracts, ingestion and connectors.
 Running `products/adapter/scripts/check-contracts.sh` locally without

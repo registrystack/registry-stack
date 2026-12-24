@@ -454,6 +454,7 @@ class FeatureGatedTestTargetsTest(unittest.TestCase):
 
     GATE = re.compile(r"^#!\[cfg\((.*?)\)\]\s*$", re.MULTILINE | re.DOTALL)
     FEATURE = re.compile(r'feature\s*=\s*"([^"]+)"')
+    MEMBER = re.compile(r'^#\[path = "\.\./(\w+)\.rs"\]$', re.MULTILINE)
 
     def undeclared(self, root: Path) -> list[str]:
         # Without required-features Cargo builds and links an empty program,
@@ -461,10 +462,15 @@ class FeatureGatedTestTargetsTest(unittest.TestCase):
         failures = []
         for manifest in sorted(root.glob("crates/*/Cargo.toml")):
             document = tomllib.loads(manifest.read_text())
-            declared = {
-                target.get("name"): set(target.get("required-features", ()))
-                for target in document.get("test", ())
-            }
+            declared = {}
+            for target in document.get("test", ()):
+                features = set(target.get("required-features", ()))
+                declared[target.get("name")] = features
+                # A program that joins files declares the features for all of them.
+                root_file = manifest.parent / target.get("path", "")
+                if root_file.name == "main.rs":
+                    for file in self.MEMBER.findall(root_file.read_text()):
+                        declared[file] = features
             for source in sorted((manifest.parent / "tests").glob("*.rs")):
                 gate = self.GATE.search(source.read_text())
                 if gate is None or re.search(r"\b(any|not)\(", gate[1]):
@@ -476,6 +482,22 @@ class FeatureGatedTestTargetsTest(unittest.TestCase):
 
     def test_every_gated_integration_test_declares_its_features(self) -> None:
         self.assertEqual([], self.undeclared(Path(".")))
+
+    def test_a_joined_program_declares_the_features_of_its_files(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            program = root / "crates/example/tests/joined"
+            program.mkdir(parents=True)
+            (program / "main.rs").write_text('#[path = "../gated.rs"]\nmod gated;\n')
+            (program.parent / "gated.rs").write_text('#![cfg(feature = "postgres-test")]\n')
+            manifest = root / "crates/example/Cargo.toml"
+            target = '[[test]]\nname = "joined"\npath = "tests/joined/main.rs"\n'
+            manifest.write_text(target)
+            self.assertEqual(
+                ["crates/example/tests/gated.rs: postgres-test"], self.undeclared(root)
+            )
+            manifest.write_text(target + 'required-features = ["postgres-test"]\n')
+            self.assertEqual([], self.undeclared(root))
 
     def test_an_undeclared_gate_is_reported(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

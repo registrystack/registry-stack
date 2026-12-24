@@ -125,6 +125,7 @@ BARE_CARGO_FLAGS = frozenset({"--locked", "--frozen", "--offline", "--quiet", "-
 BARE_HARNESS_FLAGS = frozenset({"--include-ignored", "--nocapture", "--no-capture", "--show-output"})
 
 CARGO_TEST = re.compile(r"\bcargo test\b")
+PINNED_TARGETS = re.compile(r"^\s*(4:\w+(?: \| 4:\w+)*)\)\n\s*target_shard=(\d)$", re.MULTILINE)
 NAMES_CRATE = re.compile(rf"(?:-p|--package)[ =]{re.escape(CRATE)}(?![\w-])")
 CFG_TOKEN = re.compile(r'\s*(?:(\w+)|"([^"]*)"|([(),=]))')
 CFG_LINE = re.compile(r"^#(!?)\[cfg\((.*)\)\]$")
@@ -372,7 +373,11 @@ def expand_runner_lists(text: str) -> str:
 
     # Mirror the four CI shards. The runner tests compare every modeled
     # target and feature set with the arguments the shell passes to Cargo.
-    fourth_shard = set(re.findall(r"\b4:(\w+)", text))
+    pinned = {
+        target: int(shard)
+        for arm, shard in PINNED_TARGETS.findall(text)
+        for target in re.findall(r"4:(\w+)", arm)
+    }
 
     def expand(match: re.Match[str]) -> str:
         features, name = match.group(1), match.group(2)
@@ -381,7 +386,10 @@ def expand_runner_lists(text: str) -> str:
             raise ValueError(f"test-postgres.sh calls undefined target list {name!r}")
         commands = []
         for index, target in enumerate(targets):
-            schema = ",schema" if index % 3 == 2 or target in fourth_shard else ""
+            # Shards three and four build with the schema derives.
+            alternates = (1, 3) if "postgres-test" in features else (2, 2, 3)
+            shard = pinned.get(target, alternates[index % len(alternates)])
+            schema = ",schema" if shard >= 3 else ""
             selected = features.strip('"').replace("$schema_feature", schema)
             commands.append(f"cargo test --locked -p {CRATE} --features {selected} --test {target}")
         return "\n".join(commands)

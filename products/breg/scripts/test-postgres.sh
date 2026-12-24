@@ -61,126 +61,43 @@ runtime_targets=(
   fixture_tooling
 )
 postgres_targets=(
-  postgres_kernel
-  postgres_connection_diagnostics
-  postgres_compiled_schema
-  postgres_partial_unique
-  postgres_constraint_races
-  postgres_read
-  postgres_read_cancellation
-  postgres_access_log
-  postgres_read_dependencies
-  postgres_derived_values
-  postgres_record_profile_conformance
-  postgres_client_capabilities
-  postgres_client_relationships
-  postgres_spatial_storage
-  postgres_spatial_read
-  postgres_revision_http
+  database_records
+  database_proposals
+  database_packages
   postgres_unauthenticated_refusals
   postgres_history_commit
-  postgres_historical
   postgres_history_erasure
   postgres_history_rebaseline
-  postgres_workspace_metadata
   postgres_mutation
-  postgres_reference_integrity
-  postgres_immediate_action_requirements
-  postgres_multi_reference_action_authority
-  postgres_immediate_action_generated_identifiers
-  postgres_consent_access
   postgres_membership_access
-  postgres_acting_for_examples
-  postgres_mutation_logical_names
   postgres_webhook_outbox
   postgres_webhook_delivery
   postgres_hook_changes
   postgres_record_timers
   postgres_record_timer_native
   postgres_record_timer_metrics
-  postgres_record_timer_retention
-  postgres_record_timer_clock
-  postgres_temporal_corrections
-  postgres_batch
-  postgres_data_facility
-  postgres_data_export
-  postgres_ingestion_runs
-  postgres_ingestion_contract
-  postgres_ingestion_receipts
-  postgres_import_authority
   postgres_refactor
   postgres_proposal
-  postgres_proposal_task_authority
-  postgres_proposal_recovery_permissions
-  postgres_proposal_generated_identifiers
-  postgres_proposal_carry_ledger
-  postgres_proposal_shape_activation
   postgres_proposal_open_work
   postgres_native_retention
-  postgres_proposal_human_recovery
-  postgres_reviewed_change_example
-  postgres_proposal_hooks
   postgres_proposal_review_delivery
   postgres_proposal_messages
-  postgres_proposal_guard_failure
   postgres_proposal_security
-  postgres_proposal_subject
-  postgres_proposal_s3
-  postgres_record_attachments
-  postgres_facility_proposal
-  postgres_action_task_grants
-  postgres_generated_console
-  postgres_generated_identifiers
-  postgres_pilot_acceptance
-  postgres_tombstone_revision
   postgres_startup
-  postgres_history_migration
-  postgres_immediate_action_examples
   postgres_immediate_action_activation
-  postgres_consent_examples
-  postgres_registry_extensibility
-  postgres_event_record_examples
-  postgres_event_record_reader
   postgres_action_handlers
   postgres_field_encryption
   postgres_disclosure
-  postgres_required_filters
-  postgres_generated_identifier_batch_import
-  postgres_package
-  postgres_migration
-  postgres_index_preparation
-  postgres_hierarchy
-  postgres_within
-  postgres_generated_identifier_migration
-  postgres_spatial_migration
-  postgres_reference_indexes
-  postgres_list_page_plans
-  postgres_fixture_journeys
-  postgres_statistics
   postgres_statistics_http
-  postgres_statistics_stock
-  postgres_statistics_geography
-  postgres_statistics_byte_limits
-  postgres_statistics_first_period
-  postgres_statistics_history
-  postgres_statistics_measures
-  postgres_statistics_exact
-  postgres_statistics_protected_sums
-  postgres_statistics_series
-  postgres_evidence_source_patterns
-  postgres_logical_sql_names
   schema_fingerprint_rehearsal
-  mandate_checks
-  postgres_action_availability
-  postgres_field_rules
-  postgres_predicate_conformance
 )
 immediate_action_targets=(
   postgres_immediate_actions
 )
 
 # Round-robin over each list's order spreads related tests across shards.
-# In CI, keep the carry ledger off the Evidence shard and review delivery
+# In CI, each joined database program has its own shard, and the programs that
+# stay separate alternate between shards one and three. Review delivery stays
 # off the membership shard. Each pair of shards shares its feature set.
 run_sharded_targets() {
   # $1: the feature set; remaining arguments: the owned target list.
@@ -198,10 +115,22 @@ run_sharded_targets() {
     if ((shard_count == 4 && target_shard == 1)) && [[ "$features" == runtime,tooling ]]; then
       target_shard=2
     fi
+    if ((shard_count == 4)) && [[ "$features" == postgres-test,* ]]; then
+      target_shard=$((position % 2 * 2 + 1))
+    fi
     case "$shard_count:$target" in
-      # Keep the membership suite off shard two, which also runs the native
-      # citizen and staff journeys. The package suite stays in round-robin.
-      4:postgres_disclosure | 4:postgres_hook_changes | 4:postgres_membership_access | 4:postgres_proposal_messages)
+      4:database_records)
+        target_shard=1
+        ;;
+      # Shard two also runs the native citizen and staff journeys.
+      4:database_packages)
+        target_shard=2
+        ;;
+      # The serial timer suite is long. Shard one also runs the Evidence proof.
+      4:postgres_record_timers)
+        target_shard=3
+        ;;
+      4:database_proposals | 4:postgres_disclosure | 4:postgres_hook_changes | 4:postgres_membership_access | 4:postgres_proposal_messages)
         target_shard=4
         ;;
     esac

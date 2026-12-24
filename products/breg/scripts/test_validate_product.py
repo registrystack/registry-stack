@@ -22,6 +22,20 @@ sys.modules[SPEC.name] = VALIDATOR
 SPEC.loader.exec_module(VALIDATOR)
 
 
+def owned_command(test_file: str) -> str:
+    """The gate's command for the program that runs `tests/<test_file>.rs`."""
+    scripts = str(Path(__file__).resolve().parents[3] / ".github/scripts")
+    with mock.patch.object(sys, "path", [scripts, *sys.path]):
+        import check_breg_gated_tests as gate
+    crate = Path(__file__).resolve().parents[3] / "crates/registry-breg"
+    manifest = tomllib.loads((crate / "Cargo.toml").read_text(encoding="utf-8"))
+    program, _ = gate.test_file_owners(crate, manifest)[f"tests/{test_file}.rs"]
+    return (
+        "cargo test --locked -p registry-breg "
+        f"--features postgres-test,tooling,schema --test {program}"
+    )
+
+
 class BRegProductCatalogTests(unittest.TestCase):
     def test_tracked_product_catalog_is_internally_complete(self) -> None:
         self.assertEqual([], VALIDATOR.validate_all())
@@ -233,10 +247,6 @@ class BRegProductCatalogTests(unittest.TestCase):
 
     def test_record_timer_targets_and_operator_binary_are_owned_by_gate(self) -> None:
         commands = set(VALIDATOR.POSTGRES_TEST_COMMANDS)
-        prefix = (
-            "cargo test --locked -p registry-breg "
-            "--features postgres-test,tooling,schema --test "
-        )
         for target in (
             "postgres_record_timers",
             "postgres_record_timer_native",
@@ -245,7 +255,7 @@ class BRegProductCatalogTests(unittest.TestCase):
             "postgres_record_timer_retention",
             "postgres_record_timer_clock",
         ):
-            self.assertIn(prefix + target, commands)
+            self.assertIn(owned_command(target), commands)
 
         runner = VALIDATOR.POSTGRES_ENTRYPOINT.read_text(encoding="utf-8")
         self.assertIn(
@@ -330,7 +340,7 @@ class BRegProductCatalogTests(unittest.TestCase):
     def test_native_proposal_targets_replace_retired_request_targets(self) -> None:
         commands = list(VALIDATOR.POSTGRES_TEST_COMMANDS)
         for target in ("postgres_refactor", "postgres_proposal", "postgres_proposal_security", "postgres_proposal_s3", "postgres_record_attachments", "postgres_native_retention", "postgres_facility_proposal", "postgres_action_task_grants", "postgres_generated_console"):
-            self.assertIn("cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test " + target, commands)
+            self.assertIn(owned_command(target), commands)
         self.assertFalse(any("--test postgres_request_" in command or "--test postgres_change_requests" in command or "--test postgres_rhai_planner" in command for command in commands))
 
     def test_generated_identifier_postgres_targets_are_owned_by_gate(self) -> None:
@@ -342,60 +352,25 @@ class BRegProductCatalogTests(unittest.TestCase):
             "postgres_immediate_action_generated_identifiers",
             "postgres_proposal_generated_identifiers",
         ):
-            self.assertIn(
-                "cargo test --locked -p registry-breg "
-                "--features postgres-test,tooling,schema --test " + target,
-                commands,
-            )
+            self.assertIn(owned_command(target), commands)
 
     def test_mandate_checks_postgres_target_is_owned_by_gate(self) -> None:
         self.assertIn(
-            "cargo test --locked -p registry-breg "
-            "--features postgres-test,tooling,schema --test mandate_checks",
-            set(VALIDATOR.POSTGRES_TEST_COMMANDS),
+            owned_command("mandate_checks"), set(VALIDATOR.POSTGRES_TEST_COMMANDS)
         )
 
-    def test_postgres_constraint_races_follow_partial_unique_in_the_owned_gate(
-        self,
-    ) -> None:
+    def test_related_postgres_files_run_in_one_owned_program(self) -> None:
         commands = list(VALIDATOR.POSTGRES_TEST_COMMANDS)
-        partial_unique = (
-            "cargo test --locked -p registry-breg --features postgres-test,tooling,schema "
-            "--test postgres_partial_unique"
-        )
-        constraint_races = (
-            "cargo test --locked -p registry-breg --features postgres-test,tooling,schema "
-            "--test postgres_constraint_races"
-        )
-        self.assertEqual(
-            commands.index(partial_unique) + 1,
-            commands.index(constraint_races),
-        )
-
-    def test_postgres_connection_diagnostics_follow_kernel_in_the_owned_gate(
-        self,
-    ) -> None:
-        commands = list(VALIDATOR.POSTGRES_TEST_COMMANDS)
-        kernel = (
-            "cargo test --locked -p registry-breg --features postgres-test,tooling,schema "
-            "--test postgres_kernel"
-        )
-        diagnostics = (
-            "cargo test --locked -p registry-breg --features postgres-test,tooling,schema "
-            "--test postgres_connection_diagnostics"
-        )
-        self.assertEqual(commands.index(kernel) + 1, commands.index(diagnostics))
-
-    def test_postgres_migration_requires_tooling_and_follows_package_in_the_owned_gate(
-        self,
-    ) -> None:
-        commands = list(VALIDATOR.POSTGRES_TEST_COMMANDS)
-        package = "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_package"
-        migration = (
-            "cargo test --locked -p registry-breg --features postgres-test,tooling,schema "
-            "--test postgres_migration"
-        )
-        self.assertEqual(commands.index(package) + 1, commands.index(migration))
+        for files in (
+            ("postgres_partial_unique", "postgres_constraint_races"),
+            ("postgres_kernel", "postgres_connection_diagnostics"),
+            ("postgres_package", "postgres_migration"),
+            ("postgres_batch", "postgres_data_facility", "postgres_data_export"),
+        ):
+            with self.subTest(files=files):
+                owned = {owned_command(file) for file in files}
+                self.assertEqual(1, len(owned))
+                self.assertEqual(1, commands.count(owned.pop()))
 
     def test_postgres_webhook_outbox_follows_mutation_in_the_owned_gate(self) -> None:
         commands = list(VALIDATOR.POSTGRES_TEST_COMMANDS)
@@ -416,17 +391,9 @@ class BRegProductCatalogTests(unittest.TestCase):
     ) -> None:
         commands = list(VALIDATOR.POSTGRES_TEST_COMMANDS)
         mutation = "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_mutation"
-        mutation_logical_names = (
-            "cargo test --locked -p registry-breg --features postgres-test,tooling,schema "
-            "--test postgres_mutation_logical_names"
-        )
         immediate_actions = (
             "cargo test --locked -p registry-breg --features postgres-test,tooling,schema "
             "--test postgres_immediate_actions"
-        )
-        immediate_examples = (
-            "cargo test --locked -p registry-breg --features postgres-test,tooling,schema "
-            "--test postgres_immediate_action_examples"
         )
         immediate_activation = (
             "cargo test --locked -p registry-breg --features postgres-test,tooling,schema "
@@ -436,18 +403,13 @@ class BRegProductCatalogTests(unittest.TestCase):
             "cargo test --locked -p registry-breg --features postgres-test,tooling,schema "
             "--test postgres_webhook_outbox"
         )
+        for file in ("postgres_mutation_logical_names", "postgres_immediate_action_examples"):
+            self.assertEqual(1, commands.count(owned_command(file)))
         self.assertEqual(
-            commands.index(mutation) + 1, commands.index(mutation_logical_names)
+            commands.index(mutation) + 1, commands.index(immediate_actions)
         )
         self.assertEqual(
-            commands.index(mutation_logical_names) + 1,
-            commands.index(immediate_actions),
-        )
-        self.assertEqual(
-            commands.index(immediate_actions) + 1, commands.index(immediate_examples)
-        )
-        self.assertEqual(
-            commands.index(immediate_examples) + 1, commands.index(immediate_activation)
+            commands.index(immediate_actions) + 1, commands.index(immediate_activation)
         )
         self.assertEqual(
             commands.index(immediate_activation) + 1, commands.index(webhook_outbox)
@@ -468,20 +430,6 @@ class BRegProductCatalogTests(unittest.TestCase):
         self.assertEqual(
             commands.index(webhook_outbox) + 1, commands.index(webhook_delivery)
         )
-
-    def test_postgres_data_journeys_follow_batch_in_the_owned_gate(self) -> None:
-        commands = list(VALIDATOR.POSTGRES_TEST_COMMANDS)
-        batch = "cargo test --locked -p registry-breg --features postgres-test,tooling,schema --test postgres_batch"
-        facility = (
-            "cargo test --locked -p registry-breg --features postgres-test,tooling,schema "
-            "--test postgres_data_facility"
-        )
-        export = (
-            "cargo test --locked -p registry-breg --features postgres-test,tooling,schema "
-            "--test postgres_data_export"
-        )
-        self.assertEqual(commands.index(batch) + 1, commands.index(facility))
-        self.assertEqual(commands.index(facility) + 1, commands.index(export))
 
     def test_postgres_tls_entrypoint_refuses_to_silently_skip_without_container_id(
         self,

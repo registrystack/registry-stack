@@ -446,13 +446,13 @@ class PostgresRunnerTests(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual([shlex.split(
             "test --locked -p registry-breg --features postgres-test,tooling,schema "
-            "--test postgres_membership_access --test postgres_hook_changes "
-            "--test postgres_proposal_messages --test postgres_disclosure"
+            "--test database_proposals --test postgres_membership_access "
+            "--test postgres_hook_changes --test postgres_proposal_messages "
+            "--test postgres_disclosure"
         )], calls)
         second, calls = self.run_lane("--lane", "postgres:2/4")
         self.assertEqual(0, second.returncode, second.stderr)
-        self.assertEqual(1, sum("postgres_package" in call for call in calls))
-        self.assertEqual(1, sum("postgres_proposal_carry_ledger" in call for call in calls))
+        self.assertEqual(1, sum("database_packages" in call for call in calls))
         third, calls = self.run_lane("--lane", "postgres:3/4")
         self.assertEqual(0, third.returncode, third.stderr)
         self.assertEqual(1, sum("postgres_proposal_review_delivery" in call for call in calls))

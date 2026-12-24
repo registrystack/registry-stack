@@ -19,7 +19,7 @@ isolated databases and constrained roles:
 
 ```bash
 CARGO_INCREMENTAL=0 cargo test --locked --release -p registry-breg \
-  --features postgres-test --test postgres_kernel --test postgres_read \
+  --features postgres-test,tooling --test database_records \
   benchmark_ -- --ignored --nocapture --test-threads=1
 ```
 
