@@ -8,8 +8,9 @@ from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
-from typing import Any
+from typing import Any, Iterable
 
 from ci_changes import LockChange, Workspace, classify, lock_change, write_github_outputs
 
@@ -30,6 +31,50 @@ class EventSelection:
     # Cargo.lock at the base and head commits when it changed; None marks a
     # side where it is absent or unreadable, which selects the complete matrix.
     lock_texts: tuple[str | None, str | None] | None = None
+    # The merge queue run that already tested exactly this push to main.
+    queue_run: int | None = None
+
+
+CI_WORKFLOW_PATH = ".github/workflows/ci.yml"
+
+
+def queue_run_for_push(runs: Iterable[Any], base: str, head: str) -> int | None:
+    """Return the successful merge queue run of the range `base` to `head`.
+
+    The queue pushes the commit it tested, so `head` is that same commit. GitHub
+    ends a queue branch with the commit it was built on. Comparing it with the
+    commit main left refuses entries merged together, where the last run covers
+    only its own change.
+    """
+    branch = re.compile(rf"gh-readonly-queue/main/pr-[1-9][0-9]*-{re.escape(base)}")
+    for run in runs:
+        if not isinstance(run, dict):
+            continue
+        run_id = run.get("id")
+        if (
+            isinstance(run_id, int)
+            and run.get("path") == CI_WORKFLOW_PATH
+            and run.get("event") == "merge_group"
+            and run.get("head_sha") == head
+            and branch.fullmatch(str(run.get("head_branch")))
+            and run.get("status") == "completed"
+            and run.get("conclusion") == "success"
+        ):
+            return run_id
+    return None
+
+
+def read_queue_runs(path: Path | None) -> list[Any]:
+    """Read the Actions API answer; an unusable one selects the ordinary run."""
+    if path is None or not path.is_file():
+        return []
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError as exc:
+        print(f"Merge queue runs cannot be read: {exc}")
+        return []
+    runs = document.get("workflow_runs") if isinstance(document, dict) else None
+    return runs if isinstance(runs, list) else []
 
 
 def commit_ref(repo: Path, ref: str) -> str:
@@ -50,7 +95,8 @@ def file_at(repo: Path, commit: str, path: str) -> str | None:
 
 
 def select_event(
-    repo: Path, event_name: str, event: dict[str, Any], head_sha: str
+    repo: Path, event_name: str, event: dict[str, Any], head_sha: str,
+    queue_runs: Iterable[Any] = (),
 ) -> EventSelection:
     if event_name == "schedule":
         # A periodic reconstruction validates current locked bytes. It has no
@@ -121,9 +167,19 @@ def select_event(
         if "Cargo.lock" in paths
         else None
     )
+    queue_run = (
+        queue_run_for_push(queue_runs, base_commit, head_commit)
+        if event_name == "push"
+        else None
+    )
+    reason = (
+        "affected event paths"
+        if queue_run is None
+        else f"push already tested by merge queue run {queue_run}"
+    )
     return EventSelection(
-        paths, False, base_commit, True, "affected event paths",
-        **flags, lock_texts=lock_texts,
+        paths, False, base_commit, True, reason,
+        **flags, lock_texts=lock_texts, queue_run=queue_run,
     )
 
 
@@ -136,12 +192,20 @@ def selection_lock_change(
 
 
 def selection_outputs(workspace: Workspace, selection: EventSelection) -> dict[str, Any]:
+    changed = selection_lock_change(workspace, selection)
     outputs = classify(
         workspace, selection.paths, full_sweep=selection.full_sweep,
         pull_request=selection.pull_request, ci_full=selection.ci_full,
-        main_push=selection.main_push,
-        lock_change=selection_lock_change(workspace, selection),
+        main_push=selection.main_push, lock_change=changed,
     )
+    if selection.queue_run is not None:
+        # Keep only what a push selects and the queue does not.
+        queued = classify(workspace, selection.paths, lock_change=changed)
+        unselected = classify(workspace, ())
+        outputs = {
+            name: value if value != queued[name] else unselected[name]
+            for name, value in outputs.items()
+        }
     outputs.update(
         archive_base_ref=selection.archive_base_ref,
         archive_comparison_required=selection.archive_comparison_required,
@@ -153,12 +217,21 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--metadata", type=Path, required=True)
     parser.add_argument("--github-output", type=Path, required=True)
+    parser.add_argument(
+        "--queue-runs", type=Path,
+        help="Actions API answer listing the merge queue runs of a pushed commit",
+    )
     args = parser.parse_args()
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
-    selection = select_event(Path.cwd(), os.environ["GITHUB_EVENT_NAME"], event, os.environ.get("GITHUB_SHA", ""))
+    selection = select_event(
+        Path.cwd(), os.environ["GITHUB_EVENT_NAME"], event, os.environ.get("GITHUB_SHA", ""),
+        queue_runs=read_queue_runs(args.queue_runs),
+    )
     workspace = Workspace(json.loads(args.metadata.read_text(encoding="utf-8")))
     outputs = selection_outputs(workspace, selection)
-    write_github_outputs(args.github_output, outputs)
+    write_github_outputs(
+        args.github_output, {**outputs, "queue_run": selection.queue_run or ""}
+    )
     print(f"CI selection: {selection.reason}; changed paths: {len(selection.paths)}")
     if (change := selection_lock_change(workspace, selection)) is not None:
         routed = "complete matrix" if change.members is None else "affected packages"
