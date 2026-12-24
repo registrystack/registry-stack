@@ -55,9 +55,9 @@ jobs:
       COVERAGE_ALL_FEATURES: ${{ matrix.all_features }}
       COVERAGE_FEATURES: ${{ matrix.features }}
       COVERAGE_PACKAGES: ${{ matrix.packages }}
-    # The platform shard's --all-features build enables the dispatch and
-    # activation PostgreSQL tests, which fail rather than skip without their
-    # disposable database, and the provisioning suite, which fails rather
+    # The platform shard's --all-features build enables the dispatch,
+    # activation and Session PostgreSQL tests, which fail rather than skip
+    # without their disposable database, and the provisioning suite, which fails rather
     # than skips without its two TLS servers. The other shards start the
     # services and leave them unused, so this definition stays identical to
     # platform-coverage in ci.yml, which .github/scripts/test_ci_changes.py
@@ -214,6 +214,7 @@ jobs:
         env:
           DISPATCH_TEST_DATABASE_URL: postgresql://dispatch:dispatch_test@localhost:${{ job.services.postgres.ports['5432'] }}/dispatch
           ACTIVATION_TEST_DATABASE_URL: postgresql://dispatch:dispatch_test@localhost:${{ job.services.postgres.ports['5432'] }}/dispatch
+          SESSION_TEST_DATABASE_URL: postgresql://dispatch:dispatch_test@localhost:${{ job.services.postgres.ports['5432'] }}/dispatch
           PROVISION_TEST_DATABASE_URL: postgresql://provision:provision_test@localhost:${{ job.services.postgis.ports['5432'] }}/postgres?sslmode=verify-full
           PROVISION_TEST_DATABASE_CA: ${{ runner.temp }}/provision-postgres-ca-bundle.pem
           PROVISION_TEST_OLD_DATABASE_URL: postgresql://provision:provision_test@localhost:${{ steps.provision-postgres-16.outputs.port }}/postgres?sslmode=verify-full
