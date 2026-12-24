@@ -3513,7 +3513,7 @@ fn inline_availability<'a>(body: &'a Value, action: &str) -> &'a Value {
 }
 
 /// What Invoke answers, or the condition read it depends on.
-async fn invoke_visit(app: &axum::Router, action: &str, visit: &str) -> StatusCode {
+async fn invoke_visit(app: &axum::Router, action: &str, visit: &str) -> (StatusCode, Value) {
     let post = async |path: String, body: Value| {
         read_resp(
             send(
@@ -3538,14 +3538,14 @@ async fn invoke_visit(app: &axum::Router, action: &str, visit: &str) -> StatusCo
     )
     .await;
     if conditions.status != StatusCode::OK {
-        return conditions.status;
+        return (conditions.status, conditions.body);
     }
-    post(
+    let answer = post(
         format!("/v1/actions/{action}"),
         json!({ "input": input, "preconditions": conditions.body["preconditions"] }),
     )
-    .await
-    .status
+    .await;
+    (answer.status, answer.body)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -3585,12 +3585,13 @@ async fn availability_answers_an_action_that_reaches_past_the_record_read() {
         assert_eq!(availability["code"], "not-ready", "{availability}");
     }
 
+    let (status, problem) = invoke_visit(&app, "record-visit", &waiting).await;
+    assert_eq!(status, StatusCode::PRECONDITION_FAILED, "{problem}");
+    assert_eq!(problem["code"], "action.guard-failed", "{problem}");
+    assert_eq!(problem["guardReason"], "not-ready", "{problem}");
+    assert_eq!(problem["detail"], "Not ready.", "{problem}");
     assert_eq!(
-        invoke_visit(&app, "record-visit", &waiting).await,
-        StatusCode::PRECONDITION_FAILED
-    );
-    assert_eq!(
-        invoke_visit(&app, "record-visit", &ready).await,
+        invoke_visit(&app, "record-visit", &ready).await.0,
         StatusCode::OK
     );
     // The write took the Record out of the read, so availability conceals it.
@@ -3647,7 +3648,7 @@ async fn availability_answers_an_action_boundary_the_record_read_lacks() {
         } else {
             StatusCode::PRECONDITION_FAILED
         };
-        assert_eq!(invoke_visit(&app, action, &north).await, expected);
+        assert_eq!(invoke_visit(&app, action, &north).await.0, expected);
     }
 
     // The clerk reads this Record, and the Action may not touch it. The POST
@@ -3658,7 +3659,7 @@ async fn availability_answers_an_action_boundary_the_record_read_lacks() {
         let refused = ask_visit(&app, action, &south).await;
         assert_eq!(refused.0, StatusCode::NOT_FOUND, "{action}: {}", refused.1);
         assert_eq!(
-            invoke_visit(&app, action, &south).await,
+            invoke_visit(&app, action, &south).await.0,
             StatusCode::NOT_FOUND,
             "{action}"
         );
@@ -3733,10 +3734,19 @@ async fn availability_conceals_a_record_that_only_the_action_reaches() {
     assert_eq!(concealed.0, StatusCode::NOT_FOUND, "{}", concealed.1);
     assert_eq!(concealed, read_visit(&app, &missing).await);
 
+    // Invoke reaches this Record and its guard fails, but the clerk may not
+    // read the Record, so the refusal does not name the guard.
+    let waiting = create_visit(&app, "visited", "north", "waiting").await;
+    let (status, problem) = invoke_visit(&app, "record-visit", &waiting).await;
+    assert_eq!(status, StatusCode::PRECONDITION_FAILED, "{problem}");
+    assert_eq!(problem["code"], "precondition.failed", "{problem}");
+    assert!(problem.get("guardReason").is_none(), "{problem}");
+    assert!(!problem.to_string().contains("Not ready."), "{problem}");
+
     // Invoke tests the Action's boundary alone, so it accepts this Record.
     // Availability stays silent about it rather than widen the clerk's read.
     assert_eq!(
-        invoke_visit(&app, "record-visit", &hidden).await,
+        invoke_visit(&app, "record-visit", &hidden).await.0,
         StatusCode::OK
     );
 

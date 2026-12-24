@@ -8,7 +8,11 @@
   answered `503 source.unavailable` in v0.61.0. The check opens the Record with
   the boundaries of the Record read and tests the Action's target boundaries
   beside them, so a Record the profile may not read stays concealed as `404`
-  even where the Action reaches it.
+  even where the Action reaches it. For such a profile, a failed commit guard
+  whose fields it can read answers `412 action.guard-failed` with its reason and
+  label at Invoke and at Proposal Submit and Apply, where v0.61.0 gave the
+  generic `412 precondition.failed`. A Record that the profile may not read keeps the
+  generic answer.
 
 ## 0.61.0
 

@@ -541,6 +541,123 @@ async fn an_unreadable_guard_field_stays_a_generic_precondition_refusal() {
     fixture.finish().await;
 }
 
+/// The guards of `registry_with_guard_labels` for a clerk who reads the target
+/// Records under `read` and whose Proposals reach them under `target`.
+fn registry_with_boundaries(read: &Value, target: &Value) -> registry_breg::CompiledRegistry {
+    let mut source = guard_project(&["name", "status", "capacity", "jurisdiction"], None);
+    source["actions"]["correct-name"]["commitGuards"]["targets"][1]["label"] =
+        json!(TARGET_NOT_OPEN_LABEL);
+    let permissions = &mut source["accessProfiles"]["clerk"]["permissions"];
+    permissions["records"][0]["rowBoundaries"] = read.clone();
+    permissions["actions"][0]["targets"][0]["rowBoundaries"] = target.clone();
+    permissions["proposals"][0]["targets"][0]["rowBoundaries"] = target.clone();
+    compile_source(source)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failed_guard_is_named_where_the_record_read_has_other_boundaries() {
+    let unrestricted = json!("unrestricted");
+    let own_zone = json!([{"field":"jurisdiction","claim":"jurisdiction","operator":"equals"}]);
+    for (read, target) in [(&own_zone, &unrestricted), (&unrestricted, &own_zone)] {
+        let fixture =
+            client_http::ClientFixture::start(registry_with_boundaries(read, target), claims())
+                .await;
+        let (retired, _) = draft(&fixture, "retired", 10, "boundary-submit").await;
+        let submit_refusal = raw_transition(
+            &fixture,
+            &retired,
+            "submit",
+            json!({}),
+            "boundary-submit-key",
+        )
+        .await;
+
+        let (open, open_id) = draft(&fixture, "open", 10, "boundary-apply").await;
+        let submitted = submit(&fixture, &open, "boundary-apply-submit")
+            .await
+            .unwrap();
+        set_status(&fixture, &open_id, "retired").await;
+        let apply_refusal = raw_transition(
+            &fixture,
+            &submitted,
+            "apply",
+            json!({"submissionVersion":submitted.submission_version(),
+                "effectDigest":submitted.effect_digest().unwrap()}),
+            "boundary-apply-key",
+        )
+        .await;
+
+        for (status, problem) in [submit_refusal, apply_refusal] {
+            assert_eq!(status, 412, "read {read}, target {target}: {problem}");
+            assert_eq!(
+                problem["code"], "action.guard-failed",
+                "read {read}, target {target}: {problem}"
+            );
+            assert_eq!(problem["guardReason"], "target-not-open");
+            assert_eq!(problem["detail"], TARGET_NOT_OPEN_LABEL);
+        }
+        fixture.finish().await;
+    }
+}
+
+/// The wider reach of a Proposal never tells the caller why a guard failed on
+/// a Record outside their own read.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failed_guard_stays_generic_on_a_record_that_only_the_action_reaches() {
+    let fixture = client_http::ClientFixture::start(
+        registry_with_boundaries(
+            &json!([{"field":"jurisdiction","claim":"jurisdiction","operator":"equals"}]),
+            &json!("unrestricted"),
+        ),
+        claims(),
+    )
+    .await;
+    let (hidden, hidden_id) = draft(&fixture, "retired", 10, "hidden-submit").await;
+    let entity = &fixture.registry.entities()["target"];
+    fixture
+        .database
+        .admin
+        .execute(
+            &format!(
+                "UPDATE registry_data.\"{}\" SET \"{}\" = 'zone-b' WHERE record_id = $1::text::uuid",
+                entity.physical_table, entity.fields["jurisdiction"].physical_name
+            ),
+            &[&hidden_id],
+        )
+        .await
+        .unwrap();
+    let (status, _) = get_json(
+        &fixture.http.base_url,
+        &format!("/v1/records/targets/{hidden_id}"),
+    )
+    .await;
+    assert_eq!(status, 404);
+
+    let (status, problem) = raw_transition(
+        &fixture,
+        &hidden,
+        "submit",
+        json!({}),
+        "hidden-submit-refused",
+    )
+    .await;
+    assert_eq!(status, 412, "{problem}");
+    assert_eq!(problem["code"], "precondition.failed", "{problem}");
+    assert!(problem.get("guardReason").is_none(), "{problem}");
+    assert!(
+        !problem.to_string().contains(TARGET_NOT_OPEN_LABEL),
+        "{problem}"
+    );
+
+    // The guard alone refused it: the Proposal reaches the Record once it is
+    // open, although the clerk still cannot read it.
+    set_status(&fixture, &hidden_id, "open").await;
+    submit(&fixture, &hidden, "hidden-submit-open")
+        .await
+        .unwrap();
+    fixture.finish().await;
+}
+
 /// Remove the per-request `traceId` from a JSON problem body and normalize its
 /// raw wire bytes so two refusals can be compared for byte-identity.
 fn strip_trace_bytes(raw: &[u8]) -> (Vec<u8>, Value) {
