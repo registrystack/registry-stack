@@ -1,4 +1,4 @@
-// Generated for Stack version 0.62.0, client version 0.62.0.
+// Generated for Stack version 0.63.0, client version 0.63.0.
 // Source SHA-256 46079042f166e9eb3b7fbf8a09dfd269eb2761ba806cae149253828b36775a03
 // Unconstrained JSON /components/schemas/AppointmentHistoryEntryDocument/properties/detail
 import { assertClientVersion, type Transport, type Answer, type CallOptions, type JsonValue, type Operation, type Page, type RequestValues, type ResponseVariant, type WireBytes, type WireText } from "../core.ts"
@@ -460,7 +460,7 @@ for (const [id, definition] of Object.entries(definitions)) {
 export class Client {
   readonly #transport: Transport
   constructor(transport: Transport) {
-    assertClientVersion("0.62.0")
+    assertClientVersion("0.63.0")
     this.#transport = transport
   }
   async call<K extends keyof Operations>(operation: K, ...args: Operations[K]["required"] extends true ? [Operations[K]["input"]] : [Operations[K]["input"]?]): Promise<Answer<Operations[K]["output"]>> {
