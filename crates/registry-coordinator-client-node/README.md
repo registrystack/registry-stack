@@ -82,8 +82,9 @@ inspection access. So does `ranOut` (`'wait'` or `'case'`), which selects runs
 that ran out of time from `ranOutAfter` until `ranOutBefore`, at most 31 days.
 `ranOutStep` is the step where the run was then. Times are RFC 3339 strings. `office` requires inspection access and selects open
 handovers for that office, including those on closed runs. Set `unknownReminders`
-to `true` to find unconfirmed submissions even without a handover. This also
-requires inspection access. When you supply both filters, a run must match both.
+to `true` to find unconfirmed reminders and correction notices even without a
+handover, `retryReminders` to find notices that have not gone out yet, or
+`rejectedReminders` to find those that were not sent. Use one of the three. This also requires inspection access. When you supply both filters, a run must match both.
 False, null or omission leaves the reminder filter off. Invalid cursors and
 filters fail before I/O.
 

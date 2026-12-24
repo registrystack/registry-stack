@@ -21,7 +21,7 @@ use crate::{
 pub(super) use diagram::{check as check_drawing, DIAGRAM};
 use graph::Scope;
 use registry_platform_yaml::{BoundedU32, DisplayText, ExternalId, LocalId};
-pub(super) use reminder::{resolve_reminders, PendingReminder};
+pub(super) use reminder::{resolve_notices, resolve_reminders, PendingReminder};
 use roxmltree::{Node, ParsingOptions};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -214,6 +214,9 @@ pub(super) enum Binding {
         /// The register's codes. Without them, submitted, draft and withdrawn apply.
         #[serde(default)]
         statuses: RevisionStatuses,
+        /// Tell the applicant that a correction is asked. The message belongs to this wait and changes neither its route nor its time limit.
+        #[serde(default)]
+        notice: Option<AuthoredNotice>,
     },
     /// Resolve the timer catch event's waitUntil date.
     WaitUntil {
@@ -246,12 +249,31 @@ pub(super) enum Binding {
 }
 registry_platform_yaml::tagged_union!(Binding);
 
+/// The message sent once for each request for a correction.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub(super) struct AuthoredNotice {
+    /// An alias for messaging.submit-message/v1. The service sends the message.
+    operation: LocalId,
+    /// Mapping producing the message. It may read the decision and what came before it.
+    input: AuthoredMapping,
+    /// The text the message reads as publicReason when the decision gives none. Required when the message can read the public reason, unless reasonRequired is true.
+    #[serde(default)]
+    without_reason: Option<String>,
+    /// Set to true when the review policy requires a public reason. Coordinator cannot check that policy here.
+    #[serde(default)]
+    reason_required: bool,
+}
+
 pub(super) struct Graph {
     pub start: LocalId,
     pub steps: BTreeMap<LocalId, AuthoredStep>,
     pub metadata: BTreeMap<String, Value>,
     pub corrections: BTreeMap<String, String>,
     pub correction_windows: BTreeMap<String, CorrectionWindow>,
+    /// The message of a correction window, by the read that it repeats.
+    pub notices: BTreeMap<String, AuthoredNotice>,
     pub unchanged_records: BTreeMap<String, String>,
     pub completion_cutoffs: BTreeSet<String>,
     pub reminders: BTreeMap<String, PendingReminder>,
@@ -293,6 +315,7 @@ pub(super) fn graph(
                 metadata: BTreeMap::new(),
                 corrections: BTreeMap::new(),
                 correction_windows: BTreeMap::new(),
+                notices: BTreeMap::new(),
                 unchanged_records: BTreeMap::new(),
                 completion_cutoffs: BTreeSet::new(),
                 reminders: BTreeMap::new(),
@@ -484,6 +507,7 @@ fn parse(
         metadata: BTreeMap::new(),
         corrections: BTreeMap::new(),
         correction_windows: BTreeMap::new(),
+        notices: BTreeMap::new(),
         unchanged_records: BTreeMap::new(),
         completion_cutoffs: BTreeSet::new(),
         reminders: BTreeMap::new(),
@@ -929,6 +953,7 @@ impl Graph {
                     status_field,
                     submitted_at_field,
                     statuses,
+                    notice,
                 },
             ) => {
                 if !statuses.distinct() {
@@ -976,6 +1001,9 @@ impl Graph {
                 {
                     return Err(bad(node, "Use a named process, one changes-requested entrance and one return to the bound read, without a cancel, cutoff or reminder."));
                 }
+                if let Some(notice) = notice {
+                    self.notices.insert(read.as_str().to_owned(), notice);
+                }
                 self.correction_windows.insert(
                     read.into_string(),
                     CorrectionWindow {
@@ -986,6 +1014,7 @@ impl Graph {
                         statuses,
                         timeout_seconds: timeout.get(),
                         expired: expired.into_string(),
+                        notice: None,
                     },
                 );
                 return Ok(());

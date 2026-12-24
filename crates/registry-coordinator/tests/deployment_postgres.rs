@@ -5673,6 +5673,8 @@ async fn two_flows_upgrade_roll_back_and_remove_without_touching_each_other() {
         "waiting=true",
         "waitEndsBefore=2126-01-01T00:00:00Z",
         "openWork=true",
+        "reminder=retry",
+        "reminder=rejected",
         "ranOut=wait&ranOutAfter=2026-10-01T00:00:00Z&ranOutBefore=2026-10-08T00:00:00Z",
     ] {
         let response = http

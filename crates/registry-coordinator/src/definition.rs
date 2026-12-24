@@ -173,6 +173,43 @@ pub struct Reminder {
     pub input: Mapping,
 }
 
+/// The message that tells the applicant that a correction was asked. It belongs
+/// to the wait for the corrected record: it takes no route and moves no limit.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CorrectionNotice {
+    pub call: Call,
+    pub input: Mapping,
+    /// The public reason that the message reads when the decision gives none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub without_reason: Option<String>,
+    /// The author says that the review policy requires a public reason.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reason_required: bool,
+}
+
+/// The member of a decision that its applicant may read.
+const PUBLIC_REASON: &str = "publicReason";
+
+impl CorrectionNotice {
+    /// Whether the message can read the public reason of the decision at
+    /// `wait`. The whole result includes it.
+    fn reads_reason(&self, wait: &str) -> bool {
+        self.input
+            .references()
+            .iter()
+            .any(|(_, reference)| match reference {
+                Reference::Step { step, path } => {
+                    step == wait
+                        && path
+                            .as_deref()
+                            .is_none_or(|path| path.is_empty() || path == "/publicReason")
+                }
+                _ => false,
+            })
+    }
+}
+
 /// The workflow's operator list retains this handover after the run closes.
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -970,9 +1007,8 @@ fn operation_identities(workflow: &Workflow) -> Vec<OperationIdentity> {
         .collect();
     identities.extend(
         workflow
-            .reminders
-            .values()
-            .map(|r| r.call.operation.identity()),
+            .messages()
+            .map(|(call, _)| call.operation.identity()),
     );
     identities.sort_by(|a, b| a.id.cmp(&b.id));
     identities.dedup();
@@ -1686,6 +1722,18 @@ impl Definition {
                 notice.remove("input");
             }
         }
+        if let Some(windows) = report
+            .get_mut("correctionWindows")
+            .and_then(Value::as_object_mut)
+        {
+            for notice in windows
+                .values_mut()
+                .filter_map(|window| window.get_mut("notice"))
+                .filter_map(Value::as_object_mut)
+            {
+                notice.remove("input");
+            }
+        }
         if !self.workflow.completion_cutoffs.is_empty() {
             report["completionCutoffs"] = serde_json::json!(self.workflow.completion_cutoffs);
         }
@@ -1842,6 +1890,54 @@ impl Definition {
             synthetic,
         )?;
         self.operation_contract(&reminder.call)?
+            .check_input(&value)
+            .map_err(|_| fail("mapping.call-shape"))?;
+        Ok(value)
+    }
+
+    /// The message about the correction that the wait at `read` asks for. The
+    /// fixed text replaces a missing public reason only in what it reads.
+    pub(crate) fn evaluate_notice(
+        &self,
+        read: &str,
+        input: &Value,
+        outputs: &BTreeMap<String, Value>,
+        synthetic: bool,
+    ) -> Result<Value> {
+        self.check_integrity()?;
+        let unknown = || fail("mapping.unknown");
+        let window = self
+            .workflow
+            .correction_windows
+            .get(read)
+            .ok_or_else(unknown)?;
+        let notice = window.notice.as_ref().ok_or_else(unknown)?;
+        let [_, _, wait, _] = self
+            .workflow
+            .corrections()
+            .find(|route| route[0] == read)
+            .ok_or_else(unknown)?;
+        let mut outputs = outputs.clone();
+        let decision = outputs
+            .get_mut(wait)
+            .and_then(Value::as_object_mut)
+            .ok_or_else(unknown)?;
+        if decision.get(PUBLIC_REASON).is_none_or(Value::is_null) {
+            if notice.reason_required {
+                return Err(fail("mapping.path"));
+            }
+            if let Some(text) = &notice.without_reason {
+                decision.insert(PUBLIC_REASON.into(), Value::String(text.clone()));
+            }
+        }
+        let value = self.map_value(
+            &notice.input,
+            input,
+            &outputs,
+            &notice_input(&window.step),
+            synthetic,
+        )?;
+        self.operation_contract(&notice.call)?
             .check_input(&value)
             .map_err(|_| fail("mapping.call-shape"))?;
         Ok(value)
@@ -2098,6 +2194,8 @@ pub struct CorrectionWindow {
     pub statuses: RevisionStatuses,
     pub timeout_seconds: u32,
     pub expired: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<CorrectionNotice>,
 }
 
 pub(crate) enum RevisionObservation {
@@ -2206,6 +2304,13 @@ pub(crate) struct ReviewIdentities {
     /// The latest request of each question, whichever visit asked it.
     #[serde(rename = "$latestReviews", skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) latest: BTreeMap<String, LatestRequest>,
+}
+
+impl ReviewIdentities {
+    /// The number of the latest request that this step sent, from 1.
+    pub(crate) fn round(&self, submit: &str) -> i32 {
+        self.used.get(submit).map_or(1, |ids| ids.len() as i32)
+    }
 }
 
 /// Casework closes an earlier request when a newer version is asked about, so
@@ -2642,6 +2747,36 @@ impl Workflow {
             }
             _ => None,
         })
+    }
+
+    /// Every message that a wait sends beside its route.
+    pub(crate) fn messages(&self) -> impl Iterator<Item = (&Call, &Mapping)> {
+        let reminders = self.reminders.values().map(|r| (&r.call, &r.input));
+        reminders.chain(
+            self.correction_windows
+                .values()
+                .filter_map(|window| window.notice.as_ref())
+                .map(|notice| (&notice.call, &notice.input)),
+        )
+    }
+
+    /// The call of the message that the wait named `wait` sends: the reminder
+    /// of a review or the notice of a correction.
+    pub(crate) fn message_of(&self, wait: &str) -> Option<&Call> {
+        self.reminders.get(wait).map(|r| &r.call).or_else(|| {
+            let window = self.correction_windows.values().find(|w| w.step == wait)?;
+            window.notice.as_ref().map(|notice| &notice.call)
+        })
+    }
+
+    /// Whether `call` submits a message as the service through its alias.
+    fn sends_message(&self, call: &Call) -> bool {
+        call.operation == Operation::SubmitMessage
+            && call.call_as == CallAs::Service
+            && self
+                .operations
+                .get(&call.alias)
+                .is_some_and(|op| op.connection == call.connection && op.uses == call.operation)
     }
 
     /// The read, review, wait and gateway of each checked correction route.
@@ -3227,13 +3362,18 @@ impl Workflow {
     }
 }
 
+/// Where an author writes the message of the correction wait `wait`.
+fn notice_input(wait: &str) -> String {
+    format!("/workflow/bindings/{wait}/notice/input")
+}
+
 fn semantic_revision(snapshot: &Snapshot) -> Result<String> {
     let flow = &snapshot.workflow;
     let mut used_operations = BTreeSet::new();
     let mut used_functions = BTreeSet::new();
-    for reminder in flow.reminders.values() {
-        used_operations.insert(reminder.call.alias.as_str());
-        if let Mapping::Function { function, .. } = &reminder.input {
+    for (call, input) in flow.messages() {
+        used_operations.insert(call.alias.as_str());
+        if let Mapping::Function { function, .. } = input {
             used_functions.insert(function.as_str());
         }
     }
@@ -3730,16 +3870,25 @@ fn workflow_findings(flow: &Workflow, functions: Option<&Transforms>) -> Vec<Coo
                 .get(wait)
                 .and_then(Step::wait_limit)
                 .is_some_and(|limit| TimeLimit::Seconds(reminder.after_seconds).fits_in(limit))
-            || call.operation != Operation::SubmitMessage
-            || call.call_as != CallAs::Service
-            || !flow
-                .operations
-                .get(&call.alias)
-                .is_some_and(|op| op.connection == call.connection && op.uses == call.operation)
+            || !flow.sends_message(call)
         {
             findings.push(authored("definition.reminder",&format!("steps.{wait}.reminder"),
                 "A reminder requires a service Messaging call strictly before a completedAt decision cutoff.",
                 "Use a positive offset shorter than the wait and a messaging.submit-message/v1 operation."));
+        }
+        resolved_connections.insert(call.connection.clone(), call.operation.product().to_owned());
+    }
+    for window in flow.correction_windows.values() {
+        let Some(CorrectionNotice { call, .. }) = &window.notice else {
+            continue;
+        };
+        if !flow.sends_message(call) {
+            findings.push(authored(
+                "definition.correction-notice",
+                &format!("/workflow/bindings/{}/notice/operation", window.step),
+                "The notice of a correction requires a service Messaging call.",
+                "Select an alias for messaging.submit-message/v1.",
+            ));
         }
         resolved_connections.insert(call.connection.clone(), call.operation.product().to_owned());
     }
@@ -4800,6 +4949,14 @@ fn graph_findings<'a>(
         }
     }
     let available = propagated_outputs(flow, incoming, &reachable);
+    for [read, _, wait, gateway] in flow.corrections() {
+        let window = flow.correction_windows.get(read);
+        if let Some((window, notice)) = window.and_then(|w| Some((w, w.notice.as_ref()?))) {
+            if let Some(outputs) = available.get(gateway) {
+                findings.extend(notice_finding(flow, window, notice, read, wait, outputs));
+            }
+        }
+    }
     for (name, outputs) in &available {
         if let Some(reminder) = flow.reminders.get(*name) {
             if let Err(error) = validate_mapping(flow, name, &reminder.input, outputs) {
@@ -4901,6 +5058,86 @@ fn cycle(flow: &Workflow) -> CoordinatorError {
         }
     }
     fail("definition.cycle").at("workflow.yaml", "steps")
+}
+
+/// The first mistake in the message about a correction. It reads what the
+/// gateway that asks for the correction can read, including the decision.
+fn notice_finding(
+    flow: &Workflow,
+    window: &CorrectionWindow,
+    notice: &CorrectionNotice,
+    read: &str,
+    wait: &str,
+    outputs: &AvailableOutputs,
+) -> Option<CoordinatorError> {
+    let base = format!("/workflow/bindings/{}/notice", window.step);
+    let refusal = |member: &str, message: &str, action: &str| {
+        let field = format!("{base}/{member}");
+        Some(authored(
+            "definition.correction-notice",
+            &field,
+            message,
+            action,
+        ))
+    };
+    match (&notice.without_reason, notice.reason_required) {
+        (Some(_), true) => {
+            return refusal(
+                "reasonRequired",
+                "A decision that always gives a public reason needs no text for a missing one.",
+                "Keep withoutReason, or keep reasonRequired if the review policy requires a public reason.",
+            )
+        }
+        (Some(text), false) if registry_review_protocol::check_public_reason(text).is_err() => {
+            return refusal(
+                "withoutReason",
+                "The text for a missing reason is not a valid public reason.",
+                "Write one line of text of at most 2000 bytes.",
+            )
+        }
+        (None, false) if notice.reads_reason(wait) => {
+            return refusal(
+                "input",
+                "The message can read a public reason that the decision may not give.",
+                "Set withoutReason to the text for a decision without a reason. Set reasonRequired: true instead if the review policy requires one, or read only the members that the message needs.",
+            )
+        }
+        (Some(_), false) if !notice.reads_reason(wait) => {
+            return refusal(
+                "withoutReason",
+                "The message does not read the public reason, so this text is never used.",
+                "Read /publicReason of the decision in input, or remove withoutReason.",
+            )
+        }
+        _ => {}
+    }
+    if !flow.operations.contains_key(&notice.call.alias) {
+        return None;
+    }
+    // Checked like the call of a step. The read of the wait stands in for it,
+    // so a finding names the member of the notice instead.
+    let call = Step::Call {
+        call: notice.call.clone(),
+        input: notice.input.clone(),
+        next: String::new(),
+        on_failure: None,
+        on_declared_refusal: None,
+        result_of: None,
+    };
+    let error = validate_mapping(flow, read, &notice.input, outputs)
+        .and_then(|()| crate::mapping_check::check_step(flow, read, &call, outputs))
+        .err()?;
+    let stand_in = format!("steps.{read}.{}", call.role());
+    let member = error
+        .field
+        .as_deref()
+        .and_then(|field| field.strip_prefix(stand_in.as_str()))
+        .unwrap_or_default()
+        .replace('.', "/");
+    Some(error.at(
+        "workflow.yaml",
+        format!("{}{member}", notice_input(&window.step)),
+    ))
 }
 
 /// Check one mapping's form for its step, its bounds, and that each step
@@ -5530,6 +5767,7 @@ mod correction_tests {
             statuses: RevisionStatuses::default(),
             timeout_seconds: 60,
             expired: "overdue".into(),
+            notice: None,
         };
         let old = serde_json::json!({"version":"1"});
         let unchanged = serde_json::json!({"data":{"revisionId":"1"}});

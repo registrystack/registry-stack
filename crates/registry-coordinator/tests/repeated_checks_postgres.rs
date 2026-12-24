@@ -4,6 +4,8 @@
 //! does, the review stand-in recognises a repeated idempotency key and keeps
 //! one request for each policy, version of a subject and piece of work.
 #![cfg(feature = "postgres-test")]
+#[path = "support/correction_notices.rs"]
+mod correction_notices;
 #[allow(dead_code)]
 #[path = "support/office_answer/mod.rs"]
 mod office_answer;
@@ -110,11 +112,28 @@ const RECORD_APPROVAL: [(&str, &str, &str); 6] = [
     ),
 ];
 
+/// Let the next check of every open wait come due.
+const CHECK_NOW: &str =
+    "UPDATE {schema}.completion_waits SET not_before=clock_timestamp()-interval '1 second';
+     UPDATE {schema}.jobs SET next_attempt_at=clock_timestamp() WHERE state='pending'";
+
 /// What an accepted request does before the product answers.
 #[derive(Clone, Copy, PartialEq)]
 enum Fault {
     LoseReply,
     StopWorker,
+}
+
+/// What Messaging does with one message in place of accepting it.
+enum MessageFault {
+    /// It answers this and accepts nothing.
+    Answer(CallOutcome),
+    /// The worker stops before the message arrives.
+    StopBefore,
+    /// It answers this and accepts nothing, but only once the test goes on.
+    Late(CallOutcome),
+    /// It accepts the message, and then this happens.
+    After(Fault),
 }
 
 #[derive(Default)]
@@ -143,12 +162,32 @@ struct World {
     stop_reading: bool,
     /// The next answers of the register to a lookup and an in-force read.
     register: VecDeque<CallOutcome>,
+    /// The public reason that the next decisions give.
+    reason: Option<&'static str>,
+    /// The messages that Messaging accepted, by idempotency key.
+    messages: BTreeMap<String, Value>,
+    /// How Messaging meets the next messages. It accepts any other.
+    message_faults: VecDeque<MessageFault>,
+}
+
+impl World {
+    /// Record the decision about a request, with its public reason.
+    fn record(&mut self, accepted: &Value, status: &str) -> Value {
+        let mut result = result(accepted, status);
+        if let Some(reason) = self.reason {
+            result["publicReason"] = json!(reason);
+        }
+        let id = accepted["requestId"].as_str().unwrap().to_owned();
+        self.results.insert(id, result.clone());
+        result
+    }
 }
 
 #[derive(Default)]
 struct Products {
     world: Mutex<World>,
     stopped: Notify,
+    resumed: Notify,
     /// The real product, when a test uses one in place of the stand-in.
     casework: Option<Arc<HttpAdapters>>,
 }
@@ -204,7 +243,7 @@ impl Products {
             if !world.withdrawals.contains_key(&key) {
                 let policy = accepted["policy"]["id"].as_str().unwrap();
                 if let Some(status) = world.decisions.remove(policy) {
-                    world.results.insert(id.into(), result(accepted, status));
+                    world.record(accepted, status);
                 }
                 let outcome = if world.results.contains_key(id) {
                     "already-terminal"
@@ -232,6 +271,44 @@ impl Products {
                 retry_after: None,
             },
             None => CallOutcome::Success(reply),
+        }
+    }
+
+    /// Accept a message once. As Messaging does, answer a repeated key with
+    /// its first receipt, and refuse that key for another message.
+    async fn take_message(&self, request: &CallRequest) -> CallOutcome {
+        let fault = self.world.lock().unwrap().message_faults.pop_front();
+        match fault {
+            Some(MessageFault::Answer(answer)) => return answer,
+            Some(MessageFault::Late(answer)) => {
+                self.stopped.notify_one();
+                self.resumed.notified().await;
+                return answer;
+            }
+            Some(MessageFault::StopBefore) => {
+                self.stopped.notify_one();
+                std::future::pending::<()>().await;
+            }
+            _ => {}
+        }
+        {
+            let mut world = self.world.lock().unwrap();
+            let key = request.idempotency_key.clone().unwrap();
+            let kept = world
+                .messages
+                .entry(key)
+                .or_insert_with(|| request.input.clone());
+            assert_eq!(kept, &request.input, "one key carries one message");
+        }
+        match fault {
+            Some(MessageFault::After(Fault::StopWorker)) => {
+                self.stopped.notify_one();
+                std::future::pending().await
+            }
+            Some(MessageFault::After(Fault::LoseReply)) => CallOutcome::Uncertain {
+                code: "transport-uncertain".into(),
+            },
+            _ => CallOutcome::Success(support::receipt()),
         }
     }
 
@@ -306,6 +383,10 @@ impl AdapterSet for Products {
         if request.operation == Operation::CancelReviewRequest {
             self.world.lock().unwrap().calls.push(request.clone());
             return self.withdraw(request).await;
+        }
+        if request.operation == Operation::SubmitMessage {
+            self.world.lock().unwrap().calls.push(request.clone());
+            return self.take_message(request).await;
         }
         let mut key = request.idempotency_key.clone();
         let fault = {
@@ -443,9 +524,7 @@ impl AdapterSet for Products {
         let Some(status) = world.decisions.remove(policy) else {
             return CompletionObservation::Pending { retry_after: None };
         };
-        let result = result(accepted, status);
-        world.results.insert(id, result.clone());
-        CompletionObservation::Settled(result)
+        CompletionObservation::Settled(world.record(accepted, status))
     }
 }
 
@@ -582,11 +661,7 @@ impl Journey {
 
     /// Let the next check of every open wait come due, then run it.
     async fn check_again(&self) {
-        self.sql(
-            "UPDATE {schema}.completion_waits SET not_before=clock_timestamp()-interval '1 second';
-             UPDATE {schema}.jobs SET next_attempt_at=clock_timestamp() WHERE state='pending'",
-        )
-        .await;
+        self.sql(CHECK_NOW).await;
         self.drain().await;
     }
 

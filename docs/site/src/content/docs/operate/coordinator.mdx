@@ -494,6 +494,8 @@ Use the `run` value with `coordinatorctl inspect`. The `code` is the run's `fail
 A cancel that arrives while a step is still running writes `cancel-requested`, because the run stays in `attention` until that step ends.
 A run that you retry and that stops again gets a new line.
 The line never names the applicant, the caller or the office, and it carries no input or answer.
+Three codes stand for a run that goes on with the state `running`, because its [message about a correction](#messages-about-a-correction) needs a person: `notice-refused`, `notice-not-allowed` and `notice-unconfirmed`.
+A fourth code, `notice-not-sent`, says that such a message never went out. Its `state` is the state of the run at that moment, so the run can have ended.
 
 Each code writes at most five of these lines in a minute. The service then writes one line with the code and, in `runs`, how many more there were.
 One line with the message `runs need a person` and the number in `runs` stands for all runs that one command stopped. A restore hold writes it with the code `restore-review-required`. `complete-execution-recovery` writes it with `restore-pre-command-held`, `restore-prepared-retry-held` or `restore-safe-lease-expired`.
@@ -546,7 +548,7 @@ coordinatorctl list --workflow permit --step await-review --current \
   --order deadline --url "$URL" --token-file "$TOKEN_FILE"
 ```
 
-`--current`, `--waiting`, `--wait-ends-before`, `--ran-out`, `--open-work`, `--office` and `--unknown-reminders` need a profile in `operatorProfiles`.
+`--current`, `--waiting`, `--wait-ends-before`, `--ran-out`, `--open-work`, `--office`, `--unknown-reminders`, `--retry-reminders` and `--rejected-reminders` need a profile in `operatorProfiles`.
 A workflow that the caller may not read gives an empty list, like one that does not exist.
 Pass each `nextCursor` with the same filters and order. Any change is refused, and so is a cursor from an earlier release.
 
@@ -623,7 +625,7 @@ Each entry has a time, a `kind` and a `step`. The other values depend on the kin
 | `correction-asked`, `correction-received` | The applicant had to correct the application, and did |
 | `operator-action`, `requester-action` | Somebody acted. `result` is the action, with the reason code and the reference |
 | `receipt-check` | A check of the original receipt. `result` is what it found |
-| `reminder-sent`, `reminder-settled` | A reminder in a wait |
+| `reminder-sent`, `reminder-settled` | A reminder in a wait, or the message to the applicant about a correction |
 | `work-opened`, `work-closed` | Work for an office |
 | `limit-reached` | The case ran out of time |
 | `held`, `hold-lifted` | A restore review, or a definition that this release refuses |
@@ -663,6 +665,7 @@ Combining the reminder and office filters selects runs that meet both conditions
 Inspect each listed run to identify the affected steps and visits.
 An `unknown` submission may still be in progress or the worker may have stopped before sending it.
 Check the original receipt before taking action. Do not send another reminder.
+[Messages about a correction](#messages-about-a-correction) are in the same list.
 
 1. Use `coordinatorctl list --office permits` or `GET /v1/runs?office=permits` to find the runs this office must act on.
    The list holds open handovers, including those on closed runs, and stopped runs.
@@ -1151,6 +1154,32 @@ At the review wait, check the current Casework request and its subject version.
 A reply to the previous request cannot settle this one.
 If the procedure asks a question or reads a report before the review, a correction does so again. Check the current step and its request in the same way.
 If the review submission is uncertain, use the recovery actions offered for the existing run to avoid opening a second task.
+
+#### Messages about a correction
+
+A procedure can tell the applicant that a correction is asked. Read `reminders` in `coordinatorctl inspect`: `step` is the wait for the correction, and `visit` counts the requests.
+
+| `state` | Meaning | What to do |
+| --- | --- | --- |
+| `accepted` | Messaging accepted the message. This does not prove delivery | Nothing |
+| `retry` | The message certainly did not go out: Messaging could not be reached, asked to wait, or refused the access of the Coordinator service. Coordinator sends it at a later check of the register, until the wait ends | Restore Messaging. With `notice-not-allowed` in the service log, restore the access of the Coordinator service to Messaging. `coordinatorctl list --retry-reminders` shows these cases |
+| `unknown` | Nobody knows whether the message arrived. Messaging answered with an error of its own (`5xx`), as in most outages, did not answer in time, or its answer was lost. Coordinator sends the same message with the same key at each later check, and Messaging keeps one | Restore Messaging while the wait is still open: the next check settles the message. `coordinatorctl list --unknown-reminders` shows these cases. After the wait, [check the receipt](#check-an-offices-work-list). With `notice-unconfirmed` in the service log, Messaging no longer holds the receipt and Coordinator does not ask again. Look for the message in Messaging. With `notice-not-allowed` or `notice-refused`, a repeated attempt was refused. Repair the access, or look for the first attempt in Messaging |
+| `rejected` | Messaging refused the message, Coordinator could not build it, or the wait ended before it went out. Coordinator does not send it again | Contact the applicant in another way |
+
+Use `coordinatorctl list --rejected-reminders --current` or `GET /v1/runs?reminder=rejected&current=true` to find the open cases whose applicant was not told. The list also holds reminders to an office that were not sent.
+The service log has a line with the code `notice-refused` for each message that Messaging refused or that Coordinator could not build. A message that is refused again at a later check gives no second line with the same code, also after a restart of the service. A line with another code means that the reason changed. The audit journal records every attempt.
+It has a line with `notice-not-sent` when the period for the correction, or the limit of the case, ended before the message went out. When the applicant sent the correction anyway, or someone cancelled the case, there is no such line.
+In `coordinatorctl inspect`, the history entry `reminder-sent` is written before the attempt. It means that Coordinator was about to send the message. Read the state for the result.
+A cancel after Messaging accepted the message does not take it back. The run ends as `cancelled`, or as `cancelled-after-effect` if this release cannot read its definition.
+After you set a restore hold, a message in `retry` becomes `unknown`, because it may have gone out after the backup. This also happens when you restore nothing. If the wait then ends, such a message keeps the case, although it may never have gone out.
+A message that the backup does not know yet is different: it can end with `notice-not-sent`, although it went out after the backup. `rejected` is therefore not certain for a case that was restored. Look in Messaging before you tell the applicant again.
+
+A message that stays `unknown` keeps the case. An ordinary outage is enough: Messaging answers `503`, and the wait ends before Messaging is back. Retention does not erase the case, the workflow cannot be removed, and the office's work cannot be closed. The stored message holds the applicant's address and the text of the officer.
+If Messaging holds no receipt for it, `reconcile-reminder` cannot settle it, and this release has no other command that does.
+See the [accepted risk](../../security/coordinator/#coordinator-res-35-an-unconfirmed-message-keeps-its-case).
+
+The case goes on in every state, and its limit does not move.
+Messaging recognises a used key for as long as it keeps its database, also after [retention](../../reference/messaging-configuration/#retention) erased the receipt and the message. If you restore Messaging from a backup, it has lost the keys used since then, and a message that reads `unknown` can reach the applicant twice.
 
 If `review-history-full` appears, the run has reached the limit of 256 reviews at one step.
 Coordinator stopped before sending another request.

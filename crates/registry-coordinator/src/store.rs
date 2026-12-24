@@ -57,6 +57,7 @@ pub(crate) use history::HISTORY_KINDS;
 pub(crate) use history::HISTORY_TABLE;
 pub use history::{HistoryEntry, RunHistory};
 mod late;
+pub(crate) use continuity::NOTICE_UNCONFIRMED;
 pub use continuity::{FollowUpStatus, ReminderStatus, ResolvedBy, RevisionStatus};
 mod readiness;
 mod recovery;
@@ -173,6 +174,8 @@ struct Settling {
     outcome: Option<RunOutcome>,
     /// The run to log, when it needs a person.
     stopped: Option<StoppedRun>,
+    /// The messages about a correction that ended without going out.
+    untold: Vec<StoppedRun>,
 }
 
 /// Construct only from a token verified and authorized by the service boundary.
@@ -456,8 +459,12 @@ pub struct RunListFilter {
     pub order: RunListOrder,
     /// An operator's open follow-up list for this office.
     pub office: Option<String>,
-    /// Runs with an unconfirmed reminder, even after the run closes.
+    /// Runs with an unconfirmed message of a wait, even after the run closes.
     pub unknown_reminders: bool,
+    /// Runs with a notice of a correction that has not gone out yet.
+    pub retry_reminders: bool,
+    /// Runs with a message of a wait that was not sent, even after the run closes.
+    pub rejected_reminders: bool,
     pub state: Option<RunListState>,
     pub attention: Option<bool>,
     /// Runs waiting on this BReg Proposal.
@@ -795,6 +802,11 @@ impl FrozenCommand {
             Self::Unprepared(_) => None,
         }
     }
+
+    /// Whether BReg kept the draft of a Proposal that it refused to submit.
+    pub(crate) fn left_a_draft(&self) -> bool {
+        matches!(self, Self::Prepared(command) if command.draft_accepted)
+    }
 }
 
 pub(crate) enum ObservationPermit {
@@ -974,6 +986,8 @@ pub(crate) fn schema_statements(namespace: &str) -> Result<Vec<String>> {
                 last_observation jsonb, observed_at timestamptz, state_since timestamptz,
                 CHECK((last_observation IS NULL)=(observed_at IS NULL) AND (observed_at IS NULL)=(state_since IS NULL)),
                 CHECK(follows_proposal OR last_observation IS NULL),
+                notice_step text, notice_visit integer,
+                CHECK((notice_step IS NULL)=(notice_visit IS NULL)),
                 PRIMARY KEY (run_id, step));
             CREATE INDEX completion_waits_key_idx ON {0}.completion_waits (wait_key)",
         namespace
@@ -1395,10 +1409,12 @@ impl Store {
         run: Uuid,
         step: &str,
         state: &'static str,
+        untold: Vec<StoppedRun>,
     ) -> std::result::Result<(), DispatchError> {
         let written = Settling {
             outcome: RunOutcome::from_state(state),
             stopped: self.stopped_run(tx, run, state).await?,
+            untold,
         };
         self.settling
             .lock()
@@ -1421,8 +1437,8 @@ impl Store {
         if let Some(outcome) = written.outcome {
             self.metrics.record_run_finished(outcome);
         }
-        if let Some(stopped) = &written.stopped {
-            self.stops.write(stopped);
+        for line in written.stopped.iter().chain(&written.untold) {
+            self.stops.write(line);
         }
     }
 
@@ -3660,15 +3676,23 @@ impl Store {
         } else {
             None
         };
+        let mut notice: Option<(&str, i32)> = None;
         let correction_start = if detail.next.as_ref().is_some_and(|next| {
             definition.workflow.correction_routes.get(step) == Some(next)
                 && definition.workflow.correction_windows.contains_key(next)
         }) {
-            let [_, _, decision, _] = definition
+            let [read, submit, decision, _] = definition
                 .workflow
                 .corrections()
                 .find(|route| route[3] == step)
                 .ok_or(DispatchError::Unavailable)?;
+            // The end of the wait has to name a message that nobody reserved,
+            // also when this definition cannot be read any more.
+            let window = &definition.workflow.correction_windows[read];
+            notice = window
+                .notice
+                .as_ref()
+                .map(|_| (window.step.as_str(), review_ids.round(submit)));
             let result = outputs.get(decision).ok_or(DispatchError::Unavailable)?;
             Some(
                 crate::definition::parse_timestamp(&result["completedAt"])
@@ -3815,11 +3839,20 @@ impl Store {
                     .map_err(|_| DispatchError::Unavailable)?;
                     tx.execute(
                         &format!(
-                            "INSERT INTO {0}.completion_waits(run_id,step,wait_key,timeout_at,follows_proposal,started_at)
-                             SELECT $1,$2,$3,LEAST(r.deadline_at,r.service_deadline_at,$4::timestamptz),$5,$6::timestamptz FROM {0}.runs r WHERE r.run_id=$1",
+                            "INSERT INTO {0}.completion_waits(run_id,step,wait_key,timeout_at,follows_proposal,started_at,notice_step,notice_visit)
+                             SELECT $1,$2,$3,LEAST(r.deadline_at,r.service_deadline_at,$4::timestamptz),$5,$6::timestamptz,$7,$8 FROM {0}.runs r WHERE r.run_id=$1",
                             self.namespace
                         ),
-                        &[&id, next, key, &ends_at, follows, &started_at],
+                        &[
+                            &id,
+                            next,
+                            key,
+                            &ends_at,
+                            follows,
+                            &started_at,
+                            &notice.map(|(step, _)| step),
+                            &notice.map(|(_, visit)| visit),
+                        ],
                     )
                     .await?;
                     self.note(
@@ -3916,6 +3949,7 @@ impl Store {
             &[&run, next, &pure, &definition.workflow.id],
         )
         .await?;
+        // Nobody answers for a message that a cancel ended, so none is named.
         self.end_waits(tx, run, step, Some(history::cause::CANCELLED))
             .await?;
         Ok(true)
@@ -3925,30 +3959,69 @@ impl Store {
     /// `step_ended` says why it ended, and every wait of a run that is settled
     /// or past its deadline. A failed run before its deadline keeps a wait an
     /// operator may still retry.
+    ///
+    /// A message about a correction that has not gone out ends with its wait.
+    /// The answer names the ones whose applicant had time and was not told, for
+    /// the service log after the commit.
     pub(crate) async fn end_waits(
         &self,
         tx: &Transaction<'_>,
         run: Uuid,
         step: &str,
         step_ended: Option<&'static str>,
-    ) -> std::result::Result<(), DispatchError> {
+    ) -> std::result::Result<Vec<StoppedRun>, DispatchError> {
         let ended = tx.query(
             &format!(
-                "DELETE FROM {0}.completion_waits w USING {0}.runs r WHERE w.run_id=$1 AND r.run_id=w.run_id AND ((w.step=$2 AND $3) OR r.state IN ('finished','cancelled','cancelled-after-effect','expired') OR (r.state<>'running' AND r.deadline_at<=clock_timestamp())) RETURNING w.step,w.observations,r.state",
+                "DELETE FROM {0}.completion_waits w USING {0}.runs r WHERE w.run_id=$1 AND r.run_id=w.run_id AND ((w.step=$2 AND $3) OR r.state IN ('finished','cancelled','cancelled-after-effect','expired') OR (r.state<>'running' AND r.deadline_at<=clock_timestamp())) RETURNING w.step,w.observations,r.state,w.notice_step,w.notice_visit,r.workflow_id",
                 self.namespace
             ),
             &[&run, &step, &step_ended.is_some()],
         )
         .await?;
-        for wait in ended {
+        let cause = |wait: &tokio_postgres::Row| {
             let waited: &str = wait.get(0);
-            let cause = step_ended.filter(|_| waited == step).unwrap_or_else(|| {
+            step_ended.filter(|_| waited == step).unwrap_or_else(|| {
                 if wait.get::<_, &str>(2).starts_with("cancelled") {
                     history::cause::CANCELLED
                 } else {
                     history::cause::CASE_LIMIT
                 }
-            });
+            })
+        };
+        // A correction that came anyway, or a cancel, leaves nobody to tell.
+        let silent = ended.iter().find(|wait| {
+            !matches!(
+                cause(wait),
+                history::cause::ANSWER | history::cause::CANCELLED
+            )
+        });
+        if let Some(wait) = silent {
+            if let Some(notice) = wait.get::<_, Option<&str>>(3) {
+                self.keep_unreserved(tx, run, wait.get(5), notice, wait.get(4))
+                    .await?;
+            }
+        }
+        let mut untold = Vec::new();
+        if !ended.is_empty() {
+            let unsent = self.give_up_unsent(tx, run).await?;
+            if let Some(wait) = silent {
+                untold.extend(unsent.into_iter().map(|step| StoppedRun {
+                    run,
+                    workflow: wait.get(5),
+                    step,
+                    state: match wait.get(2) {
+                        "attention" => "attention",
+                        state => {
+                            RunOutcome::from_state(state).map_or("running", RunOutcome::as_str)
+                        }
+                    },
+                    code: continuity::NOTICE_NOT_SENT.to_owned(),
+                }));
+            }
+        }
+        for wait in &ended {
+            let waited: &str = wait.get(0);
+            let cause = cause(wait);
             let entry = history::Entry {
                 cause: Some(cause),
                 attempts: Some(wait.get(1)),
@@ -3956,7 +4029,7 @@ impl Store {
             };
             self.note(tx, run, entry).await?;
         }
-        Ok(())
+        Ok(untold)
     }
 
     /// Commit that a call goes out now, or name what keeps it from going.
@@ -4992,11 +5065,11 @@ impl DispatchStore for Store {
             && ((disposition == Disposition::Delivered && detail.recheck_seconds.is_none())
                 || detail.failure_code == Some("wait-timed-out"));
         let ended = step_ended.then(|| history::wait_end(written, detail));
-        self.end_waits(tx, id, step, ended).await?;
+        let untold = self.end_waits(tx, id, step, ended).await?;
         if written != "running" {
             self.note_state(tx, id).await?;
         }
-        self.settle_later(tx, id, step, written).await
+        self.settle_later(tx, id, step, written, untold).await
     }
     /// A read that left a review wait open schedules the step again, as a
     /// fresh generation due at the wait's recheck time. Only a wait that
@@ -5211,7 +5284,8 @@ impl DispatchStore for Store {
             self.deadline_handover(tx, audit.key.id(), audit.key.part(), &audit.record.snapshot)
                 .await?;
         }
-        self.end_waits(tx, audit.key.id(), audit.key.part(), None)
+        let untold = self
+            .end_waits(tx, audit.key.id(), audit.key.part(), None)
             .await?;
         if state != "running" {
             if audit.record.uncertain {
@@ -5220,7 +5294,7 @@ impl DispatchStore for Store {
             }
             self.note_state(tx, audit.key.id()).await?;
         }
-        self.settle_later(tx, audit.key.id(), audit.key.part(), state)
+        self.settle_later(tx, audit.key.id(), audit.key.part(), state, untold)
             .await
     }
     async fn may_have_reached_receiver(
@@ -5645,7 +5719,7 @@ mod tests {
             (SCHEMA_VERSION, digest.as_str()),
             (
                 11,
-                "1bffec577b4ecab898440542101888f7b364683e6363dd9d67ffee2734fd4902"
+                "da87295fbeca68f09989dc78c78e2944b4e07a58daad61222e0247cefba0a012"
             ),
             "{MIGRATION_PIN_RULE}"
         );

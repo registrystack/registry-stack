@@ -609,6 +609,25 @@ class NativeRequestTests(unittest.TestCase):
                 self.assertEqual(raised.exception.kind, "invalid-request")
         self.assertEqual(self.observed(), [])
 
+    def test_list_selects_messages_that_were_not_sent(self) -> None:
+        for name, state in (("rejected_reminders", "rejected"), ("retry_reminders", "retry")):
+            self.service.script(ok({"runs": []}))
+            self.client.list("token", 1, **{name: True})
+            (observed,) = self.observed()
+            self.assertEqual(observed["path"], f"/deployment/v1/runs?limit=1&reminder={state}")
+        self.service.script()
+        for filters in (
+            {"rejected_reminders": "true"},
+            {"retry_reminders": "true"},
+            {"rejected_reminders": True, "unknown_reminders": True},
+            {"rejected_reminders": True, "retry_reminders": True},
+        ):
+            with self.subTest(filters=filters):
+                with self.assertRaises(CoordinatorClientError) as raised:
+                    self.client.list("token", 1, **filters)
+                self.assertEqual(raised.exception.kind, "invalid-request")
+        self.assertEqual(self.observed(), [])
+
     def test_list_forwards_the_place_doubt_and_time_filters_and_the_order(self) -> None:
         revision = "sha256:" + "0a" * 32
         self.service.script(ok({"runs": []}), ok({"runs": []}))

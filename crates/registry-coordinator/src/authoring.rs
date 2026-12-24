@@ -2013,6 +2013,7 @@ fn compile(
         event_triggers: trigger_presentation,
     };
     let reminders = procedure::resolve_reminders(graph.reminders, &operations)?;
+    procedure::resolve_notices(&mut graph.correction_windows, graph.notices, &operations)?;
     for (id, step) in graph.steps {
         let id = id.into_string();
         let expected = match &step {
@@ -2154,12 +2155,19 @@ fn compile(
             }
             _ => None,
         })
-        .chain(reminders.values().map(|r| {
-            (
-                r.call.connection.clone(),
-                r.call.operation.product().to_owned(),
-            )
-        }))
+        .chain(
+            reminders
+                .values()
+                .map(|r| &r.call)
+                .chain(
+                    graph
+                        .correction_windows
+                        .values()
+                        .filter_map(|window| window.notice.as_ref())
+                        .map(|notice| &notice.call),
+                )
+                .map(|call| (call.connection.clone(), call.operation.product().to_owned())),
+        )
         .collect();
     if project.workflow.process_id.is_some() {
         for (id, step) in &steps {

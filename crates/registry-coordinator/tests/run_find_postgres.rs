@@ -1163,6 +1163,32 @@ async fn an_unconfirmed_withdrawal_stays_current_until_its_duty_is_closed() {
 }
 
 #[tokio::test]
+async fn an_operator_can_find_messages_that_were_not_sent() {
+    let mut world = World::empty().await;
+    let alpha = definition(ALPHA, "Confirm any earlier effects");
+    let untold = world.place(&alpha, Shape::Waiting(240), 30 * 24).await;
+    let unclear = world.place(&alpha, Shape::Waiting(240), 30 * 24).await;
+    world.place(&alpha, Shape::Waiting(240), 30 * 24).await;
+    let later = world.place(&alpha, Shape::Waiting(240), 30 * 24).await;
+    world.work(untold, 1, "rejected", &json!({})).await;
+    world.work(unclear, 1, "unknown", &json!({})).await;
+    world.work(later, 1, "retry", &json!({})).await;
+    for (state, found) in [("rejected", untold), ("unknown", unclear), ("retry", later)] {
+        let filter = RunListFilter {
+            rejected_reminders: state == "rejected",
+            unknown_reminders: state == "unknown",
+            retry_reminders: state == "retry",
+            ..of(ALPHA)
+        };
+        assert!(filter.reads_operator_facts());
+        assert_eq!(
+            world.listed(100, &filter, &actor(true), &[ALPHA]).await,
+            [found]
+        );
+    }
+}
+
+#[tokio::test]
 async fn counts_name_their_groups_and_put_the_most_urgent_first() {
     let world = World::populated().await;
     let served = [ALPHA, BETA];
@@ -1611,6 +1637,19 @@ async fn reads_of_a_large_installation_follow_the_runs_that_they_need() {
         ))
         .await
         .unwrap();
+    // Every ended run sent one message, and an outage keeps 20 of them back.
+    world
+        .client
+        .batch_execute(&format!(
+            "INSERT INTO {ns}.run_work(run_id,workflow_id,step,visit,state,body,receipt)
+             SELECT run_id,workflow_id,step,1,'accepted','{{}}','{{}}' FROM {ns}.runs WHERE state='finished'
+             ON CONFLICT DO NOTHING;
+             UPDATE {ns}.run_work SET state='retry',receipt=NULL WHERE (run_id,step,visit) IN (
+               SELECT run_id,step,visit FROM {ns}.run_work
+               WHERE workflow_id='{ALPHA}' AND state='accepted' ORDER BY run_id LIMIT 20)"
+        ))
+        .await
+        .unwrap();
     for table in [
         "runs",
         "jobs",
@@ -1699,6 +1738,16 @@ async fn reads_of_a_large_installation_follow_the_runs_that_they_need() {
             RunListFilter {
                 order: RunListOrder::Deadline,
                 ..RunListFilter::default()
+            },
+            &everything,
+            500.0,
+        ),
+        (
+            "messages that have not gone out",
+            &operator,
+            RunListFilter {
+                retry_reminders: true,
+                ..of(ALPHA)
             },
             &everything,
             500.0,

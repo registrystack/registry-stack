@@ -10,8 +10,8 @@ use napi_derive::napi;
 use registry_coordinator_client::{
     BearerToken, CoordinatorClient as CoreClient, CoordinatorClientConfig as CoreConfig,
     CoordinatorClientError, CoordinatorComplete, CoordinatorProtocolFailure, CoordinatorReason,
-    DateTime, ExpectedCancel, ExpectedRetry, OperatorReference, ProposalTurn, RanOut, RunCountQuery, RunListOrder,
-    RunListQuery, RunListState, StartRunRequest, Utc,
+    DateTime, ExpectedCancel, ExpectedRetry, OperatorReference, ProposalTurn, RanOut,
+    RunCountQuery, RunListOrder, RunListQuery, RunListState, StartRunRequest, Utc,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -331,6 +331,8 @@ impl CoordinatorClient {
             query.outcome = filters.outcome;
             query.office = filters.office;
             query.unknown_reminders = filters.unknown_reminders.unwrap_or_default();
+            query.retry_reminders = filters.retry_reminders.unwrap_or_default();
+            query.rejected_reminders = filters.rejected_reminders.unwrap_or_default();
             query.workflow = filters.workflow;
             query.workflow_revision = filters.workflow_revision;
             query.step = filters.step;
@@ -640,6 +642,8 @@ struct RunListFilters {
     outcome: Option<String>,
     office: Option<String>,
     unknown_reminders: Option<bool>,
+    retry_reminders: Option<bool>,
+    rejected_reminders: Option<bool>,
     workflow: Option<String>,
     workflow_revision: Option<String>,
     step: Option<String>,

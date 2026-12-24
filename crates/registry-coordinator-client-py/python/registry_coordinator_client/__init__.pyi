@@ -232,7 +232,7 @@ class FollowUpStatus(TypedDict):
     noticeRequired: NotRequired[bool]
     requestMayBeOpen: NotRequired[bool]
 
-ReminderState: TypeAlias = Literal["unknown", "accepted", "rejected"]
+ReminderState: TypeAlias = Literal["unknown", "retry", "accepted", "rejected"]
 
 class ReminderStatus(TypedDict):
     step: str
@@ -504,9 +504,12 @@ class CoordinatorClient:
     # finished with that workflow outcome, matched exactly; it is 1 to 64
     # letters, digits, hyphens or underscores, checked before sending.
     # office selects open handovers and stopped runs, and requires workflow inspection access.
-    # unknown_reminders=True selects runs with an unconfirmed reminder
-    # submission, including closed runs without a handover, and requires
-    # workflow inspection access. False and None leave the filter out.
+    # unknown_reminders=True selects runs with an unconfirmed reminder or
+    # correction notice, including closed runs without a handover, and requires
+    # workflow inspection access. rejected_reminders=True selects runs with one
+    # that was not sent, and retry_reminders=True runs with a correction notice
+    # that has not gone out yet. Use one of the three. False and None leave the
+    # filter out.
     # workflow_revision and step need workflow. failure_code is exact, or
     # "none" for runs without one. uncertain is about the current step.
     # current=True selects runs that have not ended, or that ended with an
@@ -523,6 +526,6 @@ class CoordinatorClient:
     # have not ended.
     # Declared last: mypy reads `list` in any later annotation in this class
     # as this method.
-    def list(self, token: str, limit: int, cursor: str | None = None, state: RunListState | None = None, attention: bool | None = None, proposal: str | None = None, turn: ProposalTurn | None = None, outcome: str | None = None, office: str | None = None, unknown_reminders: bool | None = None, workflow: str | None = None, workflow_revision: str | None = None, step: str | None = None, failure_code: str | None = None, uncertain: bool | None = None, current: bool | None = None, waiting: bool | None = None, deadline_before: str | None = None, wait_ends_before: str | None = None, open_work: bool | None = None, order: RunListOrder | None = None, ran_out: Literal["wait", "case"] | None = None, ran_out_step: str | None = None, ran_out_after: str | None = None, ran_out_before: str | None = None) -> Complete[RunList]: ...
+    def list(self, token: str, limit: int, cursor: str | None = None, state: RunListState | None = None, attention: bool | None = None, proposal: str | None = None, turn: ProposalTurn | None = None, outcome: str | None = None, office: str | None = None, unknown_reminders: bool | None = None, workflow: str | None = None, workflow_revision: str | None = None, step: str | None = None, failure_code: str | None = None, uncertain: bool | None = None, current: bool | None = None, waiting: bool | None = None, deadline_before: str | None = None, wait_ends_before: str | None = None, open_work: bool | None = None, order: RunListOrder | None = None, ran_out: Literal["wait", "case"] | None = None, ran_out_step: str | None = None, ran_out_after: str | None = None, ran_out_before: str | None = None, rejected_reminders: bool | None = None, retry_reminders: bool | None = None) -> Complete[RunList]: ...
 
 __version__: str

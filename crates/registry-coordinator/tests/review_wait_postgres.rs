@@ -144,6 +144,8 @@ struct Fake {
     unresolved_reminder: Option<&'static str>,
     pause_receipt: Option<Semaphore>,
     pause_before_message: bool,
+    /// Hold the reply to a message.
+    pause_message: Option<Semaphore>,
     /// Hold the reply to a withdrawal that Casework received.
     pause_withdrawal: Option<Semaphore>,
     read_count: AtomicUsize,
@@ -194,6 +196,7 @@ impl Fake {
             unresolved_reminder: None,
             pause_receipt: None,
             pause_before_message: false,
+            pause_message: None,
             pause_withdrawal: None,
             read_count: AtomicUsize::new(0),
             calls: Mutex::new(vec![]),
@@ -249,6 +252,12 @@ impl AdapterSet for Fake {
             std::future::pending::<()>().await;
         }
         self.calls.lock().unwrap().push(request.clone());
+        if request.operation == Operation::SubmitMessage {
+            if let Some(gate) = &self.pause_message {
+                self.call_entered.notify_one();
+                gate.acquire().await.unwrap().forget();
+            }
+        }
         if request.operation == Operation::CancelReviewRequest {
             if let Some(gate) = &self.pause_withdrawal {
                 self.call_entered.notify_one();
@@ -480,6 +489,116 @@ async fn failed_reminders_leave_the_review_running_and_reconcile_without_repeati
             [Operation::SubmitReviewRequest, Operation::SubmitMessage]
         );
     }
+}
+
+/// No later attempt sends a reminder again, so its refusal stays certain when
+/// the worker has lost its lease.
+#[tokio::test]
+async fn a_refused_reminder_counts_also_without_the_lease() {
+    let h = conditional_wait().await;
+    let run = h.admit().await;
+    let pending = || CompletionObservation::Pending { retry_after: None };
+    let fake = Arc::new(Fake {
+        pause_message: Some(Semaphore::new(0)),
+        ..Fake::with(vec![pending(), pending()], vec![], false, None)
+    });
+    fake.message_results
+        .lock()
+        .unwrap()
+        .push_back(CallOutcome::Refused {
+            code: "product-forbidden".into(),
+        });
+    let worker = Worker::new(h.store.clone(), fake.clone());
+    assert!(worker.tick().await.unwrap());
+    h.sql("UPDATE {schema}.completion_waits SET started_at=clock_timestamp()-interval '7 days'")
+        .await;
+    let late = async {
+        while worker.tick().await? {}
+        Ok::<_, registry_coordinator::CoordinatorError>(())
+    };
+    tokio::pin!(late);
+    tokio::select! {
+        _ = &mut late => panic!("the answer is late"),
+        () = fake.call_entered.notified() => {}
+    }
+    // Another service takes the step over while the first one stands still.
+    h.sql("UPDATE {schema}.jobs SET lease_token=gen_random_uuid() WHERE state='leased'")
+        .await;
+    fake.pause_message.as_ref().unwrap().add_permits(1);
+    assert_eq!(late.await.unwrap_err().code, "worker-unavailable");
+    let seen = h.store.inspect(run, "binding-a").await.unwrap();
+    assert_eq!(seen.reminders[0].state, "rejected");
+}
+
+/// Nothing writes `resolved` for a message yet. If a row had it, it would need
+/// who, when and a reference, and every reader would treat it as settled.
+#[tokio::test]
+async fn a_message_can_be_resolved_only_with_who_when_and_a_reference() {
+    let h = conditional_wait().await;
+    let run = h.admit().await;
+    let fake = Fake::new(vec![CompletionObservation::Pending { retry_after: None }]);
+    fake.message_results.lock().unwrap().push_back(unclear());
+    let worker = Worker::new(h.store.clone(), fake.clone());
+    assert!(worker.tick().await.unwrap());
+    h.sql("UPDATE {schema}.completion_waits SET started_at=clock_timestamp()-interval '7 days'")
+        .await;
+    h.drain(&worker).await;
+    h.incompatible_snapshot(run).await;
+    h.make_due(run).await;
+    h.drain(&worker).await;
+    let client = h.client().await;
+    let resolve = |set: &str| {
+        let sql = format!(
+            "UPDATE {}.run_work SET state='resolved'{set} WHERE visit>0",
+            h.namespace
+        );
+        let client = &client;
+        async move { client.execute(&sql, &[]).await }
+    };
+    let (receipt, when, who) = (
+        ",receipt='{}'",
+        ",resolved_at=clock_timestamp()",
+        ",resolved_by='person'",
+    );
+    for missing in [
+        String::new(),
+        format!("{when}{who}"),
+        format!("{receipt}{who}"),
+        format!("{receipt}{when}"),
+    ] {
+        let refused = resolve(&missing).await.unwrap_err();
+        assert_eq!(
+            refused.code(),
+            Some(&tokio_postgres::error::SqlState::CHECK_VIOLATION),
+            "{missing}"
+        );
+    }
+    let flows = std::slice::from_ref(&h.definition.workflow.id);
+    let unconfirmed = || async {
+        let page = h
+            .store
+            .list_owned_page(10, None, unknown_reminders(), &operator(), flows)
+            .await
+            .unwrap();
+        page.runs.len()
+    };
+    assert_eq!(unconfirmed().await, 1);
+    assert_eq!(resolve(&format!("{receipt}{when}{who}")).await.unwrap(), 1);
+    assert_eq!(unconfirmed().await, 0);
+
+    // Nobody knows whether the message arrived, so the end does not deny it.
+    h.sql("UPDATE {schema}.jobs SET command=NULL").await;
+    cancel_open_review(&h, run).await.unwrap();
+    assert_eq!(status(&h, run).await.0, "cancelled-after-effect");
+    let seen = h.store.inspect(run, "binding-a").await.unwrap();
+    assert_eq!(seen.reminders[0].state, "resolved");
+    // It keeps neither the work of the office nor the case.
+    let settled = reason(CoordinatorReasonCode::SettledOutOfBand, "OFFICE-1");
+    h.store
+        .resolve_follow_up_owned(run, &operator(), &settled)
+        .await
+        .unwrap();
+    assert_eq!(h.erase().await, 1);
 }
 
 #[tokio::test]

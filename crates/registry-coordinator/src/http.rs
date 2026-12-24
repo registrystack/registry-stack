@@ -10,8 +10,8 @@ use crate::{
     reason::{parse_wire_reason, CoordinatorReasonCode, OPERATOR_REFERENCE_PATTERN},
     runtime::RuntimeConfig,
     store::{
-        ExpectedCancel, ExpectedRetry, ProposalTurn, RanOut, RetryBlockReason, RunCountQuery, RunInspection,
-        RunListFilter, RunListOrder, RunListState, RunStatus, Store,
+        ExpectedCancel, ExpectedRetry, ProposalTurn, RanOut, RetryBlockReason, RunCountQuery,
+        RunInspection, RunListFilter, RunListOrder, RunListState, RunStatus, Store,
     },
     CoordinatorError, Result,
 };
@@ -179,6 +179,8 @@ struct CheckNow {
 #[serde(rename_all = "lowercase")]
 enum ReminderFilter {
     Unknown,
+    Retry,
+    Rejected,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -299,6 +301,8 @@ impl List {
             order: self.order,
             office: self.office,
             unknown_reminders: matches!(self.reminder, Some(ReminderFilter::Unknown)),
+            retry_reminders: matches!(self.reminder, Some(ReminderFilter::Retry)),
+            rejected_reminders: matches!(self.reminder, Some(ReminderFilter::Rejected)),
             state: self.state,
             attention: self.attention,
             proposal: self.proposal,
@@ -2361,10 +2365,13 @@ mod list_query_tests {
         );
         assert!(parse("/v1/runs?office=").is_err());
         assert!(parse("/v1/runs?reminder=unknown").is_ok());
+        assert!(parse("/v1/runs?reminder=retry").is_ok());
+        assert!(parse("/v1/runs?reminder=rejected").is_ok());
         assert!(parse("/v1/runs?office=permits&reminder=unknown").is_ok());
         for query in [
             "reminder=",
             "reminder=accepted",
+            "reminder=unknown&reminder=rejected",
             "reminder=unknown&reminder=unknown",
         ] {
             assert!(parse(&format!("/v1/runs?{query}")).is_err(), "{query}");
@@ -3784,7 +3791,7 @@ pub fn openapi() -> Value {
                 {"name":"openWork","in":"query","description":"Selects runs with an open handover. With office, only the open handovers of that office and not its stopped runs. Requires inspection access.","schema":{"type":"boolean","const":true}},
                 {"name":"state","in":"query","schema":run_state},
                 {"name":"office","in":"query","description":"Work this office must act on in this workflow operator list: open handovers, including those of closed runs, and stopped runs that name it for the run deadline. Requires inspection access.","schema":{"type":"string","pattern":"^[A-Za-z0-9_-]{1,64}$"}},
-                {"name":"reminder","in":"query","description":"Select runs with an unconfirmed reminder submission, including closed runs without a handover. Requires workflow inspection access. Inspect the run for the step and visit.","schema":{"type":"string","enum":["unknown"]}},
+                {"name":"reminder","in":"query","description":"Select runs with a message of a wait in this state, including closed runs without a handover: a reminder of a review or the notice of a correction. unknown selects an unconfirmed submission, retry a notice that has not gone out yet and goes out later, rejected a message that was not sent. Requires workflow inspection access. Inspect the run for the step and visit.","schema":{"type":"string","enum":["unknown","retry","rejected"]}},
                 {"name":"attention","in":"query","description":"True selects effective states attention and failed; false excludes both. Composes with state.","schema":{"type":"boolean"}},
                 {"name":"proposal","in":"query","description":"Selects runs waiting on this BReg Proposal, matched through the keyed wait commitment.","schema":{"type":"string","format":"uuid"}},
                 {"name":"turn","in":"query","description":"Selects runs whose Proposal wait last observed this turn.","schema":{"type":"string","enum":["party","official","nobody"]}},
@@ -3920,7 +3927,7 @@ pub fn openapi() -> Value {
     schemas["ReminderLookup"] = json!({"type":"object","additionalProperties":false,"required":["step","visit","reasonCode"],"properties":{"step":{"type":"string","pattern":"^[A-Za-z0-9_-]{1,64}$"},"visit":{"type":"integer","minimum":1,"maximum":256},"reasonCode":{"$ref":"#/components/schemas/ReasonCode"},"operatorReference":{"$ref":"#/components/schemas/OperatorReference"}},"allOf":[{"if":{"properties":{"reasonCode":{"const":"other"}}},"then":{"required":["operatorReference"]}}]});
     schemas["RunInspection"]["properties"]["followUp"] = json!({"type":"object","required":["office","work","resolution","recordedAt","resolvedAt"],"properties":{"office":{"type":"string"},"work":{"type":"string"},"resolution":{"enum":["source-confirmation-required","recorded-reference"]},"recordedAt":date,"resolvedAt":{"type":["string","null"],"format":"date-time"},"resolvedBy":{"type":"string","enum":["service","person"],"description":"Who closed the work, once it is closed. With service, the owning service confirmed the outcome. With person, an authorized operator recorded a reference and no service confirmed it."}}});
     schemas["RunInspection"]["properties"]["followUp"]["properties"]["requestLink"] = json!({"type":"string","format":"uri","description":"The original Casework request for this unresolved handover, when the pinned connection provides a staff link."});
-    schemas["RunInspection"]["properties"]["reminders"] = json!({"type":"array","items":{"type":"object","required":["step","visit","state","recordedAt"],"properties":{"step":{"type":"string"},"visit":{"type":"integer","minimum":1,"maximum":256},"state":{"enum":["unknown","accepted","rejected"]},"recordedAt":date}}});
+    schemas["RunInspection"]["properties"]["reminders"] = json!({"type":"array","items":{"type":"object","required":["step","visit","state","recordedAt"],"properties":{"step":{"type":"string"},"visit":{"type":"integer","minimum":1,"maximum":256},"state":{"enum":["unknown","retry","accepted","rejected"],"description":"The message of the wait at step: the reminder of a review or the notice of a correction. retry is a notice that was not sent yet and goes out at a later check of the correction. rejected was not sent."},"recordedAt":date}}});
     schemas["RunInspection"]["properties"]["followUp"]["properties"]["continuation"] = json!({"type":"string","format":"uuid","description":"One linked continuation of the original review. The original run remains closed."});
     schemas["OfficeDisposition"] = json!({"type":"object","additionalProperties":false,"required":["reasonCode","operatorReference"],"properties":{"reasonCode":{"const":"other"},"operatorReference":{"$ref":"#/components/schemas/OperatorReference"}}});
     schemas["RunInspection"]["properties"]["followUp"]["properties"]["noticeRequired"] = json!({"type":"boolean","description":"The receipt arrived after the deadline. The office must record the outcome and notice."});

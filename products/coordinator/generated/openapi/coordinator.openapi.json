@@ -1854,8 +1854,10 @@
                   "type": "string"
                 },
                 "state": {
+                  "description": "The message of the wait at step: the reminder of a review or the notice of a correction. retry is a notice that was not sent yet and goes out at a later check of the correction. rejected was not sent.",
                   "enum": [
                     "unknown",
+                    "retry",
                     "accepted",
                     "rejected"
                   ]
@@ -4953,12 +4955,14 @@
             }
           },
           {
-            "description": "Select runs with an unconfirmed reminder submission, including closed runs without a handover. Requires workflow inspection access. Inspect the run for the step and visit.",
+            "description": "Select runs with a message of a wait in this state, including closed runs without a handover: a reminder of a review or the notice of a correction. unknown selects an unconfirmed submission, retry a notice that has not gone out yet and goes out later, rejected a message that was not sent. Requires workflow inspection access. Inspect the run for the step and visit.",
             "in": "query",
             "name": "reminder",
             "schema": {
               "enum": [
-                "unknown"
+                "unknown",
+                "retry",
+                "rejected"
               ],
               "type": "string"
             }

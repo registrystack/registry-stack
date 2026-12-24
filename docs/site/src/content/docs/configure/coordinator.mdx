@@ -297,6 +297,34 @@ If the register is unavailable, a failed read cannot establish that the applican
 In `fixtures/correction-overdue.yaml` the officer requests changes on day three.
 On day 17 the register still shows the first revision, so the permits office takes over.
 
+To tell the applicant that the officer asked for a correction, add a `notice` to the `await-revision` binding.
+Bind `notify-applicant` to `messaging.submit-message/v1`, and take the address from a verified source.
+
+```yaml
+notice:
+  operation: notify-applicant
+  withoutReason: The office gave no reason. Contact the permits office.
+  input:
+    type: transform
+    transform: correction-notice
+    inputs:
+      reason:
+        type: step
+        step: await-review
+        path: /publicReason
+      record:
+        type: step
+        step: read-application
+```
+
+Each request for a correction sends one message, before Coordinator first looks for the corrected version.
+The message can read the officer's decision and everything before it.
+The reason is the public one from the decision. The officer's private reason never leaves Casework.
+A decision can come without a public reason, so the checker asks for `withoutReason`, the text that the message then reads in its place.
+If the review policy requires a public reason, write `reasonRequired: true` instead. Coordinator cannot check the policy for you.
+The message never moves the limit, and no result of sending it stops the case.
+In a fixture, list the message under `expect.messages` with the step `await-revision`, and its receipt under `replies.await-revision`.
+
 You can place checks between the record read and the review request.
 A correction runs all of them again on the new revision, so the officer never decides on an earlier report.
 Use only record reads, record lookups, in-force reads, report checks and questions there. The checker names any other call and asks you to place it after the decision. The one exception is a [withdrawal with `resultOf`](#take-a-review-request-back).
@@ -324,6 +352,8 @@ All visits share the original run deadline.
     crates/registry-coordinator/src/definition.rs correction_finding, start_visit, record_read_matches, question_refusal, review_acceptance_matches;
     crates/registry-coordinator/src/scenarios.rs correlate;
     crates/registry-coordinator/tests/correction_postgres.rs two_corrections_recover_the_same_request_and_notify_once;
+    crates/registry-coordinator/tests/correction_notice.rs;
+    crates/registry-coordinator/tests/support/correction_notices.rs;
     crates/registry-coordinator/tests/repeated_checks.rs;
     crates/registry-coordinator/tests/repeated_checks_postgres.rs. */}
 

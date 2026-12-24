@@ -42,7 +42,8 @@ impl Store {
     /// End a run without its definition. The caller holds no lock, or the locks
     /// of the current step and the run. Returns `None` and changes nothing when
     /// the run has ended already, when an attempt is still in flight, or when
-    /// `still_held` is asked for and another service lifted the hold.
+    /// `still_held` is asked for and another service lifted the hold. The lines
+    /// about messages that ended unsent are for the log after the commit.
     ///
     /// A mark that an effect may have happened stays, and the run ends all the
     /// same. It ends as `cancelled` only when no command that writes can have
@@ -53,7 +54,7 @@ impl Store {
         run: Uuid,
         why: HeldEnd,
         still_held: bool,
-    ) -> Result<Option<RunOutcome>> {
+    ) -> Result<Option<(RunOutcome, Vec<StoppedRun>)>> {
         let ns = &self.namespace;
         let Some(row) = tx
             .query_opt(
@@ -174,11 +175,12 @@ impl Store {
         self.record_handover(tx, run, &current.step, work)
             .await
             .map_err(unavailable)?;
-        self.end_waits(tx, run, &current.step, None)
+        let untold = self
+            .end_waits(tx, run, &current.step, None)
             .await
             .map_err(unavailable)?;
         self.note_state(tx, run).await.map_err(unavailable)?;
-        Ok(Some(outcome))
+        Ok(Some((outcome, untold)))
     }
 
     /// The operation of a saved command, if this version knows it.
@@ -227,6 +229,7 @@ impl Store {
                         return None
                     }
                     (false, true) => EffectState::Accepted,
+                    (false, false) if command.left_a_draft() => EffectState::Accepted,
                     (false, false) => return None,
                 };
                 Some(EffectStatus {
@@ -247,7 +250,7 @@ impl Store {
         let ns = &self.namespace;
         let reminded = tx
             .query_opt(
-                &format!("SELECT 1 FROM {ns}.run_work WHERE run_id=$1 AND visit>0 AND state IN ('unknown','accepted') LIMIT 1"),
+                &format!("SELECT 1 FROM {ns}.run_work WHERE run_id=$1 AND visit>0 AND state IN ('unknown','accepted','resolved') LIMIT 1"),
                 &[&run],
             )
             .await
@@ -397,13 +400,16 @@ impl Store {
         }
         .await;
         let outcome = match &ended {
-            Ok(Some(outcome)) => outcome.as_str(),
+            Ok(Some((outcome, _))) => outcome.as_str(),
             Ok(None) => "unchanged",
             Err(_) => "unknown",
         };
         audit(false, outcome).await.map_err(unavailable)?;
-        if let Some(outcome) = ended? {
+        if let Some((outcome, untold)) = ended? {
             self.metrics.record_run_finished(outcome);
+            for line in &untold {
+                self.stops.write(line);
+            }
         }
         Ok(())
     }
@@ -418,7 +424,7 @@ impl Store {
         step: &str,
         actor: &Actor,
         reason: &CoordinatorReason,
-    ) -> Result<Option<RunOutcome>> {
+    ) -> Result<Option<(RunOutcome, Vec<StoppedRun>)>> {
         let waits: bool = tx
             .query_one(
                 &format!(

@@ -33,6 +33,8 @@ class TypingContractTests(unittest.TestCase):
                 ("ran_out_step", "str | None"),
                 ("ran_out_after", "str | None"),
                 ("ran_out_before", "str | None"),
+                ("rejected_reminders", "bool | None"),
+                ("retry_reminders", "bool | None"),
             ],
         )
         self.assertEqual({ast.unparse(default) for default in args.defaults[-len(after):]}, {"None"})
@@ -84,6 +86,6 @@ class TypingContractTests(unittest.TestCase):
             node.target.id: ast.unparse(node.value) for node in stub.body
             if isinstance(node, ast.AnnAssign) and node.value is not None
         }
-        self.assertEqual(aliases["ReminderState"], "Literal['unknown', 'accepted', 'rejected']")
+        self.assertEqual(aliases["ReminderState"], "Literal['unknown', 'retry', 'accepted', 'rejected']")
         self.assertEqual(aliases["WorkResolution"], "Literal['source-confirmation-required', 'recorded-reference']")
         self.assertEqual(aliases["ResolvedBy"], "Literal['service', 'person']")

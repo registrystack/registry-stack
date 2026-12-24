@@ -131,6 +131,7 @@ For the same reason, no two steps of a procedure with a correction may ask under
   For a new submitted revision, the time field must hold an RFC 3339 timestamp for that revision.
   It must fall between the officer's `completedAt` and the limit.
   Any other status or time does not count as a submission. The wait continues, and its expiry route applies at the limit.
+  An optional `notice` on the binding [tells the applicant](../../configure/coordinator/#ask-for-corrections). It takes `operation` and `input`, and `withoutReason` or `reasonRequired: true` when the message can read the public reason.
 - For an earlier service deadline, set `rs:serviceDeadlineSeconds` and `rs:onDeadline` together on the process.
   The offset runs from admission and must be shorter than the run limit.
   Point to a separate route that needs no output from the interrupted wait.
@@ -422,7 +423,7 @@ Coordinator needs a pending observation at or after the reminder time and before
 It attempts at most one reminder per visit to the wait.
 A delayed check can miss that interval.
 In fixtures, check `expect.reminders` separately from `expect.path`.
-Use `expect.messages` for messages on the main route.
+Use `expect.messages` for messages on the main route and for the notice of each correction.
 List the `step`, `connection` and complete synthetic `input` once per visit, in order.
 Retries reuse the same request.
 Set `messages: []` to require no messages on that route.

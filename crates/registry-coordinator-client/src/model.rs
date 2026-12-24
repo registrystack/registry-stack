@@ -527,13 +527,19 @@ impl TryFrom<WaitStatusDocument> for WaitStatus {
 #[serde(rename_all = "kebab-case")]
 pub enum ReminderState {
     Accepted,
+    /// It was not sent and nothing sends it any more.
     Rejected,
+    /// A notice of a correction that was not sent yet. It goes out at a later
+    /// check of the correction.
+    Retry,
     Unknown,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ReminderStatus {
+    /// The wait that the message belongs to: the reminder of a review or the
+    /// notice of a correction.
     pub step: String,
     pub visit: u16,
     pub state: ReminderState,
@@ -843,8 +849,13 @@ pub struct RunListQuery {
     pub turn: Option<ProposalTurn>,
     pub outcome: Option<String>,
     pub office: Option<String>,
-    /// Select only runs with unconfirmed reminder submissions.
+    /// Select only runs with unconfirmed reminders or correction notices.
     pub unknown_reminders: bool,
+    /// Select only runs with a correction notice that has not gone out yet.
+    pub retry_reminders: bool,
+    /// Select only runs with a reminder or correction notice that was not
+    /// sent. A query takes at most one of the three.
+    pub rejected_reminders: bool,
     pub workflow: Option<String>,
     /// A computed revision. It needs `workflow`.
     pub workflow_revision: Option<String>,
@@ -892,6 +903,8 @@ impl RunListQuery {
             outcome: None,
             office: None,
             unknown_reminders: false,
+            retry_reminders: false,
+            rejected_reminders: false,
             workflow: None,
             workflow_revision: None,
             step: None,
@@ -950,6 +963,21 @@ impl RunListQuery {
     #[must_use]
     pub fn with_unknown_reminders(mut self) -> Self {
         self.unknown_reminders = true;
+        self
+    }
+    /// Require a correction notice that has not gone out yet, for example
+    /// while Messaging is unavailable. Coordinator sends it later. The caller
+    /// needs workflow inspection access.
+    #[must_use]
+    pub fn with_retry_reminders(mut self) -> Self {
+        self.retry_reminders = true;
+        self
+    }
+    /// Require at least one reminder or correction notice that was not sent.
+    /// Includes closed runs. The caller needs workflow inspection access.
+    #[must_use]
+    pub fn with_rejected_reminders(mut self) -> Self {
+        self.rejected_reminders = true;
         self
     }
     #[must_use]

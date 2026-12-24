@@ -256,7 +256,8 @@ fn unended(alias: &str) -> String {
 
 /// The stored runs that ended while an office may still have their review
 /// request: its withdrawal was not confirmed, or nobody withdrew it.
-const UNCONFIRMED: &str = "failure_code IN ('withdrawal-unconfirmed','review-left-open') AND payload_erased_at IS NULL";
+const UNCONFIRMED: &str =
+    "failure_code IN ('withdrawal-unconfirmed','review-left-open') AND payload_erased_at IS NULL";
 
 /// The indexes that find runs. Each starts with the workflow, so the time of an
 /// answer does not depend on workflows that its caller may not read. A requester
@@ -281,6 +282,8 @@ impl RunListFilter {
         self.office.is_some()
             || self.open_work
             || self.unknown_reminders
+            || self.retry_reminders
+            || self.rejected_reminders
             || self.current
             || self.waiting
             || self.wait_ends_before.is_some()
@@ -552,12 +555,18 @@ impl Store {
                 }
             });
         }
-        if filter.unknown_reminders {
-            // Several unconfirmed reminders of one run take one place.
-            found.require(format!(
-                "EXISTS(SELECT 1 FROM {ns}.run_work w WHERE w.run_id=r.run_id
-                 AND w.workflow_id=flow.id AND w.state='unknown')"
-            ));
+        for (asked, state) in [
+            (filter.unknown_reminders, "unknown"),
+            (filter.retry_reminders, "retry"),
+            (filter.rejected_reminders, "rejected"),
+        ] {
+            if asked {
+                // Several such messages of one run take one place.
+                found.require(format!(
+                    "EXISTS(SELECT 1 FROM {ns}.run_work w WHERE w.run_id=r.run_id
+                     AND w.workflow_id=flow.id AND w.state='{state}')"
+                ));
+            }
         }
         if filter.order == RunListOrder::Deadline {
             found.require(not_ended);
