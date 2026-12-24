@@ -2142,6 +2142,17 @@ pub(super) async fn transition(
             )
             .await
         }
+        Err(MutationError::ProposalFieldRuleFailed(failure)) => {
+            field_rule_failure_response(
+                &service,
+                &authority,
+                &claims,
+                &headers,
+                &correlation,
+                *failure,
+            )
+            .await
+        }
         Err(MutationError::MembershipPreconditionFailed) => {
             membership_precondition_problem(&correlation)
         }
@@ -2196,56 +2207,20 @@ async fn guard_failure_response(
         return concealed_guard();
     };
     if guard.when.is_some() {
-        let Some(mutations) = service.mutations.as_ref() else {
-            return concealed_guard();
-        };
-        let Ok(read_claims) = crate::postgres::ClaimContext::for_compiled(
-            &service.registry,
-            &entity.id,
-            Some(authority.common.principal().to_owned()),
-            authority.common.access_profile(),
-            authority.common.purpose().map(str::to_owned),
+        let Some(obs) = observe_guards_as_read(
+            service,
+            authority,
+            claims,
+            entity,
+            failure.record_id,
             observed.read_boundaries,
-        )
-        .map(|read_claims| {
-            read_claims
-                .with_audit_context(authority.common.audit_context().cloned())
-                .with_party_binding(authority.common.party_binding().cloned())
-        })
-        .and_then(|read_claims| read_claims.with_verified_issuer(authority.common.caller_issuer()))
-        .and_then(|read_claims| read_claims.with_recipients(claims.recipients().clone())) else {
-            return concealed_guard();
-        };
-        let Ok(mut client) = mutations.pool().get().await else {
-            return concealed_guard();
-        };
-        let Ok(tx) = crate::postgres::availability::begin_availability_read_transaction(
-            &mut client,
-            mutations.lock_key(),
-            mutations.lock_timeout(),
-            mutations.expected(),
-            &read_claims,
+            &[guard],
+            &guard_fields,
+            &failure.input,
+            failure.evaluated_at,
         )
         .await
         else {
-            return concealed_guard();
-        };
-        let observation = crate::postgres::availability::observe_target_guards_and_row(
-            tx.transaction(),
-            &service.registry,
-            entity,
-            failure.record_id,
-            authority.common.access_profile(),
-            &[guard],
-            &guard_fields,
-            &BTreeSet::new(),
-            &failure.input,
-            failure.evaluated_at,
-            &BTreeSet::new(),
-        )
-        .await;
-        let _ = tx.rollback().await;
-        let Ok(Some(obs)) = observation else {
             return concealed_guard();
         };
         if obs.revision != observed.revision
@@ -2270,6 +2245,128 @@ async fn guard_failure_response(
         ),
         FailedCheck::ActionGuard,
     )
+}
+
+/// A field rule that refused a change to an existing Record is named only when
+/// the selected profile's own Record read admits that Record, at the revision
+/// the rule was tested against, with every field that a conditional rule of its
+/// type uses. The reach of a Proposal target may be wider than that read.
+async fn field_rule_failure_response(
+    service: &HttpService,
+    authority: &ProposalAuthority,
+    claims: &VerifiedRequestClaims,
+    headers: &HeaderMap,
+    correlation: &RequestCorrelation,
+    failure: crate::mutation::ProposalFieldRuleFailure,
+) -> Response {
+    let unnamed =
+        || crate::correlation::field_rule_failed_response(Box::new(failure.unnamed.clone()));
+    let (Some(entity), Some(boundaries), Ok(revision)) = (
+        service.registry.entities().get(&failure.entity_id),
+        authority.targets.get(&failure.entity_id),
+        u64::try_from(failure.record_revision),
+    ) else {
+        return unnamed();
+    };
+    let observed = super::actions::availability::observe_target(
+        service,
+        authority.common.access_profile(),
+        claims,
+        headers,
+        authority.common.acting_for(),
+        entity,
+        &failure.record_id.to_string(),
+        &failure.rule_fields,
+        boundaries,
+        authority.target_membership(&failure.entity_id),
+        &correlation.read_item(),
+    )
+    .await;
+    let Ok(Some(observed)) = observed else {
+        return unnamed();
+    };
+    let Some(row) = observe_guards_as_read(
+        service,
+        authority,
+        claims,
+        entity,
+        failure.record_id,
+        observed.read_boundaries,
+        &[],
+        &failure.rule_fields,
+        &Map::new(),
+        correlation.request_instant(),
+    )
+    .await
+    else {
+        return unnamed();
+    };
+    if observed.revision != revision || row.revision != revision || row.guard_fields_withheld {
+        return unnamed();
+    }
+    crate::correlation::field_rule_failed_response(Box::new(failure.named))
+}
+
+/// Evaluate `guards` on one target, and whether a disclosure condition
+/// withholds any of `fields`, under the row boundaries of the profile's own
+/// Record read. `None` means that read does not admit the Record or could not
+/// run.
+#[allow(clippy::too_many_arguments)]
+async fn observe_guards_as_read(
+    service: &HttpService,
+    authority: &ProposalAuthority,
+    claims: &VerifiedRequestClaims,
+    entity: &crate::model::CompiledEntity,
+    record_id: Uuid,
+    read_boundaries: Vec<crate::postgres::RowBoundaryContext>,
+    guards: &[&crate::model::CompiledCommitGuard],
+    fields: &BTreeSet<String>,
+    input: &Map<String, Value>,
+    evaluated_at: time::OffsetDateTime,
+) -> Option<crate::postgres::availability::TargetGuardObservation> {
+    let mutations = service.mutations.as_ref()?;
+    let read_claims = crate::postgres::ClaimContext::for_compiled(
+        &service.registry,
+        &entity.id,
+        Some(authority.common.principal().to_owned()),
+        authority.common.access_profile(),
+        authority.common.purpose().map(str::to_owned),
+        read_boundaries,
+    )
+    .map(|read_claims| {
+        read_claims
+            .with_audit_context(authority.common.audit_context().cloned())
+            .with_party_binding(authority.common.party_binding().cloned())
+    })
+    .and_then(|read_claims| read_claims.with_verified_issuer(authority.common.caller_issuer()))
+    .and_then(|read_claims| read_claims.with_recipients(claims.recipients().clone()))
+    .ok()?;
+    let mut client = mutations.pool().get().await.ok()?;
+    let tx = crate::postgres::availability::begin_availability_read_transaction(
+        &mut client,
+        mutations.lock_key(),
+        mutations.lock_timeout(),
+        mutations.expected(),
+        &read_claims,
+    )
+    .await
+    .ok()?;
+    let observation = crate::postgres::availability::observe_target_guards_and_row(
+        tx.transaction(),
+        &service.registry,
+        entity,
+        record_id,
+        authority.common.access_profile(),
+        guards,
+        fields,
+        &BTreeSet::new(),
+        input,
+        evaluated_at,
+        &BTreeSet::new(),
+    )
+    .await;
+    let _ = tx.rollback().await;
+    observation.ok()?
 }
 
 /// Batch transport only: every item retains the scalar context read's current

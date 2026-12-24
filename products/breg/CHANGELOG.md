@@ -20,6 +20,15 @@
   label at Invoke and at Proposal Submit and Apply, where v0.61.0 gave the
   generic `412 precondition.failed`. A Record that the profile may not read keeps the
   generic answer.
+- A Proposal Submit that a `requiredWhen` or `allowedWhen` rule refuses names
+  the rule and its field only when the access profile reads every field that
+  such a rule of the Record type uses. For an existing Record, the profile's own
+  Record read must also return that Record, unchanged and with none of these
+  fields withheld, and the profile must read the fields that the row boundaries
+  of the Proposal target test. Otherwise the answer is the same
+  `422 field.rule-failed` without `rule` and `constraint`, and with `fieldPath`
+  only for an Action input that the plan writes to the field. `bregctl test`
+  accepts both answers for a Proposal that changes an existing Record.
 
 ## 0.61.0
 

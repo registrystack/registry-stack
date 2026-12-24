@@ -624,6 +624,11 @@ async fn fixture_journeys_accept_the_real_conditional_rule_refusals() {
             ("submit-rules", "submit-unneeded-reason"),
             ("submit-rules", "intake-start-correction"),
             ("submit-rules", "intake-submit-unneeded-reason"),
+            ("submit-created-note-rules", "start-early-note"),
+            ("submit-created-note-rules", "submit-early-note-with-reason"),
+            ("submit-outside-read-rules", "create-unread-note"),
+            ("submit-outside-read-rules", "desk-start-correction"),
+            ("submit-outside-read-rules", "desk-submit-unneeded-reason"),
             ("pattern-rules", "create-bad-mark"),
             ("pattern-rules", "invoke-bad-mark"),
             ("pattern-rules", "create-late-note"),
@@ -648,6 +653,8 @@ async fn fixture_journeys_accept_the_real_conditional_rule_refusals() {
             "action-rules",
             "pattern-rules",
             "record-rules",
+            "submit-created-note-rules",
+            "submit-outside-read-rules",
             "submit-rules"
         ]
     );

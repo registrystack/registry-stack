@@ -1110,12 +1110,14 @@ struct FixtureProblemBindings {
     /// write, or a conditional field rule a Proposal Submit, may name in a
     /// `field.rule-failed`, keyed by Record type and constraint id, with the
     /// exact members the runtime adds. It is bound only when the step's
-    /// profile reads every field it references. A stored pattern is bound for
-    /// every write, whatever the profile reads.
+    /// profile reads every field it references, and for a Submit every field
+    /// that a conditional rule of the Record type references. A stored pattern
+    /// is bound for every write, whatever the profile reads.
     row_local_constraints: BTreeMap<(String, String), RowLocalConstraintBinding>,
     /// Each `(fieldPath, rule)` an Action may answer for a conditional rule
     /// that one of its inputs breaks. The rule is absent when it comes from a
-    /// Record field rule that the step's profile cannot read.
+    /// Record field rule that the step's profile cannot read, or may not read
+    /// on the existing Record that a Proposal changes.
     action_input_rules: BTreeSet<(String, Option<&'static str>)>,
 }
 
@@ -4273,9 +4275,11 @@ fn bind_field_rule(
 
 /// Bind the answers Proposal Submit gives for a candidate Record that breaks a
 /// conditional field rule of its type. As in the runtime's candidate check, a
-/// profile that reads the rule through its own Record grant gets the named
-/// constraint. Any other gets at most the path of an input the plan writes to
-/// the governed field.
+/// profile that reads every such rule through its own Record grant gets the
+/// named constraint. Any other gets at most the path of an input the plan
+/// writes to the governed field. So may the first one where the plan changes
+/// an existing Record, because the answer then depends on whether its own read
+/// returns that Record.
 fn bind_candidate_field_rules(
     bindings: &mut FixtureProblemBindings,
     action: &CompiledAction,
@@ -4286,14 +4290,15 @@ fn bind_candidate_field_rules(
         let Some(entity) = registry.entities().get(&effect.target.entity_id) else {
             continue;
         };
-        let profile = entity.access_profiles.get(access_profile);
+        let reads_every_rule =
+            crate::predicate::profile_reads_every_field_rule(entity, access_profile);
         for field in entity.fields.values() {
-            for (kind, expr) in field.field_rules() {
-                if profile.is_some_and(|profile| {
-                    crate::predicate::profile_reads_field_rule(profile, &field.id, expr)
-                }) {
+            for (kind, _) in field.field_rules() {
+                if reads_every_rule {
                     bind_field_rule(bindings, entity, field, kind);
-                    continue;
+                    if effect.operation == Operation::Create {
+                        continue;
+                    }
                 }
                 for input in &action.inputs {
                     if plan_writes_input(action, effect, &field.id, &input.id) {
@@ -10925,6 +10930,12 @@ journeys:
             )
         };
         assert_eq!(answer(clerk, &disclosed), Ok(()));
+        // The clerk reads every rule field, yet a row boundary, a disclosure
+        // condition or a change of the note can leave the path of the input.
+        assert_eq!(answer(clerk, &withheld), Ok(()));
+        // The plan creates this note, so a full reader always gets the rule.
+        let creates = suite_step(&suite, "submit-early-note-with-reason");
+        assert_eq!(answer(creates, &disclosed), Ok(()));
         // `intake` reads no note, so it gets the path of its input alone.
         assert_eq!(answer(intake, &withheld), Ok(()));
         for (step, members, error) in [
@@ -10939,7 +10950,7 @@ journeys:
                 &named("note", "kind.allowed-when"),
                 FixtureError::ExpectationMismatch,
             ),
-            (clerk, &withheld, FixtureError::ResponseShapeRefused),
+            (creates, &withheld, FixtureError::ResponseShapeRefused),
             (
                 intake,
                 &json!({"fieldPath": "/newReason", "rule": "allowed-when"}),
