@@ -6093,22 +6093,31 @@ async fn incompatible_restored_lease_rolls_back_all_safe_transitions_and_review_
             )
             .await
             .unwrap();
-        assert_eq!(
-            h.store
-                .complete_execution_recovery(
-                    &operator,
-                    &attested_reason(
-                        CoordinatorReasonCode::DatabaseRestore,
-                        "complete-history-fenced"
-                    ),
-                    true,
-                    true
-                )
-                .await
-                .unwrap_err()
-                .code,
-            "restore-lease-incompatible"
-        );
+        let completed = h
+            .store
+            .complete_execution_recovery(
+                &operator,
+                &attested_reason(
+                    CoordinatorReasonCode::DatabaseRestore,
+                    "complete-history-fenced",
+                ),
+                true,
+                true,
+            )
+            .await;
+        // A definition that this version refuses says nothing about the lease:
+        // the saved step decides, and the run leaves the review like the other.
+        if corruption == "snapshot" {
+            completed.unwrap();
+            for run in [first, second] {
+                let status = h.store.status(run).await.unwrap();
+                assert!(!status.restore_review_required);
+                let inspection = h.store.inspect(run, "binding-a").await.unwrap();
+                assert_eq!(inspection.steps.last().unwrap().state, "dead-lettered");
+            }
+            continue;
+        }
+        assert_eq!(completed.unwrap_err().code, "restore-lease-incompatible");
         for run in [first, second] {
             let status = h.store.status(run).await.unwrap();
             assert!(status.restore_review_required);
@@ -7678,7 +7687,7 @@ async fn run_holds_count_attention_restore_review_holds_and_the_oldest_due_age()
     assert_eq!(h.store.status(first).await.unwrap().state, "attention");
     assert_eq!(h.store.status(second).await.unwrap().state, "attention");
     h.sql(&format!(
-        "UPDATE {{schema}}.runs SET failure_code='definition-refused' WHERE run_id='{second}'"
+        "UPDATE {{schema}}.runs SET hold_code='definition-refused',held_at=now() WHERE run_id='{second}'"
     ))
     .await;
     h.sql("UPDATE {schema}.runs SET restore_review_required=true")
@@ -7709,7 +7718,7 @@ async fn oldest_due_age_ignores_pending_jobs_of_runs_the_worker_cannot_claim() {
     )
     .await;
     h.sql(&format!(
-        "UPDATE {{schema}}.runs SET state='attention', failure_code='definition-refused' \
+        "UPDATE {{schema}}.runs SET hold_code='definition-refused', held_at=now() \
          WHERE run_id='{held}'"
     ))
     .await;
@@ -7724,7 +7733,7 @@ async fn oldest_due_age_ignores_pending_jobs_of_runs_the_worker_cannot_claim() {
     );
 
     h.sql(&format!(
-        "UPDATE {{schema}}.runs SET failure_code=NULL, restore_review_required=true \
+        "UPDATE {{schema}}.runs SET hold_code=NULL, held_at=NULL, restore_review_required=true \
          WHERE run_id='{held}'"
     ))
     .await;
@@ -7954,6 +7963,9 @@ mod decision_evaluation;
 
 #[path = "support/stopped_runs.rs"]
 mod stopped_runs;
+
+#[path = "support/held_runs.rs"]
+mod held_runs;
 
 #[path = "support/story.rs"]
 mod story;

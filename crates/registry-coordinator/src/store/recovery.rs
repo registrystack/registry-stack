@@ -37,6 +37,9 @@ pub struct DoctorStatus {
     pub held_runs: Vec<HeldRun>,
 }
 
+/// The audit action for a hold that a start lifts.
+const DEFINITION_HOLD_LIFTED: &str = "definition-hold-lifted";
+
 /// The most held runs one doctor report lists.
 pub const HELD_RUNS_LISTED: usize = 100;
 
@@ -1283,9 +1286,25 @@ impl Store {
         let mut client = self.client().await.map_err(unavailable)?;
         let tx = client.transaction().await.map_err(unavailable)?;
         self.lock_admissions(&tx).await?;
-        let refused = self
-            .scan_live_definitions(&tx, Some(runtime), false)
-            .await?;
+        let refused = self.scan_live_definitions(&tx, Some(runtime), true).await?;
+        let refused_runs: Vec<Uuid> = refused.iter().map(|run| run.run_id).collect();
+        // The scan read every live run, so a held one that it does not name can
+        // be read again.
+        let readable: Vec<Uuid> = tx
+            .query(
+                &format!(
+                    "SELECT r.run_id FROM {}.runs r WHERE r.hold_code='{DEFINITION_REFUSED}' AND r.state NOT IN ({ENDED_STATES})
+                       AND r.payload_erased_at IS NULL AND r.run_id<>ALL($1) AND ({}) ORDER BY r.run_id",
+                    self.namespace,
+                    self.live_runs_predicate()
+                ),
+                &[&refused_runs],
+            )
+            .await
+            .map_err(unavailable)?
+            .iter()
+            .map(|row| row.get(0))
+            .collect();
         self.verify_transaction(&tx).await.map_err(unavailable)?;
         tx.commit().await.map_err(unavailable)?;
         drop(client);
@@ -1293,10 +1312,13 @@ impl Store {
             self.hold_definition_refused(run.run_id, &run.finding_code)
                 .await?;
         }
+        for run in readable {
+            self.lift_definition_hold(run).await?;
+        }
         Ok(())
     }
 
-    /// The same check for `/ready`, run in a `REPEATABLE READ READ ONLY`
+    /// The same check for `/ready`, which lifts no hold, run in a `REPEATABLE READ READ ONLY`
     /// transaction without acquiring `admission_lock` so periodic readiness
     /// probes never stall or cause `503` failures on overlapping workflow
     /// admissions. Admissions still re-check live bindings under their own
@@ -1406,8 +1428,9 @@ impl Store {
         let pairs = tx
             .query(
                 &format!(
-                    "SELECT DISTINCT r.definition_digest,r.binding_digest FROM {}.runs r WHERE r.payload_erased_at IS NULL AND r.failure_code IS DISTINCT FROM '{DEFINITION_REFUSED}' AND ({})",
+                    "SELECT DISTINCT r.definition_digest,r.binding_digest FROM {}.runs r WHERE r.payload_erased_at IS NULL AND NOT {} AND ({})",
                     self.namespace,
+                    Self::held("r."),
                     self.live_runs_predicate()
                 ),
                 &[],
@@ -1472,8 +1495,9 @@ impl Store {
             let rows = tx
                 .query(
                     &format!(
-                        "SELECT r.run_id,r.snapshot FROM {}.runs r WHERE r.definition_digest=$1 AND r.binding_digest=$2 AND r.run_id>$3 AND r.payload_erased_at IS NULL AND r.failure_code IS DISTINCT FROM '{DEFINITION_REFUSED}' AND ({}) ORDER BY r.run_id LIMIT 10",
+                        "SELECT r.run_id,r.snapshot FROM {}.runs r WHERE r.definition_digest=$1 AND r.binding_digest=$2 AND r.run_id>$3 AND r.payload_erased_at IS NULL AND NOT {} AND ({}) ORDER BY r.run_id LIMIT 10",
                         self.namespace,
+                        Self::held("r."),
                         self.live_runs_predicate()
                     ),
                     &[&definition_digest, &binding_digest, &after],
@@ -1532,7 +1556,7 @@ impl Store {
         let mut after = Uuid::nil();
         let live = self.live_runs_predicate();
         loop {
-            let rows=tx.query(&format!("SELECT r.run_id,r.snapshot,r.binding_digest,r.workflow_id,r.definition_digest FROM {}.runs r WHERE r.run_id>$1 AND r.payload_erased_at IS NULL AND ($2 OR r.failure_code IS DISTINCT FROM '{DEFINITION_REFUSED}') AND ({live}) ORDER BY r.run_id LIMIT 100",self.namespace),&[&after,&include_held]).await.map_err(unavailable)?;
+            let rows=tx.query(&format!("SELECT r.run_id,r.snapshot,r.binding_digest,r.workflow_id,r.definition_digest FROM {}.runs r WHERE r.run_id>$1 AND r.payload_erased_at IS NULL AND ($2 OR NOT {}) AND ({live}) ORDER BY r.run_id LIMIT 100",self.namespace,Self::held("r.")),&[&after,&include_held]).await.map_err(unavailable)?;
             if rows.is_empty() {
                 break;
             }
@@ -1580,9 +1604,9 @@ impl Store {
     /// Hold one run whose retained definition this version refuses. The
     /// audit request is durable before the hold commits. A run already held,
     /// erased or settled is left as it is and audited no further. The hold
-    /// changes only the run's state and failure code, clearing the failure
-    /// path that described the earlier code: its jobs, uncertainty, prepared
-    /// commands, spent keys and restore-review mark are kept.
+    /// has columns of its own: the state, the failure, the jobs, uncertainty,
+    /// prepared commands, spent keys and restore-review mark of the run are
+    /// kept, so that the run goes on from there when the hold is lifted.
     pub(crate) async fn hold_definition_refused(&self, run: Uuid, finding: &str) -> Result<()> {
         let mut client = self.client().await.map_err(unavailable)?;
         let tx = client.transaction().await.map_err(unavailable)?;
@@ -1590,7 +1614,7 @@ impl Store {
         // A closed run may retain a handover or unknown reminder. Doctor
         // reports it and recovery rechecks its definition. It has no pending
         // dispatch to hold, so preserve its original terminal status and code.
-        let Some(row) = tx.query_opt(&format!("SELECT r.step,r.workflow_id FROM {}.runs r WHERE r.run_id=$1 AND r.payload_erased_at IS NULL AND r.failure_code IS DISTINCT FROM '{DEFINITION_REFUSED}' AND r.state NOT IN ('finished','expired','cancelled','cancelled-after-effect') AND NOT ({}) FOR UPDATE OF r",self.namespace,self.terminal_retention_predicate()),&[&run]).await.map_err(unavailable)? else {
+        let Some(row) = tx.query_opt(&format!("SELECT r.step,r.workflow_id FROM {}.runs r WHERE r.run_id=$1 AND r.payload_erased_at IS NULL AND r.hold_code IS NULL AND r.state NOT IN ({ENDED_STATES}) AND NOT ({}) FOR UPDATE OF r",self.namespace,self.terminal_retention_predicate()),&[&run]).await.map_err(unavailable)? else {
             return Ok(());
         };
         let step: String = row.get(0);
@@ -1606,7 +1630,7 @@ impl Store {
             .await
             .map_err(|_| refused("audit-unavailable", "durable audit is unavailable"))?;
         let held = async {
-            tx.execute(&format!("UPDATE {}.runs SET state='attention',failure_code='{DEFINITION_REFUSED}',failure_path=NULL,state_since=transaction_timestamp() WHERE run_id=$1",self.namespace),&[&run]).await.map_err(unavailable)?;
+            tx.execute(&format!("UPDATE {}.runs SET hold_code='{DEFINITION_REFUSED}',held_at=transaction_timestamp() WHERE run_id=$1",self.namespace),&[&run]).await.map_err(unavailable)?;
             let entry = history::Entry {
                 cause: Some(DEFINITION_REFUSED),
                 ..history::Entry::at(history::kind::HELD, &step)
@@ -1626,6 +1650,59 @@ impl Store {
         }
         request.finish(json!({"action":DEFINITION_REFUSED,"outcome":if held.is_ok(){"held"}else{"unknown"}})).await.map_err(|_|refused("audit-response-unavailable","the hold may have committed; check deployment status before continuing"))?;
         held
+    }
+
+    /// Let a run go on whose retained definition this version reads again. It
+    /// continues from the state that it had below the hold.
+    async fn lift_definition_hold(&self, run: Uuid) -> Result<()> {
+        let request = self
+            .security
+            .audit
+            .begin(
+                AUDIT_SCHEMA,
+                Uuid::new_v4().to_string(),
+                json!({"action":DEFINITION_HOLD_LIFTED,"runRef":self.reference("run-v1",&run.to_string())}),
+                json!({"action":DEFINITION_HOLD_LIFTED,"outcome":"unknown"}),
+            )
+            .await
+            .map_err(|_| refused("audit-unavailable", "durable audit is unavailable"))?;
+        let lifted = async {
+            let mut client = self.client().await.map_err(unavailable)?;
+            let tx = client.transaction().await.map_err(unavailable)?;
+            self.verify_transaction(&tx).await.map_err(unavailable)?;
+            let update = format!(
+                "UPDATE {}.runs r SET hold_code=NULL,held_at=NULL WHERE r.run_id=$1 AND r.hold_code='{DEFINITION_REFUSED}'",
+                self.namespace
+            );
+            let changed = self
+                .note_changed(
+                    &tx,
+                    &update,
+                    &[&run],
+                    history::kind::HOLD_LIFTED,
+                    DEFINITION_REFUSED,
+                )
+                .await
+                .map_err(unavailable)?;
+            tx.commit().await.map_err(unavailable)?;
+            Ok(changed > 0)
+        }
+        .await;
+        let outcome = match &lifted {
+            Ok(true) => "lifted",
+            Ok(false) => "unchanged",
+            Err(_) => "unknown",
+        };
+        request
+            .finish(json!({"action":DEFINITION_HOLD_LIFTED,"outcome":outcome}))
+            .await
+            .map_err(|_| {
+                refused(
+                    "audit-response-unavailable",
+                    "the hold may be lifted; check deployment status before continuing",
+                )
+            })?;
+        lifted.map(|_| ())
     }
 
     /// The live runs whose retained definition this version refuses, held or
@@ -1663,7 +1740,8 @@ impl Store {
         let states = tx
             .query(
                 &format!(
-                    "SELECT state,count(*) FROM {}.runs GROUP BY state",
+                    "SELECT CASE WHEN {} THEN 'attention' ELSE state END,count(*) FROM {}.runs GROUP BY 1",
+                    Self::held(""),
                     self.namespace
                 ),
                 &[],

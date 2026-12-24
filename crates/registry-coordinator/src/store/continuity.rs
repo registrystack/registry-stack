@@ -117,12 +117,12 @@ impl Store {
                count(*) FILTER(WHERE EXISTS(SELECT 1 FROM {0}.completion_waits w WHERE w.run_id=r.run_id)),
                count(*) FILTER(WHERE EXISTS(SELECT 1 FROM {0}.jobs j WHERE j.run_id=r.run_id AND j.uncertain)
                       OR EXISTS(SELECT 1 FROM {0}.run_work w WHERE w.run_id=r.run_id AND state='unknown')),
-               count(*) FILTER(WHERE r.state='attention' OR r.restore_review_required OR r.failure_code='{DEFINITION_REFUSED}'),
+               count(*) FILTER(WHERE r.state='attention' OR r.restore_review_required OR {2}),
                count(*) FILTER(WHERE EXISTS(SELECT 1 FROM {0}.run_work w WHERE w.run_id=r.run_id AND state='open')),
                min(r.admitted_at),max(r.deadline_at),transaction_timestamp()
              FROM {0}.runs r WHERE r.payload_erased_at IS NULL AND ({1})
              GROUP BY r.workflow_id,r.definition_digest ORDER BY 1,2",
-            self.namespace,self.live_runs_predicate()),&[]).await.map_err(unavailable)?;
+            self.namespace,self.live_runs_predicate(),Self::held("r.")),&[]).await.map_err(unavailable)?;
         Ok(rows
             .iter()
             .map(|row| RevisionStatus {
@@ -343,10 +343,10 @@ impl Store {
             let row=tx.query_opt(&format!(
                 "SELECT r.binding_digest,w.step,w.body,r.snapshot,r.state,w.state,w.receipt FROM {0}.runs r JOIN {0}.run_work w USING(run_id)
                  WHERE r.run_id=$1 AND w.visit=0 AND r.state IN ('finished','expired','failed','cancelled','cancelled-after-effect')
-                   AND r.failure_code IS DISTINCT FROM '{DEFINITION_REFUSED}'
+                   AND NOT {1}
                    AND NOT r.restore_review_required
                    AND NOT EXISTS(SELECT 1 FROM {0}.jobs j WHERE j.run_id=r.run_id AND j.state IN ('pending','leased','unknown'))
-                 FOR UPDATE OF r,w",self.namespace),&[&run]).await.map_err(unavailable)?
+                 FOR UPDATE OF r,w",self.namespace,Self::held("r.")),&[&run]).await.map_err(unavailable)?
                 .ok_or_else(||refused("handover-refused","this run has no work to close. Inspect it, then retry or cancel it first."))?;
             let step: &str = row.get(1);
             let mut evidence = json!({"actorRef":self.reference("actor-v1",&self.owner(actor)?)});

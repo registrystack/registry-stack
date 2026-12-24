@@ -7963,8 +7963,8 @@ async fn assert_retained_definition_refusal_holds_run_alone(
     assert_eq!(
         held_state,
         (
-            "attention".to_owned(),
-            Some("definition-refused".to_owned()),
+            "running".to_owned(),
+            None,
             "due".to_owned(),
             "pending".to_owned(),
             0,
@@ -8059,6 +8059,108 @@ async fn a_run_whose_retained_definition_has_non_local_workflow_id_is_held_alone
     let refused = refused_snapshot::non_local_workflow_id();
     assert_retained_definition_refusal_holds_run_alone(&refused, refused_snapshot::SHAPE_FINDING)
         .await;
+}
+
+/// The start of a version that reads the definition again lifts the hold. The
+/// readiness check does not, so replicas of two versions do not undo each other.
+#[tokio::test]
+async fn a_start_lifts_the_hold_of_a_run_that_can_be_read_again() {
+    let f = TwoFlowFixture::start().await;
+    let delayed = f.pin(&f.delayed_project, "lifted-delayed");
+    let (_, runtime, workflows) = f.runtime("lifted.yaml", json!([delayed]));
+    let migration = deployment::open_ctl(&runtime, true).await.unwrap();
+    deployment::apply(&migration, &runtime, &workflows, &[], None)
+        .await
+        .unwrap();
+    let (origin, server) = serve_runtime(&runtime, &workflows).await;
+    let http = registry_platform_httputil::reqwest_client();
+    let producer = f.token("producer-a", "owner-a", "coordinator:start");
+    let operator = f.token("operator", "operator", "coordinator:operate");
+    let mut runs = Vec::new();
+    for key in ["again", "never"] {
+        let input = json!({"applicationId":"00000000-0000-4000-8000-000000000001","sendAfter":(Utc::now()+chrono::Duration::minutes(20)).to_rfc3339()});
+        let (status, body) = start_run(&http, &origin, &producer, key, DELAYED, input).await;
+        assert_eq!(status, 200, "{body}");
+        runs.push(Uuid::parse_str(body["runId"].as_str().unwrap()).unwrap());
+    }
+    server.abort();
+    let _ = server.await;
+    let [again, never] = runs[..] else {
+        unreachable!()
+    };
+    let original = f.sealed_snapshot(again).await;
+    let before = f.run_progress(again).await;
+    for run in [again, never] {
+        f.replace_snapshot(run, &refused_snapshot::not_run_owned(), &[81; 32])
+            .await;
+    }
+    let store = deployment::open(&runtime, false).await.unwrap();
+    deployment::check_serving(&store, &runtime, workflows.digest())
+        .await
+        .unwrap();
+    f.set_sealed_snapshot(again, &original).await;
+
+    let (origin, server) =
+        serve_fixture(store_http_state(store.clone(), &runtime, &workflows).await).await;
+    let read = |path: String| {
+        let request = http.get(format!("{origin}{path}")).bearer_auth(&operator);
+        async move {
+            let response = request.send().await.unwrap();
+            assert_eq!(response.status(), 200, "{path}");
+            response.json::<Value>().await.unwrap()
+        }
+    };
+    let held = |page: Value| {
+        let mut held: Vec<_> = page["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|run| Uuid::parse_str(run["runId"].as_str().unwrap()).unwrap())
+            .collect();
+        held.sort_unstable();
+        held
+    };
+    let list = || read("/v1/runs?limit=10&failureCode=definition-refused".into());
+    let mut both = vec![again, never];
+    both.sort_unstable();
+    let ready = http.get(format!("{origin}/ready")).send().await.unwrap();
+    assert_eq!(ready.status(), 200);
+    assert_eq!(
+        held(list().await),
+        both,
+        "the readiness check lifts nothing"
+    );
+    let inspection = read(format!("/v1/runs/{again}/inspect")).await;
+    assert_eq!(inspection["recovery"]["reason"], "snapshot-incompatible");
+
+    deployment::check_serving(&store, &runtime, workflows.digest())
+        .await
+        .unwrap();
+    assert_eq!(held(list().await), [never]);
+    assert_eq!(f.run_progress(again).await, before);
+    let status = read(format!("/v1/runs/{again}")).await;
+    assert_eq!(status["state"], "running", "{status}");
+    assert!(status.get("failureCode").is_none_or(Value::is_null));
+    let story = read(format!("/v1/runs/{again}/history?limit=100")).await;
+    let holds: Vec<_> = story["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry["cause"] == "definition-refused")
+        .map(|entry| entry["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(holds, ["held", "hold-lifted"], "{story}");
+    let audited = audit_entries_for_action(
+        &f.root_path.join("audit.jsonl"),
+        "definition-hold-lifted",
+        true,
+    )
+    .unwrap();
+    assert_eq!(audited.len(), 2, "one request and its response");
+    assert_eq!(audited[1]["record"]["outcome"], "lifted");
+    server.abort();
+    let _ = server.await;
+    f.stop().await;
 }
 
 /// Only a definite definition refusal holds a run. A retained snapshot that

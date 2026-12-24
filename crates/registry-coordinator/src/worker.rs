@@ -3,7 +3,7 @@
 
 use crate::{
     contracts::CompletionContract,
-    definition::{CallAs, CompletionKind, Step, MANDATE_NOT_HELD},
+    definition::{CallAs, CompletionKind, Step, DEFINITION_REFUSED, MANDATE_NOT_HELD},
     metrics::StepAttempt,
     protocol::{
         AdapterSet, AttemptCaller, CallOutcome, CallRequest, CompletionObservation, SubmitFailure,
@@ -558,16 +558,14 @@ impl Worker {
         let definition = match self.store.definition(&payload.snapshot) {
             Ok(value) => value,
             // The serving check holds such a run before it can be claimed.
-            // A claim that still reaches one holds the run, audited first,
-            // and keeps the step's uncertainty; nothing runs for it.
+            // A claim that still reaches one holds the run, audited first.
+            // Nothing runs for it, and the store gives the step back as it was.
             Err(finding) => {
                 self.store
                     .hold_definition_refused(job.key.id(), &finding.code)
                     .await
                     .map_err(|_| DispatchError::Unavailable)?;
-                let mut result = failed("definition-refused", job.job.uncertain);
-                result.detail.recovery_hold = true;
-                return Ok(result);
+                return Ok(failed(DEFINITION_REFUSED, job.job.uncertain));
             }
         };
         if job.job.binding_digest != self.adapters.binding_digest_for(&definition.workflow) {

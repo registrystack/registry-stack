@@ -261,7 +261,6 @@ impl Store {
              FROM {0}.runs r JOIN {0}.run_work w USING(run_id)
              WHERE r.run_id=$1 AND r.state='finished' AND r.step=w.step AND w.visit=0
                AND r.payload_erased_at IS NULL AND NOT r.restore_review_required
-               AND r.failure_code IS DISTINCT FROM '{DEFINITION_REFUSED}'
                AND NOT EXISTS (SELECT 1 FROM {0}.jobs j WHERE j.run_id=r.run_id AND (j.uncertain OR j.state IN ('pending','leased','unknown')))
                AND NOT EXISTS (SELECT 1 FROM {0}.run_work m WHERE m.run_id=r.run_id AND m.state='unknown')",self.namespace),&[&run])
             .await.map_err(unavailable)?.ok_or_else(blocked)?;
@@ -393,8 +392,7 @@ impl Store {
         self.require_unheld(&tx).await?;
         let current=tx.query_opt(&format!("SELECT w.body,w.state,clock_timestamp() FROM {0}.runs r JOIN {0}.run_work w USING(run_id)
             WHERE r.run_id=$1 AND w.visit=0 AND NOT r.restore_review_required AND r.state='finished'
-            AND r.snapshot=$2 AND r.outputs=$3 AND r.input=$4 AND r.binding_digest=$5
-            AND r.failure_code IS DISTINCT FROM '{DEFINITION_REFUSED}' FOR UPDATE OF r,w",self.namespace),
+            AND r.snapshot=$2 AND r.outputs=$3 AND r.input=$4 AND r.binding_digest=$5 FOR UPDATE OF r,w",self.namespace),
             &[&run,&row.get::<_,Value>(2),&row.get::<_,Value>(3),&row.get::<_,Value>(4),&binding]).await.map_err(unavailable)?.ok_or_else(blocked)?;
         let latest: Value = current.get(0);
         if let Some(child) = self.handover(run, end, &latest)?.1 {
@@ -507,7 +505,6 @@ impl Store {
                 FROM {0}.runs r JOIN {0}.run_work w USING(run_id)
                 WHERE r.run_id=$1 AND w.visit=0 AND w.state='open' AND r.step=w.step
                 AND r.state='finished' AND NOT r.restore_review_required
-                AND r.failure_code IS DISTINCT FROM '{DEFINITION_REFUSED}'
                 AND NOT EXISTS (SELECT 1 FROM {0}.run_work m WHERE m.run_id=r.run_id AND m.state='unknown')
                 AND NOT EXISTS (SELECT 1 FROM {0}.jobs j WHERE j.run_id=r.run_id AND (j.uncertain OR j.state IN ('pending','leased','unknown')))
                 FOR UPDATE OF r,w",self.namespace),&[&run]).await.map_err(unavailable)?.ok_or_else(blocked)?;

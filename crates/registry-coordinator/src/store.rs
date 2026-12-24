@@ -133,13 +133,13 @@ pub(super) const ADMISSION_LOCK_TIMEOUT: &str = "2s";
 /// claimed and never expires. The restore hold is reported separately.
 macro_rules! claimable_run {
     () => {
-        "NOT run.restore_review_required AND NOT run.cancel_requested AND run.payload_erased_at IS NULL AND run.failure_code IS DISTINCT FROM 'definition-refused'"
+        "NOT run.restore_review_required AND NOT run.cancel_requested AND run.payload_erased_at IS NULL AND run.hold_code IS NULL"
     };
 }
 
 const JOIN: &str = "JOIN {schema}.runs AS run ON run.run_id = state.run_id JOIN {schema}.control AS control ON control.id";
 const SELECT: SelectSql = SelectSql {
-    columns: "run.snapshot, run.input, run.outputs, run.deadline_at, run.binding_digest, state.command, state.uncertain, state.receipt_expired, run.deadline_at > transaction_timestamp(), state.pure, run.start_identity, run.cancel_requested, control.restore_hold, run.owner_hash, run.restore_review_required, run.authored_cancel_requested, run.authored_cancel_pending_step, run.service_deadline_at",
+    columns: "run.snapshot, run.input, run.outputs, run.deadline_at, run.binding_digest, state.command, state.uncertain, state.receipt_expired, run.deadline_at > transaction_timestamp(), state.pure, run.start_identity, run.cancel_requested, control.restore_hold, run.owner_hash, run.restore_review_required, run.authored_cancel_requested, run.authored_cancel_pending_step, run.service_deadline_at, state.failure_code",
     joins: JOIN, predicate: "true",
 };
 
@@ -673,6 +673,8 @@ pub struct Job {
     pub authored_cancel_requested: bool,
     pub authored_cancel_pending_step: Option<String>,
     pub(crate) service_deadline_at: Option<DateTime<Utc>>,
+    /// The failure code of the step before this attempt.
+    pub(crate) failure_code: Option<String>,
 }
 
 pub(crate) struct Payload {
@@ -1012,6 +1014,12 @@ fn refused(code: &'static str, message: &'static str) -> CoordinatorError {
     CoordinatorError::new(code, message)
 }
 
+/// Whether the run is held because its definition was refused. Only the hold
+/// has this code: no step fails with it.
+fn definition_held(status: &RunStatus) -> bool {
+    status.failure_code.as_deref() == Some(DEFINITION_REFUSED)
+}
+
 /// Whether the run is held because an office gave an answer that this version
 /// does not know. Any other hold of the same step, such as a lapsed lease, says
 /// nothing about the answer and can be repeated.
@@ -1276,9 +1284,9 @@ impl Store {
                     concat!(
                         "SELECT \
                        count(*) FILTER (WHERE state='attention' \
-                          AND failure_code IS DISTINCT FROM 'definition-refused'), \
-                       count(*) FILTER (WHERE state='attention' \
-                          AND failure_code = 'definition-refused'), \
+                          AND hold_code IS DISTINCT FROM 'definition-refused'), \
+                       count(*) FILTER (WHERE hold_code='definition-refused' \
+                          AND state NOT IN ({ended})), \
                        count(*) FILTER (WHERE restore_review_required), \
                        (SELECT restore_hold FROM {schema}.control WHERE id), \
                        (SELECT admissions_hold FROM {schema}.control WHERE id), \
@@ -1294,6 +1302,7 @@ impl Store {
                      FROM {schema}.runs"
                     ),
                     schema = self.namespace,
+                    ended = ENDED_STATES,
                     // Only a withdrawal is sent more often than any other call.
                     attempts = MAXIMUM_ATTEMPTS,
                 ),
@@ -1357,10 +1366,6 @@ impl Store {
             )
             .await?;
         let code: Option<String> = row.get(2);
-        // The hold of a refused definition wrote its own line.
-        if code.as_deref() == Some(DEFINITION_REFUSED) {
-            return Ok(None);
-        }
         Ok(Some(StoppedRun {
             run,
             workflow: row.get(0),
@@ -2501,8 +2506,35 @@ impl Store {
         })
     }
 
+    /// Whether something holds a run, as SQL text. `alias` ends with a dot, or
+    /// is empty. A run that has ended is not held any more, whatever a release
+    /// that could still read its definition left in the column.
+    fn held(alias: &str) -> String {
+        format!("({alias}hold_code IS NOT NULL AND {alias}state NOT IN ({ENDED_STATES}))")
+    }
+
+    /// The failure that status shows. A hold covers the failure of the run
+    /// below it, and does not replace it.
+    fn shown_failure() -> String {
+        format!(
+            "CASE WHEN {} THEN r.hold_code ELSE r.failure_code END",
+            Self::held("r.")
+        )
+    }
+
+    /// When the run entered the stop that status shows.
+    fn shown_stop() -> String {
+        format!(
+            "CASE WHEN {} THEN r.held_at WHEN {} IN ({STOP_STATES}) THEN r.state_since END",
+            Self::held("r."),
+            Self::status_state()
+        )
+    }
+
+    /// The state that status shows. What has ended stays ended, whatever its
+    /// step or a hold says.
     fn status_state() -> &'static str {
-        "CASE WHEN r.restore_review_required THEN 'attention' WHEN r.cancel_requested THEN r.state WHEN r.state IN ('finished','attention') THEN r.state WHEN j.state IN ('pending','leased') THEN 'running' WHEN j.state='unknown' THEN 'attention' WHEN j.state='expired' THEN 'expired' WHEN j.state='dead-lettered' THEN 'failed' ELSE r.state END"
+        "CASE WHEN r.restore_review_required THEN 'attention' WHEN r.state IN ('finished','expired','cancelled','cancelled-after-effect') THEN r.state WHEN r.hold_code IS NOT NULL THEN 'attention' WHEN r.cancel_requested OR r.state='attention' THEN r.state WHEN j.state IN ('pending','leased') THEN 'running' WHEN j.state='unknown' THEN 'attention' WHEN j.state='expired' THEN 'expired' WHEN j.state='dead-lettered' THEN 'failed' ELSE r.state END"
     }
 
     /// The value of `runs.state_since` for a write that stores `state`, a bound
@@ -2517,8 +2549,8 @@ impl Store {
 
     fn status_select(&self) -> String {
         format!(
-            "SELECT r.workflow_id,r.workflow_version,r.definition_digest,r.binding_digest,r.step,{},r.outcome,r.failure_code,r.admitted_at,r.deadline_at,j.next_attempt_at,j.uncertain,r.terminal_output,r.run_id,r.restore_review_required,r.cancel_requested,r.failure_path,r.authored_cancel_requested,r.snapshot,r.stop_office IS NOT NULL AND {},(SELECT jsonb_build_object('step',w.step,'body',w.body) FROM {ns}.run_work w WHERE w.run_id=r.run_id AND w.visit=0 AND w.state='open'),r.revision_finding,(SELECT w.resolved_by FROM {ns}.run_work w WHERE w.run_id=r.run_id AND w.visit=0),CASE WHEN {state} IN ({STOP_STATES}) THEN r.state_since END,(SELECT w.recorded_at FROM {ns}.run_work w WHERE w.run_id=r.run_id AND w.visit=0) FROM {ns}.runs r JOIN {ns}.jobs j ON j.run_id=r.run_id AND j.step=r.step",
-            Self::status_state(), self.stopped_predicate(), state = Self::status_state(), ns = self.namespace
+            "SELECT r.workflow_id,r.workflow_version,r.definition_digest,r.binding_digest,r.step,{},r.outcome,{failure},r.admitted_at,r.deadline_at,j.next_attempt_at,j.uncertain,r.terminal_output,r.run_id,r.restore_review_required,r.cancel_requested,CASE WHEN NOT {held} THEN r.failure_path END,r.authored_cancel_requested,r.snapshot,r.stop_office IS NOT NULL AND {},(SELECT jsonb_build_object('step',w.step,'body',w.body) FROM {ns}.run_work w WHERE w.run_id=r.run_id AND w.visit=0 AND w.state='open'),r.revision_finding,(SELECT w.resolved_by FROM {ns}.run_work w WHERE w.run_id=r.run_id AND w.visit=0),{stop},(SELECT w.recorded_at FROM {ns}.run_work w WHERE w.run_id=r.run_id AND w.visit=0) FROM {ns}.runs r JOIN {ns}.jobs j ON j.run_id=r.run_id AND j.step=r.step",
+            Self::status_state(), self.stopped_predicate(), failure = Self::shown_failure(), held = Self::held("r."), stop = Self::shown_stop(), ns = self.namespace
         )
     }
 
@@ -2967,7 +2999,7 @@ impl Store {
             Some(RetryBlockReason::Cancelled)
         } else if row.get::<_, bool>(6) {
             Some(RetryBlockReason::RestoreHold)
-        } else if definition.is_none() {
+        } else if definition.is_none() || definition_held(&status) {
             Some(RetryBlockReason::SnapshotIncompatible)
         } else if status.uncertain && receipt_only {
             Some(RetryBlockReason::MutationUncertain)
@@ -3155,6 +3187,14 @@ impl Store {
         let definition = self
             .definition(&snapshot)
             .map_err(|finding| Definition::run_refused(&finding, run, &status.workflow))?;
+        // Only a start lifts the hold, so that replicas of two releases do not
+        // undo each other.
+        if definition_held(&status) {
+            return Err(refused(
+                "retry-refused",
+                "this run is still held, although this version reads its definition; restart the service, which lifts the hold",
+            ));
+        }
         if holds_unknown_answer(&status, &definition) {
             return Err(refused(
                 "retry-refused",
@@ -3208,7 +3248,7 @@ impl Store {
                         states: &[JobState::Pending],
                         select: SelectSql {
                             predicate:
-                                "NOT state.pure AND run.deadline_at <= transaction_timestamp() AND run.failure_code IS DISTINCT FROM 'definition-refused'",
+                                "NOT state.pure AND run.deadline_at <= transaction_timestamp() AND run.hold_code IS NULL",
                             ..SELECT
                         },
                         order_by: "run.deadline_at",
@@ -4333,6 +4373,7 @@ fn decode(row: &Row, first: usize) -> std::result::Result<Job, DispatchError> {
         authored_cancel_requested: row.try_get(first + 15)?,
         authored_cancel_pending_step: row.try_get(first + 16)?,
         service_deadline_at: row.try_get(first + 17)?,
+        failure_code: row.try_get(first + 18)?,
     })
 }
 /// The least time between two reads of one review wait, whatever wakes it.
@@ -4689,6 +4730,19 @@ impl DispatchStore for Store {
         let detail = &sent.detail;
         let id = job.key.id();
         let step = job.key.part();
+        // The worker could not read the definition, held the run and sent
+        // nothing. `after_finished` puts the step back as it was.
+        if detail.failure_code == Some(DEFINITION_REFUSED) {
+            tx.execute(
+                &format!(
+                    "UPDATE {}.jobs SET failure_code=$3 WHERE run_id=$1 AND step=$2",
+                    self.namespace
+                ),
+                &[&id, &step, &DEFINITION_REFUSED],
+            )
+            .await?;
+            return Ok(());
+        }
         // The hold detail describes this attempt only: a later attempt that
         // answers clears it.
         let hold_detail = detail
@@ -4923,6 +4977,23 @@ impl DispatchStore for Store {
         disposition: Disposition,
     ) -> std::result::Result<(), DispatchError> {
         let (run, step) = (job.key.id(), job.key.part());
+        // A run that is held keeps its step as it was before the claim, with
+        // the attempt that sent nothing given back.
+        let returned = tx
+            .execute(
+                &format!(
+                    "UPDATE {}.jobs SET state='pending',attempt=GREATEST(attempt-1,0),next_attempt_at=transaction_timestamp(),
+                        attempt_started_at=NULL,lease_expires_at=NULL,lease_token=NULL,delivered_at=NULL,dead_lettered_at=NULL,
+                        expired_at=NULL,failure_code=$4,updated_at=transaction_timestamp()
+                     WHERE run_id=$1 AND step=$2 AND failure_code=$3",
+                    self.namespace
+                ),
+                &[&run, &step, &DEFINITION_REFUSED, &job.job.failure_code],
+            )
+            .await?;
+        if returned > 0 {
+            return Ok(());
+        }
         if disposition == Disposition::RetryPending {
             if self.is_withdrawal(run, step, &job.job) {
                 // The last attempt starts shortly before the run limit. After
@@ -5638,6 +5709,7 @@ mod tests {
             authored_cancel_requested: false,
             authored_cancel_pending_step: None,
             service_deadline_at: None,
+            failure_code: None,
         }
     }
 
