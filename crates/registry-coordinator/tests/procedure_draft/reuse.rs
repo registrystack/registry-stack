@@ -398,7 +398,10 @@ fn local_predictions_promote_a_standalone_project_and_reopen_with_copy_origins()
     install(output, &[("north", source.path())], &[("pair", &repinned)]);
     run(output, "author", &["--draft"], true);
     write_checked(output, &promoted);
-    run(output, "author", &["--draft"], false);
+    let opened = run(output, "author", &["--draft"], true);
+    let warning = &opened["diagnostics"][0];
+    let code = "procedure.version.installation-changed";
+    assert_eq!(warning["code"], code, "{opened}");
     super::super::refuse_unverified_installation(output);
 }
 

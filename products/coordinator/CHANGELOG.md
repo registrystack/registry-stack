@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+- A saved draft can be opened after any change to `dependencies.yaml`, also after
+  a new comment. `author --draft` and `--plan` work it out again from the choices
+  of the owner and warn with `procedure.draft.installation-changed` until the
+  draft is saved. A choice that no longer fits is refused at its place, and the
+  refusal has `choices`. Trying a case, saving a version, and sharing or placing
+  an activity are refused until the draft is saved again. A change by hand to a
+  generated line of the draft is not kept in this case, and the warning says so.
+  With the same installation such a change is still refused.
+- `author --draft` and `--plan` also open a saved version after a service or an
+  office that it uses changed, for example after one more fact for the office.
+  They warn with `procedure.version.installation-changed` until the next version
+  is saved, and name the examples that cannot be read any more. `--promote` warns
+  too. `check`, `test`, `package`, and the other steps of `author` without a
+  saved draft still refuse such a version. The tool cannot find every change by
+  hand in such a version, and says so.
+- `author --draft` and `--plan` now succeed with a warning in these cases, where
+  they failed before. A script that used the failure as a check needs
+  `--deny-warnings`.
+- `author` warns with `procedure.version.timezone-changed` when the time zone is
+  not the one of the saved version. An owner can repair the limits of a version
+  after the time zone was removed.
 - `author --plan` and `--draft` also warn with `coordinator.wait.longer-than-case`
   when the waits on one route can together take longer than the procedure, and
   name the steps.

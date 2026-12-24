@@ -250,8 +250,8 @@ With the experimental `author` command, IT names the time zone once, in `depende
 timezone: Africa/Dakar
 ```
 
-A saved draft belongs to one exact `dependencies.yaml`, so save or finish open drafts before you change it.
-After that, the owner can write `limit` in `choices.json` in two places, with the same units as above:
+If an owner has a saved draft, they [check it and save it again](#change-the-installation-beside-a-saved-draft) after this change.
+Then the owner can write `limit` in `choices.json` in two places, with the same units as above:
 
 | Where | Takes the place of | `anchor.type` |
 | --- | --- | --- |
@@ -276,7 +276,8 @@ Without it, an example starts on 1 January 2026.
 With `--example`, `case.reminders` names the step of each notice in the same way as `lastDays`. `case.path` lists the generated steps of the workflow, so it also has `wait-work-1` and `result-work-1`.
 The last days hold for that example only. Weekends and holidays count, and the law can say something else, so don't copy one into a letter.
 
-A saved version keeps the time zone it was saved with. If IT changes the time zone, the next version you save uses the changed one.
+A saved version keeps the time zone it was saved with. If IT changes the time zone, the next version you save uses the changed one, and `author` warns with `procedure.version.timezone-changed` until you save it.
+If IT removes the time zone, `check` still accepts the version. To save a next one, give each limit in hours or in days of 24 hours, or ask IT to add the time zone again.
 An editor can read `calendarLimits` in the report of `--plan` and `--draft`: the time zone, the least and the most of each unit, and the anchor for the whole procedure.
 Each activity that takes a calendar limit has `wait.calendar`. Both are absent while the installation names no time zone.
 
@@ -1092,7 +1093,7 @@ The report also has the words and rules that an editor needs beside a draft:
 To explain a `pattern` to a person, the publisher of the service can add a `description` to the field.
 
 If you build a tool that reads these reports, test it against the [sample reports](https://github.com/registrystack/registry-stack/tree/main/crates/registry-coordinator/tests/golden/author).
-They show a finished draft, a correction, a findings table, a warning, a draft with every warning about its choices, several problems, unreadable examples and refused choices. Their `version` is always `0.0.0`.
+They show a finished draft, a draft after a changed installation, a correction, a findings table, a warning, a draft with every warning about its choices, several problems, unreadable examples and refused choices. Their `version` is always `0.0.0`.
 
 {/* Evidence: crates/registry-coordinator/src/authoring/planner/draft/rehearsal.rs problems;
     crates/registry-coordinator/src/authoring/planner/draft/titles.rs Titles;
@@ -1101,6 +1102,56 @@ They show a finished draft, a correction, a findings table, a warning, a draft w
     crates/registry-coordinator/tests/procedure_draft/editor_facts.rs;
     crates/registry-coordinator/tests/procedure_draft/required_cases.rs;
     crates/registry-coordinator/tests/procedure_draft/report_samples.rs. */}
+
+### Change the installation beside a saved draft
+
+The person who runs the installation can change `dependencies.yaml` while an owner has a saved draft, for example to add a time zone or a fact for an office.
+The draft names the file that it was saved with. After any change, also after a new comment, the owner opens the draft and saves it again:
+
+1. Run `coordinatorctl author PROJECT --draft`. It works the draft out again from the owner's choices and the installation as it is now. It changes no file.
+   The report warns with `procedure.draft.installation-changed` until the draft is saved.
+2. Check the procedure, and correct a choice that no longer fits.
+3. Save the draft with `--plan --output PROJECT/draft --force`.
+4. Save the next version with `--promote`. It runs every case again with the services and offices of now.
+   `requiredCases` still names the earlier examples in `coveredBy`, because it only says which cases have an example.
+
+| After the change | What the owner sees |
+|---|---|
+| A choice still fits | The same choice, planned with the present services and offices |
+| A choice needs something more | An entry in `problems` |
+| An activity, office, fact or notice in a choice is gone | A refusal at that choice. With `--format json`, the refusal has the owner's `choices`, and its `path` points into them. The warning about the change stands behind the refusal |
+
+A refused draft is never repaired for the owner. Correct the choice in `choices.json` and run `--plan`.
+
+`--rehearse`, `--example`, `--promote`, `--export-activity` and `--place-activity` refuse the draft until it is saved again.
+
+The tool can no longer tell whether somebody changed a generated line of the draft by hand, such as the input of a step. It writes these lines again, and the warning says that such a change is not kept.
+A comment, another layout of `workflow.yaml` or a drawing that does not match its bindings is still refused. So is every change by hand while the installation is the same.
+If a step got its name from the service and the service changes that name, the step keeps the name in the drawing.
+
+#### When the saved version no longer fits
+
+A saved version names the services and offices that it was saved with. After a change to one of them, such as one more fact for an office, `check`, `test` and `package` refuse the version.
+The owner can still open it:
+
+1. Run `--draft`. The draft starts from the choices and examples of the version. The report warns with `procedure.version.installation-changed` until there is a new version.
+   `--promote` repeats the warning, so whoever reviews the next version reads what it replaces. With `--deny-warnings`, each of these commands stops on it.
+2. Save the draft, play every case and [save the next version](#save-a-version-into-the-project).
+
+The version itself is never changed or run on the way. Without a saved draft, `--rehearse`, `--example`, `--promote`, `--export-activity` and `--place-activity` refuse it too.
+The warning names each example that cannot be read with the present services. The next version doesn't ask for these by name, but it still needs an example for every required case.
+
+The tool doesn't know whether a service or an office changed, or whether somebody changed the version by hand. Ask IT first.
+The warning names the first other place that the tool would write differently today, or says that there is none.
+These changes by hand are still refused: a comment, another layout, an example that no longer passes, and a question, answers or instructions with other words than the request to the office.
+Instructions that somebody removed or cut off at the end are not refused. The warning can name that place.
+The tool can't find every change by hand in this state, in any file of the version, so compare the files with your last copy.
+
+{/* Evidence: crates/registry-coordinator/src/authoring/planner/draft.rs resume, installation_changed, unfit;
+    crates/registry-coordinator/tests/procedure_draft/changed_installation.rs;
+    crates/registry-coordinator/src/authoring/planner/draft/checked.rs open, outdated;
+    crates/registry-coordinator/src/authoring/planner/question/own.rs reworded;
+    crates/registry-coordinator/tests/procedure_draft/revisions.rs reopening_verifies_the_old_checked_sources_and_the_saved_base_independently. */}
 
 ### Event samples in procedure examples
 

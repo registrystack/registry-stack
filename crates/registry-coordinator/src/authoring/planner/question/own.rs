@@ -225,6 +225,37 @@ impl OwnQuestion {
         Ok(())
     }
 
+    /// The first member of this question that its generated request says in
+    /// other words. The request repeats the owner's words, so no change of an
+    /// installation makes the two differ. A request of another shape says
+    /// nothing about them.
+    pub(in crate::authoring::planner) fn reworded(
+        &self,
+        input: &serde_json::Value,
+    ) -> Option<&'static str> {
+        let fields = &input["fields"];
+        let other = |said: &serde_json::Value, own| !said.is_null() && *said != own;
+        if other(&fields["title"]["value"], json!(self.question)) {
+            return Some("question");
+        }
+        let shown = &fields["context"]["fields"]["snapshot"]["fields"][INSTRUCTIONS]["value"];
+        if let Some((own, text)) = self.instructions.as_ref().zip(shown.as_str()) {
+            // The sentence about the time can follow the owner's text, so a
+            // text that was cut off after a word cannot be told from it.
+            let rest = text.strip_prefix(own.as_str());
+            if !rest.is_some_and(|rest| rest.is_empty() || rest.starts_with(' ')) {
+                return Some("instructions");
+            }
+        }
+        let said = fields["resultConstraints"]["value"][RESULT_FIELD]["oneOf"].as_array()?;
+        let mut pairs = said.iter().zip(&self.answers);
+        let differ = said.len() != self.answers.len()
+            || pairs.any(|(said, own)| {
+                other(&said["const"], json!(own.id)) || other(&said["title"], json!(own.label))
+            });
+        differ.then_some("answers")
+    }
+
     /// The installed work that this question stands for. `about` names the
     /// version of the record it is about. `shown` holds each chosen fact with its label.
     /// `late` holds the owner's choice and the time after which the office is
@@ -516,4 +547,40 @@ impl CoordinatorService {
 /// The operation that asks the office.
 pub(in crate::authoring::planner) fn operation() -> LocalId {
     LocalId::new("ask").expect("a fixed local identifier")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_words_that_are_there_and_differ_count_as_reworded() {
+        let question: OwnQuestion = serde_json::from_value(json!({
+            "question":"Is it free?","instructions":"Call Ana.",
+            "answers":[{"id":"free","label":"Yes"}]
+        }))
+        .unwrap();
+        let request = |title: &str, shown: &str, label: &str| {
+            json!({"fields":{
+                "title":{"value":title},
+                "context":{"fields":{"snapshot":{"fields":{(INSTRUCTIONS):{"value":shown}}}}},
+                "resultConstraints":{"value":{(RESULT_FIELD):{"oneOf":[{"const":"free","title":label}]}}}
+            }})
+        };
+        let whole = "Call Ana. Please answer within 1 day.";
+        for (input, member) in [
+            (request("Is it free?", "Call Ana.", "Yes"), None),
+            (request("Is it free?", whole, "Yes"), None),
+            (request("Is it clean?", whole, "Yes"), Some("question")),
+            (
+                request("Is it free?", "Call Bo.", "Yes"),
+                Some("instructions"),
+            ),
+            (request("Is it free?", whole, "No"), Some("answers")),
+            // A later release can write the request in another shape.
+            (json!({"fields":{"heading":{"value":"Is it free?"}}}), None),
+        ] {
+            assert_eq!(question.reworded(&input), member, "{input}");
+        }
+    }
 }

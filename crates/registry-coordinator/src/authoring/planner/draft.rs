@@ -36,7 +36,8 @@ use cautions::Suggestion;
 use corrections::Correction;
 use located::{listed, misplaced, named};
 use registry_platform_yaml::{
-    ApiVersion, DisplayText, Document, EnvelopeRule, Expect, FormatSpec, LocalId, Reader,
+    ApiVersion, Diagnostic, DisplayText, Document, EnvelopeRule, Expect, FormatSpec, LocalId,
+    Reader,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -502,15 +503,19 @@ fn reopen(files: &Files) -> Result<Choices> {
     decode_choices(&doc, &files["procedure.bpmn"])
 }
 
-// Check the two saved references before trying to resolve any offers.
-// Otherwise a changed installation can look like a mistake in the route.
+fn foreign() -> CoordinatorError {
+    refusal("The draft files do not match the files this checker generates. Keep both copies and review the workflow and diagram with the original checker.")
+}
+
+/// The choices in the saved draft, and whether the installation changed since.
+/// Check the two saved references before trying to resolve any offers.
+/// Otherwise a changed installation can look like a mistake in the route.
 fn resume(
     files: &Files,
     base: Option<&checked::Base>,
     installation: &Installation,
-    starts: &Starts,
-    offers: &Offers,
-) -> Result<Choices> {
+    mode: Mode,
+) -> Result<(Choices, bool)> {
     let path = "draft/workflow.yaml";
     let doc = draft_document(path, &files["workflow.yaml"])?;
     let previous: String = doc
@@ -525,17 +530,45 @@ fn resume(
     let dependencies: String = doc
         .decode_at("/draft/dependencies")
         .map_err(CoordinatorError::from_report)?;
-    if dependencies != installation.digest {
-        return Err(CoordinatorError::new("procedure.draft",
-            "The saved draft refers to a different installation.")
+    let changed = dependencies != installation.digest;
+    if changed {
+        // Only its owner can look at the draft again. Nothing is tried, saved
+        // as a version or shared on the word of another installation.
+        if !matches!(mode, Mode::Draft | Mode::Plan) {
+            return Err(CoordinatorError::new(
+                "procedure.draft",
+                "The installation changed since this draft was saved.",
+            )
             .at(path, "/draft/dependencies")
-            .suggest("Keep both versions. Reopen a copy with the reviewed dependencies.yaml and packs used when saving the draft."));
+            .suggest("Open the draft, check it and save it again. Then play every case again."));
+        }
+        // The lines that follow from the installation cannot be compared. A
+        // comment or another layout is still work of a person.
+        let written = serde_norway::to_string(&doc.to_json_value()).map_err(|_| foreign())?;
+        if written != files["workflow.yaml"] {
+            return Err(foreign());
+        }
     }
     let diagram = &files["procedure.bpmn"];
     let mut choices = decode_choices(&doc, diagram)?;
     diagram::name(&mut choices, diagram)?;
-    own::settle(&mut choices, installation, starts, offers)?;
-    Ok(choices)
+    Ok((choices, changed))
+}
+
+/// An editor keeps this in sight until the owner saves the draft.
+fn installation_changed() -> Diagnostic {
+    let mut warning = Diagnostic::warning(
+        "procedure.draft.installation-changed",
+        "/draft/dependencies",
+        "The installation changed since this draft was saved. The draft was worked out again from your choices. Changes that somebody made by hand in the generated files are not kept.",
+        "Check the procedure and save the draft. Saving a version runs every case again with the services and offices of now.",
+    );
+    warning.source = Some(registry_platform_yaml::Source {
+        file: "draft/workflow.yaml".into(),
+        line: None,
+        column: None,
+    });
+    warning
 }
 
 fn draft_document(path: &str, source: &str) -> Result<Document> {
@@ -867,7 +900,7 @@ struct Preview {
     distinct_record_guards: BTreeMap<String, Vec<(String, String)>>,
     entry_inputs: BTreeMap<String, String>,
     /// Warnings about the reading of a record that a decision uses.
-    readings: Vec<registry_platform_yaml::Diagnostic>,
+    readings: Vec<Diagnostic>,
     /// Requests that no office would see, because it has them already.
     repeated: Vec<corrections::Repeated>,
     max_points: usize,
@@ -2139,6 +2172,104 @@ fn working_copy(
     Ok(yaml)
 }
 
+/// The owner sees this beside the draft until the next version is saved, and
+/// so does whoever reviews that version.
+fn version_outdated(version: &str, outdated: &checked::Outdated) -> Diagnostic {
+    use checked::Rest;
+    let mut message = format!("Version {version} does not match the services and offices installed now. Either one of them changed since, or somebody changed the version by hand. ");
+    match &outdated.rest {
+        Rest::Same => {
+            message.push_str("Everything else in the procedure is as the tool writes it today.")
+        }
+        Rest::Differs(file, _) => {
+            message.push_str(&format!("The first other difference is in {file}."))
+        }
+        Rest::Unknown => message.push_str(
+            "A choice of the version no longer fits, so the tool cannot compare the rest.",
+        ),
+    }
+    message.push_str(" The tool cannot find every change by hand, and the next version keeps what it does not find.");
+    if !outdated.unread.is_empty() {
+        let unread = listed(outdated.unread.iter().map(LocalId::as_str));
+        message.push_str(&format!(" These examples of the version cannot be read now, and the next version does not ask for them: {unread}."));
+    }
+    let mut warning = of_version(
+        "procedure.version.installation-changed",
+        "/authoring/dependencies",
+        message,
+        "Ask IT whether a service or an office changed. If not, compare the version with your last copy before you go on. Then check the procedure and save a new version. That runs every case again.",
+    );
+    if let Rest::Differs(file, path) = &outdated.rest {
+        warning.related.push(registry_platform_yaml::Related {
+            file: file.clone(),
+            line: None,
+            column: None,
+            path: path.clone(),
+            message: "The first other difference".into(),
+        });
+    }
+    warning
+}
+
+/// A version counts its calendar limits in its own time zone, and the next one
+/// in the installed one.
+fn version_rezoned(version: &str, own: &str, installed: Option<&str>) -> Diagnostic {
+    let before =
+        format!("Version {version} counts its days, months and years in the time zone {own}.");
+    let (message, action) = match installed {
+        Some(installed) => (
+            format!("{before} The time zone installed now is {installed}. The next version uses that one, and a limit in days, months or years then ends at another midnight."),
+            "Check the time zone with IT. If the procedure still has such a limit, check it too. Then save a new version.",
+        ),
+        None => (
+            format!("{before} No time zone is installed now, so the next version cannot have such a limit. It needs no time zone for a limit in hours or in days of 24 hours."),
+            "If the procedure still has such a limit, change it, or ask IT to add the time zone of the institution to dependencies.yaml again. Then save a new version.",
+        ),
+    };
+    of_version(
+        "procedure.version.timezone-changed",
+        "/workflow/timezone",
+        message,
+        action,
+    )
+}
+
+fn of_version(code: &str, path: &str, message: String, action: &str) -> Diagnostic {
+    let mut warning = Diagnostic::warning(code, path, message, action);
+    warning.source = Some(registry_platform_yaml::Source {
+        file: "workflow.yaml".into(),
+        line: None,
+        column: None,
+    });
+    warning
+}
+
+/// A refusal, and behind it what changed since the owner saved. That can be
+/// the reason why a choice is refused.
+fn beside(notices: &[Diagnostic], mut error: CoordinatorError) -> CoordinatorError {
+    let mut findings = error.report().into_diagnostics();
+    findings.extend_from_slice(notices);
+    error.diagnostics = findings.into();
+    error.related_only = false;
+    error
+}
+
+/// Choices that a changed installation no longer allows. The answer still has
+/// them, so that an editor can open them at the place of the finding.
+fn unfit(
+    loose: bool,
+    choices: &Choices,
+    notices: &[Diagnostic],
+    error: CoordinatorError,
+) -> CoordinatorError {
+    let mut error = beside(notices, error);
+    if !loose {
+        return error;
+    }
+    error.diagnostics[0].suggested_action.push_str(" The JSON report has all your choices. Save them as choices.json, correct this one there and run author . --plan.");
+    error.with_members(json!({"choices":choices}))
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "The installed project and how to answer are independent of the mode"
@@ -2157,17 +2288,55 @@ pub(super) fn render(
     let (base, initial) = checked::open(&project, installation, starts, installed, titles)?;
     let base = base.as_ref();
     let existing = stored(&project, root, base.is_some())?;
-    let mut choices = existing
-        .as_ref()
-        .map(|files| resume(files, base, installation, starts, installed))
-        .transpose()?
-        .unwrap_or(initial);
+    let outdated = base.and_then(|base| base.outdated.as_ref().map(|outdated| (base, outdated)));
+    let zone = installation.timezone.as_deref();
+    let rezoned = base.and_then(|base| {
+        let own = base.timezone.as_deref().filter(|own| Some(*own) != zone)?;
+        Some(version_rezoned(&base.identity.version, own, zone))
+    });
+    // Without a draft of the owner there is only the version, which nothing may
+    // try, save again or share.
+    if outdated.is_some() && existing.is_none() && !matches!(mode, Mode::Draft | Mode::Plan) {
+        return Err(checked::outdated());
+    }
+    let mut choices = initial;
+    let mut opening = base;
+    let mut changed = false;
+    // The choices come from another installation, so one of them may not fit.
+    let mut loose = (outdated.is_some() || rezoned.is_some()) && existing.is_none();
+    let mut saved = None;
+    if let Some(files) = &existing {
+        let (found, other) = resume(files, base, installation, mode)?;
+        (saved, changed, loose) = (Some(found), other, other);
+    }
+    // Every answer says this, also the one that a new version is reviewed with.
+    let mut notices = Vec::new();
+    notices.extend(changed.then(installation_changed));
+    notices.extend(
+        outdated.map(|(base, outdated)| version_outdated(&base.identity.version, outdated)),
+    );
+    notices.extend(rezoned);
+    for notice in &notices {
+        diagnostics.push(notice.clone());
+    }
+    if loose && mode == Mode::Plan {
+        // A plan brings its own choices. Earlier ones that no longer fit must
+        // not keep the owner from repairing them.
+        choices = Choices::default();
+        opening = None;
+    } else if let Some(saved) = saved {
+        choices = saved;
+        *titles = Titles::of(&choices, installed, installation);
+        own::settle(&mut choices, installation, starts, installed)
+            .map_err(|error| unfit(loose, &choices, &notices, error))?;
+    }
     // A saved version keeps its time zone. The next one takes the installed one.
     choices.timezone.clone_from(&installation.timezone);
     // The owner's questions stand beside the installed work. Each edit of the
     // choices below can bring other ones.
     let (edited, revised);
-    let asked = own::services(&mut choices, installation, starts, installed)?;
+    let asked = own::services(&mut choices, installation, starts, installed)
+        .map_err(|error| unfit(loose, &choices, &notices, error))?;
     let opened = own::with(installation, installed, &asked);
     let mut offers = &opened;
     *titles = Titles::of(&choices, offers, installation);
@@ -2179,14 +2348,33 @@ pub(super) fn render(
         installation,
         starts,
         offers,
-        base,
+        opening,
         Picker::Edit(destination.as_ref(), None),
-    )?;
+    )
+    .map_err(|error| unfit(loose, &choices, &notices, error))?;
     // A modeller may return the saved diagram with another layout, other
     // timers, task or ending names or captions. Never overwrite anything else
     // the draft writer cannot reconstruct, including comments and bindings.
     let restored;
-    let returned = if let Some(saved) = existing.as_ref().filter(|saved| **saved != preview.files) {
+    let returned = if let Some(saved) = existing.as_ref().filter(|_| changed) {
+        // Another installation can bring other lines, so there is nothing to
+        // compare them with. Keep the layout where the drawing still fits.
+        let source = saved["procedure.bpmn"].as_str();
+        if !exchange::returned(source, source)? {
+            return Err(foreign());
+        }
+        if mode == Mode::Draft {
+            preview = calculate(
+                &choices,
+                installation,
+                starts,
+                offers,
+                base,
+                Picker::Edit(None, Some(source)),
+            )?;
+        }
+        Some(source)
+    } else if let Some(saved) = existing.as_ref().filter(|saved| **saved != preview.files) {
         let source = saved["procedure.bpmn"].as_str();
         preview = calculate(
             &choices,
@@ -2199,7 +2387,7 @@ pub(super) fn render(
         let same = saved["workflow.yaml"] == preview.files["workflow.yaml"]
             && exchange::returned(source, &preview.files["procedure.bpmn"])?;
         if !same {
-            return Err(refusal("The draft files do not match the files this checker generates. Keep both copies and review the workflow and diagram with the original checker."));
+            return Err(foreign());
         }
         Some(source)
     } else if let Some(layout) = base
@@ -2367,12 +2555,12 @@ pub(super) fn render(
         choices.timezone.clone_from(&installation.timezone);
         *titles = Titles::of(&choices, installed, installation);
         edited = own::services(&mut choices, installation, starts, installed)
-            .map_err(|error| located::in_choices(&project, &choices, error))?;
+            .map_err(|error| beside(&notices, located::in_choices(&project, &choices, error)))?;
         revised = own::with(installation, installed, &edited);
         offers = &revised;
         *titles = Titles::of(&choices, offers, installation);
         joins::arrange(&mut choices)
-            .map_err(|error| located::in_choices(&project, &choices, error))?;
+            .map_err(|error| beside(&notices, located::in_choices(&project, &choices, error)))?;
         diagram::settle(&mut choices, offers);
         // Equal titles are numbered in the order of the routes.
         *titles = Titles::of(&choices, offers, installation);
@@ -2384,9 +2572,9 @@ pub(super) fn render(
             base,
             Picker::Edit(None, returned),
         )
-        .map_err(|error| located::in_choices(&project, &choices, error))?;
+        .map_err(|error| beside(&notices, located::in_choices(&project, &choices, error)))?;
     }
-    if matches!(mode, Mode::Plan | Mode::PlaceActivity) {
+    if loose || matches!(mode, Mode::Plan | Mode::PlaceActivity) {
         // Do not offer a working copy the same reader would refuse to edit.
         reopen(&preview.files)?;
     }
@@ -2644,8 +2832,11 @@ pub(super) fn verify_checked(
     let project = Release::project(root)?;
     let mut titles = Titles::default();
     let (base, _) = checked::open(&project, installation, starts, offers, &mut titles)?;
-    base.ok_or_else(|| {
+    let base = base.ok_or_else(|| {
         refusal("Restore the checked workflow before verifying its service selection.")
     })?;
+    if base.outdated.is_some() {
+        return Err(checked::outdated());
+    }
     Ok(())
 }

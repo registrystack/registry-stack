@@ -402,12 +402,13 @@ The installed rule sends that reading to `repeat`.
 In the second exercise, the office chooses `routine` for the same reading at one use of the activity.
 The [rule and examples](../../reference/coordinator-configuration/#findings-from-provider-codes) change together, while the service and diagram stay the same.
 
-Before revising a checked project, reopen it with `coordinatorctl author <project> --draft` and the original installation.
+Before revising a checked project, reopen it with `coordinatorctl author <project> --draft`.
 Coordinator checks that it can reproduce the workflow, functions and fixtures exactly.
 It checks the returned BPMN diagram against the procedure and runs the examples.
 A modelling tool can reformat XML, spell out supported defaults or move shapes and connector points.
 Reopening keeps those changes. A structural edit can redraw the diagram, so review the preview before saving.
 If the checks fail, compare the files with the last reviewed copy.
+If a service or an office changed since, the report warns that the version does not match the installation. [Save a new version](../../reference/coordinator-configuration/#when-the-saved-version-no-longer-fits) from the draft.
 Once you save a draft, changing the checked diagram outside the draft makes it stale.
 Running the standalone fixtures checks the saved procedure without making this comparison.
 

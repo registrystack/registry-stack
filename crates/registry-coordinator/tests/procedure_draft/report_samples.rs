@@ -131,6 +131,22 @@ fn a_finished_draft() {
 }
 
 #[test]
+fn a_saved_draft_after_the_installation_changed() {
+    let temp = permits::installation();
+    let root = temp.path();
+    predict(root, &permits::examples());
+    save(root, &plan(root, &permits::journey(), true));
+    let path = root.join("dependencies.yaml");
+    let before = fs::read_to_string(&path).unwrap();
+    fs::write(&path, format!("# Agreed on Monday\n{before}")).unwrap();
+    let opened = run(root, "author", &["--draft"], true);
+    let report = sample("installation-changed", root, opened);
+    assert!(list(&report, "problems").is_empty());
+    assert_eq!(list(&report, "diagnostics").len(), 1);
+    assert_eq!(report["diagnostics"][0]["severity"], "warning");
+}
+
+#[test]
 fn a_draft_with_a_warning() {
     let temp = permits::installation();
     let root = temp.path();

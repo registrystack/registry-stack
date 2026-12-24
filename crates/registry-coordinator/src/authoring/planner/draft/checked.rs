@@ -76,6 +76,28 @@ pub(super) struct Base {
     pub exchanged: Option<String>,
     /// The digest of every checked file, by its path in the project.
     pub files: BTreeMap<String, String>,
+    /// The time zone of its limits in calendar units.
+    pub timezone: Option<String>,
+    /// Set when the version does not match the services and offices of now.
+    pub outdated: Option<Outdated>,
+}
+
+/// What can still be said about a version that does not match the installed
+/// services and offices. One of them changed, or a person edited the version.
+pub(super) struct Outdated {
+    /// The examples that cannot be read with the services of now.
+    pub unread: Vec<LocalId>,
+    pub rest: Rest,
+}
+
+/// The rest of the version, beside the line that names the services.
+pub(super) enum Rest {
+    /// A choice no longer fits, so there is nothing to compare it with.
+    Unknown,
+    /// This tool writes the same today.
+    Same,
+    /// The first place, as its file and pointer, that it writes differently.
+    Differs(String, String),
 }
 
 impl Base {
@@ -136,9 +158,9 @@ pub(super) fn references(
     start_alias: &str,
     offers: &Offers,
 ) -> Result<Value> {
-    let start = installation.services[start_alias]
-        .release
-        .as_ref()
+    let start = installation.services.get(start_alias);
+    let start = start
+        .and_then(|service| service.release.as_ref())
         .ok_or_else(changed)?;
     let mut releases = BTreeMap::from([(start_alias, start)]);
     let mut placements = BTreeMap::new();
@@ -157,7 +179,7 @@ pub(super) fn references(
             },
         );
         for id in std::iter::once(&placement.offer).chain(&placement.provider) {
-            let offer = &offers[id];
+            let offer = offers.get(id).ok_or_else(changed)?;
             if offer.work.own.is_some() {
                 // The question depends on the services whose facts it shows.
                 for (pack, _) in offer.facts() {
@@ -175,7 +197,8 @@ pub(super) fn references(
         }
         if let Some(origin) = &placement.copied_from {
             let alias = origin.activity.as_str();
-            releases.insert(alias, &installation.activities[alias].pin);
+            let activity = installation.activities.get(alias).ok_or_else(changed)?;
+            releases.insert(alias, &activity.pin);
         }
     }
     let duties = choices.deadline_follow_up.iter().chain(
@@ -193,7 +216,7 @@ pub(super) fn references(
         .cloned()
         .chain(notices)
         .map(|office| {
-            let list = &installation.work_lists[&office];
+            let list = installation.work_lists.get(&office).ok_or_else(changed)?;
             let mut sent = choices
                 .placements
                 .iter()
@@ -212,9 +235,9 @@ pub(super) fn references(
             if let (true, Some(notice)) = (reminded.any(|id| id == office), &list.reminder) {
                 entry["reminder"] = json!(notice);
             }
-            (office, entry)
+            Ok((office, entry))
         })
-        .collect::<BTreeMap<_, _>>();
+        .collect::<Result<BTreeMap<_, _>>>()?;
     // Bind each assignment as written, even when two releases generate
     // identical operations and swapping them leaves the set of pins intact.
     let bytes = serde_json::to_vec(&(&choices.start, &placements, releases, offices))
@@ -252,15 +275,28 @@ fn altered(written: &[u8], expected: &str) -> CoordinatorError {
     let pair = read(written).zip(read(expected.as_bytes()));
     let place = pair.and_then(|(left, right)| super::located::difference(&left, &right));
     match place.as_deref() {
-        None => edited(WORKFLOW, "", "The layout or a comment of the checked workflow was changed."),
-        Some("/authoring/dependencies") => edited(
+        None => edited(
             WORKFLOW,
-            "/authoring/dependencies",
-            "The checked procedure was saved with other services or offices than the ones installed now.",
-        )
-        .suggest("Restore the dependencies.yaml and packs that were reviewed with this procedure. To use a newer release, install it beside the reviewed one under another alias. Then open the procedure with author . --draft, choose the new alias in its choices and examples, and try every example."),
-        Some(path) => edited(WORKFLOW, path, "This place in the checked workflow was changed by hand."),
+            "",
+            "The layout or a comment of the checked workflow was changed.",
+        ),
+        Some(path) => edited(
+            WORKFLOW,
+            path,
+            "This place in the checked workflow was changed by hand.",
+        ),
     }
+}
+
+/// The version stays as it is and nothing runs it. Its owner can only open it
+/// and save the next one.
+pub(super) fn outdated() -> CoordinatorError {
+    edited(
+        WORKFLOW,
+        "/authoring/dependencies",
+        "The checked procedure does not match the services and offices installed now. Either one of them changed since, or somebody changed the procedure by hand.",
+    )
+    .suggest("Ask IT whether a service or an office changed. If not, compare the files with your last copy. Then open it with author . --draft, save the draft, try every example again and save a new version. Or restore the dependencies.yaml and packs that were reviewed with this procedure. To keep both releases, install the newer one beside the reviewed one under another alias.")
 }
 
 const WORKFLOW: &str = "workflow.yaml";
@@ -315,6 +351,19 @@ fn include(hash: &mut Sha256, body: &[u8]) {
     hash.update(body);
 }
 
+/// The contracts that a version brings along, by the source that it names.
+fn sources(workflow: &Value) -> Result<Vec<String>> {
+    let contracts = workflow["contracts"].as_object().into_iter().flatten();
+    let named = contracts.map(|(_, contract)| contract["source"].as_str().map(str::to_owned));
+    let mut named = named.collect::<Option<Vec<_>>>().ok_or_else(changed)?;
+    named.sort();
+    named.dedup();
+    Ok(named)
+}
+
+/// Read the version in the project with the services and offices of now. A
+/// version that was saved with other ones is read too, and says so: only its
+/// owner may go on from it.
 pub(super) fn open(
     project: &Release,
     installation: &Installation,
@@ -369,45 +418,100 @@ pub(super) fn open(
             ),
         )
     };
-    let mut choices =
-        recover(&source.to_json_value()["workflow"], &bpmn, &origin).map_err(unfit)?;
+    let written = source.to_json_value();
+    let mut choices = recover(&written["workflow"], &bpmn, &origin).map_err(unfit)?;
     super::diagram::name(&mut choices, &bpmn).map_err(unfit)?;
-    let asked = super::own::services(&mut choices, installation, starts, offers).map_err(unfit)?;
-    let offers = &super::own::with(installation, offers, &asked);
-    super::diagram::settle(&mut choices, offers);
+    let (asked, refused) = match super::own::services(&mut choices, installation, starts, offers) {
+        Ok(asked) => (Some(asked), None),
+        Err(error) => (None, Some(error)),
+    };
+    let own = asked
+        .as_ref()
+        .map(|asked| super::own::with(installation, offers, asked));
+    let offers = own.as_ref().unwrap_or(offers);
+    if own.is_some() {
+        super::diagram::settle(&mut choices, offers);
+    }
     *titles = Titles::of(&choices, offers, installation);
-    let preview = calculate(
-        &choices,
-        installation,
-        starts,
-        offers,
-        None,
-        super::Picker::Verify,
-    )
-    .map_err(unfit)?;
+    // The version names the releases and offices that it was saved with. When
+    // they are the ones of now, every file has to be exactly what this checker
+    // writes. When they are not, one of them changed or a person edited the
+    // version, and only the first difference can be named.
+    let alias = starts.get(&origin.start).map(|(alias, _)| alias.as_str());
+    let current = alias.is_some_and(|alias| {
+        references(&choices, installation, alias, offers)
+            .is_ok_and(|now| now["dependencies"] == json!(origin.dependencies))
+    });
     // An earlier version saved procedures that ask one office twice about one
     // reading. Their examples cannot run, and the owner opens them for repair.
-    let runs = preview.repeated.is_empty();
-    let mut candidate =
-        rehearsal::prepare(&choices, preview, installation, starts, offers).map_err(unfit)?;
-    candidate.workflow["project"] = json!(identity);
-    candidate.workflow["authoring"]["examples"] = json!(origin.examples);
-    // Rebuilding the source also verifies the exact selected dependency digest.
-    let rebuilt = rehearsal::source(&candidate.workflow)?;
-    if rebuilt.as_bytes() != workflow {
-        return Err(altered(&workflow, &rebuilt));
+    let mut runs = true;
+    let candidate = match refused {
+        Some(error) => Err(error),
+        None => calculate(
+            &choices,
+            installation,
+            starts,
+            offers,
+            None,
+            super::Picker::Verify,
+        )
+        .and_then(|preview| {
+            runs = preview.repeated.is_empty();
+            rehearsal::prepare(&choices, preview, installation, starts, offers)
+        }),
+    };
+    let mut candidate = if current {
+        Some(candidate.map_err(unfit)?)
+    } else {
+        candidate.ok()
+    };
+    if !current {
+        // A comment or another layout is work of a person, and so is a question
+        // that differs from the request that repeats it.
+        let expected = rehearsal::source(&written)?;
+        if expected.as_bytes() != workflow {
+            return Err(altered(&workflow, &expected));
+        }
+        for placement in &choices.placements {
+            let input = &written["workflow"]["bindings"][&placement.id]["input"];
+            let ask = placement.ask.as_ref();
+            if let Some(member) = ask.and_then(|ask| ask.reworded(input)) {
+                return Err(edited(
+                    WORKFLOW,
+                    format!("/authoring/placements/{}/ask/{member}", placement.id),
+                    "The checked procedure has the words of this question twice, and they differ. Somebody changed one of them by hand.",
+                ));
+            }
+        }
     }
-    if candidate.functions != functions {
-        return Err(differs(FUNCTIONS));
-    }
+    let mut first = None;
+    let mut found = |difference: CoordinatorError| {
+        if current {
+            return Err(difference);
+        }
+        first.get_or_insert(difference);
+        Ok(())
+    };
     let draft = super::exchange::executable(&bpmn, false).map_err(|_| differs(DIAGRAM))?;
-    let exchanged = (draft != candidate.bpmn).then_some(draft);
-    if exchanged
-        .as_ref()
-        .is_some_and(|actual| !super::exchange::matches(actual, &candidate.bpmn))
-    {
-        return Err(differs(DIAGRAM));
+    if let Some(candidate) = &mut candidate {
+        candidate.workflow["project"] = json!(identity);
+        candidate.workflow["authoring"]["examples"] = json!(origin.examples);
+        if !current {
+            candidate.workflow["authoring"]["dependencies"] = json!(origin.dependencies);
+        }
+        let expected = rehearsal::source(&candidate.workflow)?;
+        if expected.as_bytes() != workflow {
+            found(altered(&workflow, &expected))?;
+        }
+        if candidate.functions != functions {
+            found(differs(FUNCTIONS))?;
+        }
+        if draft != candidate.bpmn && !super::exchange::matches(&draft, &candidate.bpmn) {
+            found(differs(DIAGRAM))?;
+        }
     }
+    let generated = candidate.as_ref().map(|candidate| candidate.bpmn.as_str());
+    let exchanged = (Some(draft.as_str()) != generated).then_some(draft);
 
     // The canonical workflow fixes the order and identities of the files.
     // Include lengths so the base is unambiguous even for adjacent changes.
@@ -415,26 +519,29 @@ pub(super) fn open(
     for body in [workflow.as_slice(), bpmn.as_bytes(), functions.as_bytes()] {
         include(&mut hash, body);
     }
-    if !candidate.contracts.is_empty() {
+    let mut contracts = BTreeMap::new();
+    let named = sources(&written)?;
+    if !named.is_empty() {
         let incomplete = || {
             let message = "This directory does not hold exactly the generated contracts of the checked procedure.";
             edited("generated", "", message)
         };
         let generated = project.child("generated").map_err(|_| incomplete())?;
-        let names = candidate
-            .contracts
-            .keys()
+        let names = named
+            .iter()
             .map(|path| path.strip_prefix("generated/").ok_or_else(changed))
             .collect::<Result<Vec<_>>>()?;
         generated
             .exact_files(names.iter().copied())
             .map_err(|_| incomplete())?;
-        for (name, expected) in names.into_iter().zip(candidate.contracts.values()) {
+        for (path, name) in named.iter().zip(names) {
             let bytes = generated.read_bytes(name)?;
-            if bytes != *expected {
-                return Err(differs(&format!("generated/{name}")));
+            let candidate = candidate.as_ref();
+            if candidate.is_some_and(|candidate| candidate.contracts.get(path) != Some(&bytes)) {
+                found(differs(path))?;
             }
             include(&mut hash, &bytes);
+            contracts.insert(path.clone(), bytes);
         }
     }
     let fixtures = project.child("fixtures")?;
@@ -453,40 +560,47 @@ pub(super) fn open(
             )
         })?;
     let mut files = Files::new();
+    let mut unread = Vec::new();
     for (id, name) in origin.examples.iter().zip(names) {
         let bytes = fixtures.read_bytes(&name)?;
         let name = format!("fixtures/{name}");
-        let example = examples::restore(
-            &bytes,
-            &choices,
-            starts,
-            offers,
-            &candidate.draft["bindings"],
-        )
-        .map_err(|_| differs(&name))?;
-        if &example.id != id {
-            return Err(edited(
-                &name,
-                "/id",
-                "This example has another identifier than its file name.",
-            ));
+        let example = candidate.as_ref().map(|candidate| {
+            let bindings = &candidate.draft["bindings"];
+            examples::restore(&bytes, &choices, starts, offers, bindings)
+        });
+        match example {
+            Some(Ok(example)) if &example.id != id => {
+                return Err(edited(
+                    &name,
+                    "/id",
+                    "This example has another identifier than its file name.",
+                ));
+            }
+            Some(Ok(example)) => choices.examples.push(example),
+            _ if current => return Err(differs(&name)),
+            _ => unread.push(id.clone()),
         }
         include(&mut hash, &bytes);
-        choices.examples.push(example);
         files.insert(
             name.clone(),
             String::from_utf8(bytes).map_err(|_| differs(&name))?,
         );
     }
-    examples::validate_collection(&choices.examples)?;
-    examples::require_coverage(&choices, offers, &choices.examples)?;
+    if !choices.examples.is_empty() {
+        examples::validate_collection(&choices.examples)?;
+    }
+    if current {
+        examples::require_coverage(&choices, offers, &choices.examples)?;
+    }
+    // The version runs on its own, so its files prove that they still belong
+    // together, whatever is installed now.
     if runs {
         let mut diagnostics = Report::default();
         let cases = crate::scenarios::check_promotion(
             &workflow,
             &bpmn,
             &functions,
-            &candidate.contracts,
+            &contracts,
             &files,
             &mut diagnostics,
         )?;
@@ -506,15 +620,32 @@ pub(super) fn open(
         (DIAGRAM.to_owned(), sha256_uri(bpmn.as_bytes())),
         (FUNCTIONS.to_owned(), sha256_uri(functions.as_bytes())),
     ]);
-    let contracts = candidate.contracts.into_iter();
+    let contracts = contracts.into_iter();
     read.extend(contracts.map(|(path, bytes)| (path, sha256_uri(&bytes))));
     let files = files.into_iter();
     read.extend(files.map(|(path, text)| (path, sha256_uri(text.as_bytes()))));
+    let rest = match first {
+        Some(first) => Rest::Differs(
+            first
+                .file
+                .map(|file| file.display().to_string())
+                .unwrap_or_default(),
+            first.field.unwrap_or_default().into(),
+        ),
+        None if candidate.is_some() => Rest::Same,
+        None => Rest::Unknown,
+    };
     let base = Base {
         identity,
+        timezone: choices.timezone.clone(),
         files: read,
         digest: format!("sha256:{}", hex::encode(hash.finalize())),
-        examples: origin.examples.into_vec(),
+        examples: origin
+            .examples
+            .into_vec()
+            .into_iter()
+            .filter(|id| !unread.contains(id))
+            .collect(),
         placements: origin.placements.into_keys().collect(),
         exchanged,
         event_sources: choices
@@ -522,6 +653,7 @@ pub(super) fn open(
             .iter()
             .map(|e| (e.id.clone(), e.events.keys().cloned().collect()))
             .collect(),
+        outdated: (!current).then_some(Outdated { unread, rest }),
     };
     base.version()?;
     Ok((Some(base), choices))

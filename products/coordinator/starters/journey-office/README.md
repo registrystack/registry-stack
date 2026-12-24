@@ -407,9 +407,10 @@ to 64 endings in a tree. With a large inventory, `maxPoints` limits the
 combined start and activity results the planner can display. A draft
 can have open results and missing inputs.
 A draft cannot be packaged or activated.
-An altered file the planner cannot reproduce, or a changed
-installation pin, blocks replacement. Keep the original installation beside
-its draft. Review a new installation separately before changing pins.
+An altered file the planner cannot reproduce blocks replacement. After a
+changed `dependencies.yaml`, `--draft` works the draft out again from your
+choices and warns until you save it. No case can be tried and no version saved
+before that. Review a new installation separately before changing pins.
 
 ## Rehearse an event and a direct read
 
