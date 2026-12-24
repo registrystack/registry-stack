@@ -8,6 +8,7 @@ use super::{
     Document, Installation, LocalId, Office, Path, Release, Report, Result, Severity,
 };
 use crate::CoordinatorError;
+use registry_platform_yaml::escape_pointer_segment;
 use serde_json::{json, Map, Value};
 use std::{collections::BTreeSet, path::Component};
 
@@ -17,6 +18,24 @@ const CASEWORK_VERSION: &str = "id.registrystack.org/formats/casework/project/v1
 
 /// The field of the policy's result that holds the ID of the chosen answer.
 const RESULT_FIELD: &str = "result";
+
+/// The keywords of a result schema that cannot refuse an answer, or whose
+/// effect `holds_every_answer` tries out. Any other one is refused, because
+/// two samples do not show what it does to the answers in between.
+const RESULT_KEYWORDS: [&str; 7] = [
+    "$schema",
+    "type",
+    "title",
+    "description",
+    "additionalProperties",
+    "properties",
+    "required",
+];
+const FIELD_KEYWORDS: [&str; 5] = ["type", "title", "description", "minLength", "maxLength"];
+
+/// The pattern of a local identifier. An answer has one, so this pattern is
+/// the only one that surely accepts it.
+const LOCAL_ID_PATTERN: &str = "^[a-z][a-z0-9_-]{0,63}$";
 
 /// Every fact that this office may see, with the words staff read. A question
 /// sends only some of them, so none is required.
@@ -36,11 +55,31 @@ fn display_schema(office: &Office) -> Value {
         "additionalProperties":false,"properties":properties})
 }
 
-/// Whether an office can record any answer of an owner under this schema. An
-/// owner chooses the IDs of the answers later, so the shortest and the longest
-/// one that a project accepts stand in for them.
+/// Each keyword of the result that could refuse an answer, with the pointer of
+/// the schema that has it.
+fn unclear_keywords(schema: &Value) -> Vec<(String, &str)> {
+    let field = format!("/properties/{RESULT_FIELD}");
+    let mut unclear = Vec::new();
+    for (at, accepted) in [("", &RESULT_KEYWORDS[..]), (&field, &FIELD_KEYWORDS[..])] {
+        let keywords = schema.pointer(at).and_then(Value::as_object);
+        for (keyword, value) in keywords.into_iter().flatten() {
+            let identifier = at == field && keyword == "pattern" && value == LOCAL_ID_PATTERN;
+            if !identifier && !accepted.contains(&keyword.as_str()) {
+                unclear.push((at.to_owned(), keyword.as_str()));
+            }
+        }
+    }
+    unclear
+}
+
+/// Whether an office can record any answer of an owner under this schema, which
+/// has no unclear keyword. An owner chooses the IDs of the answers later, so
+/// the shortest and the longest one that a project accepts stand in for them.
 fn holds_every_answer(schema: &Value) -> bool {
-    if schema["properties"][RESULT_FIELD]["type"] != "string" {
+    if schema["type"] != "object"
+        || schema["required"] != json!([RESULT_FIELD])
+        || schema["properties"][RESULT_FIELD]["type"] != "string"
+    {
         return false;
     }
     let Ok(validator) = crate::definition::compile_schema(schema) else {
@@ -169,12 +208,28 @@ impl Casework {
                 "Give the policy exactly the two outcomes that dependencies.yaml lists for this office. For other outcomes write another policy with an id of its own.",
             );
         }
-        if !holds_every_answer(&policy["resultSchema"]) {
+        let unclear = unclear_keywords(&policy["resultSchema"]);
+        for (schema, keyword) in &unclear {
+            let action = if schema.is_empty() {
+                format!("Leave out {keyword}. The result takes type, title, description, additionalProperties, required and properties, written in this file.")
+            } else if *keyword == "pattern" {
+                format!("Leave out pattern, or write exactly {LOCAL_ID_PATTERN}.")
+            } else {
+                format!("Leave out {keyword}. The field takes type, title, description, minLength 1 and maxLength 64 or more. Each question brings its own answers to choose from.")
+            };
+            report(
+                Severity::Error,
+                &format!("{at}/resultSchema{schema}/{}", escape_pointer_segment(keyword)),
+                format!("The result of {id} uses {keyword}, which could refuse an answer that an owner writes later."),
+                &action,
+            );
+        }
+        if unclear.is_empty() && !holds_every_answer(&policy["resultSchema"]) {
             report(
                 Severity::Error,
                 &format!("{at}/resultSchema"),
                 format!("The result of {id} has no text field {RESULT_FIELD} that can hold every answer of an owner, so Casework would refuse a question or an answer."),
-                "Write resultSchema with one required property result of type string, minLength 1 and maxLength 64 or more. Leave out pattern and enum, and require no other property.",
+                "Write resultSchema with one required property result of type string, minLength 1 and maxLength 64 or more. Require no other property.",
             );
         }
         // An outcome that the policy does not have is reported above.
