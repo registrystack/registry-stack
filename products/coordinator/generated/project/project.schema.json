@@ -2256,7 +2256,7 @@
       "oneOf": [
         {
           "additionalProperties": false,
-          "description": "The step stays open until the limit of the whole case. A late answer\ncounts if it arrives before that limit. Coordinator checks from time to\ntime, so an answer in the last minutes can be missed.",
+          "description": "The step stays open until the limit of the whole case. A late answer\ncounts if it arrives before that limit. The system looks for an answer\nfrom time to time. An answer in the last minutes can be missed.",
           "properties": {
             "tell": {
               "$ref": "#/$defs/LocalId",
@@ -2274,7 +2274,7 @@
         },
         {
           "additionalProperties": false,
-          "description": "The case ends when the time is over, and nobody is told.",
+          "description": "The case closes when the time is over, and no notice is sent.",
           "properties": {
             "type": {
               "const": "close-case",
