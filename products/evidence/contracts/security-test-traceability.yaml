@@ -1033,6 +1033,19 @@ entries:
       - {file: crates/registry-evidence/src/status_source_change_tests.rs, name: unmapped_missing_or_null_values_change_nothing_and_are_counted}
       - {file: crates/registry-evidence/src/status_source_change_tests.rs, name: hook_and_operator_revocations_read_differently}
       - {file: crates/registry-evidence/src/status_source_change_tests.rs, name: a_superseded_mapping_version_applies_no_hook}
+  - id: sec-status-superseded-pseudonym-key-refused
+    tests:
+      - {file: crates/registry-evidence/src/status_source_change_tests.rs, name: a_process_on_a_superseded_pseudonym_key_accepts_no_hook_and_does_not_start}
+      - {file: crates/registry-evidence/tests/status_transitions.rs, name: a_process_on_a_superseded_key_records_and_finds_nothing}
+      - {file: crates/registry-evidence/tests/status_transitions.rs, name: an_issuance_under_a_superseded_key_commits_nothing}
+      - {file: crates/registry-evidence/tests/status_transitions.rs, name: only_a_lower_key_version_is_refused_registration}
+      - {file: crates/registry-evidence/tests/status_transitions.rs, name: a_key_registration_waits_for_an_observation_under_the_earlier_key}
+      - {file: crates/registry-evidence/tests/status_reconciliation.rs, name: a_run_on_a_superseded_key_suspends_nothing}
+      - {file: crates/registry-evidence/tests/status_ledger.rs, name: an_earlier_ledger_keeps_its_rows_and_registers_its_highest_key_version}
+  - id: sec-status-missing-pseudonym-key-guarded
+    tests:
+      - {file: crates/registry-evidence/tests/status_reconciliation.rs, name: sec_status_missing_pseudonym_key_guarded}
+      - {file: crates/registry-evidence/tests/status_reconciliation.rs, name: a_ring_with_every_key_is_guarded_by_the_percentage_alone}
   - id: sec-status-extract-incomplete-refused
     tests:
       - {file: crates/registry-evidence/tests/status_reconciliation.rs, name: sec_status_extract_incomplete_refused}

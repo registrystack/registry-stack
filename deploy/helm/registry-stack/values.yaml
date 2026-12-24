@@ -554,7 +554,9 @@ evidence:
     # A CronJob that writes a status extract from BReg with bregctl, then runs
     # `evidence credential-status reconcile` on it. The extract stays in a
     # memory volume and the reconcile command removes it. Exit 4 is a guard
-    # stop: a person reruns with --accept-guard and the count it printed.
+    # stop: if the report names missing pseudonym key versions, restore those
+    # keys first. Otherwise a person who accepts the count it printed reruns
+    # with --accept-guard and that count.
     reconcile:
       # Empty renders no CronJob.
       schedule: ""

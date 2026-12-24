@@ -3147,7 +3147,7 @@ pub enum CredentialStatusStartupFault {
 }
 
 impl CredentialStatusStartupFault {
-    fn key(pointer: impl Into<String>, cause: &'static str) -> Self {
+    pub(crate) fn key(pointer: impl Into<String>, cause: &'static str) -> Self {
         Self::KeyMaterial {
             pointer: pointer.into(),
             cause,

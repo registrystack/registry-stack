@@ -908,8 +908,7 @@ async fn a_promoted_key_inherits_the_higher_mapping_of_an_equal_revision() {
 
     // Complete the stop-and-promote rotation: the replacement process writes
     // under key 2 and retains key 1 for lookups.
-    let promoted =
-        status_support::ledger_on(&ledger.schema, status_support::promoted_pseudonym_keys());
+    let promoted = status_support::promoted_ledger(&ledger).await;
     assert_eq!(
         promoted
             .register_mapping_version(&ledger.reserved, mapping_version(2), &[])
@@ -1379,17 +1378,17 @@ async fn an_observation_being_replaced_when_the_purge_reaches_it_stays() {
     assert_eq!(latest.revision.get(), 2);
 }
 
-/// After a pseudonym key rotation, a subject's credential is allocated under
+/// After a pseudonym key rotation, a subject's credential can still be under
 /// the retained key while its observations are written under the promoted
-/// one. A purge keeps them while the credential lives, so a redelivered older
-/// revision is still shown to be old.
+/// one: an earlier release recorded them without moving the entry. A purge
+/// keeps them while the credential lives, so a redelivered older revision is
+/// still shown to be old.
 #[tokio::test]
 async fn a_purge_keeps_observations_under_a_promoted_key_while_a_retained_key_entry_lives() {
     let ledger = ledger().await;
     register(&ledger, 1).await;
     allocate(&ledger, "person-rotated", 1).await;
-    let promoted =
-        status_support::ledger_on(&ledger.schema, status_support::promoted_pseudonym_keys());
+    let promoted = status_support::promoted_ledger(&ledger).await;
     let person = subject("person-rotated");
     let old = now() - TimeDelta::days(10);
     assert_eq!(
@@ -1404,6 +1403,8 @@ async fn a_purge_keeps_observations_under_a_promoted_key_while_a_retained_key_en
             .unwrap(),
         ObservationOutcome::Recorded
     );
+
+    status_support::leave_entries_under_the_first_key(&ledger.schema, &person).await;
 
     let deleted = promoted
         .purge_observations(&ledger.reserved, Duration::from_secs(7 * 24 * 60 * 60), 2)
@@ -1423,6 +1424,284 @@ async fn a_purge_keeps_observations_under_a_promoted_key_while_a_retained_key_en
             .unwrap(),
         ObservationOutcome::Stale
     );
+}
+
+/// Wait until `count` sessions whose statement names `schema` wait on a lock.
+async fn until_waiting_sessions(schema: &str, count: i64) {
+    let inspector = inspector().await;
+    for _ in 0..200 {
+        let waiting: i64 = inspector
+            .query_one(
+                "SELECT count(*) FROM pg_stat_activity \
+                 WHERE wait_event_type = 'Lock' AND query LIKE '%' || $1 || '%'",
+                &[&schema],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        if waiting == count {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!("{count} sessions never waited on a lock");
+}
+
+/// A purge pass overlaps the observation that moves an entry to the promoted
+/// key: the pass has read which key versions live entries are under, and the
+/// move commits before the pass reads its first window. The new observation
+/// stays, so a redelivered older revision is still shown to be old.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_purge_overlapping_an_entry_s_move_keeps_the_observation_it_moved_to() {
+    let ledger = ledger().await;
+    register(&ledger, 1).await;
+    let entry = allocate(&ledger, "person-moving", 1).await.remove(0);
+    let old = now() - TimeDelta::days(10);
+    observe(
+        &ledger,
+        "person-moving",
+        &observation(EntryStatus::Valid, 5, old),
+    )
+    .await;
+    let promoted = std::sync::Arc::new(status_support::promoted_ledger(&ledger).await);
+    let schema = ledger.schema.clone();
+
+    // The entry's row lock holds the observation between its write and the
+    // move of the entry.
+    let entry_holder = inspector().await;
+    entry_holder
+        .batch_execute(&format!(
+            "BEGIN; SELECT 1 FROM \"{schema}\".allocations FOR UPDATE"
+        ))
+        .await
+        .unwrap();
+    let observing = tokio::spawn({
+        let (promoted, reserved) = (promoted.clone(), ledger.reserved.clone());
+        async move {
+            promoted
+                .record_observation(
+                    &reserved,
+                    REQUIREMENT_ID,
+                    &subject("person-moving"),
+                    &observation(EntryStatus::Valid, 6, old),
+                )
+                .await
+        }
+    });
+    until_waiting_sessions(&schema, 1).await;
+    // A table lock queued behind the observation holds the pass between its
+    // read of the live key versions and its first window.
+    let table_holder = tokio::spawn({
+        let schema = schema.clone();
+        async move {
+            inspector()
+                .await
+                .batch_execute(&format!(
+                    "BEGIN; LOCK TABLE \"{schema}\".observations IN ACCESS EXCLUSIVE MODE; COMMIT"
+                ))
+                .await
+        }
+    });
+    until_waiting_sessions(&schema, 2).await;
+    let purging = tokio::spawn({
+        let (promoted, reserved) = (promoted.clone(), ledger.reserved.clone());
+        async move {
+            promoted
+                .purge_observations(&reserved, Duration::from_secs(7 * 24 * 60 * 60), 1)
+                .await
+        }
+    });
+    until_waiting_sessions(&schema, 3).await;
+    entry_holder.batch_execute("COMMIT").await.unwrap();
+
+    assert_eq!(
+        observing.await.unwrap().unwrap(),
+        ObservationOutcome::Recorded
+    );
+    table_holder.await.unwrap().unwrap();
+    assert_eq!(purging.await.unwrap().unwrap(), 1, "the replaced one goes");
+    assert_eq!(
+        allocation_row(&ledger, entry.entry()).await["pseudonym_key_version"],
+        2
+    );
+    let stored = rows(&inspector().await, &schema, "observations").await;
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0]["source_revision"], 6);
+    assert_eq!(
+        promoted
+            .record_observation(
+                &ledger.reserved,
+                REQUIREMENT_ID,
+                &subject("person-moving"),
+                &observation(EntryStatus::Suspended, 5, now()),
+            )
+            .await
+            .unwrap(),
+        ObservationOutcome::Stale
+    );
+}
+
+/// Assert that a process on key version 1 was refused for a higher one.
+fn assert_superseded_key<T: std::fmt::Debug>(result: Result<T, StatusError>) {
+    assert!(
+        matches!(
+            result,
+            Err(StatusError::PseudonymKeyNotCurrent { presented: 1 })
+        ),
+        "{result:?}"
+    );
+}
+
+/// A process that still runs on the earlier key after another registered the
+/// promoted one neither records a report nor answers that its subject has no
+/// entries. The same report reaches the entry through the promoted key.
+#[tokio::test]
+async fn a_process_on_a_superseded_key_records_and_finds_nothing() {
+    let ledger = ledger().await;
+    register(&ledger, 1).await;
+    let entry = allocate(&ledger, "person-7100", 1).await.remove(0);
+    let person = subject("person-7100");
+    let promoted = status_support::promoted_ledger(&ledger).await;
+    promoted
+        .record_observation(
+            &ledger.reserved,
+            REQUIREMENT_ID,
+            &person,
+            &observation(EntryStatus::Valid, 1, now()),
+        )
+        .await
+        .unwrap();
+
+    let withdrawn = observation(EntryStatus::Invalid, 2, now());
+    assert_superseded_key(
+        ledger
+            .ledger
+            .record_observation(&ledger.reserved, REQUIREMENT_ID, &person, &withdrawn)
+            .await,
+    );
+    assert_superseded_key(
+        ledger
+            .ledger
+            .live_entries(&ledger.reserved, REQUIREMENT_ID, &person)
+            .await,
+    );
+    let stored = rows(&inspector().await, &ledger.schema, "observations").await;
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0]["source_revision"], 1);
+
+    assert_eq!(
+        promoted
+            .record_observation(&ledger.reserved, REQUIREMENT_ID, &person, &withdrawn)
+            .await
+            .unwrap(),
+        ObservationOutcome::Recorded
+    );
+    assert_eq!(
+        promoted
+            .live_entries(&ledger.reserved, REQUIREMENT_ID, &person)
+            .await
+            .unwrap(),
+        [entry.entry().clone()]
+    );
+}
+
+/// An issuance that began under the earlier key commits nothing once the
+/// promoted key is registered: observations move entries to that key, which the
+/// earlier process does not hold.
+#[tokio::test]
+async fn an_issuance_under_a_superseded_key_commits_nothing() {
+    let ledger = ledger().await;
+    register(&ledger, 1).await;
+    let person = subject("person-7110");
+    let issued_at = now();
+    let fields = registry_evidence::status::AllocationFields {
+        requirement_id: REQUIREMENT_ID,
+        subject: &person,
+        issued_at,
+        not_after: issued_at + TimeDelta::days(30),
+        source_read: http_read(issued_at),
+    };
+    let mut transaction = ledger
+        .ledger
+        .begin(&ledger.issuance, Duration::from_secs(20))
+        .await
+        .unwrap();
+    transaction
+        .allocate(&fields, CredentialMembers::Unbound { count: 1 })
+        .await
+        .unwrap();
+    let promoted = status_support::promoted_ledger(&ledger).await;
+    promoted
+        .record_observation(
+            &ledger.reserved,
+            REQUIREMENT_ID,
+            &person,
+            &observation(EntryStatus::Invalid, 1, now()),
+        )
+        .await
+        .unwrap();
+
+    assert_superseded_key(transaction.commit().await);
+    assert!(rows(&inspector().await, &ledger.schema, "allocations")
+        .await
+        .is_empty());
+}
+
+/// Registration keeps the highest version: a lower one is refused every time,
+/// the same one and a higher one never, and none of them lowers it.
+#[tokio::test]
+async fn only_a_lower_key_version_is_refused_registration() {
+    let ledger = ledger().await;
+    let promoted = status_support::promoted_ledger(&ledger).await;
+    for _ in 0..2 {
+        assert_superseded_key(ledger.ledger.register_pseudonym_key(&ledger.reserved).await);
+        promoted
+            .register_pseudonym_key(&ledger.reserved)
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        rows(&inspector().await, &ledger.schema, "pseudonym_key_versions").await,
+        [serde_json::json!({"singleton": true, "highest": 2})]
+    );
+}
+
+/// A registration waits for an observation that is still being recorded under
+/// the earlier key, so the promoted process sees what it wrote.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_key_registration_waits_for_an_observation_under_the_earlier_key() {
+    let ledger = ledger().await;
+    register(&ledger, 1).await;
+    let (holder, key) = hold_retained_key_lock("person-7120", "").await;
+    let person = subject("person-7120");
+    let recorded = observation(EntryStatus::Invalid, 1, now());
+    let observing =
+        ledger
+            .ledger
+            .record_observation(&ledger.reserved, REQUIREMENT_ID, &person, &recorded);
+    tokio::pin!(observing);
+    status_support::until_waiting_on_pseudonym_lock(&inspector().await, key, &mut observing).await;
+    let promoted =
+        status_support::ledger_on(&ledger.schema, status_support::promoted_pseudonym_keys());
+    let registering = async {
+        let registration = promoted.register_pseudonym_key(&ledger.reserved);
+        tokio::pin!(registration);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(300), registration.as_mut())
+                .await
+                .is_err(),
+            "the registration did not wait"
+        );
+        holder.batch_execute("COMMIT").await.unwrap();
+        registration.await.unwrap();
+        promoted
+            .latest_observation(&ledger.reserved, REQUIREMENT_ID, &person)
+            .await
+            .unwrap()
+    };
+    let (observed, latest) = tokio::join!(observing, registering);
+    assert_eq!(observed.unwrap(), ObservationOutcome::Recorded);
+    assert_eq!(latest, Some(recorded));
 }
 
 #[tokio::test]
@@ -1717,7 +1996,7 @@ async fn a_commit_waits_for_an_observation_being_recorded_and_inherits_it() {
     assert_eq!(row["last_applied_source_revision"], 2);
 }
 
-/// Hold the advisory lock a process holding only the first pseudonym key
+/// Hold the advisory lock a transaction under the first pseudonym key alone
 /// takes for `person`, from another session, and return that session and
 /// the lock key.
 async fn hold_retained_key_lock(person: &str, mode: &str) -> (tokio_postgres::Client, i32) {
@@ -1739,8 +2018,7 @@ async fn hold_retained_key_lock(person: &str, mode: &str) -> (tokio_postgres::Cl
 async fn a_commit_under_a_promoted_key_waits_for_an_observation_under_the_retained_key() {
     let ledger = ledger().await;
     register(&ledger, 1).await;
-    let promoted =
-        status_support::ledger_on(&ledger.schema, status_support::promoted_pseudonym_keys());
+    let promoted = status_support::promoted_ledger(&ledger).await;
     let person = subject("person-8160");
     let issued_at = now();
     let fields = registry_evidence::status::AllocationFields {
@@ -1759,7 +2037,7 @@ async fn a_commit_under_a_promoted_key_waits_for_an_observation_under_the_retain
         .await
         .unwrap();
 
-    // A process not yet holding the promoted key records a withdrawal.
+    // A transaction under the first key alone records a withdrawal.
     let (writer, key) = hold_retained_key_lock("person-8160", "").await;
     let commit = transaction.commit();
     tokio::pin!(commit);
@@ -1793,10 +2071,9 @@ async fn a_commit_under_a_promoted_key_waits_for_an_observation_under_the_retain
 async fn an_observation_under_a_promoted_key_waits_for_a_commit_under_the_retained_key() {
     let ledger = ledger().await;
     register(&ledger, 1).await;
-    let promoted =
-        status_support::ledger_on(&ledger.schema, status_support::promoted_pseudonym_keys());
+    let promoted = status_support::promoted_ledger(&ledger).await;
 
-    // A process not yet holding the promoted key is committing an issuance.
+    // A transaction under the first key alone is committing an issuance.
     let (issuer, key) = hold_retained_key_lock("person-8170", "_shared").await;
     let person = subject("person-8170");
     let recorded = observation(EntryStatus::Invalid, 2, now());

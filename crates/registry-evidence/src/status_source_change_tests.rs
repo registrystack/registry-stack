@@ -758,6 +758,87 @@ fn a_superseded_mapping_version_applies_no_hook() {
     });
 }
 
+/// The deployment's runtime file as another process with its own audit
+/// journal is given it: with `ring` as its pseudonym key ring.
+fn write_process_runtime(prepared: &PreparedAcceptance, original: &str, ring: &str, audit: &str) {
+    let earlier = "      version: 1\n      keyRef: secret:file/status-pseudonym-key\n";
+    let journal = prepared.audit_path.to_str().expect("the path is UTF-8");
+    for expected in [earlier, journal] {
+        assert_eq!(original.matches(expected).count(), 1, "{expected}");
+    }
+    make_file_writable(&prepared.runtime_path);
+    fs::write(
+        &prepared.runtime_path,
+        original
+            .replace(earlier, ring)
+            .replace(journal, &format!("{journal}.{audit}")),
+    )
+    .expect("runtime file is written");
+    make_file_read_only(&prepared.runtime_path);
+}
+
+/// After a rotation, a process still running on the earlier key answers 503
+/// to a source change, issues no credential, and leaves the change to the
+/// publisher's retry, which reaches the credential through a process on the
+/// promoted key. The earlier runtime file no longer starts.
+#[test]
+fn a_process_on_a_superseded_pseudonym_key_accepts_no_hook_and_does_not_start() {
+    let database_url = status_database_url();
+    with_deployment(&database_url, |prepared, _, http| async move {
+        let status = issue_one(&http).await;
+        let original = fs::read_to_string(&prepared.runtime_path).expect("runtime file reads");
+        write_secret(
+            &prepared.temporary.path().join("secrets"),
+            "status-pseudonym-key-2",
+            "status-pseudonym-key-2-32-bytes-minimum-value",
+        );
+        let earlier_ring = "      version: 1\n      keyRef: secret:file/status-pseudonym-key\n";
+        let promoted_ring =
+            "      version: 2\n      keyRef: secret:file/status-pseudonym-key-2\n    \
+                             retained:\n      - version: 1\n        \
+                             keyRef: secret:file/status-pseudonym-key\n";
+        write_process_runtime(&prepared, &original, promoted_ring, "promoted");
+        let start = || {
+            EvidenceRuntime::initialize_with_authenticator(
+                &prepared.runtime_path,
+                authenticator_with_client_admission(None, None),
+            )
+        };
+        let promoted = Arc::new(start().await.expect("the promoted key starts"));
+        let promoted_http = TestServer::new(build_app(Arc::clone(&promoted)));
+        let active = Hook::record(2, "patched", canary_values(json!("active")));
+        assert_no_content(&deliver(&promoted_http, &active).await);
+
+        let withdrawn = Hook::record(3, "patched", canary_values(json!("withdrawn")));
+        assert_eq!(
+            deliver(&http, &withdrawn).await.status_code(),
+            axum::http::StatusCode::SERVICE_UNAVAILABLE
+        );
+        let refused = issue(&http, EVIDENCE_SD_JWT_VC_MEDIA_TYPE, batch_holder_keys(1)).await;
+        assert_eq!(
+            refused.status_code(),
+            axum::http::StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(entry_status(&promoted, &status).await, EntryStatus::Valid);
+        assert_no_content(&deliver(&promoted_http, &withdrawn).await);
+        assert_eq!(entry_status(&promoted, &status).await, EntryStatus::Invalid);
+
+        write_process_runtime(&prepared, &original, earlier_ring, "rolled-back");
+        let Err(error) = start().await else {
+            panic!("the earlier runtime file started");
+        };
+        let RuntimeInitializationError::CredentialStatus(fault) = error else {
+            panic!("another refusal: {error:?}");
+        };
+        assert_eq!(
+            fault.to_string(),
+            "credentialStatus key material is refused at \
+             /credentialStatus/pseudonymKeys/current/version: the status ledger was already \
+             used with a pseudonym key of a higher version"
+        );
+    });
+}
+
 /// A purge keeps the observation a live entry still needs. Its revision is
 /// what shows a redelivered older hook to be old, because reinstating an
 /// entry records no source revision on it.

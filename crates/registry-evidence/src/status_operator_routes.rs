@@ -6,7 +6,7 @@
 //! [`CredentialStatus::apply_operator_change`], through
 //! [`CredentialStatus::apply_operator_request`], which also claims the
 //! idempotency key and stores the answer in the change's own transaction,
-//! and they read [`CredentialStatus::pending_report`]. The actor here is the
+//! and they read [`CredentialStatus::pending_page`]. The actor here is the
 //! verified subject of the admitted caller, never a stated operator
 //! reference.
 //!
@@ -49,7 +49,8 @@ use crate::server::{
 };
 use crate::status::{
     CaseReference, CredentialStatus, OperatorAction, OperatorActor, OperatorChange,
-    OperatorRequestAnswer, OperatorRequestKey, PendingItem, ReasonCategory, StatusTarget,
+    OperatorRequestAnswer, OperatorRequestKey, PendingItem, ReasonCategory, StatusEntry,
+    StatusTarget,
 };
 
 /// The pending reinstatements, a page at a time.
@@ -67,9 +68,9 @@ pub const IDEMPOTENCY_KEY_HEADER: &str = "idempotency-key";
 /// The longest idempotency key accepted.
 pub const MAXIMUM_IDEMPOTENCY_KEY_BYTES: usize = 256;
 /// Items on a page when the request names no limit.
-pub const DEFAULT_PAGE_SIZE: usize = 50;
+pub const DEFAULT_PAGE_SIZE: u32 = 50;
 /// The most items a page may hold.
-pub const MAXIMUM_PAGE_SIZE: usize = 100;
+pub const MAXIMUM_PAGE_SIZE: u32 = 100;
 /// The longest cursor a caller may hand back.
 const MAXIMUM_CURSOR_BYTES: usize = 256;
 /// The largest change body read. The closed body is far smaller.
@@ -292,7 +293,7 @@ async fn pending(State(runtime): State<Arc<EvidenceRuntime>>, request: Request<B
             &operation,
         );
     };
-    let report = match status.pending_report(None).await {
+    let report = match status.pending_page(after.as_ref(), limit + 1).await {
         Ok(report) => report,
         Err(_) => {
             return problem_response(
@@ -302,7 +303,7 @@ async fn pending(State(runtime): State<Arc<EvidenceRuntime>>, request: Request<B
             )
         }
     };
-    let page = page_of(report.pending, after.as_deref(), limit);
+    let page = page_of(report.pending, limit);
     match serde_json::to_vec(&page) {
         Ok(bytes) => bytes_response(StatusCode::OK, JSON_MEDIA_TYPE, bytes),
         Err(_) => problem_response(
@@ -316,13 +317,13 @@ async fn pending(State(runtime): State<Arc<EvidenceRuntime>>, request: Request<B
 /// The entry a page starts after, and its size, or `None` for a query that
 /// names anything else, a cursor this route did not hand out, or a limit
 /// outside one to [`MAXIMUM_PAGE_SIZE`].
-fn page_request(query: Option<&str>) -> Option<(Option<String>, usize)> {
+fn page_request(query: Option<&str>) -> Option<(Option<StatusEntry>, u32)> {
     let uri = format!("/?{}", query.unwrap_or(""));
     let Query(query) = Query::<PageQuery>::try_from_uri(&uri.parse().ok()?).ok()?;
     let limit = match query.limit {
         None => DEFAULT_PAGE_SIZE,
         Some(text) => text
-            .parse::<usize>()
+            .parse::<u32>()
             .ok()
             .filter(|limit| (1..=MAXIMUM_PAGE_SIZE).contains(limit))?,
     };
@@ -333,35 +334,25 @@ fn page_request(query: Option<&str>) -> Option<(Option<String>, usize)> {
                 return None;
             }
             let entry = String::from_utf8(URL_SAFE_NO_PAD.decode(cursor).ok()?).ok()?;
-            StatusTarget::parse_entry(&entry).ok()?;
+            let Ok(StatusTarget::Entry(entry)) = StatusTarget::parse_entry(&entry) else {
+                return None;
+            };
             Some(entry)
         }
     };
     Some((after, limit))
 }
 
-/// The page of `items` after `after`, in list and index order. The cursor
-/// names the last entry on the page, so a page is stable while entries
-/// before it leave the list.
-fn page_of(mut items: Vec<PendingItem>, after: Option<&str>, limit: usize) -> PendingPage {
-    items.sort_by(|left, right| entry_order(&left.entry).cmp(&entry_order(&right.entry)));
-    let start = after.map_or(0, |after| {
-        let after = entry_order(after);
-        items.partition_point(|item| entry_order(&item.entry) <= after)
-    });
-    let mut items = items.split_off(start.min(items.len()));
+/// The page of `items`, read one past `limit` so the extra one tells that a
+/// next page exists. The cursor names the last entry on the page, so a page
+/// is stable while entries before it leave the list.
+fn page_of(mut items: Vec<PendingItem>, limit: u32) -> PendingPage {
+    let limit = limit as usize;
     let next_cursor = (items.len() > limit).then(|| {
         items.truncate(limit);
         URL_SAFE_NO_PAD.encode(&items[limit - 1].entry)
     });
     PendingPage { items, next_cursor }
-}
-
-/// The order of an entry named `<list-id>/<index>`: by list identifier
-/// bytes, then by numeric index.
-fn entry_order(entry: &str) -> (&str, u64) {
-    let (list_id, idx) = entry.split_once('/').unwrap_or((entry, ""));
-    (list_id, idx.parse().unwrap_or(u64::MAX))
 }
 
 async fn suspend(State(runtime): State<Arc<EvidenceRuntime>>, request: Request<Body>) -> Response {
@@ -549,16 +540,23 @@ mod tests {
     }
 
     const LIST_A: &str = "AAAAAAAAAAAAAAAAAAAAAA";
-    const LIST_B: &str = "BBBBBBBBBBBBBBBBBBBBBB";
+
+    fn entry(idx: u32) -> StatusEntry {
+        let StatusTarget::Entry(entry) =
+            StatusTarget::parse_entry(&format!("{LIST_A}/{idx}")).unwrap()
+        else {
+            panic!("an entry target");
+        };
+        entry
+    }
 
     #[test]
-    fn pages_follow_list_and_numeric_index_order_and_end_without_a_cursor() {
-        let items = vec![
-            item(&format!("{LIST_B}/0")),
-            item(&format!("{LIST_A}/10")),
-            item(&format!("{LIST_A}/9")),
-        ];
-        let first = page_of(items.clone(), None, 2);
+    fn a_page_names_its_last_entry_as_the_cursor_and_the_last_page_names_none() {
+        let read = |indices: &[u32]| {
+            let items = indices.iter().map(|idx| item(&format!("{LIST_A}/{idx}")));
+            page_of(items.collect(), 2)
+        };
+        let first = read(&[9, 10, 11]);
         assert_eq!(
             first
                 .items
@@ -569,10 +567,13 @@ mod tests {
         );
         let cursor = first.next_cursor.expect("a next page");
         let (after, limit) = page_request(Some(&format!("cursor={cursor}&limit=2"))).unwrap();
-        let second = page_of(items, after.as_deref(), limit);
-        assert_eq!(second.items.len(), 1);
-        assert_eq!(second.items[0].entry, format!("{LIST_B}/0"));
-        assert!(second.next_cursor.is_none());
+        assert_eq!(after, Some(entry(10)));
+        assert_eq!(limit, 2);
+        for last in [&[11, 12][..], &[11], &[]] {
+            let page = read(last);
+            assert_eq!(page.items.len(), last.len());
+            assert!(page.next_cursor.is_none());
+        }
     }
 
     #[test]
@@ -591,10 +592,10 @@ mod tests {
         ] {
             assert_eq!(page_request(Some(refused)), None, "{refused}");
         }
-        let entry = URL_SAFE_NO_PAD.encode(format!("{LIST_A}/3"));
+        let cursor = URL_SAFE_NO_PAD.encode(format!("{LIST_A}/3"));
         assert_eq!(
-            page_request(Some(&format!("cursor={entry}"))),
-            Some((Some(format!("{LIST_A}/3")), DEFAULT_PAGE_SIZE))
+            page_request(Some(&format!("cursor={cursor}"))),
+            Some((Some(entry(3)), DEFAULT_PAGE_SIZE))
         );
     }
 

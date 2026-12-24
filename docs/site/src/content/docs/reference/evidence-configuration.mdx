@@ -101,6 +101,8 @@ key in the bundle and one block in `runtime.yaml`.
     database block. Both URLs are secret references.
   - `pseudonymKeys` and `holderDigestKeys` are two separate key rings. Each has a `current` key,
     used for every write, and optional `retained` keys, kept for lookups after a rotation.
+    To replace a pseudonym key, follow
+    [rotate the pseudonym key](../../operate/evidence-credential-status/#rotate-the-pseudonym-key).
   - `operatorClients`, optional, lists the OAuth clients admitted to the operator routes under
     `/v1/operator/credential-status/`. Each must be declared `human` in the `clientActorKinds` of
     an issuer that admits it. Absent or empty, the routes are not mounted.
@@ -126,8 +128,9 @@ See [Retire Evidence](../../operate/advanced/upgrade-and-retire/#retire-evidence
 {/* Evidence: crates/registry-evidence/src/runtime.rs, open_credential_status. */}
 
 Keep the status keys as carefully as the signing key. An entry written under a lost pseudonym key
-can no longer be found by subject: hooks and subject selectors miss it, a reconciliation run counts
-it absent and suspends it, and only `--entry` still reaches it.
+can no longer be found by subject: hooks and subject selectors miss it, and only `--entry` still
+reaches it. A reconciliation run that would suspend it as absent stops until an operator
+[accepts the count](../../operate/evidence-credential-status/#schedule-the-run).
 
 Evidence serves each status list at `GET /status/v1/lists/{list-id}` on its main listener, with no
 authentication, on the origin of `service.providerId`. On that public origin, route only

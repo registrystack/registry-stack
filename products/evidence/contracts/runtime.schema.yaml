@@ -417,7 +417,8 @@ properties:
         description: >-
           The status pseudonym key ring. Selector values are keyed with the current key before
           anything is written; retained keys serve lookups of entries written before a
-          rotation.
+          rotation. The ledger refuses a process whose current version is lower than the
+          highest one it was used with.
         $ref: '#/$defs/StatusKeyRing'
       holderDigestKeys:
         description: >-

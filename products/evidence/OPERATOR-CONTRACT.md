@@ -70,7 +70,10 @@ to change status. A reconciliation run
 (`evidence credential-status reconcile`) compares one requirement's entries
 with a complete extract the deployment delivers, only suspends, stops at the
 mapping's `maximumChangePercent` guard, removes the extract when a run ends, and
-leaves revocation and reinstatement of what it suspended to a person.
+leaves revocation and reinstatement of what it suspended to a person. It also
+stops when it would suspend a valid entry as absent under a pseudonym key its
+ring lacks: if the report names missing pseudonym key versions, restore those
+keys first.
 Evidence has no scheduler: the platform runs the extract writer and the run.
 Lists of a requirement that maps source changes stop being re-signed with a
 fresh expiry once `stalenessBoundHours` passes without a complete run, and

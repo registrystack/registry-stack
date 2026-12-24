@@ -759,6 +759,143 @@ async fn migration_is_repeatable_and_refuses_a_newer_schema() {
     assert!(matches!(error, StatusError::SchemaVersion), "{error:?}");
 }
 
+/// Take away what the fourth migration added, as the way back to v0.61.0
+/// does: a v0.61.0 ledger holds the first three migrations and its rows.
+async fn without_the_fourth_migration(client: &tokio_postgres::Client, schema: &str) {
+    client
+        .batch_execute(&format!(
+            "BEGIN; \
+             DROP INDEX {schema}.allocations_suspended; \
+             DROP TABLE {schema}.pseudonym_key_versions; \
+             DELETE FROM {schema}.schema_migrations WHERE version = 4; \
+             COMMIT;"
+        ))
+        .await
+        .unwrap();
+}
+
+/// The next start of a v0.61.0 ledger adds the index of suspended entries and
+/// keeps its rows. Its key version registry starts at the highest version a
+/// row names, whichever table holds it, so an earlier key is refused from the
+/// first start and the key those rows were last written under is not.
+#[tokio::test]
+async fn an_earlier_ledger_keeps_its_rows_and_registers_its_highest_key_version() {
+    let ledger = ledger().await;
+    let entries = allocate(
+        &ledger,
+        "person-0400",
+        CredentialMembers::Unbound { count: 2 },
+    )
+    .await
+    .unwrap();
+    let inspector = inspector().await;
+    let promoted =
+        status_support::ledger_on(&ledger.schema, status_support::promoted_pseudonym_keys());
+    for (stored_under_the_promoted_key, highest) in [
+        (None, 1),
+        (Some("observations"), 2),
+        (Some("allocations"), 2),
+    ] {
+        without_the_fourth_migration(&inspector, &ledger.schema).await;
+        if let Some(table) = stored_under_the_promoted_key {
+            inspector
+                .batch_execute(&match table {
+                    "observations" => format!(
+                        "INSERT INTO {}.observations (requirement_id, selector_pseudonym, \
+                         pseudonym_key_version, status, source_revision, captured_at, \
+                         mapping_version) \
+                         VALUES ('practice-permit', sha256('other'), 2, 0, 1, now(), 1)",
+                        ledger.schema
+                    ),
+                    _ => format!(
+                        "DELETE FROM {schema}.observations; \
+                         UPDATE {schema}.allocations SET pseudonym_key_version = 2 \
+                         WHERE idx = (SELECT min(idx) FROM {schema}.allocations)",
+                        schema = ledger.schema
+                    ),
+                })
+                .await
+                .unwrap();
+        }
+
+        ledger
+            .ledger
+            .migrate(&ledger.reserved, &ledger.reserved)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            rows(&inspector, &ledger.schema, "pseudonym_key_versions").await,
+            [serde_json::json!({"singleton": true, "highest": highest})]
+        );
+        let earlier = ledger.ledger.register_pseudonym_key(&ledger.reserved).await;
+        assert_eq!(earlier.is_ok(), highest == 1, "{earlier:?}");
+    }
+    promoted
+        .register_pseudonym_key(&ledger.reserved)
+        .await
+        .unwrap();
+    // The entries still under the first key need it: a ring that dropped it
+    // names it.
+    let dropped = status_support::ledger_on(
+        &ledger.schema,
+        registry_evidence::status::PseudonymKeyRing::new(
+            registry_evidence::status::KeyRing::new(
+                status_support::key(2, status_support::PROMOTED_PSEUDONYM_KEY_BYTE),
+                Vec::new(),
+            )
+            .unwrap(),
+        ),
+    );
+    for (ring, unheld) in [(&promoted, vec![]), (&dropped, vec![1])] {
+        assert_eq!(
+            ring.unheld_pseudonym_key_versions(&ledger.reserved)
+                .await
+                .unwrap()
+                .into_iter()
+                .collect::<Vec<_>>(),
+            unheld
+        );
+    }
+
+    let index: String = inspector
+        .query_one(
+            "SELECT indexdef FROM pg_indexes \
+             WHERE schemaname = $1 AND indexname = 'allocations_suspended'",
+            &[&ledger.schema],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(index.contains("(list_id, idx)"), "{index}");
+    assert!(index.contains("(status = 2)"), "{index}");
+    assert_eq!(
+        rows(&inspector, &ledger.schema, "allocations").await.len(),
+        entries.len()
+    );
+}
+
+/// An empty ledger names no version until its first process registers one.
+#[tokio::test]
+async fn an_empty_ledger_takes_the_first_key_version_that_starts() {
+    let ledger = ledger().await;
+    let inspector = inspector().await;
+    without_the_fourth_migration(&inspector, &ledger.schema).await;
+    ledger
+        .ledger
+        .migrate(&ledger.reserved, &ledger.reserved)
+        .await
+        .unwrap();
+    assert!(rows(&inspector, &ledger.schema, "pseudonym_key_versions")
+        .await
+        .is_empty());
+    ledger
+        .ledger
+        .register_pseudonym_key(&ledger.reserved)
+        .await
+        .unwrap();
+}
+
 fn concurrent_allocations(tasks: usize, batch: usize, entry_count: u32) {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)

@@ -7,23 +7,26 @@
 
 mod status_support;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write as _;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use chrono::TimeDelta;
 use registry_evidence::audit::{EvidenceAuditLog, STATUS_AUDIT_SCHEMA};
 use registry_evidence::config::AssuranceProfile;
 use registry_evidence::status::{
-    CaseReference, CredentialMembers, EntryStatus, Observation, OperatorAction, OperatorActor,
-    OperatorChange, OperatorReport, PendingItem, Provenance, Refusal, SourceTime, StatusEntry,
-    StatusError, StatusTarget, TransitionCause, TransitionOutcome, TransitionRequest,
+    CaseReference, CredentialMembers, EntryStatus, ListPolicy, Observation, OperatorAction,
+    OperatorActor, OperatorChange, OperatorReport, PendingItem, Provenance, Refusal, SourceTime,
+    StatusEntry, StatusError, StatusTarget, TransitionCause, TransitionOutcome, TransitionRequest,
 };
 use registry_platform_audit::operator_reason::OperatorReference;
 use serde_json::Value;
 use status_support::{
-    allocate_under, dump_schema, http_read, inspector, ledger, mapping_version, now, reason,
-    revision, rows, subject, text, TestLedger,
+    allocate_under, dump_schema, holder_digest_keys, http_read, inspector,
+    leave_entries_under_the_first_key, ledger, ledger_with, mapping_version, now, promoted_ledger,
+    pseudonym_keys, reason, revision, rows, subject, text, TestLedger,
 };
 use uuid::Uuid;
 
@@ -465,6 +468,156 @@ async fn only_a_valid_observation_newer_than_the_suspension_is_pending() {
     )
     .await;
     assert!(pending(&ledger).await.is_empty(), "revoked");
+}
+
+/// The key versions the stored allocations were keyed under, by entry.
+async fn allocation_key_versions(ledger: &TestLedger) -> BTreeMap<String, i64> {
+    rows(&inspector().await, &ledger.schema, "allocations")
+        .await
+        .into_iter()
+        .map(|row| {
+            (
+                format!("{}/{}", row["list_id"].as_str().unwrap(), row["idx"]),
+                row["pseudonym_key_version"].as_i64().unwrap(),
+            )
+        })
+        .collect()
+}
+
+/// The same ledger after its pseudonym key was rotated: the promoted key is
+/// current and the key every earlier row was written under is retained.
+async fn rotated(ledger: TestLedger) -> TestLedger {
+    TestLedger {
+        ledger: promoted_ledger(&ledger).await,
+        ..ledger
+    }
+}
+
+#[tokio::test]
+async fn an_entry_suspended_under_a_retained_key_is_pending_once_its_source_says_valid() {
+    let ledger = ledger().await;
+    register_mapping(&ledger).await;
+    let entries = allocate(&ledger, SELECTOR_CANARY, 2).await;
+    let other = allocate(&ledger, OTHER_SELECTOR_CANARY, 1).await;
+    let elsewhere = allocate_under(
+        &ledger,
+        "urn:example:requirement:residence:v1",
+        &subject(SELECTOR_CANARY),
+        http_read(now()),
+        CredentialMembers::Unbound { count: 1 },
+    )
+    .await;
+    observe(&ledger, SELECTOR_CANARY, EntryStatus::Suspended, 2, now()).await;
+    hook_suspend(&ledger, &entries[0], 2).await;
+    hook_suspend(&ledger, &other[0], 2).await;
+
+    let ledger = rotated(ledger).await;
+    assert!(pending(&ledger).await.is_empty(), "nothing said valid yet");
+    observe(&ledger, SELECTOR_CANARY, EntryStatus::Valid, 3, now()).await;
+
+    assert_eq!(pending(&ledger).await, [named(&entries[0])]);
+    // Only the observed subject's entries of the observed requirement moved
+    // to the current key, and none of them changed its status.
+    assert_eq!(
+        allocation_key_versions(&ledger).await,
+        BTreeMap::from([
+            (named(&entries[0]), 2),
+            (named(&entries[1]), 2),
+            (named(&other[0]), 1),
+            (named(elsewhere[0].entry()), 1),
+        ])
+    );
+    assert_eq!(
+        status_of(&ledger, &entries[0]).await,
+        EntryStatus::Suspended
+    );
+    assert_eq!(status_of(&ledger, &entries[1]).await, EntryStatus::Valid);
+    for row in dump_schema(&inspector().await, &ledger.schema).await {
+        assert!(!row.text.contains(SELECTOR_CANARY), "{}", row.table);
+    }
+}
+
+/// An earlier release recorded observations under the current key and left
+/// the entries under the retained one. The source repeating itself, as each
+/// reconciliation run does, is enough to find them; an entry whose latest
+/// observation is itself under the retained key already matches it and stays.
+#[tokio::test]
+async fn a_repeated_observation_finds_an_entry_a_rotation_left_behind() {
+    let ledger = ledger().await;
+    register_mapping(&ledger).await;
+    let entry = &allocate(&ledger, SELECTOR_CANARY, 1).await[0];
+    let settled = &allocate(&ledger, OTHER_SELECTOR_CANARY, 1).await[0];
+    hook_suspend(&ledger, entry, 1).await;
+    hook_suspend(&ledger, settled, 1).await;
+    observe(&ledger, OTHER_SELECTOR_CANARY, EntryStatus::Valid, 2, now()).await;
+
+    let ledger = rotated(ledger).await;
+    observe(&ledger, SELECTOR_CANARY, EntryStatus::Valid, 2, now()).await;
+    leave_entries_under_the_first_key(&ledger.schema, &subject(SELECTOR_CANARY)).await;
+    assert_eq!(pending(&ledger).await, [named(settled)]);
+
+    observe(&ledger, SELECTOR_CANARY, EntryStatus::Valid, 2, now()).await;
+    observe(&ledger, OTHER_SELECTOR_CANARY, EntryStatus::Valid, 2, now()).await;
+
+    let mut expected = [entry, settled];
+    expected.sort_by_key(|entry| entry.idx());
+    assert_eq!(pending(&ledger).await, expected.map(named));
+    assert_eq!(
+        allocation_key_versions(&ledger).await,
+        BTreeMap::from([(named(entry), 2), (named(settled), 1)])
+    );
+}
+
+/// Every page follows the one before it across lists: nothing repeats and
+/// nothing is left out, also after the entry the cursor names has left.
+#[tokio::test]
+async fn a_pending_page_reads_only_the_entries_after_its_cursor() {
+    let ledger = ledger_with(
+        ListPolicy::with_entry_count(4, Duration::from_secs(3600)).unwrap(),
+        pseudonym_keys(),
+        holder_digest_keys(),
+        None,
+    )
+    .await;
+    register_mapping(&ledger).await;
+    let directory = tempfile::tempdir().unwrap();
+    let (audit, _) = audit_log(directory.path()).await;
+    let mut lists = BTreeSet::new();
+    for person in 0..7 {
+        let selector = format!("person-{person}");
+        let entry = &allocate(&ledger, &selector, 1).await[0];
+        lists.insert(entry.list_id().as_str().to_owned());
+        hook_suspend(&ledger, entry, 1).await;
+        observe(&ledger, &selector, EntryStatus::Valid, 2, now()).await;
+    }
+    assert_eq!(lists.len(), 4, "two entries fill a list");
+    let all = pending(&ledger).await;
+    assert_eq!(all.len(), 7);
+
+    let mut paged = Vec::new();
+    let mut after: Option<StatusEntry> = None;
+    for expected in [3, 3, 1, 0] {
+        let page = ledger
+            .ledger
+            .pending_page(&ledger.reserved, after.as_ref(), 3)
+            .await
+            .unwrap()
+            .pending;
+        assert_eq!(page.len(), expected);
+        if let Some(last) = page.last() {
+            let StatusTarget::Entry(entry) = StatusTarget::parse_entry(&last.entry).unwrap() else {
+                panic!("an entry target");
+            };
+            let reinstate = change(
+                OperatorAction::Reinstate,
+                StatusTarget::Entry(entry.clone()),
+            );
+            assert!(apply(&ledger, &audit, &reinstate).await.succeeded());
+            after = Some(entry);
+        }
+        paged.extend(page.into_iter().map(|item| item.entry));
+    }
+    assert_eq!(paged, all);
 }
 
 /// The transitions row an operator change writes and the row the hook path

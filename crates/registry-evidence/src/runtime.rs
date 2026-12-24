@@ -887,16 +887,19 @@ async fn open_credential_status<A>(
         startup.development.as_ref(),
     )
     .await
-    .map(|status| Some(Arc::new(status)))
+    .map(|status| {
+        if let Some(warning) = status.unheld_pseudonym_keys_warning() {
+            tracing::warn!("{warning}");
+        }
+        Some(Arc::new(status))
+    })
     .map_err(|error| {
         if error.is_dependency() {
             RuntimeInitializationError::CredentialStatusUnavailable(status_unavailable_cause(
                 &error,
             ))
         } else {
-            RuntimeInitializationError::CredentialStatus(
-                crate::config::CredentialStatusStartupFault::database(status_refusal_cause(&error)),
-            )
+            RuntimeInitializationError::CredentialStatus(status_refusal(&error))
         }
     })
 }
@@ -952,15 +955,20 @@ fn status_unavailable_cause(error: &StatusError) -> &'static str {
     }
 }
 
-/// The closed text of a status database refusal that lies with the
-/// configuration.
-fn status_refusal_cause(error: &StatusError) -> &'static str {
+/// A status ledger refusal that lies with the configuration: the member it
+/// concerns and its closed cause.
+fn status_refusal(error: &StatusError) -> crate::config::CredentialStatusStartupFault {
+    use crate::config::CredentialStatusStartupFault as Fault;
     match error {
-        StatusError::Configuration(cause) => cause,
+        StatusError::Configuration(cause) => Fault::database(cause),
         StatusError::SchemaVersion => {
-            "the status ledger schema has migrations this build does not know"
+            Fault::database("the status ledger schema has migrations this build does not know")
         }
-        _ => "the status ledger could not be opened",
+        StatusError::PseudonymKeyNotCurrent { .. } => Fault::key(
+            "/credentialStatus/pseudonymKeys/current/version",
+            "the status ledger was already used with a pseudonym key of a higher version",
+        ),
+        _ => Fault::database("the status ledger could not be opened"),
     }
 }
 

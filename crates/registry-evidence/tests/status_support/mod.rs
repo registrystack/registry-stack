@@ -116,6 +116,10 @@ pub async fn ledger_with(
         .migrate(&reserved, &reserved)
         .await
         .expect("ledger migrates");
+    ledger
+        .register_pseudonym_key(&reserved)
+        .await
+        .expect("the key version registers");
     TestLedger {
         ledger,
         issuance,
@@ -173,6 +177,10 @@ pub async fn split_login_ledger() -> (TestLedger, String) {
         .migrate(&migration, &reserved)
         .await
         .expect("ledger migrates");
+    ledger
+        .register_pseudonym_key(&reserved)
+        .await
+        .expect("the key version registers");
     (
         TestLedger {
             ledger,
@@ -220,6 +228,17 @@ pub fn ledger_on(schema: &str, pseudonym_keys: PseudonymKeyRing) -> StatusLedger
         clock_skew: DEFAULT_CLOCK_SKEW,
     })
     .expect("test ledger configuration is valid")
+}
+
+/// A process of `ledger`'s deployment started after a rotation: the promoted
+/// key is current and registered, and the first key is retained.
+pub async fn promoted_ledger(ledger: &TestLedger) -> StatusLedger {
+    let promoted = ledger_on(&ledger.schema, promoted_pseudonym_keys());
+    promoted
+        .register_pseudonym_key(&ledger.reserved)
+        .await
+        .expect("the promoted key registers");
+    promoted
 }
 
 /// A ledger with production list sizes and one key per ring.
@@ -270,6 +289,32 @@ pub fn promoted_pseudonym_keys() -> PseudonymKeyRing {
 
 pub fn holder_digest_keys() -> HolderDigestKeyRing {
     HolderDigestKeyRing::new(KeyRing::new(key(1, HOLDER_DIGEST_KEY_BYTE), Vec::new()).unwrap())
+}
+
+/// Key every entry of `subject` under the first pseudonym key again, as a
+/// release that did not move entries at an observation left them after a
+/// rotation.
+pub async fn leave_entries_under_the_first_key(schema: &str, subject: &StatusSubject) {
+    let digest = |keys: PseudonymKeyRing| {
+        let pseudonym = keys.pseudonym(subject).expect("subject has a pseudonym");
+        pseudonym.as_bytes().to_vec()
+    };
+    let moved = inspector()
+        .await
+        .execute(
+            &format!(
+                "UPDATE {schema}.allocations \
+                 SET selector_pseudonym = $1, pseudonym_key_version = 1 \
+                 WHERE selector_pseudonym = $2"
+            ),
+            &[
+                &digest(pseudonym_keys()),
+                &digest(promoted_pseudonym_keys()),
+            ],
+        )
+        .await
+        .expect("the entries take the first key");
+    assert!(moved > 0, "the subject has entries under the promoted key");
 }
 
 /// The ledger's second advisory lock key for `subject`'s pseudonym under the

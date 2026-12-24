@@ -19,7 +19,7 @@
 //! nothing from it is logged, audited or stored but pseudonyms, statuses,
 //! revisions and its digest.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
@@ -36,11 +36,11 @@ use crate::audit::{
 };
 use crate::config::AssuranceProfile;
 use crate::status::{
-    newer_than, CaseReference, EntryStatus, KeyedEntry, MappingRegistration, MappingVersion,
-    Observation, ObservationOutcome, ObservedRevision, OperatorAction, OperatorActor,
-    OperatorChange, OperatorReport, Provenance, ReasonCategory, ReservedPool, SourceRevision,
-    SourceTime, StatusError, StatusLedger, StatusPseudonym, StatusTarget, TransitionOutcome,
-    TransitionRequest,
+    newer_than, CaseReference, EntryStatus, KeyVersion, KeyedEntry, MappingRegistration,
+    MappingVersion, Observation, ObservationOutcome, ObservedRevision, OperatorAction,
+    OperatorActor, OperatorChange, OperatorReport, Provenance, ReasonCategory, ReservedPool,
+    SourceRevision, SourceTime, StatusError, StatusLedger, StatusPseudonym, StatusTarget,
+    TransitionOutcome, TransitionRequest,
 };
 use crate::status_source_changes::{transition_audit_record, RequirementMapping};
 
@@ -368,7 +368,8 @@ pub enum RunOutcome {
     /// The run changed what the extract called for.
     Applied,
     /// The run would have suspended more than the mapping's share of live
-    /// entries; it changed nothing.
+    /// entries, or valid entries as absent under a pseudonym key its ring
+    /// lacks; it changed nothing.
     GuardStopped,
     /// The extract or the run's inputs were refused; nothing changed.
     Refused,
@@ -378,7 +379,7 @@ pub enum RunOutcome {
 }
 
 /// The guard's view of a run.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GuardReport {
     /// The requirement's live entries when the run read the ledger.
@@ -389,6 +390,12 @@ pub struct GuardReport {
     /// The count an operator accepted for this run with `--accept-guard`.
     #[serde(rename = "acceptedBound", skip_serializing_if = "Option::is_none")]
     pub accepted: Option<u64>,
+    /// The pseudonym key versions the ring lacks, that valid entries the run
+    /// would suspend as absent are under. The run cannot tell whether the
+    /// source still has their subjects, so any version here stops it until an
+    /// operator accepts the count.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub missing_pseudonym_key_versions: BTreeSet<u32>,
 }
 
 /// The report of one run. It holds no value from the extract: entries are
@@ -512,6 +519,7 @@ impl ReconcileReport {
                 would_suspend: self.guard.would_suspend,
                 maximum_change_percent: self.guard.maximum_change_percent,
                 accepted_bound: self.guard.accepted,
+                missing_pseudonym_key_versions: self.guard.missing_pseudonym_key_versions.clone(),
             },
             counts: StatusRunCounts {
                 records_read: self.records_read,
@@ -727,15 +735,24 @@ async fn run(
         });
     report.issued_after_extract = issued_after.len() as u64;
     would_suspend += absent.iter().filter(|index| valid(index)).count() as u64;
+    let missing_keys: BTreeSet<u32> = absent
+        .iter()
+        .filter(|index| valid(index))
+        .map(|index| entries[*index].pseudonym.key_version())
+        .filter(|version| keys.ring().keys().all(|key| key.version() != *version))
+        .map(KeyVersion::get)
+        .collect();
+    let lacks_a_key = !missing_keys.is_empty();
     let live = entries.len() as u64;
     report.guard.live_entries = live;
     report.guard.would_suspend = would_suspend;
     report.guard.accepted = request.accept_guard;
+    report.guard.missing_pseudonym_key_versions = missing_keys;
     let allowed = u64::from(report.guard.maximum_change_percent) * live;
     let accepted = request
         .accept_guard
         .is_some_and(|bound| would_suspend <= bound);
-    if would_suspend * 100 > allowed && !accepted {
+    if (would_suspend * 100 > allowed || lacks_a_key) && !accepted {
         report.outcome = RunOutcome::GuardStopped;
         report.rerun_with = Some(format!("--accept-guard {would_suspend}"));
         return Ok(());

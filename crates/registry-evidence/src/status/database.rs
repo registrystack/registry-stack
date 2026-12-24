@@ -9,6 +9,7 @@
 //! plaintext transport dials only the addresses its check accepted. No error
 //! names a URL, a host or a key.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -39,6 +40,7 @@ pub struct CredentialStatus {
     issuance: IssuancePool,
     reserved: ReservedPool,
     publisher: Arc<StatusListPublisher>,
+    unheld_pseudonym_keys: BTreeSet<i32>,
 }
 
 impl std::fmt::Debug for CredentialStatus {
@@ -53,9 +55,10 @@ impl std::fmt::Debug for CredentialStatus {
 }
 
 impl CredentialStatus {
-    /// Migrate the ledger and open its pools. `provider_id` is the bundle's
-    /// HTTPS provider origin: status lists are published under it and it is
-    /// the issuer of every list token.
+    /// Migrate the ledger, register the current pseudonym key version and open
+    /// the pools. A version lower than a registered one is refused.
+    /// `provider_id` is the bundle's HTTPS provider origin: status lists are
+    /// published under it and it is the issuer of every list token.
     pub async fn open(
         config: &CredentialStatusRuntimeConfig,
         provider_id: &str,
@@ -91,6 +94,8 @@ impl CredentialStatus {
         )?);
         ledger.migrate(&migration, &reserved).await?;
         drop(migration);
+        ledger.register_pseudonym_key(&reserved).await?;
+        let unheld_pseudonym_keys = ledger.unheld_pseudonym_key_versions(&reserved).await?;
         let issuance = IssuancePool::new(pool(
             database,
             secrets,
@@ -108,6 +113,7 @@ impl CredentialStatus {
             issuance,
             reserved,
             publisher,
+            unheld_pseudonym_keys,
         })
     }
 
@@ -129,6 +135,26 @@ impl CredentialStatus {
     #[must_use]
     pub fn publisher(&self) -> &Arc<StatusListPublisher> {
         &self.publisher
+    }
+
+    /// What to tell the operator when live credentials were issued under
+    /// pseudonym key versions this process's ring lacked when it opened the
+    /// ledger: no source change or reconciliation run can reach them.
+    #[must_use]
+    pub fn unheld_pseudonym_keys_warning(&self) -> Option<String> {
+        if self.unheld_pseudonym_keys.is_empty() {
+            return None;
+        }
+        let versions: Vec<String> = self
+            .unheld_pseudonym_keys
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        Some(format!(
+            "live credentials were issued under status pseudonym key versions this process does \
+             not hold: {}; keep those keys under credentialStatus.pseudonymKeys.retained",
+            versions.join(", ")
+        ))
     }
 
     /// The deadline one status-required issuance runs under, from taking

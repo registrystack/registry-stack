@@ -46,7 +46,8 @@ properties:
     description: >-
       `applied`: the run changed what the extract called for. `guard-stopped`:
       the run would have suspended more than the mapping's share of live
-      entries and changed nothing. `refused`: the extract was refused and
+      entries, or valid entries as absent under a pseudonym key it lacks, and
+      changed nothing. `refused`: the extract was refused and
       nothing changed. `failed`: the ledger or the audit failed part way, and
       the changes made before the failure stand; a rerun of the same extract
       completes them.
@@ -61,7 +62,10 @@ properties:
       entries the run would suspend, the mapping's maximumChangePercent, and the
       count an operator accepted for this one run with `--accept-guard`, when
       one was given. A run that would suspend more than its share stops unless
-      the accepted count covers it.
+      the accepted count covers it. `missingPseudonymKeyVersions` names the key
+      versions that the run's key ring lacks and that valid entries it would
+      suspend as absent are under. It is present only when there are any, and
+      then the run stops whatever the share, unless the accepted count covers it.
     type: object
     additionalProperties: false
     required: [liveEntries, wouldSuspend, maximumChangePercent]
@@ -70,6 +74,11 @@ properties:
       wouldSuspend: {$ref: '#/$defs/count'}
       maximumChangePercent: {type: integer, minimum: 1, maximum: 100}
       acceptedBound: {type: integer, minimum: 1, maximum: 18446744073709551615}
+      missingPseudonymKeyVersions:
+        type: array
+        minItems: 1
+        uniqueItems: true
+        items: {type: integer, minimum: 1, maximum: 2147483647}
   counts:
     type: object
     additionalProperties: false

@@ -154,6 +154,7 @@ If the destination is `stdout`, the command writes its audit records to stderr.
 - `registry.evidence.audit.status-reconciliation-run/v1` records the requirement, outcome, guard and counts.
   Use `extractDigest` when present to match the [reconciliation report](../evidence-credential-status/#reconcile-with-the-source).
   A `guard-stopped` or `refused` run changed nothing.
+  `guard.missingPseudonymKeyVersions` names the pseudonym keys that the run needed and did not have.
   For `failed`, check the individual changes that preceded the failure.
   Those changes stand.
 

@@ -2,6 +2,45 @@
 
 ## Unreleased
 
+- After a rotation of the status pseudonym key, a suspended credential issued
+  under the earlier key appears in the pending reinstatements list again when
+  its source reports valid. The next source change or reconciliation run that
+  reports on a person moves that person's live entries to the current key,
+  also for entries an earlier release left behind.
+- The status ledger registers the highest `credentialStatus.pseudonymKeys`
+  version that was used with it. A process whose `current` key has a lower
+  version does not start. If it is already running, it issues no credential
+  with status, answers 503 to source changes, and a reconciliation run that
+  starts after the rotation fails without a change. Stop every process before
+  a rotation, and do not go back to the earlier runtime file after one.
+- A reconciliation run stops with `guard-stopped` (exit 4) and changes nothing,
+  whatever the percentage, when it would suspend a valid credential as absent
+  and its key ring lacks the pseudonym key that credential is under. The report
+  and the audit record name the versions in `guard.missingPseudonymKeyVersions`.
+  Restore the key under `retained`, or accept the count with `--accept-guard`.
+  Startup and every `evidence credential-status` command warn about such a key.
+- `GET /v1/operator/credential-status/pending` reads one page from the ledger
+  for each request instead of the whole list.
+- The first start, `evidence credential-status` command or
+  `--require-runtime-dependencies` check of this release adds an index and a table to
+  the `evidence_status` schema. Stop every process of the earlier release
+  first, because v0.62.0 or earlier does not start with that schema. To go back to
+  the release you came from without losing a status change, stop every Evidence
+  process, run the statements below in the status database with the migration
+  login, and start that release with the same key rings, including every
+  `retained` key:
+
+  ```sql
+  BEGIN;
+  DROP INDEX evidence_status.allocations_suspended;
+  DROP TABLE evidence_status.pseudonym_key_versions;
+  DELETE FROM evidence_status.schema_migrations WHERE version = 4;
+  COMMIT;
+  ```
+
+  Do not restore an older status database instead: it can show a revoked
+  credential as valid.
+
 ## 0.61.0
 
 - BREAKING: `audit.retentionDays` (1 to 36500) is now required whenever

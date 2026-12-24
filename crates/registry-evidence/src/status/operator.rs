@@ -470,6 +470,17 @@ impl CredentialStatus {
     ) -> Result<PendingReport, OperatorError> {
         self.ledger().pending_report(self.reserved(), target).await
     }
+
+    /// [`StatusLedger::pending_page`] on this deployment's ledger.
+    pub(crate) async fn pending_page(
+        &self,
+        after: Option<&StatusEntry>,
+        limit: u32,
+    ) -> Result<PendingReport, StatusError> {
+        self.ledger()
+            .pending_page(self.reserved(), after, limit)
+            .await
+    }
 }
 
 impl StatusLedger {
@@ -619,7 +630,7 @@ impl StatusLedger {
             None => None,
         };
         let pending = self
-            .pending_reinstatements(pool)
+            .pending_reinstatements(pool, None, None)
             .await?
             .into_iter()
             .filter(|pending| {
@@ -627,6 +638,23 @@ impl StatusLedger {
                     .as_ref()
                     .is_none_or(|entries| entries.contains(&pending.entry))
             })
+            .map(pending_item)
+            .collect();
+        Ok(PendingReport { pending })
+    }
+
+    /// At most `limit` pending reinstatements after the entry `after`, or
+    /// from the first, by list and index.
+    pub async fn pending_page(
+        &self,
+        pool: &ReservedPool,
+        after: Option<&StatusEntry>,
+        limit: u32,
+    ) -> Result<PendingReport, StatusError> {
+        let pending = self
+            .pending_reinstatements(pool, after, Some(limit))
+            .await?
+            .into_iter()
             .map(pending_item)
             .collect();
         Ok(PendingReport { pending })

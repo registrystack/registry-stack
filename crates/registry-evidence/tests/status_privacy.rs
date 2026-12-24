@@ -265,6 +265,7 @@ async fn no_canary_reaches_any_ledger_table() {
         "lists",
         "mapping_versions",
         "observations",
+        "pseudonym_key_versions",
         "schema_migrations",
         "staleness_clock",
         "transitions",
