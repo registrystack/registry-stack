@@ -13,7 +13,7 @@ use registry_coordinator::{
     contracts::contract,
     external_http::{ExternalHttpConfig, ExternalHttpConnection},
     protocol::{AdapterSet, CallOutcome, CallRequest, Operation},
-    runtime::{RuntimeConfig, API_VERSION, KIND},
+    runtime::{ConnectionConfig, RuntimeConfig, API_VERSION, KIND},
 };
 use registry_platform_httputil::client::{BearerToken, StaticToken, TokenError, TokenProvider};
 use serde_json::{json, Value};
@@ -757,6 +757,54 @@ fn the_declared_repeat_is_bounded_and_stays_outside_the_identity() {
     ] {
         assert!(load(&with(Some(refused))).is_err(), "{name}");
     }
+}
+
+/// Above all a payment, where a second effect is money.
+#[test]
+fn only_a_connection_to_an_outside_service_accepts_the_declared_repeat() {
+    let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../products/coordinator/examples");
+    let mut accepts = std::collections::BTreeMap::new();
+    for example in std::fs::read_dir(examples).unwrap() {
+        let runtime = example.unwrap().path().join("runtime.yaml");
+        let Ok(bytes) = std::fs::read(&runtime) else {
+            continue;
+        };
+        let mut document: Value = registry_platform_yaml::Reader::new("runtime.yaml")
+            .scan(&bytes)
+            .unwrap()
+            .unwrap()
+            .to_json_value();
+        for connection in document["connections"]
+            .as_object_mut()
+            .unwrap()
+            .values_mut()
+        {
+            let read = |connection: &Value| {
+                serde_json::from_value::<ConnectionConfig>(connection.clone()).is_ok()
+            };
+            assert!(read(connection), "{}: {connection}", runtime.display());
+            connection["repeatedCommand"] = repeated(24);
+            let kind = connection["type"].as_str().unwrap().to_owned();
+            accepts.insert(kind, read(connection));
+        }
+    }
+    let expected = [
+        ("breg", false),
+        ("casework-review-producer", false),
+        ("evaluation", false),
+        ("evidence", false),
+        ("external-http", true),
+        ("messaging", false),
+        ("payments", false),
+        ("scheduling", false),
+        ("service-function", true),
+    ];
+    let accepts: Vec<_> = accepts
+        .iter()
+        .map(|(kind, accepted)| (kind.as_str(), *accepted))
+        .collect();
+    assert_eq!(accepts, expected);
 }
 
 #[test]
