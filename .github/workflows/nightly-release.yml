@@ -91,7 +91,8 @@ jobs:
     name: Build canonical Linux ${{ matrix.group }} nightly shard
     needs: [select, protected-ci]
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    # Not below build-canonical-binaries in release-candidate.yml: a cold cache compiles as much.
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
@@ -136,7 +137,8 @@ jobs:
     name: Build macOS arm64 ${{ matrix.group }} nightly shard
     needs: [select, protected-ci]
     runs-on: macos-26
-    timeout-minutes: 90
+    # Not below build-macos-platforms in release-candidate.yml: a cold cache compiles as much.
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
@@ -186,7 +188,8 @@ jobs:
     name: Build and smoke native Linux arm64 nightly binaries
     needs: [select, protected-ci]
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 90
+    # Not below build-platforms in release-candidate.yml: a cold cache compiles as much.
+    timeout-minutes: 150
     steps:
       - name: Checkout selected source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

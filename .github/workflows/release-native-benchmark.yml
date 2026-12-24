@@ -69,7 +69,8 @@ jobs:
     name: Build review-only macOS ${{ matrix.group }} shard
     needs: validate
     runs-on: macos-26
-    timeout-minutes: 35
+    # Not below build-macos-platforms in release-candidate.yml, which builds the same shards.
+    timeout-minutes: 150
     permissions:
       contents: read
     strategy:

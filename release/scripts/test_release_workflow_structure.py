@@ -692,6 +692,23 @@ class CandidateWorkflowStructureTest(unittest.TestCase):
         )
         self.assertGreater(rebuild["jobs"]["rebuild"]["timeout-minutes"], shard)
 
+    def test_nightly_and_benchmark_builds_have_the_time_of_the_candidate(self) -> None:
+        # They compile the same binaries, and a cut-off nightly saves no cache,
+        # so the next one starts cold again.
+        _, candidate = workflow("release-candidate.yml")
+        for filename, job, counterpart in (
+            ("nightly-release.yml", "linux", "build-canonical-binaries"),
+            ("nightly-release.yml", "macos", "build-macos-platforms"),
+            ("nightly-release.yml", "arm64", "build-platforms"),
+            ("release-native-benchmark.yml", "build", "build-macos-platforms"),
+        ):
+            with self.subTest(workflow=filename, job=job):
+                _, document = workflow(filename)
+                self.assertGreaterEqual(
+                    document["jobs"][job]["timeout-minutes"],
+                    candidate["jobs"][counterpart]["timeout-minutes"],
+                )
+
     def test_docs_archive_build_has_time_for_a_slow_runner(self) -> None:
         # A stopped archive build loses the whole candidate.
         _, candidate = workflow("release-candidate.yml")
