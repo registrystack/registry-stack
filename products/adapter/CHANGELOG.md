@@ -8,8 +8,9 @@
   provider accepted it and the acceptance cannot be saved, or when a repeated
   request has found the recorded send and then cannot read or save its result.
   Coordinator holds the call as uncertain. A repeated request that cannot look
-  up the attempt at all answers `adapter.payment.unavailable`. A repeated
-  request never sends the payment again.
+  up the attempt at all answers `adapter.payment.unavailable`. While the
+  attempt is recorded as sent, a repeated request sends nothing and gets the
+  same answer.
 - When two requests for one disbursement instruction arrive at the same moment,
   the second one continues with the saved attempt. Before, it could answer
   `adapter.payment.conflict` although the first one had sent the payment. While
