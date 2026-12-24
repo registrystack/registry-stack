@@ -1584,7 +1584,11 @@ impl<S: DispatchStore> Dispatcher<S> {
     /// pending under [`UncertainOutcome::RetryThenHold`] and an earlier
     /// attempt of its generation may have reached its receiver, since an
     /// operator requeue would resend it without deduplication, and
-    /// `expired` otherwise. Read under the row lock the expiry holds.
+    /// `expired` otherwise. A generation without an attempt always expires,
+    /// because the table holds `unknown` only after one. That says nothing
+    /// about an earlier generation: a consumer that knows of an attempt there
+    /// keeps that fact in its own columns. Read under the row lock the expiry
+    /// holds.
     async fn expiry_disposition(
         &self,
         transaction: &Transaction<'_>,
@@ -1593,6 +1597,7 @@ impl<S: DispatchStore> Dispatcher<S> {
         on_uncertain: UncertainOutcome,
     ) -> Result<Disposition, DispatchError> {
         let held = from == JobState::Pending
+            && selected.attempt > 0
             && on_uncertain == UncertainOutcome::RetryThenHold
             && self
                 .inner

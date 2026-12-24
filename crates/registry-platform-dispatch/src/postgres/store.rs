@@ -540,9 +540,10 @@ pub trait DispatchStore: Send + Sync + 'static {
     /// answered [`crate::SendOutcome::MaybeSent`] or cut off by a lapsed
     /// lease, that the job's policy then retried. The core refuses to cancel
     /// a pending job this answers `true` for, holds such a job `unknown` at
-    /// its expiry when its policy is [`UncertainOutcome::RetryThenHold`], and
-    /// hands the answer to [`DispatchStore::quarantine`]; each of these asks
-    /// about the job's latest attempt. A finish under
+    /// its expiry when its policy is [`UncertainOutcome::RetryThenHold`] and
+    /// its generation has at least one attempt, and hands the answer to
+    /// [`DispatchStore::quarantine`]; each of these asks about the job's
+    /// latest attempt. A finish under
     /// [`UncertainOutcome::RetryThenHold`] whose transient or permanent
     /// answer would dead-letter or expire the job asks about the attempts
     /// before the finishing one, and holds the job `unknown` when this

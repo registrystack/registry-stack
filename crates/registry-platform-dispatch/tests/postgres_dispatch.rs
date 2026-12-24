@@ -81,6 +81,8 @@ struct Harness {
 struct TestControls {
     connections: AtomicUsize,
     refuse_identity: AtomicBool,
+    /// The consumer remembers that an earlier generation may have been sent.
+    earlier_generation_sent: AtomicBool,
     refused_connections: Mutex<BTreeSet<usize>>,
     interleave: Mutex<BTreeMap<usize, String>>,
     /// Before connection N opens, another session runs the statement in an
@@ -552,6 +554,16 @@ impl DispatchStore for TestStore {
             }
             _ => Columns::new(),
         })
+    }
+
+    async fn may_have_reached_receiver(
+        &self,
+        _transaction: &Transaction<'_>,
+        _key: &JobKey,
+        _generation: i64,
+        attempt: i16,
+    ) -> Result<bool, DispatchError> {
+        Ok(attempt > 0 || self.controls.earlier_generation_sent.load(Ordering::SeqCst))
     }
 
     fn quarantines(&self) -> bool {
@@ -3407,6 +3419,54 @@ async fn a_retry_after_a_maybe_sent_attempt_past_its_policy_expiry_is_held_unkno
         ]
     );
     assert_eq!(expiry_events(&harness), 0);
+}
+
+/// A requeue starts a generation without an attempt, and `unknown` needs one.
+/// A consumer that still answers for the earlier generation gets the job
+/// expired, both by the sweep and at the claim, and the jobs behind it run.
+#[tokio::test]
+async fn a_requeued_job_past_its_expiry_expires_before_its_first_attempt() {
+    let harness = harness().await;
+    for dispatcher in [dispatcher(&harness), unguarded_dispatcher(&harness)] {
+        harness
+            .controls
+            .earlier_generation_sent
+            .store(false, Ordering::SeqCst);
+        let key = enqueue_message(
+            &harness,
+            &Message {
+                on_uncertain: "retry_then_hold",
+                maximum_attempts: 1,
+                ..Message::default()
+            },
+        )
+        .await;
+        let transport = ScriptedTransport::new(|_| SendOutcome::MaybeSent);
+        assert_eq!(
+            dispatcher.dispatch_once(&transport).await,
+            Ok(DispatchOutcome::Unknown)
+        );
+        assert_eq!(dispatcher.replay(&key, 1).await, Ok(2));
+        lapse_expiry(&harness, &key).await;
+        harness
+            .controls
+            .earlier_generation_sent
+            .store(true, Ordering::SeqCst);
+        let behind = enqueue_message(&harness, &Message::default()).await;
+
+        let transport = ScriptedTransport::new(|_| accepted());
+        while dispatcher
+            .dispatch_once(&transport)
+            .await
+            .expect("no job stops the worker")
+            != DispatchOutcome::Idle
+        {}
+
+        let row = state_row(&harness, &key).await;
+        assert_eq!((row.state.as_str(), row.attempt), ("expired", 0));
+        assert_eq!(state_row(&harness, &behind).await.state, "delivered");
+        assert_eq!(transport.sends().len(), 1);
+    }
 }
 
 /// Only a `retry_then_hold` job an earlier attempt of which may have
