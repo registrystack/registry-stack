@@ -1021,3 +1021,32 @@ fn a_refused_explicit_setting_stays_excluded_when_diagnostics_are_truncated() {
     assert_eq!(explicit.len(), 1, "{explicit:?}");
     assert_eq!(explicit[0]["code"], "platform.posture.jwt-access-token");
 }
+
+/// Whoever reviews the file sees the promise, and no reviewer has to accept a
+/// warning for it.
+#[test]
+fn check_lists_the_declared_repeat_of_a_service() {
+    let mut r = Runtime::new(json!("from-access-profiles"));
+    r.document["connections"]["forms"] = json!({
+        "type":"external-http", "baseUrl":"https://forms.example.test/", "paths":["status"],
+        "commandPath":"requests", "responseSchema":{"type":"object"},
+        "repeatedCommand":{
+            "acknowledgement":"service-acts-once-per-key-also-while-running",
+            "keyRecognizedHours":24
+        }
+    });
+    let output = cli_check(&r, "production", "json");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let explicit = report["explicitProductionSettings"].as_array().unwrap();
+    assert_eq!(explicit.len(), 1, "{report}");
+    assert_eq!(explicit[0]["code"], "coordinator.posture.repeated-command");
+    assert_eq!(explicit[0]["pointer"], "/connections/forms/repeatedCommand");
+    let diagnostics = report["diagnostics"].as_array().unwrap();
+    assert!(
+        diagnostics.iter().all(|finding| !finding["path"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("repeatedCommand")),
+        "{report}"
+    );
+}

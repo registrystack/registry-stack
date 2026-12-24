@@ -502,6 +502,13 @@
               "type": "array",
               "uniqueItems": true
             },
+            "repeatedCommand": {
+              "$ref": "#/$defs/RepeatedCommand",
+              "description": "What the service does with a command that it gets again under the same\nkey. Omission means that nobody knows, and after a lost answer a person\ndecides. It changes no command, so it stays outside the binding digest.",
+              "x-registry-explicit-production": [
+                "coordinator.posture.repeated-command"
+              ]
+            },
             "responseSchema": {
               "description": "Local JSON Schema for the complete {status, body} response.",
               "x-registry-foreign": "json-schema-2020-12"
@@ -565,6 +572,13 @@
               "maximum": 1048576,
               "minimum": 1,
               "type": "integer"
+            },
+            "repeatedCommand": {
+              "$ref": "#/$defs/RepeatedCommand",
+              "description": "What the service does with a command that it gets again under the same\nkey. Omission means that nobody knows, and after a lost answer a person\ndecides. It changes no command, so it stays outside the binding digest.",
+              "x-registry-explicit-production": [
+                "coordinator.posture.repeated-command"
+              ]
             },
             "responseSchema": {
               "description": "Local JSON Schema for the complete {status, body} response.",
@@ -1277,6 +1291,36 @@
       "required": [
         "bind",
         "tlsTermination"
+      ],
+      "type": "object"
+    },
+    "RepeatAcknowledgement": {
+      "oneOf": [
+        {
+          "const": "service-acts-once-per-key-also-while-running",
+          "description": "The service does the work once for one key, also when the second\nrequest comes while the first one still runs.",
+          "type": "string"
+        }
+      ]
+    },
+    "RepeatedCommand": {
+      "additionalProperties": false,
+      "description": "What the operator declares about a service that gets the same command again.\nCoordinator then sends a command without a known result again by itself.\n\nCoordinator cannot check it. If it is wrong, an order, a letter or a payment\ncan happen twice, and nobody is told. Ask the provider first: Is the work done\nonly once for one `Idempotency-Key`, also while the first request is still\nrunning? Also after a restart of the service, and whichever copy of it\nanswers? For how many hours at least is the key recognised? Does the header\nreach the service through every gateway, and is nothing else sent out twice?\nNever declare it for a connection that moves money: use a `payments` one.",
+      "properties": {
+        "acknowledgement": {
+          "$ref": "#/$defs/RepeatAcknowledgement"
+        },
+        "keyRecognizedHours": {
+          "description": "How long the service recognises a key, counted from the first request.\nCoordinator uses nine tenths of it.",
+          "format": "uint32",
+          "maximum": 8760,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "acknowledgement",
+        "keyRecognizedHours"
       ],
       "type": "object"
     },
