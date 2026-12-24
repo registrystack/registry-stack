@@ -2205,7 +2205,7 @@ async fn guard_failure_response(
             Some(authority.common.principal().to_owned()),
             authority.common.access_profile(),
             authority.common.purpose().map(str::to_owned),
-            boundaries.to_vec(),
+            observed.read_boundaries,
         )
         .map(|read_claims| {
             read_claims

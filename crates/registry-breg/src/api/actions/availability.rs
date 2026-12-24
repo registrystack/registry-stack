@@ -2005,7 +2005,7 @@ pub(in crate::api) struct ObservedTarget {
     pub(in crate::api) revision: u64,
     pub(in crate::api) current: Map<String, Value>,
     /// The row boundaries of the profile's Record grant that admitted the read.
-    read_boundaries: Vec<crate::postgres::RowBoundaryContext>,
+    pub(in crate::api) read_boundaries: Vec<crate::postgres::RowBoundaryContext>,
 }
 
 /// Re-read one target under the selected profile only, never the GET route's
