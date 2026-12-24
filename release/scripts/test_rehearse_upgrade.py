@@ -1710,11 +1710,28 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
             self.assertEqual(carried_model["recordTypes"]["contact"]["fields"],
                              model["recordTypes"]["contact"]["fields"])
 
+            # Between identical releases the successor already carries the added field.
+            self.assertFalse(MODULE.prepare_breg_successor(carried, "bregctl 0.61.0", "bregctl 0.61.0-dev"))
+            carried_model = MODULE.load_yaml(carried / "registry.yaml")
             blocked = root / "blocked"
             MODULE.prepare_breg_blocked_action_project(carried, blocked)
             blocked_model = MODULE.load_yaml(blocked / "registry.yaml")
-            blocked_fields = [f["id"] for f in blocked_model["recordTypes"]["contact"]["fields"]]
-            self.assertIn("notes", blocked_fields)
+            added = [field for field in blocked_model["recordTypes"]["contact"]["fields"]
+                     if field not in carried_model["recordTypes"]["contact"]["fields"]]
+            self.assertEqual([field["id"] for field in added], ["remarks"])
+
+    def test_predecessor_policy_roles_follow_the_predecessor_release(self) -> None:
+        for from_version, role_scoped in (("0.60.0", False), ("0.61.0", True)):
+            with self.subTest(from_version=from_version), self.mocked_breg_rehearsal(
+                    workspace_version="0.61.0", candidate_version="0.61.0-dev",
+                    from_version=from_version) as run:
+                work = run["work"] / "breg"
+                provisions = [call.args[3:] for call in run["cli"].call_args_list
+                              if call.args[0].label == "from" and call.args[2] == "provision"]
+                self.assertEqual(len(provisions), 2, run["stderr"])
+                schema_test, live = provisions
+                self.assertEqual(str(work / "predecessor-project") in schema_test, role_scoped)
+                self.assertEqual(live[-2:] == ("--package", str(work / "baseline" / "package")), role_scoped)
 
     def test_v061_role_scoped_rehearsal_provisions_before_apply_and_covers_all_proposal_modes(self) -> None:
         contact_table = "breg_e_contact_67133dce65a54144"

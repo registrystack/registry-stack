@@ -1546,14 +1546,9 @@ def prepare_breg_blocked_action_project(source_project: Path, target_project: Pa
     shutil.copytree(source_project, target_project)
     manifest = target_project / "registry.yaml"
     model = load_yaml(manifest)
-    fields = model["recordTypes"]["contact"]["fields"]
-    if not any(field["id"] == "notes" for field in fields):
-        fields.append({
-            "id": "notes",
-            "type": "string",
-            "maximumLength": 120,
-            "classification": "internal",
-        })
+    # Not the field prepare_breg_successor adds: a package without a change has nothing to apply.
+    model["recordTypes"]["contact"]["fields"].append(
+        {"id": "remarks", "type": "string", "maximumLength": 120, "classification": "internal"})
     dump_yaml(manifest, model)
 
 
@@ -2036,7 +2031,9 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
     editor = model["accessProfiles"]["directory-editor"]
     editor["permissions"]["records"][0]["readableFields"].extend(["code", "number"])
     prepare_breg_proposal_action(model)
+    previous_tool = report["fromVersions"]["bregctl"]
     candidate_tool = report["toVersions"]["bregctl"]
+    predecessor_role_scoped = breg_requires_role_scoped_policies(previous_tool)
     requires_role_scoped = breg_requires_role_scoped_policies(candidate_tool)
     if requires_role_scoped:
         prepare_breg_auto_proposal_action(model)
@@ -2085,7 +2082,7 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
     ) -> tuple[Path, str]:
         runtime = runtime_config(name, f"breg_{name}", empty_package)
         project_args: list[str] = []
-        if side is new and requires_role_scoped:
+        if requires_role_scoped if side is new else predecessor_role_scoped:
             project_args = [str(project)]
             if baseline is not None:
                 project_args += ["--baseline-package", str(baseline)]
@@ -2126,8 +2123,9 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
 
     baseline, old_digest = build(old, "baseline", predecessor_project)
     provision = runtime_config("provision", "breg_rehearsal", empty_package)
+    baseline_roles = ["--package", str(baseline)] if predecessor_role_scoped else []
     old.run("bregctl", "provision", "--runtime-config", str(provision),
-            "--admin-url-file", str(admin_url))
+            "--admin-url-file", str(admin_url), *baseline_roles)
     old_runtime = ["--runtime-config",
                    str(runtime_config("runtime-from", "breg_rehearsal", baseline, old_digest))]
     old.run("bregctl", "apply", *old_runtime, "--package", str(baseline),
@@ -2160,7 +2158,6 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
     rows_before = postgres.row_counts("breg_rehearsal")
     audit_before = audit_record_count(work, "breg_rehearsal-audit.jsonl")
 
-    previous_tool = report["fromVersions"]["bregctl"]
     crosses_role_scoped = breg_crosses_to_role_scoped(previous_tool, candidate_tool)
     successor_project = work / "successor-project"
     shutil.copytree(predecessor_project, successor_project)
