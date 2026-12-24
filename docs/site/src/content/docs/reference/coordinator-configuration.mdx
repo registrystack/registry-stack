@@ -297,7 +297,7 @@ The time between the end of a wait and the end of the case is also the time in w
 If Casework stays unavailable until the case ends, an answer given in time is lost.
 Ask the operator how long an outage can last, add the time for the steps that follow, and give the case at least that much more.
 
-The checker also warns about these limits:
+The checker also warns about these limits. `author --plan` and `--draft` show the same warnings, with the steps and the field in `choices.json`:
 
 - `coordinator.wait.longer-than-case`: the waits on one route can together take longer than the whole case. The case then ends before the last wait does. A question that stays open until the case ends (`keep-waiting`) isn't added to the others. This check does not know the service deadline: it can warn about waits that the deadline ends earlier, and it does not count the waits on the route after the deadline.
 - `coordinator.case.long`: the whole case can stay open for more than 90 days, in seconds or calendar units. Open cases do not survive an upgrade that changes the Coordinator database ([#2498](https://github.com/registrystack/registry-stack/issues/2498)). Agree with the operator how they are finished before such an upgrade.
@@ -1048,8 +1048,8 @@ A decision that can return the record also names `correction-overdue`, which nee
 | Member of `related` | Content |
 |---|---|
 | `message` | One identifier or value, such as `work-2`, `end-1`, `pending-at-limit`, `waitSeconds` or `permits.decision` |
-| `file` | `choices.json` |
-| `path` | Empty |
+| `file` | `choices.json`, or a file of the saved version |
+| `path` | Usually empty. `coordinator.wait.longer-than-case` gives a JSON pointer to each wait in `choices`, and `procedure.version.installation-changed` gives the first place that differs, in the `file` of the version that it names |
 
 The output for the terminal writes the identifier in the text instead, because you need it to edit `choices.json`.
 

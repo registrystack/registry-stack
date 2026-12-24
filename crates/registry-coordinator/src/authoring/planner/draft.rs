@@ -2300,10 +2300,13 @@ pub(super) fn render(
                 .collect(),
         );
         for warning in diagnostics.diagnostics_mut() {
-            if warning.code == cautions::LONG_CASE {
-                if let Some(caution) = cautions::long_case(&choices) {
-                    *warning = caution;
-                }
+            let caution = match warning.code.as_str() {
+                cautions::LONG_CASE => cautions::long_case(&choices),
+                cautions::LONG_ROUTE => cautions::long_route(&choices, offers),
+                _ => None,
+            };
+            if let Some(caution) = caution {
+                *warning = caution;
             }
             if warning.code == "coordinator.project.duplicate-step-label" {
                 warning.suggested_action = "Give the endings distinct names or review the labels in the installed service.".into();
@@ -2395,6 +2398,7 @@ pub(super) fn render(
     )
     .into_iter()
     .chain(cautions::long_case(&choices))
+    .chain(cautions::long_route(&choices, offers))
     .chain(preview.readings.iter().cloned())
     {
         diagnostics.push(caution);

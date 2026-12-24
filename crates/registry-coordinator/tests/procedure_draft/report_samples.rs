@@ -66,6 +66,12 @@ pub(super) fn check_texts(name: &str, root: &Path, report: &Value) {
                 assert_eq!(identifier(text, root), None, "{name}: {entry}");
                 let raw = RESERVED.iter().find(|result| text.contains(**result));
                 assert!(raw.is_none() || published || exact, "{name}: {entry}");
+                // An owner reads days or hours, and never a long count of seconds.
+                let counted = text.match_indices(" seconds").any(|(end, _)| {
+                    let digits = text[..end].bytes().rev();
+                    digits.take_while(u8::is_ascii_digit).count() > 2
+                });
+                assert!(!counted || published || exact, "{name}: {entry}");
                 assert!(
                     published || simulator || !text.contains("BReg"),
                     "{name}: {entry}"

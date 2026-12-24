@@ -12,7 +12,7 @@ use super::{
 };
 use crate::{
     authoring::{activities::CLOSED_STATUSES, procedure::packs::Office},
-    definition::Meaning,
+    definition::{Meaning, TimeLimit},
 };
 use registry_platform_yaml::{Diagnostic, LocalId, Related, Source};
 use std::collections::{BTreeMap, BTreeSet};
@@ -557,6 +557,72 @@ fn warning(code: &str, path: &str, message: String, action: &str) -> Diagnostic 
     warning
 }
 
+/// The field that holds the time for the whole procedure.
+fn case_limit(limit: TimeLimit) -> &'static str {
+    if limit.is_calendar() {
+        "/limit"
+    } else {
+        "/limitSeconds"
+    }
+}
+
+pub(super) const LONG_ROUTE: &str = "coordinator.wait.longer-than-case";
+
+/// The checker says this about the waits of the finished workflow, and counts
+/// them in the same way. The owner sees the steps and can change either time.
+pub(super) fn long_route(choices: &Choices, offers: &Offers) -> Option<Diagnostic> {
+    let case = choices.time_limit()?;
+    let longest_wait = case.least_seconds().saturating_sub(1);
+    let mut routes = BTreeMap::<&str, (u64, Vec<usize>)>::new();
+    // Each step comes after the steps that lead to it.
+    for (index, placement) in choices.placements.iter().enumerate() {
+        let joined = choices.joins.iter().filter(|join| join.to == placement.id);
+        let before = joined.map(|join| &join.from).chain([&placement.from]);
+        let before = before.filter_map(|from| routes.get(from.as_str()));
+        let longest = before.max_by_key(|(seconds, _)| *seconds);
+        let (mut seconds, mut waits) = longest.cloned().unwrap_or_default();
+        let wait = placement.wait().map(TimeLimit::most_seconds);
+        if let Some(wait) = wait.filter(|wait| *wait < longest_wait) {
+            seconds += u64::from(wait);
+            waits.push(index);
+        }
+        routes.insert(&placement.id, (seconds, waits));
+    }
+    let (seconds, waits) = routes.into_values().max_by_key(|(seconds, _)| *seconds)?;
+    if seconds < u64::from(case.least_seconds()) {
+        return None;
+    }
+    let steps = || {
+        waits
+            .iter()
+            .map(|index| (index, &choices.placements[*index]))
+    };
+    let whole = match case {
+        TimeLimit::Seconds(seconds) => lines::at_least(seconds.into()),
+        TimeLimit::Calendar(_) => lines::elapsed(case),
+    };
+    let names = located::listed(steps().map(|(_, step)| named(&step.id, choices, offers)));
+    let mut found = warning(
+        LONG_ROUTE,
+        case_limit(case),
+        format!("The waits on one route can together take up to {}, and the whole procedure has {whole}: {names}. The case then ends before the last wait does.", lines::at_most(seconds)),
+        "Give the whole procedure more time, or shorten one of these waits.",
+    );
+    found.related = steps()
+        .map(|(index, step)| Related {
+            file: located::CHOICES.into(),
+            line: None,
+            column: None,
+            path: format!(
+                "/placements/{index}/{}",
+                step.limit.map_or("waitSeconds", |_| "limit")
+            ),
+            message: step.id.clone(),
+        })
+        .collect();
+    Some(found)
+}
+
 pub(super) const LONG_CASE: &str = "coordinator.case.long";
 
 /// The checker says this about the finished workflow. The owner chooses the
@@ -566,14 +632,9 @@ pub(super) fn long_case(choices: &Choices) -> Option<Diagnostic> {
     if limit.most_seconds() <= crate::follow_check::LONG_FOLLOW_SECONDS {
         return None;
     }
-    let path = if limit.is_calendar() {
-        "/limit"
-    } else {
-        "/limitSeconds"
-    };
     Some(warning(
         LONG_CASE,
-        path,
+        case_limit(limit),
         "This procedure can stay open for more than 90 days. An upgrade of Coordinator can end the cases that are still open.".into(),
         "Agree with IT how open cases are finished before an upgrade, or give the whole procedure 90 days or less.",
     ))
