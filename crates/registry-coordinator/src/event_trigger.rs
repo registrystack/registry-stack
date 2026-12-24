@@ -324,9 +324,30 @@ pub(crate) fn resolve_keys(config: &crate::runtime::RuntimeConfig) -> Result<Eve
     Ok(keys)
 }
 
+/// The name of the synthetic step that holds the mapping of a trigger.
+const MAPPING_STEP: &str = "event-input";
+
 /// Reuse the ordinary mapping validator with a single synthetic finish whose
 /// input is the event schema and whose outcome is the Workflow start schema.
-/// This is compile-time checking only, never a second execution graph.
+/// This is compile-time checking only, never a second execution graph: other
+/// members still name steps of the Workflow, so no check may follow its routes.
+fn mapping_view(workflow: &Workflow, trigger: &EventTrigger) -> Workflow {
+    let mut view = workflow.clone();
+    view.input = trigger.event.clone();
+    view.event_triggers.clear();
+    view.start = MAPPING_STEP.into();
+    view.steps = BTreeMap::from([(
+        MAPPING_STEP.into(),
+        Step::Finish {
+            finish: MAPPING_STEP.into(),
+            output: Some(trigger.input.clone()),
+            meaning: None,
+        },
+    )]);
+    view.outcomes = BTreeMap::from([(MAPPING_STEP.into(), workflow.input.clone())]);
+    view
+}
+
 pub(crate) fn workflow_findings(workflow: &Workflow) -> Vec<CoordinatorError> {
     let mut errors = Vec::new();
     if workflow.event_triggers.len() > 16 {
@@ -353,22 +374,9 @@ pub(crate) fn workflow_findings(workflow: &Workflow) -> Vec<CoordinatorError> {
             errors.push(error.at("workflow.yaml", format!("{base}.event")));
             continue;
         }
-        let mut mapping = workflow.clone();
-        mapping.input = trigger.event.clone();
-        mapping.event_triggers.clear();
-        mapping.start = "event-input".into();
-        mapping.steps = BTreeMap::from([(
-            "event-input".into(),
-            Step::Finish {
-                finish: "event-input".into(),
-                output: Some(trigger.input.clone()),
-                meaning: None,
-            },
-        )]);
-        mapping.outcomes = BTreeMap::from([("event-input".into(), workflow.input.clone())]);
         if let Err(error) = crate::definition::validate_mapping(
-            &mapping,
-            "event-input",
+            &mapping_view(workflow, trigger),
+            MAPPING_STEP,
             &trigger.input,
             &BTreeMap::new(),
         ) {
@@ -485,20 +493,11 @@ pub(crate) fn mapping_findings(workflow: &Workflow) -> Vec<CoordinatorError> {
         .event_triggers
         .iter()
         .flat_map(|(name, trigger)| {
-            let mut mapping = workflow.clone();
-            mapping.input = trigger.event.clone();
-            mapping.event_triggers.clear();
-            mapping.start = "event-input".into();
-            mapping.steps = BTreeMap::from([(
-                "event-input".into(),
-                Step::Finish {
-                    finish: "event-input".into(),
-                    output: Some(trigger.input.clone()),
-                    meaning: None,
-                },
-            )]);
-            mapping.outcomes = BTreeMap::from([("event-input".into(), workflow.input.clone())]);
-            crate::mapping_check::check(&mapping)
+            let view = mapping_view(workflow, trigger);
+            // An event comes before every step, so no step output is available.
+            let step = &view.steps[MAPPING_STEP];
+            crate::mapping_check::check_step(&view, MAPPING_STEP, step, &BTreeMap::new())
+                .err()
                 .into_iter()
                 .map(|error| mapping_location(error, &format!("workflow.eventTriggers.{name}")))
                 .chain(subject_findings(name, trigger, workflow))
@@ -511,7 +510,11 @@ fn mapping_location(mut error: CoordinatorError, base: &str) -> CoordinatorError
     if let Some(field) = error.field.as_deref() {
         error.field = Some(
             field
-                .replacen("steps.event-input.output", &format!("{base}.input"), 1)
+                .replacen(
+                    &format!("steps.{MAPPING_STEP}.output"),
+                    &format!("{base}.input"),
+                    1,
+                )
                 .into_boxed_str(),
         );
     }
