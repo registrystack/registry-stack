@@ -303,7 +303,10 @@ Follow the order for [upgrading a deployment](../advanced/upgrade-and-retire/#up
 - Take a backup of every product's database while the process is stopped.
 - Apply all changes, then start the new `registry-compact`.
 
-To go back, restore the backups and start the previous `registry-compact`.
+To go back before the first start of the new `registry-compact`, restore the backups and start the previous one.
+After that first start, commands and messages may have left that the backups do not know.
+Coordinator and Messaging resume their work as soon as `registry-compact` starts, so on restored databases they can send them a second time.
+Then keep `registry-compact` stopped, follow [Roll back](../advanced/upgrade-and-retire/#roll-back), and [recover Coordinator](../coordinator/#back-up-and-restore) before you start it again.
 Never start an older one against a database that a newer release has changed.
 
 ## Stop
