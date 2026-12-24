@@ -3041,6 +3041,11 @@ pub enum MutationError {
     RowLocalConstraintViolation(Box<RowLocalConstraintViolation>),
     #[error("a field rule was not satisfied")]
     FieldRuleFailed(Box<FieldRuleFailure>),
+    /// A field rule refused a Proposal submit that changes an existing Record.
+    /// HTTP names the rule only after the disclosure check a failed commit
+    /// guard takes.
+    #[error("a field rule was not satisfied")]
+    ProposalFieldRuleFailed(Box<ProposalFieldRuleFailure>),
     #[error("field-encryption key state is unavailable for this operation")]
     FieldEncryptionUnavailable,
     /// A durable ingestion run refused the chunk under its own invariants.
@@ -3163,6 +3168,7 @@ impl MutationError {
             | Self::FieldPatternViolation { .. }
             | Self::RowLocalConstraintViolation(_)
             | Self::FieldRuleFailed(_)
+            | Self::ProposalFieldRuleFailed(_)
             | Self::FieldEncryptionUnavailable
             | Self::IngestionRefusal(_)
             | Self::MigrationLockHeld
@@ -3252,6 +3258,22 @@ pub struct FieldRuleFailure {
     pub field_path: Option<String>,
     pub rule: Option<&'static str>,
     pub constraint: Option<FieldRuleConstraint>,
+}
+
+/// A field rule that a Proposal's candidate for an existing Record broke. The
+/// rule may test stored values the caller never sent, so it carries both
+/// answers and HTTP picks one. It carries no stored Record value.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ProposalFieldRuleFailure {
+    pub(crate) entity_id: String,
+    pub(crate) record_id: Uuid,
+    /// The Record revision the rule was tested against.
+    pub(crate) record_revision: i64,
+    /// Every field that a conditional field rule of the Record type governs or
+    /// tests.
+    pub(crate) rule_fields: BTreeSet<String>,
+    pub(crate) named: FieldRuleFailure,
+    pub(crate) unnamed: FieldRuleFailure,
 }
 
 /// Constraint locator carried inside a disclosed `422 field.rule-failed` problem.
@@ -5287,23 +5309,14 @@ pub(crate) fn action_profile_discloses_derived_rules(
     if action.handler.is_some() {
         return false;
     }
-    for effect in &action.effects {
-        let Some(entity) = registry.entities().get(&effect.target.entity_id) else {
-            return false;
-        };
-        let profile = entity.access_profiles.get(access_profile);
-        for field in entity.fields.values() {
-            for (_, expr) in field.field_rules() {
-                let readable = profile.is_some_and(|profile| {
-                    crate::predicate::profile_reads_field_rule(profile, &field.id, expr)
-                });
-                if !readable {
-                    return false;
-                }
-            }
-        }
-    }
-    true
+    action.effects.iter().all(|effect| {
+        registry
+            .entities()
+            .get(&effect.target.entity_id)
+            .is_some_and(|entity| {
+                crate::predicate::profile_reads_every_field_rule(entity, access_profile)
+            })
+    })
 }
 
 pub(crate) fn check_action_input_field_rules(

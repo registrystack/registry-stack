@@ -2250,7 +2250,8 @@ impl PostgresRecordMutationService {
                     | MutationError::WriteOutsideBoundary
                     | MutationError::FieldPatternViolation { .. }
                     | MutationError::RowLocalConstraintViolation(_)
-                    | MutationError::FieldRuleFailed(_) => (
+                    | MutationError::FieldRuleFailed(_)
+                    | MutationError::ProposalFieldRuleFailed(_) => (
                         IngestionAttemptOutcome::Refused,
                         Some(IngestionServiceError::PreconditionFailed),
                     ),

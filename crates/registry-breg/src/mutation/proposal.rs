@@ -2525,6 +2525,7 @@ impl MutationTransaction {
                                     action,
                                     &resolved,
                                     target.record_id,
+                                    target.expected_revision,
                                     &target.after,
                                     input.authority.common.access_profile(),
                                 )
@@ -7203,12 +7204,16 @@ async fn read_admitting_row(
     row
 }
 
+/// `record_revision` is the revision of the Record the candidate changes, and
+/// `None` for a Record the Proposal creates.
+#[allow(clippy::too_many_arguments)]
 async fn check_proposal_candidate_field_rules(
     tx: &Transaction<'_>,
     entity: &CompiledEntity,
     action: &CompiledAction,
     resolved: &proposal_prepare::ResolvedProposalTargets<'_>,
     record_id: Uuid,
+    record_revision: Option<i64>,
     after: &Map<String, Value>,
     access_profile: &str,
 ) -> Result<(), MutationError> {
@@ -7339,62 +7344,69 @@ async fn check_proposal_candidate_field_rules(
     let Some(first_failed) = failed.first() else {
         return Ok(());
     };
-    let (field, kind, rule_id, expr) = rules
+    let (field, kind, rule_id, _) = rules
         .iter()
         .find(|(_, _, id, _)| id == first_failed)
         .ok_or(MutationError::Unavailable)?;
 
-    let disclose_rule = entity
-        .access_profiles
-        .get(access_profile)
-        .is_some_and(|profile| {
-            crate::predicate::profile_reads_field_rule(profile, &field.id, expr)
+    let mapped_input_api_name = resolved
+        .effects
+        .iter()
+        .filter(|effect| {
+            effect.target.entity_id == entity.id
+                && resolved.effect_records.get(&effect.id) == Some(&record_id)
+        })
+        .flat_map(|effect| &effect.mutations)
+        .find_map(|mutation| match mutation {
+            crate::model::CompiledPlanMutation::Set {
+                field: target_field,
+                value: crate::model::CompiledPlanValue::FromInput { input: input_id },
+            } if target_field == &field.id => action
+                .inputs
+                .iter()
+                .find(|i| i.id == *input_id)
+                .map(|i| i.api_name.as_str()),
+            _ => None,
         });
-
-    let failure = if disclose_rule {
-        let api_name = entity.api_field_name(&field.id).unwrap_or(&field.id);
-        super::FieldRuleFailure {
-            field_path: Some(format!(
-                "/{}",
-                registry_platform_yaml::escape_pointer_segment(api_name)
-            )),
-            rule: Some(*kind),
-            constraint: Some(super::FieldRuleConstraint {
-                record_type: entity.id.clone(),
-                constraint_id: rule_id.clone(),
-                field: Some(field.id.clone()),
-                left: None,
-                right: None,
-            }),
-        }
-    } else {
-        let mapped_input_api_name = resolved
-            .effects
-            .iter()
-            .filter(|effect| {
-                effect.target.entity_id == entity.id
-                    && resolved.effect_records.get(&effect.id) == Some(&record_id)
-            })
-            .flat_map(|effect| &effect.mutations)
-            .find_map(|mutation| match mutation {
-                crate::model::CompiledPlanMutation::Set {
-                    field: target_field,
-                    value: crate::model::CompiledPlanValue::FromInput { input: input_id },
-                } if target_field == &field.id => action
-                    .inputs
-                    .iter()
-                    .find(|i| i.id == *input_id)
-                    .map(|i| i.api_name.as_str()),
-                _ => None,
-            });
-        super::FieldRuleFailure {
-            field_path: mapped_input_api_name
-                .map(|name| format!("/{}", registry_platform_yaml::escape_pointer_segment(name))),
-            rule: None,
-            constraint: None,
-        }
+    let unnamed = super::FieldRuleFailure {
+        field_path: mapped_input_api_name
+            .map(|name| format!("/{}", registry_platform_yaml::escape_pointer_segment(name))),
+        rule: None,
+        constraint: None,
     };
-    Err(MutationError::FieldRuleFailed(Box::new(failure)))
+    // A rule is named only to a profile that reads the fields of all of them, as
+    // for the rules derived on Action inputs.
+    if !crate::predicate::profile_reads_every_field_rule(entity, access_profile) {
+        return Err(MutationError::FieldRuleFailed(Box::new(unnamed)));
+    }
+    let api_name = entity.api_field_name(&field.id).unwrap_or(&field.id);
+    let named = super::FieldRuleFailure {
+        field_path: Some(format!(
+            "/{}",
+            registry_platform_yaml::escape_pointer_segment(api_name)
+        )),
+        rule: Some(*kind),
+        constraint: Some(super::FieldRuleConstraint {
+            record_type: entity.id.clone(),
+            constraint_id: rule_id.clone(),
+            field: Some(field.id.clone()),
+            left: None,
+            right: None,
+        }),
+    };
+    let Some(record_revision) = record_revision else {
+        return Err(MutationError::FieldRuleFailed(Box::new(named)));
+    };
+    Err(MutationError::ProposalFieldRuleFailed(Box::new(
+        super::ProposalFieldRuleFailure {
+            entity_id: entity.id.clone(),
+            record_id,
+            record_revision,
+            rule_fields: needed_fields,
+            named,
+            unnamed,
+        },
+    )))
 }
 
 /// [`load_proposal_row`] as one policy role. The transaction is back under the
