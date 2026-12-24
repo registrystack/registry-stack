@@ -225,6 +225,12 @@
             "minimum": 1,
             "type": "integer"
           },
+          "keyRecognizedHours": {
+            "description": "Only when the operator declared repeatedCommand: how long the service recognises the key of a command. Until nine tenths of it are over, a command in doubt goes again by itself.",
+            "maximum": 8760,
+            "minimum": 1,
+            "type": "integer"
+          },
           "maximumConcurrentCalls": {
             "description": "How many steps this process lets call the connection at the same time. A small database pool can make it lower than the number in the runtime file.",
             "maximum": 7,
@@ -1992,6 +1998,11 @@
                   "string",
                   "null"
                 ]
+              },
+              "repeatableUntil": {
+                "description": "Until when the same command can go again without a second effect, by what the operator declared about the service with repeatedCommand. It is there only for a step in doubt whose sends all had that declaration, and not while failureCode says that the command was not allowed to go again, such as caller-changed or repeat-too-late.",
+                "format": "date-time",
+                "type": "string"
               },
               "retryAllowed": {
                 "description": "Whether the current run state permits retry, independently of the caller.",

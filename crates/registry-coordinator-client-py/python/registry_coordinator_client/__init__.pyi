@@ -187,6 +187,9 @@ class _RecoveryStatusOptional(TypedDict, total=False):
     nextAction: Literal["reconcile"]
     # The connection of the current step, as on its entry in steps.
     connection: str
+    # Until when the same command can go again without a second effect, by what
+    # the operator declared about the service.
+    repeatableUntil: str
     retryAuthorized: bool
 
 class RecoveryStatus(_RecoveryStatusOptional):
