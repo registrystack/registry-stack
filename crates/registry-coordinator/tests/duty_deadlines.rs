@@ -63,17 +63,19 @@ fn project(operations: Value, bindings: Value, outcomes: &[&str]) -> String {
     .to_string()
 }
 
+/// The external office has a Casework connection of its own.
 fn workflow(expired: Value) -> String {
     let choose =
         |step: &str| json!({"type":"choose","choose":{"type":"step","step":step,"path":"/status"}});
     project(
         json!({
             "request":{"uses":"casework.submit-review-request/v1","connection":"review"},
+            "request-outside":{"uses":"casework.submit-review-request/v1","connection":"external"},
             "read-fee":{"uses":"breg.read-record/v1","connection":"permits"}
         }),
         json!({
             "request-interview":submit(),
-            "request-external":submit(),
+            "request-external":{"type":"call","operation":"request-outside","input":{"type":"input"}},
             "await-interview":wait("request-interview"),
             "await-external":wait("request-external"),
             "interview-finding":choose("await-interview"),

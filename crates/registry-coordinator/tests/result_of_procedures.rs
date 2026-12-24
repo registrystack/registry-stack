@@ -89,6 +89,10 @@ fn binding(name: &str, result_of: &[(&str, &str)]) -> Value {
         "await" if request_of(name) == REPORT => {
             json!({"type":"wait-for","completion":{"step":REPORT,"name":"terminal"}})
         }
+        // Request b goes to an office with a connection of its own.
+        "submit" if name == "submit-b" => {
+            json!({"type":"call","operation":"request-board","input":{"type":"input"}})
+        }
         "submit" => json!({"type":"call","operation":"request-review","input":{"type":"input"}}),
         "await" => {
             json!({"type":"wait-for","cutoff":"completedAt","completion":{"step":request_of(name),"name":"result"}})
@@ -138,6 +142,10 @@ fn load(
             root.path().join("functions.rhai"),
         )
         .unwrap();
+    }
+    if flows.iter().any(|(from, _, _)| *from == "submit-b") {
+        project["operations"]["request-board"] =
+            json!({"uses":"casework.submit-review-request/v1","connection":"board"});
     }
     let bindings = flows
         .iter()

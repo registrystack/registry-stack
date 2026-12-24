@@ -320,11 +320,19 @@ fn a_message_name_is_an_optional_caption() {
 
 #[test]
 fn two_waits_cannot_exchange_their_messages() {
-    let yaml = REVIEW.replace(
-        "    done: {type",
-        "    appeal: {type: call, operation: request, input: {type: input}}\n    \
-         wait-appeal: {type: wait-for, completion: {step: appeal, name: result}}\n    done: {type",
-    );
+    // The appeal goes to another office, which has a connection of its own.
+    let yaml = REVIEW
+        .replace(
+            "workflow:\n",
+            "  request-appeal:\n    uses: casework.submit-review-request/v1\n    \
+             connection: board\nworkflow:\n",
+        )
+        .replace(
+            "    done: {type",
+            "    appeal: {type: call, operation: request-appeal, input: {type: input}}\n    \
+             wait-appeal: {type: wait-for, completion: {step: appeal, name: result}}\n    \
+             done: {type",
+        );
     let (start, rest) = WAIT.split_once("   <subProcess").unwrap();
     let (body, end) = rest.split_once("   <endEvent id=\"done\"/>").unwrap();
     let first = format!("   <subProcess{body}");

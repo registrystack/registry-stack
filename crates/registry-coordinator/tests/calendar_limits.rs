@@ -554,15 +554,24 @@ fn dakar(amount: Value) -> Value {
     json!({"limit": case(amount), "timezone": "Africa/Dakar"})
 }
 
+/// The step that sends a rejected notice to another office, which has a
+/// connection of its own, for a second decision.
+fn second_office(project: &mut Value) -> Value {
+    project["operations"]["submit-again"] =
+        json!({"uses":"casework.submit-review-request/v1","connection":"board"});
+    let mut again = project["workflow"]["steps"]["submit-review"].clone();
+    again["operation"] = json!("submit-again");
+    again["next"] = json!("await-again");
+    again
+}
+
 /// Two waits that follow each other fit in the case one by one, and can still
 /// take longer than the case together.
 #[test]
 fn check_warns_when_the_waits_of_one_route_take_longer_than_the_case() {
-    // A rejected notice goes to the same office for a second decision.
     let mut project = authored_fixture("review-wait");
+    let again = second_office(&mut project);
     let steps = project["workflow"]["steps"].as_object_mut().unwrap();
-    let mut again = steps["submit-review"].clone();
-    again["next"] = json!("await-again");
     steps.insert("submit-again".into(), again);
     steps.insert(
         "await-again".into(),
@@ -591,9 +600,8 @@ fn check_warns_when_the_waits_of_one_route_take_longer_than_the_case() {
 #[test]
 fn a_wait_until_the_case_ends_is_not_added_to_the_others() {
     let mut project = authored_fixture("review-wait");
+    let again = second_office(&mut project);
     let steps = project["workflow"]["steps"].as_object_mut().unwrap();
-    let mut again = steps["submit-review"].clone();
-    again["next"] = json!("await-again");
     steps.insert("submit-again".into(), again);
     steps.insert(
         "await-again".into(),
