@@ -81,6 +81,10 @@ group, list with `with_current` and the values of the group, and use
 `with_failure_code("none")` when it has no code. An answer with `truncated`
 leaves out the less urgent groups.
 
+`history` reads what happened to one run, oldest entry first, and requires
+workflow inspection access. Accept a `kind` or `cause` that you do not know.
+The history never permits an action: only `recovery` in the inspection does.
+
 With workflow inspection access, use `RunListQuery::new(20).with_unknown_reminders()`
 to find unconfirmed reminder submissions, including those on closed runs.
 Inspect each run for the step and visit. Keep the filter when using the next cursor.

@@ -1206,6 +1206,7 @@ fn extras(namespace: &str) -> Vec<String> {
         "calendar_cursors",
         "completion_waits",
         "run_work",
+        crate::store::HISTORY_TABLE,
     ]
     .into_iter()
     .map(|s| format!("{namespace}.{s}"))

@@ -15,6 +15,7 @@ export declare class CoordinatorClient {
   workflow(token: string, workflow: string): Promise<import('./client').CoordinatorOutcome<import('./client').WorkflowContract>>
   status(token: string, runId: import('./client').RunId): Promise<import('./client').CoordinatorOutcome<import('./client').RunStatus>>
   inspect(token: string, runId: import('./client').RunId): Promise<import('./client').CoordinatorOutcome<import('./client').RunInspection>>
+  history(token: string, runId: import('./client').RunId, limit: number, cursor?: string | null): Promise<import('./client').CoordinatorOutcome<import('./client').RunHistory>>
   reconcile(token: string, runId: import('./client').RunId, reason: import('./client').OperatorReason): Promise<import('./client').CoordinatorOutcome<import('./client').RunInspection>>
   reconcileReminder(token: string, runId: import('./client').RunId, step: string, visit: number, reason: import('./client').OperatorReason): Promise<import('./client').CoordinatorOutcome<import('./client').RunInspection>>
   resolveFollowUp(token: string, runId: import('./client').RunId, operatorReference: string): Promise<import('./client').CoordinatorOutcome<import('./client').RunInspection>>

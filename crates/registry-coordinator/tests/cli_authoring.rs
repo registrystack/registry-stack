@@ -807,6 +807,7 @@ fn only_commands_that_call_the_service_take_service_arguments() {
         "list",
         "counts",
         "inspect",
+        "history",
         "retry-same",
         "cancel",
         "reconcile",

@@ -88,6 +88,11 @@ inspect. `query` takes `workflow`, `deadlineBefore` and `waitEndsBefore`. To
 open a group, call `list` with `current: true` and the values of the group,
 and use `failureCode: 'none'` when it is null.
 
+`history(token, runId, limit, cursor?)` reads what happened to one run, oldest
+entry first, and requires inspection access. Accept a `kind` or `cause` that
+you do not know. The history never permits an action: only `recovery` in the
+inspection does.
+
 Each office action sends a single request. Inspect the original run again if
 the response is lost. Use non-personal ticket references.
 

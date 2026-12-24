@@ -343,6 +343,35 @@ class RunCounts(TypedDict):
     # Runs, not reminders.
     runsWithUnconfirmedReminder: int
 
+class HistoryEntry(TypedDict):
+    """One thing that happened to a run. Accept a kind or cause that you do not know."""
+
+    recordedAt: str
+    kind: str
+    step: str
+    stepLabel: str | None
+    # Counts repeated calls, waits and corrections of the same step, from 1.
+    visit: int | None
+    # The attempts of a call, or how often a wait read its service.
+    attempts: int | None
+    # The next step, the action, the state, or what a check found.
+    result: str | None
+    cause: str | None
+    reasonCode: str | None
+    operatorReference: str | None
+
+class RunHistory(TypedDict):
+    """One page of what happened to a run, oldest first."""
+
+    runId: RunId
+    workflow: str
+    # The revision that the run was admitted with, and keeps.
+    workflowRevision: str
+    # Whether the history begins with the start of the run.
+    complete: bool
+    entries: list[HistoryEntry]
+    nextCursor: NotRequired[str]
+
 class RetryScheduled(TypedDict):
     """The runtime accepted a same-command retry; the worker has not run it yet."""
 
@@ -393,6 +422,9 @@ class CoordinatorClient:
     def workflow(self, token: str, workflow: str) -> Complete[WorkflowContract]: ...
     def status(self, token: str, run_id: RunId) -> Complete[RunStatus]: ...
     def inspect(self, token: str, run_id: RunId) -> Complete[RunInspection]: ...
+    # What happened to a run, oldest entry first. limit is 1 to 100. Requires
+    # inspection access and never permits an action.
+    def history(self, token: str, run_id: RunId, limit: int, cursor: str | None = None) -> Complete[RunHistory]: ...
     # Observe the original operation's receipt; never resubmits the operation.
     def reconcile(self, token: str, run_id: RunId, reason: OperatorReason) -> Complete[RunInspection]: ...
     # Schedule the run's saved command again, unchanged, when its inspection

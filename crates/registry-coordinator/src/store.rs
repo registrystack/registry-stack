@@ -45,7 +45,12 @@ mod check_now;
 mod confirmation;
 mod continuity;
 mod find;
+mod history;
 pub use find::{CountScope, OfficeWorkCount, RunCountQuery, RunCounts, RunGroup, WaitingCount};
+#[cfg(test)]
+pub(crate) use history::HISTORY_KINDS;
+pub(crate) use history::HISTORY_TABLE;
+pub use history::{HistoryEntry, RunHistory};
 mod late;
 pub use continuity::{FollowUpStatus, ReminderStatus, ResolvedBy, RevisionStatus};
 mod readiness;
@@ -143,6 +148,7 @@ pub struct Store {
     table: JobTable,
     replay_binding: Option<String>,
     replay_actor: Option<Actor>,
+    replay_reason: Option<crate::reason::CoordinatorReason>,
     security: Arc<StoreSecurity>,
     admission_key_marker: Arc<str>,
     flows_digest: Option<String>,
@@ -933,6 +939,7 @@ pub(crate) fn schema_statements(namespace: &str) -> Result<Vec<String>> {
         namespace
     ));
     statements.push(continuity::office_work_schema(namespace));
+    statements.push(history::history_schema(namespace));
     statements.push(find::index_statements(namespace));
     statements.push(crate::deployment::activation_ledger_statements(namespace));
     Ok(statements)
@@ -1149,6 +1156,7 @@ impl Store {
             table,
             replay_binding: None,
             replay_actor: None,
+            replay_reason: None,
             security: Arc::new(security),
             admission_key_marker,
             flows_digest: None,
@@ -1838,6 +1846,14 @@ impl Store {
                 now,
             )
             .await?;
+        if fresh_status.is_some() {
+            let cause = match event {
+                Some(_) => history::cause::EVENT,
+                None => history::cause::REQUEST,
+            };
+            self.note_start(&tx, run, &definition.workflow.start, cause)
+                .await?;
+        }
         tx.commit().await.map_err(unavailable)?;
         if fresh_status.is_some() {
             self.metrics.record_run_admitted();
@@ -2317,6 +2333,15 @@ impl Store {
                     )
                     .await
                     .map_err(unavailable)?;
+                    if fresh_status.is_some() {
+                        self.note_start(
+                            &tx,
+                            run_id,
+                            &definition.workflow.start,
+                            history::cause::CALENDAR,
+                        )
+                        .await?;
+                    }
                     tx.commit().await.map_err(unavailable)?;
                     Ok(Some((
                         CalendarAdmission {
@@ -3383,6 +3408,12 @@ impl Store {
             }
         }
         let service_deadline_routed = detail.service_deadline_routed && !cancelled;
+        // The first visit of this step read the application. A later one waits
+        // for the correction.
+        let corrected = definition
+            .workflow
+            .corrections()
+            .any(|[read, submit, _, _]| read == step && payload.outputs.contains_key(submit));
         let mut outputs = payload.outputs;
         let mut review_ids = payload.review_ids;
         let mut review_history = payload.review_history;
@@ -3603,6 +3634,16 @@ impl Store {
         if advanced != 1 {
             return Err(DispatchError::Unavailable);
         }
+        // A read that leaves its wait open is not an entry of its own.
+        if detail.recheck_seconds.is_none() {
+            let moved = detail
+                .next
+                .as_deref()
+                .filter(|_| !cancelled && failure.is_none());
+            let done = (step, definition.workflow.steps.get(step));
+            self.note_delivered(tx, id, done, detail, moved, corrected)
+                .await?;
+        }
         if state == "finished" {
             self.record_handover(tx, id, step, definition.workflow.follow_up.get(step))
                 .await?;
@@ -3642,6 +3683,12 @@ impl Store {
                 let corrects = definition.workflow.correction_routes.get(step) == Some(next);
                 if corrects {
                     wait = Some(("revision".into(), false));
+                    self.note(
+                        tx,
+                        id,
+                        history::Entry::at(history::kind::CORRECTION_ASKED, next),
+                    )
+                    .await?;
                 }
                 if let Some((key, follows)) = &wait {
                     // Rust counts the dates: the zone data of the server may
@@ -3675,6 +3722,12 @@ impl Store {
                             self.namespace
                         ),
                         &[&id, next, key, &ends_at, follows, &started_at],
+                    )
+                    .await?;
+                    self.note(
+                        tx,
+                        id,
+                        history::Entry::at(history::kind::WAIT_STARTED, next),
                     )
                     .await?;
                 }
@@ -3765,29 +3818,46 @@ impl Store {
             &[&run, next, &pure, &definition.workflow.id],
         )
         .await?;
-        self.end_waits(tx, run, step, true).await?;
+        self.end_waits(tx, run, step, Some(history::cause::CANCELLED))
+            .await?;
         Ok(true)
     }
 
     /// End the review waits a run no longer has: the named step's when
-    /// `step_ended`, and every wait of a run that is settled or past its
-    /// deadline. A failed run before its deadline keeps a wait an operator
-    /// may still retry.
+    /// `step_ended` says why it ended, and every wait of a run that is settled
+    /// or past its deadline. A failed run before its deadline keeps a wait an
+    /// operator may still retry.
     pub(crate) async fn end_waits(
         &self,
         tx: &Transaction<'_>,
         run: Uuid,
         step: &str,
-        step_ended: bool,
+        step_ended: Option<&'static str>,
     ) -> std::result::Result<(), DispatchError> {
-        tx.execute(
+        let ended = tx.query(
             &format!(
-                "DELETE FROM {0}.completion_waits w USING {0}.runs r WHERE w.run_id=$1 AND r.run_id=w.run_id AND ((w.step=$2 AND $3) OR r.state IN ('finished','cancelled','cancelled-after-effect','expired') OR (r.state<>'running' AND r.deadline_at<=clock_timestamp()))",
+                "DELETE FROM {0}.completion_waits w USING {0}.runs r WHERE w.run_id=$1 AND r.run_id=w.run_id AND ((w.step=$2 AND $3) OR r.state IN ('finished','cancelled','cancelled-after-effect','expired') OR (r.state<>'running' AND r.deadline_at<=clock_timestamp())) RETURNING w.step,w.observations,r.state",
                 self.namespace
             ),
-            &[&run, &step, &step_ended],
+            &[&run, &step, &step_ended.is_some()],
         )
         .await?;
+        for wait in ended {
+            let waited: &str = wait.get(0);
+            let cause = step_ended.filter(|_| waited == step).unwrap_or_else(|| {
+                if wait.get::<_, &str>(2).starts_with("cancelled") {
+                    history::cause::CANCELLED
+                } else {
+                    history::cause::CASE_LIMIT
+                }
+            });
+            let entry = history::Entry {
+                cause: Some(cause),
+                attempts: Some(wait.get(1)),
+                ..history::Entry::at(history::kind::WAIT_ENDED, waited)
+            };
+            self.note(tx, run, entry).await?;
+        }
         Ok(())
     }
 
@@ -3850,6 +3920,9 @@ impl Store {
             )
             .await
             .map_err(unavailable)?;
+            self.note_sent(&tx, fence.id, fence.part)
+                .await
+                .map_err(unavailable)?;
         }
         tx.commit().await.map_err(unavailable)?;
         Ok(None)
@@ -4023,21 +4096,24 @@ impl Store {
     /// wait whose read is in flight records the wake, and that read
     /// schedules one more. A request no wait names changes nothing.
     pub async fn wake(&self, connection: &str, request: Uuid) -> Result<()> {
-        self.wake_where("w.wait_key=$1", &[&self.wait_key(connection, request)])
-            .await
+        let key = self.wait_key(connection, request);
+        self.wake_where("w.wait_key=$1", &[&key], None).await
     }
 
-    /// `wake` for the one wait of a run's step.
+    /// `wake` for the one wait of a run's step, as the operator asked.
     pub(crate) async fn wake_step(&self, run: Uuid, step: &str) -> Result<()> {
-        self.wake_where("w.run_id=$1 AND w.step=$2", &[&run, &step])
+        let one = "w.run_id=$1 AND w.step=$2";
+        self.wake_where(one, &[&run, &step], Some((run, step)))
             .await
     }
 
-    /// Wake the waits a filter over `w` (the wait row) names.
+    /// Wake the waits a filter over `w` (the wait row) names. `asked` is the
+    /// one wait that an operator named.
     async fn wake_where(
         &self,
         filter: &str,
         params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
+        asked: Option<(Uuid, &str)>,
     ) -> Result<()> {
         let mut client = self.client().await.map_err(unavailable)?;
         let tx = client.transaction().await.map_err(unavailable)?;
@@ -4052,6 +4128,11 @@ impl Store {
         )
         .await
         .map_err(unavailable)?;
+        if let Some((run, step)) = asked {
+            self.note_check_now(&tx, run, step)
+                .await
+                .map_err(unavailable)?;
+        }
         tx.execute(
             &format!(
                 "UPDATE {}.completion_waits w SET woken_at=clock_timestamp() WHERE {filter}",
@@ -4517,6 +4598,15 @@ impl DispatchStore for Store {
         let definition = self
             .definition(&snapshot)
             .map_err(|_| DispatchError::Unavailable)?;
+        self.note_action(
+            tx,
+            audit.key.id(),
+            audit.key.part(),
+            "retry-same",
+            self.replay_actor.as_ref(),
+            self.replay_reason.as_ref(),
+        )
+        .await?;
         match definition.workflow.steps.get(audit.key.part()) {
             Some(Step::WaitUntil { .. }) => {}
             // A retried review wait resumes only while its wait lasts: a wait
@@ -4761,6 +4851,11 @@ impl DispatchStore for Store {
                 ],
             )
             .await?;
+            // An attempt that is followed by another is not an entry.
+            if disposition != Disposition::RetryPending || state != "running" {
+                self.note_undelivered(tx, id, step, &job.job, detail)
+                    .await?;
+            }
             state
         };
         if let Some(finding) = detail.revision_read {
@@ -4784,7 +4879,11 @@ impl DispatchStore for Store {
         let step_ended = !detail.recovery_hold
             && ((disposition == Disposition::Delivered && detail.recheck_seconds.is_none())
                 || detail.failure_code == Some("wait-timed-out"));
-        self.end_waits(tx, id, step, step_ended).await?;
+        let ended = step_ended.then(|| history::wait_end(written, detail));
+        self.end_waits(tx, id, step, ended).await?;
+        if written != "running" {
+            self.note_state(tx, id).await?;
+        }
         self.settle_later(tx, id, step, written).await
     }
     /// A read that left a review wait open schedules the step again, as a
@@ -4979,8 +5078,15 @@ impl DispatchStore for Store {
             self.deadline_handover(tx, audit.key.id(), audit.key.part(), &audit.record.snapshot)
                 .await?;
         }
-        self.end_waits(tx, audit.key.id(), audit.key.part(), false)
+        self.end_waits(tx, audit.key.id(), audit.key.part(), None)
             .await?;
+        if state != "running" {
+            if audit.record.uncertain {
+                self.note_lost(tx, audit.key.id(), audit.key.part(), code)
+                    .await?;
+            }
+            self.note_state(tx, audit.key.id()).await?;
+        }
         self.settle_later(tx, audit.key.id(), audit.key.part(), state)
             .await
     }
@@ -5406,7 +5512,7 @@ mod tests {
             (SCHEMA_VERSION, digest.as_str()),
             (
                 11,
-                "3f52e2332637d75aaeb111bb51e4facb25294e27c1f1b3ea1c3906ebba02bdf1"
+                "e85bc86b198b42aaf8d958393398693c4399469549fb53c0ec3771558236df98"
             ),
             "{MIGRATION_PIN_RULE}"
         );

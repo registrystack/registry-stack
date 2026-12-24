@@ -882,6 +882,29 @@ test('counts reads one snapshot and forwards its query', async (context) => {
   assert.equal(requests.length, 2);
 });
 
+test('history reads one page of its run', async (context) => {
+  const entry = {
+    recordedAt: '2026-10-10T12:00:00Z', kind: 'a-later-kind', step: 'await-review', stepLabel: null,
+    visit: 2, attempts: 3, result: 'correct', cause: null, reasonCode: 'dependency-recovered', operatorReference: 'INC-1',
+  };
+  const page = {
+    runId: RUN_ID, workflow: 'permit', workflowRevision: `sha256:${'0a'.repeat(32)}`, complete: true, entries: [entry], nextCursor: 'next',
+  };
+  let document = page;
+  const { baseUrl, requests } = await serve(context, () => ({ status: 200, document }));
+  const { CoordinatorClient } = require('../client');
+  const client = new CoordinatorClient({ baseUrl });
+
+  assert.deepEqual(await client.history('token', RUN_ID, 1, 'opaque'), { kind: 'complete', value: page });
+  assert.equal(requests[0].path, `/v1/runs/${RUN_ID}/history?limit=1&cursor=opaque`);
+  document = { ...page, runId: '00000000-0000-4000-8000-000000000001' };
+  await assert.rejects(async () => client.history('token', RUN_ID, 1), error => error.kind === 'protocol');
+  for (const [limit, cursor] of [[0], [101], [1.5], [1, '']]) {
+    await assert.rejects(async () => client.history('token', RUN_ID, limit, cursor), error => error.kind === 'invalid-request');
+  }
+  assert.equal(requests.length, 2);
+});
+
 test('list rejects a misspelled or misplaced filter before it could return a broader page', async (context) => {
   const { baseUrl, requests } = await serve(context, () => ({ status: 200, document: { runs: [] } }));
   const { CoordinatorClient } = require('../client');

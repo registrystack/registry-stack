@@ -417,6 +417,86 @@
         "maxItems": 100,
         "type": "array"
       },
+      "HistoryEntry": {
+        "additionalProperties": false,
+        "description": "One thing that happened to a run. It never holds an input, an output, a person or text from a service. Accept a kind and a cause that you do not know.",
+        "properties": {
+          "attempts": {
+            "description": "The attempts of a call, or how often a wait read its service.",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "cause": {
+            "description": "A failure code, or for example answer, time-limit or case-limit when a wait ended.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "kind": {
+            "description": "started, call-sent, call-accepted, call-refused, call-uncertain, call-failed, route-chosen, timer-passed, wait-started, wait-ended, correction-asked, correction-received, operator-action, requester-action, receipt-check, work-opened, work-closed, reminder-sent, reminder-settled, limit-reached, held, hold-lifted, stopped or ended. call-sent stands only for a call that changes something. call-failed can also mean that the call was not made.",
+            "type": "string"
+          },
+          "operatorReference": {
+            "description": "The external reference that came with the reason.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reasonCode": {
+            "description": "The reason that the operator or requester gave for an action.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "recordedAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "result": {
+            "description": "The next step, the action, the state, or what a check found.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "step": {
+            "type": "string"
+          },
+          "stepLabel": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "visit": {
+            "description": "Counts repeated calls, waits and corrections of the same step, from 1.",
+            "minimum": 1,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "recordedAt",
+          "kind",
+          "step",
+          "stepLabel",
+          "visit",
+          "attempts",
+          "result",
+          "cause",
+          "reasonCode",
+          "operatorReference"
+        ],
+        "type": "object"
+      },
       "Hold": {
         "properties": {
           "restoreHold": {
@@ -1429,6 +1509,45 @@
           "nearestDeadlineAt",
           "deadlineSoon",
           "waiting"
+        ],
+        "type": "object"
+      },
+      "RunHistory": {
+        "additionalProperties": false,
+        "properties": {
+          "complete": {
+            "description": "Whether the history begins with the start of the run.",
+            "type": "boolean"
+          },
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/HistoryEntry"
+            },
+            "maxItems": 100,
+            "type": "array"
+          },
+          "nextCursor": {
+            "description": "Present when more entries follow.",
+            "type": "string"
+          },
+          "runId": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "workflow": {
+            "type": "string"
+          },
+          "workflowRevision": {
+            "description": "The revision that the run was admitted with. A run keeps it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "runId",
+          "workflow",
+          "workflowRevision",
+          "complete",
+          "entries"
         ],
         "type": "object"
       },
@@ -6900,6 +7019,267 @@
           }
         ],
         "summary": "Close a handover on the issuing service's own confirmation"
+      }
+    },
+    "/v1/runs/{runId}/history": {
+      "get": {
+        "description": "Requires inspection access. Returns the entries in the order in which they were written, oldest first. Entries written at almost the same time can stand in another order than their effects. The history says what happened and never permits an action: only recovery in the inspection does. Retention erases it with the payload.",
+        "operationId": "runHistory",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "runId",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Opaque nextCursor from the previous page of this run. The entries before it never change.",
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "maxLength": 1024,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunHistory"
+                }
+              }
+            },
+            "description": "Authorized result"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "call-context.invalid",
+                            "request.invalid",
+                            "request.limit-out-of-range"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: call-context.invalid, request.invalid, request.limit-out-of-range."
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "authentication.refused"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: authentication.refused.",
+            "headers": {
+              "WWW-Authenticate": {
+                "description": "Bearer authentication challenge for missing or refused credentials.",
+                "schema": {
+                  "const": "Bearer",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "acting-for.unsupported",
+                            "operation.not-authorized"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: acting-for.unsupported, operation.not-authorized."
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "run.not-visible"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: run.not-visible."
+          },
+          "405": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "request.method-not-allowed"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: request.method-not-allowed."
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "run.payload-erased"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: run.payload-erased."
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "runtime.failure"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: runtime.failure."
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "audit.response-unavailable",
+                            "service.unavailable"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: audit.response-unavailable, service.unavailable.",
+            "headers": {
+              "Retry-After": {
+                "description": "Whole seconds to wait before trying again.",
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "summary": "Read a page of what happened to a run"
       }
     },
     "/v1/runs/{runId}/inspect": {

@@ -681,6 +681,34 @@ class NativeRequestTests(unittest.TestCase):
                 self.assertEqual(raised.exception.kind, "invalid-request")
         self.assertEqual(self.observed(), [])
 
+    def test_history_reads_one_page_of_its_run(self) -> None:
+        entry = {
+            "recordedAt": "2026-10-10T12:00:00Z", "kind": "a-later-kind", "step": "await-review", "stepLabel": None,
+            "visit": 2, "attempts": 3, "result": "correct", "cause": None,
+            "reasonCode": "dependency-recovered", "operatorReference": "INC-1",
+        }
+        page = {
+            "runId": RUN, "workflow": "permit", "workflowRevision": "sha256:" + "0a" * 32, "complete": True,
+            "entries": [entry], "nextCursor": "next",
+        }
+        self.service.script(ok(page), ok({**page, "runId": OTHER_RUN}))
+        self.assertEqual(
+            self.client.history("token", RUN, 1, cursor="opaque"), {"kind": "complete", "value": page}
+        )
+        with self.assertRaises(CoordinatorClientError) as raised:
+            self.client.history("token", RUN, 1)
+        self.assertEqual(raised.exception.kind, "protocol")
+        first, second = self.observed()
+        self.assertEqual(first["path"], f"/deployment/v1/runs/{RUN}/history?limit=1&cursor=opaque")
+        self.assertEqual(second["path"], f"/deployment/v1/runs/{RUN}/history?limit=1")
+        self.service.script()
+        for limit, cursor in ((0, None), (101, None), (True, None), (1, "")):
+            with self.subTest(limit=limit, cursor=cursor):
+                with self.assertRaises(CoordinatorClientError) as raised:
+                    self.client.history("token", RUN, limit, cursor=cursor)
+                self.assertEqual(raised.exception.kind, "invalid-request")
+        self.assertEqual(self.observed(), [])
+
     def test_list_refuses_received_runs_outside_intersected_state_and_attention_filters(self) -> None:
         for state_filter, attention, returned in (
             (None, True, 'attention'), (None, True, 'failed'), (None, False, 'running'),

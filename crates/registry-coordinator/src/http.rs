@@ -186,6 +186,13 @@ struct List {
 fn limit() -> u32 {
     20
 }
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct History {
+    #[serde(default = "limit")]
+    limit: u32,
+    cursor: Option<String>,
+}
 /// A name as a definition declares one: a workflow, step, office or outcome.
 /// Failure codes have the same form.
 fn declared_name<'de, D>(deserializer: D) -> std::result::Result<Option<String>, D::Error>
@@ -279,6 +286,7 @@ pub fn router(state: HttpState) -> Router {
             post(collection_checkout),
         )
         .route("/v1/runs/{run}/inspect", get(inspect))
+        .route("/v1/runs/{run}/history", get(history))
         .route("/v1/runs/{run}/retry-same", post(retry))
         .route("/v1/runs/{run}/cancel", post(cancel))
         .route("/v1/runs/{run}/reconcile", post(reconcile))
@@ -1891,7 +1899,7 @@ mod problem_tests {
     }
 
     #[test]
-    fn openapi_run_counts_documents_every_member_the_runtime_serializes() {
+    fn openapi_counts_and_history_document_every_member_the_runtime_serializes() {
         fn check(schemas: &Value, schema: &Value, answer: &Value) {
             if let Some(name) = schema["$ref"].as_str() {
                 return check(schemas, &schemas[name.rsplit('/').next().unwrap()], answer);
@@ -1913,7 +1921,9 @@ mod problem_tests {
                     members.keys().collect::<Vec<_>>(),
                     documented.keys().collect::<Vec<_>>()
                 );
-                assert!(members.keys().all(|name| required.contains(name.as_str())));
+                assert!(members
+                    .keys()
+                    .all(|name| name == "nextCursor" || required.contains(name.as_str())));
                 for (name, value) in members {
                     check(schemas, &documented[name], value);
                 }
@@ -1929,6 +1939,13 @@ mod problem_tests {
             schemas["RunCounts"]["properties"]["groups"]["maxItems"],
             1000
         );
+        let answer = serde_json::to_value(crate::store::RunHistory::example()).unwrap();
+        assert_eq!(answer["entries"].as_array().unwrap().len(), 1);
+        check(schemas, &schemas["RunHistory"], &answer);
+        for kind in crate::store::HISTORY_KINDS {
+            let documented = &schemas["HistoryEntry"]["properties"]["kind"]["description"];
+            assert!(documented.as_str().unwrap().contains(kind), "{kind}");
+        }
     }
 
     #[test]
@@ -2644,6 +2661,27 @@ async fn inspect(State(s): State<HttpState>, headers: HeaderMap, run: RunPath) -
         .await,
     )
 }
+async fn history(
+    State(s): State<HttpState>,
+    headers: HeaderMap,
+    run: RunPath,
+    query: std::result::Result<Query<History>, QueryRejection>,
+) -> Response {
+    answer(
+        async {
+            let (c, run) = run_caller(&s, &headers, run, Action::Inspect).await?;
+            let Query(q) = query.map_err(|_| {
+                CoordinatorError::new("request.invalid", "supply the declared history query")
+            })?;
+            encode(
+                s.store
+                    .history_owned(run.run_id, q.limit, q.cursor.as_deref(), &c.actor)
+                    .await?,
+            )
+        }
+        .await,
+    )
+}
 async fn check_now(
     State(s): State<HttpState>,
     headers: HeaderMap,
@@ -3201,6 +3239,7 @@ fn summary(operation_id: &str) -> &'static str {
         "runStatus" => "Read one run's status",
         "collectionCheckout" => "Open checkout for the owner's waiting payment collection",
         "inspectRun" => "Inspect a run's steps and recovery options",
+        "runHistory" => "Read a page of what happened to a run",
         "retrySame" => "Retry a held step with the same command",
         "cancelRun" => "Cancel a run",
         "reconcileRun" => "Reconcile an uncertain step against its receipt",
@@ -3230,7 +3269,7 @@ pub fn openapi() -> Value {
     let run_state = json!({"type":"string","enum":["running","finished","failed","cancelled","cancelled-after-effect","expired","attention","cancel-requested"]});
     let run_param = json!({"name":"runId","in":"path","required":true,"schema":{"type":"string","format":"uuid"}});
     let mut paths = serde_json::Map::new();
-    let operations: [DocumentedOperation; 22] = [
+    let operations: [DocumentedOperation; 23] = [
         (
             "/v1/runs/{runId}/resolve-late-decision",
             "post",
@@ -3431,6 +3470,18 @@ pub fn openapi() -> Value {
             .concat(),
         ),
         (
+            "/v1/runs/{runId}/history",
+            "get",
+            "runHistory",
+            None,
+            "RunHistory",
+            [
+                &RUN_PROBLEMS[..],
+                &[P::RequestLimitOutOfRange, P::RunPayloadErased],
+            ]
+            .concat(),
+        ),
+        (
             "/v1/runs/{runId}/check",
             "post",
             "checkNow",
@@ -3571,6 +3622,14 @@ pub fn openapi() -> Value {
         }
         if path.contains("{workflowId}") {
             op["parameters"] = json!([{"name":"workflowId","in":"path","required":true,"schema":{"type":"string","minLength":1,"maxLength":64}}]);
+        }
+        if id == "runHistory" {
+            op["description"] = json!("Requires inspection access. Returns the entries in the order in which they were written, oldest first. Entries written at almost the same time can stand in another order than their effects. The history says what happened and never permits an action: only recovery in the inspection does. Retention erases it with the payload.");
+            op["parameters"] = json!([
+                run_param.clone(),
+                {"name":"limit","in":"query","schema":{"type":"integer","minimum":1,"maximum":100,"default":20}},
+                {"name":"cursor","in":"query","description":"Opaque nextCursor from the previous page of this run. The entries before it never change.","schema":{"type":"string","minLength":1,"maxLength":1024}}
+            ]);
         }
         if id == "runCounts" {
             op["description"] = json!("Requires inspection access, and covers only the workflows that the caller may inspect. Each number opens its own runs with listRuns. One run can be in a group, in officeWork and in runsWithUnconfirmedReminder, so do not add these numbers up. Answers 503 service.unavailable when counting takes longer than five seconds.");
@@ -3750,6 +3809,8 @@ pub fn openapi() -> Value {
     let optional_date = json!({"type":["string","null"],"format":"date-time"});
     schemas["RunCounts"] = json!({"type":"object","additionalProperties":false,"required":["observedAt","scope","truncated","deadlineBefore","waitEndsBefore","groups","officeWork","runsWithUnconfirmedReminder"],"properties":{"observedAt":date,"scope":{"type":"object","additionalProperties":false,"required":["workflows"],"description":"The workflows that these numbers cover: those that the caller may inspect.","properties":{"workflows":{"type":"array","maxItems":64,"items":{"type":"string"}}}},"truncated":{"type":"boolean","description":"More than 1000 groups or 1000 entries of office work exist. The answer keeps stopped runs first and then the nearest time limit, and the oldest office work."},"deadlineBefore":{"type":"string","format":"date-time","description":"The time that deadlineSoon used. Pass it to listRuns to open the same runs."},"waitEndsBefore":{"type":"string","format":"date-time","description":"The time that waiting.endingSoon used. Pass it to listRuns to open the same runs."},"groups":{"type":"array","maxItems":1000,"items":{"$ref":"#/components/schemas/RunGroup"}},"officeWork":{"type":"array","maxItems":1000,"items":{"$ref":"#/components/schemas/OfficeWorkCount"}},"runsWithUnconfirmedReminder":{"type":"integer","minimum":0,"description":"Runs, not reminders. listRuns with reminder=unknown returns them."}}});
     schemas["RunGroup"] = json!({"type":"object","additionalProperties":false,"description":"Current runs with the same workflow, revision, step, state, failure code and doubt. listRuns with current=true and these values returns them. Use failureCode=none when it is null.","required":["workflow","workflowLabel","workflowRevision","step","stepLabel","state","failureCode","uncertain","connection","count","earliestAdmittedAt","latestAdmittedAt","earliestStoppedAt","latestStoppedAt","nearestDeadlineAt","deadlineSoon","waiting"],"properties":{"workflow":{"type":"string"},"workflowLabel":{"type":["string","null"],"description":"From the active package if it has this revision, and otherwise from the newest run of the group's revision."},"workflowRevision":{"type":"string"},"step":{"type":"string"},"stepLabel":{"type":["string","null"]},"state":run_state,"failureCode":{"type":["string","null"]},"uncertain":{"type":"boolean"},"connection":{"type":["string","null"],"description":"The configured name of the connection that the step calls. For a wait it is the connection of the step it observes. Null for a step that calls nothing, and when the stored definition cannot be opened."},"count":{"type":"integer","minimum":1},"earliestAdmittedAt":date,"latestAdmittedAt":date,"earliestStoppedAt":optional_date,"latestStoppedAt":optional_date,"nearestDeadlineAt":{"type":["string","null"],"format":"date-time","description":"Null for runs that have ended."},"deadlineSoon":{"type":"integer","minimum":0,"description":"Runs of the group whose limit is before deadlineBefore, including limits that have passed. Add deadlineBefore to the group's list to open them."},"waiting":{"type":"object","additionalProperties":false,"required":["count","oldestStartedAt","endingSoon"],"properties":{"count":{"type":"integer","minimum":0,"description":"Runs of the group that wait now for an answer. Add waiting=true to the group's list to open them."},"oldestStartedAt":optional_date,"endingSoon":{"type":"integer","minimum":0,"description":"Waits that end before waitEndsBefore. Add waitEndsBefore to the group's list to open them."}}}}});
+    schemas["RunHistory"] = json!({"type":"object","additionalProperties":false,"required":["runId","workflow","workflowRevision","complete","entries"],"properties":{"runId":{"type":"string","format":"uuid"},"workflow":{"type":"string"},"workflowRevision":{"type":"string","description":"The revision that the run was admitted with. A run keeps it."},"complete":{"type":"boolean","description":"Whether the history begins with the start of the run."},"entries":{"type":"array","maxItems":100,"items":{"$ref":"#/components/schemas/HistoryEntry"}},"nextCursor":{"type":"string","description":"Present when more entries follow."}}});
+    schemas["HistoryEntry"] = json!({"type":"object","additionalProperties":false,"description":"One thing that happened to a run. It never holds an input, an output, a person or text from a service. Accept a kind and a cause that you do not know.","required":["recordedAt","kind","step","stepLabel","visit","attempts","result","cause","reasonCode","operatorReference"],"properties":{"recordedAt":date,"kind":{"type":"string","description":"started, call-sent, call-accepted, call-refused, call-uncertain, call-failed, route-chosen, timer-passed, wait-started, wait-ended, correction-asked, correction-received, operator-action, requester-action, receipt-check, work-opened, work-closed, reminder-sent, reminder-settled, limit-reached, held, hold-lifted, stopped or ended. call-sent stands only for a call that changes something. call-failed can also mean that the call was not made."},"step":{"type":"string"},"stepLabel":{"type":["string","null"]},"visit":{"type":["integer","null"],"minimum":1,"description":"Counts repeated calls, waits and corrections of the same step, from 1."},"attempts":{"type":["integer","null"],"minimum":0,"description":"The attempts of a call, or how often a wait read its service."},"result":{"type":["string","null"],"description":"The next step, the action, the state, or what a check found."},"cause":{"type":["string","null"],"description":"A failure code, or for example answer, time-limit or case-limit when a wait ended."},"reasonCode":{"type":["string","null"],"description":"The reason that the operator or requester gave for an action."},"operatorReference":{"type":["string","null"],"description":"The external reference that came with the reason."}}});
     schemas["OfficeWorkCount"] = json!({"type":"object","additionalProperties":false,"description":"Open handovers of one office in one workflow. listRuns with workflow, office and openWork=true returns their runs.","required":["workflow","office","officeLabel","count","oldestRecordedAt"],"properties":{"workflow":{"type":"string"},"office":{"type":["string","null"],"description":"Null when the newest open work of the office cannot be read. The count is still right, and the service log names a run."},"officeLabel":{"type":["string","null"]},"count":{"type":"integer","minimum":1},"oldestRecordedAt":date}});
     schemas["RetrySame"]["properties"]["expected"] = json!({
         "type":"object","additionalProperties":false,"required":["step","generation"],

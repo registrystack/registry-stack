@@ -508,6 +508,55 @@ Counting stops after five seconds with `503 service.unavailable`. Narrow it with
 {/* Evidence: crates/registry-coordinator/src/store/find.rs count_owned, group_select, COUNTS_LISTED, COUNT_LIMIT, DEADLINE_SOON, WAIT_ENDS_SOON;
     crates/registry-coordinator/tests/run_find_postgres.rs every_count_opens_its_exact_runs, an_ended_run_stays_current_until_its_doubt_is_cleared, too_many_groups_are_cut_and_said_to_be, a_count_that_takes_too_long_is_unavailable, counts_of_a_workflow_outside_the_policy_look_like_an_absent_one. */}
 
+### Read what happened to a run
+
+`inspect` shows how a run stands now. To see how it got there, read its history:
+
+```sh
+coordinatorctl history --run <run-id> --url "$URL" --token-file "$TOKEN_FILE"
+```
+
+`GET /v1/runs/{runId}/history` gives the same answer. It needs a profile in the `operatorProfiles` of the workflow.
+The oldest entry comes first. `--limit` takes 1 to 100 entries, and `--cursor` takes the `nextCursor` of the page before.
+
+Each entry has a time, a `kind` and a `step`. The other values depend on the kind:
+
+| `kind` | What happened |
+|---|---|
+| `started` | The run began. `cause` is `request`, `event`, `calendar` or `late-decision` |
+| `call-sent` | A call that changes something left Coordinator |
+| `call-accepted`, `call-refused` | The service answered. `result` is the next step |
+| `call-uncertain` | Nobody knows whether the call took effect |
+| `call-failed` | The call gave no result that the workflow can use. It is also written when Coordinator could not make the call |
+| `route-chosen`, `timer-passed` | The run went on to the step in `result` |
+| `wait-started`, `wait-ended` | A wait for an answer. `cause` says why it ended: `answer`, `time-limit`, `service-deadline`, `case-limit`, `cancelled` or `read-failed`. `attempts` is how often the wait read its service |
+| `correction-asked`, `correction-received` | The applicant had to correct the application, and did |
+| `operator-action`, `requester-action` | Somebody acted. `result` is the action, with the reason code and the reference |
+| `receipt-check` | A check of the original receipt. `result` is what it found |
+| `reminder-sent`, `reminder-settled` | A reminder in a wait |
+| `work-opened`, `work-closed` | Work for an office |
+| `limit-reached` | The case ran out of time |
+| `held`, `hold-lifted` | A restore review, or a definition that this release refuses |
+| `stopped`, `ended` | The state in `result`, with the failure code or the outcome in `cause` |
+
+A later release can add kinds and causes. An application must show an entry that it does not know instead of failing.
+
+What you should know when you read it:
+
+- The history repeats no input, answer, message or name. It says that an operator acted, and not who. The audit journal keeps a keyed reference to that person.
+- An action without effect has no entry, for example a second cancel. A receipt check that finds the same as the check before it has none either.
+- Reads that leave a wait open have no entries. The end of the wait counts them.
+- Entries that were written at almost the same time can stand in another order than their effects.
+- The history never tells you what you may do. Only `recovery` in the inspection does.
+- There is no fixed limit on the number of entries. They grow with the visits to steps and with the actions of operators.
+
+Retention erases the history together with the rest of the case. The answer is then `409 run.payload-erased`.
+
+{/* Evidence: crates/registry-coordinator/src/store/history.rs kind, cause, note_when, note_state, history_owned, erase_history;
+    crates/registry-coordinator/tests/support/run_history.rs a_finished_run_tells_every_step_once_and_pages_in_a_stable_order, an_unknown_result_and_what_operators_do_are_told_without_a_person_or_a_value, receipt_checks_with_the_same_answer_are_one_entry, retention_erases_the_history_with_the_case_and_no_other;
+    crates/registry-coordinator/tests/correction_postgres.rs the_history_tells_a_corrected_case_that_ran_out_of_time;
+    crates/registry-coordinator/tests/deployment_postgres.rs access_profile_roles_and_workflow_grants_enforce_every_route_boundary. */}
+
 ## Check an office's work list
 
 An expired permit review can still need attention in Casework.

@@ -4,7 +4,7 @@
 use super::*;
 use crate::{
     definition::{FollowUp, WorkResolution},
-    protocol::{AdapterSet, ReconciliationOutcome},
+    protocol::{AdapterSet, ReceiptCheckResult, ReconciliationOutcome},
     reason::{validate_reason, CoordinatorReason, CoordinatorReasonCode},
 };
 use serde_json::json;
@@ -199,8 +199,16 @@ impl Store {
             .seal(run, "follow-up", step, work)
             .map_err(|_| DispatchError::Unavailable)?;
         // Checking the receipt of an ended run again must not repeat its duty.
-        tx.execute(&format!("INSERT INTO {0}.run_work(run_id,workflow_id,step,visit,state,office_key,body) SELECT r.run_id,r.workflow_id,$2,0,'open',$3,$4 FROM {0}.runs r WHERE r.run_id=$1 ON CONFLICT(run_id) WHERE visit=0 DO NOTHING",self.namespace),
+        let opened = tx.execute(&format!("INSERT INTO {0}.run_work(run_id,workflow_id,step,visit,state,office_key,body) SELECT r.run_id,r.workflow_id,$2,0,'open',$3,$4 FROM {0}.runs r WHERE r.run_id=$1 ON CONFLICT(run_id) WHERE visit=0 DO NOTHING",self.namespace),
             &[&run,&step,&self.office_key(&work.office),&sealed]).await?;
+        if opened == 1 {
+            self.note(
+                tx,
+                run,
+                history::Entry::at(history::kind::WORK_OPENED, step),
+            )
+            .await?;
+        }
         Ok(())
     }
 
@@ -264,7 +272,11 @@ impl Store {
         if closed != 1 {
             return Err(DispatchError::Unavailable);
         }
-        Ok(())
+        let entry = history::Entry {
+            result: Some(by.as_str()),
+            ..history::Entry::at(history::kind::WORK_CLOSED, step)
+        };
+        self.note(tx, run, entry).await
     }
 
     /// Lock the run and refuse to close its work while one of its effects is
@@ -368,6 +380,16 @@ impl Store {
             {
                 return Err(refused("handover-refused","this work needs source confirmation and must remain open. Check the owning service with the responsible office."));
             }
+            self.note_action(
+                &tx,
+                run,
+                step,
+                "resolve-follow-up",
+                Some(actor),
+                Some(reason),
+            )
+            .await
+            .map_err(unavailable)?;
             self.close_handover(&tx, run, step, ResolvedBy::Person, &evidence)
                 .await
                 .map_err(unavailable)?;
@@ -422,6 +444,17 @@ impl Store {
               FOR UPDATE OF j,r,w ON CONFLICT DO NOTHING",self.namespace),
              &[&f.id,&f.part,&f.generation,&f.attempt,&f.lease_token,&visit,&state,&body,&(after_seconds as i32)]).await?;
         if count == 1 {
+            let (kind, result) = if request.is_some() {
+                (history::kind::REMINDER_SENT, None)
+            } else {
+                (history::kind::REMINDER_SETTLED, Some(state))
+            };
+            let entry = history::Entry {
+                visit: Some(visit),
+                result,
+                ..history::Entry::at(kind, f.part)
+            };
+            self.note(&tx, f.id, entry).await?;
             self.dispatch_audit(f.lease_token, "reminder", f.id, f.part, true, state)
                 .await?;
         }
@@ -445,8 +478,16 @@ impl Store {
             .map(|v| self.seal(run, "reminder-receipt", &format!("{step}/{visit}"), v))
             .transpose()
             .map_err(|_| DispatchError::Unavailable)?;
-        tx.execute(&format!("UPDATE {}.run_work SET state=$4,receipt=$5 WHERE run_id=$1 AND step=$2 AND visit=$3 AND state='unknown'",self.namespace),
+        let changed = tx.execute(&format!("UPDATE {}.run_work SET state=$4,receipt=$5 WHERE run_id=$1 AND step=$2 AND visit=$3 AND state='unknown'",self.namespace),
             &[&run,&step,&visit,&state,&receipt]).await?;
+        if changed == 1 && state != "unknown" {
+            let entry = history::Entry {
+                visit: Some(visit),
+                result: Some(state),
+                ..history::Entry::at(history::kind::REMINDER_SETTLED, step)
+            };
+            self.note(&tx, run, entry).await?;
+        }
         if let Some(id) = attempt {
             self.dispatch_audit(id, "reminder", run, step, false, state)
                 .await?;
@@ -525,6 +566,14 @@ impl Store {
             let observation =
                 tokio::time::timeout(Duration::from_secs(10), adapters.reconcile(&request, None))
                     .await;
+            let check = observation.as_ref().map_or(
+                ReceiptCheck::UNANSWERED,
+                ReconciliationOutcome::receipt_check,
+            );
+            let keep = || self.keep_receipt_check(run, step, Some(visit), check.result, reason);
+            if check.result != ReceiptCheckResult::Confirmed {
+                keep().await?;
+            }
             let value = match observation {
                 Ok(ReconciliationOutcome::Confirmed(value)) => value,
                 Ok(ReconciliationOutcome::Unresolved { code })
@@ -551,6 +600,7 @@ impl Store {
                 .map_err(|_| {
                     refused("reconcile-refused", "verify the original Messaging receipt")
                 })?;
+            keep().await?;
             self.record_reminder(run, step, visit, Some(&value), "accepted", None)
                 .await
                 .map_err(unavailable)?;

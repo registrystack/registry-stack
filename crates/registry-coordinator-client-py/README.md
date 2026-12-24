@@ -90,6 +90,10 @@ work and runs with an unconfirmed reminder, in the workflows that the caller
 may inspect. It takes `workflow=`, `deadline_before=` and `wait_ends_before=`.
 To open a group, call `list` with `current=True` and the values of the group,
 and use `failure_code="none"` when it is `None`.
+`client.history(operator_token, run_id, 20)` reads what happened to one run,
+oldest entry first, and requires inspection access. Pass `nextCursor` back as
+`cursor=`. Accept a `kind` or `cause` that you do not know. The history never
+permits an action: only `recovery` in the inspection does.
 For a late decision, `followUp.get("continuation")` gives the linked run ID when
 available. The original run stays closed. If the linked run reports
 `recovery.get("nextAction") == "reconcile"`, check the original receipt with

@@ -222,6 +222,18 @@ pub enum ReceiptCheckResult {
     Unavailable,
 }
 
+impl ReceiptCheckResult {
+    /// The value of the API.
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Confirmed => "confirmed",
+            Self::NotConfirmed => "not-confirmed",
+            Self::StillUnknown => "still-unknown",
+            Self::Unavailable => "unavailable",
+        }
+    }
+}
+
 /// The answer of one receipt check. It never permits a retry: only the
 /// recovery status of the run does.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]

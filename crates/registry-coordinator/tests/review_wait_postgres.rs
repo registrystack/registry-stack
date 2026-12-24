@@ -33,6 +33,8 @@ use uuid::Uuid;
 
 #[path = "support/database_clock.rs"]
 mod database_clock;
+#[path = "support/story.rs"]
+mod story;
 mod support;
 
 const REQUEST: &str = "6f1d4c1e-2b7a-4c55-9a3e-1d2c3b4a5f60";
@@ -447,6 +449,25 @@ async fn failed_reminders_leave_the_review_running_and_reconcile_without_repeati
             assert_eq!(reconciled.reminders[0].state, "accepted");
             assert_eq!(reconciled.run.outcome, status.run.outcome);
         }
+        let told = story::assert_tells_the_state(&restarted, run).await;
+        let reminder: Vec<_> = told
+            .iter()
+            .filter(|line| line.starts_with("reminder-") || line.starts_with("receipt-"))
+            .map(String::as_str)
+            .collect();
+        let expected: &[&str] = if state == "unknown" {
+            &[
+                "reminder-sent await-review",
+                "receipt-check await-review > confirmed",
+                "reminder-settled await-review > accepted",
+            ]
+        } else {
+            &[
+                "reminder-sent await-review",
+                "reminder-settled await-review > rejected",
+            ]
+        };
+        assert_eq!(reminder, expected);
         assert!(restarted
             .list_owned_page(10, None, unknown_reminders(), &operator(), flows)
             .await
@@ -1573,6 +1594,19 @@ async fn a_timeout_continues_at_its_timeout_route_and_withdraws_the_request() {
         ]
     );
     assert!(h.wait_row(run).await.is_none());
+    let told = story::assert_tells_the_state(&h.store, run).await;
+    let ends: Vec<_> = told
+        .iter()
+        .filter(|line| line.starts_with("wait-") || line.starts_with("limit-"))
+        .collect();
+    assert_eq!(
+        ends,
+        [
+            "wait-started await-review",
+            "wait-ended await-review (time-limit)"
+        ],
+        "two reads are not entries of their own"
+    );
 }
 
 /// Each wake spends a read from the budget. A wait woken until its budget
@@ -1684,6 +1718,13 @@ async fn the_service_deadline_reads_the_result_before_taking_its_route() {
         );
         assert!(!fake.operations().contains(&Operation::CancelReviewRequest));
         assert!(h.wait_row(run).await.is_none());
+        let told = story::assert_tells_the_state(&h.store, run).await;
+        let ended = if expected == "notice-sent" {
+            "wait-ended await-review (answer)"
+        } else {
+            "wait-ended await-review (service-deadline)"
+        };
+        assert!(told.iter().any(|line| line == ended), "{told:?}");
     }
 }
 
@@ -1898,6 +1939,14 @@ async fn cancelling_a_waiting_run_ends_its_row() {
         .unwrap();
     assert_eq!(cancelled.state, "cancelled");
     assert!(h.wait_row(run).await.is_none());
+    let told = story::assert_tells_the_state(&h.store, run).await;
+    assert_eq!(
+        told[told.len() - 3..told.len() - 1],
+        [
+            "operator-action await-review > cancel",
+            "wait-ended await-review (cancelled)"
+        ]
+    );
     assert_eq!(
         complete(&h, fake.as_ref(), REQUEST).await,
         StatusCode::NO_CONTENT
@@ -2381,6 +2430,18 @@ async fn a_held_open_review_is_handed_over_only_once_the_run_deadline_passes() {
     assert!(expired.run.stopped_at > Some(expired.run.admitted_at));
     assert_eq!(expired.follow_up.unwrap().office, "permits");
     assert_eq!(cancel_open_review(&h, run).await.unwrap(), "expired");
+    let told = story::assert_tells_the_state(&h.store, run).await;
+    assert_eq!(
+        told[told.len() - 5..],
+        [
+            "operator-action await-review > cancel",
+            "work-opened await-review",
+            "wait-ended await-review (case-limit)",
+            "limit-reached await-review",
+            "ended await-review > expired (deadline-reached)"
+        ],
+        "a refused cancel and a repeated one are not entries"
+    );
 }
 
 #[tokio::test]
@@ -3373,6 +3434,11 @@ async fn a_person_and_a_receipt_that_settles_a_cancelled_call_close_the_case_onc
         let closed = h.close(run, "OFFICE-1").await.unwrap();
         assert_eq!(closed["followUp"]["resolvedBy"], "person");
         assert_eq!(h.handovers(run).await, 1);
+        let told = story::assert_tells_the_state(&h.store, run).await;
+        for once in ["work-opened ", "work-closed ", "receipt-check "] {
+            let count = told.iter().filter(|line| line.starts_with(once)).count();
+            assert_eq!(count, 1, "{once}: {told:?}");
+        }
         assert_eq!(h.erase().await, 1);
     }
 }
@@ -3897,6 +3963,12 @@ async fn check_now_reads_a_result_early_and_the_wait_still_reaches_its_timeout_r
         "the budget is the same whenever it is asked"
     );
     assert!(again.observations <= again.observation_limit);
+    let asked = |told: Vec<String>| {
+        told.iter()
+            .filter(|line| line.ends_with("> check-now"))
+            .count()
+    };
+    assert_eq!(asked(story::story(&h.store, run).await), 2);
 
     // Nothing settles: the timeout route is still reached and withdraws.
     h.sql("UPDATE {schema}.completion_waits SET timeout_at=clock_timestamp()-interval '1 second', started_at=clock_timestamp()-interval '1209601 seconds'")
