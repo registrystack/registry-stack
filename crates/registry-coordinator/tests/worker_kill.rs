@@ -258,6 +258,11 @@ struct Installation {
 impl Installation {
     /// With one connection to the products.
     async fn new(connection: &str) -> Self {
+        Self::declared(connection, None).await
+    }
+
+    /// The same with what the operator declares about a repeated command.
+    async fn declared(connection: &str, key_recognized_hours: Option<u32>) -> Self {
         let products = Products::default();
         let (url, task) = serve(Router::new().fallback(answer).with_state(products.clone())).await;
         let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
@@ -279,6 +284,11 @@ impl Installation {
                     "responseSchema": {"type": "object", "required": ["status", "body"]}});
             }
             _ => {}
+        }
+        if let Some(hours) = key_recognized_hours {
+            value["repeatedCommand"] = json!({
+                "acknowledgement": "service-acts-once-per-key-also-while-running",
+                "keyRecognizedHours": hours});
         }
         let settings: ConnectionConfig = serde_json::from_value(value).unwrap();
         config.connections = [(connection.to_owned(), settings)].into();
@@ -584,8 +594,8 @@ async fn a_review_request_whose_worker_is_killed_while_it_signs_in_goes_out_once
     installation.stop();
 }
 
-/// The same for an outside service, whose commands always wait for a person
-/// once they are marked as sent.
+/// The same for an outside service, whose commands wait for a person once they
+/// are marked as sent, unless the operator declared that it recognises the key.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_outside_command_whose_worker_is_killed_while_it_signs_in_goes_out_once() {
     let installation = Installation::new("payments").await;
@@ -600,6 +610,39 @@ async fn an_outside_command_whose_worker_is_killed_while_it_signs_in_goes_out_on
     assert_eq!(ended["outcome"], "billed");
     assert_eq!(installation.products.billed.lock().unwrap().len(), 1);
     installation.stop();
+}
+
+/// The service has the command and its answer is lost. When the operator
+/// declared that the service recognises the key, the same command goes again
+/// and the case goes on. Otherwise a person decides.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn only_a_declared_command_goes_again_after_a_kill_that_came_after_the_send() {
+    for hours in [Some(24), None] {
+        let installation = Installation::declared("payments", hours).await;
+        let run = installation.start(command_project(), &command_input());
+        installation.kill_during(BILLS).await;
+        assert_eq!(installation.status(&run)["uncertain"], true);
+        installation.pass_the_lease().await;
+        let mut restarted = Process::worker(&installation.runtime);
+        let sent = if hours.is_some() {
+            installation.failure_until(&run, "lease-lapsed").await;
+            assert_eq!(installation.status(&run)["state"], "running");
+            installation.pass_the_pause().await;
+            let ended = status_until(&installation.runtime, &run, "finished").await;
+            assert_eq!(ended["outcome"], "billed");
+            2
+        } else {
+            let held = status_until(&installation.runtime, &run, "attention").await;
+            assert_eq!(held["uncertain"], true);
+            assert_eq!(held["failureCode"], "lease-lapsed");
+            1
+        };
+        restarted.terminate();
+        let keys = installation.products.billed.lock().unwrap().clone();
+        assert_eq!(keys.len(), sent);
+        assert!(keys.iter().all(|key| *key == keys[0]), "one key");
+        installation.stop();
+    }
 }
 
 /// The first read of the register prepares the command, the second one checks
