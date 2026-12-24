@@ -798,13 +798,15 @@ Casework keeps one request for each version of a record and each policy.
 A second request to the same office about the same version would bring the first request back, also when it was withdrawn, and nobody would be asked.
 The `author` command therefore lists a second decision or question about the same reading at the same office in `problems`, with the reason `same-office-again`, when every route to it passes the first one.
 In a procedure with a correction wait, it lists the second one on any route.
-You can still open and change such a draft or checked version. Choose another office before you try a case or save a new version.
+You can still open and change such a draft or checked version, also after a service or an office changed. Choose another office before you try a case or save a new version.
+If the later request got a policy of its own since then, the choices already fit. Save the draft and the next version.
 
 The warning `procedure.decision.same-office-again` names both requests in two other cases:
 
 - Only some routes pass both requests. A case on such a route stops before the second request is sent.
   A version that v0.61.0 saved with an example on such a route does not open in v0.62.0. `author` answers `coordinator.scenario.call-input` and changes no file.
   Open the version with `coordinatorctl` v0.61.0, choose another office or another route for the second request, and save it. v0.62.0 can then open it.
+  Do this before the policy or anything else in the installation changes, because v0.61.0 doesn't open the version after that. If it has changed already, put the earlier `dependencies.yaml` and packs back first.
 - The same office decides or answers again on a later reading. The case stops if the record has no newer version by then.
 
 Choose another office, or read a newer version first.
@@ -1160,6 +1162,7 @@ The warning names each example that cannot be read with the present services. Th
 The tool doesn't know whether a service or an office changed, or whether somebody changed the version by hand. Ask IT first.
 The warning names the first other place that the tool would write differently today, or says that there is none.
 These changes by hand are still refused: a comment, another layout, an example that no longer passes, and a question, answers or instructions with other words than the request to the office.
+A version from v0.61.0 that [asks the same question twice](#ask-one-office-twice) under one policy is an exception: its examples cannot run, so a changed example isn't refused. The warning says that they were not played.
 Instructions that somebody removed or cut off at the end are not refused. The warning can name that place.
 The tool can't find every change by hand in this state, in any file of the version, so compare the files with your last copy.
 

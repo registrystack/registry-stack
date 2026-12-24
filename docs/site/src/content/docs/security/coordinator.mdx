@@ -83,7 +83,9 @@ sharing of an activity still refuse it, and no command changes it before the
 next version is reviewed. In this state the command can't tell every edit of
 the version from the change of the installation. It still runs the examples of
 the version, refuses a question that differs from the request to the office, and
-a saved draft still names the exact version it came from. `--promote` repeats
+a saved draft still names the exact version it came from. The examples of a
+version from v0.61.0 that asks the same question twice under one policy cannot
+run, so that version opens without playing them, and the warning says so. `--promote` repeats
 the warning, so whoever reviews the next version knows that the replaced one
 did not match, and `--deny-warnings` stops there.
 

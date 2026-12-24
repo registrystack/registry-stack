@@ -4,14 +4,15 @@
 //! also in a procedure without a correction.
 use super::{
     officer_decision::{
-        example, examples, install, installation, journey, promote, read_yaml, try_example,
+        example, examples, install, installation, journey, promote, read_yaml, try_example, vary,
     },
     plan, run, save, words,
 };
 use serde_json::{json, Value};
-use std::path::Path;
+use std::{fs, path::Path};
 
 const DECISION: &str = "permits.decision";
+const OUTDATED: &str = "procedure.version.installation-changed";
 const EXITS: [&str; 5] = [
     "rejected",
     "changes-requested",
@@ -76,11 +77,11 @@ fn every_case() -> Vec<Value> {
         let reads = json!([first(), read("work-3", "approved"), read("work-2", fee)]);
         cases.push(case(fee.into(), reads, sample));
     }
-    for (sample, exit) in samples[2..].iter().zip(EXITS) {
+    for ((sample, exit), number) in samples[2..].iter().zip(EXITS).zip(1..) {
         let once = json!([read("work-1", exit)]);
-        cases.push(case(format!("first-{exit}"), once, sample));
+        cases.push(case(format!("first-{number}"), once, sample));
         let twice = json!([first(), read("work-3", exit)]);
-        cases.push(case(format!("second-{exit}"), twice, sample));
+        cases.push(case(format!("second-{number}"), twice, sample));
     }
     cases
 }
@@ -156,14 +157,10 @@ fn a_drawn_second_request_to_the_same_office_is_shown_and_can_be_repaired() {
 /// and the placements, so it changes with the starter.
 const SELECTION: &str = "sha256:738aec19397cb2c5591ad9114d6d6671025b6389d0828901a8a64f7fba34d671";
 
-/// Version 0.61 saved such a procedure as checked. Its files hold what the
-/// version with two offices holds, with the first office in both places.
-#[test]
-fn a_saved_version_that_asks_the_same_office_twice_opens_and_can_be_repaired() {
-    let temp = installation();
-    let root = temp.path();
-    save(root, &plan(root, &after_approval("coastal"), true));
-    let mut files = promote(root, &every_case(), true)["files"].clone();
+/// The files of a version in which work-3 asks under the policy of work-1, as
+/// version 0.61 saved them. `files` hold it with two policies, and `selection`
+/// is what the version says about its services and offices.
+fn saved_before(mut files: Value, selection: &str) -> Value {
     let checked = install(&files);
     let workflow = read_yaml(&checked.path().join("workflow.yaml"));
     let replies = read_yaml(&checked.path().join("fixtures/paid.yaml"))["replies"].clone();
@@ -178,7 +175,7 @@ fn a_saved_version_that_asks_the_same_office_twice_opens_and_can_be_repaired() {
         (sent("work-3"), sent("work-1")),
         (
             workflow["authoring"]["dependencies"].clone(),
-            json!(SELECTION),
+            json!(selection),
         ),
     ];
     for body in files.as_object_mut().unwrap().values_mut() {
@@ -188,10 +185,25 @@ fn a_saved_version_that_asks_the_same_office_twice_opens_and_can_be_repaired() {
         }
         *body = json!(text);
     }
+    files
+}
+
+/// Version 0.61 saved such a procedure as checked. Its files hold what the
+/// version with two offices holds, with the first office in both places.
+fn saved_with_one_office() -> tempfile::TempDir {
+    let temp = installation();
+    let root = temp.path();
+    save(root, &plan(root, &after_approval("coastal"), true));
+    let files = promote(root, &every_case(), true)["files"].clone();
+    let mut files = saved_before(files, SELECTION);
     let text = files["workflow.yaml"].as_str().unwrap();
     files["workflow.yaml"] = json!(text.replacen("office: coastal", "office: central", 1));
+    install(&files)
+}
 
-    let old = install(&files);
+#[test]
+fn a_saved_version_that_asks_the_same_office_twice_opens_and_can_be_repaired() {
+    let old = saved_with_one_office();
     let root = old.path();
     let refused = run(root, "check", &[], false);
     let code = &refused["diagnostics"][0]["code"];
@@ -207,6 +219,124 @@ fn a_saved_version_that_asks_the_same_office_twice_opens_and_can_be_repaired() {
     let opened = run(root, "author", &["--draft"], true);
     repeated(&opened);
     repair(root, opened["choices"].clone());
+}
+
+/// The service offers a second decision, under this policy.
+fn renewal(root: &Path, policy_id: &str) {
+    vary(root, |service| {
+        let mut offer = service["offers"]["decision"].clone();
+        let policy = &mut offer["review"]["offices"]["central"]["policy"];
+        if policy["id"] != policy_id {
+            policy["id"] = json!(policy_id);
+            policy["digest"] = json!(format!("sha256:{}", "a".repeat(64)));
+        }
+        offer["review"]["offices"]
+            .as_object_mut()
+            .unwrap()
+            .remove("coastal")
+            .unwrap();
+        service["offers"]["renewal"] = offer;
+    });
+}
+
+const OWN: &str = "central-permit-renewal";
+const SHARED: &str = "central-permit-decision";
+
+/// The files of a version with two activities, each under its own policy.
+fn two_policies() -> Value {
+    let temp = installation();
+    let root = temp.path();
+    renewal(root, OWN);
+    let mut choices = after_approval("central");
+    choices["placements"][1]["offer"] = json!("permits.renewal");
+    save(root, &plan(root, &choices, true));
+    promote(root, &every_case(), true)["files"].clone()
+}
+
+/// The one warning that the version does not match the installation.
+#[track_caller]
+fn outdated(report: &Value) -> String {
+    let all = report["diagnostics"].as_array().unwrap().iter();
+    let found = all
+        .filter(|one| one["code"] == OUTDATED)
+        .collect::<Vec<_>>();
+    assert_eq!(found.len(), 1, "{report}");
+    words(found[0])
+}
+
+const NOT_PLAYED: &str = "examples of the version were not played";
+
+/// Two activities had one policy when the version was saved. IT gave the later
+/// one a policy of its own, so nothing is left to repair in the choices.
+#[test]
+fn a_saved_version_opens_after_its_later_question_got_a_policy_of_its_own() {
+    let before = format!("sha256:{}", "b".repeat(64));
+    let old = install(&saved_before(two_policies(), &before));
+    let root = old.path();
+    renewal(root, OWN);
+
+    let opened = run(root, "author", &["--draft"], true);
+    assert_eq!(opened["problems"], json!([]), "{opened}");
+    assert!(warnings(&opened).is_empty(), "{opened}");
+    assert!(outdated(&opened).contains(NOT_PLAYED), "{opened}");
+    save(root, &opened);
+    let project = json!({"id": "permit-review", "label": "Decide on the application"});
+    let examples = json!({"project": project, "examples": every_case()});
+    fs::write(root.join("examples.json"), examples.to_string()).unwrap();
+    let promoted = run(root, "author", &["--promote"], true);
+    assert_eq!(promoted["procedure"]["version"], "2");
+    let next = install(&promoted["files"]);
+    renewal(next.path(), OWN);
+    run(next.path(), "check", &["--deny-warnings"], true);
+    run(next.path(), "test", &[], true);
+}
+
+/// A choice that no longer fits is named at its own place, not as a question
+/// that repeats another.
+#[test]
+fn a_saved_version_that_asks_a_removed_office_twice_names_the_choice() {
+    let old = saved_with_one_office();
+    let root = old.path();
+    vary(root, |service| {
+        let offices = service["offers"]["decision"]["review"]["offices"].as_object_mut();
+        offices.unwrap().remove("central").unwrap();
+    });
+    let refused = run(root, "author", &["--draft"], false);
+    let finding = &refused["diagnostics"][0];
+    assert_eq!(finding["path"], "/placements/0/office", "{refused}");
+    let choices = &refused["choices"]["placements"];
+    assert_eq!(choices[0]["office"], "central", "{refused}");
+    outdated(&refused);
+}
+
+#[test]
+fn a_saved_version_that_still_asks_twice_opens_after_another_change() {
+    let old = saved_with_one_office();
+    let root = old.path();
+    renewal(root, OWN);
+    let opened = run(root, "author", &["--draft"], true);
+    repeated(&opened);
+    assert!(outdated(&opened).contains(NOT_PLAYED), "{opened}");
+}
+
+/// Whether the examples of a version can run depends on its own files. IT gave
+/// both activities one policy later, so only the choices repeat a question.
+#[test]
+fn a_saved_version_plays_its_examples_after_two_policies_became_one() {
+    let old = install(&two_policies());
+    let root = old.path();
+    renewal(root, SHARED);
+    let opened = run(root, "author", &["--draft"], true);
+    repeated(&opened);
+    assert!(!outdated(&opened).contains(NOT_PLAYED), "{opened}");
+
+    let path = root.join("fixtures/paid.yaml");
+    let example = fs::read_to_string(&path).unwrap();
+    let edited = example.replace("end-1", "end-2");
+    assert_ne!(edited, example);
+    fs::write(path, edited).unwrap();
+    let refused = run(root, "author", &["--draft"], false);
+    assert!(refused.get("files").is_none(), "{refused}");
 }
 
 /// The fee is read first, and each result has its own way to the office.
