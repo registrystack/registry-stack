@@ -201,6 +201,7 @@ To go back, you restore the backup from before `apply`. Reviews and decisions ac
    If `apply` stops because another session holds a lock for more than five seconds, the database is unchanged. End that session and run `apply` again.
 6. Start Casework v0.62.0 and check `/ready`. Then start `registry-mcp` v0.62.0.
 7. If you run BReg, [upgrade it](#upgrade-a-retained-breg-database) now. v0.62.0 has no new BReg database schema.
+   If you installed from the business registration example, use [these corrected steps](#upgrade-an-installation-made-from-the-business-registration-example).
    If BReg hooks start your workflows, start Coordinator before BReg: do step 8 first.
    If your alerts match `remote-uncertain`, add [`remote-outdated`](../../breg-monitor/).
    BReg v0.62.0 records it when Casework doesn't know a part of the review request, which usually means that Casework is older than BReg.
@@ -224,6 +225,31 @@ If `rstack dev` kept a local project with a Coordinator, run `rstack dev start .
     crates/registry-coordinator/src/store.rs, MAXIMUM_ATTEMPTS;
     crates/registry-coordinator/src/own_work.rs, complete, CASEWORK_TOO_OLD;
     products/casework/CHANGELOG.md. */}
+
+### Upgrade an installation made from the business registration example
+
+The READMEs of v0.61.0 and v0.62.0 for the [business registration example](https://github.com/registrystack/registry-stack/tree/main/deploy/examples/business-registration) need two corrections in their upgrade steps.
+They apply to separate containers and to one `registry-compact` process.
+
+**Coordinator.** The READMEs do not say that v0.62.0 needs a new namespace.
+Follow [Upgrade Coordinator to v0.62.0](#upgrade-coordinator-to-v0620) before you stop the installation.
+
+**BReg.** The READMEs tell you to replace the package in `breg/admin/package` before you activate the new one.
+`bregctl` then refuses with `apply.package.active-mismatch`, because it compares that folder with the active package in the database.
+Do this instead:
+
+1. Leave `breg/admin/package` as it is. Copy the new package to `breg/admin/successor`, with the same owner and permissions.
+2. Run the `breg-admin` commands `plan` and `apply` of the README with `--package /run/breg/successor`.
+3. When `apply` has succeeded, move the old `breg/admin/package` aside and rename `breg/admin/successor` to `breg/admin/package`.
+4. Continue with the README: stage the serving copy and start.
+
+If `apply` already refused with this code, BReg has changed nothing and you don't need to restore a backup.
+Put the old package back into `breg/admin/package` and start with step 1.
+
+{/* Evidence: crates/registry-bregctl/src/apply_lifecycle.rs, load_active_predecessor_package and bind_active_package;
+    crates/registry-bregctl/src/lib.rs, apply.package.active-mismatch;
+    deploy/examples/business-registration/compose.yaml, breg-admin;
+    deploy/examples/business-registration/stage-runtime.sh. */}
 
 ### Upgrade Coordinator to v0.62.0
 
