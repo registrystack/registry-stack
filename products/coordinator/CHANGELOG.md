@@ -102,12 +102,13 @@
   request runs, and for how many hours it recognises a key. A command without a
   known result then goes again by itself with the same key and content, after a
   crash, no answer, a lost connection, a 502 or 504, or `uncertain` from the
-  Transform. Pauses are at least 30 seconds, and after ten attempts or nine tenths
-  of the hours a person decides. Without it nothing changes: such a command waits
-  for a person at once. Coordinator cannot check the statement, so ask the
-  provider first, and never declare it for a service that pays out. `check` and
-  the start of the service list it, `doctor` shows `keyRecognizedHours`, and
-  `inspect` shows `recovery.repeatableUntil`.
+  Transform. The next send comes at least 30 seconds after the last one, and after
+  ten attempts or nine tenths of the hours a person decides. Without it nothing
+  changes: such a command waits for a person at once. Coordinator cannot check the
+  statement, so ask the provider first, and never set it on an outside connection
+  that moves money: use a `payments` connection. `check` and the start of the
+  service list it, `doctor` shows `keyRecognizedHours`, and `inspect` shows
+  `recovery.repeatableUntil`.
 - `coordinatorctl doctor` and `GET /v1/doctor` report `shutdownGraceSeconds`, and
   under `connections` the calls at the same time, the time of one call and the
   largest answer that are in use.

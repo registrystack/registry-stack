@@ -916,15 +916,16 @@ First ask the provider about the real service, and ask again when the service is
 > If we send the same request with the same `Idempotency-Key` again:
 >
 > 1. Is the work done only once, also while the first request is still running?
-> 2. Is that also so after a restart of your service, and whichever copy of it answers?
+> 2. Is that also so after a restart of your service, whichever copy of it answers, and if our account or its password is replaced?
 > 3. For how many hours at least do you recognise the key?
 > 4. Does the header reach the service through every gateway, and is anything sent out a second time, such as a letter or a message?
 
 Write the setting only after four clear answers. A gateway that sends a POST again by itself has to stop that.
 
-Then send three requests to the provider's test service, never to the real one:
+Then send these requests to the provider's test service, never to the real one:
 
 ```sh
+# Add the sign-in of the test service here, or every call ends with 401.
 send() {
   curl --silent --show-error --request POST "https://test.laboratory.example/orders" \
     --header "Content-Type: application/json" --header "Idempotency-Key: $1" --data @order.json
@@ -950,7 +951,8 @@ For your own function, the answer depends on what it does:
 
 - Declare the shortest time of all services that the function calls. Registry Stack products keep a receipt for 7 days by default.
 - The setting counts for every command of the connection. Give a kind of work that must not be repeated a connection of its own.
-- Never declare it for a service that pays out.
+- Never set it on an outside connection that moves money, for example to a bank or to the payout address of Registry Adapter. Use a [`payments` connection](../../reference/coordinator-configuration/#connections).
+- Set the time of a call longer than the work usually takes. An answer such as "still working" counts as a failure, and three failures in a row [pause the connection](../../operate/coordinator/#a-service-that-is-down).
 - Send only what the service needs. A time of reading, such as `observedAt`, is not a good part of a command: when somebody starts the case again after a restore, the same key would come with other content.
 - Let the service repeat the important fields in its answer, and compare them in the Transform.
 - Before you replace or restore the service, let no command be in doubt there: its list of keys can be empty afterwards.

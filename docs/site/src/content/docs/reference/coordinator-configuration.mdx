@@ -1782,17 +1782,17 @@ Ask the provider [four questions](../../configure/coordinator/#may-coordinator-r
 
 - Without it, Coordinator does not repeat after a crash or a time-out of its own. It still repeats when the service answers `503`, or when a function says that the result is unknown.
 - With it, Coordinator also repeats after a crash, no answer, a lost connection, a `502` or `504`, and when the Transform says `uncertain`. Another server error, a redirect or an unreadable answer still waits for a person.
-- The pause before a repeat is at least 30 seconds, and at least as long as one attempt can last. A step has ten attempts, which take about half an hour, and longer with long calls. Then a person decides.
+- The next send comes at least 30 seconds after the last one, and no sooner than one attempt can last. A step has ten attempts, which take about half an hour, and longer with long calls or while the [connection is paused](../../operate/coordinator/#a-service-that-is-down). Then a person decides.
 - Coordinator uses nine tenths of the hours, counted from the first send. A repeat that could end later is not sent.
 - If you change the setting while a command is in doubt, the shorter time counts. If you add or remove it, that command waits for a person.
 - It is not part of the live run binding, so you can change it while cases are open and need no `apply`. Restart Coordinator afterwards.
 - `check` lists it under `explicitProductionSettings` with the code `coordinator.posture.repeated-command`, the service names it in its log at each start, and `doctor` shows `keyRecognizedHours` for the connection.
-- `payments` connections do not have it. Never declare it for an outside service that pays out. Use a [`payments` connection](#connections), which asks for the receipt.
+- `payments` connections do not have it. Never set it on an outside connection that moves money, for example to a bank or to the payout address of Registry Adapter. Coordinator cannot see what stands behind an address. Use a [`payments` connection](#connections), which asks for the receipt.
 
 {/* Evidence: crates/registry-coordinator/src/external_http.rs RepeatedCommand;
     crates/registry-coordinator/src/worker.rs repeat_declared;
     crates/registry-coordinator/src/store/sent.rs a_command_repeats_itself_only_while_the_service_recognises_the_key;
-    crates/registry-coordinator/tests/external_command.rs the_declared_repeat_is_bounded_and_stays_outside_the_identity, a_connection_that_sends_no_command_declares_no_repeat;
+    crates/registry-coordinator/tests/external_command.rs the_declared_repeat_is_bounded_and_stays_outside_the_identity, only_a_connection_to_an_outside_service_accepts_the_declared_repeat, a_connection_that_sends_no_command_declares_no_repeat;
     crates/registry-coordinator/tests/caller_contract.rs check_lists_the_declared_repeat_of_a_service;
     crates/registry-coordinator/tests/support/declared_repeat.rs. */}
 

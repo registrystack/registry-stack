@@ -158,7 +158,7 @@ static REPEATED_COMMAND: ExplicitProductionSetting = ExplicitProductionSetting {
 /// running? Also after a restart of the service, and whichever copy of it
 /// answers? For how many hours at least is the key recognised? Does the header
 /// reach the service through every gateway, and is nothing else sent out twice?
-/// Never declare it for a service that pays out.
+/// Never declare it for a connection that moves money: use a `payments` one.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
