@@ -1750,11 +1750,51 @@ An `external-http` connection serves `external.get/v1` (`paths`, optional `query
 
   Up to 65,536 bytes, `check` accepts such a schema. In the `responseSchema` of an operation, which the author of a workflow writes, it always accepts these words. A slow check then holds one of the [calls at the same time](#calls-at-the-same-time) of its connection until it ends, and no time limit ends it. By default two of them hold up every step on this connection. Other connections go on. Only if slow checks take all places for outside services, at most 5, do the other outside services wait too. `inspect` checks a saved result again, so it can take as long, and so can the confirmation of a follow-up.
 - Omit `commandPath` to keep a connection read-only, and use separate connections when commands need different credentials or scopes.
-- Providers behind `external.command/v1` must deduplicate on `Idempotency-Key` through the run deadline (Coordinator resends the same key across restarts and `retry-same`) and must never return HTTP 429 after applying a command. If a provider cannot deduplicate, never use `retry-same`.
+- Providers behind `external.command/v1` get the same `Idempotency-Key` again after a `503` and after `retry-same`, and with [`repeatedCommand`](#repeated-commands) also after a lost answer or a crash. They must do the work only once for one key, and must never return HTTP 429 after applying a command. If a provider cannot do this, never use `retry-same`.
 
 {/* Evidence: crates/registry-coordinator/src/external_http.rs command_path;
     crates/registry-coordinator/src/runtime.rs command_path;
     crates/registry-coordinator/tests/external_command.rs. */}
+
+### Repeated commands
+
+`repeatedCommand` says that the service does the work only once for one `Idempotency-Key`. Coordinator then sends a command without a known result again by itself. It belongs to a `service-function` connection, or to an `external-http` connection with a `commandPath`:
+
+```yaml
+connections:
+  laboratory:
+    type: external-http
+    # baseUrl, paths, commandPath, authorization and responseSchema as before
+    repeatedCommand:
+      acknowledgement: service-acts-once-per-key-also-while-running
+      keyRecognizedHours: 24
+```
+
+| Member | Value |
+| --- | --- |
+| `acknowledgement` | Always this text. You state that the service does the work only once for one key, also while the first request is still running and after a restart of the service. |
+| `keyRecognizedHours` | How long the service recognises a key at least, counted from the first request: 1 to 8,760 hours. |
+
+:::danger[Coordinator cannot check it]
+If the statement is wrong, an order, a letter or a payment can happen twice, and nobody is told. A stopped case is visible. Work done twice is not.
+Ask the provider [four questions](../../configure/coordinator/#may-coordinator-repeat-a-command) first. If you are not sure, leave the setting out.
+:::
+
+- Without it, Coordinator does not repeat after a crash or a time-out of its own. It still repeats when the service answers `503`, or when a function says that the result is unknown.
+- With it, Coordinator also repeats after a crash, no answer, a lost connection, a `502` or `504`, and when the Transform says `uncertain`. Another server error, a redirect or an unreadable answer still waits for a person.
+- The pause before a repeat is at least 30 seconds, and at least as long as one attempt can last. A step has ten attempts, which take about half an hour, and longer with long calls. Then a person decides.
+- Coordinator uses nine tenths of the hours, counted from the first send. A repeat that could end later is not sent.
+- If you change the setting while a command is in doubt, the shorter time counts. If you add or remove it, that command waits for a person.
+- It is not part of the live run binding, so you can change it while cases are open and need no `apply`. Restart Coordinator afterwards.
+- `check` lists it under `explicitProductionSettings` with the code `coordinator.posture.repeated-command`, the service names it in its log at each start, and `doctor` shows `keyRecognizedHours` for the connection.
+- `payments` connections do not have it. Never declare it for an outside service that pays out. Use a [`payments` connection](#connections), which asks for the receipt.
+
+{/* Evidence: crates/registry-coordinator/src/external_http.rs RepeatedCommand;
+    crates/registry-coordinator/src/worker.rs repeat_declared;
+    crates/registry-coordinator/src/store/sent.rs a_command_repeats_itself_only_while_the_service_recognises_the_key;
+    crates/registry-coordinator/tests/external_command.rs the_declared_repeat_is_bounded_and_stays_outside_the_identity, a_connection_that_sends_no_command_declares_no_repeat;
+    crates/registry-coordinator/tests/caller_contract.rs check_lists_the_declared_repeat_of_a_service;
+    crates/registry-coordinator/tests/support/declared_repeat.rs. */}
 
 ### Service function connections
 
@@ -1766,7 +1806,7 @@ A function that a page can call too ends after at most 60 seconds. If the work t
 Coordinator needs a whole JSON answer. If `rstack service check` reports `rstack.service.function-stream-caller`, remove `limits.stream` to keep the workflow step or remove `callers.coordinator` to keep the stream.
 Coordinator asks for `Accept-Encoding: identity`. An answer with any other `Content-Encoding` holds the step as uncertain with `function-answer-encoded`, so return unencoded JSON.
 If [Coordinator holds the step as uncertain](../../configure/coordinator/#call-an-external-provider), the function may already have applied the command.
-For an uncertain function command, `reconcile` reports `reconciliation-unavailable`. Use `retry-same` before the run deadline only if the function still deduplicates the original `Idempotency-Key`.
+For an uncertain function command, `reconcile` reports `reconciliation-unavailable`. Use `retry-same` before the run deadline only if the function still deduplicates the original `Idempotency-Key`. With [`repeatedCommand`](#repeated-commands), Coordinator repeats by itself first.
 
 For a new order, set `function.type` to `order` in the installed service. Map the fields to send in `function.request` and name the receipt in `function.receipt`.
 The acceptance receipt lets the procedure check the report for that particular order. Wait for a matching report before acting on its findings.

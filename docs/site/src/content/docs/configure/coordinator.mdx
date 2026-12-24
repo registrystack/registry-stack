@@ -893,7 +893,7 @@ It checks `runtime.yaml` in the project directory. If you keep that file elsewhe
 
 `external.command/v1` sends one POST with a workflow-built JSON body to the operator's fixed `commandPath` (no redirects), using a required pure `interpret` Transform to classify `{status, body}` into `accepted` (with typed `result`), `refused` (declared `code`), or `uncertain` (return `uncertain` for any unrecognised reply).
 Coordinator sends a stable `Idempotency-Key` on every attempt, so the provider must deduplicate on it.
-`429` retries definitively, `503` retries while remaining uncertain, and other `5xx`, redirects, timeouts, or parse failures hold as uncertain without reaching the Transform (see [External reads and commands](../../operate/coordinator/#external-reads-and-commands)).
+`429` retries definitively, `503` retries while remaining uncertain, and other `5xx`, redirects, timeouts, or parse failures hold as uncertain without reaching the Transform, unless the operator declares that [Coordinator may repeat the command](#may-coordinator-repeat-a-command) (see [External reads and commands](../../operate/coordinator/#external-reads-and-commands)).
 
 `service.invoke-function/v1` follows the same contract with an added `serviceFunction` name matching the runtime connection and `service.yaml`, using an isolated function-host credential that grants no product authority.
 Return unencoded JSON for Coordinator's `Accept-Encoding: identity` request.
@@ -906,6 +906,57 @@ Neither reaches the Transform. See [service function connections](../../referenc
     crates/registry-coordinator/tests/service_function.rs encoded_503_keeps_its_status_class, identity_content_encoding_is_read;
     crates/registry-coordinator/tests/external_command_project.rs scenario.reply;
     crates/registry-coordinator/tests/service_function_project.rs. */}
+
+### May Coordinator repeat a command?
+
+When the answer to a command is lost, Coordinator does not know whether the service did the work. A person then has to look. If the service does the work only once for one key, Coordinator can send the same command again by itself. The operator declares that with [`repeatedCommand`](../../reference/coordinator-configuration/#repeated-commands) on the connection.
+
+First ask the provider about the real service, and ask again when the service is replaced:
+
+> If we send the same request with the same `Idempotency-Key` again:
+>
+> 1. Is the work done only once, also while the first request is still running?
+> 2. Is that also so after a restart of your service, and whichever copy of it answers?
+> 3. For how many hours at least do you recognise the key?
+> 4. Does the header reach the service through every gateway, and is anything sent out a second time, such as a letter or a message?
+
+Write the setting only after four clear answers. A gateway that sends a POST again by itself has to stop that.
+
+Then send three requests to the provider's test service, never to the real one:
+
+```sh
+send() {
+  curl --silent --show-error --request POST "https://test.laboratory.example/orders" \
+    --header "Content-Type: application/json" --header "Idempotency-Key: $1" --data @order.json
+}
+
+# 1. The same key twice: expect one order.
+send test-1; send test-1
+# 2. The same key twice at the same time: expect one order.
+send test-2 & send test-2 & wait
+# 3. The same content with another key: expect one more order.
+send test-3
+```
+
+Look into the test service and count: there must be three orders. Equal answers prove nothing. If the third order is missing, the service looks at the content and not at the key, and the first two requests prove nothing either. This test says nothing about the hours, a restart or the real service.
+
+For your own function, the answer depends on what it does:
+
+| The function | May the operator declare it? |
+| --- | --- |
+| Only calls Registry Stack products through the generated clients | Yes, if it makes the same calls in the same order each time and is not replaced while a command is in doubt. Name important writes, such as `ctx.idempotencyKey("order")`. A call without a key, such as releasing a hold, rules it out. |
+| Writes into its own database | Only if it saves the key in the same transaction as the work. |
+| Calls somebody else | Only if it passes a key on and that service recognises it. |
+
+- Declare the shortest time of all services that the function calls. Registry Stack products keep a receipt for 7 days by default.
+- The setting counts for every command of the connection. Give a kind of work that must not be repeated a connection of its own.
+- Never declare it for a service that pays out.
+- Send only what the service needs. A time of reading, such as `observedAt`, is not a good part of a command: when somebody starts the case again after a restore, the same key would come with other content.
+- Let the service repeat the important fields in its answer, and compare them in the Transform.
+- Before you replace or restore the service, let no command be in doubt there: its list of keys can be empty afterwards.
+
+{/* Evidence: crates/registry-coordinator/src/external_http.rs RepeatedCommand;
+    crates/registry-coordinator/tests/support/declared_repeat.rs a_command_without_a_result_goes_again_by_itself. */}
 
 ## Keep only a part of a large reply
 
