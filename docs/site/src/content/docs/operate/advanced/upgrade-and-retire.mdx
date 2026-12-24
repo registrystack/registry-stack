@@ -187,6 +187,7 @@ To go back, you restore the backup from before `apply`. Reviews and decisions ac
    Coordinator tries a call up to 10 times over several minutes and then [holds the case](../../coordinator/#recover-a-run).
 3. Stop `registry-mcp` if you run it. Then stop **every** v0.61.0 Casework instance and start none again.
    An older instance that still runs can close an open question that has `work`, when a request without `work` arrives for the same subject and policy. The question then reads `superseded`, although nobody asked it again.
+   If you run Casework in `registry-compact`, you can't stop it alone. [Finish the open Coordinator cases](#upgrade-coordinator-to-v0620) first. Then stop the whole process, back up every database, apply all changes, and start the new [`registry-compact`](../../one-process/#upgrade).
 4. Now that nothing writes, [back up Casework](../back-up-and-restore/#registry-casework-state): its database, active package, runtime file, audit key and audit journal.
    Keep the v0.61.0 binaries or image.
 5. With the v0.62.0 tools, [apply the database change](../../casework/#plan-apply-and-serve), also if your package did not change. Name your backup in `--backup-reference`:
@@ -199,15 +200,20 @@ To go back, you restore the backup from before `apply`. Reviews and decisions ac
    Go on when `status` shows `208` as the schema version.
    If `apply` stops because another session holds a lock for more than five seconds, the database is unchanged. End that session and run `apply` again.
 6. Start Casework v0.62.0 and check `/ready`. Then start `registry-mcp` v0.62.0.
-7. If you run BReg, upgrade it now. If your alerts match `remote-uncertain`, add [`remote-outdated`](../../breg-monitor/).
+7. If you run BReg, [upgrade it](#upgrade-a-retained-breg-database) now. v0.62.0 has no new BReg database schema.
+   If your alerts match `remote-uncertain`, add [`remote-outdated`](../../breg-monitor/).
    BReg v0.62.0 records it when Casework doesn't know a part of the review request, which usually means that Casework is older than BReg.
 8. If you run Coordinator, [start v0.62.0 in a new namespace](#upgrade-coordinator-to-v0620). Only then apply a workflow that [asks an office a question of its own](../../../reference/coordinator-configuration/#let-an-owner-write-a-question-for-an-office), because these questions send `work`.
    Coordinator v0.61.0 also refuses a package with a [calendar `limit`](../../../reference/coordinator-configuration/#calendar-limits) or with [`resultOf`](../../../configure/coordinator/#take-a-review-request-back), so start v0.62.0 everywhere before you apply one.
    Upgrade your own services that submit reviews before they send `work`.
-9. Send one test review and decide it. Then let callers back in.
+9. Send one test review and decide it. Then let callers back in, and switch the calendars and BReg hooks that start Coordinator cases on again.
    If a check fails, keep callers paused and [assess rollback](#roll-back).
 
+The other products have no database change in this release.
+If `rstack dev` kept a local project with a Coordinator, run `rstack dev start . --clean` once. This deletes the project's development data.
+
 {/* Evidence: crates/registry-casework/migrations/0208_review_work.sql;
+    crates/registry-rstack-dev/src/products.rs, a_refused_kept_coordinator_database_names_the_clean_start;
     crates/registry-casework/src/store.rs, MIGRATIONS, migrate_in, refuse_unsupported_schema and StoreError::SchemaNewer;
     crates/registry-casework/src/activation.rs, ActivationStatus;
     crates/registry-platform-postgres/src/lib.rs, migration_lock_timeout_sql;
@@ -233,13 +239,25 @@ Finish every open case on the old version first:
    The BReg v0.61.0 points there apply only if you also come from v0.60.x.
 3. Look for work that ended cases still leave open. The lists of the step before do not show it, and the lists of the new version start empty.
    - `coordinatorctl list --office OFFICE`, for each office: close the work, or give it to the office with its record number.
-   - `coordinatorctl list --unknown-reminders`: run `coordinatorctl reconcile-reminder` for each message. If Messaging holds no receipt, write the case down.
+   - `coordinatorctl list --unknown-reminders`: run `coordinatorctl reconcile-reminder` for each message. If Messaging holds no receipt, v0.61.0 can't close the message: write the case down.
    - `coordinatorctl doctor`: each number above 0 under `dependentRuns` in `state.revisions` counts cases that are not settled yet.
 4. [Preview and apply `retain`](../../coordinator/#erase-ended-payloads) while the old version still runs. After the switch, nothing erases data in the old database.
+   `retain` leaves out cases with open office work or an unconfirmed message. Their data stays until you delete the old database.
 5. Follow steps 3, 4 and 6 of [Replace the Coordinator database](#replace-the-coordinator-database): stop Coordinator, back it up and choose an unused namespace.
-6. At step 8 of the [upgrade](#upgrade-from-v0610-to-v0620), with the v0.62.0 tools, [plan and apply](../../coordinator/#apply-and-start) the new installation. Expect `schema.pending` to contain only `11`. Then start Coordinator.
+6. At step 8 of the [upgrade](#upgrade-from-v0610-to-v0620), with the v0.62.0 tools, [plan and apply](../../coordinator/#apply-and-start) the new installation. Expect `schema.pending` to contain only `11`.
+   Check `deployment-status` and start Coordinator. Only then, at step 9 of the upgrade, switch the callers, calendars and BReg hooks on again. If you activated a package without `calendarTriggers` to stop the calendars, apply the one that has them.
 
 A package in which an ending sets [`resolution` on its `followUp`](../../../reference/coordinator-configuration/#let-a-person-close-the-work-of-one-ending) needs v0.62.0. An older version refuses it, so keep the previous package for going back.
+v0.61.0 also refuses a package that v0.62.0 built for a workflow with offices, because it holds their names.
+A package with a review request gets a new digest and a new `workflowRevision` when you build it again. Update `expectedDigest` in the runtime file, and the callers that send the revision.
+
+Run `check` and `test` of the v0.62.0 `coordinatorctl` on your projects before the upgrade:
+
+- `check` has new warnings. They stop a pipeline that uses `--deny-warnings`.
+- `test` and `package` now refuse an example whose reply to a [review withdrawal](../../../configure/coordinator/#take-a-review-request-back) doesn't match the request it withdraws. Copy `requestId`, `subject`, `policy` and `submissionDigest` from the accepted request.
+
+Alert on `coordinator_withdrawals_unconfirmed`. A case with an [unconfirmed withdrawal](../../coordinator/#unconfirmed-withdrawals) stays `running`, so an alert on `attention` doesn't show it.
+Upgrade the clients before you apply a workflow that [tells the applicant about a correction](../../coordinator/#messages-about-a-correction) (`notice`). An older client can't read a case whose message is in the state `retry`.
 
 Keep the old database, state keys, packages, runtime file and binaries. You need them to look up an old case and to go back.
 The old namespace holds personal data. Set the date on which you delete it, its backups and its state keys, by the retention rule of your institution. No command does this for you.
@@ -247,6 +265,12 @@ Never run v0.61.0 on the new database or v0.62.0 on the old one. Neither can rea
 
 {/* Evidence: crates/registry-coordinator/src/store.rs SCHEMA_VERSION;
     crates/registry-coordinator/src/deployment.rs UNSUPPORTED_LAYOUT;
+    crates/registry-coordinator/src/store/recovery.rs terminal_retention_predicate;
+    crates/registry-coordinator/src/definition.rs Presentation, semantic_revision, case_limit_warnings;
+    crates/registry-coordinator/tests/cli_authoring.rs package_runs_the_project_scenarios_and_refuses_when_one_fails;
+    crates/registry-coordinator/tests/wait_for_authoring.rs an_example_holds_every_withdrawal_reply_to_the_request_it_withdraws;
+    crates/registry-coordinator/tests/review_wait_postgres.rs a_withdrawal_that_keeps_failing_is_counted_until_it_is_confirmed;
+    crates/registry-coordinator-client/src/model.rs ReminderState;
     crates/registry-coordinator/tests/deployment_postgres.rs prior_layouts_cannot_be_planned_or_activated_over_existing_work. */}
 
 ## Upgrade from v0.60.x to v0.61.0
@@ -825,6 +849,7 @@ because its creator cannot read, resume or cancel it after the upgrade.
 Check `manifest.compiler.release` in the active `package.json`.
 Changing the running binary can leave an older seal in place.
 BReg v0.61.0 reads v0.60.x seals without WASM.
+BReg v0.62.0 reads v0.61.x seals. It refuses a v0.60.x seal, except for a package that it rebuilds to the same bytes. From v0.60.x, activate a v0.61.0 successor first.
 If the active package contains WASM, [activate a replacement on the previous release](../../../configure/breg-wasm-action-handlers/) first.
 From a v0.58.x or v0.59.x seal, first activate a v0.60.0 successor with the v0.60.0 tools, following
 [Upgrade BReg directly to v0.60.0](https://docs.registrystack.org/v/0.60.0/operate/advanced/upgrade-and-retire/#upgrade-breg-directly-to-v0600).
@@ -855,7 +880,8 @@ then [activate that package](../../breg/#activate-and-serve) with `--initial`.
     crates/registry-bregctl/src/apply_lifecycle.rs, StartupInputs::load_for_activation;
     crates/registry-breg/src/runtime_config.rs, load_verified_startup_config;
     crates/registry-breg/src/package.rs, rederive and validate_predecessor_compiler_release;
-    crates/registry-breg/src/package/tests/predecessor_sources.rs, marked_predecessors_follow_the_forward_release_policy();
+    crates/registry-breg/src/package/tests/predecessor_sources.rs, marked_predecessors_follow_the_forward_release_policy(), refuses_v060_seal() and
+    a_reproduced_package_from_outside_the_release_window_is_read_as_this_releases_own();
     release/notes/v0.55.0.md, release/notes/v0.57.0.md and release/notes/v0.59.0.md. */}
 
 ## Retain BReg state when upgrading to v0.55.0
