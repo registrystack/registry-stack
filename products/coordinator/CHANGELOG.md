@@ -54,13 +54,19 @@
   its cases. Coordinator holds its steps back and lets one step try after 30
   seconds, 1, 2 and 4 minutes, and then every 5 minutes. The first clear answer
   ends it. The other cases are not sent in the pause. One that was in doubt
-  before stays so, and needs a person if its limit passes. Waits and steps with
-  `onFailure` go on, and so do reads when only commands failed. A refusal is an
-  answer, a doubt is a failure. The oldest and the newest step take turns, so a
-  correct case does not wait behind many faulty ones. After an answer that
-  cannot be used, the pause is 2 minutes at most. `doctor`
-  reports `paused` for each connection, and the metric is
+  before stays so. Waits and steps with `onFailure` go on, and so do reads when
+  only commands failed. A refusal is an answer, a doubt is a failure. The oldest
+  and the newest step take turns, so a correct case does not wait behind many
+  faulty ones. After an answer that cannot be used, the pause is 2 minutes at
+  most. `doctor` reports `paused` for each connection, and the metric is
   `coordinator_connection_paused`.
+- A command in doubt that has been due for ten minutes, for example in such a
+  pause, is held before the limit of its case: in the last quarter of its time,
+  at most one day before the end. The case waits in `attention` with
+  `held-before-limit`, and a person who looked at the receiver can use
+  `retry-same` until the limit. Before, only the end of the run was left. A
+  Coordinator that was off for ten minutes can hold such a step after its start.
+  A case without a doubt and a review withdrawal are not held.
 - A command to an `external-http` connection that a gateway answers with 502 or
   504 is held with the code `transport-uncertain`, before `external-uncertain`. It
   is in doubt as before.

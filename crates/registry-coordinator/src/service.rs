@@ -28,7 +28,8 @@ const DEPLOYMENT_RECHECK_INTERVAL: Duration = Duration::from_secs(30);
 /// Pause between calendar sweeps. An idle check reads one cursor row and an
 /// occurrence is due at most once a month, so a second is prompt enough.
 const CALENDAR_SWEEP_INTERVAL: Duration = Duration::from_secs(1);
-/// Pause between sweeps of the held runs that a cancel or their limit ends.
+/// Pause between sweeps of the held runs that a cancel or their limit ends, and
+/// of the steps in doubt that are held before the limit.
 const HELD_RUN_SWEEP_INTERVAL: Duration = Duration::from_secs(5);
 #[derive(Parser)]
 #[command(
@@ -281,7 +282,10 @@ async fn serve(
         HELD_RUN_SWEEP_INTERVAL,
         recovery_only,
         stopped.clone(),
-        || store.sweep_held_runs(),
+        || async {
+            let held_runs = store.sweep_held_runs().await;
+            store.hold_doubts_near_limit().await || held_runs
+        },
     );
     let sweeps = async {
         tokio::join!(calendar, held_runs);
