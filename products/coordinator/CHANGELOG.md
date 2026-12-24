@@ -27,9 +27,11 @@
     `procedure.decision.same-office-again`.
   - In all other cases `test` refuses the example, and the run fails with
     `review-already-requested` before the second request is sent. This holds for
-    open runs and stored packages from the upgrade on. Their digests and
-    definitions do not change, and a request that was already sent is recovered
-    as before.
+    stored packages too. Their digests and definitions do not change. A request
+    that was already sent is asked for again. If Casework returns the request of
+    an earlier step, the run stops with `invalid-response`.
+  - A hand-written example that uses one `requestId` for two review steps now
+    fails in `test` with `scenario.reply`. Give each step its own `requestId`.
   - Ways that work: a question of the owner's own (`ownWork: true`), another
     policy, or a newer version of the subject. A question of the owner's own
     brings an answer and no approval, so no register change can follow it.
