@@ -588,6 +588,22 @@ pub(super) fn same_endings(choices: &Choices) -> Vec<Problem<'_>> {
     pairs.into_iter().map(twice).collect()
 }
 
+pub(super) const REPEATED: &str = "same-office-again";
+
+/// Requests that Casework would answer with an earlier one.
+pub(super) fn repeated<'a>(choices: &'a Choices, preview: &Preview) -> Vec<Problem<'a>> {
+    let problem = |repeated: &super::corrections::Repeated| {
+        let index = repeated.placement;
+        let error = misplaced(
+            format!("/placements/{index}/office"),
+            &repeated.message,
+            &repeated.action,
+        );
+        Problem::new(REPEATED, Some(&choices.placements[index].id), error)
+    };
+    preview.repeated.iter().map(problem).collect()
+}
+
 /// Why an event cannot supply the fields of a guided example.
 pub(super) fn unguided() -> CoordinatorError {
     refusal("Guided examples need an event with a usable synthetic source, named data or subject fields and named text outputs. Choose another start or review the service.")
@@ -612,6 +628,7 @@ pub(super) fn problems<'a>(
         found.extend(unsupplied(json!(reason), missing, false, choices, offers));
     }
     found.extend(same_endings(choices));
+    found.extend(repeated(choices, preview));
     if !guided && !choices.placements.is_empty() {
         found.push(Problem::new("event-fields", None, unguided()));
     }

@@ -60,6 +60,8 @@ mod repeated_checks;
 mod report_samples;
 #[path = "procedure_draft/required_cases.rs"]
 mod required_cases;
+#[path = "procedure_draft/same_office.rs"]
+mod same_office;
 #[path = "procedure_draft/saving.rs"]
 mod saving;
 #[path = "procedure_draft/service_function.rs"]

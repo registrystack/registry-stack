@@ -4148,6 +4148,7 @@ fn play(
                             &step,
                             &command.input,
                             &value,
+                            &outputs,
                             &mut review_ids,
                         ) {
                             return Err(error("scenario.reply",format!("/replies/{step}"),

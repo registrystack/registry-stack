@@ -4,7 +4,7 @@
 use super::{
     super::lines::{self, WorkLeft},
     super::question::{Purpose, CLOSED_EXIT, COULD_NOT_DO},
-    corrections::{asked, between},
+    corrections::{asked, between, Repeated},
     joins::ReadTarget,
     located::{self, named, offered, result_of},
     Choices, Ending, Offers, Placement, SourceChoice, CORRECTION_OVERDUE_EXIT, NEXT_EXIT,
@@ -742,7 +742,8 @@ pub(super) fn upstream<'a>(id: &str, choices: &'a Choices) -> BTreeSet<&'a str> 
 }
 
 /// Casework keeps one request for each version and policy. The later of two
-/// readings can still hold the version that the office was asked about.
+/// readings can still hold the version that the office was asked about, and
+/// some routes can lead through two questions about one reading.
 fn asked_again(
     index: usize,
     choices: &Choices,
@@ -752,20 +753,29 @@ fn asked_again(
     offices: &BTreeMap<LocalId, Office>,
 ) -> Option<Diagnostic> {
     let placement = &choices.placements[index];
-    let (policy, read) = asked(placement, offers, sources)?;
-    let target = reads.get(read)?;
-    let mut waits = choices.placements.iter();
-    if !waits.any(|p| p.correction_wait_seconds.is_some()) {
-        return None;
-    }
+    let requested = asked(placement, offers, sources)?;
+    let target = reads.get(requested.read);
     let before = upstream(&placement.id, choices);
-    let first = choices.placements.iter().find(|p| {
-        before.contains(p.id.as_str())
-            && asked(p, offers, sources).is_some_and(|(other, earlier)| {
-                other == policy && earlier != read && reads.get(earlier) == Some(target)
-            })
+    let (first, same_read) = choices.placements.iter().find_map(|p| {
+        let earlier = asked(p, offers, sources)
+            .filter(|earlier| before.contains(p.id.as_str()) && earlier.alike(&requested))?;
+        let same_read = earlier.read == requested.read;
+        let same_record = target.is_some() && reads.get(earlier.read) == target;
+        (same_read || same_record).then_some((p, same_read))
     })?;
     let office = located::office(placement.office.as_ref()?, offices);
+    if same_read {
+        return Some(warning(
+            "procedure.decision.same-office-again",
+            &format!("/placements/{index}/office"),
+            format!(
+                "{} asks the office {office} about the same version as {}, under the same policy. In a case that passes both, the request is refused and the case stops.",
+                named(&placement.id, choices, offers),
+                named(&first.id, choices, offers),
+            ),
+            "Choose another office for the later request, or keep this one if no case can pass both.",
+        ));
+    }
     Some(warning(
         "procedure.decision.same-office-again",
         &format!("/placements/{index}/office"),
@@ -813,6 +823,7 @@ pub(super) fn readings(
     decisions: &BTreeMap<&str, (&str, ReadTarget<'_>, &str)>,
     reads: &BTreeMap<&str, ReadTarget<'_>>,
     offices: &BTreeMap<LocalId, Office>,
+    repeated: &[Repeated],
 ) -> Vec<Diagnostic> {
     let mut found = Vec::new();
     let uses = |id: &str, read: &str| {
@@ -820,7 +831,10 @@ pub(super) fn readings(
         chosen.any(|source| source.from == read)
     };
     for (index, placement) in choices.placements.iter().enumerate() {
-        found.extend(asked_again(index, choices, offers, sources, reads, offices));
+        // A problem of the draft already says that no case could ask here.
+        if repeated.iter().all(|problem| problem.placement != index) {
+            found.extend(asked_again(index, choices, offers, sources, reads, offices));
+        }
         let Some((_, target, decided)) = decisions.get(placement.id.as_str()) else {
             continue;
         };

@@ -868,6 +868,8 @@ struct Preview {
     entry_inputs: BTreeMap<String, String>,
     /// Warnings about the reading of a record that a decision uses.
     readings: Vec<registry_platform_yaml::Diagnostic>,
+    /// Requests that no office would see, because it has them already.
+    repeated: Vec<corrections::Repeated>,
     max_points: usize,
     layout_redrawn: bool,
 }
@@ -1126,6 +1128,7 @@ fn calculate(
         return Err(refusal("Choose a start before adding up to 64 endings."));
     }
     let mut facts = Facts::default();
+    let mut repeated = Vec::new();
     let mut workflow = json!({"procedure":"procedure.bpmn","processId":"procedure","bindings":{}});
     if let Some(limit) = &choices.limit_seconds {
         workflow["deadlineSeconds"] = json!(limit);
@@ -1688,19 +1691,16 @@ fn calculate(
                 outputs.insert(id.as_str(), (installed.output_step(id), *work));
             }
         }
-        if let (Some(ask), Some(office)) = (installed.ask(), office) {
-            let repeated = corrections::asked_before(
+        if let Some(office) = office {
+            repeated.extend(corrections::asked_before(
                 id,
-                (&ask, office),
+                (installed, office),
                 &inputs,
                 choices,
                 offers,
                 &resolved,
                 &installation.work_lists,
-            );
-            if let Some((message, action)) = repeated {
-                return Err(misplaced(format!("{place}/office"), message, action));
-            }
+            ));
         }
         let correction = installed
             .ask()
@@ -2090,6 +2090,7 @@ fn calculate(
         &decision_sources,
         &read_targets,
         &installation.work_lists,
+        &repeated,
     );
     readings.extend(cautions::same_record(
         choices,
@@ -2112,6 +2113,7 @@ fn calculate(
         distinct_record_guards,
         entry_inputs,
         readings,
+        repeated,
     })
 }
 
@@ -2211,6 +2213,13 @@ pub(super) fn render(
     } else {
         None
     };
+    // A draft or version with this problem opens and can be changed, but it is
+    // not tried, shared or saved.
+    if !matches!(mode, Mode::Draft | Mode::Plan | Mode::PlaceActivity) {
+        if let Some(problem) = rehearsal::repeated(&choices, &preview).into_iter().next() {
+            return Err(located::in_choices(&project, &choices, problem.error));
+        }
+    }
     if mode == Mode::ExportActivity {
         if base.is_none() || existing.is_some() {
             return Err(refusal(
@@ -2614,6 +2623,8 @@ pub(super) fn render(
         }
     } else if !rehearsal::same_endings(&choices).is_empty() {
         report["rehearsalBlocker"] = json!("duplicate-ending");
+    } else if !preview.repeated.is_empty() {
+        report["rehearsalBlocker"] = json!(rehearsal::REPEATED);
     }
     Ok(report)
 }

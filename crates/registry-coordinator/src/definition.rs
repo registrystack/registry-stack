@@ -420,6 +420,43 @@ impl Mapping {
             Self::Reference(reference) => vec![(String::new(), reference)],
         }
     }
+
+    /// Where the value at this path of the result comes from, with the rest of
+    /// the path below it. `None` when a Transform or a comparison builds it, or
+    /// when a literal does not hold it.
+    fn source_of(&self, path: &[&str]) -> Option<Reference> {
+        match self {
+            Self::Fields { fields } => member_source(fields, path),
+            Self::Reference(reference) => reference.below(path),
+            Self::Function { .. } | Self::Compare { .. } => None,
+        }
+    }
+}
+
+fn member_source(fields: &BTreeMap<String, Member>, path: &[&str]) -> Option<Reference> {
+    let (name, rest) = path.split_first()?;
+    match fields.get(*name)? {
+        Member::Reference(reference) => reference.below(rest),
+        Member::Fields(nested) => member_source(&nested.fields, rest),
+    }
+}
+
+impl Reference {
+    /// The reference to a member below this one, always with its full path.
+    fn below(&self, path: &[&str]) -> Option<Self> {
+        let rest: String = path.iter().map(|name| format!("/{name}")).collect();
+        let whole = |path: &Option<String>| Some(path.clone().unwrap_or_default() + &rest);
+        Some(match self {
+            Self::Input { path } => Self::Input { path: whole(path) },
+            Self::Step { step, path } => Self::Step {
+                step: step.clone(),
+                path: whole(path),
+            },
+            Self::Literal { value } => Self::Literal {
+                value: value.pointer(&rest)?.clone(),
+            },
+        })
+    }
 }
 
 /// Each reference below a fields mapping, nested members included, with its
@@ -1294,6 +1331,7 @@ impl Definition {
         findings.extend(crate::mapping_check::check_confirmations(
             &definition.workflow,
         ));
+        findings.extend(definition.workflow.repeated_questions());
         if !findings.is_empty() {
             return Err(crate::authoring::placed(&document, findings));
         }
@@ -2290,9 +2328,19 @@ const RECORD_MISMATCH: QuestionRefusal = QuestionRefusal {
 
 const ALREADY_REQUESTED: QuestionRefusal = QuestionRefusal {
     code: "review-already-requested",
-    message: "An earlier step already asked under this policy about this subject version. Casework would return that request and its answer.",
-    repair: "Use another review policy for this question, or ask about a newer version.",
+    message: "An earlier step already asked under this policy about this subject version. Casework would return that request, also when it was withdrawn, and nobody would be asked.",
+    repair: "Use another review policy for this question, ask about a newer version, or set ownWork on its operation, so that Casework keeps it apart. A question with ownWork brings an answer and no approval, so no register change can follow it. To wait longer for the first request, use a second wait-for on it instead.",
 };
+
+/// The members of a review request by which Casework recognizes a request that
+/// it already holds. The producer behind the connection is part of it too.
+const REVIEW_BINDING: [[&str; 2]; 5] = [
+    ["subject", "source"],
+    ["subject", "type"],
+    ["subject", "id"],
+    ["subject", "version"],
+    ["policy", "id"],
+];
 
 /// The review identities of a single run whose workflow has a correction. A
 /// new visit replaces the available step outputs, never these.
@@ -2898,38 +2946,31 @@ impl Workflow {
 
     /// Why a question may not be sent, decided before anything is prepared.
     ///
-    /// Casework keeps one request for each policy and version of a subject. A
-    /// question that a correction repeats is therefore about the corrected
-    /// record. About anything else, the next visit would get the first request
-    /// back. The review must also name a revision after the one it last named.
-    /// No other step may ask under the same policy about the same version. It
-    /// would read the earlier answer, and nobody would be asked. A question of
-    /// the procedure's owner names its own step, so it never repeats another.
+    /// Casework keeps one request for each policy and version of a subject. No
+    /// two steps may ask under the same policy about the same version: the
+    /// later one would read the earlier answer, and nobody would be asked. A
+    /// question of the procedure's owner names its own step, so it never
+    /// repeats another.
+    ///
+    /// A question that a correction repeats is about the corrected record.
+    /// About anything else, the next visit would get the first request back.
+    /// The review must also name a revision after the one it last named.
     pub(crate) fn question_refusal(
         &self,
         step: &str,
         request: &Value,
         outputs: &BTreeMap<String, Value>,
     ) -> Option<&'static QuestionRefusal> {
-        if !self.asks_review(step) || self.correction_routes.is_empty() {
+        if !self.asks_review(step) {
             return None;
         }
-        let binding = |question: &Value| {
-            let subject = &question["subject"];
-            ["source", "type", "id", "version"]
-                .map(|field| subject[field].clone())
-                .into_iter()
-                .chain([question["policy"]["id"].clone()])
-                .collect::<Vec<_>>()
+        let same = |accepted: &Value| {
+            let mut parts = REVIEW_BINDING.iter();
+            parts.all(|[object, member]| accepted[object][member] == request[object][member])
         };
-        let requested = binding(request);
-        if !self.asks_own_question(step)
-            && outputs.iter().any(|(other, accepted)| {
-                other != step
-                    && self.asks_review(other)
-                    && !self.asks_own_question(other)
-                    && binding(accepted) == requested
-            })
+        if outputs
+            .iter()
+            .any(|(other, accepted)| self.may_repeat(step, other) && same(accepted))
         {
             return Some(&ALREADY_REQUESTED);
         }
@@ -2949,6 +2990,58 @@ impl Workflow {
                         && record_revision(&previous["subject"]["version"]) < current
                 }));
         (!matches).then_some(&RECORD_MISMATCH)
+    }
+
+    /// Whether Casework could take the request of `step` for the one that
+    /// `other` sent. Another connection can lead to another Casework.
+    fn may_repeat(&self, step: &str, other: &str) -> bool {
+        let shared = |name: &str| match self.steps.get(name) {
+            Some(Step::Call { call, .. })
+                if self.asks_review(name) && !self.asks_own_question(name) =>
+            {
+                Some(call.connection.as_str())
+            }
+            _ => None,
+        };
+        step != other && shared(step).is_some() && shared(step) == shared(other)
+    }
+
+    /// Whether the mappings alone prove that `step` asks what `other` asked, in
+    /// a run that passed `other` before. A value that only a run shows is left
+    /// to [`Self::question_refusal`].
+    fn always_repeats(&self, step: &str, other: &str) -> bool {
+        let input = |name: &str| match self.steps.get(name) {
+            Some(Step::Call { input, .. }) => Some(input),
+            _ => None,
+        };
+        let (Some(later), Some(earlier)) = (input(step), input(other)) else {
+            return false;
+        };
+        self.may_repeat(step, other)
+            && (later == earlier
+                || REVIEW_BINDING.iter().all(|path| {
+                    let source = later.source_of(path);
+                    source.is_some() && source == earlier.source_of(path)
+                }))
+    }
+
+    /// Every question that no run could send, because a step on each route to
+    /// it asked the same.
+    fn repeated_questions(&self) -> Vec<CoordinatorError> {
+        output_routes(self)
+            .iter()
+            .filter_map(|(step, passed)| {
+                let (earlier, _) = passed.iter().find(|(other, route)| {
+                    **route == OutputRoute::CallSuccess && self.always_repeats(step, other)
+                })?;
+                Some(authored(
+                    "definition.repeated-question",
+                    &format!("steps.{step}.input"),
+                    &format!("Step {step} would ask under the same policy about the same subject version as step {earlier}. Casework would return that request, also when it was withdrawn, and nobody would be asked."),
+                    ALREADY_REQUESTED.repair,
+                ))
+            })
+            .collect()
     }
 
     /// Whether the mapping alone proves that a question names the same subject
@@ -3092,12 +3185,33 @@ impl Workflow {
         step: &str,
         request: &Value,
         accepted: &Value,
+        outputs: &BTreeMap<String, Value>,
         identities: &mut ReviewIdentities,
     ) -> bool {
         (!self.asks_review(step)
             || self.correction_routes.is_empty()
             || accepted["subject"] == request["subject"])
+            && !self.holds_request_of_another_step(step, accepted, outputs)
             && self.record_review_identity(step, accepted, identities)
+    }
+
+    /// Whether an earlier question of this run already has the accepted request.
+    /// Its answer would then count twice, whatever Casework compared and however
+    /// the two connections are named.
+    fn holds_request_of_another_step(
+        &self,
+        step: &str,
+        accepted: &Value,
+        outputs: &BTreeMap<String, Value>,
+    ) -> bool {
+        let request = |value: &Value| {
+            let id = value["requestId"].as_str()?;
+            uuid::Uuid::parse_str(id).ok()
+        };
+        self.asks_review(step)
+            && outputs.iter().any(|(other, earlier)| {
+                other != step && self.asks_review(other) && request(earlier) == request(accepted)
+            })
     }
 
     /// In a workflow with a correction, every question and result has an
@@ -6124,6 +6238,17 @@ mod correction_tests {
         for operation in flow.operations.values_mut() {
             operation.own_work = false;
         }
+        assert_eq!(code(&flow), Some("review-already-requested"));
+        // Another connection can lead to another Casework, which never saw
+        // the first request.
+        let mut elsewhere = flow.clone();
+        let Some(Step::Call { call, .. }) = elsewhere.steps.get_mut("ask-again") else {
+            unreachable!()
+        };
+        call.connection = "other-review".into();
+        assert_ne!(code(&elsewhere), Some("review-already-requested"));
+        // The rule needs no correction.
+        flow.correction_routes.clear();
         assert_eq!(code(&flow), Some("review-already-requested"));
     }
 

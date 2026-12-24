@@ -342,6 +342,18 @@ impl<'a> Ask<'a> {
             .then_some(slot)
     }
 
+    /// What the review service knows the subject by, beside its values: its
+    /// source, its type and the fields that hold its identifier and version.
+    pub(super) fn subject_identity(&self) -> [&'a str; 4] {
+        let subject = self.subject;
+        [
+            subject.source.as_str(),
+            subject.kind.as_str(),
+            subject.id_from.field.0.as_str(),
+            subject.version_from.field.0.as_str(),
+        ]
+    }
+
     /// Required fields of `role` visible to the approving office (shown in
     /// `show` or bound in `subject`).
     pub(super) fn visible_facts(&self, offer: &Offer, role: &LocalId) -> BTreeSet<&str> {

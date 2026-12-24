@@ -4,6 +4,7 @@
 use super::{
     officer_decision::{
         alone, example, examples, install, installation, journey, promote, read_yaml, try_example,
+        vary,
     },
     plan, run, save, words, workflow_file,
 };
@@ -323,6 +324,7 @@ fn two_decisions() -> Value {
     second["id"] = json!("work-3");
     second["from"] = json!("work-1");
     second["exit"] = json!("approved");
+    second["office"] = json!("coastal");
     second["waitSeconds"] = json!(20 * DAY);
     choices["placements"][1]["from"] = json!("work-3");
     choices["placements"]
@@ -693,9 +695,9 @@ fn a_reminder_is_expected_only_when_due_before_the_procedure_deadline() {
     let root = temp.path();
     let path = root.join("dependencies.yaml");
     let mut dependencies = read_yaml(&path);
-    dependencies["workLists"]["central"]["reminder"] = json!({
+    dependencies["workLists"]["coastal"]["reminder"] = json!({
         "connection":"notices","senderProfile":"transactional",
-        "to":{"email":"central@example.invalid"},"locale":"en",
+        "to":{"email":"coastal@example.invalid"},"locale":"en",
         "template":{"id":"check-current-reviews","version":"1"}
     });
     fs::write(&path, dependencies.to_string()).unwrap();
@@ -727,8 +729,14 @@ fn a_reminder_is_expected_only_when_due_before_the_procedure_deadline() {
 fn a_deadline_that_comes_sooner_points_to_the_decision_it_interrupts() {
     let temp = installation();
     let root = temp.path();
+    vary(root, |service| {
+        let offices = &mut service["offers"]["decision"]["review"]["offices"];
+        offices["intake"] = offices["central"].clone();
+        offices["intake"]["policy"]["id"] = json!("intake-permit-decision");
+    });
     let mut choices = two_decisions();
     let mut third = choices["placements"][1].clone();
+    third["office"] = json!("intake");
     third["id"] = json!("work-4");
     third["from"] = json!("work-3");
     choices["placements"][2]["from"] = json!("work-4");

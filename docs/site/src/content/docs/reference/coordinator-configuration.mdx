@@ -106,12 +106,21 @@ Every question in the repeated steps must be about the corrected record. Map its
 Casework keeps one request for each subject version and policy, so a repeated question about another record would return the earlier request.
 The checker refuses a subject version that cannot change. Otherwise the rehearsal and the run refuse the question before it is sent.
 Place a question about another record after the decision.
-For the same reason, no two steps of a procedure with a correction may ask under the same policy about the same version. Give a question on the overdue route its own policy.
+For the same reason, no two steps of a procedure may ask under the same policy about the same version. Casework would return the first request, also when it was withdrawn, and nobody would be asked.
+`coordinatorctl check` refuses the later step with `coordinator.definition.repeated-question` when every route to it passes the first one and the mappings show the same connection, policy, subject and version.
+Otherwise the rehearsal and the run refuse the question before it is sent. The run then fails with `review-already-requested`.
+Give the later question another policy, ask about a newer version, or set `ownWork: true` on its operation. A question on the overdue route of a correction needs one of these too.
+A question with `ownWork: true` brings an answer and no approval, so no register change can follow it.
+To wait longer for the first request, use a [second `wait-for`](../../configure/coordinator/#take-a-review-request-back) on it.
+Steps that use different connections are not compared before the request is sent. If Casework returns a request that another step of the run already has, the run stops for an operator with `invalid-response`.
+These checks look at one run. A new run about the same version under the same policy still gets the first answer.
 
 {/* Evidence: crates/registry-coordinator/src/authoring/procedure.rs Binding, graph, parse, gateway, annotations, Exceptions;
     crates/registry-coordinator/src/authoring/procedure/graph.rs wait, timeout_terminal;
     crates/registry-coordinator/src/authoring/procedure/xml.rs RS;
     crates/registry-coordinator/tests/bpmn.rs diagram_elements_are_presentation_only_and_refer_to_real_elements, refuses_two_graphs_unused_bindings_and_binding_targets;
+    crates/registry-coordinator/src/definition.rs question_refusal, repeated_questions;
+    crates/registry-coordinator/tests/asked_twice.rs;
     products/coordinator/examples/permit-decision/workflow.yaml. */}
 
 ### Which deadline applies?
@@ -767,6 +776,29 @@ Complete the work on the first record before the procedure reads the other one, 
     crates/registry-coordinator/tests/procedure_draft/cautions.rs;
     crates/registry-coordinator/tests/procedure_draft/overdue_work.rs. */}
 
+### Ask one office twice
+
+Casework keeps one request for each version of a record and each policy.
+A second request to the same office about the same version would bring the first request back, also when it was withdrawn, and nobody would be asked.
+The `author` command therefore lists a second decision or question about the same reading at the same office in `problems`, with the reason `same-office-again`, when every route to it passes the first one.
+In a procedure with a correction wait, it lists the second one on any route.
+You can still open and change such a draft or checked version. Choose another office before you try a case or save a new version.
+
+The warning `procedure.decision.same-office-again` names both requests in two other cases:
+
+- Only some routes pass both requests. A case on such a route stops before the second request is sent.
+- The same office decides or answers again on a later reading. The case stops if the record has no newer version by then.
+
+Choose another office, or read a newer version first.
+You can also write your own question for an office that takes one. Casework keeps each of these questions apart, but its answer is no approval, so no register change can follow it.
+To give the office more time, raise `waitSeconds` of the first request instead.
+A new case about the same version still gets the first decision at once.
+
+{/* Evidence: crates/registry-coordinator/src/authoring/planner/draft/corrections.rs asked_before;
+    crates/registry-coordinator/src/authoring/planner/draft/cautions.rs asked_again;
+    crates/registry-coordinator/tests/procedure_draft/same_office.rs;
+    crates/registry-coordinator/tests/procedure_draft/overdue_work.rs. */}
+
 ### Repeat the checks after a correction
 
 Set `correctionWaitSeconds` on a decision to wait for a newer version of the record after `changes-requested`.
@@ -799,11 +831,6 @@ This result can lead to an ending with an office, or to more work such as a ques
 That work uses the version that the office returned. An action that needs an approval also needs a new decision on this route.
 An approval that another office gave before no longer counts, on this or any other reading of the same record.
 Two readings can take the identifier from different places. If the action would still use the first approval after an overdue correction, Coordinator compares the two records before it asks the second office. If they are the same record, the case stops there and goes to the office in `deadlineFollowUp`. The warning `procedure.decision.same-record` points out this place.
-
-Casework keeps one request for each version of a record and each policy.
-The `author` command refuses a second question to the same office about the same reading, because the earlier answer would come back.
-If the same office decides or answers again on a later reading, the warning `procedure.decision.same-office-again` names both requests.
-The case would stop if the record had no newer version by then.
 
 {/* Evidence: crates/registry-coordinator/src/authoring/planner/draft/corrections.rs;
     crates/registry-coordinator/src/authoring/planner/draft/cautions.rs readings;

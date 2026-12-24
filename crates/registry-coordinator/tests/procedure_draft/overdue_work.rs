@@ -284,19 +284,35 @@ fn an_office_is_not_asked_twice_about_the_same_version() {
     edit["placements"].as_array_mut().unwrap().truncate(6);
     edit["placements"][5] = json!({"id": "work-6", "offer": "copies.decision", "from": "work-4",
         "exit": "correction-overdue", "office": "central", "waitSeconds": DAY});
-    refused(
-        &plan(root, &edit, false),
-        "/placements/5/office",
-        &[
-            "work-6",
-            "work-4",
-            "central",
-            "same version",
-            "another office",
-        ],
-    );
+    let again = |report: &Value| {
+        let problems = report["problems"].as_array().unwrap().clone();
+        let mut problems = problems.into_iter();
+        problems.find(|problem| problem["reason"] == "same-office-again")
+    };
+    let problem = again(&plan(root, &edit, true)).expect("a problem");
+    assert_eq!(problem["path"], "/placements/5/office");
+    let said = words(&problem);
+    for part in [
+        "work-6",
+        "work-4",
+        "central",
+        "same version",
+        "another office",
+    ] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
     edit["placements"][5]["office"] = json!("intake");
-    plan(root, &edit, true);
+    assert_eq!(again(&plan(root, &edit, true)), None);
+
+    // One result of a check leads to the same check of the same reading.
+    edit["placements"][5] = json!({"id": "work-6", "offer": "copies.site-question",
+        "from": "work-3", "exit": "not-acceptable", "office": "intake", "waitSeconds": DAY});
+    let problem = again(&plan(root, &edit, true)).expect("a problem");
+    assert_eq!(problem["path"], "/placements/5/office");
+    let places = problem["related"].as_array().unwrap().iter();
+    let named = places.map(|place| place["message"].as_str().unwrap());
+    let steps = named.filter(|id| id.starts_with("work-"));
+    assert_eq!(steps.collect::<Vec<_>>(), ["work-6", "work-3"]);
 }
 
 #[test]
