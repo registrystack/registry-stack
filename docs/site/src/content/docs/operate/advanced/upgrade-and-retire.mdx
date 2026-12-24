@@ -232,19 +232,23 @@ The READMEs of v0.61.0 and v0.62.0 for the [business registration example](https
 They apply to separate containers and to one `registry-compact` process.
 
 **Coordinator.** The READMEs do not say that v0.62.0 needs a new namespace.
-Follow [Upgrade Coordinator to v0.62.0](#upgrade-coordinator-to-v0620) before you stop the installation.
+Do steps 1 to 4 of [Upgrade Coordinator to v0.62.0](#upgrade-coordinator-to-v0620) before you stop the installation, and steps 5 and 6 after the backup.
 
 **BReg.** The READMEs tell you to replace the package in `breg/admin/package` before you activate the new one.
 `bregctl` then refuses with `apply.package.active-mismatch`, because it compares that folder with the active package in the database.
 Do this instead:
 
-1. Leave `breg/admin/package` as it is. Copy the new package to `breg/admin/successor`, with the same owner and permissions.
-2. Run the `breg-admin` commands `plan` and `apply` of the README with `--package /run/breg/successor`.
-3. When `apply` has succeeded, move the old `breg/admin/package` aside and rename `breg/admin/successor` to `breg/admin/package`.
-4. Continue with the README: stage the serving copy and start.
+1. If the test of the new BReg project refuses with `test.database.setup-refused`, its test database still holds the last run. Drop that test database and create it again. Never do this with the live database.
+2. Leave `breg/admin/package` as it is. Copy the new package to `breg/admin/successor` as the operator, not as root. That folder must not exist yet, or `cp -R` puts the package inside it. In both cases `bregctl` answers only that the package was refused.
+3. Run the `breg-admin` commands `plan` and `apply` of the README with `--package /run/breg/successor`.
+   `plan` answers `Planned a successor activation`, also when it counts no changes. If `plan` says that the database already runs this package, or `apply` answers `apply.package.already-active`, you copied the old package: build the new one with the v0.62.0 `bregctl` and copy that.
+4. When `apply` has succeeded, move the old `breg/admin/package` aside and rename `breg/admin/successor` to `breg/admin/package`.
+5. Continue with the README: stage the serving copy and start.
+   With the reviewed notice, `up` can report that `mail-relay` exited. No notice goes out until you run `"${compose[@]}" up --detach --wait --force-recreate --no-deps mail-relay`.
 
-If `apply` already refused with this code, BReg has changed nothing and you don't need to restore a backup.
-Put the old package back into `breg/admin/package` and start with step 1.
+If `bregctl` already refused with `apply.package.active-mismatch`, it has changed nothing in BReg.
+Put the old package back into `breg/admin/package` and go on with step 2.
+To go back to v0.61.0 instead, restore the whole backup if you have already applied the change of Casework or another product.
 
 {/* Evidence: crates/registry-bregctl/src/apply_lifecycle.rs, load_active_predecessor_package and bind_active_package;
     crates/registry-bregctl/src/lib.rs, apply.package.active-mismatch;
