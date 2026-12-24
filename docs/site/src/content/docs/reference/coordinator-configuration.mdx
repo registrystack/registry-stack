@@ -1210,7 +1210,22 @@ To prepare Casework, run `coordinatorctl author PROJECT --office-policies --outp
 It writes a display schema for each office. Refer to it from the `displaySchema` of the policy.
 The policy also needs these members. The [office question project](https://github.com/registrystack/registry-stack/tree/main/products/casework/examples/office-question) of Casework has them all.
 
-- `resultSchema` requires one text field `result` that holds any answer ID, so with a `maxLength` of 64 or more and no `pattern` or `enum`. It requires no other field.
+- `resultSchema` requires one text field `result` that holds any answer ID, and no other field. Write it in `casework.yaml` itself:
+
+  ```yaml
+  resultSchema:
+    type: object
+    additionalProperties: false
+    required: [result]
+    properties:
+      result:
+        type: string
+        title: Answer
+        minLength: 1
+        maxLength: 128
+  ```
+
+  Keep `maxLength` at 64 or more. You can add a `description`, and the `pattern` `^[a-z][a-z0-9_-]{0,63}$`. The comparison refuses every other keyword, such as `enum`, `format`, `allOf` or `$ref`, because it could refuse an answer that an owner writes later.
 - The outcome `done` has `resultRequired: true`, so an office can't finish without an answer.
 - The outcome `could-not-do` has `publicReason: required`, so the office says why.
 

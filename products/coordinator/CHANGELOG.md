@@ -40,7 +40,9 @@
   that the general policy of each office needs in Casework, and `--casework DIR`
   compares the policies with a Casework project: purpose, outcomes, display
   schema, the field for the answer, the required result and the required public
-  reason. Each difference is an error that says what to write.
+  reason. Each difference is an error that says what to write. A result schema
+  with a keyword that could refuse a later answer, such as `enum`, `format` or
+  `allOf`, is refused at that keyword.
 - The readable report of `author` names steps, results, offices and members by
   title, with the identifier in brackets behind it. The JSON report still says
   titles and lists the identifiers in `related`. Some sentences have simpler

@@ -177,6 +177,11 @@ fn a_policy_that_differs_from_the_office_entry_is_reported_in_the_casework_proje
         ),
         (
             "/resultSchema",
+            |policy| policy["resultSchema"]["required"] = json!([]),
+            "one required property result",
+        ),
+        (
+            "/resultSchema",
             |policy| {
                 policy.as_object_mut().unwrap().remove("resultSchema");
             },
@@ -201,6 +206,67 @@ fn a_policy_that_differs_from_the_office_entry_is_reported_in_the_casework_proje
         let file = finding["source"]["file"].as_str().unwrap();
         assert!(file.ends_with("casework.yaml"), "{report}");
     }
+}
+
+/// An owner writes the answers later, so the tool accepts only keywords that
+/// cannot refuse one of them.
+#[test]
+fn a_result_that_could_refuse_a_later_answer_is_reported_at_its_keyword() {
+    let field = "/properties/result";
+    let both = json!(["a", format!("a-b_{}", "0".repeat(60))]);
+    let cases = [
+        (field, "pattern", json!("^a")),
+        (field, "enum", both),
+        (field, "const", json!("free")),
+        (field, "format", json!("uuid")),
+        (field, "$ref", json!("#/$defs/answer")),
+        (field, "maxLenght", json!(64)),
+        (
+            "",
+            "allOf",
+            json!([{"properties":{"result":{"pattern":"^a"}}}]),
+        ),
+        ("", "not", json!({"properties":{"result":{"const":"free"}}})),
+        ("", "if", json!({"properties":{"result":{"const":"free"}}})),
+        ("", "propertyNames", json!({"maxLength":6})),
+        ("", "answers/free", json!(true)),
+    ];
+    let temp = installation();
+    let casework = casework(temp.path());
+    for (at, keyword, value) in cases {
+        change(casework.path(), |project| {
+            let schema = &mut project["reviewPolicies"]["office-question"]["resultSchema"];
+            schema.pointer_mut(at).unwrap()[keyword] = value;
+        });
+        let report = compare(temp.path(), casework.path(), false);
+        let findings = report["diagnostics"].as_array().unwrap();
+        assert_eq!(findings.len(), 1, "{report}");
+        let member = keyword.replace('/', "~1");
+        assert_eq!(
+            findings[0]["path"],
+            format!("/reviewPolicies/office-question/resultSchema{at}/{member}"),
+            "{report}"
+        );
+        assert!(words(&findings[0]).contains(keyword), "{report}");
+    }
+}
+
+#[test]
+fn a_result_with_labels_and_the_pattern_of_an_identifier_is_accepted() {
+    let temp = installation();
+    let casework = casework(temp.path());
+    change(casework.path(), |project| {
+        project["reviewPolicies"]["office-question"]["resultSchema"] = json!({
+            "$schema":"https://json-schema.org/draft/2020-12/schema",
+            "type":"object","title":"Answer","description":"What the office found.",
+            "additionalProperties":false,"required":["result"],
+            "properties":{
+                "result":{"type":"string","title":"Answer","description":"The ID of the answer.",
+                    "minLength":1,"maxLength":128,"pattern":"^[a-z][a-z0-9_-]{0,63}$"},
+                "note":{"type":"string","enum":["morning","evening"]}}});
+    });
+    let report = compare(temp.path(), casework.path(), true);
+    assert_eq!(report["diagnostics"], json!([]), "{report}");
 }
 
 #[test]
