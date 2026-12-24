@@ -75,16 +75,19 @@ exact named outcome. `workflow` selects one workflow, and `workflowRevision`
 and `step` need it. `failureCode` is matched exactly, with `'none'` for runs
 without a code. `uncertain`, `deadlineBefore` and `order: 'deadline'` work for
 every caller. `current`, `waiting`, `waitEndsBefore` and `openWork` require
-inspection access. Times are RFC 3339 strings. `office` requires inspection access and selects open
+inspection access. So does `ranOut` (`'wait'` or `'case'`), which selects runs
+that ran out of time from `ranOutAfter` until `ranOutBefore`, at most 31 days.
+`ranOutStep` is the step where the run was then. Times are RFC 3339 strings. `office` requires inspection access and selects open
 handovers for that office, including those on closed runs. Set `unknownReminders`
 to `true` to find unconfirmed submissions even without a handover. This also
 requires inspection access. When you supply both filters, a run must match both.
 False, null or omission leaves the reminder filter off. Invalid cursors and
 filters fail before I/O.
 
-`counts(token, query?)` counts current runs in groups, open office work and
-runs with an unconfirmed reminder, in the workflows that the caller may
-inspect. `query` takes `workflow`, `deadlineBefore` and `waitEndsBefore`. To
+`counts(token, query?)` counts current runs in groups, open office work, runs
+with an unconfirmed reminder and runs that ran out of time, in the workflows
+that the caller may inspect. `query` takes `workflow`, `deadlineBefore`,
+`waitEndsBefore`, `ranOutAfter` and `ranOutBefore`. To
 open a group, call `list` with `current: true` and the values of the group,
 and use `failureCode: 'none'` when it is null.
 

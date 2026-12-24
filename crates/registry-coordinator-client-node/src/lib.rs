@@ -10,7 +10,7 @@ use napi_derive::napi;
 use registry_coordinator_client::{
     BearerToken, CoordinatorClient as CoreClient, CoordinatorClientConfig as CoreConfig,
     CoordinatorClientError, CoordinatorComplete, CoordinatorProtocolFailure, CoordinatorReason,
-    DateTime, ExpectedRetry, OperatorReference, ProposalTurn, RunCountQuery, RunListOrder,
+    DateTime, ExpectedRetry, OperatorReference, ProposalTurn, RanOut, RunCountQuery, RunListOrder,
     RunListQuery, RunListState, StartRunRequest, Utc,
 };
 use serde::{Deserialize, Serialize};
@@ -299,6 +299,8 @@ impl CoordinatorClient {
             counted.workflow = query.workflow;
             counted.deadline_before = query.deadline_before;
             counted.wait_ends_before = query.wait_ends_before;
+            counted.ran_out_after = query.ran_out_after;
+            counted.ran_out_before = query.ran_out_before;
         }
         outcome(self.inner.counts(&token, &counted).await)
     }
@@ -338,6 +340,10 @@ impl CoordinatorClient {
             query.waiting = filters.waiting.unwrap_or_default();
             query.deadline_before = filters.deadline_before;
             query.wait_ends_before = filters.wait_ends_before;
+            query.ran_out = filters.ran_out;
+            query.ran_out_step = filters.ran_out_step;
+            query.ran_out_after = filters.ran_out_after;
+            query.ran_out_before = filters.ran_out_before;
             query.open_work = filters.open_work.unwrap_or_default();
             query.order = filters.order.unwrap_or_default();
         }
@@ -596,6 +602,8 @@ struct RunCountFilters {
     workflow: Option<String>,
     deadline_before: Option<DateTime<Utc>>,
     wait_ends_before: Option<DateTime<Utc>>,
+    ran_out_after: Option<DateTime<Utc>>,
+    ran_out_before: Option<DateTime<Utc>>,
 }
 
 #[derive(Deserialize)]
@@ -618,6 +626,10 @@ struct RunListFilters {
     waiting: Option<bool>,
     deadline_before: Option<DateTime<Utc>>,
     wait_ends_before: Option<DateTime<Utc>>,
+    ran_out: Option<RanOut>,
+    ran_out_step: Option<String>,
+    ran_out_after: Option<DateTime<Utc>>,
+    ran_out_before: Option<DateTime<Utc>>,
     open_work: Option<bool>,
     order: Option<RunListOrder>,
 }

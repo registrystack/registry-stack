@@ -5672,6 +5672,7 @@ async fn two_flows_upgrade_roll_back_and_remove_without_touching_each_other() {
         "waiting=true",
         "waitEndsBefore=2126-01-01T00:00:00Z",
         "openWork=true",
+        "ranOut=wait&ranOutAfter=2026-10-01T00:00:00Z&ranOutBefore=2026-10-08T00:00:00Z",
     ] {
         let response = http
             .get(format!("{origin}/v1/runs?{filter}"))
@@ -5706,6 +5707,20 @@ async fn two_flows_upgrade_roll_back_and_remove_without_touching_each_other() {
             response.json::<Value>().await.unwrap()
         }
     };
+    for invalid in [
+        "runs?ranOut=wait",
+        "run-counts?ranOutAfter=2026-10-01T00:00:00Z",
+    ] {
+        let response = http
+            .get(format!("{origin}/v1/{invalid}"))
+            .bearer_auth(&operator_a)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 400, "{invalid}");
+        let problem = response.json::<Value>().await.unwrap();
+        assert_eq!(problem["code"], "request.invalid", "{invalid}");
+    }
     let own = counts(&operator_a, "").await;
     assert_eq!(own["scope"], json!({"workflows": [DELAYED]}));
     assert_eq!(own["runsWithUnconfirmedReminder"], 1);
@@ -5717,6 +5732,7 @@ async fn two_flows_upgrade_roll_back_and_remove_without_touching_each_other() {
         assert_eq!(hidden["scope"], json!({"workflows": []}), "{workflow}");
         assert_eq!(hidden["groups"], json!([]), "{workflow}");
         assert_eq!(hidden["runsWithUnconfirmedReminder"], 0, "{workflow}");
+        assert_eq!(hidden["ranOut"]["steps"], json!([]), "{workflow}");
     }
 
     // Multiple visits occupy just one place on a page, within the operator's scope.

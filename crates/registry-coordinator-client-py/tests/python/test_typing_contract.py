@@ -29,6 +29,10 @@ class TypingContractTests(unittest.TestCase):
                 ("wait_ends_before", "str | None"),
                 ("open_work", "bool | None"),
                 ("order", "RunListOrder | None"),
+                ("ran_out", "Literal['wait', 'case'] | None"),
+                ("ran_out_step", "str | None"),
+                ("ran_out_after", "str | None"),
+                ("ran_out_before", "str | None"),
             ],
         )
         self.assertEqual({ast.unparse(default) for default in args.defaults[-len(after):]}, {"None"})

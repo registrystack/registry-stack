@@ -305,6 +305,14 @@ export interface RunListFilters {
   deadlineBefore?: string | null
   /** Waiting runs whose wait ends before this RFC 3339 time. Requires inspection access. */
   waitEndsBefore?: string | null
+  /** Runs that ran out of time in the period from `ranOutAfter` until `ranOutBefore`, which it requires: `wait` for the limit of a wait, `case` for the limit of the case. Requires inspection access. */
+  ranOut?: 'wait' | 'case' | null
+  /** The step where the run was then. Requires `ranOut` and `workflow`. */
+  ranOutStep?: string | null
+  /** An RFC 3339 time. */
+  ranOutAfter?: string | null
+  /** An RFC 3339 time, at most 31 days after `ranOutAfter`. The period does not include it. */
+  ranOutBefore?: string | null
   /** Runs with an open handover. With `office`, leaves out its stopped runs. Requires inspection access. */
   openWork?: boolean | null
   order?: RunListOrder | null
@@ -313,13 +321,16 @@ export interface RunListFilters {
 /** One stable page of runs the caller may read, in the requested order. */
 export interface RunList { runs: ReadonlyArray<RunStatus>; nextCursor?: string }
 
-/** What `counts` looks at. Without a value it covers every workflow that the caller may inspect, limits in the next 24 hours, and waits that end in the next two days. */
+/** What `counts` looks at. Without a value it covers every workflow that the caller may inspect, limits in the next 24 hours, waits that end in the next two days, and runs that ran out of time in the last seven days. */
 export interface RunCountFilters {
   workflow?: string | null
   /** `deadlineSoon` counts limits before this RFC 3339 time. */
   deadlineBefore?: string | null
   /** `waiting.endingSoon` counts waits that end before this RFC 3339 time. */
   waitEndsBefore?: string | null
+  /** The period of `ranOut`, as RFC 3339 times at most 31 days apart: both or none. */
+  ranOutAfter?: string | null
+  ranOutBefore?: string | null
 }
 
 /** Current runs with the same workflow, revision, step, state, failure code and doubt. `list` with `current: true` and these values returns them. */
@@ -356,11 +367,21 @@ export interface OfficeWorkCount {
   oldestRecordedAt: string
 }
 
-/** One run can be in `groups`, in `officeWork` and in `runsWithUnconfirmedReminder`, so do not add these numbers up. */
+/** Runs, not visits, by the step where they were when they ran out of time. `list` with `ranOutStep`, `ranOut`, `ranOutAfter: from` and `ranOutBefore: to` returns them. */
+export interface RanOutStep {
+  workflow: string
+  workflowRevision: string
+  step: string
+  /** Includes runs that reached their limit with an unknown result. */
+  byCaseLimit: SafeInteger
+  byWaitLimit: SafeInteger
+}
+
+/** One run can be in `groups`, in `officeWork`, in `runsWithUnconfirmedReminder` and in `ranOut`, so do not add these numbers up. */
 export interface RunCounts {
   observedAt: string
   scope: { workflows: ReadonlyArray<string> }
-  /** More groups or offices exist than the answer holds. It keeps stopped runs first and then the nearest time limit, and the oldest office work. */
+  /** More groups, offices or steps exist than the answer holds. It keeps stopped runs first and then the nearest time limit, the oldest office work, and the steps with the most runs. */
   truncated: boolean
   deadlineBefore: string
   waitEndsBefore: string
@@ -368,6 +389,8 @@ export interface RunCounts {
   officeWork: ReadonlyArray<OfficeWorkCount>
   /** Runs, not reminders. */
   runsWithUnconfirmedReminder: SafeInteger
+  /** Among the runs still kept. The period does not include `to`. */
+  ranOut: { from: string; to: string; steps: ReadonlyArray<RanOutStep> }
 }
 
 /** One thing that happened to a run. Accept a `kind` or `cause` that you do not know. */

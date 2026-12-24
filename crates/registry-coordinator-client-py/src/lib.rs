@@ -8,8 +8,8 @@ use std::time::Duration;
 use coordinator_client_sdk::{
     BearerToken, CoordinatorClient as RustClient, CoordinatorClientConfig,
     CoordinatorClientError as RustClientError, CoordinatorComplete, CoordinatorProtocolFailure,
-    CoordinatorReason, DateTime, ExpectedRetry, OperatorReference, ProposalTurn, RunCountQuery,
-    RunListOrder, RunListQuery, RunListState, StartRunRequest, Utc, Uuid,
+    CoordinatorReason, DateTime, ExpectedRetry, OperatorReference, ProposalTurn, RanOut,
+    RunCountQuery, RunListOrder, RunListQuery, RunListState, StartRunRequest, Utc, Uuid,
 };
 use pyo3::{
     exceptions::{PyException, PyRuntimeError},
@@ -247,6 +247,14 @@ fn list_order(py: Python<'_>, value: &str) -> PyResult<RunListOrder> {
     }
 }
 
+fn list_ran_out(py: Python<'_>, value: &str) -> PyResult<RanOut> {
+    match value {
+        "wait" => Ok(RanOut::Wait),
+        "case" => Ok(RanOut::Case),
+        _ => Err(invalid_arguments(py)),
+    }
+}
+
 /// A list flag that only narrows. `False` and `None` leave the filter out.
 fn list_flag(py: Python<'_>, value: Option<&Bound<'_, PyAny>>) -> PyResult<bool> {
     value.map_or(Ok(false), |value| exact_bool(py, value))
@@ -471,7 +479,8 @@ impl CoordinatorClient {
         )
     }
 
-    #[pyo3(signature = (token, workflow=None, deadline_before=None, wait_ends_before=None))]
+    #[pyo3(signature = (token, workflow=None, deadline_before=None, wait_ends_before=None, ran_out_after=None, ran_out_before=None))]
+    #[allow(clippy::too_many_arguments)]
     fn counts<'py>(
         &self,
         py: Python<'py>,
@@ -479,6 +488,8 @@ impl CoordinatorClient {
         workflow: Option<&str>,
         deadline_before: Option<&str>,
         wait_ends_before: Option<&str>,
+        ran_out_after: Option<&str>,
+        ran_out_before: Option<&str>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let token = bearer(py, token)?;
         let mut query = RunCountQuery::new();
@@ -490,13 +501,15 @@ impl CoordinatorClient {
         query.wait_ends_before = wait_ends_before
             .map(|value| rfc3339(py, value))
             .transpose()?;
+        query.ran_out_after = ran_out_after.map(|value| rfc3339(py, value)).transpose()?;
+        query.ran_out_before = ran_out_before.map(|value| rfc3339(py, value)).transpose()?;
         complete(
             py,
             py.detach(|| self.runtime.block_on(self.inner.counts(&token, &query))),
         )
     }
 
-    #[pyo3(signature = (token, limit, cursor=None, state=None, attention=None, proposal=None, turn=None, outcome=None, office=None, unknown_reminders=None, workflow=None, workflow_revision=None, step=None, failure_code=None, uncertain=None, current=None, waiting=None, deadline_before=None, wait_ends_before=None, open_work=None, order=None))]
+    #[pyo3(signature = (token, limit, cursor=None, state=None, attention=None, proposal=None, turn=None, outcome=None, office=None, unknown_reminders=None, workflow=None, workflow_revision=None, step=None, failure_code=None, uncertain=None, current=None, waiting=None, deadline_before=None, wait_ends_before=None, open_work=None, order=None, ran_out=None, ran_out_step=None, ran_out_after=None, ran_out_before=None))]
     #[allow(clippy::too_many_arguments)]
     fn list<'py>(
         &self,
@@ -522,6 +535,10 @@ impl CoordinatorClient {
         wait_ends_before: Option<&str>,
         open_work: Option<&Bound<'_, PyAny>>,
         order: Option<&str>,
+        ran_out: Option<&str>,
+        ran_out_step: Option<&str>,
+        ran_out_after: Option<&str>,
+        ran_out_before: Option<&str>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let token = bearer(py, token)?;
         let limit = list_limit(py, limit)?;
@@ -550,6 +567,10 @@ impl CoordinatorClient {
         query.wait_ends_before = wait_ends_before
             .map(|value| rfc3339(py, value))
             .transpose()?;
+        query.ran_out_after = ran_out_after.map(|value| rfc3339(py, value)).transpose()?;
+        query.ran_out_before = ran_out_before.map(|value| rfc3339(py, value)).transpose()?;
+        query.ran_out = ran_out.map(|value| list_ran_out(py, value)).transpose()?;
+        query.ran_out_step = ran_out_step.map(str::to_owned);
         query.open_work = list_flag(py, open_work)?;
         query.order = order
             .map(|value| list_order(py, value))

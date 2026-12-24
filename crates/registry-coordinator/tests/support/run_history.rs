@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The history tells what happened to a run, once, and names no person.
 use super::*;
+use registry_coordinator::store::{RanOut, RunListFilter};
 use story::{assert_tells_the_state, entries, story};
 
 fn withdrawn(reference: &str) -> CoordinatorReason {
@@ -24,6 +25,24 @@ async fn lapse(h: &Harness) {
          lease_expires_at=clock_timestamp()-interval '1 second' WHERE state='leased'",
     )
     .await;
+}
+
+/// The runs that the list finds past the limit of the case.
+async fn past_their_limit(h: &Harness) -> Vec<Uuid> {
+    let now = Utc::now();
+    let filter = RunListFilter {
+        ran_out: Some(RanOut::Case),
+        ran_out_after: Some(now - Duration::days(1)),
+        ran_out_before: Some(now + Duration::minutes(1)),
+        ..RunListFilter::default()
+    };
+    let flows = [h.definition.workflow.id.clone()];
+    let page = h
+        .store
+        .list_owned_page(10, None, filter, &actor("operator", true), &flows)
+        .await
+        .unwrap();
+    page.runs.iter().map(|run| run.run_id).collect()
 }
 
 /// The stored entries as text, with the sealed part as it is stored.
@@ -297,6 +316,27 @@ async fn each_way_to_end_is_told_with_the_state_of_the_run() {
         .collect();
     assert_eq!(reached, ["limit-reached wait"], "{expired:?}");
     assert_eq!(h.store.status(run).await.unwrap().state, "expired");
+    assert_eq!(past_their_limit(&h).await, [run]);
+
+    // An unknown result at the limit needs a person, so the run has not ended.
+    let h = harness().await;
+    let run = h.admit().await;
+    finish(&h, vec![uncertain()]).await;
+    let before = story(&h.store, run).await;
+    h.store.retry_same(run, "binding-a").await.unwrap();
+    h.sql("UPDATE {schema}.runs SET deadline_at=clock_timestamp()-interval '1 second'")
+        .await;
+    finish(&h, vec![]).await;
+    assert_eq!(h.store.status(run).await.unwrap().state, "attention");
+    assert_eq!(
+        assert_tells_the_state(&h.store, run).await[before.len()..],
+        [
+            "operator-action message > retry-same",
+            "limit-reached message",
+            "stopped message > attention (deadline-reached)",
+        ]
+    );
+    assert_eq!(past_their_limit(&h).await, [run]);
 
     let h = harness().await;
     let run = h.admit().await;

@@ -132,6 +132,21 @@ impl ListOrder {
         }
     }
 }
+#[derive(Clone, Copy, ValueEnum)]
+enum ListRanOut {
+    /// The time limit of a wait. The run can have gone on since.
+    Wait,
+    /// The time limit of the case.
+    Case,
+}
+impl ListRanOut {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Wait => "wait",
+            Self::Case => "case",
+        }
+    }
+}
 /// What `explain` describes without a project.
 #[derive(Subcommand)]
 enum ExplainTopic {
@@ -392,6 +407,18 @@ enum Command {
         #[arg(long)]
         /// Return only waiting runs whose wait ends before this RFC 3339 timestamp. Requires workflow inspection access.
         wait_ends_before: Option<chrono::DateTime<chrono::Utc>>,
+        #[arg(long, value_enum, requires_all = ["ran_out_after", "ran_out_before"])]
+        /// Return only runs that ran out of this time in the given period. Requires workflow inspection access.
+        ran_out: Option<ListRanOut>,
+        #[arg(long, value_parser = workflow_name, requires_all = ["ran_out", "workflow"])]
+        /// Return only runs that were at this step when they ran out of time.
+        ran_out_step: Option<String>,
+        #[arg(long, requires = "ran_out")]
+        /// Start of the period of --ran-out, as an RFC 3339 timestamp.
+        ran_out_after: Option<chrono::DateTime<chrono::Utc>>,
+        #[arg(long, requires = "ran_out")]
+        /// End of the period of --ran-out, as an RFC 3339 timestamp, at most 31 days after its start.
+        ran_out_before: Option<chrono::DateTime<chrono::Utc>>,
         #[arg(long)]
         /// Return only runs with an open handover. With --office, leave out its stopped runs. Requires workflow inspection access.
         open_work: bool,
@@ -570,7 +597,7 @@ enum Command {
         #[command(flatten)]
         service: Service,
     },
-    /// Count current runs by step and reason, open office work, and unconfirmed reminders. Requires workflow inspection access.
+    /// Count current runs by step and reason, open office work, unconfirmed reminders, and runs that ran out of time. Requires workflow inspection access.
     Counts {
         #[arg(long, value_parser = workflow_name)]
         /// Count only this workflow.
@@ -581,6 +608,12 @@ enum Command {
         #[arg(long)]
         /// Count waits that end before this RFC 3339 timestamp as ending soon. Two days ahead by default.
         wait_ends_before: Option<chrono::DateTime<chrono::Utc>>,
+        #[arg(long, requires = "ran_out_before")]
+        /// Start of the period for runs that ran out of time, as an RFC 3339 timestamp. Seven days ago by default.
+        ran_out_after: Option<chrono::DateTime<chrono::Utc>>,
+        #[arg(long, requires = "ran_out_after")]
+        /// End of that period, as an RFC 3339 timestamp, at most 31 days after its start. Now by default.
+        ran_out_before: Option<chrono::DateTime<chrono::Utc>>,
         #[command(flatten)]
         service: Service,
     },
@@ -1740,6 +1773,10 @@ async fn execute(
             waiting,
             deadline_before,
             wait_ends_before,
+            ran_out,
+            ran_out_step,
+            ran_out_after,
+            ran_out_before,
             open_work,
             order,
             limit,
@@ -1794,6 +1831,10 @@ async fn execute(
                 ("waiting", waiting.then(|| "true".to_owned())),
                 ("deadlineBefore", deadline_before.as_ref().map(query_time)),
                 ("waitEndsBefore", wait_ends_before.as_ref().map(query_time)),
+                ("ranOut", ran_out.map(|which| which.as_str().to_owned())),
+                ("ranOutStep", ran_out_step.clone()),
+                ("ranOutAfter", ran_out_after.as_ref().map(query_time)),
+                ("ranOutBefore", ran_out_before.as_ref().map(query_time)),
                 ("openWork", open_work.then(|| "true".to_owned())),
                 ("order", order.map(|order| order.as_str().to_owned())),
             ] {
@@ -2000,12 +2041,16 @@ async fn execute(
             workflow,
             deadline_before,
             wait_ends_before,
+            ran_out_after,
+            ran_out_before,
             service,
         } => {
             let query: Vec<String> = [
                 ("workflow", workflow.clone()),
                 ("deadlineBefore", deadline_before.as_ref().map(query_time)),
                 ("waitEndsBefore", wait_ends_before.as_ref().map(query_time)),
+                ("ranOutAfter", ran_out_after.as_ref().map(query_time)),
+                ("ranOutBefore", ran_out_before.as_ref().map(query_time)),
             ]
             .into_iter()
             .filter_map(|(name, value)| Some(format!("{name}={}", value?)))

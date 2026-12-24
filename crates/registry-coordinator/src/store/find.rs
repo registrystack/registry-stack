@@ -12,6 +12,10 @@ const COUNT_LIMIT: Duration = Duration::from_secs(5);
 /// How far ahead a time limit, and the end of a wait, count as soon.
 const DEADLINE_SOON: chrono::Duration = chrono::Duration::hours(24);
 const WAIT_ENDS_SOON: chrono::Duration = chrono::Duration::days(2);
+/// How far back the counts look for runs that ran out of time, and the longest
+/// period that a caller may ask for.
+const RAN_OUT_PERIOD: chrono::Duration = chrono::Duration::days(7);
+const LONGEST_RAN_OUT_PERIOD: chrono::Duration = chrono::Duration::days(31);
 /// The filter value for a run without a failure code.
 const NO_FAILURE_CODE: &str = "none";
 
@@ -24,23 +28,47 @@ pub struct RunCountQuery {
     pub deadline_before: Option<DateTime<Utc>>,
     /// Waits that end before this time end soon. Two days ahead if absent.
     pub wait_ends_before: Option<DateTime<Utc>>,
+    /// The period in which runs ran out of time. Both or none, and the last
+    /// seven days if absent.
+    pub ran_out_after: Option<DateTime<Utc>>,
+    pub ran_out_before: Option<DateTime<Utc>>,
 }
 
-/// Current runs, office work and unconfirmed reminders. These are three
-/// separate numbers: one run can be in each of them.
+/// The period in which runs ran out of time, or none.
+fn ran_out_period(
+    after: Option<DateTime<Utc>>,
+    before: Option<DateTime<Utc>>,
+) -> Result<Option<(DateTime<Utc>, DateTime<Utc>)>> {
+    match (after, before) {
+        (None, None) => Ok(None),
+        (Some(after), Some(before))
+            if after < before && before.signed_duration_since(after) <= LONGEST_RAN_OUT_PERIOD =>
+        {
+            Ok(Some((after, before)))
+        }
+        _ => Err(refused(
+            "request.invalid",
+            "give the start and the end of a period of at most 31 days",
+        )),
+    }
+}
+
+/// Current runs, office work, unconfirmed reminders and runs that ran out of
+/// time. These are separate numbers: one run can be in each of them.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunCounts {
     pub observed_at: DateTime<Utc>,
     pub scope: CountScope,
-    /// More groups or offices exist than the answer holds. It keeps the most
-    /// urgent ones.
+    /// More groups, offices or steps exist than the answer holds. It keeps the
+    /// most urgent ones.
     pub truncated: bool,
     pub deadline_before: DateTime<Utc>,
     pub wait_ends_before: DateTime<Utc>,
     pub groups: Vec<RunGroup>,
     pub office_work: Vec<OfficeWorkCount>,
     pub runs_with_unconfirmed_reminder: i64,
+    pub ran_out: RanOutCounts,
 }
 
 #[cfg(test)]
@@ -88,6 +116,17 @@ impl RunCounts {
                 oldest_recorded_at: at,
             }],
             runs_with_unconfirmed_reminder: 0,
+            ran_out: RanOutCounts {
+                from: at,
+                to: at,
+                steps: vec![RanOutStep {
+                    workflow: "permit".into(),
+                    workflow_revision: "sha256:revision".into(),
+                    step: "review".into(),
+                    by_case_limit: 0,
+                    by_wait_limit: 1,
+                }],
+            },
         }
     }
 }
@@ -145,6 +184,30 @@ pub struct OfficeWorkCount {
     pub office_label: Option<String>,
     pub count: i64,
     pub oldest_recorded_at: DateTime<Utc>,
+}
+
+/// The runs that ran out of time from `from` until `to`, by the step where they
+/// were then. Both numbers come from the history, so a run that retention
+/// erased is in neither.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RanOutCounts {
+    pub from: DateTime<Utc>,
+    pub to: DateTime<Utc>,
+    pub steps: Vec<RanOutStep>,
+}
+
+/// Runs, not visits: a run whose wait ran out twice at one step counts once.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RanOutStep {
+    pub workflow: String,
+    pub workflow_revision: String,
+    pub step: String,
+    /// Includes a run that reached its limit with an unknown result and stands
+    /// in `attention` for it.
+    pub by_case_limit: i64,
+    pub by_wait_limit: i64,
 }
 
 /// The SQL conditions of one read, with the values they use. A filter that is
@@ -220,6 +283,7 @@ impl RunListFilter {
             || self.current
             || self.waiting
             || self.wait_ends_before.is_some()
+            || self.ran_out.is_some()
     }
 
     /// Whether every run that matches is shown as not ended.
@@ -237,12 +301,26 @@ impl RunListFilter {
             })
     }
 
-    /// A step or a revision has a meaning only within its workflow.
+    /// A step or a revision has a meaning only within its workflow, and running
+    /// out of time only within a period.
     pub fn check(&self) -> Result<()> {
-        if self.workflow.is_none() && (self.step.is_some() || self.workflow_revision.is_some()) {
+        if self.workflow.is_none()
+            && (self.step.is_some()
+                || self.workflow_revision.is_some()
+                || self.ran_out_step.is_some())
+        {
             return Err(refused(
                 "request.invalid",
                 "name the workflow together with its step or revision",
+            ));
+        }
+        let period = ran_out_period(self.ran_out_after, self.ran_out_before)?;
+        if self.ran_out.is_some() != period.is_some()
+            || self.ran_out_step.is_some() && self.ran_out.is_none()
+        {
+            return Err(refused(
+                "request.invalid",
+                "say what the runs ran out of together with the period",
             ));
         }
         Ok(())
@@ -409,6 +487,20 @@ impl Store {
                  WHERE w.run_id=r.run_id AND w.step=r.step{ends})"
             ));
         }
+        if let (Some(which), Some((after, before))) = (
+            filter.ran_out,
+            ran_out_period(filter.ran_out_after, filter.ran_out_before)?,
+        ) {
+            let (after, before) = (found.bind(after), found.bind(before));
+            let step = filter
+                .ran_out_step
+                .as_ref()
+                .map(|step| found.bind(step.clone()));
+            found.require(format!(
+                "r.run_id IN ({})",
+                history::ran_out_runs(ns, which, step.as_deref(), &after, &before)
+            ));
+        }
         if let Some(before) = filter.deadline_before {
             let before = found.bind(before);
             found.require(format!("r.deadline_at<{before} AND {not_ended}"));
@@ -510,6 +602,7 @@ impl Store {
         active: &(impl Fn(&str) -> Option<&'a Definition> + Send + Sync),
     ) -> Result<RunCounts> {
         let ns = &self.namespace;
+        let ran_out_period = ran_out_period(query.ran_out_after, query.ran_out_before)?;
         let mut client = self.client().await.map_err(unavailable)?;
         let tx = client
             .build_transaction()
@@ -534,6 +627,8 @@ impl Store {
         let wait_ends_before = query
             .wait_ends_before
             .unwrap_or(observed_at + WAIT_ENDS_SOON);
+        let (ran_out_from, ran_out_to) =
+            ran_out_period.unwrap_or((observed_at - RAN_OUT_PERIOD, observed_at));
         // One more than the answer holds shows that something is left out.
         let most = COUNTS_LISTED as i64 + 1;
         let rows = tx
@@ -555,7 +650,16 @@ impl Store {
             )
             .await
             .map_err(unavailable)?;
-        let truncated = groups.len() > COUNTS_LISTED || offices.len() > COUNTS_LISTED;
+        let ran_out = tx
+            .query(
+                &history::ran_out_counts(ns),
+                &[&flows, &ran_out_from, &ran_out_to, &most],
+            )
+            .await
+            .map_err(unavailable)?;
+        let truncated = [groups.len(), offices.len(), ran_out.len()]
+            .into_iter()
+            .any(|found| found > COUNTS_LISTED);
         groups.truncate(COUNTS_LISTED);
         let reminders: i64 = tx
             .query_one(
@@ -694,6 +798,21 @@ impl Store {
             groups,
             office_work,
             runs_with_unconfirmed_reminder: reminders,
+            ran_out: RanOutCounts {
+                from: ran_out_from,
+                to: ran_out_to,
+                steps: ran_out
+                    .iter()
+                    .take(COUNTS_LISTED)
+                    .map(|row| RanOutStep {
+                        workflow: row.get(0),
+                        workflow_revision: row.get(1),
+                        step: row.get(2),
+                        by_case_limit: row.get(3),
+                        by_wait_limit: row.get(4),
+                    })
+                    .collect(),
+            },
         })
     }
 
@@ -709,6 +828,22 @@ impl Store {
                 &(now + WAIT_ENDS_SOON),
                 &(COUNTS_LISTED as i64 + 1),
             ],
+        )
+        .await
+    }
+
+    /// The measured plan of the counts of runs that ran out of time, for the
+    /// workload test.
+    #[cfg(feature = "postgres-test")]
+    pub async fn explain_ran_out_counts(
+        &self,
+        flows: &[String],
+        after: DateTime<Utc>,
+        before: DateTime<Utc>,
+    ) -> Result<Value> {
+        self.explain(
+            &history::ran_out_counts(&self.namespace),
+            &[&flows, &after, &before, &(COUNTS_LISTED as i64 + 1)],
         )
         .await
     }

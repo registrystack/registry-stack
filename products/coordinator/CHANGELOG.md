@@ -190,6 +190,11 @@
   and what operators did, oldest first. An entry holds no input, answer or
   person. Operators only, for their own workflows. Retention erases the history
   with the case.
+- Operators see which runs ran out of time, also those that went on by
+  themselves. The counts have `ranOut` for the last seven days, with one number
+  for the limit of a wait and one for the limit of the case at each step. The
+  list opens them with `ranOut`, `ranOutStep`, `ranOutAfter` and
+  `ranOutBefore`.
 
 ## 0.61.0
 

@@ -232,6 +232,7 @@ impl CoordinatorClient {
             .workflow
             .as_deref()
             .is_some_and(|name| !valid_name(name))
+            || !valid_ran_out_period(query.ran_out_after, query.ran_out_before)
         {
             return Err(Error::invalid_request("the run count query is invalid"));
         }
@@ -242,6 +243,8 @@ impl CoordinatorClient {
         for (name, time) in [
             ("deadlineBefore", query.deadline_before),
             ("waitEndsBefore", query.wait_ends_before),
+            ("ranOutAfter", query.ran_out_after),
+            ("ranOutBefore", query.ran_out_before),
         ] {
             if let Some(time) = time {
                 parameters.push((name, query_time(time)));
@@ -259,6 +262,11 @@ impl CoordinatorClient {
             .is_some_and(|asked| value.scope.workflows.iter().any(|found| found != asked))
             || !value.groups.iter().all(|group| covered(&group.workflow))
             || !value.office_work.iter().all(|work| covered(&work.workflow))
+            || !value
+                .ran_out
+                .steps
+                .iter()
+                .all(|step| covered(&step.workflow))
         {
             return Err(protocol(200, Failure::Body));
         }
@@ -293,6 +301,7 @@ impl CoordinatorClient {
                 &query.office,
                 &query.workflow,
                 &query.step,
+                &query.ran_out_step,
                 &query.failure_code,
             ]
             .into_iter()
@@ -303,7 +312,12 @@ impl CoordinatorClient {
                 .as_deref()
                 .is_some_and(|revision| !valid_revision(revision))
             || query.workflow.is_none()
-                && (query.workflow_revision.is_some() || query.step.is_some())
+                && (query.workflow_revision.is_some()
+                    || query.step.is_some()
+                    || query.ran_out_step.is_some())
+            || !valid_ran_out_period(query.ran_out_after, query.ran_out_before)
+            || query.ran_out.is_some() != query.ran_out_after.is_some()
+            || query.ran_out_step.is_some() && query.ran_out.is_none()
         {
             return Err(Error::invalid_request("the run list query is invalid"));
         }
@@ -337,10 +351,14 @@ impl CoordinatorClient {
             ("workflowRevision", &query.workflow_revision),
             ("step", &query.step),
             ("failureCode", &query.failure_code),
+            ("ranOutStep", &query.ran_out_step),
         ] {
             if let Some(value) = value {
                 parameters.push((name, value.clone()));
             }
+        }
+        if let Some(which) = query.ran_out {
+            parameters.push(("ranOut", which.as_str().to_owned()));
         }
         if let Some(uncertain) = query.uncertain {
             parameters.push(("uncertain", uncertain.to_string()));
@@ -357,6 +375,8 @@ impl CoordinatorClient {
         for (name, time) in [
             ("deadlineBefore", query.deadline_before),
             ("waitEndsBefore", query.wait_ends_before),
+            ("ranOutAfter", query.ran_out_after),
+            ("ranOutBefore", query.ran_out_before),
         ] {
             if let Some(time) = time {
                 parameters.push((name, query_time(time)));
@@ -913,6 +933,17 @@ fn selected(query: &RunListQuery, run: &RunStatus) -> bool {
         && query
             .deadline_before
             .is_none_or(|before| run.deadline_at < before)
+}
+
+/// Both times or none, in order and at most 31 days apart.
+fn valid_ran_out_period(after: Option<DateTime<Utc>>, before: Option<DateTime<Utc>>) -> bool {
+    match (after, before) {
+        (None, None) => true,
+        (Some(after), Some(before)) => {
+            after < before && before.signed_duration_since(after) <= chrono::Duration::days(31)
+        }
+        _ => false,
+    }
 }
 
 fn query_time(time: DateTime<Utc>) -> String {

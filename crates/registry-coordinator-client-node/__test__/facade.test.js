@@ -825,17 +825,21 @@ test('list forwards the place, doubt and time filters and the order', async (con
     workflow: 'permit', workflowRevision, step: 'await-review', failureCode: 'none', uncertain: false,
     current: true, waiting: true, openWork: true, order: 'deadline',
     deadlineBefore: '2026-10-10T14:00:00+02:00', waitEndsBefore: '2026-10-11T12:00:00Z',
+    ranOut: 'wait', ranOutStep: 'await-payment', ranOutAfter: '2026-10-01T14:00:00+02:00', ranOutBefore: '2026-10-08T12:00:00Z',
   });
   assert.deepEqual(Object.fromEntries(new URL(requests[0].path, baseUrl).searchParams), {
     limit: '5', workflow: 'permit', workflowRevision, step: 'await-review', failureCode: 'none', uncertain: 'false',
     current: 'true', waiting: 'true', openWork: 'true', order: 'deadline',
     deadlineBefore: '2026-10-10T12:00:00Z', waitEndsBefore: '2026-10-11T12:00:00Z',
+    ranOut: 'wait', ranOutStep: 'await-payment', ranOutAfter: '2026-10-01T12:00:00Z', ranOutBefore: '2026-10-08T12:00:00Z',
   });
   await client.list('token', 5, { current: false, waiting: null, openWork: false });
   assert.equal(requests[1].path, '/v1/runs?limit=5');
   for (const filters of [
     { step: 'await-review' }, { workflowRevision }, { workflow: 'permit', workflowRevision: 'sha256:00' },
     { failureCode: '' }, { deadlineBefore: 'tomorrow' }, { order: 'newest' }, { uncertain: 'false' },
+    { ranOut: 'wait' }, { ranOut: 'both', ranOutAfter: '2026-10-01T12:00:00Z', ranOutBefore: '2026-10-08T12:00:00Z' },
+    { ranOut: 'case', ranOutAfter: '2026-10-01T12:00:00Z', ranOutBefore: '2026-11-08T12:00:00Z' },
   ]) {
     await assert.rejects(async () => client.list('token', 5, filters), error => error.kind === 'invalid-request');
   }
@@ -860,6 +864,12 @@ const COUNTS = {
     workflow: 'permit', office: 'permits', officeLabel: 'Permit office', count: 2, oldestRecordedAt: '2026-10-02T12:00:00Z',
   }],
   runsWithUnconfirmedReminder: 1,
+  ranOut: {
+    from: '2026-10-03T12:00:00Z', to: '2026-10-10T12:00:00Z',
+    steps: [{
+      workflow: 'permit', workflowRevision: `sha256:${'0a'.repeat(32)}`, step: 'await-review', byCaseLimit: 0, byWaitLimit: 4,
+    }],
+  },
 };
 
 test('counts reads one snapshot and forwards its query', async (context) => {
@@ -870,12 +880,14 @@ test('counts reads one snapshot and forwards its query', async (context) => {
   assert.deepEqual(await client.counts('token'), { kind: 'complete', value: COUNTS });
   await client.counts('token', {
     workflow: 'permit', deadlineBefore: '2026-10-11T14:00:00+02:00', waitEndsBefore: undefined,
+    ranOutAfter: '2026-10-01T12:00:00Z', ranOutBefore: '2026-10-08T12:00:00Z',
   });
   assert.equal(requests[0].path, '/v1/run-counts');
   assert.deepEqual(Object.fromEntries(new URL(requests[1].path, baseUrl).searchParams), {
     workflow: 'permit', deadlineBefore: '2026-10-11T12:00:00Z',
+    ranOutAfter: '2026-10-01T12:00:00Z', ranOutBefore: '2026-10-08T12:00:00Z',
   });
-  for (const query of [{ workflow: 'a.b' }, { step: 'await-review' }, [], 'permit', { deadlineBefore: 'tomorrow' }]) {
+  for (const query of [{ workflow: 'a.b' }, { step: 'await-review' }, [], 'permit', { deadlineBefore: 'tomorrow' }, { ranOutAfter: '2026-10-01T12:00:00Z' }]) {
     await assert.rejects(async () => client.counts('token', query), error => error.kind === 'invalid-request');
   }
   await assert.rejects(async () => client.counts('token', null, 'permit'), error => error.kind === 'invalid-request');

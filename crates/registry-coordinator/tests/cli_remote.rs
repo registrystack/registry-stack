@@ -1508,8 +1508,18 @@ async fn list_forwards_the_place_doubt_and_time_filters_and_the_order() {
                 "--open-work",
                 "--order",
                 "deadline",
+                "--workflow",
+                "permit",
+                "--ran-out",
+                "wait",
+                "--ran-out-step",
+                "await-payment",
+                "--ran-out-after",
+                "2026-10-01T14:00:00+02:00",
+                "--ran-out-before",
+                "2026-10-08T12:00:00Z",
             ],
-            "limit=20&waiting=true&deadlineBefore=2026-10-10T12:00:00Z&waitEndsBefore=2026-10-11T12:00:00Z&openWork=true&order=deadline".to_owned(),
+            "limit=20&workflow=permit&waiting=true&deadlineBefore=2026-10-10T12:00:00Z&waitEndsBefore=2026-10-11T12:00:00Z&ranOut=wait&ranOutStep=await-payment&ranOutAfter=2026-10-01T12:00:00Z&ranOutBefore=2026-10-08T12:00:00Z&openWork=true&order=deadline".to_owned(),
         ),
     ] {
         let output = remote_json(&server, root.path(), "list", &arguments).await;
@@ -1527,6 +1537,9 @@ async fn list_forwards_the_place_doubt_and_time_filters_and_the_order() {
         vec!["--workflow", "permit", "--workflow-revision", "sha256:00"],
         vec!["--deadline-before", "tomorrow"],
         vec!["--order", "newest"],
+        vec!["--ran-out", "wait"],
+        vec!["--ran-out-after", "2026-10-01T12:00:00Z"],
+        vec!["--workflow", "permit", "--ran-out-step", "await-payment"],
     ] {
         let output = remote_json(&server, root.path(), "list", &refused).await;
         assert_eq!(output.status.code(), Some(2), "{refused:?}");
@@ -1555,8 +1568,12 @@ async fn counts_forward_their_workflow_and_times() {
                 "2026-10-10T14:00:00+02:00",
                 "--wait-ends-before",
                 "2026-10-11T12:00:00Z",
+                "--ran-out-after",
+                "2026-10-01T12:00:00Z",
+                "--ran-out-before",
+                "2026-10-08T12:00:00Z",
             ],
-            Some("workflow=permit&deadlineBefore=2026-10-10T12:00:00Z&waitEndsBefore=2026-10-11T12:00:00Z"),
+            Some("workflow=permit&deadlineBefore=2026-10-10T12:00:00Z&waitEndsBefore=2026-10-11T12:00:00Z&ranOutAfter=2026-10-01T12:00:00Z&ranOutBefore=2026-10-08T12:00:00Z"),
         ),
     ] {
         let output = remote_json(&server, root.path(), "counts", &arguments).await;
@@ -1568,8 +1585,13 @@ async fn counts_forward_their_workflow_and_times() {
         let requests = server.received_requests().await.unwrap();
         assert_eq!(requests.last().unwrap().url.query(), query);
     }
-    let output = remote_json(&server, root.path(), "counts", &["--workflow", "a.b"]).await;
-    assert_eq!(output.status.code(), Some(2));
+    for refused in [
+        ["--workflow", "a.b"],
+        ["--ran-out-after", "2026-10-01T12:00:00Z"],
+    ] {
+        let output = remote_json(&server, root.path(), "counts", &refused).await;
+        assert_eq!(output.status.code(), Some(2), "{refused:?}");
+    }
     server.verify().await;
 }
 

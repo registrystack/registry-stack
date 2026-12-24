@@ -15,8 +15,8 @@ use axum::{
 use registry_coordinator_client::{
     BearerToken, CoordinatorClient, CoordinatorClientConfig, CoordinatorClientError,
     CoordinatorReason, CoordinatorReasonCode, DateTime, ExpectedRetry, OperatorReference,
-    ProposalTurn, RunCountQuery, RunListOrder, RunListQuery, RunListState, StartRunRequest, Utc,
-    Uuid,
+    ProposalTurn, RanOut, RunCountQuery, RunListOrder, RunListQuery, RunListState, StartRunRequest,
+    Utc, Uuid,
 };
 use serde_json::{json, Value};
 use tokio::task::JoinHandle;
@@ -1800,6 +1800,8 @@ async fn a_list_page_carries_the_place_doubt_and_time_filters_and_must_satisfy_t
         .with_open_work()
         .with_deadline_before(after)
         .with_wait_ends_before(after)
+        .with_ran_out(RanOut::Wait, deadline, after)
+        .with_ran_out_step("await-payment")
         .with_order(RunListOrder::Deadline);
 
     assert!(client.list_page(&token(), &query).await.is_ok());
@@ -1812,7 +1814,8 @@ async fn a_list_page_carries_the_place_doubt_and_time_filters_and_must_satisfy_t
             .into_owned()
             .collect()
     };
-    let time = after.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true);
+    let text = |time: DateTime<Utc>| time.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true);
+    let (time, start) = (text(after), text(deadline));
     let expected = [
         ("limit", "1"),
         ("workflow", run["workflow"].as_str().unwrap()),
@@ -1822,6 +1825,8 @@ async fn a_list_page_carries_the_place_doubt_and_time_filters_and_must_satisfy_t
         ),
         ("step", run["step"].as_str().unwrap()),
         ("failureCode", "none"),
+        ("ranOutStep", "await-payment"),
+        ("ranOut", "wait"),
         (
             "uncertain",
             if run["uncertain"] == true {
@@ -1835,6 +1840,8 @@ async fn a_list_page_carries_the_place_doubt_and_time_filters_and_must_satisfy_t
         ("openWork", "true"),
         ("deadlineBefore", time.as_str()),
         ("waitEndsBefore", time.as_str()),
+        ("ranOutAfter", start.as_str()),
+        ("ranOutBefore", time.as_str()),
         ("order", "deadline"),
     ]
     .map(|(name, value)| (name.to_owned(), value.to_owned()));
@@ -1871,7 +1878,22 @@ async fn a_list_page_carries_the_place_doubt_and_time_filters_and_must_satisfy_t
     }
 
     let before = server.count();
+    let days = |days: u64| deadline + std::time::Duration::from_secs(days * 24 * 60 * 60);
+    let mut without_a_reason = RunListQuery::new(1).with_ran_out(RanOut::Case, deadline, after);
+    without_a_reason.ran_out = None;
+    let mut without_an_end = RunListQuery::new(1).with_ran_out(RanOut::Case, deadline, after);
+    without_an_end.ran_out_before = None;
     for query in [
+        without_a_reason,
+        without_an_end,
+        RunListQuery::new(1).with_ran_out(RanOut::Case, after, deadline),
+        RunListQuery::new(1).with_ran_out(RanOut::Case, deadline, days(32)),
+        RunListQuery::new(1)
+            .with_ran_out(RanOut::Wait, deadline, after)
+            .with_ran_out_step("review"),
+        RunListQuery::new(1)
+            .with_workflow("permit")
+            .with_ran_out_step("review"),
         RunListQuery::new(1).with_step("review"),
         RunListQuery::new(1).with_workflow_revision(format!("sha256:{}", "0a".repeat(32))),
         RunListQuery::new(1)
@@ -1921,7 +1943,18 @@ fn counts() -> Value {
             "count": 2,
             "oldestRecordedAt": "2026-10-02T12:00:00Z"
         }],
-        "runsWithUnconfirmedReminder": 1
+        "runsWithUnconfirmedReminder": 1,
+        "ranOut": {
+            "from": "2026-10-03T12:00:00Z",
+            "to": "2026-10-10T12:00:00Z",
+            "steps": [{
+                "workflow": "permit",
+                "workflowRevision": format!("sha256:{}", "0a".repeat(32)),
+                "step": "await-review",
+                "byCaseLimit": 0,
+                "byWaitLimit": 4
+            }]
+        }
     })
 }
 
@@ -1938,7 +1971,8 @@ async fn counts_send_their_query_and_stay_within_their_scope() {
     let query = RunCountQuery::new()
         .with_workflow("permit")
         .with_deadline_before(read.deadline_before)
-        .with_wait_ends_before(read.wait_ends_before);
+        .with_wait_ends_before(read.wait_ends_before)
+        .with_ran_out_period(read.ran_out.from, read.ran_out.to);
     assert!(client.counts(&token(), &query).await.is_ok());
     {
         let seen = server.fixture.seen.lock().unwrap();
@@ -1950,18 +1984,23 @@ async fn counts_send_their_query_and_stay_within_their_scope() {
                 ("workflow", "permit"),
                 ("deadlineBefore", "2026-10-11T12:00:00Z"),
                 ("waitEndsBefore", "2026-10-12T12:00:00Z"),
+                ("ranOutAfter", "2026-10-03T12:00:00Z"),
+                ("ranOutBefore", "2026-10-10T12:00:00Z"),
             ]
             .map(|(name, value)| (name.to_owned(), value.to_owned()))
         );
     }
 
     let sent = server.count();
-    assert!(matches!(
-        client
-            .counts(&token(), &RunCountQuery::new().with_workflow("a.b"))
-            .await,
-        Err(CoordinatorClientError::InvalidRequest { .. })
-    ));
+    for query in [
+        RunCountQuery::new().with_workflow("a.b"),
+        RunCountQuery::new().with_ran_out_period(read.ran_out.to, read.ran_out.from),
+    ] {
+        assert!(matches!(
+            client.counts(&token(), &query).await,
+            Err(CoordinatorClientError::InvalidRequest { .. })
+        ));
+    }
     assert_eq!(server.count(), sent);
 
     assert!(matches!(
@@ -1970,9 +2009,9 @@ async fn counts_send_their_query_and_stay_within_their_scope() {
             .await,
         Err(CoordinatorClientError::Protocol { .. })
     ));
-    for list in ["groups", "officeWork"] {
+    for list in ["/groups/0", "/officeWork/0", "/ranOut/steps/0"] {
         let mut outside = counts();
-        outside[list][0]["workflow"] = json!("another");
+        outside.pointer_mut(list).unwrap()["workflow"] = json!("another");
         server.answer(200, "application/json", &outside.to_string());
         assert!(
             matches!(
