@@ -1,5 +1,5 @@
 current: latest
-released: v0.61.0
+released: v0.62.0
 published_archive_limit: 3
 docsets:
   - id: latest
@@ -51,48 +51,48 @@ docsets:
     label: v0.62.0
     path: /v/0.62.0/
     status: archived
-    availability: candidate
+    availability: released
     source: registry-stack-v0.62.0
     repo_docs_source: monorepo
     published_at: 2026-12-24
-    description: Registry Stack v0.62.0 beta-76 candidate documentation set.
+    description: Released Registry Stack v0.62.0 beta-76 documentation set.
     products:
       registry-stack:
         version: v0.62.0
-        ref: v0.62.0
+        ref: 6ef56c23c7d2ccc41d29461f15e84b60fe208093
       registry-discovery:
         version: v0.62.0
-        ref: v0.62.0
+        ref: 6ef56c23c7d2ccc41d29461f15e84b60fe208093
       registry-manifest:
         version: v0.62.0
-        ref: v0.62.0
+        ref: 6ef56c23c7d2ccc41d29461f15e84b60fe208093
       registry-evidence:
         version: v0.62.0
-        ref: v0.62.0
+        ref: 6ef56c23c7d2ccc41d29461f15e84b60fe208093
       registry-casework:
         version: v0.62.0
-        ref: v0.62.0
+        ref: 6ef56c23c7d2ccc41d29461f15e84b60fe208093
       registry-scheduling:
         version: v0.62.0
-        ref: v0.62.0
+        ref: 6ef56c23c7d2ccc41d29461f15e84b60fe208093
       registry-render:
         version: v0.62.0
-        ref: v0.62.0
+        ref: 6ef56c23c7d2ccc41d29461f15e84b60fe208093
       registry-messaging:
         version: v0.62.0
-        ref: v0.62.0
+        ref: 6ef56c23c7d2ccc41d29461f15e84b60fe208093
       registry-breg-services:
         version: v0.62.0
-        ref: v0.62.0
+        ref: 6ef56c23c7d2ccc41d29461f15e84b60fe208093
       registry-coordinator:
         version: v0.62.0
-        ref: v0.62.0
+        ref: 6ef56c23c7d2ccc41d29461f15e84b60fe208093
       registry-documents:
         version: v0.62.0
-        ref: v0.62.0
+        ref: 6ef56c23c7d2ccc41d29461f15e84b60fe208093
       registry-adapter:
         version: v0.62.0
-        ref: v0.62.0
+        ref: 6ef56c23c7d2ccc41d29461f15e84b60fe208093
   - id: v0.61.0
     label: v0.61.0
     path: /v/0.61.0/
