@@ -1000,16 +1000,16 @@ impl BuildPlan {
             audience: "urn:example:local".to_owned(),
         });
         for function in &self.machine_functions {
-            self.machine_callers.insert(
-                function.clone(),
-                BTreeMap::from([(
+            self.machine_callers
+                .entry(function.clone())
+                .or_default()
+                .insert(
                     coordinator_client(project),
                     MachineCaller {
                         kind: "coordinator".to_owned(),
                         role: None,
                     },
-                )]),
-            );
+                );
         }
         self
     }

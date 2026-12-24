@@ -3425,8 +3425,7 @@ impl<'a> ProductRunner<'a> {
                 &format!("{name}-hook-port"),
                 "the BReg hook receiver",
                 "for the hook deliveries this project keeps",
-            )
-            .map_err(operational)?;
+            )?;
             let deliveries = state.map(|state| state.join(format!("{name}-hook-deliveries.jsonl")));
             Some(GatewayServer::start_hooks(
                 listener,
@@ -3535,10 +3534,11 @@ impl<'a> ProductRunner<'a> {
                 .filter(|entry| entry.product == Product::Coordinator)
             {
                 let runtime = authored_document(&self.product_project(entry).join("runtime.yaml"))?;
+                let name = entry.resource_name();
                 let state = needs_stable_issuer(&runtime, self.input.plan.jwks_uri())
-                    .then(|| self.product_state(&entry.resource_name()))
+                    .then(|| self.product_state(&name))
                     .flatten();
-                let listener = coordinator_issuer_listener(state.as_deref())?;
+                let listener = coordinator_issuer_listener(state.as_deref(), &name)?;
                 self.coordinator_issuers.insert(
                     entry.key().to_owned(),
                     evidence::JwksServer::start(listener, &issuer.public_jwks())?,
@@ -3588,8 +3588,7 @@ impl<'a> ProductRunner<'a> {
                     "for resumable workflow connections",
                 )
             })
-            .collect::<Result<_>>()
-            .map_err(operational)
+            .collect()
     }
 
     /// The unnamed BReg and Coordinator of the plan, with the Coordinator's
@@ -4593,8 +4592,7 @@ impl<'a> ProductRunner<'a> {
             "preview-function-token-port",
             "the token endpoint for the preview's functions",
             "for resumable workflow connections",
-        )
-        .map_err(operational)?;
+        )?;
         let issuer = super::bindings::start_preview_coordinator_issuer(
             token_endpoint,
             self.issuer.as_ref().context("missing preview issuer")?,
@@ -5096,11 +5094,13 @@ fn needs_stable_issuer(runtime: &Value, external_jwks: Option<&str>) -> bool {
             })
 }
 
-fn coordinator_issuer_listener(state: Option<&Path>) -> Result<TcpListener> {
+/// The listener of the issuer that the Coordinator project `name` gets its
+/// tokens from. Every Coordinator project has an issuer of its own.
+fn coordinator_issuer_listener(state: Option<&Path>, name: &str) -> Result<TcpListener> {
     retained_loopback_listener(
         state,
-        "coordinator-issuer-port",
-        "the Coordinator development issuer",
+        &format!("{name}-issuer-port"),
+        &format!("the {name} development issuer"),
         "for resumable workflow connections",
     )
 }
@@ -5109,27 +5109,31 @@ fn coordinator_issuer_listener(state: Option<&Path>) -> Result<TcpListener> {
 pub(super) const FUNCTION_HOST_KEY: &str = "preview-function-host-key";
 
 /// A loopback listener whose port is kept in the project state, so a resumed
-/// run binds the same address its retained state names.
+/// run binds the same address its retained state names. A kept port that is in
+/// use is an operational failure: the environment is at fault, not the project.
 pub(super) fn retained_loopback_listener(
     state: Option<&Path>,
     name: &str,
     what: &str,
     kept_for: &str,
 ) -> Result<TcpListener> {
-    let Some(state) = state else {
-        return Ok(TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?);
+    let listen = || -> Result<TcpListener> {
+        let Some(state) = state else {
+            return Ok(TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?);
+        };
+        let file = state.join(name);
+        if let Some(port) = super::retained_loopback_port(&file, what)? {
+            return TcpListener::bind((Ipv4Addr::LOCALHOST, port)).with_context(|| {
+                format!("cannot bind {what} on loopback port {port}, which is kept {kept_for}. Free the port and start again. {CLEAN_START_HINT}")
+            });
+        }
+        let listener = unkept_listener(&kept_loopback_ports(state)?, || {
+            TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        })?;
+        write_private(&file, listener.local_addr()?.port().to_string().as_bytes())?;
+        Ok(listener)
     };
-    let file = state.join(name);
-    if let Some(port) = super::retained_loopback_port(&file, what)? {
-        return TcpListener::bind((Ipv4Addr::LOCALHOST, port)).with_context(|| {
-            format!("cannot bind {what} on loopback port {port}, which is kept {kept_for}. Free the port and start again. {CLEAN_START_HINT}")
-        });
-    }
-    let listener = unkept_listener(&kept_loopback_ports(state)?, || {
-        TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-    })?;
-    write_private(&file, listener.local_addr()?.port().to_string().as_bytes())?;
-    Ok(listener)
+    listen().map_err(operational)
 }
 
 /// Every port that this project state keeps, also for a listener that starts
@@ -11917,24 +11921,24 @@ exit 1
     #[test]
     fn coordinator_names_the_occupied_issuer_port_and_the_fix() {
         let state = tempfile::tempdir().unwrap();
-        let retained = coordinator_issuer_listener(Some(state.path())).unwrap();
+        let retained = coordinator_issuer_listener(Some(state.path()), "coordinator").unwrap();
         let port = retained.local_addr().unwrap().port();
-        let error = coordinator_issuer_listener(Some(state.path()))
+        let error = coordinator_issuer_listener(Some(state.path()), "coordinator")
             .unwrap_err()
             .to_string();
         assert!(error.contains(&port.to_string()));
         assert!(error.contains("resumable workflow connections") && error.contains("--clean"));
-        let ephemeral = coordinator_issuer_listener(None).unwrap();
+        let ephemeral = coordinator_issuer_listener(None, "coordinator").unwrap();
         assert_ne!(ephemeral.local_addr().unwrap().port(), port);
     }
 
     #[test]
     fn coordinator_reopens_the_same_managed_development_issuer() {
         let state = tempfile::tempdir().unwrap();
-        let listener = coordinator_issuer_listener(Some(state.path())).unwrap();
+        let listener = coordinator_issuer_listener(Some(state.path()), "coordinator").unwrap();
         let address = listener.local_addr().unwrap();
         drop(listener);
-        let restarted = coordinator_issuer_listener(Some(state.path())).unwrap();
+        let restarted = coordinator_issuer_listener(Some(state.path()), "coordinator").unwrap();
         assert_eq!(restarted.local_addr().unwrap(), address);
     }
 
@@ -12021,15 +12025,11 @@ exit 1
         assert_eq!(port(&chosen), expected);
     }
 
-    /// A live run is bound to every address of its connections. The whole
-    /// runtime file is compared, so an address that no one thought of fails too.
-    #[test]
-    fn a_kept_project_gives_its_coordinator_the_same_runtime_file_at_every_start() {
-        const TOKEN_PORT: &str = "preview-function-token-port";
-        let scratch = tempfile::tempdir().unwrap();
-        let project = scratch.path().join("project");
-        fs::create_dir(&project).unwrap();
-        let package = function_project(&project);
+    /// A project whose Coordinator runtime declares two functions of the
+    /// preview and connections to other products. Answers its workflow package.
+    fn connected_project(project: &Path) -> PathBuf {
+        fs::create_dir(project).unwrap();
+        let package = function_project(project);
         let authorization = json!({
             "tokenEndpoint": "http://127.0.0.1:1/token",
             "clientAssertionAudience": "http://127.0.0.1:1", "clientId": "authored",
@@ -12050,99 +12050,260 @@ exit 1
         };
         let mut payments = product("payments", "payment-requester");
         payments["paymentConnection"] = json!("synthetic");
+        let (_, casework, coordinator) = coordinator_producer_fixture();
+        fs::create_dir(project.join("casework")).unwrap();
+        fs::write(
+            project.join("casework/casework.yaml"),
+            super::super::generated_yaml(&casework).unwrap(),
+        )
+        .unwrap();
         let runtime = json!({"connections": {
             "drafts": function("draft-notice"),
             "publication": function("publish-notice"),
             "registry": product("breg", "permit-coordinator"),
             "messages": product("messaging", "notice-sender"),
             "payments": payments,
+            "review": coordinator["connections"]["review"],
+            "findings": {
+                "type": "evidence", "baseUrl": "http://127.0.0.1:1",
+                "issuedBy": "urn:example:issuer", "providedBy": "urn:example:provider",
+                "audience": "urn:example:findings", "trustedKeyId": "synthetic-key",
+                "trustedJwksRef": "secret:file/findings-jwks",
+                "tokenRef": "secret:file/findings-token",
+                "enrollmentsRef": "secret:file/findings-enrollments",
+            },
         }});
         fs::write(
             project.join("runtime.yaml"),
             super::super::generated_yaml(&runtime).unwrap(),
         )
         .unwrap();
+        package
+    }
 
+    /// One start and its stop, of the kept project `a` in `scratch`: every
+    /// address is free again on return. Answers the runtime file of each
+    /// Coordinator project, where only the run directory is replaced.
+    fn start_kept(
+        scratch: &Path,
+        mut input: RunInput,
+        package: &Path,
+    ) -> Result<BTreeMap<String, Value>> {
+        // Every start is a run with its own directory.
+        let run = tempfile::Builder::new()
+            .prefix("run-")
+            .tempdir_in(scratch)?;
+        let root = run.path();
+        let project = scratch.join("project");
+        input.project = project.clone();
+        input.project_key = Some("a".to_owned());
+        let terminate = AtomicBool::new(false);
+        let mut runner = ProductRunner::new(Arc::new(input), root, &terminate)?;
+        let issuer = Arc::new(Issuer::create(root)?);
+        runner.issuer = Some(issuer.clone());
+        runner.prepare_preview_gateway()?;
+        let (_ports, urls) = runner.reserve_addresses(&issuer)?;
+        let database = DatabaseUrls {
+            runtime: "postgresql://runtime@localhost/database".to_owned(),
+            migration: "postgresql://migration@localhost/database".to_owned(),
+            transport: DatabaseTransport::VerifiedTls,
+        };
+        let configs = runner
+            .input
+            .plan
+            .products
+            .iter()
+            .filter(|entry| entry.product == Product::Coordinator)
+            .map(|entry| {
+                let bind = urls[entry.key()].strip_prefix("http://").unwrap();
+                let config = runner
+                    .additional_project_config(entry, &project, bind, package, Some(&database))?
+                    .to_string()
+                    .replace(root.to_str().unwrap(), "RUN");
+                Ok((entry.key().to_owned(), serde_json::from_str(&config)?))
+            })
+            .collect::<Result<_>>()?;
+        Ok(configs)
+    }
+
+    /// The ports that a project state keeps, by file name.
+    fn kept_ports(state: &Path) -> BTreeMap<String, u16> {
+        fs::read_dir(state)
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .filter_map(|entry| {
+                let name = entry.file_name().into_string().unwrap();
+                name.ends_with("-port").then(|| {
+                    let port = fs::read_to_string(entry.path()).unwrap();
+                    (name, port.parse().unwrap())
+                })
+            })
+            .collect()
+    }
+
+    /// A live run is bound to the addresses of its connections. The whole
+    /// runtime file is compared, so any address in it that changes fails, for
+    /// each kind of connection in `connected_project`. The run issuer is
+    /// reserved before this and has its own test.
+    #[test]
+    fn a_kept_project_gives_its_coordinator_the_same_runtime_file_at_every_start() {
+        const TOKEN_PORT: &str = "preview-function-token-port";
+        let scratch = tempfile::tempdir().unwrap();
+        let package = connected_project(&scratch.path().join("project"));
         let state = scratch.path().join("development-project-a");
         super::super::private_directory(&state).unwrap();
-        let terminate = AtomicBool::new(false);
-        // One start and its stop: the addresses are free again on return.
-        // Every start is a run with its own directory.
-        let mut runs = 0;
-        let mut start = || -> Result<Value> {
-            runs += 1;
-            let root = scratch.path().join(format!("run-{runs}"));
-            super::super::private_directory(&root)?;
+        let start = || {
             let mut input = function_preview_input(Some(
                 crate::preview::BuildPlan::serving(&[], &["draft-notice", "publish-notice"])
                     .called_by_coordinator("permits"),
             ));
-            input.project = project.clone();
-            input.project_key = Some("a".to_owned());
             input.plan.people.insert(
                 "coordinator".to_owned(),
                 serde_json::from_value(json!({
-                    "subject": "coordinator-service", "client": "coordinator-client",
+                    "subject": "coordinator-service", "client": "coordinator-breg-client",
                     "grants": {"breg": {"profile": "permit-coordinator", "scopes": ["registry:actions:invoke"]}}
-                }))?,
+                }))
+                .unwrap(),
             );
-            input.plan.bindings = serde_json::from_value(json!({"coordinatorBregClient": {
-                "connection": "registry", "identity": "coordinator"
-            }}))?;
-            let mut runner = ProductRunner::new(Arc::new(input), &root, &terminate)?;
-            let issuer = Arc::new(Issuer::create(&root)?);
-            runner.issuer = Some(issuer.clone());
-            runner.prepare_preview_gateway()?;
-            let (_ports, urls) = runner.reserve_addresses(&issuer)?;
-            let bind = urls["coordinator"].strip_prefix("http://").unwrap();
-            let database = DatabaseUrls {
-                runtime: "postgresql://runtime@localhost/database".to_owned(),
-                migration: "postgresql://migration@localhost/database".to_owned(),
-                transport: DatabaseTransport::VerifiedTls,
-            };
-            let config = runner.additional_config(
-                Product::Coordinator,
-                &project,
-                bind,
-                &package,
-                Some(&database),
-            )?;
-            // Only the run directory may differ.
-            let config = config.to_string().replace(root.to_str().unwrap(), "RUN");
-            Ok(serde_json::from_str(&config)?)
+            let (review, _, _) = coordinator_producer_fixture();
+            input.plan.products.insert(
+                0,
+                serde_json::from_value(review["products"][0].clone()).unwrap(),
+            );
+            input.plan.people.insert(
+                "producer".to_owned(),
+                serde_json::from_value(review["people"]["coordinator"].clone()).unwrap(),
+            );
+            let mut producer = review["bindings"]["coordinatorReviewProducer"].clone();
+            producer["identity"] = json!("producer");
+            input.plan.bindings = serde_json::from_value(json!({
+                "coordinatorBregClient": {"connection": "registry", "identity": "coordinator"},
+                "coordinatorReviewProducer": producer,
+            }))
+            .unwrap();
+            start_kept(scratch.path(), input, &package)
         };
 
         let first = start().unwrap();
-        assert_eq!(rebind(&mut start), first);
-        let port = fs::read_to_string(state.join(TOKEN_PORT)).unwrap();
+        assert_eq!(rebind(start), first);
+        let ports = kept_ports(&state);
         for connection in ["drafts", "publication"] {
             assert_eq!(
-                first["connections"][connection]["authorization"]["tokenEndpoint"],
-                format!("http://127.0.0.1:{port}/oauth2/token")
+                first["coordinator"]["connections"][connection]["authorization"]["tokenEndpoint"],
+                format!("http://127.0.0.1:{}/oauth2/token", ports[TOKEN_PORT])
             );
         }
+        assert_eq!(
+            first["coordinator"]["connections"]["review"]["baseUrl"],
+            format!("http://127.0.0.1:{}", ports["casework-listener-port"])
+        );
 
-        // The port is in use: the start refuses at once and says what to do.
-        let port = port.parse::<u16>().unwrap();
-        let _held = rebind(|| Ok(TcpListener::bind((Ipv4Addr::LOCALHOST, port))?));
-        let refused = start().unwrap_err();
-        assert!(crate::is_operational(&refused), "{refused:#}");
-        let text = format!("{refused:#}");
-        for part in [
-            "the token endpoint for the preview's functions",
-            &port.to_string(),
-            "Free the port",
-            CLEAN_START_HINT,
-        ] {
-            assert!(text.contains(part), "{text}");
+        // Any kept port in use: the start refuses at once and says what to do.
+        assert_eq!(
+            ports.keys().map(String::as_str).collect::<Vec<_>>(),
+            [
+                "breg-listener-port",
+                "casework-listener-port",
+                "client-credentials-port",
+                "coordinator-issuer-port",
+                "coordinator-listener-port",
+                "preview-function-gateway-port",
+                "preview-function-host-port",
+                TOKEN_PORT,
+            ]
+        );
+        let hold = |port: u16| rebind(|| Ok(TcpListener::bind((Ipv4Addr::LOCALHOST, port))?));
+        for (name, port) in &ports {
+            let _held = hold(*port);
+            let names = |text: &str, port: &u16| text.contains(&format!("port {port},"));
+            // Another kept port can still be busy for a moment after the start
+            // before, see `rebind`. Only that refusal is tried again.
+            let mut tries = 1;
+            let refused = loop {
+                let refused = start().unwrap_err();
+                let text = refused.to_string();
+                if names(&text, port) {
+                    break refused;
+                }
+                assert!(
+                    tries < 10 && ports.values().any(|other| names(&text, other)),
+                    "{name}, try {tries}: {refused:#}"
+                );
+                tries += 1;
+                thread::sleep(Duration::from_millis(50));
+            };
+            assert!(crate::is_operational(&refused), "{name}: {refused:#}");
+            let text = refused.to_string();
+            for part in ["Free the port", CLEAN_START_HINT] {
+                assert!(text.contains(part), "{name}: {text}");
+            }
         }
 
         // A clean start removes the project state, and so chooses a new port.
+        let _held = hold(ports[TOKEN_PORT]);
         fs::remove_dir_all(&state).unwrap();
         super::super::private_directory(&state).unwrap();
         start().unwrap();
-        let chosen = fs::read_to_string(state.join(TOKEN_PORT)).unwrap();
-        assert_ne!(chosen, port.to_string());
+        assert_ne!(kept_ports(&state)[TOKEN_PORT], ports[TOKEN_PORT]);
+    }
+
+    /// Each Coordinator project has a listener and an issuer of its own. The
+    /// preview has one gateway and one token endpoint for all of them.
+    #[test]
+    fn a_kept_project_with_two_coordinators_keeps_the_addresses_of_each() {
+        let scratch = tempfile::tempdir().unwrap();
+        let package = connected_project(&scratch.path().join("project"));
+        let state = scratch.path().join("development-project-a");
+        super::super::private_directory(&state).unwrap();
+        let start = || {
+            let mut input = function_preview_input(Some(
+                crate::preview::BuildPlan::serving(&[], &["draft-notice", "publish-notice"])
+                    .called_by_coordinator("permits")
+                    .called_by_coordinator("renewals"),
+            ));
+            input.plan.products = serde_json::from_value(json!([
+                {"product": "breg", "project": ".", "audience": "registry"},
+                {"id": "permits", "product": "coordinator", "project": ".", "audience": "urn:example:permits"},
+                {"id": "renewals", "product": "coordinator", "project": ".", "audience": "urn:example:renewals"}
+            ]))
+            .unwrap();
+            start_kept(scratch.path(), input, &package)
+        };
+
+        let first = start().unwrap();
+        assert_eq!(rebind(start), first);
+        let ports = kept_ports(&state);
+        assert_eq!(
+            ports.values().collect::<BTreeSet<_>>().len(),
+            ports.len(),
+            "{ports:?}"
+        );
+        for id in ["permits", "renewals"] {
+            let config = &first[id];
+            assert_eq!(
+                config["connections"]["messages"]["authorization"]["tokenEndpoint"],
+                format!(
+                    "http://127.0.0.1:{}/token",
+                    ports[&format!("project-{id}-issuer-port")]
+                )
+            );
+            assert_eq!(
+                config["deployment"]["listener"]["bind"],
+                format!(
+                    "127.0.0.1:{}",
+                    ports[&format!("project-{id}-listener-port")]
+                )
+            );
+            let function = &config["connections"]["drafts"]["authorization"];
+            assert_eq!(function["clientId"], format!("coordinator-{id}"));
+            assert_eq!(
+                function["tokenEndpoint"],
+                format!(
+                    "http://127.0.0.1:{}/oauth2/token",
+                    ports["preview-function-token-port"]
+                )
+            );
+        }
     }
 
     /// A Coordinator project whose runtime declares one service function

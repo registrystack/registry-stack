@@ -13,10 +13,14 @@
 - `rstack dev` keeps the loopback ports of the products and of its token
   endpoints for a project that has a Coordinator and keeps its data, so that a
   live run continues after a stop and a start. This includes the token endpoint
-  that a Coordinator uses to call functions of the project's own preview. If a
-  kept port is in use, the start refuses at once and names the port. `--clean`
-  chooses new ports. A project that an earlier version ran gets its kept ports
-  at the next start, so a run that waits from before can still be refused once.
+  that a Coordinator uses to call functions of the project's own preview. If one
+  of these ports is in use, the start refuses at once, names the port and exits
+  with the class `operational`. `--clean` chooses new ports. A project that an
+  earlier version ran gets its kept ports at the next start, so a run that waits
+  from before can still be refused once.
+- `rstack dev` starts a project that keeps its data and has several Coordinator
+  projects whose connections use `authorization`. Before, the start was refused
+  because they shared one issuer port. Now each keeps a port of its own.
 - When a Coordinator refuses the start of `rstack dev` because of live runs, the
   message names up to five of them and says how to continue. The log of a
   product tool that fails now holds the tool's report as well as its error
