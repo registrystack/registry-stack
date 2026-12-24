@@ -2150,6 +2150,25 @@ fn calculate(
     })
 }
 
+/// The last day of each calendar limit for a few starts, so that an editor can
+/// show it beside the field and never has to count itself.
+fn limit_examples(choices: &Choices) -> Result<Vec<Value>> {
+    let whole = choices.time_limit().map(|limit| (None, limit));
+    let steps = choices.placements.iter();
+    let steps = steps.filter_map(|step| Some((Some(&step.id), step.wait()?)));
+    let mut examples = Vec::new();
+    for (step, limit) in whole.into_iter().chain(steps) {
+        for (starts_on, last_day) in limit.example_days()? {
+            let mut example = json!({"startsOn":starts_on,"lastDay":last_day});
+            if let Some(step) = step {
+                example["step"] = json!(step);
+            }
+            examples.push(example);
+        }
+    }
+    Ok(examples)
+}
+
 fn working_copy(
     workflow: &Value,
     dependencies: &str,
@@ -2746,6 +2765,10 @@ pub(super) fn render(
             TimeLimit::Calendar(after) => json!({"after":after}),
         };
         report["caseLimit"]["text"] = json!(lines::CASE_LIMIT_CLOSES);
+    }
+    let examples = limit_examples(&choices)?;
+    if !examples.is_empty() {
+        report["limitExamples"] = json!(examples);
     }
     if !choices.endings.is_empty() {
         let words = Meaning::ALL.map(|m| json!({"id":m,"label":m.words()}));

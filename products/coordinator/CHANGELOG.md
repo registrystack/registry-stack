@@ -23,6 +23,8 @@
 - `author` warns with `procedure.version.timezone-changed` when the time zone is
   not the one of the saved version. An owner can repair the limits of a version
   after the time zone was removed.
+- `author --plan` and `--draft` report `limitExamples`: the last day of each
+  calendar limit for a start on 15 March and on 31 January 2027.
 - `author --office-policies --casework` says in `policies[].state` `fits`,
   `differs` or `missing` for each office, also when one of them differs.
 - `author --plan` and `--draft` also warn with `coordinator.wait.longer-than-case`
