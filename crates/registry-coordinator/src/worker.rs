@@ -370,6 +370,52 @@ fn repeat_withdrawal(result: CallOutcome, uncertain: bool) -> CallOutcome {
     }
 }
 
+/// The operator declared that the service does the work once for one key, so an
+/// answer that leaves the result open is asked for again by itself: no answer,
+/// a lost connection, a busy service, or a Transform that found no result
+/// (`no_result`). After an unclear attempt a definite failure settles nothing,
+/// so the command never takes the route of a failure.
+///
+/// Any other unclear answer holds. A service that keeps an error under the key
+/// would repeat only that error. The command holds with the same code when no
+/// attempt is left, or when the next one could end after the run limit or after
+/// the time that the service recognises the key.
+fn repeat_declared(
+    result: CallOutcome,
+    no_result: bool,
+    job: &LeasedJob<Job>,
+    repeatable_until: Option<SystemTime>,
+) -> CallOutcome {
+    let (code, retry_after) = match result {
+        CallOutcome::Uncertain { code }
+            if no_result || matches!(code.as_str(), "attempt-timeout" | "transport-uncertain") =>
+        {
+            (code, None)
+        }
+        CallOutcome::UncertainRetryable { code, retry_after } => (code, retry_after),
+        CallOutcome::Retryable { code, retry_after } if job.job.uncertain => (code, retry_after),
+        result => return result,
+    };
+    let pause = job.job.pause_before_repeat();
+    let retry_after = Some(retry_after.map_or(pause, |asked| asked.max(pause)));
+    let last_start = repeatable_until.map(|until| {
+        until
+            .checked_sub(job.policy.attempt_timeout)
+            .unwrap_or(SystemTime::UNIX_EPOCH)
+    });
+    let policy = JobPolicy {
+        expires_at: job.policy.expires_at.into_iter().chain(last_start).min(),
+        ..job.policy.clone()
+    };
+    if job.attempt < policy.maximum_attempts
+        && retry_fits(&policy, job.attempt, job.attempt_started_at, retry_after)
+    {
+        CallOutcome::UncertainRetryable { code, retry_after }
+    } else {
+        CallOutcome::Uncertain { code }
+    }
+}
+
 /// A command that could not be sent now stays due, as this attempt found it.
 fn try_later(code: &'static str, uncertain: bool) -> Sent<Detail> {
     Sent {
@@ -1627,6 +1673,7 @@ impl Worker {
                 });
                 let mut marked_not_sent = None;
                 let mut went_out = false;
+                let mut repeatable_until = None;
                 let result = match ready {
                     Err(outcome) => outcome,
                     Ok(ready) => {
@@ -1648,6 +1695,13 @@ impl Worker {
                             out_of_time()
                         } else {
                             went_out = true;
+                            // A send that the declaration does not cover is
+                            // not repeated.
+                            repeatable_until = Some(
+                                permit
+                                    .repeatable_until
+                                    .map_or(SystemTime::UNIX_EPOCH, SystemTime::from),
+                            );
                             tokio::time::timeout_at(deadline, ready.send(permit, job.fence()))
                                 .await
                                 .unwrap_or_else(|_| {
@@ -1671,6 +1725,8 @@ impl Worker {
                 }
                 // A command's provider response becomes its step result only
                 // through the project's pinned interpretation Transform.
+                let interpreted = request.operation.interprets_response()
+                    && matches!(result, CallOutcome::Success(_));
                 let result = match result {
                     CallOutcome::Success(response) if request.operation.interprets_response() => {
                         in_lane(|| {
@@ -1877,6 +1933,12 @@ impl Worker {
                     );
                 let result = if withdraws {
                     repeat_withdrawal(result, job.job.uncertain)
+                } else if request.operation.has_dispatch_risk()
+                    && job.job.key_recognized_hours.is_some()
+                {
+                    let no_result = interpreted
+                        && matches!(&result, CallOutcome::Uncertain { code } if code == "external-uncertain");
+                    repeat_declared(result, no_result, job, repeatable_until)
                 } else {
                     retry_or_hold(result, job)
                 };

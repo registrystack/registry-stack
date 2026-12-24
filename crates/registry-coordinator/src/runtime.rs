@@ -579,6 +579,18 @@ impl ConnectionConfig {
         }
     }
 
+    /// How long the service recognises the key of a command, when the operator
+    /// declared it with `repeatedCommand`.
+    pub(crate) fn key_recognized_hours(&self) -> Option<u32> {
+        let repeated = match self {
+            Self::ExternalHttp(c) => &c.repeated_command,
+            Self::ServiceFunction(c) => &c.repeated_command,
+            _ => return None,
+        };
+        let repeated = repeated.as_ref()?.get();
+        Some(repeated.key_recognized_hours.get())
+    }
+
     /// The time of one call in milliseconds and the largest answer in bytes,
     /// for an outside service.
     pub(crate) fn call_limits(&self) -> Option<(u64, u64)> {

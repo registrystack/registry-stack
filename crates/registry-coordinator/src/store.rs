@@ -208,7 +208,7 @@ pub struct Store {
     /// What this process does with its database sessions, and their name.
     session: Option<(SessionMode, String)>,
     /// The configured connections, the only ones that a metric may name.
-    connections: Arc<BTreeMap<String, Duration>>,
+    connections: Arc<BTreeMap<String, ConnectionFacts>>,
     definitions: Arc<DefinitionCache>,
     metrics: Arc<Metrics>,
     stops: Arc<StopLog>,
@@ -220,6 +220,15 @@ pub struct Store {
     /// committed. Each dispatcher starts with its own empty map, so an entry
     /// whose commit was never reported ends with that dispatcher.
     settling: Arc<Mutex<BTreeMap<SettlingKey, Settling>>>,
+}
+
+/// What the steps of one connection need from the runtime file.
+#[derive(Clone, Copy)]
+struct ConnectionFacts {
+    /// How long one attempt may last.
+    attempt_timeout: Duration,
+    /// How long the service recognises a key, from `repeatedCommand`.
+    key_recognized_hours: Option<u32>,
 }
 
 /// A run, its step, and the lease of the attempt that wrote it. A transition
@@ -678,6 +687,11 @@ pub struct RecoveryStatus {
     /// The connection of the current step, as on its `StepStatus`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub connection: Option<String>,
+    /// Until when the same command can go again without a second effect, by
+    /// what the operator declared about the service. It is there only for a
+    /// step in doubt whose sends all had that declaration.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) repeatable_until: Option<DateTime<Utc>>,
 }
 
 /// What a person inspected before a retry.
@@ -868,6 +882,9 @@ pub struct Job {
     pub(crate) heard: Arc<OnceLock<Heard>>,
     /// How long one attempt for the connection may last.
     attempt_timeout: Duration,
+    /// How long the service of the connection recognises the key of a command,
+    /// when the operator declared it.
+    pub(crate) key_recognized_hours: Option<u32>,
 }
 
 impl Job {
@@ -875,6 +892,19 @@ impl Job {
     /// without a recorded one counts as a connection of its own.
     pub(crate) fn connection(&self) -> &str {
         self.connection.as_deref().unwrap_or("?")
+    }
+
+    /// Whether the step is in doubt and its service recognises the key, so the
+    /// command may go again without a person.
+    pub(crate) fn repeats_by_itself(&self) -> bool {
+        self.uncertain && self.key_recognized_hours.is_some()
+    }
+
+    /// The shortest pause before a command in doubt goes again by itself. The
+    /// first request may still run, so another attempt comes no sooner than one
+    /// attempt can last.
+    pub(crate) fn pause_before_repeat(&self) -> Duration {
+        self.attempt_timeout.max(REPEAT_MINIMUM_PAUSE)
     }
 
     /// Whether [`Store::before_send`] let the call of this attempt go.
@@ -1012,6 +1042,9 @@ pub struct CallPermit<'a> {
     marked: bool,
     /// The sealed record of the sends before this one, which the mark replaced.
     before: Option<Value>,
+    /// Until when the declaration of the connection covers a repeat of this
+    /// command.
+    pub(crate) repeatable_until: Option<DateTime<Utc>>,
 }
 
 impl CallPermit<'_> {
@@ -1550,32 +1583,46 @@ impl Store {
     /// for it. The metrics report on these. Without them a command with a long
     /// call never has enough time left in its attempt to be sent.
     #[must_use]
-    pub fn with_connections(self, connections: &BTreeMap<String, ConnectionConfig>) -> Self {
-        self.with_attempt_timeouts(
-            connections
-                .iter()
-                .map(|(name, connection)| (name.clone(), connection.attempt_timeout())),
-        )
+    pub fn with_connections(mut self, connections: &BTreeMap<String, ConnectionConfig>) -> Self {
+        let facts = connections.iter().map(|(name, connection)| {
+            let facts = ConnectionFacts {
+                attempt_timeout: connection.attempt_timeout(),
+                key_recognized_hours: connection.key_recognized_hours(),
+            };
+            (name.clone(), facts)
+        });
+        self.connections = Arc::new(facts.collect());
+        self
     }
 
+    #[cfg(all(test, feature = "postgres-test"))]
     pub(crate) fn with_attempt_timeouts(
         mut self,
         timeouts: impl Iterator<Item = (String, Duration)>,
     ) -> Self {
-        self.connections = Arc::new(timeouts.collect());
+        let facts = timeouts.map(|(name, attempt_timeout)| {
+            let facts = ConnectionFacts {
+                attempt_timeout,
+                key_recognized_hours: None,
+            };
+            (name, facts)
+        });
+        self.connections = Arc::new(facts.collect());
         self
     }
 
-    /// Read the job columns, and add how long an attempt for its connection may
-    /// last. A connection that this runtime does not know gets the usual time.
+    /// Read the job columns, and add what the runtime file says about its
+    /// connection. A connection that this runtime does not know gets the usual
+    /// time.
     fn decode_job(&self, row: &Row, first: usize) -> std::result::Result<Job, DispatchError> {
         let mut job = decode(row, first)?;
-        if let Some(timeout) = job
+        if let Some(facts) = job
             .connection
             .as_ref()
             .and_then(|name| self.connections.get(name))
         {
-            job.attempt_timeout = *timeout;
+            job.attempt_timeout = facts.attempt_timeout;
+            job.key_recognized_hours = facts.key_recognized_hours;
         }
         Ok(job)
     }
@@ -3549,6 +3596,17 @@ impl Store {
                 }
             }
         }
+        let hours = connection
+            .as_ref()
+            .filter(|_| status.uncertain)
+            .and_then(|name| self.connections.get(name)?.key_recognized_hours);
+        let repeatable_until = match hours {
+            Some(hours) => self
+                .repeatable_until(&tx, run, &status.step, hours)
+                .await
+                .map_err(unavailable)?,
+            None => None,
+        };
         tx.commit().await.map_err(unavailable)?;
         let next_action = (status.uncertain && receipt_only).then_some("reconcile");
         Ok(RunInspection {
@@ -3565,6 +3623,7 @@ impl Store {
                 reason,
                 operation,
                 connection,
+                repeatable_until,
             },
             receipt_check: None,
         })
@@ -4518,13 +4577,13 @@ impl Store {
                     None => Ok(None),
                     Some(call) => {
                         let database = self.this_database(&mut tx).await.map_err(unavailable)?;
-                        self.next_sent(fence, row, call, database)?.map(Some)
+                        self.next_sent(job, row, call, database)?.map(Some)
                     }
                 },
             },
         };
-        let sent = match permitted {
-            Ok(sent) => sent,
+        let mark = match permitted {
+            Ok(mark) => mark,
             Err("restore-review-required") if !withdraws() => {
                 return Err(refused(
                     "restore-review-required",
@@ -4536,13 +4595,13 @@ impl Store {
                 return Ok(Err(refusal));
             }
         };
-        if let Some(sent) = &sent {
+        if let Some(mark) = &mark {
             tx.execute(
                 &format!(
                     "UPDATE {}.jobs SET uncertain=true,sent=$3 WHERE run_id=$1 AND step=$2",
                     self.namespace
                 ),
-                &[&fence.id, &fence.part, sent],
+                &[&fence.id, &fence.part, &mark.sent],
             )
             .await
             .map_err(unavailable)?;
@@ -4553,8 +4612,9 @@ impl Store {
         tx.commit().await.map_err(unavailable)?;
         Ok(Ok(CallPermit {
             fence,
-            marked: sent.is_some(),
+            marked: mark.is_some(),
             before: row.and_then(|row| row.get(0)),
+            repeatable_until: mark.and_then(|mark| mark.repeatable_until),
         }))
     }
 
@@ -4962,6 +5022,7 @@ fn decode(row: &Row, first: usize) -> std::result::Result<Job, DispatchError> {
         let_go: Arc::default(),
         heard: Arc::default(),
         attempt_timeout: ATTEMPT_TIMEOUT,
+        key_recognized_hours: None,
     })
 }
 /// The pause that the read of this attempt asks for, counted from the record of
@@ -4980,6 +5041,8 @@ pub(crate) const ATTEMPT_TIMEOUT: Duration =
 const MAXIMUM_ATTEMPTS: i16 = crate::operations::MAXIMUM_ATTEMPTS;
 /// Delay before the second attempt; each later delay doubles it.
 const RETRY_INITIAL_DELAY: Duration = Duration::from_secs(1);
+/// The least pause before a command in doubt goes again by itself.
+const REPEAT_MINIMUM_PAUSE: Duration = Duration::from_secs(30);
 /// Longest automatic retry delay, and the ceiling on a product's `Retry-After`.
 pub(crate) const RETRY_MAXIMUM_DELAY: Duration =
     Duration::from_secs(crate::operations::RETRY_MAXIMUM_DELAY_SECONDS);
@@ -5029,7 +5092,11 @@ fn withdrawal_policy(job: &Job, on_uncertain: UncertainOutcome) -> JobPolicy {
 /// holds after the last one. A passed run limit does not hold it: the step is
 /// due again, and the expiry sweep then ends the run and hands its work over.
 ///
-/// A command that may have reached its product holds, and so does a step whose
+/// A command that may have reached its service goes on only when the operator
+/// declared that the service recognises its key. After the last attempt, and
+/// when the run limit comes first, it holds.
+///
+/// Any other command in doubt holds, and so does a step whose
 /// definition does not restore, so one such run cannot stop every other lapse
 /// from settling. After a restore only a read goes on.
 fn lapsed_policy(job: &Job, definition: Option<&Definition>, step: &str) -> JobPolicy {
@@ -5038,9 +5105,10 @@ fn lapsed_policy(job: &Job, definition: Option<&Definition>, step: &str) -> JobP
     let reads_again = matches!(step, Some(Step::Call { call, .. })
         if call.operation.recovery() == crate::protocol::RecoverySemantics::ReadAgain);
     let undoubted = step.is_some() && !job.uncertain && !restoring;
+    let repeats = step.is_some() && job.repeats_by_itself() && !restoring;
     let mut policy = policy(
         job,
-        if undoubted || reads_again {
+        if undoubted || reads_again || repeats {
             UncertainOutcome::RetryThenHold
         } else {
             UncertainOutcome::Hold
@@ -5082,17 +5150,23 @@ fn no_sooner_than(
 /// step expires the run there, the way a deadline already ends it. A busy
 /// answer that may follow an effect is retried only when the longest such
 /// wait clears the deadline; otherwise the worker holds the step as unknown,
-/// so the same command can still be retried. Pure steps call no product and
-/// carry no deadline of their own.
+/// so the same command can still be retried. The pauses of a command in doubt
+/// that goes again by itself begin with [`Job::pause_before_repeat`]. Pure
+/// steps call no product and carry no deadline of their own.
 fn policy(job: &Job, on_uncertain: UncertainOutcome) -> JobPolicy {
     // The connection decides how long an attempt lasts. For a product this is
     // enough for the four sequential two-second HTTP exchanges of a task-grant
     // read. Dispatch owns the additional five-second lease finalization allowance.
+    let initial = if job.repeats_by_itself() {
+        job.pause_before_repeat()
+    } else {
+        RETRY_INITIAL_DELAY
+    };
     JobPolicy {
         attempt_timeout: job.attempt_timeout,
         maximum_attempts: MAXIMUM_ATTEMPTS,
         retry: RetrySchedule::Backoff(Backoff {
-            initial: RETRY_INITIAL_DELAY,
+            initial,
             maximum: RETRY_MAXIMUM_DELAY,
             multiplier: 2,
             jitter: Jitter::Equal,
@@ -5228,6 +5302,10 @@ impl DispatchStore for Store {
         if cancelled && !job.uncertain {
             policy.on_uncertain = UncertainOutcome::Retry;
             policy.maximum_attempts = 1;
+        }
+        // A cancelled command in doubt never goes again by itself.
+        if cancelled && job.repeats_by_itself() {
+            policy.on_uncertain = UncertainOutcome::Hold;
         }
         Ok(Decoded { policy, job })
     }
@@ -5881,11 +5959,13 @@ impl DispatchStore for Store {
                     .await?,
             );
         }
+        // A withdrawal that goes on tells nothing here, as after each of its
+        // unclear replies.
+        if audit.record.uncertain && (state != "running" || audit.record.repeats_by_itself()) {
+            self.note_lost(tx, audit.key.id(), audit.key.part(), code)
+                .await?;
+        }
         if state != "running" {
-            if audit.record.uncertain {
-                self.note_lost(tx, audit.key.id(), audit.key.part(), code)
-                    .await?;
-            }
             self.note_state(tx, audit.key.id()).await?;
         }
         self.settle_later(tx, (audit.key.id(), audit.key.part(), None), state, untold)
@@ -6120,6 +6200,7 @@ mod tests {
                 fence,
                 marked,
                 before: None,
+                repeatable_until: None,
             };
             let outcome = call.send(permit, own).await;
             assert_eq!(sent, goes, "{operation:?} {fence:?} {marked}");
@@ -6482,6 +6563,29 @@ mod tests {
             let_go: Arc::default(),
             heard: Arc::default(),
             attempt_timeout: ATTEMPT_TIMEOUT,
+            key_recognized_hours: None,
+        }
+    }
+
+    #[test]
+    fn a_command_in_doubt_goes_again_only_after_the_first_request_had_its_time() {
+        for (attempt, uncertain, hours, pause) in [
+            (16, true, Some(24), 30),
+            (126, true, Some(24), 126),
+            (16, false, Some(24), 1),
+            (16, true, None, 1),
+        ] {
+            let job = Job {
+                attempt_timeout: Duration::from_secs(attempt),
+                uncertain,
+                key_recognized_hours: hours,
+                ..job(false)
+            };
+            let RetrySchedule::Backoff(backoff) = policy(&job, UncertainOutcome::Hold).retry else {
+                panic!("calls back off");
+            };
+            assert_eq!(backoff.initial, Duration::from_secs(pause), "{attempt}");
+            assert_eq!(backoff.maximum, RETRY_MAXIMUM_DELAY);
         }
     }
 
