@@ -26,21 +26,6 @@ name = "hook-envelope-schema"
 required-features = ["schema"]
 
 [[test]]
-name = "postgres_kernel"
-path = "tests/postgres_kernel.rs"
-required-features = ["postgres-test"]
-
-[[test]]
-name = "postgres_client_capabilities"
-path = "tests/postgres_client_capabilities.rs"
-required-features = ["postgres-test"]
-
-[[test]]
-name = "postgres_client_relationships"
-path = "tests/postgres_client_relationships.rs"
-required-features = ["postgres-test"]
-
-[[test]]
 name = "postgres_tls"
 path = "tests/postgres_tls.rs"
 required-features = ["postgres-tls-test"]
@@ -56,34 +41,9 @@ path = "tests/postgres_immediate_actions.rs"
 required-features = ["postgres-test"]
 
 [[test]]
-name = "postgres_immediate_action_examples"
-path = "tests/postgres_immediate_action_examples.rs"
-required-features = ["postgres-test", "tooling"]
-
-[[test]]
-name = "postgres_event_record_reader"
-path = "tests/postgres_event_record_reader.rs"
-required-features = ["postgres-test", "runtime", "tooling"]
-
-[[test]]
-name = "postgres_event_record_examples"
-path = "tests/postgres_event_record_examples.rs"
-required-features = ["postgres-test", "runtime", "tooling"]
-
-[[test]]
 name = "postgres_immediate_action_activation"
 path = "tests/postgres_immediate_action_activation.rs"
 required-features = ["postgres-test", "runtime", "tooling"]
-
-[[test]]
-name = "postgres_registry_extensibility"
-path = "tests/postgres_registry_extensibility.rs"
-required-features = ["postgres-test", "tooling"]
-
-[[test]]
-name = "postgres_consent_access"
-path = "tests/postgres_consent_access.rs"
-required-features = ["postgres-test"]
 
 [[test]]
 name = "postgres_membership_access"
@@ -106,73 +66,8 @@ path = "tests/postgres_hook_changes.rs"
 required-features = ["postgres-test"]
 
 [[test]]
-name = "postgres_compiled_schema"
-path = "tests/postgres_compiled_schema.rs"
-required-features = ["postgres-test"]
-
-[[test]]
-name = "postgres_partial_unique"
-path = "tests/postgres_partial_unique.rs"
-required-features = ["postgres-test"]
-
-[[test]]
-name = "postgres_package"
-path = "tests/postgres_package.rs"
-required-features = ["postgres-test"]
-
-[[test]]
-name = "postgres_migration"
-path = "tests/postgres_migration.rs"
-required-features = ["postgres-test", "tooling"]
-
-[[test]]
-name = "postgres_spatial_migration"
-path = "tests/postgres_spatial_migration.rs"
-required-features = ["postgres-test", "tooling"]
-
-[[test]]
-name = "postgres_reference_indexes"
-path = "tests/postgres_reference_indexes.rs"
-required-features = ["postgres-test", "tooling"]
-
-[[test]]
-name = "postgres_list_page_plans"
-path = "tests/postgres_list_page_plans.rs"
-required-features = ["postgres-test"]
-
-[[test]]
-name = "postgres_read"
-path = "tests/postgres_read.rs"
-required-features = ["postgres-test"]
-
-[[test]]
-name = "postgres_derived_values"
-path = "tests/postgres_derived_values.rs"
-required-features = ["postgres-test"]
-
-[[test]]
-name = "postgres_spatial_storage"
-path = "tests/postgres_spatial_storage.rs"
-required-features = ["postgres-test"]
-
-[[test]]
-name = "postgres_spatial_read"
-path = "tests/postgres_spatial_read.rs"
-required-features = ["postgres-test"]
-
-[[test]]
-name = "postgres_revision_http"
-path = "tests/postgres_revision_http.rs"
-required-features = ["postgres-test"]
-
-[[test]]
 name = "postgres_history_commit"
 path = "tests/postgres_history_commit.rs"
-required-features = ["postgres-test"]
-
-[[test]]
-name = "postgres_statistics"
-path = "tests/postgres_statistics.rs"
 required-features = ["postgres-test"]
 
 [[test]]
@@ -181,53 +76,8 @@ path = "tests/postgres_statistics_http.rs"
 required-features = ["postgres-test"]
 
 [[test]]
-name = "postgres_historical"
-path = "tests/postgres_historical.rs"
-required-features = ["postgres-test"]
-
-[[test]]
-name = "postgres_history_migration"
-path = "tests/postgres_history_migration.rs"
-required-features = ["postgres-test", "tooling"]
-
-[[test]]
 name = "postgres_history_erasure"
 path = "tests/postgres_history_erasure.rs"
-required-features = ["postgres-test"]
-
-[[test]]
-name = "postgres_batch"
-path = "tests/postgres_batch.rs"
-required-features = ["postgres-test"]
-
-[[test]]
-name = "postgres_temporal_corrections"
-path = "tests/postgres_temporal_corrections.rs"
-required-features = ["postgres-test"]
-
-[[test]]
-name = "postgres_pilot_acceptance"
-path = "tests/postgres_pilot_acceptance.rs"
-required-features = ["postgres-test"]
-
-[[test]]
-name = "postgres_constraint_races"
-path = "tests/postgres_constraint_races.rs"
-required-features = ["postgres-test"]
-
-[[test]]
-name = "postgres_data_facility"
-path = "tests/postgres_data_facility.rs"
-required-features = ["postgres-test"]
-
-[[test]]
-name = "postgres_data_export"
-path = "tests/postgres_data_export.rs"
-required-features = ["postgres-test"]
-
-[[test]]
-name = "postgres_action_availability"
-path = "tests/postgres_action_availability.rs"
 required-features = ["postgres-test"]
 
 [[test]]
@@ -244,11 +94,6 @@ required-features = ["runtime", "tooling"]
 name = "pilot_acceptance_fixtures"
 path = "tests/pilot_acceptance_fixtures.rs"
 required-features = ["runtime", "tooling"]
-
-[[test]]
-name = "postgres_fixture_journeys"
-path = "tests/postgres_fixture_journeys.rs"
-required-features = ["postgres-test", "tooling"]
 
 [[test]]
 name = "schema_fingerprint_rehearsal"
@@ -386,16 +231,6 @@ registry-breg-client.workspace = true
 tokio-rustls.workspace = true
 tower.workspace = true
 [[test]]
-name = "postgres_immediate_action_requirements"
-path = "tests/postgres_immediate_action_requirements.rs"
-required-features = ["postgres-test"]
-
-[[test]]
-name = "postgres_multi_reference_action_authority"
-path = "tests/postgres_multi_reference_action_authority.rs"
-required-features = ["postgres-test", "tooling"]
-
-[[test]]
 name = "postgres_action_handlers"
 path = "tests/postgres_action_handlers.rs"
 required-features = ["postgres-test", "tooling"]
@@ -421,73 +256,13 @@ path = "tests/postgres_proposal.rs"
 required-features = ["postgres-test"]
 
 [[test]]
-name = "postgres_record_attachments"
-path = "tests/postgres_record_attachments.rs"
-required-features = ["postgres-test"]
-
-[[test]]
-name = "postgres_proposal_task_authority"
-path = "tests/postgres_proposal_task_authority.rs"
-required-features = ["postgres-test"]
-
-[[test]]
-name = "postgres_proposal_recovery_permissions"
-path = "tests/postgres_proposal_recovery_permissions.rs"
-required-features = ["postgres-test", "tooling"]
-
-[[test]]
-name = "postgres_proposal_human_recovery"
-path = "tests/postgres_proposal_human_recovery.rs"
-required-features = ["postgres-test"]
-
-[[test]]
-name = "postgres_reviewed_change_example"
-path = "tests/postgres_reviewed_change_example.rs"
-required-features = ["postgres-test"]
-
-[[test]]
-name = "postgres_proposal_hooks"
-path = "tests/postgres_proposal_hooks.rs"
-required-features = ["postgres-test"]
-
-[[test]]
 name = "postgres_proposal_review_delivery"
 path = "tests/postgres_proposal_review_delivery.rs"
 required-features = ["postgres-test"]
 
 [[test]]
-name = "postgres_proposal_guard_failure"
-path = "tests/postgres_proposal_guard_failure.rs"
-required-features = ["postgres-test"]
-
-[[test]]
 name = "postgres_proposal_security"
 path = "tests/postgres_proposal_security.rs"
-required-features = ["postgres-test"]
-
-[[test]]
-name = "postgres_proposal_subject"
-path = "tests/postgres_proposal_subject.rs"
-required-features = ["postgres-test"]
-
-[[test]]
-name = "postgres_proposal_s3"
-path = "tests/postgres_proposal_s3.rs"
-required-features = ["postgres-test"]
-
-[[test]]
-name = "postgres_facility_proposal"
-path = "tests/postgres_facility_proposal.rs"
-required-features = ["postgres-test"]
-
-[[test]]
-name = "postgres_action_task_grants"
-path = "tests/postgres_action_task_grants.rs"
-required-features = ["postgres-test"]
-
-[[test]]
-name = "postgres_generated_console"
-path = "tests/postgres_generated_console.rs"
 required-features = ["postgres-test"]
 
 [[test]]
@@ -551,16 +326,6 @@ path = "tests/postgres_disclosure.rs"
 required-features = ["postgres-test"]
 
 [[test]]
-name = "postgres_required_filters"
-path = "tests/postgres_required_filters.rs"
-required-features = ["postgres-test"]
-
-[[test]]
-name = "postgres_access_log"
-path = "tests/postgres_access_log.rs"
-required-features = ["postgres-test"]
-
-[[test]]
 name = "postgres_action_evidence_retention"
 path = "tests/postgres_action_evidence_retention.rs"
 required-features = ["postgres-test", "tooling"]
@@ -571,63 +336,8 @@ path = "tests/postgres_action_evidence_targets.rs"
 required-features = ["postgres-test", "tooling"]
 
 [[test]]
-name = "postgres_consent_examples"
-path = "tests/postgres_consent_examples.rs"
-required-features = ["postgres-test", "tooling"]
-
-[[test]]
 name = "postgres_history_rebaseline"
 path = "tests/postgres_history_rebaseline.rs"
-required-features = ["postgres-test"]
-
-[[test]]
-name = "postgres_import_authority"
-path = "tests/postgres_import_authority.rs"
-required-features = ["postgres-test", "tooling"]
-
-[[test]]
-name = "postgres_ingestion_contract"
-path = "tests/postgres_ingestion_contract.rs"
-required-features = ["postgres-test"]
-
-[[test]]
-name = "postgres_ingestion_receipts"
-path = "tests/postgres_ingestion_receipts.rs"
-required-features = ["postgres-test"]
-
-[[test]]
-name = "postgres_ingestion_runs"
-path = "tests/postgres_ingestion_runs.rs"
-required-features = ["postgres-test"]
-
-[[test]]
-name = "postgres_evidence_source_patterns"
-path = "tests/postgres_evidence_source_patterns.rs"
-required-features = ["postgres-test"]
-
-[[test]]
-name = "postgres_logical_sql_names"
-path = "tests/postgres_logical_sql_names.rs"
-required-features = ["postgres-test"]
-
-[[test]]
-name = "postgres_mutation_logical_names"
-path = "tests/postgres_mutation_logical_names.rs"
-required-features = ["postgres-test"]
-
-[[test]]
-name = "postgres_read_cancellation"
-path = "tests/postgres_read_cancellation.rs"
-required-features = ["postgres-test"]
-
-[[test]]
-name = "postgres_read_dependencies"
-path = "tests/postgres_read_dependencies.rs"
-required-features = ["postgres-test"]
-
-[[test]]
-name = "postgres_record_profile_conformance"
-path = "tests/postgres_record_profile_conformance.rs"
 required-features = ["postgres-test"]
 
 [[test]]
@@ -636,58 +346,13 @@ path = "tests/postgres_startup.rs"
 required-features = ["postgres-test", "tooling"]
 
 [[test]]
-name = "postgres_statistics_byte_limits"
-path = "tests/postgres_statistics_byte_limits.rs"
-required-features = ["postgres-test"]
-
-[[test]]
-name = "postgres_statistics_first_period"
-path = "tests/postgres_statistics_first_period.rs"
-required-features = ["postgres-test"]
-
-[[test]]
-name = "postgres_statistics_geography"
-path = "tests/postgres_statistics_geography.rs"
-required-features = ["postgres-test"]
-
-[[test]]
-name = "postgres_statistics_history"
-path = "tests/postgres_statistics_history.rs"
-required-features = ["postgres-test", "tooling"]
-
-[[test]]
 name = "postgres_statistics_load"
 path = "tests/postgres_statistics_load.rs"
 required-features = ["postgres-test"]
 
 [[test]]
-name = "postgres_statistics_measures"
-path = "tests/postgres_statistics_measures.rs"
-required-features = ["postgres-test", "tooling"]
-
-[[test]]
-name = "postgres_statistics_series"
-path = "tests/postgres_statistics_series.rs"
-required-features = ["postgres-test"]
-
-[[test]]
-name = "postgres_statistics_stock"
-path = "tests/postgres_statistics_stock.rs"
-required-features = ["postgres-test", "tooling"]
-
-[[test]]
-name = "postgres_tombstone_revision"
-path = "tests/postgres_tombstone_revision.rs"
-required-features = ["postgres-test"]
-
-[[test]]
 name = "postgres_unauthenticated_refusals"
 path = "tests/postgres_unauthenticated_refusals.rs"
-required-features = ["postgres-test"]
-
-[[test]]
-name = "postgres_workspace_metadata"
-path = "tests/postgres_workspace_metadata.rs"
 required-features = ["postgres-test"]
 
 [[test]]
@@ -711,29 +376,9 @@ path = "tests/startup_ordering.rs"
 required-features = ["runtime"]
 
 [[test]]
-name = "postgres_proposal_shape_activation"
-path = "tests/postgres_proposal_shape_activation.rs"
-required-features = ["postgres-test", "tooling"]
-
-[[test]]
 name = "postgres_external_projection"
 path = "tests/postgres_external_projection.rs"
 required-features = ["postgres-test"]
-
-[[test]]
-name = "postgres_index_preparation"
-path = "tests/postgres_index_preparation.rs"
-required-features = ["postgres-test", "tooling"]
-
-[[test]]
-name = "postgres_hierarchy"
-path = "tests/postgres_hierarchy.rs"
-required-features = ["postgres-test", "tooling"]
-
-[[test]]
-name = "postgres_within"
-path = "tests/postgres_within.rs"
-required-features = ["postgres-test", "tooling"]
 
 [[test]]
 name = "acting_for_route_coverage"
@@ -748,60 +393,12 @@ name = "generated_identifier_migration_plan"
 required-features = ["runtime", "tooling"]
 
 [[test]]
-name = "mandate_checks"
-required-features = ["postgres-test"]
-
-[[test]]
-name = "postgres_acting_for_examples"
-required-features = ["postgres-test", "tooling"]
-
-[[test]]
-name = "postgres_connection_diagnostics"
-required-features = ["postgres-test"]
-
-[[test]]
-name = "postgres_field_rules"
-required-features = ["postgres-test", "tooling"]
-
-[[test]]
-name = "postgres_generated_identifier_batch_import"
-required-features = ["postgres-test"]
-
-[[test]]
-name = "postgres_generated_identifier_migration"
-required-features = ["postgres-test", "tooling"]
-
-[[test]]
-name = "postgres_generated_identifiers"
-required-features = ["postgres-test"]
-
-[[test]]
-name = "postgres_immediate_action_generated_identifiers"
-required-features = ["postgres-test"]
-
-[[test]]
-name = "postgres_predicate_conformance"
-required-features = ["postgres-test"]
-
-[[test]]
-name = "postgres_proposal_carry_ledger"
-required-features = ["postgres-test", "tooling"]
-
-[[test]]
-name = "postgres_proposal_generated_identifiers"
-required-features = ["postgres-test"]
-
-[[test]]
 name = "postgres_proposal_messages"
 required-features = ["postgres-test"]
 
 [[test]]
 name = "postgres_proposal_open_work"
 required-features = ["postgres-test", "tooling"]
-
-[[test]]
-name = "postgres_record_timer_clock"
-required-features = ["postgres-test"]
 
 [[test]]
 name = "postgres_record_timer_metrics"
@@ -816,23 +413,7 @@ name = "postgres_record_timer_operator"
 required-features = ["postgres-test", "tooling"]
 
 [[test]]
-name = "postgres_record_timer_retention"
-required-features = ["postgres-test"]
-
-[[test]]
 name = "postgres_record_timers"
-required-features = ["postgres-test"]
-
-[[test]]
-name = "postgres_reference_integrity"
-required-features = ["postgres-test"]
-
-[[test]]
-name = "postgres_statistics_exact"
-required-features = ["postgres-test"]
-
-[[test]]
-name = "postgres_statistics_protected_sums"
 required-features = ["postgres-test"]
 
 [[test]]
@@ -846,6 +427,21 @@ required-features = ["runtime", "tooling"]
 [[test]]
 name = "contract"
 path = "tests/contract/main.rs"
+
+[[test]]
+name = "database_records"
+path = "tests/database_records/main.rs"
+required-features = ["postgres-test", "tooling"]
+
+[[test]]
+name = "database_proposals"
+path = "tests/database_proposals/main.rs"
+required-features = ["postgres-test", "tooling"]
+
+[[test]]
+name = "database_packages"
+path = "tests/database_packages/main.rs"
+required-features = ["postgres-test", "tooling"]
 
 [[test]]
 name = "access_log"

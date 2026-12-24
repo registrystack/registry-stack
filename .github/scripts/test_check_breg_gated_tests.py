@@ -1071,7 +1071,9 @@ class RepositoryTests(unittest.TestCase):
         invocations, _ = gate.source_invocations(runner.read_text(), str(runner), FEATURES)
         for target, schema in (
             ("http_auth", False),
-            ("postgres_connection_diagnostics", False),
+            ("database_records", False),
+            ("database_packages", False),
+            ("database_proposals", True),
             ("postgres_external_projection", False),
             ("runtime_config", True),
             ("postgres_membership_access", True),
