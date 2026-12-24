@@ -78,10 +78,13 @@ warnings:
   detail: Coordinator v0.62.0 creates state schema 11 and refuses the database of v0.61.0 and every earlier
     version. There is no upgrade in place and open cases do not continue. The new database does not know
     earlier starts, so a repeated start opens a second case. v0.61.0 cannot use the new database.
-  action: Stop new cases and finish or end every open case on the old version. Settle office work and
-    messages that ended cases left open, and run retain. Stop Coordinator and back up its database, keys,
-    packages, runtime file and audit journal. Set an unused namespace, then plan and apply with the v0.62.0
-    tools. Keep the old installation to look up old cases, and set the date on which you delete it.
+  action: Stop new cases and finish or end every open case on the old version. Close the office work
+    that ended cases left open or give it to the office, check their messages with reconcile-reminder,
+    write down the cases whose message stays unconfirmed, and run retain. Stop Coordinator and back up
+    its database, keys, packages, runtime file and audit journal. Set an unused namespace, then plan
+    and apply with the v0.62.0 tools. Check deployment-status, start Coordinator, then let callers,
+    calendars and hooks start cases again. Keep the old installation to look up old cases, and set the
+    date on which you delete it.
   notes: Coordinator
   check:
   - coordinatorctl --format json --runtime-config "$PWD/runtime.yaml" plan
