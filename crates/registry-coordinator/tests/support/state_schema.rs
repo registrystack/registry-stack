@@ -212,3 +212,57 @@ async fn the_job_shape_admits_only_the_governed_zero_attempt_hold() {
         "dead-lettered"
     );
 }
+
+/// The columns and values that wait for their feature are part of the schema,
+/// so that the feature needs no new database.
+#[tokio::test]
+async fn the_schema_takes_a_hold_code_and_a_message_to_send_again() {
+    let h = harness().await;
+    let run = h.admit().await;
+    let (client, connection) = tokio_postgres::connect(&h.url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(async move { connection.await.unwrap() });
+    let hold = format!(
+        "UPDATE {}.runs SET hold_code=$2,held_at=CASE WHEN $2::text IS NOT NULL THEN now() END WHERE run_id=$1",
+        h.namespace
+    );
+    for code in [Some("definition-refused"), Some("connection-changed"), None] {
+        client.execute(&hold, &[&run, &code]).await.unwrap();
+    }
+    for code in ["", "Ask Ms Example", "-held", &"a".repeat(65)] {
+        let refused = client.execute(&hold, &[&run, &code]).await.unwrap_err();
+        assert_eq!(
+            refused.code(),
+            Some(&tokio_postgres::error::SqlState::CHECK_VIOLATION),
+            "{code:?}"
+        );
+    }
+    for half in ["hold_code='definition-refused'", "held_at=now()"] {
+        let refused = client
+            .batch_execute(&format!("UPDATE {}.runs SET {half}", h.namespace))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            refused.code(),
+            Some(&tokio_postgres::error::SqlState::CHECK_VIOLATION),
+            "{half}"
+        );
+    }
+    let message = |visit: i32, receipt: &'static str| {
+        format!(
+            "INSERT INTO {0}.run_work(run_id,workflow_id,step,visit,state,body,receipt)
+             SELECT run_id,workflow_id,'ask',{visit},'retry','{{}}',{receipt} FROM {0}.runs",
+            h.namespace
+        )
+    };
+    client.batch_execute(&message(1, "NULL")).await.unwrap();
+    for refused in [message(0, "NULL"), message(2, "'{}'")] {
+        let error = client.batch_execute(&refused).await.unwrap_err();
+        assert_eq!(
+            error.code(),
+            Some(&tokio_postgres::error::SqlState::CHECK_VIOLATION),
+            "{refused}"
+        );
+    }
+}

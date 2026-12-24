@@ -244,8 +244,8 @@ coordinatorctl --runtime-config /etc/registry-coordinator/runtime.yaml deploymen
 `apply` uses `database.migrationUrlRef` to create schema version 11 in a new namespace.
 It verifies pinned packages, grants runtime privileges, registers state key versions permanently and records the activation.
 It refuses earlier layouts and incomplete activation history.
-There is no upgrade in place from an earlier version, such as schema version 10 of v0.61.0, and its running cases do not continue.
-[Finish them first](../advanced/upgrade-and-retire/#replace-the-coordinator-database).
+There is no upgrade in place from v0.61.0 or any earlier version, and its running cases do not continue.
+[Finish them on the old version first](../advanced/upgrade-and-retire/#upgrade-coordinator-to-v0620).
 
 Confirm `deployment-status` passes before starting the service. With `--format json`, look for `status: complete` and `outcome: checked`.
 Both `deployment-status` and the service use only `database.runtimeUrlRef`.

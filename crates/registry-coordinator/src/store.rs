@@ -884,6 +884,10 @@ pub(crate) fn schema_statements(namespace: &str) -> Result<Vec<String>> {
             "CREATE SCHEMA {0}; COMMENT ON SCHEMA {0} IS '{1}'",
             namespace, NAMESPACE_MARKER
         ),
+        // `hold_code` says why a run is held, and `held_at` since when. They are
+        // columns of their own, so that a hold never replaces the state, the
+        // failure or the stop time of the run below it. The check bounds the code
+        // and names none, because a new reason to hold a run needs no new schema.
         format!("CREATE TABLE {0}.control (
             id boolean PRIMARY KEY CHECK(id), database_id text NOT NULL, schema_version integer NOT NULL CHECK(schema_version={1}),
             restore_hold boolean NOT NULL DEFAULT false, admissions_hold boolean NOT NULL DEFAULT false,
@@ -895,6 +899,8 @@ pub(crate) fn schema_statements(namespace: &str) -> Result<Vec<String>> {
             snapshot jsonb, input jsonb, outputs jsonb, event_binding text,
             binding_digest text NOT NULL, step text NOT NULL, state text NOT NULL DEFAULT 'running',
             outcome text, terminal_output jsonb, failure_code text, failure_path text, admitted_at timestamptz NOT NULL, deadline_at timestamptz NOT NULL, service_deadline_at timestamptz, stop_office text, revision_finding text, state_since timestamptz,
+            hold_code text CHECK(hold_code ~ '^[a-z][a-z0-9-]{{0,63}}$'), held_at timestamptz,
+            CHECK((hold_code IS NULL)=(held_at IS NULL)),
             cancel_requested boolean NOT NULL DEFAULT false, authored_cancel_requested boolean NOT NULL DEFAULT false,
             authored_cancel_pending_step text CHECK(authored_cancel_pending_step IS NULL OR authored_cancel_requested),
             restore_review_required boolean NOT NULL DEFAULT false, completed_at timestamptz, payload_erased_at timestamptz);
@@ -5532,7 +5538,7 @@ mod tests {
             (SCHEMA_VERSION, digest.as_str()),
             (
                 11,
-                "d01496566ea61b72804534e502191e1334634df314f65db4b88a643584595e80"
+                "f178f7337fa6d23916e8d69c39477a7ab349a05021f2b4bbbd8f7274d1449cf6"
             ),
             "{MIGRATION_PIN_RULE}"
         );

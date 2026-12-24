@@ -17,7 +17,7 @@ Check the [target release notes](https://github.com/registrystack/registry-stack
 A release that needs a fresh database cannot carry your pending work across the switch.
 For v0.62.0, [upgrade Casework first](#upgrade-from-v0610-to-v0620) and back up its database before you do.
 For v0.61.0, [prepare the upgrade from v0.60.x](#upgrade-from-v060x-to-v0610) before the maintenance window.
-If you run Coordinator, finish its open cases first. They [do not survive this upgrade](#replace-the-coordinator-database).
+If you run Coordinator, finish its open cases first. They do not survive the upgrade [to v0.62.0](#upgrade-coordinator-to-v0620) or [to v0.61.0](#replace-the-coordinator-database).
 If you're [retiring a service](#retire-a-deployment), stop its callers first.
 
 ## Run one release everywhere
@@ -174,6 +174,7 @@ Reloading Records changes their IDs. Stop if you cannot remap references or acco
 Upgrade Casework before BReg, Coordinator and every other service that submits reviews to it.
 From v0.62.0, a review request can [name the piece of work it is for](../../../configure/casework/#let-several-procedures-use-one-policy) in `work`.
 Casework v0.61.0 refuses such a request.
+If you run Coordinator, [finish its open cases](#upgrade-coordinator-to-v0620) before step 2, while the services that they need still run.
 
 :::caution[There is no way back without a backup]
 `caseworkctl apply` changes the Casework database, and v0.61.0 then refuses to start on it.
@@ -183,7 +184,7 @@ To go back, you restore the backup from before `apply`. Reviews and decisions ac
 1. Rehearse steps 4 to 6 on a [restored copy](../back-up-and-restore/#restore-registry-casework) and note how long `apply` takes.
    Choose a quiet window that is longer. Nobody can work in Casework between steps 3 and 6.
 2. Pause the services that submit reviews. A BReg that keeps running sends its reviews again once Casework is back.
-   Coordinator tries a call 10 times over several minutes and then [holds the case](../../coordinator/#recover-a-run).
+   Coordinator tries a call up to 10 times over several minutes and then [holds the case](../../coordinator/#recover-a-run).
 3. Stop `registry-mcp` if you run it. Then stop **every** v0.61.0 Casework instance and start none again.
    An older instance that still runs can close an open question that has `work`, when a request without `work` arrives for the same subject and policy. The question then reads `superseded`, although nobody asked it again.
 4. Now that nothing writes, [back up Casework](../back-up-and-restore/#registry-casework-state): its database, active package, runtime file, audit key and audit journal.
@@ -200,7 +201,8 @@ To go back, you restore the backup from before `apply`. Reviews and decisions ac
 6. Start Casework v0.62.0 and check `/ready`. Then start `registry-mcp` v0.62.0.
 7. If you run BReg, upgrade it now. If your alerts match `remote-uncertain`, add [`remote-outdated`](../../breg-monitor/).
    BReg v0.62.0 records it when Casework doesn't know a part of the review request, which usually means that Casework is older than BReg.
-8. Upgrade every Coordinator replica. Only then apply a workflow that [asks an office a question of its own](../../../reference/coordinator-configuration/#let-an-owner-write-a-question-for-an-office), because these questions send `work`.
+8. If you run Coordinator, [start v0.62.0 in a new namespace](#upgrade-coordinator-to-v0620). Only then apply a workflow that [asks an office a question of its own](../../../reference/coordinator-configuration/#let-an-owner-write-a-question-for-an-office), because these questions send `work`.
+   Coordinator v0.61.0 also refuses a package with a [calendar `limit`](../../../reference/coordinator-configuration/#calendar-limits) or with [`resultOf`](../../../configure/coordinator/#take-a-review-request-back), so start v0.62.0 everywhere before you apply one.
    Upgrade your own services that submit reviews before they send `work`.
 9. Send one test review and decide it. Then let callers back in.
    If a check fails, keep callers paused and [assess rollback](#roll-back).
@@ -215,6 +217,28 @@ To go back, you restore the backup from before `apply`. Reviews and decisions ac
     crates/registry-coordinator/src/store.rs, MAXIMUM_ATTEMPTS;
     crates/registry-coordinator/src/own_work.rs, complete, CASEWORK_TOO_OLD;
     products/casework/CHANGELOG.md. */}
+
+### Upgrade Coordinator to v0.62.0
+
+:::danger[Running Coordinator cases do not survive this upgrade]
+Coordinator v0.62.0 does not take over the database of v0.61.0 or any earlier version. It creates a new one with schema version 11.
+There is no upgrade in place. A case that is still open stays in the old database, and the new version can't read, continue or list it.
+:::
+
+Finish every open case on the old version first:
+
+1. If the old Coordinator has stopped working on all its cases, free it before anything else. Installing v0.62.0 does not help these cases, because it can't read them.
+   This can happen after `retry-same`, when the time limit of the case passes before the retry starts. [Free the stopped worker](../../coordinator/#free-a-stopped-worker) on the version you run now, and start that same version again.
+2. Follow steps 1 to 4 and step 6 of [Replace the Coordinator database](#replace-the-coordinator-database): stop new cases, let the open ones finish, stop Coordinator, back it up and choose an unused namespace.
+   The BReg v0.61.0 points there apply only if you also come from v0.60.x.
+3. At step 8 of the [upgrade](#upgrade-from-v0610-to-v0620), with the v0.62.0 tools, [plan and apply](../../coordinator/#apply-and-start) the new installation. Expect `schema.pending` to contain only `11`. Then start Coordinator.
+
+Keep the old database, state keys, packages, runtime file and binaries. You need them to look up an old case and to go back.
+Never run v0.61.0 on the new database or v0.62.0 on the old one. Neither can read the other. Cases that started on v0.62.0 stay in its database, so finish them before you go back.
+
+{/* Evidence: crates/registry-coordinator/src/store.rs SCHEMA_VERSION;
+    crates/registry-coordinator/src/deployment.rs UNSUPPORTED_LAYOUT;
+    crates/registry-coordinator/tests/deployment_postgres.rs prior_layouts_cannot_be_planned_or_activated_over_existing_work. */}
 
 ## Upgrade from v0.60.x to v0.61.0
 
@@ -1342,7 +1366,7 @@ including `rstack dev facts`. See [Plan, apply, and serve Casework](../../casewo
 
 For Coordinator, [replace the database](#replace-the-coordinator-database). It refuses earlier database layouts, and running cases stay behind.
 Upgrade every replica before you apply a workflow with a [calendar limit](../../../reference/coordinator-configuration/#calendar-limits). A Coordinator that does not know these limits refuses the package.
-The same applies to a workflow package with [office names](../../../reference/coordinator-configuration/#work-lists-and-reminders): Coordinator v0.61.0 and earlier refuse it. `coordinatorctl package` from v0.62.0 adds the names when the project declares them, so keep the package that v0.61.0 runs until every replica is on v0.62.0.
+The same applies to a workflow package with [office names](../../../reference/coordinator-configuration/#work-lists-and-reminders): Coordinator v0.61.0 and earlier refuse it. `coordinatorctl package` from v0.62.0 adds the names when the project declares them, so keep the package that v0.61.0 runs for as long as you may [go back to it](#upgrade-coordinator-to-v0620).
 To [replace a workflow](../../coordinator/#change-the-workflows) on the current installation,
 keep the bindings needed by admitted runs and review the changes with `coordinatorctl plan`.
 
@@ -1637,6 +1661,10 @@ If you cannot account for every effect, keep traffic stopped and repair the upgr
   To go back, start the v0.60.x binaries or image with the untouched old namespace, state keys, packages and runtime file.
   Start it after BReg and the other services it calls are back on v0.60.x.
   Cases started on v0.61.0 stay in the new database. Settle them before you switch.
+  To take Coordinator back from v0.62.0 to v0.61.0, finish the cases that v0.62.0 started and stop every replica of it.
+  Start v0.61.0 with its own namespace, state keys, packages and runtime file, after Casework and the other services it calls are back. It refuses the database of v0.62.0 and packages that use what v0.62.0 added.
+  If you activated a package without `calendarTriggers` there, or removed the workflow, before the upgrade, activate the calendar package again. Otherwise its monthly cases do not start.
+  Tell callers not to repeat a start they sent to v0.62.0. The old database doesn't know it, so a repeated start opens a second case.
 - For Casework, restore its database from before `caseworkctl apply`. v0.61.0 refuses to start on the database of v0.62.0.
 - For BReg and Casework, reconcile Records, Proposals, review decisions and pending webhooks together.
   Restore the matching pair. To undo a model change alone,

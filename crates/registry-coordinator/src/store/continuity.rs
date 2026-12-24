@@ -9,6 +9,8 @@ use crate::{
 };
 use serde_json::json;
 
+/// `visit=0` is the handover to an office, every other visit is a message.
+/// `retry` is for a message that certainly was not sent and may be sent again.
 pub(super) fn office_work_schema(ns: &str) -> String {
     format!(
         "CREATE TABLE {ns}.run_work (
@@ -18,7 +20,7 @@ pub(super) fn office_work_schema(ns: &str) -> String {
           resolved_by text CHECK(resolved_by IN ('service','person')),
           PRIMARY KEY(run_id,step,visit),
           CHECK((visit=0 AND office_key IS NOT NULL AND state IN ('open','resolved')) OR
-                (visit BETWEEN 1 AND 256 AND office_key IS NULL AND state IN ('unknown','accepted','rejected'))),
+                (visit BETWEEN 1 AND 256 AND office_key IS NULL AND state IN ('unknown','retry','accepted','rejected'))),
           CHECK((state IN ('accepted','resolved'))=(receipt IS NOT NULL)),
           CHECK((state='resolved')=(resolved_at IS NOT NULL)),
           CHECK((state='resolved')=(resolved_by IS NOT NULL)));
