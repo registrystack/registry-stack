@@ -7,6 +7,10 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## [Unreleased]
 
+## [0.62.0]
+
+- Registry Stack beta-76 packages Registry Manifest 0.62.0.
+
 ## [0.61.0]
 
 - Registry Stack beta-75 packages Registry Manifest 0.61.0.
