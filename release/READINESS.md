@@ -46,8 +46,13 @@ Every standard the docs claim must carry evidence: a conformance suite run,
 published test vectors passing, or interop with an implementation we did not
 write.
 
-- [x] Inventory of standards and specification claims across docs and specs.
-      Evidence: [`standards-claims-inventory.md`](notes/standards-claims-inventory.md).
+- [ ] Inventory of standards and specification claims across docs and specs.
+      The [standards register](../docs/site/src/data/standards.yaml) lists
+      current claims but is incomplete. For example, it has no row for the
+      RFC 9457 problem details the API pages describe or for the credential
+      status lists Evidence publishes. The
+      [earlier inventory](notes/standards-claims-inventory.md) is a historical
+      record.
 - [ ] Per-claim evidence recorded (conformance run, test vectors, or interop).
 - [ ] OpenID conformance evidence for supported surfaces. Retired Relay reports
       remain historical evidence only.
