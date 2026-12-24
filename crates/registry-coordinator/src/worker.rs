@@ -3,14 +3,14 @@
 
 use crate::{
     contracts::CompletionContract,
-    definition::{CallAs, CompletionKind, Step, DEFINITION_REFUSED, MANDATE_NOT_HELD},
+    definition::{CallAs, CompletionKind, Definition, Step, DEFINITION_REFUSED, MANDATE_NOT_HELD},
     metrics::StepAttempt,
     protocol::{
         AdapterSet, AttemptCaller, CallOutcome, CallRequest, CompletionObservation, SubmitFailure,
     },
     store::{
-        Detail, FrozenCommand, Job, RunSnapshot, Store, RESULT_EXPIRED, RETRY_MAXIMUM_DELAY,
-        WAIT_READ_SPACING_SECONDS,
+        Detail, FrozenCommand, Job, RunSnapshot, Store, NOTICE_UNCONFIRMED, RESULT_EXPIRED,
+        RETRY_MAXIMUM_DELAY, WAIT_READ_SPACING_SECONDS,
     },
     CoordinatorError, Result,
 };
@@ -23,6 +23,7 @@ use registry_platform_dispatch::{
 };
 use serde_json::Value;
 use std::{
+    collections::BTreeMap,
     sync::Arc,
     time::{Duration, SystemTime},
 };
@@ -545,7 +546,100 @@ fn attempt_caller<'a>(
     }
 }
 
+/// What became of one notice: the state to keep, and the code of the log line
+/// when a person must act. A refusal of the service's own access can be
+/// repaired, so that message goes out later. Any other refusal is final. While
+/// an earlier attempt is in doubt, only a receipt settles the notice, and a
+/// refusal still names what a person has to repair. A spent key without a
+/// receipt leaves it unconfirmed for good.
+fn notice_state(
+    outcome: Option<&CallOutcome>,
+    valid: bool,
+    in_doubt: bool,
+) -> (&'static str, Option<&'static str>) {
+    match outcome {
+        Some(CallOutcome::Success(_)) if valid => ("accepted", None),
+        Some(CallOutcome::ReceiptExpired) => ("unknown", Some(NOTICE_UNCONFIRMED)),
+        Some(CallOutcome::Refused { code }) => {
+            let (state, code) = match code.as_str() {
+                "product-forbidden" | "credential-refused" => ("retry", "notice-not-allowed"),
+                _ => ("rejected", "notice-refused"),
+            };
+            (if in_doubt { "unknown" } else { state }, Some(code))
+        }
+        Some(CallOutcome::Retryable { .. }) if !in_doubt => ("retry", None),
+        _ => ("unknown", None),
+    }
+}
+
 impl Worker {
+    /// Send the notice of the correction that this read waits for, unless it is
+    /// settled. Messaging recognizes the key of an earlier attempt, so an
+    /// attempt whose answer was lost goes out again without a second message.
+    /// Nothing here ends the wait: the read that follows keeps half the time.
+    async fn tell_applicant(
+        &self,
+        job: &LeasedJob<Job>,
+        definition: &Definition,
+        input: &Value,
+        outputs: &BTreeMap<String, Value>,
+        round: i32,
+    ) -> std::result::Result<(), DispatchError> {
+        let read = job.key.part();
+        let Some((window, message)) = definition
+            .workflow
+            .correction_windows
+            .get(read)
+            .and_then(|window| Some((window, window.notice.as_ref()?)))
+        else {
+            return Ok(());
+        };
+        let build = || {
+            let input = definition
+                .evaluate_notice(read, input, outputs, false)
+                .ok()?;
+            Some(CallRequest {
+                connection: message.call.connection.clone(),
+                operation: message.call.operation,
+                operation_contract: None,
+                idempotency_key: Some(self.store.command_key(
+                    &job.job.start_identity,
+                    &format!("{}/notice/{round}", window.step),
+                )),
+                input,
+            })
+        };
+        let Some(notice) = self
+            .store
+            .reserve_notice(job, &window.step, round, build)
+            .await?
+        else {
+            return Ok(());
+        };
+        let outcome = match (&notice.request, job.remaining_budget(SystemTime::now())) {
+            (Some(request), Some(budget)) => {
+                tokio::time::timeout(budget / 2, self.adapters.call(request))
+                    .await
+                    .ok()
+            }
+            (Some(_), None) => None,
+            (None, _) => Some(CallOutcome::Refused {
+                code: "invalid-command".into(),
+            }),
+        };
+        let receipt = match &outcome {
+            Some(CallOutcome::Success(value)) => definition
+                .operation_contract(&message.call)
+                .is_ok_and(|contract| contract.check_output(value).is_ok())
+                .then_some(value),
+            _ => None,
+        };
+        let (state, code) = notice_state(outcome.as_ref(), receipt.is_some(), notice.in_doubt);
+        self.store
+            .settle_notice(job, (&window.step, round), &notice, receipt, state, code)
+            .await
+    }
+
     /// One step attempt, as Dispatch receives it.
     async fn attempt(
         &self,
@@ -1283,6 +1377,23 @@ impl Worker {
                         .await
                         .map_err(|_| DispatchError::Unavailable)?;
                     use crate::store::ObservationPermit;
+                    if matches!(
+                        permit,
+                        Some(ObservationPermit::Observe {
+                            timed_out: false,
+                            ..
+                        })
+                    ) {
+                        let round = payload.review_ids.round(submit);
+                        self.tell_applicant(
+                            job,
+                            &definition,
+                            &payload.input,
+                            &payload.outputs,
+                            round,
+                        )
+                        .await?;
+                    }
                     match permit {
                         Some(ObservationPermit::Observe {
                             timed_out,
@@ -1675,8 +1786,8 @@ mod leased_withdrawal_tests;
 mod tests {
     use super::{
         accepted, advance, attempt_class, call_result, call_result_with_failure, failed, held,
-        keep_uncertain, preparation_failure, read_proposal_blocked_hold, recheck_revision,
-        retry_fits, safe_code, wait_result, RESULT_EXPIRED,
+        keep_uncertain, notice_state, preparation_failure, read_proposal_blocked_hold,
+        recheck_revision, retry_fits, safe_code, wait_result, NOTICE_UNCONFIRMED, RESULT_EXPIRED,
     };
     use crate::{
         contracts::CompletionContract,
@@ -1689,6 +1800,49 @@ mod tests {
     };
     use serde_json::{json, Value};
     use std::time::{Duration, SystemTime};
+
+    /// While an earlier attempt may have sent the notice, no answer but a
+    /// receipt settles it. A refusal still names the repair in both cases.
+    #[test]
+    fn a_refused_notice_names_its_repair_also_in_doubt() {
+        let refused = |code: &str| CallOutcome::Refused { code: code.into() };
+        for (outcome, code, settled) in [
+            (
+                refused("product-forbidden"),
+                Some("notice-not-allowed"),
+                "retry",
+            ),
+            (
+                refused("credential-refused"),
+                Some("notice-not-allowed"),
+                "retry",
+            ),
+            (
+                refused("product-refused"),
+                Some("notice-refused"),
+                "rejected",
+            ),
+            (
+                CallOutcome::ReceiptExpired,
+                Some(NOTICE_UNCONFIRMED),
+                "unknown",
+            ),
+            (
+                CallOutcome::Retryable {
+                    code: "product-unavailable".into(),
+                    retry_after: None,
+                },
+                None,
+                "retry",
+            ),
+        ] {
+            assert_eq!(notice_state(Some(&outcome), false, false), (settled, code));
+            assert_eq!(notice_state(Some(&outcome), false, true), ("unknown", code));
+        }
+        for in_doubt in [false, true] {
+            assert_eq!(notice_state(None, false, in_doubt), ("unknown", None));
+        }
+    }
 
     #[test]
     fn party_attempt_uses_the_admitted_pair_and_each_current_lease() {

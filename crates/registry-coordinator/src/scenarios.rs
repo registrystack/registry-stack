@@ -417,8 +417,9 @@ struct AuthoredExpectation {
     #[serde(default)]
     #[cfg_attr(feature = "schema", schemars(length(max = 64)))]
     reads: Option<Vec<ExpectedRequest>>,
-    /// Each Messaging request on the main route in visit order, excluding
-    /// retries and conditional reminders. An empty list expects no messages.
+    /// Each Messaging request on the main route in visit order, and the notice
+    /// of each correction, excluding retries and conditional reminders. An
+    /// empty list expects no messages.
     #[serde(default)]
     #[cfg_attr(feature = "schema", schemars(length(max = 64)))]
     messages: Option<Vec<ExpectedRequest>>,
@@ -456,7 +457,7 @@ struct AuthoredExpectation {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ExpectedRequest {
-    /// The step that prepares the request.
+    /// The step that prepares the request, or the wait that sends the notice of a correction.
     pub step: LocalId,
     /// The logical connection selected for this visit.
     pub connection: LocalId,
@@ -468,7 +469,7 @@ pub struct ExpectedRequest {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ExpectedReminder {
-    /// The wait with the conditional reminder.
+    /// The wait with the conditional reminder, or with the notice of a correction.
     pub step: LocalId,
     /// The visit to the wait, counting from one, including visits without a reminder.
     pub visit: BoundedU32<1, 64>,
@@ -2852,22 +2853,17 @@ fn play(
         let call = match definition.workflow.steps.get(step) {
             Some(Step::Call { call, .. }) => call,
             _ => {
-                &definition
-                    .workflow
-                    .reminders
-                    .get(step)
-                    .ok_or_else(|| {
-                        error(
-                            "scenario.reply-step",
-                            format!("/replies/{step}"),
-                            format!("replies name step {step}, which has no call or reminder"),
-                            format!(
-                            "Give replies to a wait with a reminder or one of the call steps: {}.",
+                definition.workflow.message_of(step).ok_or_else(|| {
+                    error(
+                        "scenario.reply-step",
+                        format!("/replies/{step}"),
+                        format!("replies name step {step}, which has no call, reminder or notice"),
+                        format!(
+                            "Give replies to a wait with a reminder or a notice, or to one of the call steps: {}.",
                             call_steps()
                         ),
-                        )
-                    })?
-                    .call
+                    )
+                })?
             }
         };
         // Every synthetic success is held to the operation output, whether or
@@ -3666,6 +3662,29 @@ fn play(
                         continue;
                     }
                 }
+                // The wait tells the applicant once, before its first read.
+                if let Some((window, notice, cutoff)) = window
+                    .and_then(|(window, _, cutoff)| Some((window, window.notice.as_ref()?, cutoff)))
+                {
+                    let round = revision_wait
+                        .and_then(|route| review_ids.used.get(route[1]))
+                        .map_or(1, BTreeSet::len);
+                    let told = report
+                        .reminders
+                        .iter()
+                        .any(|sent| sent.step == window.step && sent.visit == round);
+                    if !told && now < cutoff.min(deadline).min(service_limit.unwrap_or(deadline)) {
+                        let value = definition.evaluate_notice(&step, &input, &outputs, true)?;
+                        expect_request(
+                            "messages",
+                            &mut messages,
+                            &window.step,
+                            &notice.call.connection,
+                            &value,
+                        )?;
+                        report.submit_reminder(scenario, &window.step, round - 1, now)?;
+                    }
+                }
                 let value = definition.evaluate_synthetic(&step, &input, &outputs)?;
                 let operation = call.operation.as_str();
                 let contract = definition.operation_contract(call)?;
@@ -3729,26 +3748,8 @@ fn play(
                     crate::protocol::Operation::SubmitMessage => Some(("messages", &mut messages)),
                     _ => None,
                 };
-                if let Some((kind, Some(requests))) = expected {
-                    let Some((index, request)) = requests.next() else {
-                        return Err(error(
-                            "scenario.expectation",
-                            format!("/expect/{kind}"),
-                            format!("The workflow prepared an unexpected request at {step}."),
-                            format!("Check the route and the number of expected {kind}."),
-                        ));
-                    };
-                    if request.step.as_str() != step
-                        || request.connection.as_str() != command.connection
-                        || request.input.as_value() != &command.input
-                    {
-                        return Err(error(
-                            "scenario.expectation",
-                            format!("/expect/{kind}/{index}"),
-                            format!("The request prepared at {step} differs from the example."),
-                            "Check the step, connection and complete input for this visit.",
-                        ));
-                    }
+                if let Some((kind, requests)) = expected {
+                    expect_request(kind, requests, &step, &command.connection, &command.input)?;
                 }
                 commands.insert(step.clone(), command.clone());
                 let start = report.call_attempts.get(&step).copied().unwrap_or_default();
@@ -4235,6 +4236,40 @@ fn play(
     Ok((report, None))
 }
 
+/// Compare one prepared request with the next one the example lists, if it
+/// lists any.
+fn expect_request<'a>(
+    kind: &str,
+    requests: &mut Option<impl Iterator<Item = (usize, &'a ExpectedRequest)>>,
+    step: &str,
+    connection: &str,
+    input: &Value,
+) -> Result<()> {
+    let Some(requests) = requests else {
+        return Ok(());
+    };
+    let Some((index, request)) = requests.next() else {
+        return Err(error(
+            "scenario.expectation",
+            format!("/expect/{kind}"),
+            format!("The workflow prepared an unexpected request at {step}."),
+            format!("Check the route and the number of expected {kind}."),
+        ));
+    };
+    if request.step.as_str() != step
+        || request.connection.as_str() != connection
+        || request.input.as_value() != input
+    {
+        return Err(error(
+            "scenario.expectation",
+            format!("/expect/{kind}/{index}"),
+            format!("The request prepared at {step} differs from the example."),
+            "Check the step, connection and complete input for this visit.",
+        ));
+    }
+    Ok(())
+}
+
 impl ScenarioReport {
     /// Keep the last day of a calendar limit that starts at `start`.
     fn starts_limit(
@@ -4295,10 +4330,10 @@ impl ScenarioReport {
                         "/replies".into()
                     },
                     format!(
-                        "The reminder for wait {step} on visit {} needs a Messaging reply.",
+                        "The message of wait {step} on visit {} needs a Messaging reply.",
                         visit + 1
                     ),
-                    format!("Supply one reply in replies.{step} per submitted reminder, in order."),
+                    format!("Supply one reply in replies.{step} per submitted message, in order."),
                 ))
             }
         };

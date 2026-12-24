@@ -898,6 +898,36 @@ impl ProposalRun {
         keys
     }
 
+    async fn replace_snapshot(&self, snapshot: &str) {
+        use registry_platform_crypto::sealed_value::{seal, Context};
+
+        let envelope = seal(
+            &[0x11; 32],
+            &Context {
+                domain: "registry-coordinator/state/v1",
+                scope: &[&self.h.namespace, &self.id.to_string(), "snapshot", ""],
+                key_version: 1,
+            },
+            &serde_json::to_vec(snapshot).unwrap(),
+        )
+        .unwrap();
+        let sealed = json!({"sealedCoordinatorV1": base64::engine::general_purpose::STANDARD.encode(envelope)});
+        let changed = self
+            .h
+            .client()
+            .await
+            .execute(
+                &format!(
+                    "UPDATE {}.runs SET snapshot=$2 WHERE run_id=$1",
+                    self.h.namespace
+                ),
+                &[&self.id, &sealed],
+            )
+            .await
+            .unwrap();
+        assert_eq!(changed, 1);
+    }
+
     // Failed and cancelled runs expose no terminal output. Check exactly what
     // the worker checkpointed for the call without printing any stored data.
     async fn assert_step_outputs(&self, expected: Value) {
@@ -1206,6 +1236,39 @@ async fn cancellation_after_a_service_submit_refusal_counts_an_accepted_draft() 
     }
 }
 
+/// Nothing withdraws the Proposal of a run whose definition cannot be read.
+/// The operator who cancels it still sees which Proposal stays open.
+#[tokio::test]
+async fn a_cancelled_held_run_lists_the_proposal_that_it_left_open() {
+    for submitted_proposal in [true, false] {
+        let run = if submitted_proposal {
+            accepted_service_follow(Operation::SubmitProposal).await
+        } else {
+            let run = submit_run(project(), None).await;
+            run.refuse_write(true, problem(BRegProblemCode::ProfileNotAuthorized))
+                .await;
+            run.h.drain(&run.worker).await;
+            run
+        };
+        let mut snapshot: Value =
+            serde_json::from_str(&run.h.definition.snapshot().unwrap()).unwrap();
+        snapshot["interpreterAbi"] = json!("unsupported-interpreter-abi");
+        run.replace_snapshot(&snapshot.to_string()).await;
+        run.h
+            .sql(
+                "UPDATE {schema}.runs SET hold_code='definition-refused',held_at=clock_timestamp() WHERE run_id=$1",
+                run.id,
+            )
+            .await;
+        let held = run.inspect().await;
+        assert_eq!(held.run.failure_code.as_deref(), Some("definition-refused"));
+        assert_draft_effect(&held, true);
+
+        assert_eq!(run.cancel().await, "cancelled-after-effect");
+        assert_draft_effect(&run.inspect_after_restart().await, true);
+    }
+}
+
 #[tokio::test]
 async fn cancelling_the_pending_refusal_route_counts_the_earlier_accepted_draft() {
     let run = routed_party_submit().await;
@@ -1467,42 +1530,14 @@ async fn other_forbidden_answers_on_a_party_observation_stay_proposal_unreadable
 
 #[tokio::test]
 async fn a_missing_pair_holds_the_party_wait_before_any_breg_request() {
-    use registry_platform_crypto::sealed_value::{seal, Context};
-
     let run = ProposalRun::first_observation(CallAs::Party).await;
     run.h.make_due(run.id).await;
     let before = run.inspect().await;
     let record = run.wait_record().await;
 
     // A readable unpaired snapshot seals the same definition text by itself.
-    let id = run.id.to_string();
-    let snapshot = run.h.definition.snapshot().unwrap();
-    let envelope = seal(
-        &[0x11; 32],
-        &Context {
-            domain: "registry-coordinator/state/v1",
-            scope: &[&run.h.namespace, &id, "snapshot", ""],
-            key_version: 1,
-        },
-        &serde_json::to_vec(&snapshot).unwrap(),
-    )
-    .unwrap();
-    let sealed =
-        json!({"sealedCoordinatorV1": base64::engine::general_purpose::STANDARD.encode(envelope)});
-    let changed = run
-        .h
-        .client()
-        .await
-        .execute(
-            &format!(
-                "UPDATE {}.runs SET snapshot=$2 WHERE run_id=$1",
-                run.h.namespace
-            ),
-            &[&run.id, &sealed],
-        )
-        .await
-        .unwrap();
-    assert_eq!(changed, 1);
+    run.replace_snapshot(&run.h.definition.snapshot().unwrap())
+        .await;
 
     assert!(run.worker.tick().await.expect("eligible wait"));
     assert!(run.server.received_requests().await.unwrap().is_empty());

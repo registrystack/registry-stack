@@ -7752,11 +7752,11 @@
       "description": "Registry Coordinator deterministic fixture authoring JSON Schema.",
       "source": {
         "path": "crates/registry-coordinator/src/scenarios.rs",
-        "sha256": "976d51f19baf977817f14d5bee5de88114cdac246a42b6fe7e18762476212202"
+        "sha256": "eaa7bcd5281026e0bdf72879a11c65c6d82e04025b4758a07960122c021cd00a"
       },
       "artifact": {
         "path": "products/coordinator/generated/fixture/fixture.schema.json",
-        "sha256": "ef5a821f32e94c0e04ceac918e95393ad47eab7a1bf3ce1c2537b04053359a32",
+        "sha256": "7d870c13e41070323d44f0dca30de74ae8122483689759727de4ef7992c1b917",
         "mediaType": "application/schema+json"
       }
     },
@@ -7788,11 +7788,11 @@
       "description": "Registry Coordinator portable project authoring JSON Schema.",
       "source": {
         "path": "crates/registry-coordinator/src/authoring.rs",
-        "sha256": "99f728474457c7575321c0546607ae5142663c55460c9f8d0efdb941c7a9285f"
+        "sha256": "ab60199a33825c9e8c873ec58e403adf09c5e7cb8bc37d2ed04fcf09dfc3ce63"
       },
       "artifact": {
         "path": "products/coordinator/generated/project/project.schema.json",
-        "sha256": "6854e53b5cff5677248ba972a6a957430b2059729cc18abc9f300f3d2f16e455",
+        "sha256": "2c257be9264d59d056aec8d50e9f9c585053a1a1aeb3880ac04fb553923bd521",
         "mediaType": "application/schema+json"
       }
     },

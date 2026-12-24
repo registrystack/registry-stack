@@ -84,7 +84,10 @@ are RFC 3339 strings. With workflow inspection access,
 `client.list(operator_token, 20, office="permits")` finds open handovers for
 that office, including those on closed runs. Also with inspection access,
 `client.list(operator_token, 20, unknown_reminders=True)` finds runs with an
-unconfirmed reminder submission, including closed runs without a handover.
+unconfirmed reminder or correction notice, including closed runs without a
+handover. `rejected_reminders=True` finds runs with one that was not sent, and
+`retry_reminders=True` runs with a correction notice that has not gone out yet.
+Use one of the three.
 Adding `office=` limits the results to runs with an open handover for that
 office. Inspect a run to read its optional `followUp` and `reminders`. An open
 handover has `resolvedAt=None`.

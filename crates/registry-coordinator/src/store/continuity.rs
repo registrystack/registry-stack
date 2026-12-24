@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The run retains its own office handover and one reminder receipt per visit.
+//! The run retains its own office handover and one receipt per visit for each
+//! message of a wait: the reminder of a review or the notice of a correction.
 //! Neither a receipt read nor an office acknowledgment can advance the run.
 use super::{
     held::{self, REVIEW_LEFT_OPEN},
@@ -14,6 +15,10 @@ use serde_json::json;
 
 /// `visit=0` is the handover to an office, every other visit is a message.
 /// `retry` is for a message that certainly was not sent and may be sent again.
+/// Nothing writes `resolved` for a message. The table allows it, so that a
+/// release can let a person settle a message that nobody can confirm without a
+/// new database. It needs who, when and a sealed reference, as for a handover.
+/// `log_code` is the last code that the service log named for a message.
 pub(super) fn office_work_schema(ns: &str) -> String {
     format!(
         "CREATE TABLE {ns}.run_work (
@@ -21,16 +26,44 @@ pub(super) fn office_work_schema(ns: &str) -> String {
           state text NOT NULL, office_key text, body jsonb NOT NULL, receipt jsonb,
           recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(), resolved_at timestamptz,
           resolved_by text CHECK(resolved_by IN ('service','person')),
+          receipt_expired boolean NOT NULL DEFAULT false, log_code text,
           PRIMARY KEY(run_id,step,visit),
           CHECK((visit=0 AND office_key IS NOT NULL AND state IN ('open','resolved')) OR
-                (visit BETWEEN 1 AND 256 AND office_key IS NULL AND state IN ('unknown','retry','accepted','rejected'))),
+                (visit BETWEEN 1 AND 256 AND office_key IS NULL AND state IN ('unknown','retry','accepted','rejected','resolved'))),
           CHECK((state IN ('accepted','resolved'))=(receipt IS NOT NULL)),
           CHECK((state='resolved')=(resolved_at IS NOT NULL)),
           CHECK((state='resolved')=(resolved_by IS NOT NULL)));
          CREATE UNIQUE INDEX run_handover ON {ns}.run_work(run_id) WHERE visit=0;
          CREATE INDEX pending_work ON {ns}.run_work(workflow_id,office_key,run_id) WHERE state='open';
-         CREATE INDEX unconfirmed_reminders ON {ns}.run_work(workflow_id,run_id) WHERE state='unknown'"
+         CREATE INDEX unconfirmed_reminders ON {ns}.run_work(workflow_id,run_id) WHERE state='unknown';
+         CREATE INDEX rejected_reminders ON {ns}.run_work(workflow_id,run_id) WHERE state='rejected';
+         CREATE INDEX retry_reminders ON {ns}.run_work(workflow_id,run_id) WHERE state='retry'"
     )
+}
+
+/// The log code of a notice whose receipt Messaging no longer holds.
+pub(crate) const NOTICE_UNCONFIRMED: &str = "notice-unconfirmed";
+
+/// The attempt that reports the result of a message.
+struct Attempt {
+    lease: Uuid,
+    /// A later attempt sends the same message again, as for a notice. A
+    /// reminder to an office has one attempt.
+    repeated: bool,
+    /// Why a person must act, if one must.
+    code: Option<&'static str>,
+}
+/// The log code of a notice whose wait ended before it went out.
+pub(super) const NOTICE_NOT_SENT: &str = "notice-not-sent";
+
+/// A notice of a correction that is about to go out.
+pub(crate) struct ReservedNotice {
+    workflow: String,
+    /// `None` when its message could not be built. Nothing is sent then.
+    pub request: Option<CallRequest>,
+    /// An earlier attempt may have reached Messaging, so only its receipt
+    /// settles this notice.
+    pub in_doubt: bool,
 }
 
 /// Who closed a handover. A person's statement never stands for a service's.
@@ -475,6 +508,250 @@ impl Store {
         Ok(count == 1)
     }
 
+    /// Reserve the notice of the correction that this lease waits for. The
+    /// first reservation saves the message that `first` builds. A later one
+    /// returns that same message while no receipt settles it, so its key never
+    /// goes out with another text. `None` when there is nothing to send: the
+    /// notice is settled, the time for the correction is over, or the case is
+    /// being cancelled.
+    pub(crate) async fn reserve_notice(
+        &self,
+        job: &LeasedJob<Job>,
+        wait: &str,
+        visit: i32,
+        first: impl FnOnce() -> Option<CallRequest> + Send,
+    ) -> std::result::Result<Option<ReservedNotice>, DispatchError> {
+        let mut client = self.client().await?;
+        let tx = client.transaction().await?;
+        self.verify_transaction(&tx).await?;
+        self.require_unheld(&tx)
+            .await
+            .map_err(|_| DispatchError::Unavailable)?;
+        let f = job.fence();
+        let part = format!("{wait}/{visit}");
+        let open = tx
+            .query_opt(
+                &format!(
+                    "SELECT r.workflow_id FROM {0}.jobs j JOIN {0}.runs r USING (run_id,step)
+                     JOIN {0}.completion_waits w USING (run_id,step)
+                     WHERE j.run_id=$1 AND j.step=$2 AND j.generation=$3 AND j.attempt=$4 AND j.lease_token=$5
+                       AND j.state='leased' AND j.lease_expires_at>clock_timestamp()
+                       AND w.timeout_at>clock_timestamp() AND r.deadline_at>clock_timestamp()
+                       AND r.state='running' AND NOT r.cancel_requested AND NOT r.authored_cancel_requested
+                       AND NOT r.restore_review_required
+                     FOR UPDATE OF j,r,w",
+                    self.namespace
+                ),
+                &[&f.id, &f.part, &f.generation, &f.attempt, &f.lease_token],
+            )
+            .await?;
+        let Some(open) = open else {
+            return Ok(None);
+        };
+        let workflow: String = open.get(0);
+        let saved = tx
+            .query_opt(
+                &format!(
+                    "SELECT state,body,receipt_expired FROM {}.run_work WHERE run_id=$1 AND step=$2 AND visit=$3 FOR UPDATE",
+                    self.namespace
+                ),
+                &[&f.id, &wait, &visit],
+            )
+            .await?;
+        let (request, in_doubt) = if let Some(saved) = saved {
+            let state: &str = saved.get(0);
+            if !matches!(state, "unknown" | "retry") || saved.get(2) {
+                return Ok(None);
+            }
+            let request = self
+                .open_value(f.id, "reminder", &part, &saved.get::<_, Value>(1))
+                .map_err(|_| DispatchError::Unavailable)?;
+            tx.execute(
+                &format!(
+                    "UPDATE {}.run_work SET state='unknown' WHERE run_id=$1 AND step=$2 AND visit=$3",
+                    self.namespace
+                ),
+                &[&f.id, &wait, &visit],
+            )
+            .await?;
+            (Some(request), state == "unknown")
+        } else {
+            let request = first();
+            let body = self
+                .seal(f.id, "reminder", &part, &request)
+                .map_err(|_| DispatchError::Unavailable)?;
+            let (state, kind, result) = if request.is_some() {
+                ("unknown", history::kind::REMINDER_SENT, None)
+            } else {
+                (
+                    "rejected",
+                    history::kind::REMINDER_SETTLED,
+                    Some("rejected"),
+                )
+            };
+            tx.execute(
+                &format!(
+                    "INSERT INTO {}.run_work(run_id,workflow_id,step,visit,state,body) VALUES($1,$2,$3,$4,$5,$6)",
+                    self.namespace
+                ),
+                &[&f.id, &workflow, &wait, &visit, &state, &body],
+            )
+            .await?;
+            let entry = history::Entry {
+                visit: Some(visit),
+                result,
+                ..history::Entry::at(kind, wait)
+            };
+            self.note(&tx, f.id, entry).await?;
+            (request, false)
+        };
+        let state = if request.is_some() {
+            "unknown"
+        } else {
+            "rejected"
+        };
+        self.dispatch_audit(f.lease_token, "reminder", f.id, wait, true, state)
+            .await?;
+        tx.commit().await?;
+        Ok(Some(ReservedNotice {
+            workflow,
+            request,
+            in_doubt,
+        }))
+    }
+
+    /// Record what became of the notice `wait` and tell the service log about
+    /// one that needs a person: `code` names why it was not accepted. Each
+    /// check of the register sends such a message again, so the log names a
+    /// code only when it is another one than before, also after a restart.
+    pub(crate) async fn settle_notice(
+        &self,
+        job: &LeasedJob<Job>,
+        (wait, visit): (&str, i32),
+        notice: &ReservedNotice,
+        receipt: Option<&Value>,
+        state: &str,
+        code: Option<&'static str>,
+    ) -> std::result::Result<(), DispatchError> {
+        // A notice without a request was refused when it was reserved.
+        if notice.request.is_some() {
+            if code == Some(NOTICE_UNCONFIRMED) {
+                self.stop_repeating(job.key.id(), wait, visit).await?;
+            }
+            let news = self
+                .record_reminder(
+                    job.key.id(),
+                    wait,
+                    visit,
+                    receipt,
+                    state,
+                    Some(Attempt {
+                        lease: job.fence().lease_token,
+                        repeated: true,
+                        code,
+                    }),
+                )
+                .await?;
+            if !news {
+                return Ok(());
+            }
+        }
+        if let Some(code) = code {
+            self.stops.write(&StoppedRun {
+                run: job.key.id(),
+                workflow: notice.workflow.clone(),
+                step: wait.to_owned(),
+                state: "running",
+                code: code.to_owned(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Messaging used the key before and no longer holds the receipt. Another
+    /// attempt would get the same answer, so the notice stays unconfirmed.
+    async fn stop_repeating(
+        &self,
+        run: Uuid,
+        wait: &str,
+        visit: i32,
+    ) -> std::result::Result<(), DispatchError> {
+        let client = self.client().await?;
+        client
+            .execute(
+                &format!(
+                    "UPDATE {}.run_work SET receipt_expired=true WHERE run_id=$1 AND step=$2 AND visit=$3",
+                    self.namespace
+                ),
+                &[&run, &wait, &visit],
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// Keep a notice that no attempt reserved before its wait ended, so that it
+    /// can be found. It has no message, and `give_up_unsent` settles it.
+    pub(super) async fn keep_unreserved(
+        &self,
+        tx: &Transaction<'_>,
+        run: Uuid,
+        workflow: &str,
+        wait: &str,
+        visit: i32,
+    ) -> std::result::Result<(), DispatchError> {
+        let body = self
+            .seal(
+                run,
+                "reminder",
+                &format!("{wait}/{visit}"),
+                &None::<CallRequest>,
+            )
+            .map_err(|_| DispatchError::Unavailable)?;
+        tx.execute(
+            &format!(
+                "INSERT INTO {}.run_work(run_id,workflow_id,step,visit,state,body) VALUES($1,$2,$3,$4,'retry',$5)
+                 ON CONFLICT(run_id,step,visit) DO NOTHING",
+                self.namespace
+            ),
+            &[&run, &workflow, &wait, &visit, &body],
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// A message that never went out ends with its wait. Nothing sends it any
+    /// more, so it must not keep the closed run. The answer names its step.
+    pub(super) async fn give_up_unsent(
+        &self,
+        tx: &Transaction<'_>,
+        run: Uuid,
+    ) -> std::result::Result<Vec<String>, DispatchError> {
+        let unsent = tx
+            .query(
+                &format!(
+                    "UPDATE {0}.run_work w SET state='rejected' WHERE w.run_id=$1 AND w.state='retry'
+                       AND NOT EXISTS(SELECT 1 FROM {0}.completion_waits o WHERE o.run_id=w.run_id)
+                     RETURNING w.step,w.visit",
+                    self.namespace
+                ),
+                &[&run],
+            )
+            .await?;
+        for message in &unsent {
+            let entry = history::Entry {
+                visit: Some(message.get(1)),
+                result: Some("rejected"),
+                ..history::Entry::at(history::kind::REMINDER_SETTLED, message.get(0))
+            };
+            self.note(tx, run, entry).await?;
+        }
+        Ok(unsent.iter().map(|message| message.get(0)).collect())
+    }
+
+    /// Record the result of a message. A receipt always counts. Any other result
+    /// of an attempt that lost its lease does not if a later attempt may have
+    /// sent the message since then. The answer says whether the attempt names a
+    /// code that the log does not have yet.
     async fn record_reminder(
         &self,
         run: Uuid,
@@ -482,18 +759,62 @@ impl Store {
         visit: i32,
         receipt: Option<&Value>,
         state: &str,
-        attempt: Option<Uuid>,
-    ) -> std::result::Result<(), DispatchError> {
+        attempt: Option<Attempt>,
+    ) -> std::result::Result<bool, DispatchError> {
         let mut client = self.client().await?;
         let tx = client.transaction().await?;
         self.verify_transaction(&tx).await?;
+        let repeated = attempt.as_ref().filter(|attempt| attempt.repeated);
+        if let Some(Attempt { lease, .. }) = repeated.filter(|_| receipt.is_none()) {
+            let current = tx
+                .query_opt(
+                    &format!(
+                        "SELECT 1 FROM {}.jobs WHERE run_id=$1 AND state='leased' AND lease_token=$2 FOR UPDATE",
+                        self.namespace
+                    ),
+                    &[&run, lease],
+                )
+                .await?;
+            if current.is_none() {
+                self.dispatch_audit(*lease, "reminder", run, step, false, "unknown")
+                    .await?;
+                return Ok(false);
+            }
+        }
         let receipt = receipt
             .map(|v| self.seal(run, "reminder-receipt", &format!("{step}/{visit}"), v))
             .transpose()
             .map_err(|_| DispatchError::Unavailable)?;
+        // The end of the wait gives up what was not sent. Holding the row of
+        // the wait orders the two, so one of them sees the other's change.
+        if state == "retry" {
+            tx.query(
+                &format!(
+                    "SELECT 1 FROM {}.completion_waits WHERE run_id=$1 FOR UPDATE",
+                    self.namespace
+                ),
+                &[&run],
+            )
+            .await?;
+        }
         let changed = tx.execute(&format!("UPDATE {}.run_work SET state=$4,receipt=$5 WHERE run_id=$1 AND step=$2 AND visit=$3 AND state='unknown'",self.namespace),
             &[&run,&step,&visit,&state,&receipt]).await?;
-        if changed == 1 && state != "unknown" {
+        let code = attempt.as_ref().and_then(|attempt| attempt.code);
+        let news = changed == 1
+            && code.is_some()
+            && tx
+                .execute(
+                    &format!(
+                        "UPDATE {}.run_work SET log_code=$4 WHERE run_id=$1 AND step=$2 AND visit=$3 AND log_code IS DISTINCT FROM $4",
+                        self.namespace
+                    ),
+                    &[&run, &step, &visit, &code],
+                )
+                .await?
+                == 1;
+        if changed == 1 && state == "retry" {
+            self.give_up_unsent(&tx, run).await?;
+        } else if changed == 1 && state != "unknown" {
             let entry = history::Entry {
                 visit: Some(visit),
                 result: Some(state),
@@ -501,12 +822,12 @@ impl Store {
             };
             self.note(&tx, run, entry).await?;
         }
-        if let Some(id) = attempt {
-            self.dispatch_audit(id, "reminder", run, step, false, state)
+        if let Some(Attempt { lease, .. }) = attempt {
+            self.dispatch_audit(lease, "reminder", run, step, false, state)
                 .await?;
         }
         tx.commit().await?;
-        Ok(())
+        Ok(news)
     }
 
     pub(crate) async fn settle_reminder(
@@ -522,9 +843,14 @@ impl Store {
             visit,
             receipt,
             state,
-            Some(job.fence().lease_token),
+            Some(Attempt {
+                lease: job.fence().lease_token,
+                repeated: false,
+                code: None,
+            }),
         )
-        .await
+        .await?;
+        Ok(())
     }
 
     /// Look up the original submission only. Never submit a new notification.
@@ -574,14 +900,13 @@ impl Store {
                 }
                 Err(refusal) => return Err(refusal),
             };
-            let reminder = definition
+            let message = definition
                 .as_ref()
                 .map(|definition| {
                     definition
                         .workflow
-                        .reminders
-                        .get(step)
-                        .map(|reminder| (definition, reminder))
+                        .message_of(step)
+                        .map(|call| (definition, call))
                         .ok_or_else(|| {
                             refused(
                                 "reconcile-refused",
@@ -590,10 +915,10 @@ impl Store {
                         })
                 })
                 .transpose()?;
-            if let Some((definition, reminder)) = reminder {
+            if let Some((definition, call)) = message {
                 if adapters.binding_digest_for(&definition.workflow) != binding
-                    || request.connection != reminder.call.connection
-                    || request.operation != reminder.call.operation
+                    || request.connection != call.connection
+                    || request.operation != call.operation
                 {
                     return Err(refused(
                         "binding-conflict",
@@ -634,9 +959,9 @@ impl Store {
                     ));
                 }
             };
-            match reminder {
-                Some((definition, reminder)) => definition
-                    .operation_contract(&reminder.call)?
+            match message {
+                Some((definition, call)) => definition
+                    .operation_contract(call)?
                     .check_output(&value)
                     .map_err(|_| {
                         refused("reconcile-refused", "verify the original Messaging receipt")

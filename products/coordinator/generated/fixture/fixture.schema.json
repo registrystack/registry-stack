@@ -24,7 +24,7 @@
           "x-registry-foreign": "json"
         },
         "messages": {
-          "description": "Each Messaging request on the main route in visit order, excluding\nretries and conditional reminders. An empty list expects no messages.",
+          "description": "Each Messaging request on the main route in visit order, and the notice\nof each correction, excluding retries and conditional reminders. An\nempty list expects no messages.",
           "items": {
             "$ref": "#/$defs/ExpectedRequest"
           },
@@ -541,7 +541,7 @@
         },
         "step": {
           "$ref": "#/$defs/LocalId",
-          "description": "The wait with the conditional reminder."
+          "description": "The wait with the conditional reminder, or with the notice of a correction."
         },
         "visit": {
           "description": "The visit to the wait, counting from one, including visits without a reminder.",
@@ -572,7 +572,7 @@
         },
         "step": {
           "$ref": "#/$defs/LocalId",
-          "description": "The step that prepares the request."
+          "description": "The step that prepares the request, or the wait that sends the notice of a correction."
         }
       },
       "required": [

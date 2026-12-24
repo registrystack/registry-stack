@@ -923,12 +923,13 @@ impl Store {
         step: &str,
         code: &str,
         snapshot: &Value,
-    ) -> std::result::Result<(), DispatchError> {
+    ) -> std::result::Result<Vec<StoppedRun>, DispatchError> {
         tx.execute(&format!("UPDATE {}.runs SET cancel_requested=true,state='expired',failure_code=$2,failure_path=NULL,completed_at=clock_timestamp(),state_since=transaction_timestamp() WHERE run_id=$1",self.namespace),&[&run,&code]).await?;
         self.settle_unsent(tx, run).await?;
         self.deadline_handover(tx, run, step, snapshot).await?;
-        self.end_waits(tx, run, step, None).await?;
-        self.note_state(tx, run).await
+        let untold = self.end_waits(tx, run, step, None).await?;
+        self.note_state(tx, run).await?;
+        Ok(untold)
     }
     /// Stop further progression. An in-flight effect remains uncertain until an
     /// authoritative receipt is observed. Cancellation never undoes a product effect.
@@ -1025,7 +1026,10 @@ impl Store {
                             let ended=self.cancel_unreadable(&tx,run,&step,actor,reason).await?;
                             tx.commit().await.map_err(unavailable)?;
                             drop(client);
-                            if let Some(outcome)=ended { self.metrics.record_run_finished(outcome); }
+                            if let Some((outcome,untold))=ended {
+                                self.metrics.record_run_finished(outcome);
+                                for line in &untold { self.stops.write(line); }
+                            }
                             return self.status(run).await;
                         }
                     }
@@ -1049,9 +1053,10 @@ impl Store {
                     WITHDRAWAL_UNCONFIRMED
                 };
                 asked().await.map_err(unavailable)?;
-                self.expire_held(&tx,run,&step,code,sealed).await.map_err(unavailable)?;
+                let untold=self.expire_held(&tx,run,&step,code,sealed).await.map_err(unavailable)?;
                 tx.commit().await.map_err(unavailable)?;
                 drop(client);
+                for line in &untold { self.stops.write(line); }
                 self.metrics.record_run_finished(RunOutcome::Expired);
                 return self.status(run).await;
             }
@@ -1111,9 +1116,10 @@ impl Store {
                         return Err(refused("cancel-refused","a review may still be open and no onCancel route withdraws it"));
                     };
                     asked().await.map_err(unavailable)?;
-                    self.expire_held(&tx,run,&step,"deadline-reached",sealed).await.map_err(unavailable)?;
+                    let untold=self.expire_held(&tx,run,&step,"deadline-reached",sealed).await.map_err(unavailable)?;
                     tx.commit().await.map_err(unavailable)?;
                     drop(client);
+                    for line in &untold { self.stops.write(line); }
                     self.metrics.record_run_finished(RunOutcome::Expired);
                     return self.status(run).await;
                 }
@@ -1145,7 +1151,7 @@ impl Store {
             if let Some(sealed)=snapshot.as_ref().filter(|_|cancelled.is_some()) {
                 self.deadline_handover(&tx,run,&step,sealed).await.map_err(unavailable)?;
             }
-            self.end_waits(&tx,run,&step,None).await.map_err(unavailable)?;
+            let untold=self.end_waits(&tx,run,&step,None).await.map_err(unavailable)?;
             if cancelled.is_some() {
                 self.note_state(&tx,run).await.map_err(unavailable)?;
             } else if stops {
@@ -1154,6 +1160,7 @@ impl Store {
             }
             tx.commit().await.map_err(unavailable)?;
             drop(client);
+            for line in &untold { self.stops.write(line); }
             // A pending step is cancelled by Dispatch below, which counts it
             // and records its handover.
             if let Some(outcome)=cancelled { self.metrics.record_run_finished(outcome); }
@@ -1862,6 +1869,17 @@ impl Store {
                 )
                 .await
                 .map_err(unavailable)?;
+            // A message that had not gone out at the time of the backup may
+            // have gone out since. Its receipt decides.
+            tx.execute(
+                &format!(
+                    "UPDATE {}.run_work SET state='unknown' WHERE state='retry'",
+                    self.namespace
+                ),
+                &[],
+            )
+            .await
+            .map_err(unavailable)?;
             tx.commit().await.map_err(unavailable)?;
             StopLog::write_many("restore-review-required", held);
             Ok(())
@@ -1909,7 +1927,7 @@ impl Store {
             self.verify_transaction(&tx).await.map_err(unavailable)?;
             let held:bool=tx.query_one(&format!("SELECT restore_hold FROM {}.control WHERE id FOR UPDATE",self.namespace),&[]).await.map_err(unavailable)?.get(0);
             if !held{return Err(refused("restore-hold-required","enter recovery hold before attesting recovered execution history"));}
-            let held=self.hold_attested_recovery_work(&tx).await?;
+            let (held,untold)=self.hold_attested_recovery_work(&tx).await?;
             self.review_cancelled_evaluations(&tx).await?;
             // Keep review on work that can still change after this attestation.
             // In particular, a live worker may return a definite retryable
@@ -1926,6 +1944,7 @@ impl Store {
                 if outcome==RunOutcome::Failed { *failed.entry(code).or_default()+=1; }
             }
             for (code,runs) in failed { StopLog::write_many(code,runs); }
+            for line in &untold { self.stops.write(line); }
             Ok(())
         }).await
     }
@@ -2049,12 +2068,13 @@ impl Store {
     // dead-lettered for the existing explicit same-command retry gate. Restored
     // pre-command Pending steps and prepared mutation retries also need that
     // explicit decision. Prepared safe-read retries retain their ordinary policy.
-    // It returns the terminal state and code each held run was moved to, for
-    // the caller to count and log once its transaction commits.
+    // It returns the terminal state and code each held run was moved to, and
+    // the messages that ended unsent, for the caller to count and log once its
+    // transaction commits.
     async fn hold_attested_recovery_work(
         &self,
         tx: &Transaction<'_>,
-    ) -> Result<Vec<(RunOutcome, &'static str)>> {
+    ) -> Result<(Vec<(RunOutcome, &'static str)>, Vec<StoppedRun>)> {
         let invalid = || {
             refused(
                 "restore-lease-incompatible",
@@ -2062,7 +2082,7 @@ impl Store {
             )
         };
         let eligible = "((j.state='leased' AND j.lease_expires_at<=clock_timestamp()) OR (j.state='unknown' AND j.attempt>0 AND j.delivered_at IS NULL AND j.dead_lettered_at IS NULL AND j.expired_at IS NULL AND j.attempt_started_at IS NULL AND j.lease_expires_at IS NULL AND j.lease_token IS NULL AND j.next_attempt_at IS NULL) OR j.state='pending')";
-        let mut held = Vec::new();
+        let (mut held, mut untold) = (Vec::new(), Vec::new());
         let mut after = Uuid::nil();
         loop {
             // Lock active/unresolved jobs too, even when they cannot be held.
@@ -2173,14 +2193,16 @@ impl Store {
                         .await
                         .map_err(unavailable)?;
                 }
-                self.end_waits(tx, run, &step, None)
-                    .await
-                    .map_err(unavailable)?;
+                untold.extend(
+                    self.end_waits(tx, run, &step, None)
+                        .await
+                        .map_err(unavailable)?,
+                );
                 self.note_state(tx, run).await.map_err(unavailable)?;
                 held.push((state, failure_code));
             }
         }
-        Ok(held)
+        Ok((held, untold))
     }
 
     fn no_external_calls_after(definition: &Definition, start: &str) -> bool {

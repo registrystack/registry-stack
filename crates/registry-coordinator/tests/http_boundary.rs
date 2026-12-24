@@ -287,30 +287,35 @@ async fn maintained_clients_acquire_credentials_and_decode_product_responses() {
 #[tokio::test]
 async fn one_dispatch_attempt_does_not_retry_or_expose_remote_error_values() {
     let issuer = issuer().await;
-    let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .respond_with(
-            ResponseTemplate::new(500)
-                .insert_header("traceparent", TRACE)
-                .set_body_string("recipient-and-token-canary"),
-        )
-        .expect(1)
-        .mount(&server)
-        .await;
-    let root = tempfile::tempdir().unwrap();
-    let adapters =
-        HttpAdapters::new(&config(root.path(), &issuer, &server.uri(), &server.uri())).unwrap();
-    let outcome = adapters
-        .call(&CallRequest {
-            operation_contract: None,
-            connection: "notices".into(),
-            operation: Operation::SubmitMessage,
-            input: submission(),
-            idempotency_key: Some("stable-command".into()),
-        })
-        .await;
-    assert!(matches!(outcome, CallOutcome::Uncertain { code } if code == "transport-uncertain"));
-    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    // Messaging answers its own outage with 503.
+    for status in [500, 503] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(status)
+                    .insert_header("traceparent", TRACE)
+                    .set_body_string("recipient-and-token-canary"),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let root = tempfile::tempdir().unwrap();
+        let adapters =
+            HttpAdapters::new(&config(root.path(), &issuer, &server.uri(), &server.uri())).unwrap();
+        let outcome = adapters
+            .call(&CallRequest {
+                operation_contract: None,
+                connection: "notices".into(),
+                operation: Operation::SubmitMessage,
+                input: submission(),
+                idempotency_key: Some("stable-command".into()),
+            })
+            .await;
+        assert!(
+            matches!(outcome, CallOutcome::Uncertain { code } if code == "transport-uncertain")
+        );
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    }
     issuer.stop().await;
 }
 

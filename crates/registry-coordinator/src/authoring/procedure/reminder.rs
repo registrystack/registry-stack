@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-//! A non-interrupting timer has one isolated conditional Messaging effect.
+//! A non-interrupting timer has one isolated conditional Messaging effect. The
+//! notice of a correction is the other message that belongs to a wait.
 use super::*;
-use crate::definition::{Call, Reminder, ResolvedOperation};
+use crate::definition::{Call, CorrectionNotice, Reminder, ResolvedOperation};
 use crate::protocol::Operation;
 
 pub(in crate::authoring) struct PendingReminder {
@@ -118,36 +119,74 @@ pub(in crate::authoring) fn resolve_reminders(
     pending
         .into_iter()
         .map(|(wait, notice)| {
-            let alias = notice.operation.into_string();
-            let resolved = operations
-                .get(&alias)
-                .filter(|op| op.uses == Operation::SubmitMessage)
-                .ok_or_else(|| {
-                    CoordinatorError::new(
-                        "procedure.reminder",
-                        format!("The reminder {} needs a Messaging operation.", notice.task),
-                    )
-                    .at(
-                        "workflow.yaml",
-                        format!("/workflow/bindings/{}/operation", notice.task),
-                    )
-                    .suggest("Select an alias for messaging.submit-message/v1.")
-                })?;
+            let call = messaging_call(notice.operation, operations).ok_or_else(|| {
+                CoordinatorError::new(
+                    "procedure.reminder",
+                    format!("The reminder {} needs a Messaging operation.", notice.task),
+                )
+                .at(
+                    "workflow.yaml",
+                    format!("/workflow/bindings/{}/operation", notice.task),
+                )
+                .suggest("Select an alias for messaging.submit-message/v1.")
+            })?;
             Ok((
                 wait,
                 Reminder {
                     after_seconds: notice.after_seconds,
-                    call: Call {
-                        alias,
-                        operation: resolved.uses,
-                        connection: resolved.connection.clone(),
-                        call_as: CallAs::Service,
-                    },
+                    call,
                     input: notice.input.into(),
                 },
             ))
         })
         .collect()
+}
+
+/// Give each correction window its message.
+pub(in crate::authoring) fn resolve_notices(
+    windows: &mut BTreeMap<String, CorrectionWindow>,
+    pending: BTreeMap<String, AuthoredNotice>,
+    operations: &BTreeMap<String, ResolvedOperation>,
+) -> Result<()> {
+    for (read, notice) in pending {
+        let window = windows
+            .get_mut(&read)
+            .expect("a notice is collected with its window");
+        let call = messaging_call(notice.operation, operations).ok_or_else(|| {
+            CoordinatorError::new(
+                "definition.correction-notice",
+                "The notice of a correction needs a Messaging operation.",
+            )
+            .at(
+                "workflow.yaml",
+                format!("/workflow/bindings/{}/notice/operation", window.step),
+            )
+            .suggest("Select an alias for messaging.submit-message/v1.")
+        })?;
+        window.notice = Some(CorrectionNotice {
+            call,
+            input: notice.input.into(),
+            without_reason: notice.without_reason,
+            reason_required: notice.reason_required,
+        });
+    }
+    Ok(())
+}
+
+/// The service's call of a Messaging alias. `None` for any other operation.
+fn messaging_call(
+    alias: LocalId,
+    operations: &BTreeMap<String, ResolvedOperation>,
+) -> Option<Call> {
+    let resolved = operations
+        .get(alias.as_str())
+        .filter(|op| op.uses == Operation::SubmitMessage)?;
+    Some(Call {
+        alias: alias.into_string(),
+        operation: resolved.uses,
+        connection: resolved.connection.clone(),
+        call_as: CallAs::Service,
+    })
 }
 
 #[cfg(test)]

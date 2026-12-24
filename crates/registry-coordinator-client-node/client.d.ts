@@ -241,7 +241,8 @@ export interface FollowUpStatus {
 }
 
 /** Acceptance by Messaging does not establish delivery. */
-export type ReminderState = 'unknown' | 'accepted' | 'rejected'
+/** `retry` is the notice of a correction that was not sent yet. `rejected` was not sent, and nothing sends it any more. */
+export type ReminderState = 'unknown' | 'retry' | 'accepted' | 'rejected'
 export interface ReminderStatus {
   step: string
   visit: SafeInteger
@@ -296,6 +297,10 @@ export interface RunListFilters {
   outcome?: string | null
   office?: string | null
   unknownReminders?: boolean | null
+  /** Runs with a correction notice that has not gone out yet. Requires inspection access. */
+  retryReminders?: boolean | null
+  /** Runs with a reminder or correction notice that was not sent. Use at most one of the three. Requires inspection access. */
+  rejectedReminders?: boolean | null
   workflow?: string | null
   /** A computed revision. Requires `workflow`. */
   workflowRevision?: string | null

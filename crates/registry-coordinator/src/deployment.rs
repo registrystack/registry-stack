@@ -799,7 +799,7 @@ pub fn workflows_digest(config: &DeploymentConfig) -> Result<String> {
         .ok_or_else(|| fail("pin every package digest under deployment.workflows"))?;
     Ok(set_digest(digests))
 }
-/// A replacement may drop reminders for new runs. The registered operator
+/// A replacement may drop the messages of its waits for new runs. The registered operator
 /// lists must still be usable for the earlier procedure's outstanding work.
 pub(crate) fn check_work_access(
     definition: &crate::definition::Definition,
@@ -825,7 +825,7 @@ pub(crate) fn check_work_access(
     }
     if (!flow.follow_up.is_empty()
         || flow.deadline_follow_up.is_some()
-        || !flow.reminders.is_empty())
+        || flow.messages().next().is_some())
         && (entry.operator_profiles.is_empty() || entry.recovery_profiles.is_empty())
     {
         return Err(config_fail(&format!("/deployment/workflows/{}/recoveryProfiles",flow.id),

@@ -229,13 +229,20 @@ Finish every open case on the old version first:
 
 1. If the old Coordinator has stopped working on all its cases, free it before anything else. Installing v0.62.0 does not help these cases, because it can't read them.
    This can happen after `retry-same`, when the time limit of the case passes before the retry starts. [Free the stopped worker](../../coordinator/#free-a-stopped-worker) on the version you run now, and start that same version again.
-2. Follow steps 1 to 4 and step 6 of [Replace the Coordinator database](#replace-the-coordinator-database): stop new cases, let the open ones finish, stop Coordinator, back it up and choose an unused namespace.
+2. Follow steps 1 and 2 of [Replace the Coordinator database](#replace-the-coordinator-database): stop new cases and let the open ones finish.
    The BReg v0.61.0 points there apply only if you also come from v0.60.x.
-3. At step 8 of the [upgrade](#upgrade-from-v0610-to-v0620), with the v0.62.0 tools, [plan and apply](../../coordinator/#apply-and-start) the new installation. Expect `schema.pending` to contain only `11`. Then start Coordinator.
+3. Look for work that ended cases still leave open. The lists of the step before do not show it, and the lists of the new version start empty.
+   - `coordinatorctl list --office OFFICE`, for each office: close the work, or give it to the office with its record number.
+   - `coordinatorctl list --unknown-reminders`: run `coordinatorctl reconcile-reminder` for each message. If Messaging holds no receipt, write the case down.
+   - `coordinatorctl doctor`: each number above 0 under `dependentRuns` in `state.revisions` counts cases that are not settled yet.
+4. [Preview and apply `retain`](../../coordinator/#erase-ended-payloads) while the old version still runs. After the switch, nothing erases data in the old database.
+5. Follow steps 3, 4 and 6 of [Replace the Coordinator database](#replace-the-coordinator-database): stop Coordinator, back it up and choose an unused namespace.
+6. At step 8 of the [upgrade](#upgrade-from-v0610-to-v0620), with the v0.62.0 tools, [plan and apply](../../coordinator/#apply-and-start) the new installation. Expect `schema.pending` to contain only `11`. Then start Coordinator.
 
 A package in which an ending sets [`resolution` on its `followUp`](../../../reference/coordinator-configuration/#let-a-person-close-the-work-of-one-ending) needs v0.62.0. An older version refuses it, so keep the previous package for going back.
 
 Keep the old database, state keys, packages, runtime file and binaries. You need them to look up an old case and to go back.
+The old namespace holds personal data. Set the date on which you delete it, its backups and its state keys, by the retention rule of your institution. No command does this for you.
 Never run v0.61.0 on the new database or v0.62.0 on the old one. Neither can read the other. Cases that started on v0.62.0 stay in its database, so finish them before you go back.
 
 {/* Evidence: crates/registry-coordinator/src/store.rs SCHEMA_VERSION;

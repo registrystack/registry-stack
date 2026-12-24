@@ -995,6 +995,27 @@ test('list filters unknown reminders without changing run state or following ano
   assert.equal(requests.length, 4);
 });
 
+test('list filters reminders that were not sent, and never two kinds at once', async (context) => {
+  const { baseUrl, requests } = await serve(context, () => ({ status: 200, document: { runs: [] } }));
+  const { CoordinatorClient } = require('../client');
+  const client = new CoordinatorClient({ baseUrl });
+  await client.list('token', 5, { rejectedReminders: true });
+  await client.list('token', 5, { retryReminders: true });
+  assert.deepEqual(requests.map(request => request.path), [
+    '/v1/runs?limit=5&reminder=rejected',
+    '/v1/runs?limit=5&reminder=retry',
+  ]);
+  for (const filters of [
+    { rejectedReminders: 'true' },
+    { retryReminders: 'true' },
+    { rejectedReminders: true, unknownReminders: true },
+    { rejectedReminders: true, retryReminders: true },
+  ]) {
+    await assert.rejects(async () => client.list('token', 5, filters), error => error.kind === 'invalid-request');
+  }
+  assert.equal(requests.length, 2);
+});
+
 test('an invalid retry or cancellation reason fails before I/O', async (context) => {
   const { baseUrl, requests } = await serve(context, () => ({ status: 500, document: {} }));
   const { CoordinatorClient, CoordinatorClientError } = require('../client');

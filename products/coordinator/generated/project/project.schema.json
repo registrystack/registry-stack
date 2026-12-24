@@ -416,6 +416,34 @@
         }
       ]
     },
+    "AuthoredNotice": {
+      "additionalProperties": false,
+      "description": "The message sent once for each request for a correction.",
+      "properties": {
+        "input": {
+          "$ref": "#/$defs/AuthoredMapping",
+          "description": "Mapping producing the message. It may read the decision and what came before it."
+        },
+        "operation": {
+          "$ref": "#/$defs/LocalId",
+          "description": "An alias for messaging.submit-message/v1. The service sends the message."
+        },
+        "reasonRequired": {
+          "default": false,
+          "description": "Set to true when the review policy requires a public reason. Coordinator cannot check that policy here.",
+          "type": "boolean"
+        },
+        "withoutReason": {
+          "description": "The text the message reads as publicReason when the decision gives none. Required when the message can read the public reason, unless reasonRequired is true.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "operation",
+        "input"
+      ],
+      "type": "object"
+    },
     "AuthoredOperation": {
       "additionalProperties": false,
       "properties": {
@@ -1106,6 +1134,10 @@
           "additionalProperties": false,
           "description": "Wait for a higher submitted revision of the reviewed BReg record.",
           "properties": {
+            "notice": {
+              "$ref": "#/$defs/AuthoredNotice",
+              "description": "Tell the applicant that a correction is asked. The message belongs to this wait and changes neither its route nor its time limit."
+            },
             "read": {
               "$ref": "#/$defs/LocalId",
               "description": "The BReg read repeated after a changes request."

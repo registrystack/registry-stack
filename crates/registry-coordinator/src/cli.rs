@@ -470,8 +470,14 @@ enum Command {
         /// Return only runs that this office must act on: open handovers, including those of closed runs, and stopped runs. Requires workflow inspection access.
         office: Option<String>,
         #[arg(long)]
-        /// Find runs with an unconfirmed reminder submission, including closed runs. Requires workflow inspection access.
+        /// Find runs with an unconfirmed reminder or correction notice, for example after an outage of Messaging, including closed runs. Requires workflow inspection access.
         unknown_reminders: bool,
+        #[arg(long, conflicts_with = "unknown_reminders")]
+        /// Find runs with a correction notice that certainly has not gone out yet, for example because Messaging refused the access. Requires workflow inspection access.
+        retry_reminders: bool,
+        #[arg(long, conflicts_with_all = ["unknown_reminders", "retry_reminders"])]
+        /// Find runs with a reminder or correction notice that was not sent, including closed runs. Requires workflow inspection access.
+        rejected_reminders: bool,
         #[arg(long)]
         /// Return only runs waiting on this Base Registry Engine (BReg) Proposal.
         proposal: Option<Uuid>,
@@ -1832,6 +1838,8 @@ async fn execute(
             attention,
             office,
             unknown_reminders,
+            retry_reminders,
+            rejected_reminders,
             proposal,
             turn,
             outcome,
@@ -1856,6 +1864,12 @@ async fn execute(
             }
             if *unknown_reminders {
                 query.push_str("&reminder=unknown");
+            }
+            if *retry_reminders {
+                query.push_str("&reminder=retry");
+            }
+            if *rejected_reminders {
+                query.push_str("&reminder=rejected");
             }
             if let Some(proposal) = proposal {
                 query.push_str(&format!("&proposal={proposal}"));

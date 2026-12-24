@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+- A `wait-for-revision` binding can carry a `notice`: one message to the
+  applicant for each request for a correction, sent before the first look at the
+  register. It can read the public reason of the decision. `withoutReason` is
+  the text for a decision without one, and `reasonRequired: true` says that the
+  review policy always asks for a reason. A message that was not sent goes out
+  later with the same key and text, in the new state `retry`. A refused message
+  is `rejected`, and `coordinatorctl list --rejected-reminders`,
+  `GET /v1/runs?reminder=rejected`, the clients and the service log
+  (`notice-refused`, `notice-not-allowed`) show it. A message that never went
+  out before the time for the correction ended is `rejected` too
+  (`notice-not-sent`). `--retry-reminders` and `reminder=retry` show the
+  messages that still go out later. A message whose receipt
+  Messaging no longer holds stays `unknown` and is not sent again
+  (`notice-unconfirmed`). A `5xx` answer or no answer from Messaging also leaves
+  it `unknown`, until a later check of the same wait settles it. The service log
+  names each code of a message once. The case goes on either way. Upgrade the
+  clients before you use a `notice`: an older client cannot read an inspection
+  with a message in `retry`.
+  A procedure without a notice keeps its `workflowRevision`. An older release
+  refuses a package that uses it.
 - `coordinatorctl check-actions` compares the BReg Action contracts that open
   runs and active workflows hold with the running register, or with the
   `action-contracts.json` of a changed BReg project (`--action-contracts

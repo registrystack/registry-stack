@@ -14,9 +14,9 @@ use axum::{
 };
 use registry_coordinator_client::{
     BearerToken, CoordinatorClient, CoordinatorClientConfig, CoordinatorClientError,
-    CoordinatorReason, CoordinatorReasonCode, DateTime, ExpectedCancel, ExpectedRetry, OperatorReference,
-    ProposalTurn, RanOut, RunCountQuery, RunListOrder, RunListQuery, RunListState, StartRunRequest,
-    Utc, Uuid,
+    CoordinatorReason, CoordinatorReasonCode, DateTime, ExpectedCancel, ExpectedRetry,
+    OperatorReference, ProposalTurn, RanOut, RunCountQuery, RunListOrder, RunListQuery,
+    RunListState, StartRunRequest, Utc, Uuid,
 };
 use serde_json::{json, Value};
 use tokio::task::JoinHandle;
@@ -1823,6 +1823,28 @@ async fn an_operator_can_page_through_unconfirmed_reminders_with_or_without_an_o
         "/deployment/v1/runs?limit=1&office=permits&reminder=unknown"
     );
     assert_eq!(seen[3].1, "/deployment/v1/runs?limit=1");
+}
+
+#[tokio::test]
+async fn an_operator_can_find_messages_that_were_not_sent() {
+    let server = Server::new(json!({"runs":[]})).await;
+    let client = server.client();
+    let rejected = RunListQuery::new(1).with_rejected_reminders();
+    client.list_page(&token(), &rejected).await.unwrap();
+    let retry = RunListQuery::new(1).with_retry_reminders();
+    client.list_page(&token(), &retry).await.unwrap();
+    // One query selects one state of a message.
+    for both in [
+        rejected.with_unknown_reminders(),
+        retry.clone().with_unknown_reminders(),
+        retry.with_rejected_reminders(),
+    ] {
+        assert!(client.list_page(&token(), &both).await.is_err());
+    }
+    let seen = server.fixture.seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen[0].1, "/deployment/v1/runs?limit=1&reminder=rejected");
+    assert_eq!(seen[1].1, "/deployment/v1/runs?limit=1&reminder=retry");
 }
 
 #[tokio::test]

@@ -11,7 +11,7 @@ locale: en
 standards_referenced: []
 ---
 
-This page states Registry Coordinator's trust boundaries, guarantees (`COORDINATOR-INV-01` to `COORDINATOR-INV-20`), numbered operator obligations (1 to 20), and accepted residual risks (`COORDINATOR-RES-01` to `COORDINATOR-RES-34`, with gaps where risks were closed). See [Author a Coordinator workflow](../../configure/coordinator/) and [Deploy Registry Coordinator](../../operate/coordinator/).
+This page states Registry Coordinator's trust boundaries, guarantees (`COORDINATOR-INV-01` to `COORDINATOR-INV-20`), numbered operator obligations (1 to 20), and accepted residual risks (`COORDINATOR-RES-01` to `COORDINATOR-RES-35`, with gaps where risks were closed). See [Author a Coordinator workflow](../../configure/coordinator/) and [Deploy Registry Coordinator](../../operate/coordinator/).
 
 ## Scope and trust boundaries
 
@@ -516,6 +516,9 @@ The owning register must provide increasing revision numbers for the same Record
 Casework must confirm the requested subject with a fresh request ID.
 Checks placed before the review run again on the corrected Record, and their earlier results cannot be read. A correction cannot repeat a call that changes a Record, sends a message or requests a payment.
 When a correction is overdue, the expiry route carries no approval.
+A `notice` on the wait for the correction can send the applicant the public reason, which is free text from an officer. Coordinator reads it only from the decision, where Casework releases it for the applicant. The private reason is no member of a decision. Tell officers that the applicant reads this text.
+The message is sealed in the database like a prepared command. Its text appears in no inspection, list, history, log or audit record. A repeated attempt sends the saved text with its first key.
+Take the applicant's address from a source that verified it, and send only what the applicant may read.
 The register's status and submission time decide whether a correction was made. If Coordinator cannot recognise either, it opens no review and the named office takes over at the limit.
 If the office relies on [decision time](../../reference/coordinator-configuration/#which-deadline-applies), it also relies on the accuracy of the Casework clock and its recorded `completedAt`.
 Check those assumptions with the service owners before enabling the procedure.
@@ -525,7 +528,9 @@ A name or duty in the diagram cannot enforce officer assignment or separation of
     crates/registry-coordinator/src/worker.rs apply_completion_cutoff;
     crates/registry-coordinator/src/authoring/procedure.rs annotations;
     crates/registry-coordinator/tests/correction_postgres.rs delayed_final_read_uses_only_the_pinned_decision_cutoff, an_unproven_revision_reaches_the_office_when_the_correction_period_ends;
-    crates/registry-coordinator/src/definition.rs correction_finding, start_visit;
+    crates/registry-coordinator/src/definition.rs correction_finding, start_visit, evaluate_notice, notice_finding;
+    crates/registry-coordinator/src/store/continuity.rs reserve_notice, settle_notice;
+    crates/registry-coordinator/tests/support/correction_notices.rs a_refused_message_is_shown_and_the_case_goes_on_waiting, a_stop_or_a_lost_reply_around_the_send_leaves_one_message;
     crates/registry-coordinator/tests/repeated_checks_postgres.rs the_review_of_a_corrected_revision_sees_the_new_report, an_overdue_correction_asks_the_office_about_the_returned_version. */}
 
 ### Office access and reminders
@@ -533,7 +538,7 @@ A name or duty in the diagram cannot enforce officer assignment or separation of
 Give workflow inspection access only to operators who may see work for every office in that workflow.
 An office filter cannot restrict their access.
 A requester who reads a stopped run does not see which office holds it.
-The `reminder=unknown` filter requires inspection access even for a requester's own runs.
+The `reminder` filter requires inspection access even for a requester's own runs.
 It selects runs within the operator's workflows, including closed runs.
 Listing a run grants no right to reconcile a receipt or repeat a submission.
 Keep personal details out of work descriptions, reminder templates and resolution references.
@@ -723,6 +728,16 @@ Residuals reference these obligations by number. Secret files follow [Secret fil
     crates/registry-coordinator/tests/mapping_checks.rs
     a_function_that_names_a_piece_of_work_is_refused_and_not_corrected,
     a_request_without_the_mark_cannot_name_a_piece_of_work. */}
+
+### `COORDINATOR-RES-35`: an unconfirmed message keeps its case
+
+- **Condition**: a message about a correction, or a reminder to an office, has no known result, and Messaging holds no receipt for it. An ordinary outage is enough: Messaging answers with `5xx` or not in time, and the wait ends before Messaging is back. The message may never have arrived. A lost answer whose receipt has expired has the same effect.
+- **Consequence**: the message stays `unknown`. Retention does not erase the case, so the applicant's address and the officer's text stay in the sealed state for longer than the retention period. The work of the office cannot be closed and the workflow cannot be removed. `reconcile-reminder` accepts only a receipt, and no person can settle the message instead.
+- **Mitigation**: restore Messaging while the waits for a correction are open, because the next check then settles their messages. A reminder to an office is sent only once. Use `coordinatorctl list --unknown-reminders` during and after an outage and before each retention run, and run `reconcile-reminder` while Messaging still holds the receipt. Keep the receipts in Messaging for longer than the longest wait of a workflow.
+
+{/* Evidence: crates/registry-coordinator/src/store/continuity.rs record_reminder, stop_repeating, reconcile_reminder_owned;
+    crates/registry-coordinator/src/store/recovery.rs terminal_retention_predicate;
+    crates/registry-coordinator/tests/support/correction_notices.rs a_refusal_after_a_lost_reply_leaves_the_message_unconfirmed, a_restore_leaves_an_unsent_message_unconfirmed. */}
 
 ## Report a vulnerability
 

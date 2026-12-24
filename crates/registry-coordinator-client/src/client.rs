@@ -18,10 +18,10 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 use crate::{
     BearerToken, CoordinatorClientConfig, CoordinatorClientError as Error,
-    CoordinatorProtocolFailure as Failure, CoordinatorReason, CoordinatorReasonCode, ExpectedCancel, ExpectedRetry,
-    OperatorReference, ReminderState, RetryScheduled, RunCountQuery, RunCounts, RunHistory,
-    RunInspection, RunList, RunListOrder, RunListQuery, RunStatus, StartRunRequest, Uuid,
-    WorkResolution, WorkflowContract,
+    CoordinatorProtocolFailure as Failure, CoordinatorReason, CoordinatorReasonCode,
+    ExpectedCancel, ExpectedRetry, OperatorReference, ReminderState, RetryScheduled, RunCountQuery,
+    RunCounts, RunHistory, RunInspection, RunList, RunListOrder, RunListQuery, RunStatus,
+    StartRunRequest, Uuid, WorkResolution, WorkflowContract,
 };
 
 const MAXIMUM_REQUEST_BYTES: usize = 65_536;
@@ -318,6 +318,15 @@ impl CoordinatorClient {
             || !valid_ran_out_period(query.ran_out_after, query.ran_out_before)
             || query.ran_out.is_some() != query.ran_out_after.is_some()
             || query.ran_out_step.is_some() && query.ran_out.is_none()
+            || [
+                query.unknown_reminders,
+                query.retry_reminders,
+                query.rejected_reminders,
+            ]
+            .into_iter()
+            .filter(|asked| *asked)
+            .count()
+                > 1
         {
             return Err(Error::invalid_request("the run list query is invalid"));
         }
@@ -345,6 +354,12 @@ impl CoordinatorClient {
         }
         if query.unknown_reminders {
             parameters.push(("reminder", "unknown".to_owned()));
+        }
+        if query.retry_reminders {
+            parameters.push(("reminder", "retry".to_owned()));
+        }
+        if query.rejected_reminders {
+            parameters.push(("reminder", "rejected".to_owned()));
         }
         for (name, value) in [
             ("workflow", &query.workflow),
