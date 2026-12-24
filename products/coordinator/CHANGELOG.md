@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `author --plan` and `--draft` also warn with `coordinator.wait.longer-than-case`
+  when the waits on one route can together take longer than the procedure, and
+  name the steps.
 - `author` says a time limit in days, hours or minutes and no longer in raw
   seconds, also when a wait or a notice comes too late for the whole procedure.
 - `author --example` and `--promote` name the step of a notice that goes out

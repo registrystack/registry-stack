@@ -572,6 +572,47 @@ fn a_saved_procedure_with_a_long_case_can_be_checked_and_opened_again() {
 }
 
 #[test]
+fn an_owner_hears_which_waits_can_take_longer_than_the_procedure() {
+    let temp = installation();
+    let root = temp.path();
+    let long = |report: &Value| {
+        let found = report["diagnostics"].as_array().unwrap().iter();
+        let found = found.filter(|w| w["code"] == "coordinator.wait.longer-than-case");
+        found.cloned().collect::<Vec<_>>()
+    };
+    let mut choices = two_decisions();
+    // 14 and 20 days, and one second more than both.
+    choices["limitSeconds"] = json!(34 * DAY + 1);
+    assert!(long(&plan(root, &choices, true)).is_empty());
+    choices["limitSeconds"] = json!(34 * DAY);
+    let report = plan(root, &choices, true);
+    let found = long(&report);
+    assert_eq!(found.len(), 1, "{report}");
+    assert_eq!(found[0]["path"], "/limitSeconds");
+    assert_eq!(found[0]["source"]["file"], "choices.json");
+    let message = found[0]["message"].as_str().unwrap();
+    assert!(
+        message.contains("up to 34 days, and the whole procedure has 34 days: \""),
+        "{message}"
+    );
+    let places = found[0]["related"].as_array().unwrap().iter();
+    let places = places.map(|place| (place["message"].clone(), place["path"].clone()));
+    assert_eq!(
+        places.collect::<Vec<_>>(),
+        [
+            (json!("work-1"), json!("/placements/0/waitSeconds")),
+            (json!("work-3"), json!("/placements/1/waitSeconds"))
+        ]
+    );
+    // Opening the draft and trying a case say the same.
+    save(root, &report);
+    let opened = run(root, "author", &["--draft"], true);
+    assert_eq!(long(&opened), found);
+    let tried = try_example(root, &route(10 * DAY, 20 * DAY - 1), true);
+    assert_eq!(long(&tried), found);
+}
+
+#[test]
 fn a_deadline_example_covers_no_decision_work_or_ending() {
     let temp = installation();
     let root = temp.path();

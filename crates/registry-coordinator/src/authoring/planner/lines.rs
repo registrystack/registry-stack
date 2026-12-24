@@ -76,7 +76,11 @@ pub(super) fn elapsed(limit: TimeLimit) -> String {
     let units = [(86_400, "day"), (3_600, "hour"), (60, "minute")];
     let whole = |(unit, _): &(u32, &str)| seconds.is_multiple_of(*unit);
     let (unit, name) = units.into_iter().find(whole).unwrap_or((1, "second"));
-    match seconds / unit {
+    counted(u64::from(seconds / unit), name)
+}
+
+fn counted(count: u64, name: &str) -> String {
+    match count {
         1 => format!("1 {name}"),
         count => format!("{count} {name}s"),
     }
@@ -91,13 +95,20 @@ pub(super) fn at_most(seconds: u64) -> String {
     } else {
         seconds - seconds % 60
     };
+    let (unit, name) = whole_unit(seconds);
+    counted(seconds.div_ceil(unit), name)
+}
+
+/// A time in whole units, rounded down, for what the owner has at least.
+pub(super) fn at_least(seconds: u64) -> String {
+    let (unit, name) = whole_unit(seconds);
+    counted(seconds / unit, name)
+}
+
+fn whole_unit(seconds: u64) -> (u64, &'static str) {
     let units = [(86_400, "day"), (3_600, "hour"), (60, "minute")];
     let fits = |(unit, _): &(u64, &str)| seconds.is_multiple_of(*unit) || seconds > 2 * unit;
-    let (unit, name) = units.into_iter().find(fits).unwrap_or((1, "second"));
-    match seconds.div_ceil(unit) {
-        1 => format!("1 {name}"),
-        count => format!("{count} {name}s"),
-    }
+    units.into_iter().find(fits).unwrap_or((1, "second"))
 }
 
 #[cfg(test)]
@@ -152,6 +163,15 @@ mod tests {
             (61, "61 seconds"),
         ] {
             assert_eq!(at_most(seconds), words);
+        }
+        for (seconds, words) in [
+            (2_592_000, "30 days"),
+            (2_678_399, "30 days"),
+            (90_060, "25 hours"),
+            (3_700, "61 minutes"),
+            (61, "61 seconds"),
+        ] {
+            assert_eq!(at_least(seconds), words);
         }
         let month = serde_json::from_value(serde_json::json!({"months": 1})).unwrap();
         assert_eq!(
