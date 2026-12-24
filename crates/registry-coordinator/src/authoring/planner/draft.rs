@@ -105,7 +105,7 @@ impl Choices {
             return Err(misplaced(
                 "/limit",
                 "The whole procedure has two time limits.",
-                "Remove limitSeconds (the one in seconds), or limit (the one in days, months or years).",
+                "Remove limitSeconds (the one in hours or in days of 24 hours), or limit (the one in days, months or years).",
             ));
         }
         let mut dated = self.limit.map(|_| "/limit".to_owned());
@@ -118,7 +118,7 @@ impl Choices {
                 return Err(misplaced(
                     path,
                     format!("The wait of {} has two time limits.", placement.id),
-                    "Remove waitSeconds (the one in seconds), or limit (the one in days, months or years).",
+                    "Remove waitSeconds (the one in hours or in days of 24 hours), or limit (the one in days, months or years).",
                 ));
             }
             dated.get_or_insert(path);
@@ -129,7 +129,7 @@ impl Choices {
             (Some(path), None) => Err(misplaced(
                 path,
                 "A limit in days, months or years ends at midnight, and this project names no time zone.",
-                "Ask IT to add the time zone of the institution to dependencies.yaml, such as timezone: Africa/Dakar. Until then, give the limit in seconds.",
+                "Ask IT to add the time zone of the institution to dependencies.yaml, such as timezone: Africa/Dakar. Until then, give the limit in hours or in days of 24 hours.",
             )),
         }
     }
@@ -391,7 +391,7 @@ impl Placement {
                 return refused(
                     "whenLate",
                     format!("{who} cannot keep waiting in a procedure whose limit is in days, months or years."),
-                    "Give the whole procedure its time in limitSeconds (the longest time for the whole procedure), or choose close-case (close the case) and give this step a limit (the time in days, months or years).",
+                    "Set limitSeconds (a time in hours or in days of 24 hours) for the whole procedure in place of its calendar limit. Or choose close-case (close the case) and set limit (a time in days, months or years) for this step.",
                 );
             }
         }
@@ -1268,7 +1268,7 @@ fn calculate(
             return Err(misplaced(
                 format!("{place}/limit"),
                 format!("{who} cannot wait until a calendar date."),
-                "Remove limit (the time in days, months or years). Set it for the whole procedure, or on a question or a decision for an office. A report check takes waitSeconds (a time in seconds).",
+                "Remove limit (the time in days, months or years). Set it for the whole procedure, or on a question or a decision for an office. A report check takes waitSeconds (a time in hours or in days of 24 hours).",
             ));
         }
         placement.check_late(&place, &who, choices.time_limit(), installation)?;

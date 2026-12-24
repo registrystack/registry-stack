@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Resolve a verified draft to the ordinary compiler's input in memory.
 //! The stored BPMN is the only source of routes and remains non-executable.
-use super::super::{question::CHANGES_REQUESTED_EXIT, AuthoredMapping, Member};
+use super::super::{lines, question::CHANGES_REQUESTED_EXIT, AuthoredMapping, Member};
 use super::{
     located::{listed, misplaced, named, offered, only_result, results, worded},
     refusal, Choices, Installation, Offers, Placement, Preview, Starts, WhenLate,
@@ -657,10 +657,11 @@ fn explain(
             return explain_missing(missing, false, choices, offers);
         }
         Blocker::DeadlineConflict(Late { member, ends }) if *member == "reminderAfterSeconds" => {
+            let latest = lines::at_most(*ends);
             return misplaced(
                 format!("{path}/{member}"),
-                format!("The notice about {who} can come {ends} seconds after the start, when the procedure has already reached its deadline."),
-                format!("Set limitSeconds (the longest time for the whole procedure) to more than {ends} seconds, or shorten reminderAfterSeconds (the time until the notice) or an earlier wait on the same route."),
+                format!("The notice about {who} can come as late as {latest} after the start, when the procedure has already reached its deadline."),
+                format!("Set limitSeconds (the longest time for the whole procedure) to at least one minute more than {latest}, or shorten reminderAfterSeconds (the time until the notice) or an earlier wait on the same route."),
             );
         }
         Blocker::DeadlineConflict(Late { member, ends })
@@ -679,15 +680,16 @@ fn explain(
             };
             return misplaced(
                 format!("{path}/{member}"),
-                format!("The wait of {who} can end up to {latest} after the start, and the whole procedure can already end after {soonest}. The length of a month and a change of the clock are counted in."),
+                format!("The wait of {who} can end as late as {latest} after the start, and the whole procedure can already end after {soonest}. The length of a month and a change of the clock are counted in."),
                 format!("Raise {longer}, or shorten this wait or an earlier one on the same route."),
             );
         }
         Blocker::DeadlineConflict(Late { member, ends }) => {
+            let latest = lines::at_most(*ends);
             return misplaced(
                 format!("{path}/{member}"),
-                format!("The wait of {who} can end {ends} seconds after the start, when the procedure has already reached its deadline."),
-                format!("Set limitSeconds (the longest time for the whole procedure) to more than {ends} seconds, or shorten this wait or an earlier one on the same route."),
+                format!("The wait of {who} can end as late as {latest} after the start, when the procedure has already reached its deadline."),
+                format!("Set limitSeconds (the longest time for the whole procedure) to at least one minute more than {latest}, or shorten this wait or an earlier one on the same route."),
             );
         }
         Blocker::ReportWait | Blocker::RequestMatch => (
