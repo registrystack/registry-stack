@@ -1058,11 +1058,12 @@ Each entry in `activities` lists its results in `exits` and the name of each one
 The label of the service comes first. A value without a label is written as words, such as "Not acceptable" for `not-acceptable`.
 A decision that can return the record also names `correction-overdue`, which needs `correctionWaitSeconds`.
 
-`diagnostics` and `problems` list the original values in `related`, in the order in which the text first names them:
+`diagnostics` and `problems` list the original values in `related`, in the order in which the text first names them.
+`procedure.ending.not-checked` also has the ending there, although its text doesn't name it.
 
 | Member of `related` | Content |
 |---|---|
-| `message` | One identifier or value, such as `work-2`, `end-1`, `pending-at-limit`, `waitSeconds` or `permits.decision` |
+| `message` | One identifier or value, such as `work-2`, `end-1`, `pending-at-limit`, `waitSeconds` or `permits.decision`. `procedure.version.installation-changed` has the words "The first other difference" instead, so don't look them up as an identifier |
 | `file` | `choices.json`, or a file of the saved version |
 | `path` | Usually empty. `coordinator.wait.longer-than-case` gives a JSON pointer to each wait in `choices`, and `procedure.version.installation-changed` gives the first place that differs, in the `file` of the version that it names |
 
