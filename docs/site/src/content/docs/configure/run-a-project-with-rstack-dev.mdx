@@ -993,13 +993,14 @@ Generated runtime files and databases carry development settings that production
 Each run binds loopback only, signs tokens with a per-run key, and stores run files and managed project state in an owner-only directory (`$XDG_STATE_HOME/registry-stack/rstack-dev`, `~/.local/state/registry-stack/rstack-dev`, or `RSTACK_DEV_STATE_DIR`).
 
 - Retained managed state: restarts verify retained schemas, rotate login passwords, and skip unchanged journeys that already passed. They run a Base Registry Engine (BReg) project's `tests/journeys.yaml` again, on a separate rehearsal database, when the tests, the project, `dev.yaml` or `service.yaml` changed. If your change blocks open BReg Proposals or import runs, `start` prints how many and why. They stay in the database.
+- Kept ports: a project with a Coordinator keeps the loopback ports of its products and token endpoints, also the one its Coordinator uses to call functions of the preview. A live workflow run is bound to these addresses, so it continues after a stop and a start. If a kept port is in use, `start` refuses and names it. Free the port and start again. `--clean` chooses new ports, but it also deletes the kept data.
 - Docker context mismatch: if the connected Docker daemon ID differs from the saved state, `start` refuses. Switch back to the original Docker context to keep data, or run `rstack dev start PROJECT --clean` to discard it.
 - Missing volume or project key: if the volume is gone on the same daemon, `rstack dev` moves the old state to `<state dir>.orphaned-<timestamp>` for inspection. If a recorded project key is missing, `start` refuses and names its path. Restore the key from backup to keep data, or run `--clean` to start fresh.
 - Encrypted BReg fields: `rstack dev` generates an owner-only `local-file` development key (refused in production) and keeps the project copy in managed state. Pre-activation `tests/journeys.yaml` runs without this key, so test encrypted Record types in the Stack `journeyFile` instead. For production custody, see [Encrypt a field](../breg-field-encryption/).
 
 {/* Evidence: crates/registry-rstack-dev/src/lib.rs check_daemon, orphan_project_state, RSTACK_DEV_STATE_DIR;
     crates/registry-rstack-dev/src/database.rs provision_verified, rotate_retained_passwords;
-    crates/registry-rstack-dev/src/products.rs kept_key, field-key, local-file. */}
+    crates/registry-rstack-dev/src/products.rs retained_loopback_listener, preview-function-token-port, kept_key, field-key, local-file. */}
 
 ## When a run fails
 

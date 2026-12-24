@@ -1312,49 +1312,7 @@ impl<'a> ProductRunner<'a> {
         }
         self.issuer = Some(issuer.clone());
         self.session_store = self.stage_session_store(database.as_deref_mut())?;
-        if self.input.plan.jwks_uri().is_none() {
-            for entry in self
-                .input
-                .plan
-                .products
-                .iter()
-                .filter(|entry| entry.product == Product::Coordinator)
-            {
-                let runtime = authored_document(&self.product_project(entry).join("runtime.yaml"))?;
-                let state = needs_stable_issuer(&runtime, self.input.plan.jwks_uri())
-                    .then(|| self.product_state(&entry.resource_name()))
-                    .flatten();
-                let listener = coordinator_issuer_listener(state.as_deref())?;
-                self.coordinator_issuers.insert(
-                    entry.key().to_owned(),
-                    evidence::JwksServer::start(listener, &issuer.public_jwks())?,
-                );
-            }
-        }
-        self.reserve_function_host()?;
-        self.review_door = PreviewReviewDoor::reserve(&self.input)?;
-        // Keep the reservations for later products until each is ready to bind.
-        let ports = self.reserve_product_listeners()?;
-        let urls = self
-            .input
-            .plan
-            .products
-            .iter()
-            .zip(&ports)
-            .map(|(entry, listener)| {
-                Ok((
-                    entry.key().to_owned(),
-                    format!("http://{}", listener.local_addr()?),
-                ))
-            })
-            .collect::<Result<BTreeMap<_, _>>>()?;
-        self.plan_breg_event_triggers(&urls)?;
-        self.bindings = Some(RuntimeBindings::prepare(
-            self.root,
-            self.input.clone(),
-            issuer.clone(),
-            &urls,
-        )?);
+        let (ports, urls) = self.reserve_addresses(&issuer)?;
         let mut breg_package = None;
         // A BReg that feeds the run's Coordinator starts right before it, once
         // every slower product is up. It resumes kept deliveries as it starts,
@@ -3561,6 +3519,59 @@ impl<'a> ProductRunner<'a> {
         (!self.breg_client_declarations.is_empty()).then(|| json!(self.breg_client_declarations))
     }
 
+    /// Bind the loopback addresses that the products reach each other and their
+    /// issuers at, before the first product starts. Answers each product's
+    /// listener, in plan order, and its URL.
+    fn reserve_addresses(
+        &mut self,
+        issuer: &Arc<Issuer>,
+    ) -> Result<(Vec<TcpListener>, BTreeMap<String, String>)> {
+        if self.input.plan.jwks_uri().is_none() {
+            for entry in self
+                .input
+                .plan
+                .products
+                .iter()
+                .filter(|entry| entry.product == Product::Coordinator)
+            {
+                let runtime = authored_document(&self.product_project(entry).join("runtime.yaml"))?;
+                let state = needs_stable_issuer(&runtime, self.input.plan.jwks_uri())
+                    .then(|| self.product_state(&entry.resource_name()))
+                    .flatten();
+                let listener = coordinator_issuer_listener(state.as_deref())?;
+                self.coordinator_issuers.insert(
+                    entry.key().to_owned(),
+                    evidence::JwksServer::start(listener, &issuer.public_jwks())?,
+                );
+            }
+        }
+        self.reserve_function_host()?;
+        self.review_door = PreviewReviewDoor::reserve(&self.input)?;
+        // Keep the reservations for later products until each is ready to bind.
+        let ports = self.reserve_product_listeners()?;
+        let urls = self
+            .input
+            .plan
+            .products
+            .iter()
+            .zip(&ports)
+            .map(|(entry, listener)| {
+                Ok((
+                    entry.key().to_owned(),
+                    format!("http://{}", listener.local_addr()?),
+                ))
+            })
+            .collect::<Result<BTreeMap<_, _>>>()?;
+        self.plan_breg_event_triggers(&urls)?;
+        self.bindings = Some(RuntimeBindings::prepare(
+            self.root,
+            self.input.clone(),
+            issuer.clone(),
+            &urls,
+        )?);
+        Ok((ports, urls))
+    }
+
     /// A loopback listener for each product in the plan, in plan order.
     fn reserve_product_listeners(&self) -> Result<Vec<TcpListener>> {
         let state = self.input.workflow_state(self.root);
@@ -4577,7 +4588,15 @@ impl<'a> ProductRunner<'a> {
             "for resumable workflow connections",
         )?;
         let origin = format!("http://{}", gateway.local_addr()?);
+        let token_endpoint = retained_loopback_listener(
+            state.as_deref(),
+            "preview-function-token-port",
+            "the token endpoint for the preview's functions",
+            "for resumable workflow connections",
+        )
+        .map_err(operational)?;
         let issuer = super::bindings::start_preview_coordinator_issuer(
+            token_endpoint,
             self.issuer.as_ref().context("missing preview issuer")?,
             &self.input.plan.issuer,
             build
@@ -12000,6 +12019,130 @@ exit 1
         let mut offered = [kept, other].into_iter();
         let chosen = unkept_listener(&ports, || Ok(offered.next().unwrap())).unwrap();
         assert_eq!(port(&chosen), expected);
+    }
+
+    /// A live run is bound to every address of its connections. The whole
+    /// runtime file is compared, so an address that no one thought of fails too.
+    #[test]
+    fn a_kept_project_gives_its_coordinator_the_same_runtime_file_at_every_start() {
+        const TOKEN_PORT: &str = "preview-function-token-port";
+        let scratch = tempfile::tempdir().unwrap();
+        let project = scratch.path().join("project");
+        fs::create_dir(&project).unwrap();
+        let package = function_project(&project);
+        let authorization = json!({
+            "tokenEndpoint": "http://127.0.0.1:1/token",
+            "clientAssertionAudience": "http://127.0.0.1:1", "clientId": "authored",
+            "signingKeyRef": "secret:file/authored-key",
+            "resource": "urn:example:authored", "scopes": ["x"],
+        });
+        let function = |name: &str| {
+            json!({
+                "type": "service-function", "baseUrl": "http://127.0.0.1:1/", "function": name,
+                "authorization": authorization, "responseSchema": {"type": "object"},
+            })
+        };
+        let product = |kind: &str, profile: &str| {
+            json!({
+                "type": kind, "baseUrl": "http://127.0.0.1:1", "profile": profile,
+                "authorization": authorization,
+            })
+        };
+        let mut payments = product("payments", "payment-requester");
+        payments["paymentConnection"] = json!("synthetic");
+        let runtime = json!({"connections": {
+            "drafts": function("draft-notice"),
+            "publication": function("publish-notice"),
+            "registry": product("breg", "permit-coordinator"),
+            "messages": product("messaging", "notice-sender"),
+            "payments": payments,
+        }});
+        fs::write(
+            project.join("runtime.yaml"),
+            super::super::generated_yaml(&runtime).unwrap(),
+        )
+        .unwrap();
+
+        let state = scratch.path().join("development-project-a");
+        super::super::private_directory(&state).unwrap();
+        let terminate = AtomicBool::new(false);
+        // One start and its stop: the addresses are free again on return.
+        // Every start is a run with its own directory.
+        let mut runs = 0;
+        let mut start = || -> Result<Value> {
+            runs += 1;
+            let root = scratch.path().join(format!("run-{runs}"));
+            super::super::private_directory(&root)?;
+            let mut input = function_preview_input(Some(
+                crate::preview::BuildPlan::serving(&[], &["draft-notice", "publish-notice"])
+                    .called_by_coordinator("permits"),
+            ));
+            input.project = project.clone();
+            input.project_key = Some("a".to_owned());
+            input.plan.people.insert(
+                "coordinator".to_owned(),
+                serde_json::from_value(json!({
+                    "subject": "coordinator-service", "client": "coordinator-client",
+                    "grants": {"breg": {"profile": "permit-coordinator", "scopes": ["registry:actions:invoke"]}}
+                }))?,
+            );
+            input.plan.bindings = serde_json::from_value(json!({"coordinatorBregClient": {
+                "connection": "registry", "identity": "coordinator"
+            }}))?;
+            let mut runner = ProductRunner::new(Arc::new(input), &root, &terminate)?;
+            let issuer = Arc::new(Issuer::create(&root)?);
+            runner.issuer = Some(issuer.clone());
+            runner.prepare_preview_gateway()?;
+            let (_ports, urls) = runner.reserve_addresses(&issuer)?;
+            let bind = urls["coordinator"].strip_prefix("http://").unwrap();
+            let database = DatabaseUrls {
+                runtime: "postgresql://runtime@localhost/database".to_owned(),
+                migration: "postgresql://migration@localhost/database".to_owned(),
+                transport: DatabaseTransport::VerifiedTls,
+            };
+            let config = runner.additional_config(
+                Product::Coordinator,
+                &project,
+                bind,
+                &package,
+                Some(&database),
+            )?;
+            // Only the run directory may differ.
+            let config = config.to_string().replace(root.to_str().unwrap(), "RUN");
+            Ok(serde_json::from_str(&config)?)
+        };
+
+        let first = start().unwrap();
+        assert_eq!(rebind(&mut start), first);
+        let port = fs::read_to_string(state.join(TOKEN_PORT)).unwrap();
+        for connection in ["drafts", "publication"] {
+            assert_eq!(
+                first["connections"][connection]["authorization"]["tokenEndpoint"],
+                format!("http://127.0.0.1:{port}/oauth2/token")
+            );
+        }
+
+        // The port is in use: the start refuses at once and says what to do.
+        let port = port.parse::<u16>().unwrap();
+        let _held = rebind(|| Ok(TcpListener::bind((Ipv4Addr::LOCALHOST, port))?));
+        let refused = start().unwrap_err();
+        assert!(crate::is_operational(&refused), "{refused:#}");
+        let text = format!("{refused:#}");
+        for part in [
+            "the token endpoint for the preview's functions",
+            &port.to_string(),
+            "Free the port",
+            CLEAN_START_HINT,
+        ] {
+            assert!(text.contains(part), "{text}");
+        }
+
+        // A clean start removes the project state, and so chooses a new port.
+        fs::remove_dir_all(&state).unwrap();
+        super::super::private_directory(&state).unwrap();
+        start().unwrap();
+        let chosen = fs::read_to_string(state.join(TOKEN_PORT)).unwrap();
+        assert_ne!(chosen, port.to_string());
     }
 
     /// A Coordinator project whose runtime declares one service function

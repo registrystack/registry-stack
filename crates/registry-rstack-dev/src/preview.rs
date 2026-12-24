@@ -989,6 +989,31 @@ impl BuildPlan {
         .unwrap()
     }
 
+    /// The same plan, where the Coordinator project `project` calls each
+    /// function served to Coordinator through the preview's gateway.
+    pub(super) fn called_by_coordinator(mut self, project: &str) -> Self {
+        self.service_id = Some(LocalId::new("permits").unwrap());
+        self.route_products.push(RouteProduct {
+            id: LocalId::new(project).unwrap(),
+            kind: "coordinator".to_owned(),
+            function_reference: None,
+            audience: "urn:example:local".to_owned(),
+        });
+        for function in &self.machine_functions {
+            self.machine_callers.insert(
+                function.clone(),
+                BTreeMap::from([(
+                    coordinator_client(project),
+                    MachineCaller {
+                        kind: "coordinator".to_owned(),
+                        role: None,
+                    },
+                )]),
+            );
+        }
+        self
+    }
+
     /// The same plan, with `function` declaring `secrets`.
     pub(super) fn declaring_secrets(mut self, function: &str, secrets: &[&str]) -> Self {
         self.declared_secrets.insert(
