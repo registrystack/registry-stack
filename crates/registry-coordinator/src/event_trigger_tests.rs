@@ -764,14 +764,24 @@ workflow:
     assert_ne!(first.digest, second.digest);
 }
 
+#[cfg_attr(not(feature = "postgres-test"), allow(dead_code))]
+#[path = "../tests/support/own_database.rs"]
+mod own_database;
+
 #[cfg(feature = "postgres-test")]
 mod postgres {
-    use super::*;
+    use super::{own_database::OwnDatabase, *};
     use crate::{
+        protocol::{AdapterSet, CallOutcome, CallRequest},
         runtime::RuntimeConfig,
-        store::{Job, Store},
+        store::{CalendarCheck, Job, Store},
+        worker::Worker,
     };
     use registry_platform_dispatch::postgres::LeasedJob;
+    use std::{
+        collections::BTreeSet,
+        sync::{Arc, Mutex},
+    };
 
     fn runtime(namespace: &str) -> RuntimeConfig {
         serde_json::from_value(json!({
@@ -957,6 +967,153 @@ mod postgres {
             .batch_execute(&format!("DROP SCHEMA {namespace} CASCADE"))
             .await
             .unwrap();
+    }
+
+    /// One command to an outside service, with what started the run as its
+    /// content. A program, an event and the calendar can start it.
+    fn command_project() -> Definition {
+        let mut project = registry_platform_yaml::Reader::new("workflow.yaml")
+            .scan(include_bytes!(
+                "../tests/fixtures/external-command/workflow.yaml"
+            ))
+            .unwrap()
+            .unwrap()
+            .to_json_value();
+        let started_by_event = project_value();
+        project["project"]["id"] = json!("record-follow-up");
+        project["types"]["event"] = started_by_event["types"]["event"].clone();
+        project["types"]
+            .as_object_mut()
+            .unwrap()
+            .remove("fee-input");
+        project["transforms"]
+            .as_object_mut()
+            .unwrap()
+            .remove("bill-request");
+        let workflow = &mut project["workflow"];
+        workflow["eventTriggers"] = started_by_event["workflow"]["eventTriggers"].clone();
+        workflow["calendarTriggers"] = json!({"month-start":{"cron":"0 0 1 * *","timezone":"UTC"}});
+        workflow["input"] = json!({
+            "type":"object","additionalProperties":false,
+            "properties":{
+                "recordId":{"type":"string","format":"uuid"},
+                "scheduledAt":{"type":"string","format":"date-time"}
+            }
+        });
+        workflow["steps"]["create"]["input"] = json!({"type":"input"});
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("workflow.yaml"), project.to_string()).unwrap();
+        std::fs::write(
+            root.path().join("functions.rhai"),
+            include_str!("../tests/fixtures/external-command/functions.rhai"),
+        )
+        .unwrap();
+        Definition::load(root.path()).unwrap()
+    }
+
+    /// An outside service that keeps the key and the content of each command.
+    struct Service {
+        binding: String,
+        commands: Mutex<Vec<(String, Value)>>,
+    }
+    #[async_trait::async_trait]
+    impl AdapterSet for Service {
+        fn binding_digest(&self) -> &str {
+            &self.binding
+        }
+        async fn call(&self, request: &CallRequest) -> CallOutcome {
+            let key = request.idempotency_key.clone().unwrap();
+            let command = (key, request.input.clone());
+            self.commands.lock().unwrap().push(command);
+            CallOutcome::Success(json!({"status":201,"body":{"billId":"bill-001"}}))
+        }
+    }
+
+    /// The backup is older than three of the starts, so the restored database
+    /// does not know them. The same start makes another run there, but it sends
+    /// the command that the service has already, under the same key.
+    #[tokio::test]
+    async fn a_start_that_comes_again_after_a_restore_sends_the_same_command() {
+        let database = OwnDatabase::create().await;
+        let namespace = format!("coordinator_{}", Uuid::new_v4().simple());
+        let definition = command_project();
+        let mut runtime = runtime(&namespace);
+        let payments = serde_json::from_value(json!({
+            "type":"external-http","baseUrl":"http://127.0.0.1:9","paths":["bills/status"],
+            "commandPath":"bills","responseSchema":{"type":"object"}
+        }))
+        .unwrap();
+        runtime.connections.insert("payments".into(), payments);
+        let binding = runtime.binding_digest_for(&definition.workflow).unwrap();
+        let person = json!({"recordId":"00000000-0000-4000-8000-000000000002"});
+
+        let store = Store::connect(&database.url, &namespace).await.unwrap();
+        store.migrate().await.unwrap();
+        let saved = store
+            .admit(&definition, person.clone(), "producer", "saved", &binding)
+            .await
+            .unwrap();
+        store
+            .admit_calendar_due(&definition, "month-start", &runtime)
+            .await
+            .unwrap();
+        let client = store.client().await.unwrap();
+        client
+            .batch_execute("UPDATE calendar_cursors SET cursor_at=cursor_at-interval '40 days'")
+            .await
+            .unwrap();
+        drop((client, store));
+        let restored = database.copy().await;
+
+        let (body, headers) = signed(&event());
+        let mut before_and_after = Vec::new();
+        for url in [&database.url, &restored.url] {
+            let store = Arc::new(Store::connect(url, &namespace).await.unwrap());
+            let started = store
+                .admit(&definition, person.clone(), "producer", "lost", &binding)
+                .await
+                .unwrap();
+            let delivered = verify(&body, &headers).unwrap();
+            let by_event = admit(&store, &definition, &runtime, delivered)
+                .await
+                .unwrap();
+            let CalendarCheck::Admitted(planned) = store
+                .admit_calendar_due(&definition, "month-start", &runtime)
+                .await
+                .unwrap()
+            else {
+                panic!("one planned time is due")
+            };
+            let service = Arc::new(Service {
+                binding: binding.clone(),
+                commands: Mutex::default(),
+            });
+            let worker = Worker::new(store.clone(), service.clone());
+            let runs = [started, by_event, planned.run_id];
+            for _ in 0..20 {
+                if !worker.tick().await.unwrap() {
+                    break;
+                }
+            }
+            for run in runs.into_iter().chain([saved]) {
+                assert_eq!(store.status(run).await.unwrap().state, "finished");
+            }
+            let mut commands = std::mem::take(&mut *service.commands.lock().unwrap());
+            commands.sort_by(|one, other| one.0.cmp(&other.0));
+            before_and_after.push((runs, commands));
+        }
+        restored.drop().await;
+        database.drop().await;
+
+        let [(runs, commands), (runs_again, commands_again)] = &before_and_after[..] else {
+            unreachable!("two databases")
+        };
+        let keys: BTreeSet<_> = commands.iter().map(|command| &command.0).collect();
+        assert_eq!((commands.len(), keys.len()), (4, 4));
+        assert_eq!(commands, commands_again);
+        for (run, again) in runs.iter().zip(runs_again) {
+            assert_ne!(run, again, "the restored database did not know this start");
+        }
     }
 
     #[tokio::test]

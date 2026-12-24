@@ -455,24 +455,9 @@ async fn a_copy_inside_the_server_holds_a_command_in_doubt() {
     let original = harness_in(own.url.clone()).await;
     let (h, run, adapters, worker) = sent_once_in(original, ONE, vec![lost()]).await;
     drop(worker);
-    let mut url = url::Url::parse(&own.url).unwrap();
-    let name = url.path().trim_start_matches('/').to_owned();
-    let copy = format!("{name}_copy");
-    url.set_path(&copy);
-    let shared = std::env::var("COORDINATOR_TEST_DATABASE_URL").unwrap();
-    let server = own_database::connect(&shared).await;
-    // PostgreSQL copies only a database that nobody uses.
-    for statement in [
-        format!("ALTER DATABASE {name} ALLOW_CONNECTIONS false"),
-        format!("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='{name}'"),
-        format!("CREATE DATABASE {copy} TEMPLATE {name}"),
-        // The service of this test looks into the original when it signs in.
-        format!("ALTER DATABASE {name} ALLOW_CONNECTIONS true"),
-    ] {
-        server.batch_execute(&statement).await.unwrap();
-    }
+    let copy = own.copy().await;
 
-    let (store, worker) = moved_to(&h, url.as_str(), &adapters).await;
+    let (store, worker) = moved_to(&h, &copy.url, &adapters).await;
     assert_eq!(from_another_database(&store).await, (Some(true), 1));
     assert!(worker.tick().await.unwrap());
     assert_eq!(adapters.sent(), 1);
@@ -481,8 +466,7 @@ async fn a_copy_inside_the_server_holds_a_command_in_doubt() {
     assert!(status.uncertain);
 
     drop((worker, store, h));
-    let dropped = format!("DROP DATABASE {copy} WITH (FORCE)");
-    server.batch_execute(&dropped).await.unwrap();
+    copy.drop().await;
     own.drop().await;
 }
 

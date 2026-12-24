@@ -7358,6 +7358,7 @@ async fn the_metrics_listener_counts_closed_series_and_leaves_the_gauge_stale_in
 }
 
 #[path = "support/own_database.rs"]
+#[allow(dead_code)]
 mod own_database;
 
 /// Without one of these functions Coordinator could send no command, so `apply`
