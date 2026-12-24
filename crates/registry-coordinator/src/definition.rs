@@ -2287,6 +2287,50 @@ impl Workflow {
         edges
     }
 
+    /// The calls whose saved Action contract BReg compares again, with the step
+    /// and the connection. With `from`, only those that a run at that step could
+    /// still reach. Nobody knows which way it will take.
+    pub(crate) fn action_calls(
+        &self,
+        from: Option<&str>,
+    ) -> Vec<(&str, &str, &crate::breg_action::ActionContract)> {
+        let reachable: Option<BTreeSet<&str>> = from.map(|step| {
+            let mut starts = vec![step];
+            starts.extend(
+                self.service_deadline
+                    .iter()
+                    .map(|limit| limit.next.as_str()),
+            );
+            starts
+                .into_iter()
+                .filter_map(|start| self.steps.get_key_value(start))
+                .flat_map(|(start, _)| reachable_from(self, start))
+                .collect()
+        });
+        self.steps
+            .iter()
+            .filter(|(name, _)| {
+                reachable
+                    .as_ref()
+                    .is_none_or(|reachable| reachable.contains(name.as_str()))
+            })
+            .filter_map(|(name, step)| match step {
+                Step::Call { call, .. }
+                    if matches!(
+                        call.operation,
+                        Operation::InvokeBregAction
+                            | Operation::StartProposal
+                            | Operation::SubmitProposal
+                    ) =>
+                {
+                    let contract = self.operations.get(&call.alias)?.action.as_ref()?;
+                    Some((name.as_str(), call.connection.as_str(), contract))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
     /// The edges of a step without the marked return of a correction.
     fn forward_edges<'a>(&'a self, name: &'a str) -> impl Iterator<Item = (&'static str, &'a str)> {
         self.edges(name).into_iter().filter(move |(_, next)| {

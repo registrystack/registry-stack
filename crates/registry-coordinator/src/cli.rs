@@ -369,6 +369,15 @@ enum Command {
         /// Change or ticket record identifier, such as OPS-1042 (1 to 64 ASCII letters, digits, and . _ : / # -, starting with a letter or a digit). Recorded only as an activation-scoped keyed hash in the activation ledger and audit.
         operator_reference: Option<OperatorReference>,
     },
+    /// Compare the Action contracts of open runs and active workflows with the ones that the Base Registry Engine (BReg) offers now, and count the runs that could still reach each Action. Changes nothing.
+    CheckActions {
+        #[arg(long = "action-contracts", value_name = "CONNECTION=FILE")]
+        /// Compare a connection with the action-contracts.json of a new BReg project instead of the running BReg; repeat for each connection.
+        action_contracts: Vec<crate::action_check::ContractsFile>,
+        #[arg(long = "active-package", value_name = "DIR")]
+        /// Also compare this active package directory, for a workflow whose package in the runtime file is not the active one; repeat for each workflow.
+        active_packages: Vec<PathBuf>,
+    },
     /// Inspect deployed workflow packages and schema using runtime credentials.
     DeploymentStatus,
     /// Generate the authenticated service OpenAPI document offline.
@@ -737,6 +746,7 @@ impl Command {
             Self::Plan { .. } => "plan",
             Self::Provision(_) => "provision",
             Self::Apply { .. } => "apply",
+            Self::CheckActions { .. } => "check-actions",
             Self::DeploymentStatus => "deployment-status",
             Self::Openapi => "openapi",
             Self::Start { .. } => "start",
@@ -1694,6 +1704,21 @@ async fn execute(
                 deployment::plan(&store, &r, &workflows, remove_workflow).await
             }
         }
+        Command::CheckActions {
+            action_contracts,
+            active_packages,
+        } => {
+            let r = runtime(cli, declared)?;
+            let workflows = deployment::load_workflows(deployment::config(&r)?)?;
+            workflows.validate(&r)?;
+            let store = deployment::open_ctl(&r, false).await?;
+            let packages = crate::action_check::Packages::read(
+                deployment::active_packages(&store, &r).await?,
+                &workflows,
+                active_packages,
+            )?;
+            crate::action_check::check(&store, &r, packages, action_contracts).await
+        }
         Command::DeploymentStatus => {
             let r = runtime(cli, declared)?;
             let workflows = deployment::load_workflows(deployment::config(&r)?)?;
@@ -2578,6 +2603,11 @@ pub async fn run() -> std::process::ExitCode {
                     }
                     eprint!("{}", report.render_human());
                     eprint!("{}", conflicting_runs(&e));
+                    if let (Command::CheckActions { .. }, Some(report)) =
+                        (&cli.command, e.members())
+                    {
+                        print!("{}", crate::action_check::render(report));
+                    }
                     print_explicit_settings(explicit_settings.as_deref().unwrap_or_default());
                     Ok(())
                 }
@@ -2685,6 +2715,7 @@ fn replace_with_service(mut command: std::process::Command, name: &str) -> std::
 /// the full report, and the OpenAPI document stays JSON in both formats.
 fn render_human(cli: &Cli, value: &Value) -> String {
     match &cli.command {
+        Command::CheckActions { .. } => crate::action_check::render(value),
         Command::Author { .. } => {
             if value["capability"] == "procedure-activity/v1" {
                 return format!("Activity preview {} {}\nReview the files and synthetic examples with --format json before sharing. {}", text(&value["pin"]["id"]), text(&value["pin"]["version"]), author_output::changed(value));

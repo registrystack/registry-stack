@@ -348,6 +348,45 @@ The code of a held run that you cancel after a restore comes from the backup. It
     crates/registry-coordinator/tests/support/held_runs.rs a_held_run_ends_by_a_cancel_and_at_its_limit, a_receipt_settles_an_ended_run_from_its_saved_command, a_restore_goes_on_beside_held_and_doubted_runs;
     crates/registry-coordinator/src/definition.rs DEFINITION_REFUSED, HELD_RUN_ADVICE, timezone_finding. */}
 
+### Check a register change
+
+A run keeps the contract of each BReg Action from its start. If the register changes such an Action, the call stops the run with `action-contract-changed`.
+`coordinatorctl check-actions` finds this out before. It needs the runtime file, reads the database, and changes nothing.
+
+1. Generate the contracts of the changed BReg project: `bregctl generate actions PROJECT --output DIR`.
+2. Compare them with the open runs, before you activate the project:
+
+   ```sh
+   coordinatorctl --runtime-config runtime.yaml check-actions \
+     --action-contracts CONNECTION=DIR/generated/action-contracts.json
+   ```
+
+   `CONNECTION` is the name of the BReg connection in the runtime file. Without the option, the command asks the running register.
+3. If runs are listed for an Action that is not `equal`, let them finish first, or keep the Action as it is.
+
+| `comparison` | Meaning |
+|---|---|
+| `equal` | The saved contract is the current one |
+| `different` | The Action has another revision or mode |
+| `not-offered` | The register or the file has no such Action, or the access profile does not see it |
+| `not-reachable` | The register could not be read, and `reason` says why. Nothing is known about the Action |
+
+Each line counts the open runs that **could still reach** the Action, how many stand there now, and when the oldest was admitted. Nobody knows yet which way a run will take.
+The active package of each workflow is compared too, also without a run, and so is the package of the runtime file. `inActivePackage` and `inRuntimeFilePackage` say which one holds the contract.
+If the runtime file names a version that is not active yet, Coordinator knows only the digest of the active one. Give its directory with `--active-package DIR`. Without it the command fails, because the next case still starts on the active version. Before the first `apply`, only the package of the runtime file is compared.
+The numbers belong to one moment. Runs start and move on after it, so repeat the check just before you activate the project.
+The command reads every open run from the database, so do not run it every minute.
+`unreadableRuns` are open runs whose definition this release cannot read.
+
+The command exits with 0 only if everything is `equal`, every active package was compared and every run was counted. Otherwise it fails with `action-contracts-differ`, `action-contracts-not-compared`, `action-active-packages-not-compared` or `action-runs-not-counted`, and the report still has the counts.
+
+It sees only the contracts of Actions. It does not see a removed field, a stricter permission, an Action whose data condition now refuses, an open Proposal, or a late decision about a run that has ended.
+
+{/* Evidence: crates/registry-coordinator/src/action_check.rs check, report, Packages, NOT_CHECKED;
+    crates/registry-coordinator/src/store/action_runs.rs open_action_runs;
+    crates/registry-coordinator/src/breg_action.rs current_action;
+    crates/registry-coordinator/tests/deployment_postgres.rs check_actions_counts_the_runs_that_a_register_change_could_stop. */}
+
 ### Calendar checks
 
 Each replica checks calendar triggers once per second using PostgreSQL transaction time (see [Start runs on a calendar](../../configure/coordinator/#start-runs-on-a-calendar)).

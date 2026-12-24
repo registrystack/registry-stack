@@ -382,9 +382,8 @@ pub fn resolve_operation(
     let export = imported
         .get(source)
         .filter(|value| {
-            value.get("apiVersion").and_then(Value::as_str)
-                == Some("id.registrystack.org/formats/breg/action-contracts/v1")
-                && value.get("kind").and_then(Value::as_str) == Some("BRegActionContracts")
+            value.get("apiVersion").and_then(Value::as_str) == Some(BREG_ACTION_CONTRACTS_API)
+                && value.get("kind").and_then(Value::as_str) == Some(BREG_ACTION_CONTRACTS_KIND)
         })
         .ok_or_else(invalid)?;
     let entries = export
@@ -884,6 +883,11 @@ pub fn admission_schemas() -> &'static Value {
         }
     })
 }
+
+/// The file that `bregctl generate actions` writes.
+pub(crate) const BREG_ACTION_CONTRACTS_API: &str =
+    "id.registrystack.org/formats/breg/action-contracts/v1";
+pub(crate) const BREG_ACTION_CONTRACTS_KIND: &str = "BRegActionContracts";
 
 /// The committed contract of a catalog operation.
 pub fn contract(operation: Operation) -> &'static OperationContract {

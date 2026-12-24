@@ -7,8 +7,8 @@
 
 use registry_breg_client::{
     BRegActionBinding, BRegActionInvocationRequest, BRegActionMode,
-    BRegActionTargetConditionsRequest, BRegIdempotencyKey, BRegPreparedAction, BRegProblemCode,
-    BaseRegistryClient, BaseRegistryClientError, TransportKind,
+    BRegActionTargetConditionsRequest, BRegIdempotencyKey, BRegMetadata, BRegPreparedAction,
+    BRegProblemCode, BaseRegistryClient, BaseRegistryClientError, TransportKind,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -29,6 +29,38 @@ pub struct ActionContract {
     pub action_revision: String,
     #[cfg_attr(feature = "schema", schemars(with = "String", extend("enum" = ["immediate", "proposal"])))]
     pub mode: BRegActionMode,
+}
+
+impl ActionContract {
+    /// Whether BReg would accept a call that was reviewed with this contract.
+    pub(crate) fn is_current(&self, revision: &str, mode: BRegActionMode) -> bool {
+        self.action_revision == revision && self.mode == mode
+    }
+}
+
+/// Why the current metadata does not carry the saved contract.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ContractMismatch {
+    /// The access profile does not see the Action.
+    NotOffered,
+    Changed,
+}
+
+/// The current Action of a saved contract. The call and `check-actions` both
+/// compare with this function.
+pub(crate) fn current_action(
+    metadata: &BRegMetadata,
+    profile: &str,
+    expected: &ActionContract,
+) -> Result<BRegActionBinding, ContractMismatch> {
+    let action = metadata
+        .select_action(&expected.action_id, profile)
+        .map_err(|_| ContractMismatch::NotOffered)?;
+    if expected.is_current(action.definition_revision(), action.mode()) {
+        Ok(action)
+    } else {
+        Err(ContractMismatch::Changed)
+    }
 }
 
 #[derive(Deserialize)]
@@ -125,27 +157,34 @@ pub(crate) fn failure(
     }
 }
 
-async fn binding(
+/// The metadata that the configured access profile sees.
+pub(crate) async fn metadata(
     client: &BaseRegistryClient,
     profile: &str,
-    operation: Operation,
-    expected: &ActionContract,
-) -> Result<BRegActionBinding, CallOutcome> {
-    let metadata = crate::adapters::breg_metadata_client(client)
+) -> Result<BRegMetadata, CallOutcome> {
+    crate::adapters::breg_metadata_client(client)
         .map_err(|error| failure(error, false, CallAs::Service))?
         .registry_contract(Some(profile))
         .await
         .map_err(|error| match error.status() {
             Some(403) => refused("product-forbidden"),
             _ => failure(error, false, CallAs::Service),
-        })?;
-    let action = metadata
-        .value
-        .select_action(&expected.action_id, profile)
-        .map_err(|_| refused("action-unavailable"))?;
-    if action.definition_revision() != expected.action_revision || action.mode() != expected.mode {
-        return Err(refused("action-contract-changed"));
-    }
+        })
+        .map(|complete| complete.value)
+}
+
+async fn binding(
+    client: &BaseRegistryClient,
+    profile: &str,
+    operation: Operation,
+    expected: &ActionContract,
+) -> Result<BRegActionBinding, CallOutcome> {
+    let action = current_action(&metadata(client, profile).await?, profile, expected).map_err(
+        |mismatch| match mismatch {
+            ContractMismatch::NotOffered => refused("action-unavailable"),
+            ContractMismatch::Changed => refused("action-contract-changed"),
+        },
+    )?;
     // Invoke changes a Record at once; start and submit open a Proposal that
     // BReg's review authority decides. Neither runs the other mode's Action.
     let wanted = if operation == Operation::InvokeBregAction {

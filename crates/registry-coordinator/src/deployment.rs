@@ -1688,6 +1688,18 @@ async fn installation(
         schema,
     })
 }
+/// The package digest of each active workflow. It is empty before the first
+/// activation. The database keeps only these digests, never the packages.
+pub(crate) async fn active_packages(
+    store: &Store,
+    runtime: &RuntimeConfig,
+) -> Result<BTreeMap<String, String>> {
+    let mut client = store.client().await.map_err(|_| store_unavailable())?;
+    let snapshot = activation_snapshot(&mut client).await?;
+    let installed = installation(store, &snapshot, runtime, &layout()?).await?;
+    snapshot.commit().await.map_err(|_| store_unavailable())?;
+    Ok(installed.workflows)
+}
 /// Refuse to retire a workflow while any of its runs could still act or needs review.
 async fn check_removals(
     store: &Store,

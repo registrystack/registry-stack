@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Durable institutional coordination using shared Registry Platform primitives.
 
+mod action_check;
 pub mod adapters;
 pub mod authoring;
 pub mod breg_action;

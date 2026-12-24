@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `coordinatorctl check-actions` compares the BReg Action contracts that open
+  runs and active workflows hold with the running register, or with the
+  `action-contracts.json` of a changed BReg project (`--action-contracts
+  CONNECTION=FILE`). It counts the open runs that could still reach each Action
+  and changes nothing. If the runtime file names another package than the active
+  one, both are compared: give the active one with `--active-package DIR`. The
+  command exits with 0 only if everything is equal, every active package was
+  compared and every open run could be counted.
 - A run that this release holds because it cannot read its definition now has a
   way out. `cancel` ends it, and it ends at its deadline. It ends as `cancelled`
   only when no call that writes can have been sent, and otherwise as
