@@ -1370,7 +1370,15 @@ The policy also needs these members. The [office question project](https://githu
 
 Add `--casework DIR` to compare the purposes, outcomes, results, reasons and display schemas with a Casework project.
 Each difference is an error that names the policy, the member and what to write.
-Without `--casework`, the report says that nothing was compared.
+With `--format json`, each entry in `policies` has a `state`, also when the command fails because one of them differs:
+
+| `state` | Meaning |
+| --- | --- |
+| `fits` | The policy holds every question of this office |
+| `differs` | `diagnostics` says what to change in the policy |
+| `missing` | The Casework project has no policy with this ID. This is a warning, because the office can have another Casework project |
+
+Without `--casework`, there is no `state` and `compared` is `false`.
 
 #### For the owner of the procedure
 
