@@ -1,0 +1,222 @@
+stack:
+  release: beta-76
+  version: 0.62.0
+  source_repo: registrystack/registry-stack
+  source_tag: v0.62.0
+artifacts:
+  registry-manifest: 0.62.0
+  evidence: 0.62.0
+  evidencectl: 0.62.0
+  evidence-oid4vci: 0.62.0
+  evidence-oid4vp: 0.62.0
+  evidencectl-installer: 0.62.0
+  registry-docs: 0.62.0
+  discovery: 0.62.0
+  discoveryctl: 0.62.0
+  discovery-installer: 0.62.0
+  breg: 0.62.0
+  bregctl: 0.62.0
+  breg-mcp: 0.62.0
+  breg-mcp-installer: 0.62.0
+  breg-review: 0.62.0
+  breg-review-installer: 0.62.0
+  breg-installer: 0.62.0
+  casework: 0.62.0
+  caseworkctl: 0.62.0
+  casework-installer: 0.62.0
+  scheduling: 0.62.0
+  schedulingctl: 0.62.0
+  scheduling-installer: 0.62.0
+  messaging: 0.62.0
+  messagingctl: 0.62.0
+  messaging-installer: 0.62.0
+  registry-render: 0.62.0
+  registry-render-installer: 0.62.0
+  registry-manifest-installer: 0.62.0
+  coordinator: 0.62.0
+  coordinatorctl: 0.62.0
+  coordinator-installer: 0.62.0
+  adapter: 0.62.0
+  adapterctl: 0.62.0
+  adapter-installer: 0.62.0
+  documents: 0.62.0
+  documentsctl: 0.62.0
+  documents-installer: 0.62.0
+  rstack: 0.62.0
+  rstack-installer: 0.62.0
+  registry-session: 0.62.0
+  registry-compact: 0.62.0
+  registry-language-server: 0.62.0
+  registry-client-node: 0.62.0
+  registry-client-python: 0.62.0
+identifier_catalog:
+  path: products/identifiers/generated/catalog.v1.json
+  sha256: 0b60e4e67eb3e4c9e0ed2207f7f9e70183d2813dee72186e647644c0a76425eb
+  entry_count: 480
+external:
+  thunderid:
+    kind: image-pin
+    repo: thunder-id/thunderid
+    ref: 4781138cc2fad783db6a5287358a5aed4987eb53
+    version: 1.0.3
+    images:
+      thunderid: ghcr.io/thunder-id/thunderid:1.0.3@sha256:61bbc3b6b3d1a45d2cdc8017fe6832e9f4c5ce41a488f79d6c86c3d06dc3eec6
+  esignet-relay-authenticator:
+    kind: image-pin
+    repo: registrystack/esignet-relay-authenticator
+    ref: 9030f38aac2c85b2e7a2980ec23e2f8e72da97ff
+    version: 0.6.1
+    images:
+      authenticator: ghcr.io/registrystack/esignet-relay-authenticator:0.6.1@sha256:826ff864a981379dbbdd9bff0f663cd4c1952a1f1fa7c84a076bccce58931dd4
+      oidc-ui: ghcr.io/registrystack/esignet-oidc-ui:0.6.1@sha256:2629150e0733ad443d1e563d48790922c88968e93bbf5989a1b9c1974bc109c7
+warnings:
+- code: coordinator-new-database
+  classification: breaking-change
+  surface: state
+  products:
+  - coordinator
+  detail: Coordinator v0.62.0 creates state schema 11 and refuses the database of v0.61.0 and every earlier
+    version. There is no upgrade in place and open cases do not continue. The new database does not know
+    earlier starts, so a repeated start opens a second case. v0.61.0 cannot use the new database.
+  action: Stop new cases and finish or end every open case on the old version. Settle office work and
+    messages that ended cases left open, and run retain. Stop Coordinator and back up its database, keys,
+    packages, runtime file and audit journal. Set an unused namespace, then plan and apply with the v0.62.0
+    tools. Keep the old installation to look up old cases, and set the date on which you delete it.
+  notes: Coordinator
+  check:
+  - coordinatorctl --format json --runtime-config "$PWD/runtime.yaml" plan
+  - coordinatorctl --runtime-config "$PWD/runtime.yaml" deployment-status
+- code: coordinator-packages
+  classification: breaking-change
+  surface: deployment
+  products:
+  - coordinator
+  detail: A package that v0.62.0 builds holds the names of its offices, and v0.61.0 refuses such a package.
+    A package with a review request gets a new digest and a new workflowRevision when you build it again,
+    also from unchanged files.
+  action: Keep the packages of v0.61.0 for going back. After you build a package again, review it, update
+    expectedDigest in the runtime file, and give your callers the new workflowRevision.
+  notes: Coordinator
+  check:
+  - coordinatorctl --format json check .
+- code: coordinator-withdrawals
+  classification: breaking-change
+  surface: state
+  products:
+  - coordinator
+  detail: A review withdrawal without a clear reply no longer holds the case. Coordinator repeats it until
+    Casework confirms or the case reaches its limit, and the case stays running. At the limit it ends as expired
+    with withdrawal-unconfirmed. A review request or withdrawal that Casework cannot read now holds the
+    case with casework-contract-differs, where the case failed.
+  action: Alert on coordinator_withdrawals_unconfirmed above zero. Tell the office named in deadlineFollowUp
+    to look in Casework before it closes such work.
+  notes: Coordinator
+  check:
+  - curl -fsS "$COORDINATOR_METRICS_URL/metrics" | grep coordinator_withdrawals_unconfirmed
+- code: coordinator-withdrawal-fixtures
+  classification: breaking-change
+  surface: cli
+  products:
+  - coordinator
+  detail: coordinatorctl test refuses an example whose reply to a review withdrawal names another request,
+    subject, policy or submission digest, or whose result breaks the review protocol. coordinatorctl package
+    refuses a project with a failing example.
+  action: Copy requestId, subject, policy and submission digest from the accepted request into the reply
+    of the withdrawal, and correct the result.
+  notes: Coordinator
+  check:
+  - coordinatorctl test .
+- code: coordinator-check-warnings
+  classification: breaking-change
+  surface: cli
+  products:
+  - coordinator
+  detail: coordinatorctl check can warn about an unchanged workflow with coordinator.case.long, coordinator.wait.longer-than-case,
+    coordinator.follow-up.unsettled-work-hidden, or coordinator.acting-for.effect-before-check on the
+    route of an overdue correction. They stop a pipeline that uses --deny-warnings.
+  action: Read each warning, then change the workflow or accept the warning in your pipeline.
+  notes: Coordinator
+  check:
+  - coordinatorctl check . --deny-warnings
+- code: coordinator-clients
+  classification: breaking-change
+  surface: sdk
+  products:
+  - coordinator
+  detail: Earlier clients cannot read an inspection with a message in the state retry. In Rust, the run
+    models gain public fields and ReminderState gains Retry.
+  action: Upgrade the Rust, Node.js and Python clients before you apply a workflow with a notice. Set the
+    added fields in Rust test doubles and handle Retry in exhaustive matches.
+  notes: Coordinator
+  check:
+  - npm ls @registrystack/client-node
+  - cargo check --all-targets
+- code: casework-migration-208
+  classification: breaking-change
+  surface: state
+  products:
+  - casework
+  detail: Migration 0208 changes the Casework database and blocks Casework while it rebuilds indexes. It
+    goes one way. v0.61.0 refuses to start on schema version 208.
+  action: Stop registry-mcp, then every old Casework instance, and back up Casework. Run caseworkctl apply
+    --runtime-config "$PWD/runtime.yaml" in a quiet window, also for an unchanged package, and confirm
+    schema version 208. Start the new Casework, then the new registry-mcp. To go back, restore the backup.
+    Requests and decisions accepted after it are then missing.
+  notes: Casework
+  check:
+  - caseworkctl --format json status --runtime-config "$PWD/runtime.yaml"
+- code: casework-upgrade-order
+  classification: breaking-change
+  surface: http
+  products:
+  - casework
+  - coordinator
+  detail: A review request can name its piece of work in work. An earlier Casework refuses such a request
+    with 422 request.unprocessable. An earlier instance that still runs beside the new one can close an
+    open question that has work.
+  action: Upgrade Casework before Coordinator and before every other service that sends work. Stop every
+    old Casework instance first and start none again.
+  notes: Casework
+  check:
+  - caseworkctl --format json status --runtime-config "$PWD/runtime.yaml"
+- code: casework-review-clients
+  classification: breaking-change
+  surface: sdk
+  products:
+  - casework
+  detail: The Rust struct ReviewCreateRequest gains the field work. The clients now read a 422 request.unprocessable
+    refusal that names a member, so outcomeUnknown (Node.js) and outcome_unknown (Python) are false where
+    they were true.
+  action: 'Add work: None where Rust code lists every field. Check code that repeats a request because
+    of the unknown outcome, because it now stops. Correct the request instead.'
+  notes: Casework
+  check:
+  - cargo check --all-targets
+  - grep -rnE "outcomeUnknown|outcome_unknown" ./clients
+- code: platform-action-contracts
+  classification: breaking-change
+  surface: cli
+  products:
+  - platform
+  - coordinator
+  detail: rstack service check, rstack dev check and rstack dev start refuse a service whose workflow holds
+    an outdated contract of a BReg Action, with rstack.service.action-contract-outdated. A contract that
+    cannot be compared is a warning, which --deny-warnings refuses.
+  action: Run the command that the message names to write the current contract, then review and package
+    the workflow again.
+  notes: rstack
+  check:
+  - rstack service check service.yaml
+- code: platform-preview-coordinator
+  classification: breaking-change
+  surface: state
+  products:
+  - platform
+  - coordinator
+  detail: A project with a Coordinator that rstack dev kept under v0.61.0 cannot start with its data, because
+    Coordinator does not take over the earlier database.
+  action: Save what you need, then run rstack dev start . --clean once. It deletes the development data
+    of the project.
+  notes: rstack
+  check:
+  - rstack dev check .
