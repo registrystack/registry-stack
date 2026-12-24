@@ -65,6 +65,7 @@ pub(crate) use history::HISTORY_KINDS;
 pub(crate) use history::HISTORY_TABLE;
 pub use history::{HistoryEntry, RunHistory};
 mod late;
+mod near_limit;
 pub(crate) use continuity::NOTICE_UNCONFIRMED;
 pub use continuity::{FollowUpStatus, ReminderStatus, ResolvedBy, RevisionStatus};
 mod processes;
@@ -156,6 +157,21 @@ macro_rules! claimable_run {
         "NOT run.restore_review_required AND NOT run.cancel_requested AND run.payload_erased_at IS NULL AND run.hold_code IS NULL"
     };
 }
+
+/// A step in doubt that is due, but waits, and whose run is near its limit:
+/// in the last quarter of its time, and at most one day before the end. A step
+/// that is due goes out at once. One that has been due for ten minutes is held
+/// back by a pause or a long queue, or this service was off. Dispatch keeps
+/// `unknown` only after an attempt, so a step that a person sent again and that
+/// was not tried since is not one of them.
+const DOUBT_NEAR_LIMIT: &str = concat!(
+    "state.state='pending' AND state.uncertain AND state.attempt>0 AND state.pausable IS NOT NULL AND state.step=run.step
+     AND state.next_attempt_at<=transaction_timestamp()-interval '10 minutes'
+     AND run.deadline_at>transaction_timestamp()
+     AND run.deadline_at-LEAST(interval '1 day',(run.deadline_at-run.admitted_at)/4)<=transaction_timestamp()
+     AND NOT control.restore_hold AND ",
+    claimable_run!()
+);
 
 /// The columns that [`decode`] reads, in its order.
 macro_rules! job_columns {
@@ -5920,9 +5936,13 @@ impl DispatchStore for Store {
             "attention"
         };
         // Dispatch expires a pending job only once its run deadline passed,
-        // so the run records the code every other deadline path records.
+        // so the run records the code every other deadline path records. The
+        // hold before the limit is the only one that comes earlier.
         let code = match audit.transition {
             _ if unconfirmed => WITHDRAWAL_UNCONFIRMED,
+            Transition::Expired { .. } if audit.record.before_deadline => {
+                near_limit::HELD_BEFORE_LIMIT
+            }
             Transition::Expired { .. } => "deadline-reached",
             transition => transition.as_str(),
         };

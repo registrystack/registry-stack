@@ -1711,6 +1711,147 @@ async fn a_command_in_doubt_that_reaches_its_limit_in_a_pause_needs_a_person() {
     assert_eq!(services.calls_to("tax"), called, "nothing more was sent");
 }
 
+/// Every case has the last ten minutes of its hour left, and every step that is
+/// pending has been due for eleven minutes.
+const NEAR_LIMIT: &str = "UPDATE {schema}.runs SET admitted_at=clock_timestamp()-interval '50 minutes',
+        deadline_at=clock_timestamp()+interval '10 minutes';
+     UPDATE {schema}.jobs SET next_attempt_at=clock_timestamp()-interval '11 minutes' WHERE state='pending'";
+
+/// A message that may have arrived and that goes again by itself.
+async fn in_doubt(rig: &Rig) -> Uuid {
+    let dispatchers = rig.store.lane_dispatchers().unwrap();
+    rig.services.answer("tax", Answer::Lost);
+    let run = rig.call(&call("tax")).await;
+    let job = rig.lease(&dispatchers, "call").await;
+    let sent = rig.worker().send(&job).await.unwrap();
+    dispatchers.finish(&job, sent).await.unwrap();
+    let (state, attempt, uncertain, _) = rig.job(run, "call").await;
+    assert_eq!((state.as_str(), attempt, uncertain), ("pending", 1, true));
+    run
+}
+
+/// Before the limit a person can still send the command again, so it is held in
+/// time. A step that they sent again is not held a second time.
+#[tokio::test]
+async fn a_command_in_doubt_is_held_before_its_limit_in_a_pause() {
+    let services = Services::new(&[]);
+    let rig = Rig::new(services.clone()).await;
+    let run = in_doubt(&rig).await;
+    // The pause has to begin without this case.
+    rig.sql("UPDATE {schema}.jobs SET next_attempt_at=clock_timestamp()+interval '30 minutes' WHERE state='pending'")
+        .await;
+    let _loop = rig.paused("tax", &[("tax", 2, true)]).await;
+    let called = services.calls_to("tax");
+    rig.sql(NEAR_LIMIT).await;
+    assert!(!rig.store.hold_doubts_near_limit().await);
+
+    let held = Some("held-before-limit".to_owned());
+    let job = rig.job(run, "call").await;
+    assert_eq!(job, ("unknown".into(), 1, true, held.clone()));
+    let status = rig.store.status(run).await.unwrap();
+    assert_eq!(
+        (status.state.as_str(), status.failure_code),
+        ("attention", held)
+    );
+    let inspected = rig.store.inspect(run, BINDING).await.unwrap();
+    let inspected = serde_json::to_value(inspected).unwrap();
+    assert_eq!(inspected["recovery"]["retryAllowed"], true, "{inspected}");
+    let others = "failure_code='held-before-limit'";
+    assert_eq!(rig.jobs(others).await, 1, "the cases without a doubt wait");
+
+    rig.store.retry_same(run, BINDING).await.unwrap();
+    rig.sql(NEAR_LIMIT).await;
+    assert!(!rig.store.hold_doubts_near_limit().await);
+    let (state, attempt, uncertain, _) = rig.job(run, "call").await;
+    assert_eq!((state.as_str(), attempt, uncertain), ("pending", 0, true));
+    assert_eq!(services.calls_to("tax"), called, "nothing more was sent");
+}
+
+/// Nobody has to look at the receiver of a command that was never sent, or that
+/// certainly did not arrive. These cases wait until the limit and expire.
+#[tokio::test]
+async fn a_step_that_was_never_in_doubt_is_not_held_before_its_limit() {
+    let services = Services::new(&[("tax", Answer::Unavailable)]);
+    let rig = Rig::new(services.clone()).await;
+    let dispatchers = rig.store.lane_dispatchers().unwrap();
+    let refused = rig.call(&call("tax")).await;
+    let job = rig.lease(&dispatchers, "call").await;
+    let sent = rig.worker().send(&job).await.unwrap();
+    dispatchers.finish(&job, sent).await.unwrap();
+    let unsent = rig.call(&call("tax")).await;
+    rig.sql(NEAR_LIMIT).await;
+    assert!(!rig.store.hold_doubts_near_limit().await);
+    for (run, attempts) in [(refused, 1), (unsent, 0)] {
+        let (state, attempt, uncertain, _) = rig.job(run, "call").await;
+        let expected = ("pending", attempts, false);
+        assert_eq!((state.as_str(), attempt, uncertain), expected);
+        assert_eq!(rig.state(run).await, "running");
+    }
+
+    rig.sql("UPDATE {schema}.runs SET deadline_at=clock_timestamp()-interval '1 second'")
+        .await;
+    // One claim ends both first, and then finds nothing to send.
+    let claimed = dispatchers.claim(ClaimMaintenance::Run, Vec::new()).await;
+    assert!(matches!(claimed, Ok(Claim::Idle)));
+    for run in [refused, unsent] {
+        assert_eq!(rig.state(run).await, "expired");
+    }
+    assert_eq!(services.calls_to("tax"), 1);
+}
+
+/// The last quarter of the time of a case counts, at most one day of it, and
+/// only a step that waited for ten minutes. A restore, a cancel and the limit
+/// itself have their own rules.
+#[tokio::test]
+async fn a_command_in_doubt_is_held_only_when_it_waits_near_its_limit() {
+    const LONG: &str = "UPDATE {schema}.runs SET admitted_at=clock_timestamp()-interval '10 days',deadline_at=clock_timestamp()+interval";
+    for (change, held) in [
+        (String::new(), true),
+        ("UPDATE {schema}.jobs SET next_attempt_at=clock_timestamp()-interval '9 minutes'".into(), false),
+        ("UPDATE {schema}.runs SET admitted_at=clock_timestamp()-interval '40 minutes',deadline_at=clock_timestamp()+interval '20 minutes'".into(), false),
+        (format!("{LONG} '25 hours'"), false),
+        (format!("{LONG} '23 hours'"), true),
+        ("UPDATE {schema}.runs SET deadline_at=clock_timestamp()-interval '1 second'".into(), false),
+        ("UPDATE {schema}.runs SET cancel_requested=true".into(), false),
+        ("UPDATE {schema}.runs SET restore_review_required=true".into(), false),
+        ("UPDATE {schema}.control SET restore_hold=true".into(), false),
+    ] {
+        let rig = Rig::new(Services::new(&[])).await;
+        let run = in_doubt(&rig).await;
+        rig.sql(NEAR_LIMIT).await;
+        rig.sql(&change).await;
+        assert!(!rig.store.hold_doubts_near_limit().await, "{change}");
+        let expected = if held { "unknown" } else { "pending" };
+        assert_eq!(rig.job(run, "call").await.0, expected, "{change}");
+    }
+}
+
+/// A withdrawal repeats until the limit, also when its answer was lost. A hold
+/// would end it too early.
+#[tokio::test]
+async fn a_withdrawal_in_doubt_is_not_held_before_its_limit() {
+    let services = Services::new(&[]);
+    let rig = Rig::new(services.clone()).await;
+    waiting(&rig).await;
+    services.answer("review", Answer::Lost);
+    rig.sql(
+        "UPDATE {schema}.completion_waits SET timeout_at=clock_timestamp()-interval '1 second',
+            started_at=clock_timestamp()-interval '1 hour',not_before=clock_timestamp();
+         UPDATE {schema}.jobs SET next_attempt_at=clock_timestamp() WHERE step='await-review'",
+    )
+    .await;
+    let running = Loop::start(&rig.lanes_with(&[("review", 2, false)]));
+    let lost = "step='withdraw' AND state='pending' AND uncertain AND attempt>0";
+    until("the answer to the withdrawal is lost", || async {
+        rig.jobs(lost).await == 1
+    })
+    .await;
+    drop(running);
+    rig.sql(NEAR_LIMIT).await;
+    assert!(!rig.store.hold_doubts_near_limit().await);
+    assert_eq!(rig.jobs(lost).await, 1);
+}
+
 /// While the service is down, one case at a time tries it. The first clear
 /// answer sends all of them, and nobody does anything for it.
 #[tokio::test]
