@@ -12,8 +12,6 @@ import sys
 import unittest
 from pathlib import Path
 import tempfile
-from unittest.mock import patch
-from subprocess import CompletedProcess
 
 import yaml
 
@@ -167,19 +165,28 @@ class RunnerValidation(unittest.TestCase):
                 '[[test]]\nname = "journey"\nrequired-features = ["postgres-test"]\n',
                 encoding="utf-8",
             )
-            (root / "tests/journey.rs").write_text(
-                '#[path = "journey/supply.rs"]\nmod supply;\n', encoding="utf-8",
-            )
             (root / "tests/journey/supply.rs").write_text(
                 '#[test]\nfn selectable() {}\n', encoding="utf-8",
             )
-            with patch.object(validator.subprocess, "run", return_value=CompletedProcess([], 0, "supply::selectable: test\n")) as runner:
+            (root / "tests/journey/unowned.rs").write_text(
+                '#[test]\nfn selectable() {}\n', encoding="utf-8",
+            )
+            (root / "tests/journey/gated.rs").write_text(
+                '#[test]\n#[cfg(feature = "postgres-test")]\nfn selectable() {}\n', encoding="utf-8",
+            )
+            (root / "tests/journey.rs").write_text(
+                '#[path = "journey/supply.rs"]\nmod supply;\n#[path = "journey/gated.rs"]\nmod gated;\n',
+                encoding="utf-8",
+            )
+            for module in ("supply", "gated"):
                 self.assertEqual(validator.runner_violations(root, [{
-                    "path": "tests/journey/supply.rs", "name": "selectable",
+                    "path": f"tests/journey/{module}.rs", "name": "selectable",
                 }]), [])
-                command = runner.call_args.args[0]
-                self.assertIn("journey", command)
-                self.assertIn("postgres-test", command)
+            # The runner loads no such module, so its test would never run.
+            [failure] = validator.runner_violations(root, [{
+                "path": "tests/journey/unowned.rs", "name": "selectable",
+            }])
+            self.assertIn("not selectable", failure)
 
     def test_python_discovery_rejects_an_ordinary_method(self) -> None:
         with tempfile.TemporaryDirectory(prefix="scheduling-python-inventory.") as directory:

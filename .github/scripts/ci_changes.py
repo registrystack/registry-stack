@@ -2126,11 +2126,17 @@ def classify(
         or any(matches(path, *SERVICE_PREVIEW_INPUTS) for path in paths)
     )
 
+    # The three contract validators read their cited tests with these scripts.
+    cited_test_reader = any(
+        path in {".github/scripts/cited_tests.py", ".github/scripts/rust_tests.py"}
+        for path in paths
+    )
+
     outputs = {
         "full_sweep": full_sweep,
         # A checkpoint includes the contract tests. Exercise the standalone
         # wrappers as well when either entry point changes or on a full sweep.
-        "standalone_contracts": full_sweep or run_all or any(
+        "standalone_contracts": full_sweep or run_all or cited_test_reader or any(
             path.startswith(("products/scheduling/", "products/messaging/", "products/documents/"))
             and path.endswith(("/check-contracts.sh", "/check-checkpoint.sh", "/check-schemas.sh"))
             for path in paths
@@ -2210,7 +2216,7 @@ def classify(
         "evidence_contracts": bool(affected & EVIDENCE_PACKAGES),
         "evidence_assurance": evidence_assurance,
         "evidence_postgres": bool(affected & EVIDENCE_POSTGRES_PACKAGES),
-        "scheduling_contracts": bool(affected & SCHEDULING_PACKAGES),
+        "scheduling_contracts": cited_test_reader or bool(affected & SCHEDULING_PACKAGES),
         "breg_contracts_lanes": list(
             BREG_CONTRACTS_LANES if integration else BREG_REVIEW_LANES
         ),
@@ -2229,9 +2235,9 @@ def classify(
             integration or "registry-platform-activation" in affected
         ) and bool(affected & (SCHEDULING_PACKAGES | {"registry-platform-dispatch"})),
         "scheduling_managed_journey": scheduling_managed_journey,
-        "messaging_contracts": bool(affected & MESSAGING_PACKAGES),
+        "messaging_contracts": cited_test_reader or bool(affected & MESSAGING_PACKAGES),
         "messaging_postgres": bool(affected & MESSAGING_PACKAGES),
-        "documents_contracts": bool(affected & DOCUMENTS_PACKAGES),
+        "documents_contracts": cited_test_reader or bool(affected & DOCUMENTS_PACKAGES),
         "documents_postgres": bool(affected & DOCUMENTS_POSTGRES_PACKAGES),
         "adapter_contracts": adapter_contracts,
         "adapter_native_boundaries": adapter_native_boundaries,

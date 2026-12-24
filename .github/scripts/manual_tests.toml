@@ -1,0 +1,344 @@
+# Ignored Rust tests that no CI job runs, and why. check_test_runs.py refuses an
+# ignored test that is neither run nor listed here, an entry that CI now runs,
+# and a contract or page that cites one of these tests as evidence.
+#
+# A reason starts with one of three words:
+# - "By design": the test is a tool or a measurement for a person.
+# - "Covered": another check that CI runs proves the same behaviour.
+# - "Gap": the test should run, and the reason names what is missing.
+
+[[manual]]
+file = "crates/registry-adapter-connectors/tests/breg_native.rs"
+reason = "Gap: test-connector-native.py runs it by default, and CI selects only that script's job-destinations suite."
+tests = [
+    "a_connector_fault_for_a_bad_input_is_typed",
+    "automatic_proposal_recovery_reads_the_observed_state",
+    "batch_commits_create_and_patch_atomically",
+    "direct_create_and_patch_honor_preconditions",
+    "immediate_action_invokes_once_and_recovery_proves_no_duplicate",
+    "ingestion_run_opens_and_commits_one_chunk",
+    "proposal_start_submit_and_observe_through_the_connector",
+]
+
+[[manual]]
+file = "crates/registry-adapter/tests/payment_service.rs"
+reason = "Gap: the job that installs uv and starts the payment simulator runs no Rust test."
+tests = [
+    "a_configured_return_url_waits_for_the_payer_and_the_outcome_comes_from_the_provider",
+]
+
+[[manual]]
+file = "crates/registry-breg/src/tests/action_handler_benchmark_tests.rs"
+reason = "By design: a timing measurement for a person to run and read, with no pass threshold for CI."
+tests = [
+    "benchmark_variant_times_engine_construction_compilation_and_evaluation",
+]
+
+[[manual]]
+file = "crates/registry-breg/tests/issuer_portability.rs"
+reason = "By design: test-issuer-portability.py compares two real issuers on demand."
+tests = [
+    "stock_and_keycloak_preserve_authority_and_cutover_rejects_the_old_issuer",
+    "stock_to_keycloak_preserves_native_proposal_issuer_isolation",
+]
+
+[[manual]]
+file = "crates/registry-breg/tests/postgres_client_capabilities.rs"
+reason = "Gap: needs an installed public client package and a live registry in one job."
+tests = [
+    "installed_node_package_completes_real_client_journey",
+    "installed_python_package_completes_real_client_journey",
+]
+
+[[manual]]
+file = "crates/registry-breg/tests/postgres_consent_access.rs"
+reason = "By design: a timing measurement for a person to run and read, with no pass threshold for CI."
+tests = [
+    "real_postgres_consent_gated_list_latency_budget",
+]
+
+[[manual]]
+file = "crates/registry-breg/tests/postgres_generated_console.rs"
+reason = "Gap: needs the generated console JavaScript and both native clients in a PostgreSQL job."
+tests = [
+    "generated_typescript_and_python_consoles_use_live_http_and_rls",
+]
+
+[[manual]]
+file = "crates/registry-breg/tests/postgres_kernel.rs"
+reason = "By design: a timing measurement for a person to run and read, with no pass threshold for CI."
+tests = [
+    "benchmark_record_transaction",
+]
+
+[[manual]]
+file = "crates/registry-breg/tests/postgres_read.rs"
+reason = "By design: a timing measurement for a person to run and read, with no pass threshold for CI."
+tests = [
+    "benchmark_audited_record_get",
+    "benchmark_audited_record_list_count_continuation",
+    "benchmark_audited_record_lookup",
+]
+
+[[manual]]
+file = "crates/registry-breg/tests/postgres_spatial_read.rs"
+reason = "Gap: needs the built native_geojson example, which no PostgreSQL shard builds."
+tests = [
+    "rust_geojson_example_reads_real_postgis",
+]
+
+[[manual]]
+file = "crates/registry-breg/tests/postgres_statistics_load.rs"
+reason = "By design: a one-million-unit measurement, too long for CI."
+tests = [
+    "million_unit_release_at_the_cell_bound_measurement",
+    "million_unit_three_dimension_statistics_measurement",
+]
+
+[[manual]]
+file = "crates/registry-bregctl/src/examples/recovery_tests.rs"
+reason = "By design: a child process that the interruption tests of the same file start themselves."
+tests = [
+    "interrupted_example_child",
+]
+
+[[manual]]
+file = "crates/registry-bregctl/tests/local_package.rs"
+reason = "Gap: needs a prepared rstack run, which no job hands to this test."
+tests = [
+    "a_local_placeholder_project_runs_without_becoming_a_deployment_package",
+]
+
+[[manual]]
+file = "crates/registry-casework/src/task_grants/native_exchange_tests.rs"
+reason = "Gap: needs a container image built around its own network probe."
+tests = [
+    "configured_private_thunderid_is_discovered_on_an_owned_docker_network",
+]
+
+[[manual]]
+file = "crates/registry-compact/src/main.rs"
+reason = "Gap: needs the prepared runtimes of a compact deployment named in COMPACT_TEST_ARGS."
+tests = [
+    "real_products_restart_without_leaving_threads_or_descriptors",
+]
+
+[[manual]]
+file = "crates/registry-coordinator/tests/deployment_postgres.rs"
+reason = "Gap: test-generated-clients.py runs it, and no job provides the Node.js and Python bindings with both type checkers."
+tests = [
+    "generated_external_job_clients_read_a_successful_terminal_outcome",
+    "generated_typed_clients_start_get_and_cancel_real_runs",
+]
+
+[[manual]]
+file = "crates/registry-coordinator/tests/deployment_postgres.rs"
+reason = "Gap: test-restore.sh runs it, and no job provides the matching pg_dump and psql."
+tests = [
+    "restoring_a_two_flow_backup_keeps_every_flow_and_its_runs",
+]
+
+[[manual]]
+file = "crates/registry-coordinator/tests/evidence_service.rs"
+reason = "Gap: no Coordinator job builds the Evidence binaries it needs."
+tests = [
+    "independent_enrollment_precedes_signed_two_role_acquisition",
+    "two_households_require_the_exact_checked_roster_even_when_both_contain_the_candidate",
+]
+
+[[manual]]
+file = "crates/registry-coordinator/tests/messaging_integration.rs"
+reason = "Gap: test-restore.sh runs it, and no job provides the matching pg_dump and psql."
+tests = [
+    "restoring_an_older_backup_cannot_repeat_a_real_accepted_message",
+]
+
+[[manual]]
+file = "crates/registry-coordinator/tests/run_find_postgres.rs"
+reason = "By design: a workload of about 200,000 runs, for a person to run alone."
+tests = [
+    "reads_of_a_large_installation_follow_the_runs_that_they_need",
+]
+
+[[manual]]
+file = "crates/registry-coordinator/tests/sdk_generation.rs"
+reason = "Gap: test-generated-clients.py runs it, and no job provides the TypeScript compiler it names."
+tests = [
+    "typescript_closed_empty_object_rejects_primitives_and_members",
+    "typescript_intersection_rejects_invalid_union_members",
+]
+
+[[manual]]
+file = "crates/registry-discovery/tests/query_capacity_bench.rs"
+reason = "By design: a timing measurement for a person to run and read, with no pass threshold for CI."
+tests = [
+    "query_capacity_at_compiled_bounds",
+]
+
+[[manual]]
+file = "crates/registry-documents/tests/restore_drill.rs"
+reason = "By design: rehearses the documented restore drill with pg_dump and pg_restore on demand."
+tests = [
+    "rehearse_the_restore_drill_against_a_disposable_database",
+]
+
+[[manual]]
+file = "crates/registry-documents/tests/volume_fit.rs"
+reason = "By design: sizes database storage and its backups on demand."
+tests = [
+    "measure_the_volume_fit_of_database_storage",
+]
+
+[[manual]]
+file = "crates/registry-evidence-client-node/tests/golden_fixture.rs"
+reason = "By design: rewrites the committed fixture that the other tests of the file compare with."
+tests = [
+    "regenerate_golden_fixture",
+]
+
+[[manual]]
+file = "crates/registry-evidence-client-py/tests/golden_fixture.rs"
+reason = "By design: rewrites the committed fixture that the other tests of the file compare with."
+tests = [
+    "regenerate_golden_fixture",
+]
+
+[[manual]]
+file = "crates/registry-evidence-oid4vp/tests/device_run.rs"
+reason = "By design: needs a person with a real wallet and a public HTTPS origin."
+tests = [
+    "a_real_wallet_presents_to_the_verifier",
+]
+
+[[manual]]
+file = "crates/registry-evidence/src/kernel.rs"
+reason = "By design: a timing measurement for a person to run and read, with no pass threshold for CI."
+tests = [
+    "completed_lookup_validation_performance",
+]
+
+[[manual]]
+file = "crates/registry-evidence/src/runtime_tests.rs"
+reason = "By design: serves a demonstration for a person to query with curl."
+tests = [
+    "first_curl_exercises_and_verifies_the_evidence_server",
+    "sd_jwt_vc_demo_serves_a_credential_for_curl",
+]
+
+[[manual]]
+file = "crates/registry-evidence/src/runtime_tests.rs"
+reason = "By design: a throughput measurement whose rates depend on the host."
+tests = [
+    "soak_reports_request_throughput_against_the_audit_ceiling",
+    "sustained_load_holds_one_thousand_requests_per_second",
+]
+
+[[manual]]
+file = "crates/registry-evidence/tests/live_sources.rs"
+reason = "By design: reads a public demonstration server with credentials that CI does not hold."
+tests = [
+    "dhis2",
+    "opencrvs",
+    "opencrvs_chain",
+]
+
+[[manual]]
+file = "crates/registry-evidencectl/tests/production_handoff.rs"
+reason = "Gap: starts a complete local issuer, source and Evidence, which no Evidence job prepares."
+tests = [
+    "production_candidate_handoff_reaches_verified_assertion_and_audit",
+    "public_lifecycle_keeps_local_dev_state_out_of_the_production_candidate",
+]
+
+[[manual]]
+file = "crates/registry-platform-crypto/src/document_signature/tests.rs"
+reason = "By design: writes signed samples for an interoperability check with OpenSSL."
+tests = [
+    "write_openssl_interop_artifacts",
+]
+
+[[manual]]
+file = "crates/registry-platform-crypto/src/lib.rs"
+reason = "By design: a timing measurement for a person to run and read, with no pass threshold for CI."
+tests = [
+    "eddsa_sign_microbench",
+    "eddsa_verify_microbench",
+]
+
+[[manual]]
+file = "crates/registry-render/tests/serve_seal.rs"
+reason = "By design: writes sealed samples for a person to inspect."
+tests = [
+    "write_served_seal_samples",
+]
+
+[[manual]]
+file = "crates/registry-rstack-dev/src/browser_session_test.rs"
+reason = "By design: checks one released Session binary, which a person supplies."
+tests = [
+    "released_session_signs_in_refreshes_and_revokes_at_the_run_issuer",
+]
+
+[[manual]]
+file = "crates/registry-rstack-dev/src/docker.rs"
+reason = "Gap: starts its own PostgreSQL in Docker and needs psql, and no command selects it."
+tests = [
+    "dev_and_provisioner_catalogs_match",
+]
+
+[[manual]]
+file = "crates/registry-rstack-dev/src/products.rs"
+reason = "Gap: needs a built Session binary in the job that tests this crate."
+tests = [
+    "generated_session_keeps_only_referenced_service_only_aliases",
+]
+
+[[manual]]
+file = "crates/registry-rstack-dev/src/roles/token_shapes.rs"
+reason = "By design: compares the token shapes with a baseline tree that a person supplies."
+tests = [
+    "compare_dev_fixture_token_shapes",
+]
+
+[[manual]]
+file = "crates/registry-rstack/tests/client_generate.rs"
+reason = "Gap: needs Node.js 24 and an installed local client package."
+tests = [
+    "selected_compiled_adapter_needs_no_compilers",
+    "selected_generation_uses_only_required_compilers",
+    "unselected_compiled_adapter_needs_no_compilers",
+    "unselected_generation_uses_only_required_compilers",
+]
+
+[[manual]]
+file = "crates/registry-rstack/tests/dev_run.rs"
+reason = "Gap: needs a TLS PostgreSQL server or Docker with the product runtimes. test-rstack-dev.py covers the maintained journeys in CI."
+tests = [
+    "a_casework_only_run_starts_reports_and_stops_without_breg",
+    "a_run_with_a_represented_policy_starts_with_no_authored_runtime_file",
+    "a_run_without_a_preview_starts_with_a_represented_policy",
+    "breg_alone_runs_end_to_end",
+    "breg_attaches_to_an_independent_signed_hook_receiver",
+    "breg_schema_test_failure_passes_the_tool_report_through",
+    "casework_alone_runs_end_to_end",
+    "casework_run_issuer_binding_needs_no_run_source_command",
+    "casework_run_issuer_mismatch_names_the_dev_yaml_pointer",
+    "coordinator_starter_starts_with_run_owned_keys",
+    "managed_clean_accepts_stopped_and_expired_runs_and_blocks_a_racing_start",
+    "managed_restart_adds_a_first_encrypted_field_and_keeps_records",
+    "managed_restart_says_which_tests_and_journeys_prove_the_current_project",
+]
+
+[[manual]]
+file = "crates/registry-rstack/tests/dev_run.rs"
+reason = "Covered: verify_messaging_alone in test-rstack-dev.py runs this journey in CI, with email delivery as well."
+tests = [
+    "messaging_alone_runs_end_to_end",
+]
+
+[[manual]]
+file = "crates/registry-rstack/tests/identity.rs"
+reason = "Gap: needs the built OID4VCI, OID4VP and MCP binaries."
+tests = [
+    "real_writers_generate_one_setup_from_distinct_issuer_entry_ids",
+]

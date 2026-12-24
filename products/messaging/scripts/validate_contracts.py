@@ -10,9 +10,9 @@ shape the product committed to:
 - every invariant names a threat, an enforcement point, and a refusal;
 - an enforced or partial invariant names a negative test, and every cited
   test exists in the cited file and is selectable by its runner. Rust
-  inventories compile the selected target with its required features;
-  citations may add features for gated library modules. Python inventories
-  use unittest discovery. Neither inventory executes test bodies;
+  tests are read from the source of the target that owns them, under its
+  required features; citations may add features for gated library modules.
+  Python tests use unittest discovery. Neither runs a test body;
 - a pending invariant names the slice that owes it and what that slice will
   prove, and cites no test until the slice lands;
 - the traceability document covers exactly the invariants that are not
@@ -28,15 +28,15 @@ its own evidence note.
 
 from __future__ import annotations
 
-import json
 import re
-import subprocess
 import sys
-import tomllib
 from pathlib import Path
 from typing import Callable
 
 import yaml
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / ".github/scripts"))
+from cited_tests import runner_violations  # noqa: E402
 
 CONTRACT_API_VERSION = "registry.registrystack.org/product-contract/v1"
 TRACEABILITY_CONTRACT = "registry.messaging.security-test-traceability/v1"
@@ -261,102 +261,6 @@ def validate(
         *traceability_violations(traceability, matrix, resolve),
         *decisions_violations(decisions, resolve),
     ]
-
-
-def runner_violations(root: Path, citations: list[dict]) -> list[str]:
-    """List tests, never execute them, caching each runner within this check."""
-    inventories: dict[tuple[str, ...], set[str]] = {}
-    failures: list[str] = []
-    for path, name, features in sorted({
-        (test["path"], test["name"], tuple(test.get("features", []))) for test in citations
-    }):
-        source = (root / path).resolve()
-        if not source.is_relative_to(root.resolve()) or not source.is_file():
-            failures.append(f"{path}: cited test source is missing or outside the repository")
-            continue
-        try:
-            if source.suffix == ".rs":
-                manifest = next(
-                    (parent / "Cargo.toml" for parent in source.parents
-                     if parent.is_relative_to(root.resolve())
-                     and (parent / "Cargo.toml").is_file()),
-                    None,
-                )
-                if manifest is None:
-                    raise ValueError("no Cargo manifest for cited test")
-                package = tomllib.loads(manifest.read_text(encoding="utf-8"))
-                command = ["cargo", "test", "--locked", "--manifest-path", str(manifest)]
-                relative = source.relative_to(manifest.parent)
-                targets = package.get("test", [])
-                target = next((target for target in targets if
-                    target.get("path", f"tests/{target['name']}.rs") == relative.as_posix()), None)
-                if target is not None or relative.parts[0] == "tests":
-                    if target is None and len(relative.parts) != 2:
-                        raise ValueError("cite the integration test target source")
-                    target = target or {"name": source.stem}
-                    command.extend(["--test", target["name"]])
-                    if target.get("required-features"):
-                        command.extend(["--features", ",".join(target["required-features"])])
-                else:
-                    command.append("--lib")
-                if features:
-                    command.extend(["--features", ",".join(features)])
-                command.extend(["--", "--list", "--format", "terse"])
-                key = tuple(command)
-                if key not in inventories:
-                    result = subprocess.run(command, cwd=root, check=True,
-                                            capture_output=True, text=True)
-                    inventories[key] = {
-                        line.removesuffix(": test") for line in result.stdout.splitlines()
-                        if line.endswith(": test")
-                    }
-                matches = [test for test in inventories[key]
-                           if test == name or test.endswith(f"::{name}")]
-            elif source.suffix == ".py":
-                # A separate interpreter keeps discovery imports and load_tests
-                # hooks out of the validator's own module namespace.
-                command = [sys.executable, "-c", PYTHON_TEST_INVENTORY, str(source)]
-                key = tuple(command)
-                if key not in inventories:
-                    result = subprocess.run(command, cwd=root, check=True,
-                                            capture_output=True, text=True)
-                    inventories[key] = set(json.loads(result.stdout))
-                matches = [test for test in inventories[key]
-                           if test == name or test.endswith(f".{name}")]
-            else:
-                raise ValueError("cited file is neither Rust nor Python")
-            if len(matches) != 1:
-                failures.append(f"{path}: {name} is not selectable as one test by its runner")
-        except (OSError, ValueError, subprocess.CalledProcessError) as error:
-            # Do not turn a failed build or import into an empty passing inventory.
-            failures.append(f"{path}: test inventory failed ({type(error).__name__})")
-    return failures
-
-
-PYTHON_TEST_INVENTORY = """\
-import inspect
-import json
-from pathlib import Path
-import sys
-import unittest
-
-source = Path(sys.argv[1]).resolve()
-loader = unittest.TestLoader()
-suite = loader.discover(str(source.parent), pattern=source.name)
-if loader.errors:
-    raise RuntimeError("unittest discovery failed")
-
-def names(suite):
-    for test in suite:
-        if isinstance(test, unittest.TestSuite):
-            yield from names(test)
-        else:
-            method = getattr(test, test._testMethodName)
-            if Path(inspect.getfile(method)).resolve() == source:
-                yield test.id()
-
-print(json.dumps(list(names(suite))))
-"""
 
 
 def cited_tests(value: object) -> list[dict]:
