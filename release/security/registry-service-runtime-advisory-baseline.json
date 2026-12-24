@@ -66,7 +66,7 @@
       "severity": "High",
       "status": "accepted_risk",
       "owner": "@jeremi",
-      "rationale": "The packaged gcc-14-base files are documentation only. The affected libstdc++ binary heap erase_if template is absent from the reviewed production build. The locked Rust executable and its native build inputs showed no use of this C++ template or dependency on libstdc++. This Linux amd64 reproduction covers the stock BReg, Casework, Coordinator, Messaging and Evidence servers only. The variable lookup is SQLite's Unix VFS. Native extension support is compiled in, but the serving build omits rusqlite's load_extension feature and the reviewed SQL authorizer denies load_extension. Reassess on a fix or changes to the build, executable, native dependencies, extension policy, environment or mounts.\n\nv0.61.0 review-only rehearsal 51306609848/1 at source 974a4cf2ac01a7d9dd3ffbf6cf7dd2ecca030599 produced this Linux amd64 image sha256:0e66f4ec2822420e4ba1db7b7d86e06fd2037be0a01c83a194542b6b6daa9904. Grype still identifies CVE-2026-102010 in gcc-14-base 14.2.0-19. The ordered base DiffIDs and OCI process configuration match the recorded policy. Asserted loader and library bytes are unchanged from the preceding binding. The application executable was rebuilt and rehashed. The rootfs has no locale archive, and the entrypoint has no direct catopen, wcrtomb or wcsrtombs imports and no ELF NEEDED dependency on libstdc++. The ELF report flags one variable dlsym lookup. The bundled rusqlite feature set omits load_extension, and the statement authorizer refuses SQL load_extension. The ELF report alone does not rule out every dynamic load. The same run's signed-Evidence receipt binds this image and its OCI config and verifies readiness, a signed response, denials, audit and clean shutdown. This carry-forward covers the stock nonroot image and operator-controlled configuration, retains the 2027-01-03 expiry, and must be revisited on its recorded invalidation triggers.",
+      "rationale": "The packaged gcc-14-base files are documentation only. The affected libstdc++ binary heap erase_if template is absent from the reviewed production build. The locked Rust executable and its native build inputs showed no use of this C++ template or dependency on libstdc++. This Linux amd64 reproduction covers the stock BReg, Casework, Coordinator, Messaging and Evidence servers only. The variable lookup is SQLite's Unix VFS. Native extension support is compiled in, but the serving build omits rusqlite's load_extension feature and the reviewed SQL authorizer denies load_extension. Reassess on a fix or changes to the build, executable, native dependencies, extension policy, environment or mounts.\n\nv0.61.0 review-only rehearsal 51381805362/1 at source 0c8b5a457f46d9c199bba72fd9ace680662c5443 produced this Linux amd64 image sha256:2ceac7db85c88bb3c73ee5bd4c21a34b26235edaa8109f59e040a3516485f3f5. Grype still identifies CVE-2026-102010 in gcc-14-base 14.2.0-19. The ordered base DiffIDs and OCI process configuration match the recorded policy. Asserted loader and library bytes are unchanged from the preceding binding. The application executable was rebuilt and rehashed. The rootfs has no locale archive, and the entrypoint has no direct catopen, wcrtomb or wcsrtombs imports and no ELF NEEDED dependency on libstdc++. The ELF report flags one variable dlsym lookup. The bundled rusqlite feature set omits load_extension, and the statement authorizer refuses SQL load_extension. The ELF report alone does not rule out every dynamic load. The same run's signed-Evidence receipt binds this image and its OCI config and verifies readiness, a signed response, denials, audit and clean shutdown. This carry-forward covers the stock nonroot image and operator-controlled configuration, retains the 2027-01-03 expiry, and must be revisited on its recorded invalidation triggers.",
       "reviewed_at": "2026-12-21",
       "expires_at": "2027-01-03",
       "invalidation_triggers": [
@@ -88,8 +88,8 @@
       "component_layer_id": "sha256:a307e19cb6eb7f3fad51e76f29d74ee1e4871cca209ebe1fb67b08a554a6630d",
       "exposure_assertion": {
         "kind": "whole_image_fingerprint_equals",
-        "reference_image_digest": "sha256:0e66f4ec2822420e4ba1db7b7d86e06fd2037be0a01c83a194542b6b6daa9904",
-        "reference_source_revision": "974a4cf2ac01a7d9dd3ffbf6cf7dd2ecca030599",
+        "reference_image_digest": "sha256:2ceac7db85c88bb3c73ee5bd4c21a34b26235edaa8109f59e040a3516485f3f5",
+        "reference_source_revision": "0c8b5a457f46d9c199bba72fd9ace680662c5443",
         "reference_provenance": "local_reproduction",
         "runtime_definition_digest": "sha256:6d76fd7a5df9518b98826a501493e796bfd734317756fac5d243e052c829ce5b",
         "files": [
@@ -118,7 +118,7 @@
             "sha256": "sha256:564b08f4acbdb81d0d158a11249304e92a7d3e84337c1380d6c0d5b8280c6439"
           }
         ],
-        "definition_digest": "sha256:c8f39533fda05f550397e9b687131beb4626ee3f7e43155e3008e40b8cc5638f"
+        "definition_digest": "sha256:6b9d68af10a61813239fed3997c89e9f5028bf8869b17841b609e900f67da7b2"
       }
     },
     {
@@ -128,7 +128,7 @@
       "severity": "High",
       "status": "accepted_risk",
       "owner": "@jeremi",
-      "rationale": "The shipped libgcc_s.so.1 is an unwinder linked to libc and the loader. The affected libstdc++ binary heap erase_if template is absent from the reviewed production build. The locked Rust executable and its native build inputs showed no use of this C++ template or dependency on libstdc++. This Linux amd64 reproduction covers the stock BReg, Casework, Coordinator, Messaging and Evidence servers only. The variable lookup is SQLite's Unix VFS. Native extension support is compiled in, but the serving build omits rusqlite's load_extension feature and the reviewed SQL authorizer denies load_extension. Reassess on a fix or changes to the build, executable, native dependencies, extension policy, environment or mounts.\n\nv0.61.0 review-only rehearsal 51306609848/1 at source 974a4cf2ac01a7d9dd3ffbf6cf7dd2ecca030599 produced this Linux amd64 image sha256:0e66f4ec2822420e4ba1db7b7d86e06fd2037be0a01c83a194542b6b6daa9904. Grype still identifies CVE-2026-102010 in libgcc-s1 14.2.0-19. The ordered base DiffIDs and OCI process configuration match the recorded policy. Asserted loader and library bytes are unchanged from the preceding binding. The application executable was rebuilt and rehashed. The rootfs has no locale archive, and the entrypoint has no direct catopen, wcrtomb or wcsrtombs imports and no ELF NEEDED dependency on libstdc++. The ELF report flags one variable dlsym lookup. The bundled rusqlite feature set omits load_extension, and the statement authorizer refuses SQL load_extension. The ELF report alone does not rule out every dynamic load. The same run's signed-Evidence receipt binds this image and its OCI config and verifies readiness, a signed response, denials, audit and clean shutdown. This carry-forward covers the stock nonroot image and operator-controlled configuration, retains the 2027-01-03 expiry, and must be revisited on its recorded invalidation triggers.",
+      "rationale": "The shipped libgcc_s.so.1 is an unwinder linked to libc and the loader. The affected libstdc++ binary heap erase_if template is absent from the reviewed production build. The locked Rust executable and its native build inputs showed no use of this C++ template or dependency on libstdc++. This Linux amd64 reproduction covers the stock BReg, Casework, Coordinator, Messaging and Evidence servers only. The variable lookup is SQLite's Unix VFS. Native extension support is compiled in, but the serving build omits rusqlite's load_extension feature and the reviewed SQL authorizer denies load_extension. Reassess on a fix or changes to the build, executable, native dependencies, extension policy, environment or mounts.\n\nv0.61.0 review-only rehearsal 51381805362/1 at source 0c8b5a457f46d9c199bba72fd9ace680662c5443 produced this Linux amd64 image sha256:2ceac7db85c88bb3c73ee5bd4c21a34b26235edaa8109f59e040a3516485f3f5. Grype still identifies CVE-2026-102010 in libgcc-s1 14.2.0-19. The ordered base DiffIDs and OCI process configuration match the recorded policy. Asserted loader and library bytes are unchanged from the preceding binding. The application executable was rebuilt and rehashed. The rootfs has no locale archive, and the entrypoint has no direct catopen, wcrtomb or wcsrtombs imports and no ELF NEEDED dependency on libstdc++. The ELF report flags one variable dlsym lookup. The bundled rusqlite feature set omits load_extension, and the statement authorizer refuses SQL load_extension. The ELF report alone does not rule out every dynamic load. The same run's signed-Evidence receipt binds this image and its OCI config and verifies readiness, a signed response, denials, audit and clean shutdown. This carry-forward covers the stock nonroot image and operator-controlled configuration, retains the 2027-01-03 expiry, and must be revisited on its recorded invalidation triggers.",
       "reviewed_at": "2026-12-21",
       "expires_at": "2027-01-03",
       "invalidation_triggers": [
@@ -150,8 +150,8 @@
       "component_layer_id": "sha256:a307e19cb6eb7f3fad51e76f29d74ee1e4871cca209ebe1fb67b08a554a6630d",
       "exposure_assertion": {
         "kind": "whole_image_fingerprint_equals",
-        "reference_image_digest": "sha256:0e66f4ec2822420e4ba1db7b7d86e06fd2037be0a01c83a194542b6b6daa9904",
-        "reference_source_revision": "974a4cf2ac01a7d9dd3ffbf6cf7dd2ecca030599",
+        "reference_image_digest": "sha256:2ceac7db85c88bb3c73ee5bd4c21a34b26235edaa8109f59e040a3516485f3f5",
+        "reference_source_revision": "0c8b5a457f46d9c199bba72fd9ace680662c5443",
         "reference_provenance": "local_reproduction",
         "runtime_definition_digest": "sha256:6d76fd7a5df9518b98826a501493e796bfd734317756fac5d243e052c829ce5b",
         "files": [
@@ -180,7 +180,7 @@
             "sha256": "sha256:564b08f4acbdb81d0d158a11249304e92a7d3e84337c1380d6c0d5b8280c6439"
           }
         ],
-        "definition_digest": "sha256:c8f39533fda05f550397e9b687131beb4626ee3f7e43155e3008e40b8cc5638f"
+        "definition_digest": "sha256:6b9d68af10a61813239fed3997c89e9f5028bf8869b17841b609e900f67da7b2"
       }
     },
     {
@@ -190,7 +190,7 @@
       "severity": "High",
       "status": "accepted_risk",
       "owner": "@jeremi",
-      "rationale": "The reviewed serving executable does not import catopen. Its OCI environment has only PATH and SSL_CERT_FILE. The supplied workloads leave LANG and catalog paths unset and keep the process environment under operator control. This Linux amd64 reproduction covers the stock BReg, Casework, Coordinator, Messaging and Evidence servers only. The variable lookup is SQLite's Unix VFS. Native extension support is compiled in, but the serving build omits rusqlite's load_extension feature and the reviewed SQL authorizer denies load_extension. Reassess on a fix or changes to the build, executable, native dependencies, extension policy, environment or mounts.\n\nv0.61.0 review-only rehearsal 51306609848/1 at source 974a4cf2ac01a7d9dd3ffbf6cf7dd2ecca030599 produced this Linux amd64 image sha256:0e66f4ec2822420e4ba1db7b7d86e06fd2037be0a01c83a194542b6b6daa9904. Grype still identifies CVE-2026-146837 in libc6 2.41-12+deb13u6. The ordered base DiffIDs and OCI process configuration match the recorded policy. Asserted loader and library bytes are unchanged from the preceding binding. The application executable was rebuilt and rehashed. The rootfs has no locale archive, and the entrypoint has no direct catopen, wcrtomb or wcsrtombs imports and no ELF NEEDED dependency on libstdc++. The ELF report flags one variable dlsym lookup. The bundled rusqlite feature set omits load_extension, and the statement authorizer refuses SQL load_extension. The ELF report alone does not rule out every dynamic load. The same run's signed-Evidence receipt binds this image and its OCI config and verifies readiness, a signed response, denials, audit and clean shutdown. This carry-forward covers the stock nonroot image and operator-controlled configuration, retains the 2027-01-03 expiry, and must be revisited on its recorded invalidation triggers.",
+      "rationale": "The reviewed serving executable does not import catopen. Its OCI environment has only PATH and SSL_CERT_FILE. The supplied workloads leave LANG and catalog paths unset and keep the process environment under operator control. This Linux amd64 reproduction covers the stock BReg, Casework, Coordinator, Messaging and Evidence servers only. The variable lookup is SQLite's Unix VFS. Native extension support is compiled in, but the serving build omits rusqlite's load_extension feature and the reviewed SQL authorizer denies load_extension. Reassess on a fix or changes to the build, executable, native dependencies, extension policy, environment or mounts.\n\nv0.61.0 review-only rehearsal 51381805362/1 at source 0c8b5a457f46d9c199bba72fd9ace680662c5443 produced this Linux amd64 image sha256:2ceac7db85c88bb3c73ee5bd4c21a34b26235edaa8109f59e040a3516485f3f5. Grype still identifies CVE-2026-146837 in libc6 2.41-12+deb13u6. The ordered base DiffIDs and OCI process configuration match the recorded policy. Asserted loader and library bytes are unchanged from the preceding binding. The application executable was rebuilt and rehashed. The rootfs has no locale archive, and the entrypoint has no direct catopen, wcrtomb or wcsrtombs imports and no ELF NEEDED dependency on libstdc++. The ELF report flags one variable dlsym lookup. The bundled rusqlite feature set omits load_extension, and the statement authorizer refuses SQL load_extension. The ELF report alone does not rule out every dynamic load. The same run's signed-Evidence receipt binds this image and its OCI config and verifies readiness, a signed response, denials, audit and clean shutdown. This carry-forward covers the stock nonroot image and operator-controlled configuration, retains the 2027-01-03 expiry, and must be revisited on its recorded invalidation triggers.",
       "reviewed_at": "2026-12-21",
       "expires_at": "2027-01-03",
       "invalidation_triggers": [
@@ -212,8 +212,8 @@
       "component_layer_id": "sha256:a307e19cb6eb7f3fad51e76f29d74ee1e4871cca209ebe1fb67b08a554a6630d",
       "exposure_assertion": {
         "kind": "whole_image_fingerprint_equals",
-        "reference_image_digest": "sha256:0e66f4ec2822420e4ba1db7b7d86e06fd2037be0a01c83a194542b6b6daa9904",
-        "reference_source_revision": "974a4cf2ac01a7d9dd3ffbf6cf7dd2ecca030599",
+        "reference_image_digest": "sha256:2ceac7db85c88bb3c73ee5bd4c21a34b26235edaa8109f59e040a3516485f3f5",
+        "reference_source_revision": "0c8b5a457f46d9c199bba72fd9ace680662c5443",
         "reference_provenance": "local_reproduction",
         "runtime_definition_digest": "sha256:6d76fd7a5df9518b98826a501493e796bfd734317756fac5d243e052c829ce5b",
         "files": [
@@ -242,7 +242,7 @@
             "sha256": "sha256:564b08f4acbdb81d0d158a11249304e92a7d3e84337c1380d6c0d5b8280c6439"
           }
         ],
-        "definition_digest": "sha256:c8f39533fda05f550397e9b687131beb4626ee3f7e43155e3008e40b8cc5638f"
+        "definition_digest": "sha256:6b9d68af10a61813239fed3997c89e9f5028bf8869b17841b609e900f67da7b2"
       }
     },
     {
@@ -252,7 +252,7 @@
       "severity": "High",
       "status": "accepted_risk",
       "owner": "@jeremi",
-      "rationale": "The reviewed image has no yi_US locale data or locale archive. The executable does not import wcrtomb or wcsrtombs. The supplied workloads leave locale selection unset and do not mount extra locales. The CP1255 locale conversion path is outside these serving modes. This Linux amd64 reproduction covers the stock BReg, Casework, Coordinator, Messaging and Evidence servers only. The variable lookup is SQLite's Unix VFS. Native extension support is compiled in, but the serving build omits rusqlite's load_extension feature and the reviewed SQL authorizer denies load_extension. Reassess on a fix or changes to the build, executable, native dependencies, extension policy, environment or mounts.\n\nv0.61.0 review-only rehearsal 51306609848/1 at source 974a4cf2ac01a7d9dd3ffbf6cf7dd2ecca030599 produced this Linux amd64 image sha256:0e66f4ec2822420e4ba1db7b7d86e06fd2037be0a01c83a194542b6b6daa9904. Grype still identifies CVE-2026-146838 in libc6 2.41-12+deb13u6. The ordered base DiffIDs and OCI process configuration match the recorded policy. Asserted loader and library bytes are unchanged from the preceding binding. The application executable was rebuilt and rehashed. The rootfs has no locale archive, and the entrypoint has no direct catopen, wcrtomb or wcsrtombs imports and no ELF NEEDED dependency on libstdc++. The ELF report flags one variable dlsym lookup. The bundled rusqlite feature set omits load_extension, and the statement authorizer refuses SQL load_extension. The ELF report alone does not rule out every dynamic load. The same run's signed-Evidence receipt binds this image and its OCI config and verifies readiness, a signed response, denials, audit and clean shutdown. This carry-forward covers the stock nonroot image and operator-controlled configuration, retains the 2027-01-03 expiry, and must be revisited on its recorded invalidation triggers.",
+      "rationale": "The reviewed image has no yi_US locale data or locale archive. The executable does not import wcrtomb or wcsrtombs. The supplied workloads leave locale selection unset and do not mount extra locales. The CP1255 locale conversion path is outside these serving modes. This Linux amd64 reproduction covers the stock BReg, Casework, Coordinator, Messaging and Evidence servers only. The variable lookup is SQLite's Unix VFS. Native extension support is compiled in, but the serving build omits rusqlite's load_extension feature and the reviewed SQL authorizer denies load_extension. Reassess on a fix or changes to the build, executable, native dependencies, extension policy, environment or mounts.\n\nv0.61.0 review-only rehearsal 51381805362/1 at source 0c8b5a457f46d9c199bba72fd9ace680662c5443 produced this Linux amd64 image sha256:2ceac7db85c88bb3c73ee5bd4c21a34b26235edaa8109f59e040a3516485f3f5. Grype still identifies CVE-2026-146838 in libc6 2.41-12+deb13u6. The ordered base DiffIDs and OCI process configuration match the recorded policy. Asserted loader and library bytes are unchanged from the preceding binding. The application executable was rebuilt and rehashed. The rootfs has no locale archive, and the entrypoint has no direct catopen, wcrtomb or wcsrtombs imports and no ELF NEEDED dependency on libstdc++. The ELF report flags one variable dlsym lookup. The bundled rusqlite feature set omits load_extension, and the statement authorizer refuses SQL load_extension. The ELF report alone does not rule out every dynamic load. The same run's signed-Evidence receipt binds this image and its OCI config and verifies readiness, a signed response, denials, audit and clean shutdown. This carry-forward covers the stock nonroot image and operator-controlled configuration, retains the 2027-01-03 expiry, and must be revisited on its recorded invalidation triggers.",
       "reviewed_at": "2026-12-21",
       "expires_at": "2027-01-03",
       "invalidation_triggers": [
@@ -274,8 +274,8 @@
       "component_layer_id": "sha256:a307e19cb6eb7f3fad51e76f29d74ee1e4871cca209ebe1fb67b08a554a6630d",
       "exposure_assertion": {
         "kind": "whole_image_fingerprint_equals",
-        "reference_image_digest": "sha256:0e66f4ec2822420e4ba1db7b7d86e06fd2037be0a01c83a194542b6b6daa9904",
-        "reference_source_revision": "974a4cf2ac01a7d9dd3ffbf6cf7dd2ecca030599",
+        "reference_image_digest": "sha256:2ceac7db85c88bb3c73ee5bd4c21a34b26235edaa8109f59e040a3516485f3f5",
+        "reference_source_revision": "0c8b5a457f46d9c199bba72fd9ace680662c5443",
         "reference_provenance": "local_reproduction",
         "runtime_definition_digest": "sha256:6d76fd7a5df9518b98826a501493e796bfd734317756fac5d243e052c829ce5b",
         "files": [
@@ -304,7 +304,7 @@
             "sha256": "sha256:564b08f4acbdb81d0d158a11249304e92a7d3e84337c1380d6c0d5b8280c6439"
           }
         ],
-        "definition_digest": "sha256:c8f39533fda05f550397e9b687131beb4626ee3f7e43155e3008e40b8cc5638f"
+        "definition_digest": "sha256:6b9d68af10a61813239fed3997c89e9f5028bf8869b17841b609e900f67da7b2"
       }
     },
     {
@@ -314,7 +314,7 @@
       "severity": "High",
       "status": "accepted_risk",
       "owner": "@jeremi",
-      "rationale": "The packaged gcc-14-base files are documentation only. The affected libstdc++ aligned allocation operator is absent from the reviewed production build. The locked Rust executable and its native build inputs showed no use of this C++ operator or dependency on libstdc++. This Linux amd64 reproduction covers the stock BReg, Casework, Coordinator, Messaging and Evidence servers only. The variable lookup is SQLite's Unix VFS. Native extension support is compiled in, but the serving build omits rusqlite's load_extension feature and the reviewed SQL authorizer denies load_extension. Reassess on a fix or changes to the build, executable, native dependencies, extension policy, environment or mounts.\n\nv0.61.0 review-only rehearsal 51306609848/1 at source 974a4cf2ac01a7d9dd3ffbf6cf7dd2ecca030599 produced this Linux amd64 image sha256:0e66f4ec2822420e4ba1db7b7d86e06fd2037be0a01c83a194542b6b6daa9904. Grype still identifies CVE-2026-95619 in gcc-14-base 14.2.0-19. The ordered base DiffIDs and OCI process configuration match the recorded policy. Asserted loader and library bytes are unchanged from the preceding binding. The application executable was rebuilt and rehashed. The rootfs has no locale archive, and the entrypoint has no direct catopen, wcrtomb or wcsrtombs imports and no ELF NEEDED dependency on libstdc++. The ELF report flags one variable dlsym lookup. The bundled rusqlite feature set omits load_extension, and the statement authorizer refuses SQL load_extension. The ELF report alone does not rule out every dynamic load. The same run's signed-Evidence receipt binds this image and its OCI config and verifies readiness, a signed response, denials, audit and clean shutdown. This carry-forward covers the stock nonroot image and operator-controlled configuration, retains the 2027-01-03 expiry, and must be revisited on its recorded invalidation triggers.",
+      "rationale": "The packaged gcc-14-base files are documentation only. The affected libstdc++ aligned allocation operator is absent from the reviewed production build. The locked Rust executable and its native build inputs showed no use of this C++ operator or dependency on libstdc++. This Linux amd64 reproduction covers the stock BReg, Casework, Coordinator, Messaging and Evidence servers only. The variable lookup is SQLite's Unix VFS. Native extension support is compiled in, but the serving build omits rusqlite's load_extension feature and the reviewed SQL authorizer denies load_extension. Reassess on a fix or changes to the build, executable, native dependencies, extension policy, environment or mounts.\n\nv0.61.0 review-only rehearsal 51381805362/1 at source 0c8b5a457f46d9c199bba72fd9ace680662c5443 produced this Linux amd64 image sha256:2ceac7db85c88bb3c73ee5bd4c21a34b26235edaa8109f59e040a3516485f3f5. Grype still identifies CVE-2026-95619 in gcc-14-base 14.2.0-19. The ordered base DiffIDs and OCI process configuration match the recorded policy. Asserted loader and library bytes are unchanged from the preceding binding. The application executable was rebuilt and rehashed. The rootfs has no locale archive, and the entrypoint has no direct catopen, wcrtomb or wcsrtombs imports and no ELF NEEDED dependency on libstdc++. The ELF report flags one variable dlsym lookup. The bundled rusqlite feature set omits load_extension, and the statement authorizer refuses SQL load_extension. The ELF report alone does not rule out every dynamic load. The same run's signed-Evidence receipt binds this image and its OCI config and verifies readiness, a signed response, denials, audit and clean shutdown. This carry-forward covers the stock nonroot image and operator-controlled configuration, retains the 2027-01-03 expiry, and must be revisited on its recorded invalidation triggers.",
       "reviewed_at": "2026-12-21",
       "expires_at": "2027-01-03",
       "invalidation_triggers": [
@@ -336,8 +336,8 @@
       "component_layer_id": "sha256:a307e19cb6eb7f3fad51e76f29d74ee1e4871cca209ebe1fb67b08a554a6630d",
       "exposure_assertion": {
         "kind": "whole_image_fingerprint_equals",
-        "reference_image_digest": "sha256:0e66f4ec2822420e4ba1db7b7d86e06fd2037be0a01c83a194542b6b6daa9904",
-        "reference_source_revision": "974a4cf2ac01a7d9dd3ffbf6cf7dd2ecca030599",
+        "reference_image_digest": "sha256:2ceac7db85c88bb3c73ee5bd4c21a34b26235edaa8109f59e040a3516485f3f5",
+        "reference_source_revision": "0c8b5a457f46d9c199bba72fd9ace680662c5443",
         "reference_provenance": "local_reproduction",
         "runtime_definition_digest": "sha256:6d76fd7a5df9518b98826a501493e796bfd734317756fac5d243e052c829ce5b",
         "files": [
@@ -366,7 +366,7 @@
             "sha256": "sha256:564b08f4acbdb81d0d158a11249304e92a7d3e84337c1380d6c0d5b8280c6439"
           }
         ],
-        "definition_digest": "sha256:c8f39533fda05f550397e9b687131beb4626ee3f7e43155e3008e40b8cc5638f"
+        "definition_digest": "sha256:6b9d68af10a61813239fed3997c89e9f5028bf8869b17841b609e900f67da7b2"
       }
     },
     {
@@ -376,7 +376,7 @@
       "severity": "High",
       "status": "accepted_risk",
       "owner": "@jeremi",
-      "rationale": "The shipped libgcc_s.so.1 is an unwinder linked to libc and the loader. The affected libstdc++ aligned allocation operator is absent from the reviewed production build. The locked Rust executable and its native build inputs showed no use of this C++ operator or dependency on libstdc++. This Linux amd64 reproduction covers the stock BReg, Casework, Coordinator, Messaging and Evidence servers only. The variable lookup is SQLite's Unix VFS. Native extension support is compiled in, but the serving build omits rusqlite's load_extension feature and the reviewed SQL authorizer denies load_extension. Reassess on a fix or changes to the build, executable, native dependencies, extension policy, environment or mounts.\n\nv0.61.0 review-only rehearsal 51306609848/1 at source 974a4cf2ac01a7d9dd3ffbf6cf7dd2ecca030599 produced this Linux amd64 image sha256:0e66f4ec2822420e4ba1db7b7d86e06fd2037be0a01c83a194542b6b6daa9904. Grype still identifies CVE-2026-95619 in libgcc-s1 14.2.0-19. The ordered base DiffIDs and OCI process configuration match the recorded policy. Asserted loader and library bytes are unchanged from the preceding binding. The application executable was rebuilt and rehashed. The rootfs has no locale archive, and the entrypoint has no direct catopen, wcrtomb or wcsrtombs imports and no ELF NEEDED dependency on libstdc++. The ELF report flags one variable dlsym lookup. The bundled rusqlite feature set omits load_extension, and the statement authorizer refuses SQL load_extension. The ELF report alone does not rule out every dynamic load. The same run's signed-Evidence receipt binds this image and its OCI config and verifies readiness, a signed response, denials, audit and clean shutdown. This carry-forward covers the stock nonroot image and operator-controlled configuration, retains the 2027-01-03 expiry, and must be revisited on its recorded invalidation triggers.",
+      "rationale": "The shipped libgcc_s.so.1 is an unwinder linked to libc and the loader. The affected libstdc++ aligned allocation operator is absent from the reviewed production build. The locked Rust executable and its native build inputs showed no use of this C++ operator or dependency on libstdc++. This Linux amd64 reproduction covers the stock BReg, Casework, Coordinator, Messaging and Evidence servers only. The variable lookup is SQLite's Unix VFS. Native extension support is compiled in, but the serving build omits rusqlite's load_extension feature and the reviewed SQL authorizer denies load_extension. Reassess on a fix or changes to the build, executable, native dependencies, extension policy, environment or mounts.\n\nv0.61.0 review-only rehearsal 51381805362/1 at source 0c8b5a457f46d9c199bba72fd9ace680662c5443 produced this Linux amd64 image sha256:2ceac7db85c88bb3c73ee5bd4c21a34b26235edaa8109f59e040a3516485f3f5. Grype still identifies CVE-2026-95619 in libgcc-s1 14.2.0-19. The ordered base DiffIDs and OCI process configuration match the recorded policy. Asserted loader and library bytes are unchanged from the preceding binding. The application executable was rebuilt and rehashed. The rootfs has no locale archive, and the entrypoint has no direct catopen, wcrtomb or wcsrtombs imports and no ELF NEEDED dependency on libstdc++. The ELF report flags one variable dlsym lookup. The bundled rusqlite feature set omits load_extension, and the statement authorizer refuses SQL load_extension. The ELF report alone does not rule out every dynamic load. The same run's signed-Evidence receipt binds this image and its OCI config and verifies readiness, a signed response, denials, audit and clean shutdown. This carry-forward covers the stock nonroot image and operator-controlled configuration, retains the 2027-01-03 expiry, and must be revisited on its recorded invalidation triggers.",
       "reviewed_at": "2026-12-21",
       "expires_at": "2027-01-03",
       "invalidation_triggers": [
@@ -398,8 +398,8 @@
       "component_layer_id": "sha256:a307e19cb6eb7f3fad51e76f29d74ee1e4871cca209ebe1fb67b08a554a6630d",
       "exposure_assertion": {
         "kind": "whole_image_fingerprint_equals",
-        "reference_image_digest": "sha256:0e66f4ec2822420e4ba1db7b7d86e06fd2037be0a01c83a194542b6b6daa9904",
-        "reference_source_revision": "974a4cf2ac01a7d9dd3ffbf6cf7dd2ecca030599",
+        "reference_image_digest": "sha256:2ceac7db85c88bb3c73ee5bd4c21a34b26235edaa8109f59e040a3516485f3f5",
+        "reference_source_revision": "0c8b5a457f46d9c199bba72fd9ace680662c5443",
         "reference_provenance": "local_reproduction",
         "runtime_definition_digest": "sha256:6d76fd7a5df9518b98826a501493e796bfd734317756fac5d243e052c829ce5b",
         "files": [
@@ -428,7 +428,7 @@
             "sha256": "sha256:564b08f4acbdb81d0d158a11249304e92a7d3e84337c1380d6c0d5b8280c6439"
           }
         ],
-        "definition_digest": "sha256:c8f39533fda05f550397e9b687131beb4626ee3f7e43155e3008e40b8cc5638f"
+        "definition_digest": "sha256:6b9d68af10a61813239fed3997c89e9f5028bf8869b17841b609e900f67da7b2"
       }
     }
   ]

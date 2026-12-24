@@ -35,9 +35,12 @@ registry-manifest-core = { workspace = true }
 registry-platform-buildinfo.workspace = true
 registry-platform-config.workspace = true
 registry-platform-canonical-json.workspace = true
-registry-platform-crypto.workspace = true
 registry-platform-yaml.workspace = true
 reqwest = { workspace = true, features = ["blocking"] }
+# rustls's own AWS-LC provider. `registry-platform-crypto` links the FIPS module,
+# which macOS supports only as a separate library, and this program ships as
+# one bare file (tests/single_file_release.rs).
+rustls.workspace = true
 schemars = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -47,6 +50,7 @@ zeroize.workspace = true
 base64.workspace = true
 jsonschema = { workspace = true }
 rcgen.workspace = true
+registry-platform-crypto.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util"] }
 tokio-rustls.workspace = true

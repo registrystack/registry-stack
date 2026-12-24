@@ -67,7 +67,10 @@ impl Admin {
                 "Use the HTTPS admin origin only, without /api/v1 or another path.",
             ));
         }
-        registry_platform_crypto::tls::install_default_provider()
+        // It offers the hybrid group X25519MLKEM768 first, as the platform
+        // provider does. Cargo.toml says why this program does not use that one.
+        rustls::crypto::aws_lc_rs::default_provider()
+            .install_default()
             .map_err(|_| refuse("Report a defect: the TLS provider could not be selected."))?;
         let mut builder = Client::builder()
             .https_only(true)
