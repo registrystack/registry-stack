@@ -1107,6 +1107,26 @@ fn work_that_a_person_closes_after_a_refused_change_is_pointed_out() {
     );
 }
 
+/// A draft that is planned again after the installation changed keeps the
+/// person who closes the work, and what is pointed out about it.
+#[test]
+fn a_changed_installation_keeps_the_warning_about_work_that_a_person_closes() {
+    let temp = grant_installation();
+    let root = temp.path();
+    let choices = closed_by_a_person("end-7");
+    save(root, &plan(root, &choices, true));
+    let path = root.join("dependencies.yaml");
+    let before = fs::read_to_string(&path).unwrap();
+    fs::write(&path, format!("# Agreed on Monday\n{before}")).unwrap();
+    let opened = run(root, "author", &["--draft"], true);
+    assert_eq!(opened["choices"], choices);
+    let found = opened["diagnostics"].as_array().unwrap();
+    for code in ["procedure.draft.installation-changed", HIDDEN] {
+        let named = found.iter().filter(|f| f["code"] == code).count();
+        assert_eq!(named, 1, "{code}: {opened}");
+    }
+}
+
 /// The office may still answer a request whose time is over. The version says
 /// so once, about the choices.
 #[test]
