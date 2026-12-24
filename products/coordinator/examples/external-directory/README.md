@@ -52,9 +52,9 @@ The connection has no `authorization` block. It is a public read, and the
 Coordinator never sends the caller's token to the directory. To call a
 protected directory, add an ordinary service `authorization` with
 `tokenEndpoint`, `clientAssertionAudience`, `clientId`, `signingKeyRef`,
-`resource` and `scopes`; `taskAuthority` is not accepted here. Each attempt uses the defaults of 2000
+`resource` and `scopes`; `taskAuthority` is not accepted here. Each attempt uses the defaults of 10,000
 milliseconds and 65,536 response bytes, which `attemptTimeoutMilliseconds` and
-`maximumResponseBytes` may lower.
+`maximumResponseBytes` change.
 
 For a deployment, the institution must supply these prerequisites:
 

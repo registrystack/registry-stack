@@ -68,6 +68,23 @@
   seconds by default, before 2, and `attemptTimeoutMilliseconds` may be up to
   120,000, before 2,000. You can change it while cases are open, except from or
   to a value below 2,000.
+- A reply of an `external-http` or `service-function` connection may have up to 1
+  MB: `maximumResponseBytes` takes 1,048,576, before 65,536, which stays the
+  default. You can change it while cases are open, except from or to a value
+  below 65,536. A receipt of a function keeps the limit of 65,536 bytes.
+- An operation that calls an outside service accepts `keep: declared`. The case,
+  the Transform and the log then get only the fields that `responseSchema`
+  names. `check` refuses a schema that leaves a name open.
+  `coordinatorctl test` lists the fields that it leaves out under `leftOut`, and
+  the metric `coordinator_replies_missing_declared_field_total` counts replies
+  that lack a declared field. Packages without the word keep their digest.
+- A reply over `maximumResponseBytes`, or too large for a Transform together with
+  its command, has the code `external-response-too-large`, before
+  `external-invalid-response` or `external-interpretation-failed`. One with too
+  many entries, values or levels has `external-response-too-complex`, before also
+  `invalid-response`. A read fails and a command is in doubt, as before.
+- A check of a wait that learned nothing no longer writes the state of the case
+  again.
 - A stop waits for the calls that are out. With the default time it can take 21
   seconds, before 15, and with the longest call 131. Set the stop timeout of your
   supervisor to 31 seconds or more, and to the longest call plus 21 seconds in
