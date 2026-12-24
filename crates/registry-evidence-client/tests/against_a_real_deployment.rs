@@ -1596,11 +1596,19 @@ async fn start_task_grant_deployment(
     authority: &SyntheticAssertionAuthority,
     request_burst: u32,
 ) -> Deployment {
-    start_task_grant_deployment_pairing(source_answer, issuer, authority, request_burst, None).await
+    start_task_grant_deployment_pairing(
+        source_answer,
+        issuer,
+        authority,
+        request_burst,
+        Some(authority.issuer()),
+    )
+    .await
 }
 
-/// The same task-grant deployment, optionally naming the one assertion
-/// authority the exchange client's tokens may have been minted from.
+/// The same task-grant deployment, naming the one assertion authority the
+/// exchange client's tokens may have been minted from, or none. A deployment
+/// that names none refuses every exchanged token.
 ///
 /// The pairing is an authentication rule over every request this deployment
 /// answers, separate from the requirement's own source-issuer rule.
@@ -2926,7 +2934,17 @@ async fn an_exchanged_token_carries_the_authority_its_client_is_paired_with() {
         Some(paired.issuer()),
     )
     .await;
-    let unbound = start_task_grant_deployment(resolved_source_answer(), &issuer, &paired, 10).await;
+    let crosswise = start_task_grant_deployment_pairing(
+        resolved_source_answer(),
+        &issuer,
+        &paired,
+        10,
+        Some(unpaired.issuer()),
+    )
+    .await;
+    let undeclared =
+        start_task_grant_deployment_pairing(resolved_source_answer(), &issuer, &paired, 10, None)
+            .await;
 
     let paired_client = bound.client(&paired_token);
     let definitions = paired_client
@@ -2944,19 +2962,28 @@ async fn an_exchanged_token_carries_the_authority_its_client_is_paired_with() {
         .await
         .expect("the paired authority's grant answers");
 
-    // Without the pairing the crossed token is an ordinary admitted credential:
-    // the trusted issuer signed it and its client is allowed, so it
-    // authenticates in full and reaches this deployment's own policy. What
-    // keeps it from an answer there is the requirement's source-issuer rule,
-    // which each requirement carries separately.
-    let unbound_client = unbound.client(&crossed_token);
-    let unbound_definitions = unbound_client
+    // Where the client is paired with the other authority, the crossed token is
+    // an ordinary admitted credential: the trusted issuer signed it and its
+    // client is allowed, so it authenticates in full and reaches this
+    // deployment's own policy. What keeps it from an answer there is the
+    // requirement's source-issuer rule, which each requirement carries
+    // separately.
+    let crosswise_client = crosswise.client(&crossed_token);
+    let crosswise_definitions = crosswise_client
         .discover()
         .await
-        .expect("an unpaired deployment authenticates the crossed token");
+        .expect("a deployment paired with the other authority authenticates the crossed token");
     assert!(
-        unbound_definitions.definition(REQUIREMENT).is_none(),
+        crosswise_definitions.definition(REQUIREMENT).is_none(),
         "the requirement's own source-issuer rule is what withholds it there"
+    );
+
+    // A deployment that declares no pairing refuses every exchanged token, even
+    // one from the authority its requirement names.
+    assert_denied(
+        undeclared.client(&paired_token).discover().await,
+        401,
+        "auth.invalid-credential",
     );
 
     // With the pairing the same token is refused as a credential, so it reaches
