@@ -403,6 +403,22 @@ debug = "line-tables-only"
 [profile.dev.package."sha2@0.11"]
 opt-level = 3
 
+# Every new PostgreSQL connection derives a password key over 4,096 rounds of
+# HMAC, which debug builds run many times slower. The database tests open
+# thousands of connections. These crates are small, so the build stays as fast.
+[profile.dev.package.postgres-protocol]
+opt-level = 3
+[profile.dev.package."hmac@0.13"]
+opt-level = 3
+[profile.dev.package."digest@0.11"]
+opt-level = 3
+[profile.dev.package."block-buffer@0.12"]
+opt-level = 3
+[profile.dev.package."crypto-common@0.2"]
+opt-level = 3
+[profile.dev.package.hybrid-array]
+opt-level = 3
+
 [profile.test]
 debug = "line-tables-only"
 
