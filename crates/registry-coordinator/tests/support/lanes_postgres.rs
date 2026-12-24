@@ -9,6 +9,7 @@ use crate::{
     definition::{CompletionDefinition, Definition},
     protected_state::StateKeys,
     protocol::{AdapterSet, CallOutcome, CallRequest, CompletionObservation, Operation},
+    runtime::ConnectionConfig,
     store::{StoreSecurity, ATTEMPT_TIMEOUT},
 };
 use async_trait::async_trait;
@@ -164,6 +165,9 @@ fn action(args) { #{input: #{applicationId: "00000000-0000-4000-8000-00000000000
 fn record(args) { #{collection: "people", recordId: "synthetic"} }
 fn heavy(args) { let count = 0; for turn in 0..TURNS { count += 1; } "go" }
 "#;
+/// One command to an outside service.
+const COMMAND: &str = include_str!("../fixtures/external-command/workflow.yaml");
+const COMMAND_FUNCTIONS: &str = include_str!("../fixtures/external-command/functions.rhai");
 const REVIEW: &str = include_str!("../fixtures/review-wait/workflow.yaml");
 const REVIEW_FUNCTIONS: &str = include_str!("../fixtures/review-wait/functions.rhai");
 
@@ -369,6 +373,7 @@ impl AdapterSet for Services {
         }
         CallOutcome::Success(match request.operation {
             Operation::SubmitReviewRequest => review_request(),
+            Operation::ExternalCommand => json!({"status": 201, "body": {"billId": "bill-001"}}),
             Operation::InvokeBregAction => {
                 json!({"action":"request-information","applicationId":"00000000-0000-4000-8000-000000000101","results":{"application":{"recordType":"application","recordId":"00000000-0000-4000-8000-000000000001","revision":2}}})
             }
@@ -1770,6 +1775,77 @@ async fn a_repeat_that_comes_too_late_says_nothing_about_the_service() {
     rig.worker().send(&job).await.unwrap();
     let heard = job.job.heard.get().unwrap();
     assert_eq!((heard.reply, heard.asked), (Reply::Clear, Asks::Work));
+}
+
+/// The oldest command in doubt is the one try of a paused connection, but its
+/// declared time is over. It goes to a person, and the next case tries at once
+/// instead of after another pause.
+#[tokio::test]
+async fn a_declared_time_that_is_over_leaves_the_try_to_the_next_case() {
+    // A failed try would hold everything back for longer than this test lasts.
+    const PAUSE: &[Duration] = &[Duration::from_millis(400), Duration::from_secs(3600)];
+    let services = Services::new(&[("tax", Answer::Lost)]);
+    let mut rig = Rig::new(services.clone()).await;
+    let connection: ConnectionConfig = serde_json::from_value(json!({
+        "type": "external-http", "baseUrl": "http://127.0.0.1:9", "paths": ["bills/status"],
+        "commandPath": "bills", "responseSchema": {"type": "object"},
+        "repeatedCommand": {
+            "acknowledgement": "service-acts-once-per-key-also-while-running",
+            "keyRecognizedHours": 24
+        }
+    }))
+    .unwrap();
+    let connections = [("tax".to_owned(), connection)].into();
+    rig.store = Arc::new((*rig.store).clone().with_connections(&connections));
+    let command = load(
+        &COMMAND.replace("connection: payments", "connection: tax"),
+        COMMAND_FUNCTIONS,
+    );
+    let bill = json!({"applicationId": "synthetic-application", "amount": 2500});
+
+    // Sent 22 hours ago without an answer, and not due yet.
+    let late = rig.admit(&command, bill.clone()).await;
+    let dispatchers = rig.store.lane_dispatchers().unwrap();
+    let job = rig.lease(&dispatchers, "create").await;
+    let sent = rig.worker().send(&job).await.unwrap();
+    dispatchers.finish(&job, sent).await.unwrap();
+    let mut record = sent_record::sent_record(&rig.client, &rig.namespace, late, "create")
+        .await
+        .unwrap();
+    record["firstSentAt"] = json!(chrono::Utc::now() - chrono::Duration::hours(22));
+    sent_record::replace_sent_record(&rig.client, &rig.namespace, late, "create", &record).await;
+    let due = |when: &str| {
+        format!("UPDATE {{schema}}.jobs SET next_attempt_at={when} WHERE run_id='{late}'")
+    };
+    rig.sql(&due("clock_timestamp()+interval '10 minutes'"))
+        .await;
+
+    for _ in 0..3 {
+        rig.admit(&command, bill.clone()).await;
+    }
+    let lanes = rig.lanes_that_pause(&[("tax", 2, true)], PAUSE);
+    let _loop = Loop::start(&lanes);
+    let paused = || rig.store.metrics().connection_paused("tax");
+    until("the connection is paused", || async { paused() }).await;
+    assert_eq!(services.calls_to("tax"), 4);
+
+    rig.sql(&due("clock_timestamp()")).await;
+    until("a person decides about the late command", || async {
+        rig.state(late).await == "attention"
+    })
+    .await;
+    let (_, _, uncertain, code) = rig.job(late, "create").await;
+    assert_eq!(
+        (uncertain, code.as_deref()),
+        (true, Some("repeat-too-late"))
+    );
+    assert_eq!(services.calls_to("tax"), 4, "nobody asked the service");
+    assert!(paused());
+
+    services.answer("tax", Answer::After(Duration::ZERO));
+    let next = rig.admit(&command, bill).await;
+    rig.ended(&[next]).await;
+    until("the connection is free", || async { !paused() }).await;
 }
 
 /// A reminder that was out while `apply` recorded other settings: its receipt
