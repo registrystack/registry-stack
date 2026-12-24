@@ -7,6 +7,7 @@ use std::collections::VecDeque;
 
 use chrono::{DateTime, TimeDelta, Utc};
 use registry_coordinator::{
+    protocol::{AttemptCaller, ReadyCall},
     reason::{CoordinatorReason, CoordinatorReasonCode, OperatorReference},
     runtime::ConnectionConfig,
     store::Actor,
@@ -30,12 +31,26 @@ type Later = fn(usize) -> CallOutcome;
 struct Script {
     answers: Mutex<VecDeque<CallOutcome>>,
     sent: Mutex<Vec<(String, Value)>>,
+    /// Who signs in for the next call.
+    caller: Mutex<Option<[u8; 32]>>,
 }
 
 #[async_trait]
 impl AdapterSet for Script {
     fn binding_digest(&self) -> &str {
         BINDING
+    }
+
+    async fn ready_call<'a>(
+        &'a self,
+        request: &'a CallRequest,
+        _: Option<&'a [u8]>,
+        _: bool,
+        _: AttemptCaller<'a>,
+    ) -> Result<ReadyCall<'a>, CallOutcome> {
+        let caller = *self.caller.lock().unwrap();
+        let call = ReadyCall::new(request.operation, Duration::ZERO, self.call(request));
+        Ok(call.signed_in_as(caller))
     }
 
     async fn call(&self, request: &CallRequest) -> CallOutcome {
@@ -89,15 +104,13 @@ struct Case {
 
 impl Case {
     async fn new(hours: Option<u32>, answers: Vec<CallOutcome>) -> Self {
-        Self::of(Harness::new().await, hours, answers).await
-    }
-
-    async fn of(mut h: Harness, hours: Option<u32>, answers: Vec<CallOutcome>) -> Self {
+        let mut h = Harness::new().await;
         declare(&mut h, hours);
         let run = h.start().await;
         let script = Arc::new(Script {
             answers: Mutex::new(answers.into()),
             sent: Mutex::default(),
+            caller: Mutex::default(),
         });
         Self { h, run, script }
     }
@@ -139,6 +152,11 @@ impl Case {
         assert_eq!(run["failureCode"], code, "{run}");
         assert_eq!(inspected["effects"][0]["state"], "unknown", "{code}");
         assert_eq!(inspected["recovery"]["retryAllowed"], true, "{code}");
+        // Nobody is told that a command that may not go can go without harm.
+        if ["caller-changed", "database-changed", "repeat-too-late"].contains(&code) {
+            let until = inspected["recovery"].get("repeatableUntil");
+            assert_eq!(until, None, "{code}");
+        }
     }
 
     async fn assert_billed(&self, sent: usize) {
@@ -259,10 +277,10 @@ async fn an_answer_that_says_nothing_about_the_work_waits_for_a_person() {
     }
 }
 
-/// `onFailure` means that nothing happened. Neither a 429 nor a service that
+/// `failed` means that nothing happened. Neither a 429 nor a service that
 /// cannot be reached says that about the first send.
 #[tokio::test]
-async fn a_doubt_ends_with_a_person_and_never_takes_the_route_of_a_failure() {
+async fn a_doubt_ends_with_a_person_and_never_as_failed() {
     let cases: [(&str, Later); 4] = [
         ("external-rate-limited", |_| rate_limited()),
         ("external-unavailable", |_| not_reached()),
@@ -279,18 +297,9 @@ async fn a_doubt_ends_with_a_person_and_never_takes_the_route_of_a_failure() {
         }),
     ];
     for (code, later) in cases {
-        let h = Harness::with_workflow(|workflow| {
-            workflow
-                .replace(
-                    "      onDeclaredRefusal: not-billed\n",
-                    "      onDeclaredRefusal: not-billed\n      onFailure: not-sent\n    not-sent:\n      type: finish\n      outcome: not-sent\n",
-                )
-                .replace("  outcomes:\n", "  outcomes:\n    not-sent: {type: \"null\"}\n")
-        })
-        .await;
         let mut answers = vec![uncertain("transport-uncertain")];
         answers.extend((1..10).map(later));
-        let case = Case::of(h, Some(24), answers).await;
+        let case = Case::new(Some(24), answers).await;
         case.work().await;
         for _ in 1..10 {
             case.assert_goes_on().await;
@@ -344,6 +353,28 @@ async fn a_clock_that_went_back_leaves_the_command_to_a_person() {
     case.next().await;
     assert_eq!(case.sent(), 1);
     case.assert_held("repeat-too-late").await;
+}
+
+/// The declaration speaks about a key. Another account can be another key to
+/// the service, and another database can lack the last answer.
+#[tokio::test]
+async fn another_caller_or_another_database_leaves_the_command_to_a_person() {
+    let case = Case::new(Some(24), vec![busy()]).await;
+    *case.script.caller.lock().unwrap() = Some([1; 32]);
+    case.work().await;
+    *case.script.caller.lock().unwrap() = Some([2; 32]);
+    case.next().await;
+    assert_eq!(case.sent(), 1);
+    case.assert_held("caller-changed").await;
+
+    let case = Case::new(Some(24), vec![busy()]).await;
+    case.work().await;
+    let mut record = case.record().await;
+    record["database"] = json!("another-database");
+    case.replace(&record).await;
+    case.next().await;
+    assert_eq!(case.sent(), 1);
+    case.assert_held("database-changed").await;
 }
 
 /// The shorter promise of the first send and of now counts, and none counts as

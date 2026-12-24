@@ -3596,9 +3596,15 @@ impl Store {
                 }
             }
         }
+        // A command that was not allowed to go again can have a second effect,
+        // whatever the service recognises.
+        let refused_to_go = status
+            .failure_code
+            .as_deref()
+            .is_some_and(|code| SEND_REFUSALS.contains(&code));
         let hours = connection
             .as_ref()
-            .filter(|_| status.uncertain)
+            .filter(|_| status.uncertain && !refused_to_go)
             .and_then(|name| self.connections.get(name)?.key_recognized_hours);
         let repeatable_until = match hours {
             Some(hours) => self
