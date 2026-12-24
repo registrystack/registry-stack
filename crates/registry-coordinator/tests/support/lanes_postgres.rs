@@ -1718,10 +1718,10 @@ const NEAR_LIMIT: &str = "UPDATE {schema}.runs SET admitted_at=clock_timestamp()
      UPDATE {schema}.jobs SET next_attempt_at=clock_timestamp()-interval '11 minutes' WHERE state='pending'";
 
 /// A message that may have arrived and that goes again by itself.
-async fn in_doubt(rig: &Rig) -> Uuid {
+async fn in_doubt(rig: &Rig, connection: &'static str) -> Uuid {
     let dispatchers = rig.store.lane_dispatchers().unwrap();
-    rig.services.answer("tax", Answer::Lost);
-    let run = rig.call(&call("tax")).await;
+    rig.services.answer(connection, Answer::Lost);
+    let run = rig.call(&call(connection)).await;
     let job = rig.lease(&dispatchers, "call").await;
     let sent = rig.worker().send(&job).await.unwrap();
     dispatchers.finish(&job, sent).await.unwrap();
@@ -1736,7 +1736,7 @@ async fn in_doubt(rig: &Rig) -> Uuid {
 async fn a_command_in_doubt_is_held_before_its_limit_in_a_pause() {
     let services = Services::new(&[]);
     let rig = Rig::new(services.clone()).await;
-    let run = in_doubt(&rig).await;
+    let run = in_doubt(&rig, "tax").await;
     // The pause has to begin without this case.
     rig.sql("UPDATE {schema}.jobs SET next_attempt_at=clock_timestamp()+interval '30 minutes' WHERE state='pending'")
         .await;
@@ -1780,6 +1780,7 @@ async fn a_step_that_was_never_in_doubt_is_not_held_before_its_limit() {
     dispatchers.finish(&job, sent).await.unwrap();
     let unsent = rig.call(&call("tax")).await;
     rig.sql(NEAR_LIMIT).await;
+    rig.store.metrics().set_connection_paused("tax", true);
     assert!(!rig.store.hold_doubts_near_limit().await);
     for (run, attempts) in [(refused, 1), (unsent, 0)] {
         let (state, attempt, uncertain, _) = rig.job(run, "call").await;
@@ -1799,9 +1800,92 @@ async fn a_step_that_was_never_in_doubt_is_not_held_before_its_limit() {
     assert_eq!(services.calls_to("tax"), 1);
 }
 
+/// A step that waits in a long queue goes out by itself, also near its limit.
+/// Only the step of the paused connection needs a person.
+#[tokio::test]
+async fn a_command_in_doubt_that_waits_in_a_queue_is_not_held() {
+    let services = Services::new(&[]);
+    let rig = Rig::new(services.clone()).await;
+    let held = in_doubt(&rig, "land").await;
+    rig.sql("UPDATE {schema}.jobs SET next_attempt_at=clock_timestamp()+interval '30 minutes' WHERE state='pending'")
+        .await;
+    let mut queue = vec![in_doubt(&rig, "tax").await];
+    for _ in 0..6 {
+        queue.push(rig.call(&call("tax")).await);
+    }
+    rig.sql(NEAR_LIMIT).await;
+    rig.store.metrics().set_connection_paused("land", true);
+    assert!(!rig.store.hold_doubts_near_limit().await);
+    assert_eq!(rig.job(held, "call").await.0, "unknown");
+    assert_eq!(rig.job(queue[0], "call").await.0, "pending");
+
+    services.answer("tax", Answer::After(Duration::ZERO));
+    let _loop = Loop::start(&rig.lanes());
+    rig.ended(&queue).await;
+}
+
+/// A start begins without a pause. So a step that was due while Coordinator was
+/// off goes out, also when the process before had paused the connection.
+#[tokio::test]
+async fn a_start_holds_no_command_in_doubt_while_the_service_answers() {
+    let services = Services::new(&[]);
+    let rig = Rig::new(services.clone()).await;
+    let run = in_doubt(&rig, "tax").await;
+    rig.store.metrics().set_connection_paused("tax", true);
+    rig.sql(NEAR_LIMIT).await;
+
+    let next = rig.next_process(FLOWS).await;
+    let lanes = next.lanes();
+    assert!(!next.store.hold_doubts_near_limit().await);
+    assert_eq!(next.job(run, "call").await.0, "pending");
+    services.answer("tax", Answer::After(Duration::ZERO));
+    let _loop = Loop::start(&lanes);
+    next.ended(&[run]).await;
+}
+
+/// A cancel locks the step and changes only the run. The sweep that waited for
+/// the lock sees the cancel, and does not promise a retry.
+#[tokio::test]
+async fn a_cancel_at_the_same_moment_keeps_a_command_in_doubt_from_being_held() {
+    let rig = Rig::new(Services::new(&[])).await;
+    let run = in_doubt(&rig, "tax").await;
+    rig.sql(NEAR_LIMIT).await;
+    rig.store.metrics().set_connection_paused("tax", true);
+    let mut other = connect(&rig.url).await;
+    let cancel = other.transaction().await.unwrap();
+    let ns = &rig.namespace;
+    let session: i32 = cancel
+        .query_one(
+            &format!("SELECT pg_backend_pid() FROM {ns}.jobs WHERE run_id=$1 FOR UPDATE"),
+            &[&run],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let requested = format!("UPDATE {ns}.runs SET cancel_requested=true WHERE run_id=$1");
+    cancel.execute(&requested, &[&run]).await.unwrap();
+
+    let store = rig.store.clone();
+    let sweep = tokio::spawn(async move { store.hold_doubts_near_limit().await });
+    until("the sweep waits for the cancel", || async {
+        let waits =
+            "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))";
+        rig.client
+            .query_one(waits, &[&session])
+            .await
+            .unwrap()
+            .get(0)
+    })
+    .await;
+    cancel.commit().await.unwrap();
+    assert!(!sweep.await.unwrap());
+    let (state, _, uncertain, _) = rig.job(run, "call").await;
+    assert_eq!((state.as_str(), uncertain), ("pending", true));
+}
+
 /// The last quarter of the time of a case counts, at most one day of it, and
 /// only a step that waited for ten minutes. A restore, a cancel and the limit
-/// itself have their own rules.
+/// itself have their own rules. The connection is paused in every case.
 #[tokio::test]
 async fn a_command_in_doubt_is_held_only_when_it_waits_near_its_limit() {
     const LONG: &str = "UPDATE {schema}.runs SET admitted_at=clock_timestamp()-interval '10 days',deadline_at=clock_timestamp()+interval";
@@ -1817,7 +1901,8 @@ async fn a_command_in_doubt_is_held_only_when_it_waits_near_its_limit() {
         ("UPDATE {schema}.control SET restore_hold=true".into(), false),
     ] {
         let rig = Rig::new(Services::new(&[])).await;
-        let run = in_doubt(&rig).await;
+        let run = in_doubt(&rig, "tax").await;
+        rig.store.metrics().set_connection_paused("tax", true);
         rig.sql(NEAR_LIMIT).await;
         rig.sql(&change).await;
         assert!(!rig.store.hold_doubts_near_limit().await, "{change}");
@@ -1847,6 +1932,7 @@ async fn a_withdrawal_in_doubt_is_not_held_before_its_limit() {
     })
     .await;
     drop(running);
+    rig.store.metrics().set_connection_paused("review", true);
     rig.sql(NEAR_LIMIT).await;
     assert!(!rig.store.hold_doubts_near_limit().await);
     assert_eq!(rig.jobs(lost).await, 1);

@@ -404,6 +404,17 @@ impl Metrics {
             .unwrap_or_default()
     }
 
+    /// The names of the connections whose steps this process holds back.
+    pub(crate) fn paused_connections(&self) -> Vec<String> {
+        self.paused
+            .lock()
+            .expect("the paused connections are never held across a panic")
+            .iter()
+            .filter(|(_, paused)| **paused)
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+
     /// Count one scrape-time read that failed.
     pub fn record_sample_failure(&self, sample: SampleKind) {
         count(&self.sample_failures, &[sample.as_str()]);

@@ -159,11 +159,11 @@ macro_rules! claimable_run {
 }
 
 /// A step in doubt that is due, but waits, and whose run is near its limit:
-/// in the last quarter of its time, and at most one day before the end. A step
-/// that is due goes out at once. One that has been due for ten minutes is held
-/// back by a pause or a long queue, or this service was off. Dispatch keeps
-/// `unknown` only after an attempt, so a step that a person sent again and that
-/// was not tried since is not one of them.
+/// in the last quarter of its time, and at most one day before the end. The ten
+/// minutes keep a short pause from holding anything. Whether the connection is
+/// paused is asked beside this, because only this process knows it. Dispatch
+/// keeps `unknown` only after an attempt, so a step that a person sent again and
+/// that was not tried since is not one of them.
 const DOUBT_NEAR_LIMIT: &str = concat!(
     "state.state='pending' AND state.uncertain AND state.attempt>0 AND state.pausable IS NOT NULL AND state.step=run.step
      AND state.next_attempt_at<=transaction_timestamp()-interval '10 minutes'
