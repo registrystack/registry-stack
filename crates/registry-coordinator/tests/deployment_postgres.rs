@@ -5,6 +5,9 @@
 mod applied_settings;
 #[path = "support/failed_fixture.rs"]
 mod failed_fixture;
+#[cfg(target_os = "linux")]
+#[path = "support/larger_replies_memory.rs"]
+mod larger_replies_memory;
 #[path = "support/permit_continuity.rs"]
 mod permit_continuity;
 #[path = "support/refused_snapshot.rs"]
