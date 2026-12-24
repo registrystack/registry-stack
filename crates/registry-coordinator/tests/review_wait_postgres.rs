@@ -5477,6 +5477,39 @@ async fn a_held_withdrawal_can_always_be_ended_closed_and_erased() {
     }
 }
 
+/// A person lets a held withdrawal go out again, but the run limit passes
+/// before the worker starts it. The run ends like every other unconfirmed
+/// withdrawal, and the worker does not stop at it.
+#[tokio::test]
+async fn a_withdrawal_whose_allowed_retry_never_started_ends_at_the_limit() {
+    for replies in [
+        vec![refusal("credential-refused")],
+        vec![unclear(), refusal("credential-refused")],
+    ] {
+        let sent = 1 + replies.len();
+        let h = answerable_withdrawal(true).await;
+        let fake = Fake::with_cancel(vec![], replies);
+        let worker = Worker::new(h.store.clone(), fake.clone());
+        let run = h.admit().await;
+        h.drain(&worker).await;
+        h.time_out(run).await;
+        h.drain(&worker).await;
+        h.withdraw_again().await;
+        h.drain(&worker).await;
+        let held = h.inspected(run).await;
+        assert_eq!(held["recovery"]["retryAllowed"], true, "{held}");
+
+        h.store.retry_same(run, "binding-a").await.unwrap();
+        h.sql("UPDATE {schema}.runs SET deadline_at=clock_timestamp()")
+            .await;
+        h.drain(&worker).await;
+        assert_unconfirmed(&h, run).await;
+        assert_eq!(fake.operations().len(), sent, "the retry is not sent");
+        assert_eq!(h.permits_list().await, [run]);
+        assert_eq!(h.handovers(run).await, 1);
+    }
+}
+
 /// Without an office the operator may cancel a held withdrawal before the run
 /// limit. The outcome is unknown then, and the limit still ends the case.
 #[tokio::test]
