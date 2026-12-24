@@ -333,7 +333,152 @@ class EventRoutingTest(unittest.TestCase):
             self.assertFalse(selection.full_sweep)
             self.assertEqual(selection.paths, ("crates/registry-breg/src/lib.rs",))
 
-    def run_entrypoint(self, name: str, event: dict, sha: str) -> dict[str, str]:
+    def queue_run(self, base: str, head: str, **changes: object) -> dict[str, object]:
+        """One merge queue run as the Actions API reports it."""
+        return {
+            "id": 7,
+            "path": ".github/workflows/ci.yml",
+            "event": "merge_group",
+            "head_sha": head,
+            "head_branch": f"gh-readonly-queue/main/pr-12-{base}",
+            "status": "completed",
+            "conclusion": "success",
+            **changes,
+        }
+
+    def test_a_push_the_merge_queue_tested_keeps_only_push_work(self) -> None:
+        path = "crates/registry-platform-crypto/src/lib.rs"
+        event, head = self.change_events(path)["push"]
+        runs = [self.queue_run(event["before"], head)]
+        selection = select_event(self.repo, "push", event, head, queue_runs=runs)
+        self.assertEqual(selection.queue_run, 7)
+        self.assertEqual(selection.paths, (path,))
+        outputs = selection_outputs(self.workspace, selection)
+        # The archive baseline is a rule for the archive job, not a selection.
+        self.assertTrue(outputs.pop("archive_comparison_required"))
+        selected = {name for name, value in outputs.items() if value is True}
+        self.assertEqual(selected, {"platform_coverage"})
+        self.assertEqual(outputs["rust_matrix"], {"include": []})
+        self.assertEqual(outputs["rust_packages"], [])
+
+        # The queue selects everything the push leaves out.
+        full = selection_outputs(
+            self.workspace, select_event(self.repo, "push", event, head)
+        )
+        queued = selection_outputs(self.workspace, select_event(
+            self.repo, "merge_group",
+            {"merge_group": {"base_sha": event["before"], "head_sha": head}}, head,
+        ))
+        self.assertEqual(
+            {name for name in full if full[name] != queued[name]}, {"platform_coverage"}
+        )
+
+    def test_a_push_without_an_equal_queue_run_runs_in_full(self) -> None:
+        event, head = self.change_events("crates/registry-breg/src/lib.rs")["push"]
+        base = event["before"]
+        ordinary = selection_outputs(
+            self.workspace, select_event(self.repo, "push", event, head)
+        )
+        self.assertTrue(ordinary["breg_contracts"])
+        other = "f" * 40
+        refused = {
+            "no run": [],
+            "failed": [self.queue_run(base, head, conclusion="failure")],
+            "cancelled": [self.queue_run(base, head, conclusion="cancelled")],
+            "unfinished": [self.queue_run(base, head, status="in_progress", conclusion=None)],
+            "another commit": [self.queue_run(base, other)],
+            # Entries merged together: the last run covers only its own change.
+            "another base": [self.queue_run(other, head)],
+            "another event": [self.queue_run(base, head, event="pull_request")],
+            "another workflow": [
+                self.queue_run(base, head, path=".github/workflows/render-golden.yml")
+            ],
+            "another branch": [
+                self.queue_run(base, head, head_branch=f"feature/pr-12-{base}")
+            ],
+            "another target": [
+                self.queue_run(
+                    base, head, head_branch=f"gh-readonly-queue/release/1.0/pr-12-{base}"
+                )
+            ],
+            "malformed": [None, {"id": 7}, self.queue_run(base, head, id="7")],
+        }
+        for reason, runs in refused.items():
+            with self.subTest(reason=reason):
+                selection = select_event(self.repo, "push", event, head, queue_runs=runs)
+                self.assertIsNone(selection.queue_run)
+                self.assertEqual(selection_outputs(self.workspace, selection), ordinary)
+
+    def test_only_a_comparable_push_reuses_a_queue_run(self) -> None:
+        events = self.change_events("crates/registry-breg/src/lib.rs")
+        event, head = events["push"]
+        runs = [self.queue_run(event["before"], head)]
+        for name in ("pull_request", "merge_group"):
+            with self.subTest(event=name):
+                selection = select_event(self.repo, name, *events[name], queue_runs=runs)
+                self.assertIsNone(selection.queue_run)
+        self.assertIsNone(select_event(self.repo, "schedule", {}, head, queue_runs=runs).queue_run)
+        # A push whose base is unknown cannot be compared, so it stays complete.
+        for before in ("", "0" * 40):
+            with self.subTest(before=before):
+                selection = select_event(
+                    self.repo, "push", {"before": before}, head,
+                    queue_runs=[self.queue_run(before, head)],
+                )
+                self.assertTrue(selection.full_sweep)
+                self.assertIsNone(selection.queue_run)
+
+    def test_queue_run_answer_that_cannot_be_read_selects_the_ordinary_run(self) -> None:
+        event, head = self.change_events("crates/registry-breg/src/lib.rs")["push"]
+        answer = self.repo / "queue-runs.json"
+        body = json.dumps({"workflow_runs": [self.queue_run(event["before"], head)]})
+        for text, expected in (
+            (None, None), ("", None), ("not json", None), ("[]", None),
+            ('{"workflow_runs": 1}', None), (body, "7"),
+        ):
+            with self.subTest(text=text):
+                answer.unlink(missing_ok=True)
+                if text is not None:
+                    answer.write_text(text, encoding="utf-8")
+                (self.repo / "output").unlink(missing_ok=True)
+                values = self.run_entrypoint("push", event, head, "--queue-runs", str(answer))
+                self.assertEqual(values.get("queue_run"), expected or "")
+                self.assertEqual(values["breg_contracts"], "false" if expected else "true")
+
+    def test_workflow_asks_for_the_queue_run_of_a_push(self) -> None:
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        changes = workflow.split("\n  changes:\n", 1)[1].split("\n  repository-checks:\n", 1)[0]
+        self.assertIn("    permissions:\n      actions: read\n      contents: read\n", changes)
+        step = changes.split("      - name: Find the merge queue run of this push\n", 1)[1]
+        step = step.split("\n      - name:", 1)[0]
+        self.assertIn("        if: github.event_name == 'push'\n", step)
+        script = textwrap.dedent(step.split("        run: |\n", 1)[1])
+        self.assertIn('--queue-runs "${RUNNER_TEMP}/merge-queue-runs.json"', changes)
+
+        gh = self.repo / "gh"
+        for body, status in (('{"workflow_runs": []}', 0), ("rate limited", 1)):
+            with self.subTest(status=status):
+                gh.write_text(
+                    f"#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$ARG_LOG\"\nprintf '%s' '{body}'\nexit {status}\n"
+                )
+                gh.chmod(0o755)
+                log = self.repo / "args"
+                subprocess.run(
+                    ["bash", "-e", "-c", script], cwd=self.repo, check=True,
+                    capture_output=True, text=True,
+                    env={**os.environ, "PATH": f"{self.repo}{os.pathsep}{os.environ['PATH']}",
+                         "ARG_LOG": str(log), "RUNNER_TEMP": str(self.repo),
+                         "GITHUB_REPOSITORY": "owner/name", "GITHUB_SHA": "a" * 40},
+                )
+                self.assertIn(
+                    "repos/owner/name/actions/workflows/ci.yml/runs"
+                    f"?event=merge_group&head_sha={'a' * 40}&per_page=100",
+                    log.read_text().splitlines(),
+                )
+                answer = self.repo / "merge-queue-runs.json"
+                self.assertEqual(answer.exists(), status == 0)
+
+    def run_entrypoint(self, name: str, event: dict, sha: str, *options: str) -> dict[str, str]:
         event_path = self.repo / "event.json"
         event_path.write_text(json.dumps(event), encoding="utf-8")
         metadata_path = self.repo / "metadata.json"
@@ -342,6 +487,7 @@ class EventRoutingTest(unittest.TestCase):
         subprocess.run([
             "python3", str(ROOT / ".github/scripts/ci_event_routing.py"),
             "--metadata", str(metadata_path), "--github-output", str(output),
+            *options,
         ], cwd=self.repo, env={**os.environ, "GITHUB_EVENT_NAME": name,
                               "GITHUB_EVENT_PATH": str(event_path), "GITHUB_SHA": sha},
            check=True, capture_output=True, text=True)

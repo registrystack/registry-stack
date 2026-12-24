@@ -406,7 +406,10 @@ The adopter demo is maintained separately in
 ## Verify your change
 
 Run the checks that match the files you changed; the full PR gate is
-`.github/workflows/ci.yml`. The root `rust` job runs:
+`.github/workflows/ci.yml`. To see the merge queue's heavy tier before merging,
+open the pull request with the `ci:full` label. Do not start a manual full run
+of its branch: it repeats the pull request's checks in a second run. The root
+`rust` job runs:
 
 ```bash
 cargo fmt --check

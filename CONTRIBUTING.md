@@ -155,15 +155,20 @@ the heavy integration tier and the Casework review examples:
   fuzz smoke before anything lands. `nightly-security.yml` additionally
   explores every declared fuzz target daily, and `nightly-rust-coverage.yml`
   reports workspace coverage daily.
-- The heavy integration tier runs on the merge queue, on main pushes, in the
-  nightly sweep and in manual runs, each behind its usual changed-path
-  selector. The release protected-ci checks read the main push run. The tier
-  covers the Base Registry Engine PostgreSQL and immediate-actions lanes (the
-  contracts lane stays on the pull request), Casework and Scheduling
+- The heavy integration tier runs on the merge queue, in the nightly sweep and
+  in manual runs, each behind its usual changed-path selector. A main push runs
+  it only when no merge queue run tested the same push, as described below.
+  The tier covers the Base Registry Engine PostgreSQL and immediate-actions
+  lanes (the contracts lane stays on the pull request), Casework and Scheduling
   PostgreSQL, the Evidence, Base Registry Engine and Casework tutorials,
   and the Base Registry Engine and Evidence composition.
-  A pull request labeled `ci:full` runs the tier too; adding the label
-  restarts the run. `CI result` passes a heavy job that review skipped, and
+  A pull request labeled `ci:full` runs the tier too. Use the label to see what
+  the merge queue will run, not a manual full run of the branch: a manual run
+  repeats the pull request's own checks in a second run, and adds release
+  recipes, archives and fuzz smoke that the nightly sweep or the merge queue
+  covers. Set the label when you open the pull request
+  (`gh pr create --label ci:full`) or just before a push, because adding any
+  label restarts the run. `CI result` passes a heavy job that review skipped, and
   fails one the classifier selected that did not succeed. Before you push a
   change these suites cover, run the matching local commands from the
   owning product guide (for example `products/breg/scripts/test-postgres.sh`
@@ -187,6 +192,18 @@ both parents. A mismatch selects the full sweep. Product changelogs run the
 release checks. Assembled Node and Python client sources select the native
 bindings, docs, release checks and applicable tutorials. The Casework Rust
 test also reads the published Node declarations.
+
+The merge queue pushes the commit it tested, so a main push does not repeat that
+run. `Changed paths` looks for a successful `RegistryStack CI` merge queue run
+of the pushed commit, built on the commit `main` left. When it finds one, the
+push runs only what the queue leaves out, today platform line coverage, plus the
+checks that run on every event. Its job summary links the queue run. Without
+such a run the push selects its work as before: after a direct push, after
+entries that merged together, or when GitHub does not list the runs. A green
+main push run therefore still means that the whole push was tested, which is
+what the release and Evidence development checks read. The shared Cargo caches
+are saved from `main`, so a dependency change reaches them with the nightly
+sweep.
 
 Merge-queue checks and main pushes select affected work using the event's
 exact before/after commits, including every commit in a multi-commit push and both

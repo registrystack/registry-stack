@@ -105,6 +105,9 @@ jobs:
     name: Changed paths
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
     outputs:
       archive_base_ref: ${{ steps.filter.outputs.archive_base_ref }}
       archive_comparison_required: ${{ steps.filter.outputs.archive_comparison_required }}
@@ -168,6 +171,23 @@ jobs:
           fetch-depth: 0
           submodules: false
 
+      # The merge queue pushes the commit it tested. ci_event_routing.py leaves
+      # out what that run proved. Without an answer the push runs in full.
+      - name: Find the merge queue run of this push
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          answer="${RUNNER_TEMP}/merge-queue-runs.json"
+          if ! gh api \
+            "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?event=merge_group&head_sha=${GITHUB_SHA}&per_page=100" \
+            > "${answer}"; then
+            echo "::warning::GitHub did not list the merge queue runs, so this push runs in full."
+            rm -f "${answer}"
+          fi
+
       - name: Classify changed paths
         id: filter
         shell: bash
@@ -196,7 +216,18 @@ jobs:
           PYTHONDONTWRITEBYTECODE=1 PYTHONPYCACHEPREFIX="${isolated}/pycache" \
             python3 .github/scripts/ci_event_routing.py \
             --metadata "${metadata}" \
+            --queue-runs "${RUNNER_TEMP}/merge-queue-runs.json" \
             --github-output "${GITHUB_OUTPUT}"
+
+      - name: Name the merge queue run that tested this push
+        if: steps.filter.outputs.queue_run != ''
+        env:
+          QUEUE_RUN: ${{ steps.filter.outputs.queue_run }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'Merge queue run [%s](%s/%s/actions/runs/%s) tested this exact push. Only work the queue leaves out runs here.\n' \
+            "${QUEUE_RUN}" "${GITHUB_SERVER_URL}" "${GITHUB_REPOSITORY}" "${QUEUE_RUN}" >> "${GITHUB_STEP_SUMMARY}"
 
       # A stale Cargo.lock fails every job that builds. Stop here, before they
       # start. This resolves against the registry index and downloads no crates.
