@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `author` says a time limit in days, hours or minutes and no longer in raw
+  seconds, also when a wait or a notice comes too late for the whole procedure.
+
 ## 0.62.0
 
 - BREAKING: No two steps of a workflow can ask Casework under the same policy

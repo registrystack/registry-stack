@@ -82,6 +82,24 @@ pub(super) fn elapsed(limit: TimeLimit) -> String {
     }
 }
 
+/// A time in whole units, rounded up, for a sentence that says "up to". Small
+/// times keep a small unit, so that 25 hours do not become 2 days. The seconds
+/// that the last check of a wait adds to its time would only confuse here.
+pub(super) fn at_most(seconds: u64) -> String {
+    let seconds = if seconds < 3_600 {
+        seconds
+    } else {
+        seconds - seconds % 60
+    };
+    let units = [(86_400, "day"), (3_600, "hour"), (60, "minute")];
+    let fits = |(unit, _): &(u64, &str)| seconds.is_multiple_of(*unit) || seconds > 2 * unit;
+    let (unit, name) = units.into_iter().find(fits).unwrap_or((1, "second"));
+    match seconds.div_ceil(unit) {
+        1 => format!("1 {name}"),
+        count => format!("{count} {name}s"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -123,6 +141,18 @@ mod tests {
             answer_within(TimeLimit::Seconds(864_000)),
             "Please answer within 10 days of the date of this request."
         );
+        for (seconds, words) in [
+            (2_592_000, "30 days"),
+            (2_592_030, "30 days"),
+            (2_592_060, "31 days"),
+            (90_000, "25 hours"),
+            (90_060, "26 hours"),
+            (86_400, "1 day"),
+            (3_660, "61 minutes"),
+            (61, "61 seconds"),
+        ] {
+            assert_eq!(at_most(seconds), words);
+        }
         let month = serde_json::from_value(serde_json::json!({"months": 1})).unwrap();
         assert_eq!(
             answer_within(TimeLimit::Calendar(month)),

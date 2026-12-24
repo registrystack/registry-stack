@@ -238,7 +238,7 @@ fn a_wait_that_does_not_fit_names_its_activity() {
     repair(
         &report,
         ("choices.json", "/placements/0/waitSeconds"),
-        &["work-1", "1209600", "limitSeconds"],
+        &["work-1", "14 days", "limitSeconds"],
     );
     let mut edit = officer_decision::journey();
     edit["endings"].as_array_mut().unwrap().remove(2);

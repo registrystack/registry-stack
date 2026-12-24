@@ -296,7 +296,18 @@ fn a_notice_has_to_come_before_the_limit_of_the_case() {
             .find(|p| p["reason"] == "deadline-conflict")
             .unwrap();
         assert_eq!(found["path"], "/placements/0/reminderAfterSeconds");
-        assert!(found["message"].as_str().unwrap().contains("notice"));
+        let after = format!("can come as late as {days} days after the start");
+        let longer = format!(
+            "to at least one minute more than {days} days, or shorten the time until the notice"
+        );
+        assert!(
+            found["message"].as_str().unwrap().contains(&after),
+            "{found}"
+        );
+        assert!(
+            found["suggestedAction"].as_str().unwrap().contains(&longer),
+            "{found}"
+        );
     }
     // Only the days until the notice count, never the whole wait.
     let report = plan(root, &patient(59), true);
@@ -603,15 +614,20 @@ fn a_question_that_keeps_waiting_needs_a_case_limit_in_seconds() {
     let mut own = patient(10);
     own["placements"][0]["limit"] = dated["placements"][0]["limit"].clone();
     for (choices, path, says) in [
-        (whole, "/placements/0/whenLate", "limitSeconds"),
-        (own, "/placements/0/limit", "no time limit of its own"),
+        (&whole, "/placements/0/whenLate", "limitSeconds"),
+        (&own, "/placements/0/limit", "no time limit of its own"),
     ] {
-        let report = plan(root, &choices, false);
+        let report = plan(root, choices, false);
         let finding = &report["diagnostics"][0];
         assert_eq!(finding["path"], path, "{report}");
         assert!(words(finding).contains(says), "{report}");
         assert!(words(finding).contains("close the case"), "{report}");
     }
+    let report = plan(root, &whole, false);
+    assert_eq!(
+        report["diagnostics"][0]["suggestedAction"],
+        "Set a time in hours or in days of 24 hours for the whole procedure in place of its calendar limit. Or choose \"close the case\" and set a time in days, months or years for this step."
+    );
 }
 
 // Test 40: the answer and the reason after each answer, and after a join.
