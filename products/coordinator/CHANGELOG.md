@@ -81,7 +81,9 @@
   run deadline ends the run. Such a run stays `running`, so alert on the new
   gauge `coordinator_withdrawals_unconfirmed`. At the deadline the run ends as
   `expired` with `withdrawal-unconfirmed`, and the `deadlineFollowUp` office
-  gets the duty to check the request. While that duty is open,
+  gets the duty to check the request. This also holds for a withdrawal whose
+  `retry-same` did not start before the deadline: it does not go to
+  `attention` with `deadline-reached`. While that duty is open,
   `followUp.requestMayBeOpen` is `true` in the inspection, the clients and the
   OpenAPI document. If Casework no longer keeps the result of a request that
   has ended, the run is held with `review-result-expired`.
