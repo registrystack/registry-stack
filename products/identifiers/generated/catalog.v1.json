@@ -7792,7 +7792,7 @@
       },
       "artifact": {
         "path": "products/coordinator/generated/project/project.schema.json",
-        "sha256": "9b7b8e7fae2009e53b2dfb5585742df0992fb3ac0c079b91983f1956945b49f0",
+        "sha256": "d3a0ec921802a9dfeef2da58e2a378f943e72b5be522a7fe466ac8878a78070f",
         "mediaType": "application/schema+json"
       }
     },
@@ -7824,7 +7824,7 @@
       "description": "Registry Coordinator service contract JSON Schema.",
       "source": {
         "path": "crates/registry-coordinator/src/authoring/planner.rs",
-        "sha256": "7fb8171ee8bb4d53d5245185dfc67731848d86e3eea8b3710f44601a77f344c5"
+        "sha256": "ad694a7b03b90b88ef58e25bd61e68976dca807b7c63c923bbaeba557e7b1cdb"
       },
       "artifact": {
         "path": "products/coordinator/generated/authoring/service.schema.json",
