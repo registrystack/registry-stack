@@ -2284,6 +2284,18 @@ jobs:
           "$script" | tee "${RUNNER_TEMP}/coordinator-restore.log"
           # A filter that selects no test still exits 0.
           [[ "$(grep -c '^test result: ok\. 1 passed' "${RUNNER_TEMP}/coordinator-restore.log")" == "$(grep -c -e '--exact' "$script")" ]] || { echo "::error::expected one passing test for each command of ${script}"; exit 1; }
+      # The script starts a primary, a standby and a copy of its own.
+      - name: Hold Coordinator back on a promoted standby
+        if: matrix.part == 'recovery'
+        shell: bash
+        env:
+          COORDINATOR_TEST_POSTGRES_IMAGE: docker.io/library/postgres:17.11@sha256:67f41722b7a8cbdb868a44a4995c846eddfdc2973bccb291ce937dce88ad5675
+        run: |
+          set -euo pipefail
+          script=products/coordinator/scripts/test-standby.sh
+          "$script" | tee "${RUNNER_TEMP}/coordinator-standby.log"
+          # A filter that selects no test still exits 0.
+          [[ "$(grep -c '^test result: ok\. 1 passed' "${RUNNER_TEMP}/coordinator-standby.log")" == "$(grep -c -e '--exact' "$script")" ]] || { echo "::error::expected one passing test for each command of ${script}"; exit 1; }
 
   session-gateway:
     name: Registry Session gateway filters

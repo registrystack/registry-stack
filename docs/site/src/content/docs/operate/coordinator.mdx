@@ -18,7 +18,7 @@ Authors package workflows in [Author a Coordinator workflow](../../configure/coo
 
 ## What you provide
 
-- PostgreSQL 17 or newer with a migration role (schema owner) and a runtime role (serving only).
+- PostgreSQL 17 or newer with a migration role (schema owner) and a runtime role (serving only). The runtime role must be able to execute `pg_control_system()`, `pg_current_wal_lsn()` and `pg_walfile_name()`, as in an unchanged PostgreSQL.
 - An OpenID Connect issuer issuing RFC 9068 access tokens (`typ: at+jwt`), with one confidential client per downstream connection.
 - A TLS terminator in front of Coordinator's private listener.
 - Owner-only secret files (`0400` or `0600`, single hard link) for three keys, both database URLs, and connection credentials.
@@ -201,13 +201,14 @@ Use `--print-sql` in place of the admin URL flag to inspect or run the SQL manua
 The runtime role must have no superuser privileges, row-level security bypass or membership in the migration role.
 It must have no `TRIGGER` privilege and cannot own or create schema objects.
 `apply`, `deployment-status` and startup enforce these restrictions.
+They also refuse a server that lacks one of the three functions in [What you provide](#what-you-provide), and name the missing one. Coordinator uses them to see that a command in doubt was sent from another database.
 Size PostgreSQL `max_connections` for 10 pooled sessions per `coordinator` process by default (or the configured `database.pool.maximumConnections`).
 Keep at least 10. With fewer, Coordinator [works on fewer steps at the same time](#steps-at-the-same-time), and `check` warns with `coordinator.runtime.lanes`.
 
 {/* Evidence: crates/registry-coordinator/src/runtime.rs secret_providers, state_keys, active_state_key;
     crates/registry-coordinator/src/provision.rs load;
     crates/registry-coordinator/src/deployment.rs open_named(), driver_config(), tls(), runtime_role, ca_bundle_ref, effective_maximum_connections;
-    crates/registry-coordinator/tests/deployment_postgres.rs NOBYPASSRLS, state-key-custody;
+    crates/registry-coordinator/tests/deployment_postgres.rs NOBYPASSRLS, state-key-custody, a_server_that_keeps_a_needed_function_back_is_refused_by_name;
     crates/registry-platform-postgres/src/lib.rs parse_runtime_url. */}
 
 ## Apply and start
@@ -1045,9 +1046,11 @@ Never infer success or absence from an ordinary record read.
   - A late answer to the step from the stopped worker is refused. A late receipt for a reminder still counts.
 - A command that must not go again: before Coordinator repeats a command that may have arrived, it compares the repeat with the first send. If one of these codes appears, nothing was sent again. The run waits in `attention`. Check the receiver before you do anything else. If nothing arrived there, [send the command again by name](#send-a-held-command-again).
   - `caller-changed`: the service now signs in with another issuer or subject than at the first send. The receiver would take the repeat for a new command.
+  - `database-changed`: the first send was marked in another database: PostgreSQL was switched to a standby, or a backup was loaded. The database may lack what happened after that. After a switch or a restore, look at each receiver, also for runs without this code.
   - `repeat-too-late`: the first send was more than one day ago, so the receiver may have forgotten the key. Look for the result at the receiver. Use `reconcile` where the receiver supports it.
   - `send-record-missing`: Coordinator can't tell when or as whom it sent the command.
   - `send-record-unreadable`: somebody changed the row, or another build wrote it. Look at the receiver. The command can't be sent again. Today such a run cannot be ended while it is in doubt.
+  - `database-unread`: PostgreSQL did not say which database this is. Nothing was sent, the run stays `running`, and Coordinator tries again by itself. After the last attempt it waits for a person. Check the three functions in [What you provide](#what-you-provide) with `deployment-status`.
   - A withdrawal of a review request is not compared, because a second one closes nothing more. Evaluations and Evidence requests have no caller to compare. A command to an outside service or a function has no time limit here, because Coordinator doesn't know how long its receiver keeps a key.
   - If Scheduling refuses a repeat because the task grant has expired or was withdrawn, the step stays uncertain. The refusal does not say whether the first attempt made the booking. Look in Scheduling.
 - Unkeyed or non-replayable steps: Scheduling hold release is unkeyed and never replayed after ambiguity. Evaluations (`hold-after-dispatch`) stay held and cannot be replayed.
@@ -1081,7 +1084,7 @@ Never infer success or absence from an ordinary record read.
 
 ### Send a held command again
 
-A run that waits with `caller-changed`, `repeat-too-late` or `send-record-missing` needs one more word from you. First look at the receiver. If the effect is there, do not send the command again. If nothing arrived, name the code:
+A run that waits with `caller-changed`, `database-changed`, `repeat-too-late` or `send-record-missing` needs one more word from you. First look at the receiver. If the effect is there, do not send the command again. If nothing arrived, name the code:
 
 ```sh
 coordinatorctl retry-same --run <run-id> --reason-code receiver-recovered --operator-reference INC-2026-10-12 \
@@ -1095,7 +1098,7 @@ In the API the code is `expected.code`. It has to be the `failureCode` that the 
 - The name counts only for this retry. If the retry ends before it sends, for example with `credential-refused`, the next one is held under the same code. Look at the receiver again before you name it again.
 - The audit journal and the history keep the code that you named, with your reference. The journal also has a keyed reference to you.
 - The time of the first send stays. If the answer is lost again more than a day after it, the run waits for you again.
-- Coordinator checks the caller first and then the time. `caller-changed` also covers the time, but `repeat-too-late` doesn't cover another caller.
+- Coordinator checks the caller first, then the database and then the time. A name also covers the checks after it: `caller-changed` covers all three, but `database-changed` doesn't cover another caller.
 
 {/* Evidence: crates/registry-coordinator/src/store/sent.rs named_refusal, name_refusal, covers;
     crates/registry-coordinator/tests/support/first_send.rs a_held_command_goes_again_once_when_a_person_names_its_code, a_named_code_ends_with_the_retry_that_it_was_named_for, the_journal_and_the_history_keep_the_code_that_a_person_named, no_name_sends_a_command_with_an_unreadable_record;
@@ -1507,7 +1510,9 @@ An ordinary `coordinator` resumes dispatch immediately and can resend commands t
 Fence or stop the old deployment and all replicas externally first, and run only `coordinator --recovery-only` until you release the restore hold.
 :::
 
-A switch to a standby that may lack the last commits is a restore too. A running service continues by itself after a switch, so stop Coordinator before you switch, and place the holds before an ordinary worker starts. With automatic switching, only a standby that confirms each commit protects you. See [`COORDINATOR-RES-36`](../../security/coordinator/#coordinator-res-36-a-database-that-lost-commits-can-repeat-a-command).
+A switch to a standby that may lack the last commits is a restore too. A running service continues by itself after a switch, so stop Coordinator before you switch, and place the holds before an ordinary worker starts. With automatic switching, only a standby that confirms each commit protects you.
+
+Coordinator holds a command in doubt with `database-changed` when another database marked it. An ordinary start also writes a warning that begins with "The last command was sent from another database", and `coordinatorctl doctor` shows `state.lastSendFromAnotherDatabase`. After a planned switch without a loss, `true` is expected until the next command goes out. `null` means that Coordinator could not tell. `false` proves nothing: a snapshot or a copy of the files looks like the same database, and a loaded backup can lack the last sends. So these signs never replace the holds. See [`COORDINATOR-RES-36`](../../security/coordinator/#coordinator-res-36-a-database-that-lost-commits-can-repeat-a-command).
 
 1. Restore PostgreSQL, all key files, the audit stream, and exact workflow packages. Restore the same identity, with the issuer and the subject that every connection signed in with. If that is impossible, expect steps in doubt to be held with `caller-changed`, and look at each receiver.
 2. Start a maintenance instance with `coordinator --runtime-config <file> --recovery-only` (serves recovery endpoints, admits nothing, dispatches nothing).
@@ -1525,7 +1530,10 @@ To rehearse older-backup fencing on disposable local databases, run `products/co
 {/* Evidence: crates/registry-coordinator/src/cli.rs RestoreHold, CompleteExecutionRecovery, ReleaseRestoreHold, ReleaseAdmissionHold, admission_history_complete;
     crates/registry-coordinator/src/service.rs recovery_only;
     crates/registry-coordinator/src/store/recovery.rs restore_hold, admissions_hold, complete_execution_recovery, restore_review_required, hold-after-dispatch;
-    products/coordinator/scripts/test-restore.sh COORDINATOR_TEST_DATABASE_URL. */}
+    products/coordinator/scripts/test-restore.sh COORDINATOR_TEST_DATABASE_URL;
+    crates/registry-coordinator/src/store/sent.rs sent_from_another_database, warn_of_another_database;
+    crates/registry-coordinator/tests/support/first_send.rs doctor_and_the_start_say_that_the_last_command_came_from_another_database, a_command_whose_mark_the_backup_lacks_goes_out_again;
+    crates/registry-coordinator/tests/deployment_postgres.rs a_start_warns_when_the_last_command_came_from_another_database. */}
 
 ## Next
 

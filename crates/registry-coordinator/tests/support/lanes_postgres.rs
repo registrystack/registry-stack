@@ -1679,22 +1679,30 @@ async fn a_repeat_that_comes_too_late_says_nothing_about_the_service() {
     let services = Services::new(&[]);
     let rig = Rig::new(services.clone()).await;
     let dispatchers = rig.store.lane_dispatchers().unwrap();
+    services.answer("casework", Answer::Lost);
     let run = rig.call(&call("casework")).await;
-    rig.sql("UPDATE {schema}.jobs SET uncertain=true").await;
-    let first = json!({"version":1,"firstSentAt":chrono::Utc::now()-chrono::Duration::hours(25)});
+    let job = rig.lease(&dispatchers, "call").await;
+    let sent = rig.worker().send(&job).await.unwrap();
+    assert!(!job.job.heard.get().unwrap().answered);
+    dispatchers.finish(&job, sent).await.unwrap();
+    assert_eq!(services.calls(), 1);
+    let record = || sent_record::sent_record(&rig.client, &rig.namespace, run, "call");
+    let mut first = record().await.unwrap();
+    first["firstSentAt"] = json!(chrono::Utc::now() - chrono::Duration::hours(25));
     sent_record::replace_sent_record(&rig.client, &rig.namespace, run, "call", &first).await;
+    rig.due_now().await;
 
     let job = rig.lease(&dispatchers, "call").await;
     let sent = rig.worker().send(&job).await.unwrap();
     assert!(job.job.heard.get().is_none());
     dispatchers.finish(&job, sent).await.unwrap();
-    assert_eq!(services.calls(), 0);
+    assert_eq!(services.calls(), 1);
     let status = rig.store.status(run).await.unwrap();
     assert_eq!(status.failure_code.as_deref(), Some("repeat-too-late"));
-    let kept = sent_record::sent_record(&rig.client, &rig.namespace, run, "call").await;
-    assert_eq!(kept, Some(first));
+    assert_eq!(record().await, Some(first));
 
     // An ordinary call of the same service does say something.
+    services.answer("casework", Answer::After(Duration::ZERO));
     rig.call(&call("casework")).await;
     let job = rig.lease(&dispatchers, "call").await;
     rig.worker().send(&job).await.unwrap();

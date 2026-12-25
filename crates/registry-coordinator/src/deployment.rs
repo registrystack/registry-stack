@@ -1393,6 +1393,46 @@ async fn check_control_role(client: &impl tokio_postgres::GenericClient, role: &
     }
     Ok(())
 }
+/// What Coordinator asks PostgreSQL before it marks a command as sent.
+const DATABASE_FUNCTIONS: [&str; 3] = [
+    "pg_catalog.pg_control_system()",
+    "pg_catalog.pg_current_wal_lsn()",
+    "pg_catalog.pg_walfile_name(pg_lsn)",
+];
+
+/// Without these functions no command can be sent, so name what is missing
+/// before anything is served. A server can also have one and refuse to answer.
+async fn check_database_functions(
+    store: &Store,
+    tx: &tokio_postgres::Transaction<'_>,
+    role: &str,
+) -> Result<()> {
+    let missing: Vec<String> = tx
+        .query(
+            "SELECT name FROM unnest($2::text[]) AS name
+             WHERE NOT COALESCE(has_function_privilege($1,to_regprocedure(name)::oid,'EXECUTE'),false)",
+            &[&role, &DATABASE_FUNCTIONS.as_slice()],
+        )
+        .await
+        .map_err(|error| pg_or_fail(error, "inspect the function grants of the runtime role"))?
+        .iter()
+        .map(|row| row.get(0))
+        .collect();
+    if !missing.is_empty() {
+        return Err(fail(&format!(
+            "use a PostgreSQL server that has {0}, and let the runtime role execute it",
+            missing.join(" and ")
+        )));
+    }
+    store.read_database(tx).await.map_err(|error| {
+        pg_or_fail(
+            error,
+            "use a PostgreSQL server that answers pg_control_system(), pg_current_wal_lsn() and pg_walfile_name()",
+        )
+    })?;
+    Ok(())
+}
+
 fn posture_mismatch(recorded: Posture, declared: Posture) -> Option<CoordinatorError> {
     let (message, action) = match (recorded, declared) {
         (Posture::Production, Posture::Development) => (
@@ -1522,6 +1562,9 @@ async fn check_deployment(
         ));
     }
     check_control_role(&client, &current).await?;
+    if check != Check::Runtime {
+        check_database_functions(store, &client, &current).await?;
+    }
     // Worker transactions verify the same custody but can only report that
     // durable state is unavailable, so the check names a custody mismatch.
     let custody = client
@@ -2323,6 +2366,7 @@ async fn apply_with_initial_guard(
         .map_err(|_| fail("grant the configured runtime role"))?;
     tx.batch_execute(&format!("REVOKE ALL ON control FROM PUBLIC; REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON control FROM {}; GRANT SELECT, UPDATE(restore_hold,admissions_hold) ON control TO {}",d.runtime_role,d.runtime_role)).await.map_err(|_|fail("grant only mutable recovery columns to the runtime role"))?;
     check_control_role(&tx, &d.runtime_role).await?;
+    check_database_functions(store, &tx, &d.runtime_role).await?;
     let role =
         activation::observe_role(&tx, &l, Some(&d.runtime_role), &extras(&runtime.namespace))
             .await

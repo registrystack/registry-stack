@@ -460,6 +460,8 @@ pub fn failure_code(code: &str) -> Option<&'static str> {
         "send-record-missing" => Some("send-record-missing"),
         "send-record-unreadable" => Some("send-record-unreadable"),
         "caller-changed" => Some("caller-changed"),
+        "database-changed" => Some("database-changed"),
+        "database-unread" => Some("database-unread"),
         "repeat-too-late" => Some("repeat-too-late"),
         _ => None,
     }

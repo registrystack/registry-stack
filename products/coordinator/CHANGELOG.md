@@ -117,6 +117,14 @@
   the history as `cause` of the entry `retry-same`. In the API and in the Rust,
   Node.js and Python clients the code is `expected.code`. A `retry-same` without
   it gets `409 retry.refused` for such a run.
+- A command that may have arrived also goes out again only from the database that
+  marked it. After a switch to a standby or a loaded backup such a run waits with
+  `database-changed`, which `retry-same` can name. A start writes a warning when
+  the last command came from another database, and `coordinatorctl doctor` shows
+  `state.lastSendFromAnotherDatabase`. This does not replace the restore hold: a
+  snapshot looks like the same database. `apply`, `deployment-status` and the
+  start refuse a PostgreSQL whose runtime role cannot execute
+  `pg_control_system()`, `pg_current_wal_lsn()` and `pg_walfile_name()`.
 - An attempt no longer depends on the difference between the clocks of the worker
   and the database. Before, a worker whose clock was ahead lost that time in
   every attempt.

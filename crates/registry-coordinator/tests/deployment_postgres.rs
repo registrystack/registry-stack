@@ -3219,8 +3219,14 @@ struct TwoFlowFixture {
 
 impl TwoFlowFixture {
     async fn start() -> Self {
-        let database = std::env::var("COORDINATOR_TEST_DATABASE_URL")
-            .expect("COORDINATOR_TEST_DATABASE_URL names a disposable PostgreSQL 17+ database");
+        Self::start_in(
+            std::env::var("COORDINATOR_TEST_DATABASE_URL")
+                .expect("COORDINATOR_TEST_DATABASE_URL names a disposable PostgreSQL 17+ database"),
+        )
+        .await
+    }
+
+    async fn start_in(database: String) -> Self {
         let (admin, connection) = tokio_postgres::connect(&database, tokio_postgres::NoTls)
             .await
             .unwrap();
@@ -7326,6 +7332,112 @@ async fn the_metrics_listener_counts_closed_series_and_leaves_the_gauge_stale_in
         );
     }
     drop(migration);
+    f.stop().await;
+}
+
+#[path = "support/own_database.rs"]
+mod own_database;
+
+/// Without one of these functions Coordinator could send no command, so `apply`
+/// and the start name it before anything is served.
+#[tokio::test]
+async fn a_server_that_keeps_a_needed_function_back_is_refused_by_name() {
+    let own = own_database::OwnDatabase::create().await;
+    let f = TwoFlowFixture::start_in(own.url.clone()).await;
+    let pin = f.pin(&f.delayed_project, "delayed");
+    let (path, _, _) = f.runtime("runtime.yaml", json!([pin]));
+    let function = "FUNCTION pg_catalog.pg_control_system()";
+    let refused = |command: &[&str]| {
+        let answer = local_cli_args(&path, command, false);
+        let action = answer["diagnostics"][0]["suggestedAction"].as_str();
+        assert!(
+            action.unwrap().contains("pg_catalog.pg_control_system()"),
+            "{command:?}: {answer}"
+        );
+    };
+    f.admin
+        .batch_execute(&format!("REVOKE EXECUTE ON {function} FROM PUBLIC"))
+        .await
+        .unwrap();
+    refused(&["apply", "--initial-only"]);
+    f.admin
+        .batch_execute(&format!("GRANT EXECUTE ON {function} TO {}", f.role))
+        .await
+        .unwrap();
+    local_cli_args(&path, &["apply", "--initial-only"], true);
+    local_cli(&path, "deployment-status", true);
+
+    f.admin
+        .batch_execute(&format!("REVOKE EXECUTE ON {function} FROM {}", f.role))
+        .await
+        .unwrap();
+    refused(&["apply"]);
+    refused(&["deployment-status"]);
+    let mut child = spawn_service(&path, false);
+    assert!(!await_service_exit(&mut child).await.success());
+    let mut stderr = String::new();
+    std::io::Read::read_to_string(child.stderr.as_mut().unwrap(), &mut stderr).unwrap();
+    assert!(stderr.contains("pg_control_system()"), "{stderr}");
+    f.stop().await;
+    own.drop().await;
+}
+
+/// The service itself writes the line once, before it serves.
+#[tokio::test]
+async fn a_start_warns_when_the_last_command_came_from_another_database() {
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    use registry_platform_crypto::sealed_value::{seal, Context};
+    let f = TwoFlowFixture::start().await;
+    let pin = f.pin(&f.delayed_project, "delayed");
+    let (path, runtime, flows) = f.runtime("runtime.yaml", json!([pin]));
+    local_cli_args(&path, &["apply", "--initial-only"], true);
+    let store = deployment::open(&runtime, false).await.unwrap();
+    let flow = &flows.get(DELAYED).unwrap().definition;
+    let input = json!({"applicationId":"00000000-0000-4000-8000-000000000001",
+        "sendAfter":(Utc::now() + chrono::Duration::minutes(20)).to_rfc3339()});
+    let binding = runtime.binding_digest_for(&flow.workflow).unwrap();
+    let run = store
+        .admit(flow, input, "producer", "first", &binding)
+        .await
+        .unwrap();
+    drop(store);
+    let step: String = f
+        .admin
+        .query_one(
+            &format!("SELECT step FROM {}.jobs WHERE run_id=$1", f.namespace),
+            &[&run],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let record = json!({"version":1,"firstSentAt":Utc::now(),"database":"another one"});
+    let context = Context {
+        domain: "registry-coordinator/state/v1",
+        scope: &["two-flow-test", &run.to_string(), "sent", &step],
+        key_version: 1,
+    };
+    let sealed = seal(&[81; 32], &context, &serde_json::to_vec(&record).unwrap()).unwrap();
+    f.admin
+        .execute(
+            &format!("UPDATE {}.jobs SET sent=$2 WHERE run_id=$1", f.namespace),
+            &[
+                &run,
+                &json!({"sealedCoordinatorV1":STANDARD.encode(sealed)}),
+            ],
+        )
+        .await
+        .unwrap();
+
+    let mut child = spawn_service(&path, false);
+    let mut lines = stderr_lines(&mut child);
+    let mut before_serving = Vec::new();
+    await_service_start(&mut lines, &mut before_serving).await;
+    let warned = before_serving
+        .iter()
+        .filter(|line| line.contains("The last command was sent from another database."))
+        .count();
+    assert_eq!(warned, 1, "{before_serving:?}");
+    stop_service(&mut child).await;
     f.stop().await;
 }
 

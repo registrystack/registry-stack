@@ -45,7 +45,7 @@ class OperatorReason(_OperatorReasonOptional):
     reasonCode: CoordinatorReasonCode
 
 # code is the failure code of the inspected run. Coordinator requires it for
-# caller-changed, repeat-too-late and send-record-missing: it says that somebody
+# caller-changed, database-changed, repeat-too-late and send-record-missing: it says that somebody
 # looked at the receiver, and the command goes out again.
 class _ExpectedRetryOptional(TypedDict, total=False):
     code: str

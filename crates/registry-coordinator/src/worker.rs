@@ -359,8 +359,8 @@ fn repeat_withdrawal(result: CallOutcome, uncertain: bool) -> CallOutcome {
     }
 }
 
-/// A withdrawal that could not be sent now stays due.
-fn withdraw_later(code: &'static str, uncertain: bool) -> Sent<Detail> {
+/// A command that could not be sent now stays due, as this attempt found it.
+fn try_later(code: &'static str, uncertain: bool) -> Sent<Detail> {
     Sent {
         outcome: SendOutcome::Transient { retry_after: None },
         detail: Detail::failure(code, uncertain),
@@ -1474,8 +1474,8 @@ impl Worker {
                 let withdraws =
                     request.operation == crate::protocol::Operation::CancelReviewRequest;
                 let stopped = |reason| {
-                    if withdraws {
-                        withdraw_later(reason, job.job.uncertain)
+                    if withdraws || reason == crate::store::DATABASE_UNREAD {
+                        try_later(reason, job.job.uncertain)
                     } else if crate::store::SEND_REFUSALS.contains(&reason) {
                         // An accepted Proposal draft can be behind this without
                         // any doubt, so the run is held and never fails.

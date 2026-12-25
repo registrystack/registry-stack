@@ -34,3 +34,9 @@ cargo test --locked -p registry-coordinator --features postgres-test \
 cargo test --locked -p registry-coordinator --features postgres-test \
   --test deployment_postgres applied_settings::a_loaded_dump_keeps_the_applied_settings \
   -- --ignored --exact
+cargo test --locked -p registry-coordinator --features postgres-test \
+  --test postgres_state first_send::a_loaded_dump_holds_a_command_in_doubt \
+  -- --ignored --exact
+cargo test --locked -p registry-coordinator --features postgres-test \
+  --test postgres_state first_send::a_dump_of_the_data_alone_looks_like_the_same_database \
+  -- --ignored --exact

@@ -299,9 +299,12 @@ struct Harness {
     project: tempfile::TempDir,
 }
 async fn harness() -> Harness {
-    let url = std::env::var("COORDINATOR_TEST_DATABASE_URL").expect(
+    harness_in(std::env::var("COORDINATOR_TEST_DATABASE_URL").expect(
         "COORDINATOR_TEST_DATABASE_URL must name a disposable synthetic PostgreSQL 17+ database",
-    );
+    ))
+    .await
+}
+async fn harness_in(url: String) -> Harness {
     let namespace = format!("coordinator_{}", Uuid::new_v4().simple());
     let store = Arc::new(
         Store::connect(&url, &namespace)
@@ -4562,7 +4565,10 @@ fn prepared_action_workflow() -> String {
 }
 
 async fn invalid_following_wait(prior: &str, body: &str) -> Harness {
-    let mut h = harness().await;
+    invalid_following_wait_in(harness().await, prior, body)
+}
+
+fn invalid_following_wait_in(mut h: Harness, prior: &str, body: &str) -> Harness {
     let mut workflow = authored_workflow_value(WORKFLOW);
     let mut steps = serde_json::Map::new();
     let input_mapping =
@@ -5378,7 +5384,11 @@ impl AdapterSet for ReadyFirst {
 
 /// A run whose next step sends a message.
 async fn before_a_message() -> (Harness, Uuid) {
-    let h = invalid_following_wait("message", "input.at").await;
+    before_a_message_in(harness().await).await
+}
+
+async fn before_a_message_in(h: Harness) -> (Harness, Uuid) {
+    let h = invalid_following_wait_in(h, "message", "input.at");
     let run = h.admit().await;
     let reader = Worker::new(h.store.clone(), Fake::new(vec![]));
     assert!(reader.tick().await.unwrap());
@@ -8458,5 +8468,9 @@ mod run_history;
 
 #[path = "support/first_send.rs"]
 mod first_send;
+#[path = "support/own_database.rs"]
+mod own_database;
+#[path = "support/postgres_tool.rs"]
+mod postgres_tool;
 #[path = "support/sent_record.rs"]
 mod sent_record;

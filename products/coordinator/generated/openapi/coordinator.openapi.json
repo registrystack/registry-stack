@@ -284,6 +284,13 @@
               "heldRuns": {
                 "$ref": "#/components/schemas/HeldRuns"
               },
+              "lastSendFromAnotherDatabase": {
+                "description": "Whether the newest saved send came from another database than this one. Expected after a planned switch, until the next command is sent. After a restore, stop Coordinator and place the restore hold. False does not prove that no command is missing in this database. Null when it is not known.",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
               "oldestDueAt": {
                 "format": "date-time",
                 "type": [
@@ -439,6 +446,7 @@
               "proposalWaitsByTurn",
               "heldRunCount",
               "heldRuns",
+              "lastSendFromAnotherDatabase",
               "processes"
             ],
             "type": "object"
@@ -1432,7 +1440,7 @@
             "description": "Confirm the current step and its generation from inspection. A mismatch refuses the retry with 409 retry.refused.",
             "properties": {
               "code": {
-                "description": "The failureCode of the run from inspection. Required when the run waits with caller-changed, repeat-too-late or send-record-missing, and optional otherwise. With one of these codes it says that somebody looked at the receiver and that the command may be sent again, although the receiver may take it for a new one.",
+                "description": "The failureCode of the run from inspection. Required when the run waits with caller-changed, database-changed, repeat-too-late or send-record-missing, and optional otherwise. With one of these codes it says that somebody looked at the receiver and that the command may be sent again, although the receiver may take it for a new one.",
                 "pattern": "^[A-Za-z0-9_-]{1,64}$",
                 "type": "string"
               },

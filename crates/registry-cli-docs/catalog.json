@@ -16737,7 +16737,7 @@
             },
             {
               "display": "--expected-code <CODE>",
-              "description": "Name the failure code of the inspected run. Required for caller-changed, repeat-too-late and send-record-missing: look at the receiver first, because the command then goes out again",
+              "description": "Name the failure code of the inspected run. Required for caller-changed, database-changed, repeat-too-late and send-record-missing: look at the receiver first, because the command then goes out again",
               "always_required": false,
               "repeatable": false,
               "default_values": [],

@@ -2606,6 +2606,20 @@ class CiChangesTest(unittest.TestCase):
         self.assertEqual(f"{tools}/pg_dump", recovery["env"]["COORDINATOR_PG_DUMP"])
         self.assertEqual(f"{tools}/psql", recovery["env"]["COORDINATOR_PSQL"])
 
+    def test_coordinator_standby_script_runs_on_the_image_of_the_service(self) -> None:
+        job = self.workflow_jobs["coordinator-postgres"]
+        [standby] = [step for step in job["steps"] if "test-standby.sh" in step.get("run", "")]
+        self.assertEqual("matrix.part == 'recovery'", standby["if"])
+        self.assertIn("script=products/coordinator/scripts/test-standby.sh\n", standby["run"])
+        self.assertIn("grep -c '^test result: ok\\. 1 passed'", standby["run"])
+        script = Path("products/coordinator/scripts/test-standby.sh").read_text()
+        self.assertEqual(script.count("cargo test "), script.count("--exact"))
+        # The runner has this image already, so the script pulls nothing.
+        self.assertIn("${COORDINATOR_TEST_POSTGRES_IMAGE:-", script)
+        self.assertEqual(
+            job["services"]["postgres"]["image"], standby["env"]["COORDINATOR_TEST_POSTGRES_IMAGE"]
+        )
+
     def test_every_ignored_or_cited_test_has_a_run(self) -> None:
         # Any crate, contract or page can add an ignored test or a citation, so
         # the check runs on every event.
