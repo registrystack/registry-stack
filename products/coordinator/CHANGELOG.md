@@ -28,7 +28,8 @@
   check can be slow in one of its schemas, with
   `coordinator.definition.slow-check`. These are the input, the outcomes, the
   type of an event, every Transform, and the input and the output of every
-  operation. The words are `unevaluatedProperties`, `format: regex`, and patterns
+  operation. The words are `unevaluatedProperties` with a value other than
+  `true`, `format: regex`, and patterns
   with look-around, back references, atomic groups, possessive repeats, `\b` or
   `(?x)`. In the input, in the type of an event, and in a Transform that runs
   during the start, a `$ref` that can lead back to itself is refused too. An
@@ -40,7 +41,8 @@
   is refused with `coordinator.definition.circular-reference`, by `check`, by
   `apply` and when the service starts. So is a `$ref` that names no place in its
   own schema, a `$ref` in a schema that has an `$id` with a text anywhere, also in
-  an example, and a tree in a schema with `unevaluatedProperties`.
+  an example, and a tree in a schema that sets `unevaluatedProperties` to
+  a value other than `true`.
   Any other tree, whose `$ref` is below a field or an entry of a list, is not
   meant. The `responseSchema` of a connection in `runtime.yaml` follows the same
   rule.

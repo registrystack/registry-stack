@@ -911,7 +911,8 @@ The message names the schema, the word, its place and what to write instead:
 
 A `$ref` that leads back to itself with the same value, with no field and no entry of a list between, is refused in every schema with `coordinator.definition.circular-reference`.
 Two types that name each other in `anyOf` are an example. Remove this `$ref`, and write out the levels that you need.
-The same code refuses a `$ref` that names no place in its own schema. Write `#` and a path, such as `#/$defs/node`. In a schema with a `$ref`, use no `$id` with a text anywhere, also not in an example. In a schema with `unevaluatedProperties` the code refuses a tree too.
+The same code refuses a `$ref` that names no place in its own schema. Write `#` and a path, such as `#/$defs/node`. In a schema with a `$ref`, use no `$id` with a text anywhere, also not in an example.
+Coordinator also refuses a tree if the schema sets `unevaluatedProperties` to a value other than `true`.
 
 `apply` and a start of the service refuse an installed package with such a `$ref` as well. Its open cases stay held. Cancel them and start them again on the new package, or let their deadline end them. See [Held runs](../../operate/coordinator/#held-runs).
 

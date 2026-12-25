@@ -506,7 +506,7 @@ other in `anyOf`. A tree, whose `$ref` is below `properties` or `items`, has non
 
 It follows a `$ref` that is `#`, or `#` and a JSON Pointer to a place in the schema.
 It returns the place of any other `$ref`, of every `$ref` in a schema with an `$id`,
-and of a tree in a schema with `unevaluatedProperties`.
+and of a tree in a schema that sets `unevaluatedProperties` to a value other than `true`.
 
 ## Tests
 
