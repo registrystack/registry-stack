@@ -19,7 +19,8 @@
 #   3. Upgrade up to the new packages, then go back to the old release. The BReg
 #      project has one changed line here, so a person has to apply the package.
 #   4. Upgrade again, start it, and let the notices go out once. The service is
-#      unchanged here, so BReg applies the package without a person.
+#      unchanged here, so the run follows what `plan` answers. From the release in
+#      `unattended_from` on, a "no" for an unchanged service fails the run.
 # When the new Coordinator cannot use the old database, case R is finished before
 # the stop, as the page says, and the report says `drained`. Linux only.
 set -euo pipefail
@@ -46,6 +47,8 @@ done
 new_version=$("$new_programs/bregctl" --version)
 [[ "${new_version%-dev}" != "bregctl ${upgrade_tag#v}" ]] ||
   refuse "Both packages would come from version ${upgrade_tag#v}. Build the programs from a source with a newer version."
+# The first release from which BReg applies the package of an unchanged service without a person.
+unattended_from=v0.63.0
 new_recipe=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 NEW_REPO=$(cd -- "$new_recipe/../../.." && pwd -P)
 old_commit=$(git -C "$NEW_REPO" rev-parse --verify --quiet "refs/tags/$upgrade_tag^{commit}") || refuse "This repository has no tag $upgrade_tag."
@@ -246,6 +249,9 @@ stop_and_back_up() {
   must_fail 'Stopped: the compose array is not for the project' "$evidence/other-project-$1.log" back_up_other_project
   stopped_at=$(date +%s)
   run_page stop
+  NEW_WORK="$evidence/new-work-$1"
+  run_page breg-check >"$evidence/breg-check-stopped-$1.log" 2>&1
+  same_breg_answer "$1" "$evidence/breg-check-stopped-$1.log"
   record "$1"
   if [[ "$backup_kind" == online ]]; then
     run_page backup >"$evidence/backup-$1.out"
@@ -259,18 +265,41 @@ stop_and_back_up() {
   run_page dump >"$evidence/dump-$1.out"
   [[ "$(grep -c '^Dump complete: ' "$evidence/dump-$1.out")" == 4 ]] || refuse 'The page did not dump four databases.'
 }
-# breg_answers ANSWER LOG: the plan in LOG says if the package applies without a person.
-breg_answers() {
-  grep -Eq "^ *applies unattended +$1\$" "$2" || refuse "BReg did not answer $1 in $2."
-  [[ "$1" == yes ]] || grep -qF 'breg.unattended.package-file-changed' "$2" || refuse 'BReg does not name the changed file.'
+# breg_answer LOG: `yes` or `no`, as the plan in LOG says if the package applies without a person.
+breg_answer() {
+  local answer
+  answer=$(sed -nE 's/^ *applies unattended +(yes|no)$/\1/p' "$1")
+  [[ "$answer" == yes || "$answer" == no ]] || refuse "BReg gives no answer in $1."
+  printf '%s\n' "$answer"
 }
-# build_for NAME ANSWER: the packages of step 1 and the question of step 2, from the projects that the instance has now.
+# The answer of step 2 for the `first` upgrade, with one changed line, and for the `second`, with none.
+declare -A breg_says
+# check_breg_answer NAME LOG: a changed project always needs a person. An unchanged service needs one only
+# in an upgrade from a release before `unattended_from`.
+check_breg_answer() {
+  if [[ "$1" == first ]]; then
+    [[ "${breg_says[first]}" == no ]] || refuse 'BReg does not ask for a person although the project has a changed line.'
+    grep -qF 'breg.unattended.package-file-changed' "$2" || refuse 'BReg does not name the changed file.'
+  elif [[ "${breg_says[$1]}" == no ]]; then
+    [[ "$upgrade_tag" != "$unattended_from" && "$(printf '%s\n' "$upgrade_tag" "$unattended_from" | sort -V | head -n 1)" == "$upgrade_tag" ]] ||
+      refuse "BReg asks for a person although the service is unchanged. Read the reasons in $2."
+    printf 'BReg asks for a person for the unchanged service, in an upgrade from %s before %s.\n' "$upgrade_tag" "$unattended_from"
+  fi
+}
+# same_breg_answer NAME LOG: nothing happened since step 2, so BReg answers the same again.
+same_breg_answer() {
+  local answer
+  answer=$(breg_answer "$2")
+  [[ "$answer" == "${breg_says[$1]}" ]] || refuse "BReg answered ${breg_says[$1]} in step 2, and $answer in $2."
+}
+# build_for NAME: the packages of step 1 and the question of step 2, from the projects that the instance has now.
 build_for() {
   NEW_WORK="$evidence/new-work-$1"
   run_page schema-test
   run_page build >"$evidence/build-$1.log"
   run_page breg-check >"$evidence/breg-check-$1.log" 2>&1
-  breg_answers "$2" "$evidence/breg-check-$1.log"
+  breg_says[$1]=$(breg_answer "$evidence/breg-check-$1.log")
+  check_breg_answer "$1" "$evidence/breg-check-$1.log"
 }
 # apply_page: the block with the options of this script, so that the refusal of another product stops it first.
 apply_page() {
@@ -293,7 +322,7 @@ reference_recorded() {
     refuse 'The journal of BReg does not hold the reference of the operator.'
   ! grep -qF -- "$OPERATOR_REFERENCE" "$journal" || refuse 'The journal of BReg holds the reference as plain text.'
 }
-# apply_new_release NAME ANSWER: steps 4 to 6 of the page.
+# apply_new_release NAME: steps 4 to 6 of the page, with the block for the answer of BReg.
 apply_new_release() {
   NEW_WORK="$evidence/new-work-$1"
   run_page switch
@@ -313,8 +342,8 @@ apply_new_release() {
   fi
   run_page plan >"$evidence/plan-$1.log" 2>&1
   grep -q 'Planned a successor activation' "$evidence/plan-$1.log" || refuse 'BReg planned no successor.'
-  breg_answers "$2" "$evidence/plan-$1.log"
-  if [[ "$2" == yes ]]; then
+  same_breg_answer "$1" "$evidence/plan-$1.log"
+  if [[ "${breg_says[$1]}" == yes ]]; then
     run_page apply >"$evidence/apply-$1.log" 2>&1
   else
     breg_state "asked-$1" >"$evidence/breg-asked-$1"
@@ -356,9 +385,9 @@ node "$recipe/tests/expire-schema-test.mjs" "$REFERENCE_CONFIG/breg/rehearsal"
 breg_project="$REFERENCE_CONFIG/compact/workspace/reviewed-notice-service/breg/registry.yaml"
 cp -p "$breg_project" "$evidence/registry.yaml"
 printf '# One changed line.\n' >>"$breg_project"
-build_for first no
+build_for first
 cp -p "$evidence/registry.yaml" "$breg_project"
-build_for second yes
+build_for second
 # The plan runs with the options of an operator's shell, and its exit code decides.
 plan_code=0
 (run_page coordinator-check) >"$evidence/coordinator-plan.log" 2>&1 || plan_code=$?
@@ -387,7 +416,7 @@ await 10 'The old release stopped serving during the preparation.' ready
 if grep -Eq '^local +replication ' "$old_recipe/pg_hba.conf"; then backup_kind=online; else backup_kind=stopped; fi
 step "stop, back up ($backup_kind) and apply the new release, without a start"
 stop_and_back_up first
-apply_new_release first no
+apply_new_release first
 keeps first applied-first
 
 step "go back to $upgrade_tag"
@@ -428,7 +457,7 @@ same_probes back 'after the way back'
 
 step 'upgrade again, from step 3 of the page'
 stop_and_back_up second
-apply_new_release second yes
+apply_new_release second
 keeps second applied-second
 run_page stage
 run_page serve >"$evidence/serve.log"
@@ -504,7 +533,8 @@ jq -n --arg tag "$upgrade_tag" --arg old_commit "$old_commit" --arg new_commit "
   --slurpfile old_images "$evidence/images-before.json" --slurpfile new_images "$evidence/images-after.json" \
   --arg old_breg "$breg_digest" --arg new_breg "$(jq -r .packageDigest "$NEW_WORK/breg-package.json")" \
   --arg old_workflow "$coordinator_digest" --arg new_workflow "$(jq -r .packageDigest "$NEW_WORK/coordinator-package.json")" \
-  --arg layout "$coordinator_layout" --arg backup "$backup_kind" --argjson downtime "$downtime" \
+  --arg layout "$coordinator_layout" --arg unattended "${breg_says[second]}" --arg backup "$backup_kind" --argjson downtime "$downtime" \
+  --arg applies 'BReg applies the package of the unchanged service without a person.' \
   --slurpfile probes "$evidence/probes-after.json" '{
     from: {release: $tag, commit: $old_commit, compactImage: $old_image, images: $old_images[0], programs: $old_programs,
       packages: {breg: $old_breg, coordinator: $old_workflow}},
@@ -512,11 +542,11 @@ jq -n --arg tag "$upgrade_tag" --arg old_commit "$old_commit" --arg new_commit "
       recipeCommit: $new_commit, uncommittedFiles: $new_changes, compactImage: $new_image, images: $new_images[0],
       programs: $new_programs, packages: {breg: $new_breg, coordinator: $new_workflow}},
     coordinator: (if $layout == "new-layout" then "drained" else "continued" end),
+    unchangedService: (if $unattended == "yes" then "applied without a person" else "applied by a person" end),
     backup: $backup, downtimeSeconds: $downtime, probes: $probes[0],
-    shows: ["Every step is a command block of the page.",
+    shows: (["Every step is a command block of the page.",
       "The BReg package is built although the test tokens of the installation have ended.",
       "The page counts and names the open case on the old release.",
-      "BReg applies the package of the unchanged service without a person and without a new PostgreSQL role.",
       "BReg refuses the package of a changed project without a person and changes nothing. The block for a person applies it.",
       "The audit journal of BReg holds a hash of the reference of the operator.",
       "The values of the instance come from its environment file alone, also after the way back.",
@@ -525,14 +555,18 @@ jq -n --arg tag "$upgrade_tag" --arg old_commit "$old_commit" --arg new_commit "
       "The old release serves again from the backup after the new packages were applied.",
       "Notices that waited in the queue leave once, after the upgrade.",
       "No table of the four products lost rows, and no audit journal lost entries.",
-      "People and callers without a sign-in get the same answers before and after."],
+      "People and callers without a sign-in get the same answers before and after.",
+      "The upgrade needs no new PostgreSQL role."]
+      + (if $unattended == "yes" then [$applies] else [] end)),
     doesNotShow: (["Whether something is sent twice after a restore when mail went out after the backup. The relay stayed stopped until the last start.",
       "A way back after the new release has served.",
       "The downtime with real data, or with a person who reads each plan.",
       "The commit of the new programs and image. programsCommit is what the caller gave, or null.",
       "The signature of the old programs and image. release/scripts/rehearse-upgrade.py checks it before this run.",
       "Separate containers, a changed register model, record timers, hooks, calendars and other mail services.",
-      "The block that creates a missing PostgreSQL role."]
+      "The block that creates a missing PostgreSQL role.",
+      "An open event of a hook that can answer with a change, and the start of the old release in step 3 that lets it end."]
+      + (if $unattended == "yes" then [] else [$applies + " BReg asked for a person in this upgrade."] end)
       + (if $layout == "new-layout" then ["An open case that continues over the upgrade. This Coordinator needs a new namespace, so every case was finished first."] else [] end))
   }' >"$proof"
-step "passed: $upgrade_tag to $new_commit, $downtime seconds without service, coordinator $coordinator_layout"
+step "passed: $upgrade_tag to $new_commit, $downtime seconds without service, coordinator $coordinator_layout, unattended BReg ${breg_says[second]}"
