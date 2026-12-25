@@ -4,7 +4,7 @@
 mod breg_service;
 mod support;
 
-use breg_service::{Breg, LostResponse};
+use breg_service::{Breg, Extension, LostResponse};
 use registry_breg_client::{
     BRegCreateBinding, BRegCreateRequest, BRegDirectWrite, BRegIdempotencyKey, BRegRecordFormat,
     BRegRecordOptions, BaseRegistryClient,
@@ -328,6 +328,138 @@ async fn real_breg_action_recovers_exactly_once_and_rechecks_current_authority()
     drop(client);
     drop(reader);
     drop(restarted);
+    drop(proxy);
+    service.finish();
+    issuer.stop().await;
+}
+
+/// A record type beside the one that the Action writes.
+fn with_remarks(registry: &mut Value) {
+    registry["recordTypes"]["remark"] = json!({
+        "primaryDataset":"synthetic-items", "route":"remarks", "mutationMode":"mutable", "classification":"internal",
+        "fields":[{"id":"owner", "type":"string", "required":true, "maximumLength":80, "classification":"internal"}]
+    });
+    registry["accessProfiles"]["reader"]["permissions"]["records"]
+        .as_array_mut()
+        .unwrap()
+        .push(
+            json!({"recordType":"remark", "operations":["get"], "readableFields":["owner"],
+            "rowBoundaries":[{"field":"owner", "claim":"sub", "operator":"equals"}]}),
+        );
+}
+
+/// A register change that has nothing to do with the Action is activated between
+/// the saved command and its request. The register does not take the command, no
+/// record changes, and a command prepared after the change is taken.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "native BReg prerequisites; run products/coordinator/scripts/test-breg-action.py"]
+async fn a_harmless_activation_refuses_the_saved_command_and_changes_no_record() {
+    let issuer = support::issuer().await;
+    let mut service = Breg::start_extended(
+        &issuer,
+        Extension {
+            client: "remark-reader",
+            extend: with_remarks,
+        },
+    )
+    .await;
+    let client = service.client(&issuer);
+    let before = client.registry_contract(Some("writer")).await.unwrap();
+    let BRegDirectWrite::Create(create) = before
+        .value
+        .select_direct_write("records.item.create", "writer")
+        .unwrap()
+    else {
+        panic!("native Create binding")
+    };
+    let record = client
+        .create_record(
+            &create,
+            &BRegCreateRequest::new(
+                json!({"owner":"coordinator-reader", "label":"Before"})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            )
+            .unwrap(),
+            &BRegIdempotencyKey::parse("coordinator-activation-seed").unwrap(),
+            BRegRecordFormat::Json,
+        )
+        .await
+        .unwrap()
+        .value
+        .data
+        .record_id;
+    let mut proxy = LostResponse::observe_action(&service.base_url);
+    let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let mut runtime = support::config(root.path(), &issuer, &proxy.base_url, "http://127.0.0.1:1");
+    runtime.connections.remove("notices");
+    breg_connection(&mut runtime).profile = "writer".into();
+    let adapters = HttpAdapters::new(&runtime).unwrap();
+    let update = |key: &str| CallRequest {
+        connection: "applications".into(),
+        operation: Operation::InvokeBregAction,
+        input: json!({"input":{"targetId":record, "label":"After"}}),
+        idempotency_key: Some(key.into()),
+        operation_contract: Some(action_contract(&before.value)),
+    };
+    let saved = update("coordinator-before-the-change");
+    let prepared = adapters
+        .prepare(&saved)
+        .await
+        .unwrap_or_else(|_| panic!("the command prepares"))
+        .unwrap();
+
+    service
+        .activate(|registry| {
+            registry["recordTypes"]["remark"]["fields"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"id":"note", "type":"string", "maximumLength":80, "classification":"internal"}));
+        })
+        .await;
+    let client = service.client(&issuer);
+    let after = client.registry_contract(Some("writer")).await.unwrap();
+    assert_ne!(
+        after.value.registry_revision(),
+        before.value.registry_revision()
+    );
+    assert_eq!(
+        action_contract(&after.value).action_revision,
+        action_contract(&before.value).action_revision,
+        "the Action itself did not change"
+    );
+
+    refused(
+        adapters.call_prepared(&saved, Some(&prepared)).await,
+        "prepared-command-mismatch",
+    );
+    assert_eq!(proxy.observations()["commands"], json!([]));
+    let read_options = BRegRecordOptions::default()
+        .access_profile("writer")
+        .unwrap();
+    let current = || async {
+        let data = client
+            .get_record("items", &record, &read_options)
+            .await
+            .unwrap()
+            .value
+            .data;
+        (data.domain_data["label"].clone(), data.revision_id)
+    };
+    assert_eq!(current().await, (json!("Before"), "1".into()));
+
+    // A new case with the same saved contract is taken.
+    let next = update("coordinator-after-the-change");
+    let prepared = adapters
+        .prepare(&next)
+        .await
+        .unwrap_or_else(|_| panic!("the saved contract still fits"))
+        .unwrap();
+    accepted(adapters.call_prepared(&next, Some(&prepared)).await);
+    assert_eq!(current().await, (json!("After"), "2".into()));
+    drop(client);
+    drop(adapters);
     drop(proxy);
     service.finish();
     issuer.stop().await;

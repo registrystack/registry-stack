@@ -9,7 +9,7 @@ mod worker_cli;
 use std::{
     path::PathBuf,
     sync::{
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc, Mutex,
     },
     time::Duration,
@@ -22,7 +22,11 @@ use axum::{
     Router,
 };
 use registry_casework_client::{submission_digest, ReviewCreateRequest};
-use registry_coordinator::adapters::{ConnectionConfig, RuntimeConfig};
+use registry_coordinator::{
+    adapters::{ConnectionConfig, HttpAdapters, RuntimeConfig},
+    reason::{CoordinatorReason, CoordinatorReasonCode, OperatorReference},
+    store::{Actor, Store},
+};
 use serde_json::{json, Value};
 use support::TRACE;
 use tokio::sync::Notify;
@@ -176,7 +180,11 @@ fn registry() -> Value {
 #[derive(Clone, Default)]
 struct Products {
     hang: Arc<Mutex<Option<&'static str>>>,
+    /// How many requests to that path are answered first.
+    answered_first: Arc<AtomicUsize>,
     hanging: Arc<Notify>,
+    /// The register has another revision of its Action.
+    changed: Arc<AtomicBool>,
     /// When the office approved.
     decided: Arc<Mutex<Option<String>>>,
     reviews: Arc<AtomicUsize>,
@@ -200,6 +208,12 @@ async fn answer(State(products): State<Products>, request: Request<Body>) -> Res
         .lock()
         .unwrap()
         .is_some_and(|hang| hang == path)
+        && products
+            .answered_first
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                left.checked_sub(1)
+            })
+            .is_err()
     {
         products.hanging.notify_one();
         std::future::pending::<()>().await;
@@ -221,7 +235,13 @@ async fn answer(State(products): State<Products>, request: Request<Body>) -> Res
                 None => (202, Value::Null),
             }
         }
-        REGISTRY => (200, registry()),
+        REGISTRY => {
+            let mut registry = registry();
+            if products.changed.load(Ordering::SeqCst) {
+                registry["actions"][0]["revision"] = json!(format!("sha256:{}", "e".repeat(64)));
+            }
+            (200, registry)
+        }
         ACTION => (
             200,
             json!({"action": "register-facility", "applicationId": ID, "results": {
@@ -314,6 +334,14 @@ impl Installation {
 
     /// Kill a new worker while the product at `path` holds its request.
     async fn kill_during(&self, path: &'static str) {
+        self.kill_after(0, path).await;
+    }
+
+    /// The same, after the product answered some requests there.
+    async fn kill_after(&self, answered: usize, path: &'static str) {
+        self.products
+            .answered_first
+            .store(answered, Ordering::SeqCst);
         *self.products.hang.lock().unwrap() = Some(path);
         let mut worker = Process::worker(&self.runtime);
         tokio::time::timeout(Duration::from_secs(60), self.products.hanging.notified())
@@ -350,6 +378,19 @@ impl Installation {
 
     fn status(&self, run: &str) -> Value {
         cli(&self.runtime, &["status", "--run", run])
+    }
+
+    /// A retried run keeps `attention` until a worker takes it, so wait for the
+    /// reason of the next stop.
+    async fn failure_until(&self, run: &str, code: &str) -> Value {
+        for _ in 0..500 {
+            let status = self.status(run);
+            if status["failureCode"] == code {
+                return status;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("run did not stop with {code}: {}", self.status(run));
     }
 
     fn stop(self) {
@@ -450,6 +491,69 @@ async fn an_action_whose_worker_is_killed_after_it_was_sent_waits_for_a_person()
         keys[0], keys[1],
         "the register can tell that it is the same"
     );
+    installation.stop();
+}
+
+/// The worker reads the register a second time after it marked the command as
+/// sent. It is killed there, and the Action changes before the next start. The
+/// result is unknown to Coordinator, so the text of the refused lookup must not
+/// lead to a cancel. The same command settles it when the Action is back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_action_killed_after_its_mark_meets_a_changed_register_and_can_still_be_settled() {
+    let installation = Installation::new("facilities").await;
+    let run = installation.start(action_project(), &action_input());
+    installation.kill_after(1, REGISTRY).await;
+    installation.products.changed.store(true, Ordering::SeqCst);
+    installation.pass_the_lease().await;
+    let mut restarted = Process::worker(&installation.runtime);
+    let held = status_until(&installation.runtime, &run, "attention").await;
+    assert_eq!(held["failureCode"], "lease-lapsed");
+    assert_eq!(held["uncertain"], true);
+
+    cli(&installation.runtime, &["retry-same", "--run", &run]);
+    let refused = installation
+        .failure_until(&run, "action-contract-changed")
+        .await;
+    assert_eq!(refused["state"], "attention");
+    assert_eq!(refused["uncertain"], true);
+    assert!(installation.products.registered.lock().unwrap().is_empty());
+
+    let runtime = RuntimeConfig::load(&installation.runtime).unwrap();
+    let store = Store::connect(&runtime.database_url().unwrap(), &runtime.namespace)
+        .await
+        .unwrap();
+    let lookup = store
+        .reconcile_owned(
+            run.parse().unwrap(),
+            &runtime.binding_digest().unwrap(),
+            &Actor {
+                issuer: "https://issuer.example.invalid".into(),
+                subject: "operator".into(),
+                client_id: "operator".into(),
+                operator: true,
+            },
+            &CoordinatorReason {
+                reason_code: CoordinatorReasonCode::ResponseLost,
+                operator_reference: Some(OperatorReference::parse("INC-1482").unwrap()),
+            },
+            &HttpAdapters::new(&runtime).unwrap(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(lookup.code, "reconciliation-unavailable");
+    assert!(
+        lookup.message.contains("only that can settle")
+            && lookup.message.contains("a cancel takes it away"),
+        "{}",
+        lookup.message
+    );
+
+    installation.products.changed.store(false, Ordering::SeqCst);
+    cli(&installation.runtime, &["retry-same", "--run", &run]);
+    let ended = status_until(&installation.runtime, &run, "finished").await;
+    restarted.terminate();
+    assert_eq!(ended["outcome"], "registered");
+    assert_eq!(installation.products.registered.lock().unwrap().len(), 1);
     installation.stop();
 }
 

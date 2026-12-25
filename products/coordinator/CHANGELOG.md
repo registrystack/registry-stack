@@ -72,6 +72,23 @@
   also when an event starts a procedure whose correction gateway has the ID
   `event-input`. The digest of a package that could be built before stays the
   same.
+- A register change holds a run in place of failing it. With
+  `action-contract-changed`, `action-unavailable` and
+  `prepared-command-mismatch` the run is now in `attention`, where it was
+  `failed`. A script that looks for `failed` with these codes has to look for
+  `attention`. An alarm on `coordinator_runs_finished_total{state="failed"}` no
+  longer sees these runs. They are in `coordinator_runs_attention{reason="other"}`,
+  which shows how many wait now. Before `retry-same`, look for a newer case of
+  the same matter: each run has its own key, so BReg can write a second time.
+- `coordinatorctl check-actions` reports `stoppedRuns` and `oldestStoppedAt` for
+  each Action: the runs that stand there because the register refused their
+  saved command.
+- A BReg refusal with a code that the saved contract does not know ends the run
+  as `failed` with `product-refused`. It counted as an unclear result before,
+  with `invalid-response`. The metrics change the other way round: such a run
+  counts in `coordinator_runs_finished_total{state="failed"}` and is no longer in
+  `coordinator_runs_attention{reason="other"}`. After an unclear attempt the run
+  stays uncertain and in `attention`.
 
 ## 0.62.0
 

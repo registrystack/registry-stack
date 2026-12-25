@@ -38,6 +38,15 @@ impl ActionContract {
     }
 }
 
+/// The reasons that the register, as it is now, does not take a saved command.
+/// The refused attempt wrote nothing. The run waits for a person, because the
+/// register can take the same command again later.
+pub(crate) const REGISTER_HOLDS: [&str; 3] = [
+    "action-contract-changed",
+    "action-unavailable",
+    "prepared-command-mismatch",
+];
+
 /// Why the current metadata does not carry the saved contract.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ContractMismatch {

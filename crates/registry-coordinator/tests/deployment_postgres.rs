@@ -8410,7 +8410,13 @@ async fn check_actions_counts_the_runs_that_a_register_change_could_stop() {
     let http = registry_platform_httputil::reqwest_client();
     let producer = f.token("producer-b", "owner-b", "coordinator:start");
     let mut runs = Vec::new();
-    for key in ["before", "standing", "past", "unreadable"] {
+    for key in [
+        "before",
+        "standing",
+        "past",
+        "unreadable",
+        "earlier-version",
+    ] {
         let input = json!({"applicationId":"00000000-0000-4000-8000-000000000001"});
         let (status, body) = start_run(&http, &origin, &producer, key, GOVERNED, input).await;
         assert_eq!(status, 200, "{body}");
@@ -8423,6 +8429,26 @@ async fn check_actions_counts_the_runs_that_a_register_change_could_stop() {
             .execute(
                 &format!("UPDATE {}.runs SET step=$2 WHERE run_id=$1", f.namespace),
                 &[&run, &step],
+            )
+            .await
+            .unwrap();
+    }
+    // Two runs already stopped at the Action because the register differed. One
+    // of them waits, and an earlier version ended the other as failed. The
+    // third stopped there for a reason that has nothing to do with the register.
+    for (run, state, code, minutes) in [
+        (runs[1], "attention", "action-contract-changed", 0),
+        (runs[4], "failed", "prepared-command-mismatch", 60),
+        (runs[0], "attention", "product-forbidden", 120),
+    ] {
+        f.admin
+            .execute(
+                &format!(
+                    "UPDATE {}.runs SET step='request-information',state=$2,failure_code=$3,
+                         state_since=transaction_timestamp()-make_interval(mins=>$4) WHERE run_id=$1",
+                    f.namespace
+                ),
+                &[&run, &state, &code, &minutes],
             )
             .await
             .unwrap();
@@ -8447,8 +8473,12 @@ async fn check_actions_counts_the_runs_that_a_register_change_could_stop() {
     assert_eq!(line["step"], "request-information", "{equal}");
     assert_eq!(
         (&line["openRuns"], &line["openRunsAtStep"]),
-        (&json!(3), &json!(1))
+        (&json!(4), &json!(3))
     );
+    assert_eq!(line["stoppedRuns"], 2, "only the register's own reasons");
+    let oldest: chrono::DateTime<Utc> = line["oldestStoppedAt"].as_str().unwrap().parse().unwrap();
+    let ago = (Utc::now() - oldest).num_minutes();
+    assert!((60..90).contains(&ago), "the failed run, {ago} minutes ago");
     assert_eq!(line["comparedWith"], "file");
     assert_eq!(line["inActivePackage"], true);
     assert!(line["oldestAdmittedAt"].is_string());
@@ -8460,7 +8490,7 @@ async fn check_actions_counts_the_runs_that_a_register_change_could_stop() {
     );
     assert_eq!(different["actions"][0]["comparison"], "different");
     assert_eq!(
-        different["actions"][0]["openRuns"], 3,
+        different["actions"][0]["openRuns"], 4,
         "the counts are still there"
     );
 
@@ -8470,7 +8500,7 @@ async fn check_actions_counts_the_runs_that_a_register_change_could_stop() {
         "coordinator.command.action-contracts-not-compared"
     );
     assert_eq!(away["actions"][0]["comparison"], "not-reachable", "{away}");
-    assert_eq!(away["actions"][0]["openRuns"], 3);
+    assert_eq!(away["actions"][0]["openRuns"], 4);
 
     // A run past the Action does not count. One that cannot be read is named.
     f.replace_snapshot(runs[3], &refused_snapshot::not_run_owned(), &[81; 32])
@@ -8481,7 +8511,7 @@ async fn check_actions_counts_the_runs_that_a_register_change_could_stop() {
         "coordinator.command.action-runs-not-counted"
     );
     assert_eq!(unread["unreadableRuns"], 1);
-    assert_eq!(unread["actions"][0]["openRuns"], 2);
+    assert_eq!(unread["actions"][0]["openRuns"], 3);
 
     let unknown = local_cli_args(
         &path,

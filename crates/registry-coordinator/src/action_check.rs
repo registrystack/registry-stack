@@ -59,6 +59,22 @@ pub(crate) struct OpenRuns {
     pub runs: u64,
     pub at_step: u64,
     pub oldest: Option<DateTime<Utc>>,
+    /// Runs at this call that stopped because the register differed.
+    pub stopped: u64,
+    pub oldest_stop: Option<DateTime<Utc>>,
+}
+
+/// Where one open run stands.
+pub(crate) struct OpenRun<'a> {
+    pub step: &'a str,
+    pub admitted: DateTime<Utc>,
+    /// Whether it stopped because the register differed, and since when.
+    pub stopped: bool,
+    pub stopped_since: Option<DateTime<Utc>>,
+}
+
+fn earlier(known: Option<DateTime<Utc>>, other: Option<DateTime<Utc>>) -> Option<DateTime<Utc>> {
+    known.into_iter().chain(other).min()
 }
 
 /// The open runs by the calls that they could still reach.
@@ -71,13 +87,17 @@ pub(crate) struct ActionRuns {
 
 impl ActionRuns {
     /// Count one run at every call that it could still reach from its step.
-    pub(crate) fn add(&mut self, workflow: &Workflow, step: &str, admitted: DateTime<Utc>) {
-        for used in uses(workflow, Some(step)) {
-            let at_step = used.step == step;
+    pub(crate) fn add(&mut self, workflow: &Workflow, run: &OpenRun<'_>) {
+        for used in uses(workflow, Some(run.step)) {
+            let at_step = used.step == run.step;
             let open = self.uses.entry(used).or_default();
             open.runs += 1;
             open.at_step += u64::from(at_step);
-            open.oldest = Some(open.oldest.map_or(admitted, |oldest| oldest.min(admitted)));
+            open.oldest = earlier(open.oldest, Some(run.admitted));
+            if at_step && run.stopped {
+                open.stopped += 1;
+                open.oldest_stop = earlier(open.oldest_stop, run.stopped_since);
+            }
         }
     }
 }
@@ -344,9 +364,13 @@ fn report(
             "inRuntimeFilePackage": runs.runtime_file,
             "openRuns": runs.runs,
             "openRunsAtStep": runs.at_step,
+            "stoppedRuns": runs.stopped,
         });
         if let Some(oldest) = runs.oldest {
             line["oldestAdmittedAt"] = json!(oldest);
+        }
+        if let Some(oldest) = runs.oldest_stop {
+            line["oldestStoppedAt"] = json!(oldest);
         }
         if let Offer::Unread(code) = offer {
             line["reason"] = json!(code);
@@ -362,9 +386,9 @@ fn report(
     let failure = if different {
         CoordinatorError::new(
             "action-contracts-differ",
-            "at least one saved Action contract is not the current one, so BReg calls of that Action would stop the run",
+            "at least one saved Action contract is not the current one, so a BReg call of that Action holds its run until a person acts",
         )
-        .suggest("Before the register changes, finish the open runs that are listed or keep the Action as it is. For a new package, renew the contract with bregctl generate actions.")
+        .suggest("Before the register changes, finish the open runs that are listed or keep the Action as it is. For a new package, renew the contract with bregctl generate actions. Before you use retry-same on a held run, look for a newer case of the same matter and cancel one of the two, but never a run that inspect shows with uncertain: true.")
     } else if unread {
         CoordinatorError::new(
             "action-contracts-not-compared",
@@ -455,6 +479,16 @@ pub(crate) fn render(report: &Value) -> String {
             out.push_str(&format!(", the oldest was admitted at {oldest}"));
         }
         out.push('\n');
+        if line["stoppedRuns"].as_u64().is_some_and(|runs| runs > 0) {
+            out.push_str(&format!(
+                "  {} of them stopped because the register differed",
+                line["stoppedRuns"]
+            ));
+            if let Some(oldest) = line["oldestStoppedAt"].as_str() {
+                out.push_str(&format!(", the oldest at {oldest}"));
+            }
+            out.push('\n');
+        }
         if let Some(reason) = line["reason"].as_str() {
             out.push_str(&format!("  the register was not read: {reason}\n"));
         }
@@ -525,8 +559,10 @@ mod tests {
                     active: true,
                     runtime_file: true,
                     runs: 3,
-                    at_step: 1,
+                    at_step: 2,
                     oldest: DateTime::from_timestamp(1_800_000_000, 0),
+                    stopped: 1,
+                    oldest_stop: DateTime::from_timestamp(1_800_000_600, 0),
                 },
             )]),
             unreadable,
@@ -573,14 +609,32 @@ mod tests {
             assert_eq!(line["comparison"], word);
             assert_eq!(
                 (&line["openRuns"], &line["openRunsAtStep"]),
-                (&json!(3), &json!(1))
+                (&json!(3), &json!(2))
             );
-            assert!(render(&value).contains("3 open runs could still reach it, 1 stand there now"));
+            assert_eq!(line["stoppedRuns"], 1);
+            let text = render(&value);
+            assert!(text.contains("3 open runs could still reach it, 2 stand there now"));
+            assert!(text.contains(
+                "1 of them stopped because the register differed, the oldest at 2027-01-15T08:10:00Z"
+            ));
             assert_eq!(
                 value["notChecked"].as_array().unwrap().len(),
                 NOT_CHECKED.len()
             );
         }
+    }
+
+    /// Only the same command can settle an unknown result, and a cancel ends it.
+    #[test]
+    fn the_advice_never_cancels_a_run_with_an_unknown_result() {
+        let changed = exported("sha256:other", BRegActionMode::Immediate);
+        let error = report(open(0), &offers(changed), (vec![], true)).unwrap_err();
+        let advice = error.suggested_action.as_deref().unwrap();
+        assert!(
+            advice.contains("cancel one of the two, but never a run")
+                && advice.contains("uncertain: true"),
+            "{advice}"
+        );
     }
 
     #[test]

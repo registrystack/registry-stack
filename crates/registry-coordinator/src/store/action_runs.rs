@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The open runs by the BReg Actions that they could still call.
 use super::*;
-use crate::action_check::ActionRuns;
+use crate::{
+    action_check::{ActionRuns, OpenRun},
+    breg_action::REGISTER_HOLDS,
+};
 
 impl Store {
     /// Count the open runs from their saved definitions in one read-only
@@ -33,12 +36,15 @@ impl Store {
             let rows = tx
                 .query(
                     &format!(
-                        "SELECT run_id,snapshot,step,admitted_at FROM {}.runs
+                        "SELECT run_id,snapshot,step,admitted_at,
+                                state IN ('attention','failed') AND COALESCE(failure_code=ANY($2),false),
+                                state_since
+                         FROM {}.runs
                          WHERE run_id>$1 AND state NOT IN ({ENDED_STATES}) AND payload_erased_at IS NULL
                          ORDER BY run_id LIMIT 100",
                         self.namespace
                     ),
-                    &[&after],
+                    &[&after, &REGISTER_HOLDS.as_slice()],
                 )
                 .await
                 .map_err(unavailable)?;
@@ -49,7 +55,15 @@ impl Store {
                 let snapshot: RunSnapshot =
                     self.open_value(run, "snapshot", "", &row.get::<_, Value>(1))?;
                 match self.definition(&snapshot) {
-                    Ok(definition) => found.add(&definition.workflow, row.get(2), row.get(3)),
+                    Ok(definition) => found.add(
+                        &definition.workflow,
+                        &OpenRun {
+                            step: row.get(2),
+                            admitted: row.get(3),
+                            stopped: row.get(4),
+                            stopped_since: row.get(5),
+                        },
+                    ),
                     Err(_) => found.unreadable += 1,
                 }
             }

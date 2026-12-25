@@ -1083,3 +1083,66 @@ async fn a_lapse_after_any_command_was_marked_as_sent_holds_and_calls_nothing() 
     }
     assert!(sent >= 20, "the catalogue has {sent} such operations");
 }
+
+/// Gives its answers in order, for a command that is already saved.
+struct AnswersInOrder(Mutex<Vec<CallOutcome>>);
+
+#[async_trait]
+impl AdapterSet for AnswersInOrder {
+    fn binding_digest(&self) -> &str {
+        "binding-a"
+    }
+
+    async fn prepare(&self, _: &CallRequest) -> Result<Option<Vec<u8>>, CallOutcome> {
+        Ok(Some(b"synthetic".to_vec()))
+    }
+
+    async fn call(&self, _: &CallRequest) -> CallOutcome {
+        self.0.lock().expect("answers").remove(0)
+    }
+}
+
+/// A command is saved and not marked as sent when its worker stops, and the
+/// register changes before the step goes on. The run waits with the reason of
+/// the register, and its result is certain.
+#[tokio::test]
+async fn a_saved_command_that_lapses_before_a_register_change_holds_and_stays_certain() {
+    let (project, input) = project_that_sends("breg.invoke-action/v1");
+    let harness = Harness::load(project.path()).await;
+    let run = harness.admit_with(input).await;
+    let adapter = Arc::new(AnswersInOrder(Mutex::new(vec![
+        CallOutcome::Retryable {
+            code: "transport-unavailable".into(),
+            retry_after: None,
+        },
+        CallOutcome::Refused {
+            code: "prepared-command-mismatch".into(),
+        },
+    ])));
+    let worker = Worker::new(harness.store.clone(), adapter.clone());
+    assert!(worker.tick().await.expect("the register is down"));
+    assert_eq!(harness.job(run, "send").await.0, "pending");
+
+    harness.make_retry_due(run).await;
+    harness.stop_after_the_claim(run).await;
+    assert!(!worker.tick().await.expect("settle the lapse"));
+    let waiting = harness.store.status(run).await.expect("status");
+    assert_eq!(waiting.failure_code.as_deref(), Some("lease-lapsed"));
+    assert!(!waiting.uncertain);
+
+    harness.make_retry_due(run).await;
+    assert!(worker.tick().await.expect("the register refuses"));
+    let held = harness
+        .store
+        .inspect(run, "binding-a")
+        .await
+        .expect("inspect");
+    assert_eq!(held.run.state, "attention");
+    assert_eq!(
+        held.run.failure_code.as_deref(),
+        Some("prepared-command-mismatch")
+    );
+    assert!(!held.run.uncertain && held.recovery.retry_allowed);
+    assert!(held.steps.iter().any(|step| step.command_prepared));
+    assert!(adapter.0.lock().expect("answers").is_empty());
+}

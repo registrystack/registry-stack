@@ -122,8 +122,9 @@ fn deadline_route(target: &str) -> Detail {
     }
 }
 
-/// The reasons that hold a review request until a person puts them right.
-fn review_hold(code: &str) -> Option<&'static str> {
+/// The reasons that hold a review request or a BReg command until a person puts
+/// them right.
+fn person_hold(code: &str) -> Option<&'static str> {
     use crate::own_work::{
         CASEWORK_CONTRACT_DIFFERS, CASEWORK_TOO_OLD, OFFICE_POLICY_CHANGED, QUESTION_CHANGED,
     };
@@ -135,6 +136,7 @@ fn review_hold(code: &str) -> Option<&'static str> {
         CASEWORK_CONTRACT_DIFFERS,
     ]
     .into_iter()
+    .chain(crate::breg_action::REGISTER_HOLDS)
     .find(|reason| *reason == code)
 }
 
@@ -230,12 +232,13 @@ fn call_result_with_failure(
         CallOutcome::Refused { code } if code == crate::read_in_force::IN_FORCE_AMBIGUOUS => {
             held(crate::read_in_force::IN_FORCE_AMBIGUOUS)
         }
-        // A person can put right why Casework refused this request. An earlier
-        // attempt may still have arrived, so an unknown effect stays unknown,
-        // unless the reason proves that this run has no open request. After an
-        // expired result, only a person can find out how the request ended.
-        CallOutcome::Refused { code } if review_hold(&code).is_some() => {
-            let reason = review_hold(&code).expect("checked above");
+        // A person can put right why Casework refused this request, or decide
+        // about a command that the register does not take. An earlier attempt
+        // may still have arrived, so an unknown effect stays unknown, unless
+        // the reason proves that this run has no open request. After an expired
+        // result, only a person can find out how the request ended.
+        CallOutcome::Refused { code } if person_hold(&code).is_some() => {
+            let reason = person_hold(&code).expect("checked above");
             let mut sent = failed(reason, uncertain && !nothing_open(reason));
             sent.detail.recovery_hold = true;
             sent
@@ -1568,6 +1571,22 @@ impl Worker {
                     }
                 }
                 if !valid {
+                    // BReg's typed refusal of an Action proves that this
+                    // attempt wrote nothing, also when the saved contract does
+                    // not know its code. Such a code takes no authored route.
+                    if request.operation == crate::protocol::Operation::InvokeBregAction
+                        && matches!(result, CallOutcome::DeclaredRefusal(_))
+                    {
+                        return Ok(call_result_with_failure(
+                            result,
+                            call.call_as,
+                            next,
+                            None,
+                            None,
+                            job.job.uncertain,
+                            false,
+                        ));
+                    }
                     return Ok(failed(
                         "invalid-response",
                         request.operation.has_dispatch_risk() || job.job.uncertain,
@@ -2724,6 +2743,36 @@ mod tests {
                 let unknown = uncertain && reason != "question-changed";
                 assert_eq!(sent.detail.uncertain, unknown, "{reason}");
                 assert_eq!(sent.detail.next, None);
+            }
+        }
+    }
+
+    #[test]
+    fn a_register_that_no_longer_takes_the_saved_action_holds_the_run() {
+        for reason in [
+            "action-contract-changed",
+            "action-unavailable",
+            "prepared-command-mismatch",
+        ] {
+            for uncertain in [false, true] {
+                let refused = || CallOutcome::Refused {
+                    code: reason.into(),
+                };
+                for sent in [
+                    call_result(refused(), "success", Some("refused"), uncertain),
+                    preparation_failure(
+                        refused(),
+                        CallAs::Service,
+                        "success",
+                        Some("refused"),
+                        uncertain,
+                    ),
+                ] {
+                    assert_eq!(sent.detail.failure_code, Some(reason));
+                    assert!(sent.detail.recovery_hold, "the run waits for a person");
+                    assert_eq!(sent.detail.uncertain, uncertain, "{reason}");
+                    assert_eq!(sent.detail.next, None);
+                }
             }
         }
     }
