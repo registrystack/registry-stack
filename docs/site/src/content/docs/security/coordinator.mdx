@@ -11,7 +11,7 @@ locale: en
 standards_referenced: []
 ---
 
-This page states Registry Coordinator's trust boundaries, guarantees (`COORDINATOR-INV-01` to `COORDINATOR-INV-20`), numbered operator obligations (1 to 20), and accepted residual risks (`COORDINATOR-RES-01` to `COORDINATOR-RES-40`, with gaps where risks were closed). See [Author a Coordinator workflow](../../configure/coordinator/) and [Deploy Registry Coordinator](../../operate/coordinator/).
+This page states Registry Coordinator's trust boundaries, guarantees (`COORDINATOR-INV-01` to `COORDINATOR-INV-21`), numbered operator obligations (1 to 21), and accepted residual risks (`COORDINATOR-RES-01` to `COORDINATOR-RES-40`, with gaps where risks were closed). See [Author a Coordinator workflow](../../configure/coordinator/) and [Deploy Registry Coordinator](../../operate/coordinator/).
 
 ## Scope and trust boundaries
 
@@ -593,6 +593,33 @@ A hold does not withdraw a submitted Proposal. Authorised reviewers can still de
     real_postgres_acting_for_steward_apply_records_the_submitted_party_without_memberships,
     real_postgres_acting_for_system_apply_after_the_submitters_membership_expired. */}
 
+### `COORDINATOR-INV-21`: a held start places the restore hold before it listens
+
+`registry-compact --restore-hold coordinator` starts Coordinator on its recovery path: it admits no case, claims no step and runs no sweep. Every process claims by the restore hold in the database, so this start also places that hold, together with the hold on new cases, before it opens a listener. If it cannot place the hold or write its audit record, it opens none. When only the closing audit record fails, the hold stands already.
+
+A fixed system identity places the hold. Nothing else uses it. It gives only the reason `database-restore`, and is no operator, so no recovery command accepts it. It never releases a hold. The audit journal records it with an action of its own, `restore-hold-at-start`. An outcome of `unchanged` means that another start placed the hold at the same moment.
+
+A hold that stands already is left alone, with its audit record, its times and the reviews of its cases, also when a person placed it. An ordinary start, `--recovery-only` and a restart without the option place no hold. Only a person with a recovery profile releases it. While it stands, that person can end a case in doubt after a look at the receiver, and nobody can repeat a command.
+
+{/* Evidence: crates/registry-coordinator/src/service.rs without_sending, place_restore_hold;
+    crates/registry-coordinator/src/store/recovery.rs place_restore_hold_at_start, held_start_actor, RESTORE_HOLD_AT_START;
+    crates/registry-coordinator/tests/review_wait_postgres.rs
+    a_result_that_arrives_under_the_restore_hold_is_read_after_the_release;
+    crates/registry-coordinator/tests/support/held_start.rs
+    a_held_start_places_the_restore_hold_and_nothing_due_goes_out,
+    a_held_start_leaves_a_hold_that_stands_as_it_is,
+    of_two_held_starts_at_the_same_moment_one_places_the_hold,
+    a_hold_that_cannot_be_placed_opens_no_listener,
+    a_held_start_whose_journal_refuses_opens_no_listener,
+    a_held_start_also_stops_an_ordinary_process_that_works,
+    a_held_start_takes_the_event_of_a_review_result,
+    only_a_held_start_places_the_hold,
+    each_thing_goes_out_once_after_a_person_released_the_hold,
+    a_held_start_lets_a_person_end_a_case_in_doubt_and_repeat_none,
+    the_hold_is_the_main_message_after_a_restore;
+    crates/registry-compact/src/packages.rs a_held_product_stays_held_when_it_is_started_again,
+    every_product_that_can_be_named_for_a_hold_is_held. */}
+
 ### Corrections and decision times
 
 On a correction route, Coordinator checks the identity and revision of the Record before asking for another review.
@@ -721,6 +748,7 @@ Residuals reference these obligations by number. Secret files follow [Secret fil
 18. **Assign `recoveryProfiles` to named human operators**, keeping unattended retention automation out of `deployment.recoveryProfiles` (`COORDINATOR-RES-31`).
 19. **Use party steps only with a register that checks the stated actor's mandate on every attempt**, including replay. Limit the BReg service profile to named `requesterClients` and membership-bounded grants with `actingFor`. The membership source must list that profile, and all its profiles must identify actors by `sub`. Require `party: owner` on Proposal grants and ownership bound to the client principal, profile and stated actor, so a party call cannot reach another actor's draft or one filed directly with a person's own token. Keep the service's own work on a separate profile and connection. A dedicated statement client lets you rotate its credential independently (`COORDINATOR-RES-33`).
 20. **Check the workflow ID of a package before you install it.** The ID must not belong to another procedure, neither in this deployment nor in another one that uses the same Casework producer (`COORDINATOR-RES-34`).
+21. **After a restore, start Coordinator held and release the hold yourself.** Stop every other Coordinator that uses the restored database, then use [`registry-compact --restore-hold coordinator`](../../operate/one-process/#coordinator-keeps-its-hold), or `coordinator --recovery-only` and `coordinatorctl restore-hold`. The hold stays in the database until a person releases it (`COORDINATOR-INV-21`). If the backup was taken while a restore hold stood, place the hold again with `coordinatorctl restore-hold`: a start does not renew the reviews that had ended before the backup.
 
 {/* Evidence: deploy/stack_operator.py coordinator_activation_evidence; deploy/OPERATIONS.md;
     crates/registry-platform-config/src/blocks.rs, COMPOSE_NATIVE_SECRET_MOUNT;
@@ -840,7 +868,7 @@ Residuals reference these obligations by number. Secret files follow [Secret fil
 
 - **Condition**: PostgreSQL switches to a standby that does not have the last commits of the primary, or somebody loads an older backup or puts back a snapshot, and an ordinary worker starts or continues on it.
 - **Consequence**: Coordinator decides from its database whether a command was sent. If that record is lost, a command that went out can go out again. The check for another database (`COORDINATOR-INV-01`) holds only commands whose mark is still there and in doubt. A few runs with `database-changed`, or none, therefore prove nothing. Many copies look like the same database, so this check never fires there ([the table](#which-copies-coordinator-notices)). BReg, Casework, Scheduling and Messaging recognise the key of a repeated command. The release of a hold and an evaluation have no such key, and another provider must recognise the key itself (`COORDINATOR-RES-06`).
-- **Mitigation**: use a standby that confirms each commit before the primary reports it (synchronous replication). A running service continues by itself after a switch, so with automatic switching only this protects you. Otherwise stop Coordinator before you switch, and treat the switch as a restore: start only `coordinator --recovery-only` and [place the holds first](../../operate/coordinator/#back-up-and-restore). Stop the old deployment first: if both databases run, both send, and nothing in Coordinator prevents that.
+- **Mitigation**: use a standby that confirms each commit before the primary reports it (synchronous replication). A running service continues by itself after a switch, so with automatic switching only this protects you. Otherwise stop Coordinator before you switch, and treat the switch as a restore: [place the holds before an ordinary start](../../operate/coordinator/#back-up-and-restore) (obligation 21). Stop the old deployment first: if both databases run, both send, and nothing in Coordinator prevents that.
 
 #### Which copies Coordinator notices
 

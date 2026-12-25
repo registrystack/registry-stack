@@ -238,6 +238,7 @@ Secret files follow [Secret files](../hardening-checklist/#secret-files) (use `m
 10. **Run function hosts outside the Session/Envoy network namespace**: `passCheckListener` must stay loopback (unreachable by function hosts), and `gateway.internalDoors.functions` must be a non-loopback Unix socket or isolated network shared only with function hosts. In a deployed function host, function code runs in the host's process and is not sandboxed, so deploy only function code you have reviewed.
 11. **Check every route to a module that sets `directBrowserAccess: false`**: confirm that no other cluster name or route outside Session exposes the same data, and review the inputs, operations and response fields of each function that calls it.
 12. **Set `audit.retentionDays` (1 to 36500) when audit writes to a file.** Session does not start without it. Ship sealed files off-host before that period ends.
+13. **After a database restore, give Session a new sealing key before it starts.** A restore brings back sign-ins that people ended after the backup, and only a [new key](../../configure/session/#end-every-sign-in-after-a-restore) keeps them from opening. Their refresh tokens stay valid at the issuer until they expire there.
 
 {/* Evidence: crates/registry-session/src/config.rs RuntimeConfig, SESSION_COOKIE, DEVELOPMENT_LOOPBACK, MissingRetainDays;
     crates/registry-session/src/gateway/verify.rs verify_assembled, verify_chain, credential_logs,

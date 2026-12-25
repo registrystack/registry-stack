@@ -957,6 +957,7 @@ a fixed private IP, set `metricsListener.networkExposure: container-private` (se
 | `documents_hook_deliveries` | `state` (`pending`, `leased`, `delivered`, `dead-lettered`, `expired`) | Hook deliveries by stored state, read from PostgreSQL at each scrape |
 | `documents_hook_oldest_overdue_age_seconds` | none | Seconds the oldest due pending hook delivery is overdue (0 when none) |
 | `documents_worker_last_success_age_seconds` | `worker: cleanup` | Seconds since the cleanup pass finished without unconfirmed orphaned objects (counts from process start until first success) |
+| `documents_sending_held` | none | `1` when this process was started without sending, else `0`. The oldest-overdue ages then grow, because that work waits |
 | `documents_metrics_sample_failures_total` | `sample` (`verification-jobs`, `erasure-jobs`, `hook-deliveries`) | Scrapes where reading that queue failed |
 | `documents_request_refusals_total` | `check` (the shared checks plus `membership` and `mandate-check`, each published at zero) | Refused requests by failed check. Neither the counter nor the `request refused` log line carries a token, claim value, client ID, or subject |
 

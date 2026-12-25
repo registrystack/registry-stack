@@ -11,7 +11,7 @@ locale: en
 standards_referenced: []
 ---
 
-This page states Registry Messaging's trust boundaries, operator obligations (1 to 15), and accepted residuals (`MESSAGING-RES-01` to `MESSAGING-RES-09`). Baseline invariants (`MESSAGING-SEC-01` to `MESSAGING-SEC-11`) live in the [security invariant matrix](https://github.com/registrystack/registry-stack/blob/main/products/messaging/contracts/security-invariant-matrix.yaml).
+This page states Registry Messaging's trust boundaries, operator obligations (1 to 16), and accepted residuals (`MESSAGING-RES-01` to `MESSAGING-RES-11`). Baseline invariants (`MESSAGING-SEC-01` to `MESSAGING-SEC-11`) live in the [security invariant matrix](https://github.com/registrystack/registry-stack/blob/main/products/messaging/contracts/security-invariant-matrix.yaml).
 
 ## Scope and trust boundaries
 
@@ -83,17 +83,19 @@ Keep its provider credentials and delivery state separate from other products.
 4. **Run split database roles** and migrate with the migration credential only.
 5. **Enforce edge rate limits** against authenticated floods (`MESSAGING-RES-02`).
 6. **Ship both runtime and `messagingctl` audit streams** to append-only storage before local `retentionDays` expires. When audit writes to a file, set `audit.retentionDays` (1 to 36500). Messaging does not start without it.
-7. **Require callers to use random idempotency keys** (`MESSAGING-RES-01`, [Messaging API](../../reference/apis/registry-messaging/)).
+7. **Require callers to use random idempotency keys**, never personal data or a case number (`MESSAGING-RES-01`, `MESSAGING-RES-10`, [Messaging API](../../reference/apis/registry-messaging/)).
 8. **Set `principalClaim: sub`** on profiles requiring `(issuer, subject)` receipt ownership.
 9. **Configure `scopeClaim` explicitly** if your issuer places scopes outside `scope`.
 10. **Scope `allowedPrivateCidrs` narrowly and keep `allowInsecureHttp` off in production** (`MESSAGING-RES-09`).
-11. **Manage AWS SMS IAM, origination, secret rotation (restart before temporary keys expire), and `unknown` settlement** (`messagingctl`).
+11. **Manage AWS SMS IAM, origination, secret rotation (restart before temporary keys expire), and `unknown` settlement** (`messagingctl`). After a restore, `unknown` also means "queued or sending in the backup, and perhaps sent since": [`messages park-restored`](../../operate/advanced/back-up-and-restore/#mark-messages-that-may-have-left) marks those messages, and the attempt it records shows the time of the marking, not of a send. Until you run it, an ordinary start sends them again.
 12. **Note `audit.hashKeyRef` rotation changes pseudonyms only** and never frees spent idempotency keys.
-13. **Drain or create a new provider ID before pointing a provider at a different account/receiver** (same-receiver key rotation needs no drain).
+13. **Drain or create a new provider ID before pointing a provider at a different account/receiver** (same-receiver key rotation needs no drain). A copy or test installation must use its own provider account.
 14. **Use `secretProviders.file.mountPolicy: compose-native` only in dedicated single-identity containers** ([Secret files](../hardening-checklist/#secret-files)).
 15. **Verify the migration role owns the activation ledger** before unattended `messagingctl apply` (`plan` reads only the runtime role).
+16. **After a restore, start without sending and settle what already left.** A message that was queued in the backup goes out again on an ordinary start. A start without sending accepts and answers, but sends, retries, expires and erases nothing (`MESSAGING-RES-11`). Before the first start, run [`messages park-restored`](../../operate/advanced/back-up-and-restore/#mark-messages-that-may-have-left). Deadlines keep running, so the next ordinary start marks a message that it did not mark, and that is past its `expiresAt`, as `expired`, even if it was sent after the backup. Keep public traffic closed until lost revocations, cancellations and access changes are repeated: a start without sending does not undo restored access. Close the route for provider callbacks too. Messaging answers a receipt it cannot match as received, so the provider does not repeat this proof of what left. To start this way, use [`registry-compact --restore-hold messaging`](../../operate/one-process/#start-after-a-restore). The product's own server has no such option, so without `registry-compact` keep the service stopped. `messaging_sending_held` is `1`, the log warns what waits, and the start audit entry says `sendingHeld: true`.
 
-{/* Evidence: crates/registry-messaging/src/runtime.rs activation_plan;
+{/* Evidence: crates/registry-messaging/src/runtime.rs activation_plan, without_sending;
+    crates/registry-messaging/tests/postgres_dispatch.rs a_start_without_sending_keeps_the_queue_until_an_ordinary_start;
     crates/registry-messaging/src/activation.rs unattended_reasons;
     crates/registry-platform-config/src/caller_issuers.rs default_scope_claim;
     crates/registry-messaging/src/config.rs runtime_reads_the_explicit_http_issuer_opt_in, MissingRetainDays;
@@ -104,7 +106,7 @@ Keep its provider credentials and delivery state separate from other products.
 
 ## Accepted residuals
 
-- **`MESSAGING-RES-01` (unkeyed spent-key digest)**: `key_reference` is unkeyed SHA-256 so audit-key rotation cannot allow duplicate sends. Raw caller/key columns clear after `receiptRetentionDays`, leaving the digest until `recordRetentionDays`. Use random keys, restrict DB reads, and keep `receiptRetentionDays` short. Related: `MESSAGING-SEC-02`, `08`, `11`.
+- **`MESSAGING-RES-01` (unkeyed spent-key digest)**: `key_reference` is unkeyed SHA-256 so audit-key rotation cannot allow duplicate sends. Raw caller/key columns clear after `receiptRetentionDays`, and the digest stays so the key stays spent. Use random keys, restrict DB reads, and keep `receiptRetentionDays` short. Related: `MESSAGING-SEC-02`, `08`, `11`.
 - **`MESSAGING-RES-02` (authenticated floods grow audit)**: per-caller rate buckets are in-process per replica, and receipt observation sits outside submission rate limits (`maximumMessagesPerDay` spans replicas). Bound request rates at ingress. Related: `MESSAGING-SEC-01`, `02`, `08`.
 - **`MESSAGING-RES-03` (unmatched or ambiguous callbacks)**: callbacks arriving before commit, for `unknown` messages (no stored reference), with duplicate references, or with references over 128 bytes return `204` (`unmatched`/`ambiguous`) without updating state. Use providers that retry and settle `unknown` via `messagingctl`. Related: `MESSAGING-SEC-07`.
 - **`MESSAGING-RES-04` (callback replay window and pre-auth rate budget)**: callback verifiers sign no timestamp (replays are idempotent), and fixed 6,000/min (burst 600) per-provider buckets charge before verification. Rate-limit callbacks at ingress and pin exact external `url` for `hmac-sha1-url-form`. Related: `MESSAGING-SEC-07`.
@@ -113,9 +115,17 @@ Keep its provider credentials and delivery state separate from other products.
 - **`MESSAGING-RES-07` (unzeroised SMTP credentials and fixed EHLO)**: `lettre::Credentials` stays in process memory unzeroised and sends `EHLO [127.0.0.1]`. Restrict core dumps/debuggers and use dedicated relay credentials. Related: `MESSAGING-SEC-03`, `08`.
 - **`MESSAGING-RES-08` (retention batch timeouts and separate audit expiry)**: sweeps erase 1,000 rows/batch (5 s lock / 60 s statement timeout), and audit rotation is independent. Alert on `messaging_retention_runs_total{outcome="failed"}` and ship audit off-host. Related: `MESSAGING-SEC-10`, `11`.
 - **`MESSAGING-RES-09` (trusted declared OIDC)**: declared issuer/JWKS URIs are trusted, and development `allowInsecureHttp: true` permits key substitution ([Token issuer and key endpoints](../#token-issuer-and-key-endpoints)). Related: `MESSAGING-SEC-01`.
+- **`MESSAGING-RES-10` (message ids can be computed)**: the message id is an unkeyed digest of issuer, subject and `Idempotency-Key`, and it appears in links, the audit journal, provider requests and the email `Message-ID`. Someone who sees an id and can guess the other values can confirm which caller and key made it, which also links a journal pseudonym to that caller. They learn only what the issuer, subject and key say, and gain no access. A key or `principalClaim` that holds personal data is confirmed too, also after `recordRetentionDays`. Random keys prevent the guess, so never put personal data or a case number in a key. One id can name two messages after a restore or in another database: compare the id, the acceptance time and the attempt time, never the id alone. A copied installation on the same provider account repeats the ids and provider keys, so the provider can drop the real message as a repeat. The email `Message-ID` also carries the acceptance time, and nothing derived from the content or the recipient. A submission accepted again after a restore gets another `Message-ID`, so the recipient can get the email twice, but no mail system drops the second one as known. Related: `MESSAGING-SEC-04`, `07`, `08`, `11`.
+- **`MESSAGING-RES-11` (late erasure after a restore)**: retention waits while Messaging runs without sending, so recipients and message bodies can stay past their period. The next ordinary start erases what is overdue. This is deliberate: the restored state can be older than a retry, and an erased body cannot be sent again. Keep that time short. Related: `MESSAGING-SEC-10`.
 
 {/* Evidence: crates/registry-messaging/src/messages.rs idempotency_key_reference,
-    a_key_reference_digests_a_domain_and_the_length_prefixed_caller_operation_and_key;
+    a_key_reference_digests_a_domain_and_the_length_prefixed_caller_operation_and_key,
+    message_id_for, a_message_id_is_fixed_by_the_caller_and_the_key;
+    crates/registry-messaging/src/smtp/mod.rs message_id_header;
+    crates/registry-messaging/tests/postgres_dispatch.rs
+    every_attempt_carries_the_stored_acceptance_time_and_a_new_acceptance_another;
+    crates/registry-messaging/tests/postgres_messages.rs
+    a_predicted_message_id_does_not_tell_another_caller_whether_it_exists;
     crates/registry-messaging/tests/postgres_retention.rs
     a_spent_key_forgets_its_caller_once_its_receipt_is_erased_and_stays_spent,
     a_payload_is_erased_payload_days_after_a_terminal_state_and_never_while_sending_or_unknown;

@@ -186,11 +186,15 @@ schedulingctl apply --runtime-config /etc/registry-scheduling/runtime.yaml \
 ```
 
 Callers pass the published `policyRevision` on each booking.
-Reapplying the active package with no pending changes fails with `schedulingctl.activation.package-already-active`.
+Running `apply` again with the active package is safe. If the database is already at the target, `apply` writes no activation, reports `change: none` with exit code `0`, and names the active activation.
+In a script, read `change` to tell the two apart: a recorded activation says `activate`.
+Then restart Scheduling unless you know that it was restarted after that activation finished. `apply` cannot see which package the running service loaded.
+`apply` compares the recorded schema version, not the tables, and it does not recognise a copied or restored database.
 If `schedulingctl status` reports `schedulingctl.activation.ledger-unreadable`, run `schedulingctl apply --runtime-config FILE` with the migration credential to restore grants.
 Run `schedulingctl status --runtime-config FILE` again and confirm the active package.
 
-{/* Evidence: crates/registry-scheduling/src/store/activation.rs, already_active, grant_runtime_role,
+{/* Evidence: crates/registry-scheduling/src/store/activation.rs, activate, already_active, grant_runtime_role,
+    crates/registry-schedulingctl/tests/activation_postgres.rs, repeating_the_active_package_reports_unchanged_and_writes_no_ledger_row,
     crates/registry-schedulingctl/src/activation.rs, LedgerUnreadable. */}
 
 Invalid IDs cause exit `2` before Scheduling reads the runtime file.
@@ -328,6 +332,7 @@ The public listener never serves `/metrics`.
 | `scheduling_hook_deliveries` | `state`: `pending`, `leased`, `delivered`, `dead-lettered`, `expired` | Observer-hook deliveries by stored state, read at each scrape |
 | `scheduling_hook_oldest_pending_age_seconds` | none | Seconds since the oldest pending hook event was captured, or `0` |
 | `scheduling_worker_last_success_age_seconds` | `worker`: `hold-expiry`, `retention` | Seconds since the worker last completed a pass (from process start until first success) |
+| `scheduling_sending_held` | none | `1` when this process was started without sending, else `0`. The `retention` age then grows, because retention waits |
 | `scheduling_metrics_sample_failures_total` | `queue`: `outbox`, `hook-deliveries` | Scrapes where reading that queue failed |
 | `scheduling_request_refusals_total` | `check`: closed set of 45 failed checks, all published at zero | Refused requests by failed check (also logs up to 5 `request refused` lines per check per minute with `failed_check` and `suppressed`, never tokens or identifiers) |
 

@@ -229,11 +229,46 @@ Then update `package.root` and `package.expectedDigest` in `runtime.yaml`,
 run `bregctl verify --runtime-config /etc/breg/runtime.yaml` and restart `breg`.
 Running servers on the predecessor return `503` on `/ready` and reads once the database moves forward.
 
-{/* Evidence: crates/registry-bregctl/src/apply_lifecycle.rs, PackageDigestMismatch,
-    crates/registry-breg/src/runtime_config.rs, crates/registry-bregctl/src/package_lifecycle.rs. */}
+If the update stops part way, run the same `bregctl apply` again. When the database already runs the
+package, `apply` records no activation, exits with `0` and reports:
 
-`--operator-reference` is optional on `bregctl apply` and must follow the shared identifier grammar
-in [operator references across BReg commands](../breg/#operator-references-across-breg-commands).
+- `change` is `none`. A recorded activation says `activate`, so read `change` in a script.
+- `activeActivationId` and `activatedAt` name the activation that is in effect.
+- `nextStep` says what is left. The answer covers the database only, so restart `breg` unless you know
+  that it was restarted after that activation finished. If `runtime.yaml` still names the package that
+  this one replaced, `nextStep` names the two settings to update first.
+
+`apply` gives this answer only when this release serves the package from the database. It finishes an
+activation of the package that stopped part way. If only row policies are outdated and this same
+release built the package, it installs them in one activation and names them in
+`repairedRowPolicies`, as `plan` does before. The repair has a new activation id, so running servers
+answer `503` until you restart them.
+
+If only a runtime grant is missing, `apply` gives it back in a recorded activation, so running
+servers answer `503` until you restart them. If the managed catalog differs too, `apply` refuses
+before that activation begins, and names the change. The instance claim and the attributes of the
+runtime role do not stop it: `unattendedReasons` of `plan` names them before, and `finding` in the
+report of `apply` names what still keeps `breg` from starting. With Record timers, `plan` and
+`apply` need the Record tables for themselves here, so they can fail with
+`apply.database.unavailable` while `pg_dump` runs. Run them again after the backup. If another
+release built the active package and the refusal asks for a successor package, two steps come before
+it. Undo a change that somebody made to the database by hand: `bregctl doctor` names the objects.
+Then run `bregctl apply` with the release that built the active package, which gives the grant back.
+
+If `runtime.yaml` names other database roles, `apply` starts a recorded activation too. That one
+checks the catalog itself, and stops in maintenance if the catalog differs. In every other case,
+`apply` refuses with `apply.package.not-servable`, names everything it found and changes nothing.
+
+{/* Evidence: crates/registry-bregctl/src/apply_lifecycle.rs, PackageDigestMismatch,
+    crates/registry-breg/src/runtime_config.rs, crates/registry-bregctl/src/package_lifecycle.rs;
+    crates/registry-breg/src/migration.rs, active_package_state, record_unchanged;
+    crates/registry-bregctl/src/lib.rs, UNCHANGED_NEXT_STEP, RUNTIME_FILE_NEXT_STEP;
+    crates/registry-bregctl/tests/provision_postgres.rs,
+    a_repeated_apply_answers_unchanged_at_every_step_of_an_update. */}
+
+`--operator-reference` is optional on `bregctl apply`, except with `--unattended`, and must follow
+the shared identifier grammar in
+[operator references across BReg commands](../breg/#operator-references-across-breg-commands).
 `--backup` stays separate. `--accept-blocked` is needed only when the package blocks open work, and
 `plan` then prints the whole `apply` command. BReg stores a supplied reference only as an activation-scoped keyed hash
 (`operatorReference` in `breg-activation-audit/v1` and `operator_reference_hash` in the ledger), so
@@ -305,24 +340,92 @@ either, and the registry stays in maintenance until an apply succeeds.
 ### Decide whether a plan applies unattended
 
 Automated pipelines may run `apply` unattended only when `plan` reports `pending: true` and
-`appliesUnattended: true` (`unattendedReasons` empty), which holds only for an unchanged rebuild or
-purely additive plain optional fields / encrypted-field vocabulary or length widenings with no
-open submitted Proposal or import run that apply would block, no table-locking constraints, and no compiler
-schema drift (apply a no-change rebuild first when crossing compiler releases, runtime-file changes
-always need a person).
+`appliesUnattended: true` (`unattendedReasons` empty), which holds only for a repair of row
+policies, an unchanged rebuild or purely additive plain optional fields / encrypted-field
+vocabulary or length widenings with no open submitted Proposal or import run
+that apply would block, no table-locking constraints, and no compiler schema drift.
+Runtime-file changes always need a person.
+
+**Across releases a person decides.** When the candidate comes from another release than the active
+package, the answer is yes only for a rebuild of the same source whose packaged files are all the
+same. `database/migration-plan.json` may differ, because it names the package it migrates from, and
+so may the files of an earlier reviewed migration. Every other file that differs is one
+`package-file-changed` reason that names it: a source file, an inventory, a schema or the OpenAPI
+document. When you move to a new release, apply a rebuild with no source change first. Then change
+the source. Do not run a pipeline with development builds: two builds with the same version number
+count as one release.
+
+**The answer does not cover commands that a client prepared before the activation.** A saved Action
+command is bound to the registry revision. That revision changes with the compiled registry. It also
+covers `generated/action-contracts.json` and its schema, which are not in the package, so no reason
+names a difference in them. After the revision changes, the client refuses the saved command before
+it sends it. A Coordinator run then stops with `prepared-command-mismatch`, or is held for a person
+when an earlier attempt has an unknown result. Settle such commands before you apply, also when the
+answer is yes.
 
 | `breg.unattended.*` code | Why a person decides |
 | --- | --- |
-| `initial-activation`, `role-mode-change`, `interrupted-activation`, `package-not-servable` | First apply, role/grant change, interrupted maintenance, or catalog/maintenance fault |
+| `initial-activation`, `role-mode-change`, `interrupted-activation`, `package-not-servable` | First apply, role/grant change, interrupted maintenance, or a database that is not in the state of the active package: a lost runtime grant, a changed catalog, or an instance claim that names another database. The plan of a successor names these too, because its activation does not repair them. After a lost grant, find out who took it away. Then run `bregctl apply` with the active package, which gives the grant back, before you apply the successor. When another release built the active package, `plan` and `apply` refuse the successor instead, as described below |
 | `reviewed-migration`, `data-backfill-required`, `destructive-or-irreversible`, `unsupported-change` | Non-additive or reviewed migration |
 | `access-or-disclosure-change`, `derived-sql-changed`, `record-type-added` | Alters access, disclosure, derived SQL, or Record types |
 | `frozen-proposals-affected` | `openProposals` counts at least one open submitted Proposal that apply would or may block as `package-changed`, withdrawing its Review |
 | `open-import-runs-affected` | `openImportRuns` counts at least one open import run that apply would block |
 | `lock-or-rewrite-risk`, `unrecognised-statement`, `engine-schema-change` | Table-locking constraint, index, or added or changed `requiredWhen`/`allowedWhen` rule, non-trivial DDL, or engine schema change |
+| `package-file-changed` | Another release sealed the active package, and the named packaged file differs, is added or is removed |
+| `built-by-another-release` | Another release built the candidate than the `bregctl` that applies it. Build it with this release |
+| `system-grant-changed` | The system apply grant of an Action changed and the Action did not, so the Proposals submitted under its current revision would not apply automatically after the activation. Before you apply, run `bregctl proposal-retention list` with the `bregctl` of the release that serves now, and have each Proposal submitted under that revision applied or cancelled |
 | `timezone-changed`, `timer-change`, `statistical-release-hidden`, `unclassified-change` | Timezone, timer, statistical dataset definition, or other model change, such as a removed `requiredWhen`/`allowedWhen` rule |
 
-Only `plan` gives this answer, and `apply` does not compute it again. A Proposal submitted between
-`plan` and `apply` is not in it.
+A pipeline passes `--unattended` to `apply`:
+
+```sh
+bregctl apply --unattended \
+  --runtime-config /etc/breg/runtime.yaml --package /var/lib/breg/build-2/package \
+  --expected-digest "<package-digest>" --operator-reference "<pipeline-run>"
+```
+
+Nobody watches such a run, so `--unattended` needs both other options. Without one of them, `apply`
+exits with `2` before it opens a file or the database, and names what is missing.
+
+- `--operator-reference` names the job that ran the command, for example with the number of the
+  pipeline run. The audit entry of the apply holds it as a keyed hash.
+- `--expected-digest` names the package that you mean. The digest must reach the job by another way
+  than the package folder, for example as an output of the job that built the package, because a
+  digest from the folder matches any package in it.
+
+`apply` then computes the answer again for this package and this database. When it is no, `apply`
+exits with `1`, reports every reason under the same codes and changes nothing. A person reads the
+reasons, does what they ask for, and runs `apply` without `--unattended`. When the database changes
+after the answer and before the activation, for example because somebody took a grant away, `apply`
+refuses with `apply.plan.outdated` and starts no activation. An index that it built before then can
+stay in the database. Run `plan` again then. A run that is refused in one of these two ways writes
+no audit entry, so keep the report of the job.
+
+When another release built the active package, `plan` and `apply` refuse a successor over a lost
+grant or a changed catalog before the activation begins. The code is
+`apply.database.catalog-refused`, or `apply.package.fingerprint-mismatch` when only the schema
+fingerprint differs. In that case, run `bregctl doctor` before you rebuild the package. To give a
+lost grant back, first run `bregctl apply` with the active package and the release that built it.
+
+`--unattended` does not go with `--initial`, `--backup` or `--accept-blocked`, because each of these
+is a person's decision.
+
+Without `--unattended`, `apply` does not check the answer: it takes the command as a person's.
+Work that somebody submits after the check is not in the answer, but `apply` still refuses to block
+any of it.
+
+{/* Evidence: crates/registry-bregctl/tests/cli.rs,
+    an_unattended_apply_requires_its_operator_reference_and_expected_digest;
+    crates/registry-breg/src/unattended.rs, package_file_reasons, may_differ_across_releases,
+    system_grant_reasons; crates/registry-breg/src/migration.rs, predecessor_state_finding;
+    crates/registry-breg/src/proposal_retention/activation.rs, submission_admission;
+    crates/registry-bregctl/src/apply_lifecycle.rs, planned_unattended;
+    crates/registry-bregctl/tests/provision_postgres.rs,
+    a_reproduced_active_package_from_an_earlier_release_plans_as_this_releases_own;
+    crates/registry-breg/src/compiler.rs, compile_project (revision over canonical_inventory_bytes);
+    crates/registry-breg/src/artifacts.rs, generate_artifacts;
+    crates/registry-breg-client/src/actions.rs, recover_action;
+    crates/registry-coordinator/src/breg_action.rs, ready. */}
 
 ### Read what a plan does to open work
 

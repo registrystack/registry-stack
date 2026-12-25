@@ -12,6 +12,7 @@ standards_referenced: []
 ---
 
 Keep a restored service isolated until you know which work happened after the backup.
+After you restore a database, go to [Start again in stages](#start-again-in-stages) before you start anything.
 What you need to check depends on the service.
 
 - Prove that only one Base Registry Engine (BReg) instance serves the registry.
@@ -148,6 +149,100 @@ when it uses stdout, the collector's retained stream is the journal.
     products/evidence/OPERATOR-CONTRACT.md, Secrets and keys and Audit key rotation;
     docs/site/src/content/docs/operate/breg-retention.mdx, "Database backups do not contain these
     streams". */}
+
+## Start again in stages
+
+Follow this path after every restore, also when you restored only one product.
+A restored database does not know what left after the backup, so an ordinary start sends it again.
+You start three times: first nothing is sent, then everything except messages, then everything.
+
+This needs `registry-compact` from v0.63.0 or later, which can [hold a product back](../../one-process/#start-after-a-restore).
+Products on their own servers, such as `breg`, have no such option.
+Keep each one stopped until you have done its checks, and start Messaging last.
+Only `coordinator` can run for its checks without sending, [with `--recovery-only`](../../coordinator/#back-up-and-restore).
+A hold covers one process, so also stop every other process that uses a restored database.
+
+### Prepare one start command
+
+1. Disable every service unit and script that starts the products.
+   If you restored a snapshot of the whole machine, disconnect it from the network before it boots, because its enabled services start with it.
+   Such a snapshot has the same limits as any other backup: its audit journal looks complete, but it ends at the snapshot and does not show what left later.
+2. Save one new start command. Use only this one until the last stage:
+
+   ```bash
+   registry-compact /etc/registry/service.yaml \
+     --only breg --only casework --only coordinator \
+     --only messaging --only scheduling --only documents \
+     --restore-hold all
+   ```
+
+   Name the products you run with `--only`, and leave out an Evidence with `credentialStatus`.
+   `registry-compact` [cannot hold it back](../../one-process/#start-after-a-restore), and refuses to start with it.
+   Also leave out its `--runtime` and `--process` options.
+3. Run the command with `--inspect` after each change to it.
+   `restoreHold` must list every product that you restored, and `sendingBesideHold` must be empty.
+
+### Before the first start
+
+1. Restore each product as its section below describes. For BReg, this includes adopting the copy.
+2. [Mark the messages that may have left](#mark-messages-that-may-have-left).
+3. If you use Session, [end the restored sign-ins](../../../configure/session/#end-every-sign-in-after-a-restore). Everyone signs in again.
+4. Keep the payment service and `adapter-job` stopped.
+5. Close the gateway to the public, including the route for provider callbacks.
+
+### Stage 1: everything is held
+
+Start the saved command.
+The log says `HELD AFTER A RESTORE` with the names of the held products.
+They answer requests, so open the gateway only to the people who do this work.
+On `/ready`, Coordinator answers `503` and the others `200`. So do not let a check of Coordinator's `/ready` restart `registry-compact`.
+Do not stay in this stage for days: work that waits too long [can be lost for good](../../../security/breg/).
+
+First repeat what the restore undid. Use the audit archive and your own records:
+
+- **Access.** Remove again the people, clients and roles that you removed after the backup, and change again the passwords and keys that you changed.
+- **Appointments.** Repeat cancellations and moves before Scheduling sends again. Otherwise people get a reminder for an appointment that they gave up.
+- **Messages.** Repeat cancellations.
+- **Erasures and removals.** Repeat them for [BReg](#repeat-what-the-backup-undid), [Coordinator](../../coordinator/#erase-ended-payloads), [Messaging](../../messaging/#erase-expired-data-on-demand) and the [Document Store](../../documents/#restore-from-a-backup).
+
+Then settle what waits:
+
+- **Messaging.** [Settle each marked message](#mark-messages-that-may-have-left).
+  If you cannot find out whether one left, leave it `unknown`. It stays in the list and is not sent. A second message cannot be taken back.
+- **BReg hooks.** [List the waiting deliveries](../../breg-webhooks/#inspect-and-recover-deliveries), compare them with each receiver by `webhook-id`, and discard those it already has.
+- **Casework, Scheduling and the Document Store.** You cannot discard a waiting result, reminder or hook. It goes out again in the next stage with the same `webhook-id`, so make sure that each receiver drops an identifier it already has.
+- **Coordinator.** This start placed the restore hold in its database. Do steps 4 and 5 of [its page](../../coordinator/#back-up-and-restore) now, and release the hold in stage 2. No stage releases it for you: until then Coordinator starts, but no case goes on.
+  If the backup was taken while a restore hold stood, this start places nothing, and cases whose review had ended get no new one. Then do step 3 first.
+  Step 5 asks for the complete history of what Coordinator sent, and step 8 for that of the cases it accepted. Without the first, no case goes on. Without the second, as is normal after a lost server, it takes no new cases. The other products go on without it.
+- **What Coordinator does by itself after step 6.** Most cases then wait for `retry-same`. A case that was repeating a read, or that waits for a correction, goes on by itself. After step 5, `coordinatorctl list --state running` shows these cases. Look at them before you release the hold.
+  A message about a correction can also go out a second time if nobody knows whether it left. `coordinatorctl list --unknown-reminders` shows these cases. Compare them with your mail provider, because a restored Messaging does not know what it sent after the backup.
+
+Now decide whether you keep this backup.
+From the next stage on, work leaves the server again.
+
+### Stage 2: only messages are held
+
+Stop `registry-compact`. In the saved command, replace `--restore-hold all` with `--restore-hold messaging`, and start it.
+The other products send again, and can queue new messages.
+Coordinator starts as usual, but its hold still stops every case. If you did step 5 of [its page](../../coordinator/#back-up-and-restore), do steps 6 to 8 now.
+Until step 8, it refuses every new case, `/ready` answers `503`, and each start warns about it. If you cannot do step 8, this stays so for good. BReg repeats a refused event for 88 hours, and then keeps it as a dead letter that you can [replay](../../breg-webhooks/#inspect-and-recover-deliveries).
+Look at the queue a second time with `messagingctl messages list --status queued`, and [cancel](../../messaging/#operate-messages) what must not go. If Coordinator goes on, look once more right before stage 3.
+
+### Stage 3: the normal start
+
+1. Stop `registry-compact`, remove `--restore-hold`, and save this as your normal start command. Messages leave as soon as it starts.
+   Keep a product out of the command until its own recovery is complete.
+2. If you use BReg Record timers, [resume them](../../../configure/breg-record-timers/#inspect-and-control-timer-work). The adoption holds them until you do.
+3. Start `adapter-job`. Start the payment service last, after its own checks.
+4. Open the gateway, and take a new backup.
+5. Set up the daily jobs of the lost server again, such as the backup and a check of the certificate dates. If a certificate ends soon, [renew it](../rotate-credentials-and-trust/) now.
+
+{/* Evidence: crates/registry-compact/src/main.rs, SENDING, assignments, inspect, remind_of_hold;
+    crates/registry-compact/tests/processes.rs, a_hold_is_refused_or_reported_and_never_dropped;
+    crates/registry-platform-hooks/src/delivery/service.rs, discard_owned (BReg may discard a pending delivery);
+    crates/registry-documents/src/service/recovery.rs, conflict (the Document Store discards only a dead-lettered one);
+    crates/registry-caseworkctl/src/lib.rs, Command; crates/registry-schedulingctl/src/lib.rs, Command (no discard);
+    crates/registry-breg/src/instance_claim.rs, adopt_in. */}
 
 ## Restore Base Registry Engine
 
@@ -291,12 +386,19 @@ for each affected projection before starting BReg. See
 ### Repeat what the backup undid
 
 A restore rewinds every row to the backup point, including the ones you erased or delivered since.
-Once the copy serves, work through these:
+Do this while [everything is held](#stage-1-everything-is-held), before hooks, Record timers, reviews and erasure go on:
 
 - **Erasures.** Erasure does not reach backups, so a restore brings back erased history and
-  expired Evidence uses. For each `history erase` request you ran after the backup point, preview it
-  without `--apply` first (which rolls back without changing data or writing an erase audit entry)
-  and then run
+  expired Evidence uses. No Registry Stack command finds these Records again. The companion audit
+  file keeps an entry for each `history erase` you applied: `recordType`, the keyed
+  `recordReference`, `eraseThroughRevision` and `eraseFiles`. It shows how many erasures to repeat,
+  and does not name the Record. So keep each request file, or the Record id, in your change ticket,
+  outside this server and its backups. If a ticket is missing, the entry gives you the time and the
+  Record type, and the person who ordered the erasure has to name the Record.
+  Repeat the erasures before anyone saves new data: a restore uses revision numbers again, so an
+  old request can cover a new revision too. For each `history erase` request you ran after the
+  backup point, preview it without `--apply` first (which rolls back without changing data or
+  writing an erase audit entry), compare the preview with your ticket, and then run
   `bregctl history erase --runtime-config /etc/breg/runtime.yaml --request-file <file> --apply`.
   The runtime resumes bounded Evidence expiry after startup admission. To erase expired
   assertions before the next sweep, preview without `--apply` or run
@@ -485,21 +587,100 @@ A restore rewinds submissions, dispatch jobs, attempts, receipts, and idempotenc
 recall a provider send. Establish what happened after the backup from the audit archive, provider
 records, and the current database when it survives. The list is bounded and newest first, so use the message identifiers
 from those records for `messages show` rather than treating one list as the complete lost window.
+The same caller and key give the same message id after a restore, also for other content, so one id
+can name two messages. Compare the id, the acceptance time and the attempt time, never the id alone.
 Follow the [Messaging rollback procedure](../upgrade-and-retire/#roll-back) to reconcile eligible
 states. If the current database survives, fix forward with it when the backup cannot represent
 those effects.
 
-If the current database was lost, resume only when the evidence establishes that no post-backup
-message effects occurred, or that every effect can be represented through the supported actions.
-This release has no import for a missing post-backup submission and no action to mark an
-already-sent message restored as `queued` as `submitted`. When either gap exists, or the evidence
-cannot establish the lost window, keep the restore stopped and record that recovery from this
-backup cannot safely resume service. Do not rewrite database rows to bypass that limit. A stopped
-snapshot taken after the submission and dispatch drain and the callback providers' receipt cutoff
-and reconciliation, with no later submissions, sends, or receipts, avoids those gaps.
+If the current database was lost, settle what is missing before Messaging sends again:
+
+- **Queued in the backup:** [mark the messages that may have left](#mark-messages-that-may-have-left).
+- **Submitted after the backup:** these messages are not in the restored database, and no command
+  imports them. The audit archive has one `messaging.message.accepted` entry for each, with
+  `messageId`, `accessProfile` and `correlationId`, and `messaging.attempt.started` if a send was
+  tried. Tell the team behind each access profile which of its messages are missing. That team
+  decides whether to submit one again, after a look at the provider's delivery report.
+- **Changed after the backup:** repeat the cancellations and settlements that the archive shows. A
+  provider receipt that arrived after the backup is lost, so the delivery report can be older than
+  the provider's.
+
+If part of the audit archive was lost too, you cannot name the missing messages. Give every team the
+whole interval from the end of the backup to the loss, and treat each message of that time as
+possibly sent. Until this is done, keep Messaging stopped or
+[start it without sending](../../one-process/#start-after-a-restore). Never change database rows by hand.
+
+Prevent callers from repeating submissions that are missing from the restored database. The stable
+message id is [a safety net, not a recovery step](../../../reference/apis/registry-messaging/#idempotency-and-receipt-recovery).
+If a caller repeated one anyway, `submitted` does not prove delivery: the provider can drop the repeat
+as known and send no new callback, also when it could not deliver the first message. Compare the
+message with the provider's delivery report. Use a new key for a message that the provider did not
+deliver.
+
+### Mark messages that may have left
+
+A message that was queued in the backup may have been sent before the restore. The restored
+database cannot show this, and an ordinary start sends the message again.
+
+This step needs `messagingctl` from v0.63.0 or later. If the backup is from v0.61.0 or v0.62.0, use
+the newer `messagingctl` for this step only, with the backed-up runtime file and no upgrade: these
+releases have the same database schema. The matching release can run the restored service afterwards.
+For an older backup, upgrade the restored database first, with Messaging stopped, and then run this
+step.
+
+Before the first start, enter the current time. `FILE` must be the runtime file that points at the
+restored database, because the command cannot tell a restored queue from a live one:
+
+```sh
+messagingctl messages park-restored --runtime-config FILE \
+  --accepted-before "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+```
+
+The command shows what it would mark. The last line, "messages left as they are", must be 0. Any
+other number means that messages were accepted after the time you entered, for example because the
+clock of the new database server is behind. Correct that first. Then repeat the command with
+`--apply`.
+
+If Messaging already started on the restored database, stop it first. Then enter the time of that
+first start instead. The last line now counts the messages accepted since then, which stay as they
+are.
+
+The command marks every other `queued` and `sending` message as `unknown`. This includes messages
+that wait for a later retry and messages past `expiresAt`, because both may have been sent after the
+backup. The output shows counts only.
+
+Settle the marked messages before you start Messaging or end the hold:
+
+1. List them with `messages list --status unknown --limit 500`. The last line says when there are more.
+2. Look in the audit archive for a cancellation after the backup: `messaging.dispatch.transition`
+   with the disposition `cancelled`. If the provider's log does not show the message, settle it
+   `not-sent` and then cancel it with `messages cancel`. An `unknown` message cannot be cancelled.
+3. Compare each other message with the provider's log from its acceptance time on, and
+   [settle it](../../messaging/#settle-an-unknown-outcome) as `sent` or `not-sent`.
+4. List again until the answer holds no message that still needs a decision.
+
+A message settled `not-sent` is sent at the next start, or expires if its time has passed. If you run
+`park-restored` again before it is sent, it becomes `unknown` again.
+
+A message whose `notBefore` is still to come cannot have been sent, so it stays `queued`. The output
+counts these messages. Cancel the ones that were cancelled after the backup again, because the
+restore lost those cancellations. Messages that were already `failed` or `unknown` in the backup do
+not change, but someone may have retried them since. Check the provider's log before you act on
+them.
+
+{/* Evidence: crates/registry-messaging/src/park.rs, candidates() and park();
+    crates/registry-messagingctl/src/lib.rs, ParkRestoredArgs and render_park_restored();
+    crates/registry-messaging/src/store.rs, ready();
+    crates/registry-messagingctl/tests/postgres_messages_cli.rs,
+    park_restored_marks_what_may_have_left_and_leaves_the_rest(),
+    a_parked_message_is_cancelled_after_it_is_settled_not_sent(). */}
+
+### Start the restored runtime
 
 Do not start the restored runtime merely to inspect it: the worker resumes queued dispatch as
-soon as it starts. Serve only after reconciliation shows the restored state can safely resume.
+soon as it starts. Only `registry-compact` can start it [without sending](../../one-process/#start-after-a-restore).
+End that hold, or start Messaging on its own, only after reconciliation shows the restored state can
+safely resume.
 Repeat erasures the restore undid with the matching
 [`messagingctl retention erase-expired`](../../messaging/#erase-expired-data-on-demand), and keep
 the audit archive rather than replacing it with older files.
@@ -508,7 +689,8 @@ the audit archive rather than replacing it with older files.
     and Listeners::serve_until(); crates/registry-messagingctl/src/lib.rs, Command, ListArgs,
     MessageArgs, and eligible_dispatch(); crates/registry-messaging/src/store.rs, ready();
     crates/registry-messaging/src/retention.rs, erase_expired();
-    crates/registry-messaging/src/messages.rs, MessageReader and OperatorAction. */}
+    crates/registry-messaging/src/messages.rs, message_id_for(), MessageReader and OperatorAction;
+    crates/registry-messaging/src/dispatch.rs, provider_idempotency_key(). */}
 
 ## Run a disaster-recovery drill
 

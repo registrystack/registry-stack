@@ -171,6 +171,19 @@ Function passes stay in memory and expire on restart.
    Keep the previous key for the longer of `session.absoluteLifetimeSeconds` and `session.signInLifetimeSeconds`, counted from when the process using the old key stopped.
    If you remove it early, Session warns at startup about missing versions, affected people must sign in again and their old refresh tokens can remain valid until issuer expiry.
 
+#### End every sign-in after a restore
+
+A restored database brings back the sign-ins from the time of the backup, also those that people ended later.
+Session has no command that removes them. Give it a new key instead, so that no restored sign-in opens:
+
+1. Stop Session.
+2. Put 32 new random bytes in the file named by `sealingKeys.current.keyRef`. Do not move the old key to `sealingKeys.previous`, and remove that entry if you have one.
+3. Start Session.
+
+Everyone has to sign in again, and a sign-in that was in progress starts over.
+The old rows stay in the database until their time ends, and until then they count towards `session.maximumSessions` and `session.maximumPendingSignIns`.
+Session cannot revoke their refresh tokens, so these stay valid at the issuer until they expire there.
+
 Idle expiry can be up to 60 seconds late because Session records the last access time at most once a minute.
 It never shortens the idle lifetime. The absolute lifetime still applies.
 

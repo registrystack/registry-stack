@@ -118,15 +118,12 @@ Choose Linux on x86-64 or Arm64 with glibc 2.34 or later, or macOS on Apple sili
 
 ### First install
 
-The installer checks downloaded files against the release checksums.
-That check alone cannot tell you who published the release.
+The installer compares the downloaded files with the release checksums.
+From v0.63.0, the downloaded `rstack` also checks who signed them, but nothing has checked that `rstack` yet.
+For a server, or whenever you need to be sure who published it, [check the release yourself](../../operate/advanced/check-a-release/) and install from the checked files.
 
-To verify the publisher first, follow [Verify a release](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md) for your tag.
-Download the assets into an empty directory, authenticate `SHA256SUMS` with Cosign and check the files against it.
-Stop if any check fails. From the verified directory, run `bash rstack-install.sh --asset-dir "$PWD" breg`.
+To try Registry Stack on your computer, run the following in an empty directory.
 Replace `breg` with the component in your tutorial.
-
-For a first install with checksum checks alone, run the following in an empty directory.
 
 ```sh wrap test-skip="downloads the latest release installer"
 curl -fsSLO https://github.com/registrystack/registry-stack/releases/latest/download/rstack-install.sh &&
@@ -140,16 +137,20 @@ If your shell cannot find it, run `export PATH="$HOME/.local/bin:$PATH"`.
 
 Run `rstack components list` to see your release and installed components.
 To upgrade, replace `<tag>` with the exact release tag, including the leading `v`.
-Run `rstack update --release <tag> --preview` and review the downloads and component changes.
+Run `rstack update --release <tag> --dry-run` and review the downloads and component changes.
 If they match your plan, run `rstack update --release <tag>`.
 The update switches the whole managed installation. It does not migrate your databases.
 
+From v0.63.0, `rstack` checks who published a release before it changes anything.
+An earlier `rstack` compares checksums only, so [check the release yourself](../../operate/advanced/check-a-release/) for the update to v0.63.0 or later.
+
 For a missing component, run `rstack install breg`, replacing `breg` with its name.
-To use verified files for either operation, insert `--asset-dir "$PWD"` immediately after `rstack` in the verified directory.
+To use files you have already checked, run either command in their directory and insert `--asset-dir "$PWD"` immediately after `rstack`.
 Check `rstack breg --version` before starting the project.
 
 {/* Evidence: crates/registry-rstack/install.sh; crates/registry-rstack/README.md;
     crates/registry-rstack/src/cli.rs; crates/registry-rstack/src/install.rs, install() and update();
+    crates/registry-rstack/src/publisher.rs, check();
     release/VERIFY.md; release/glibc-floor.env; release/scripts/release_candidate.py. */}
 
 ## Run several products together

@@ -134,6 +134,10 @@ configuration separate.
 
 ### Install a released build
 
+For a server, [check the release](https://docs.registrystack.org/dev/operate/advanced/check-a-release/) first
+and install it with `rstack`. From v0.63.0, `rstack` then checks who published each later release.
+The installers below compare checksums only.
+
 ```bash
 # Base Registry Engine: breg and bregctl
 curl -fsSL https://github.com/registrystack/registry-stack/releases/latest/download/breg-install.sh | bash

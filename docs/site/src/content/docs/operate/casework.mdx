@@ -379,6 +379,7 @@ metricsListener:
 | `casework_completion_deliveries` | gauge | `state`: `pending`, `retrying`, `leased`, `unknown`, `dead-lettered`, `expired` |
 | `casework_completion_oldest_undelivered_age_seconds` | gauge | none |
 | `casework_pending_file_deletions` | gauge | none |
+| `casework_sending_held` | gauge | none (`1` when the process was started without sending, else `0`) |
 | `casework_metrics_sample_failures_total` | counter | `sample`: `review`, `completion-backlog` |
 | `casework_request_refusals_total` | counter | `check`: failed check, every value published at zero |
 

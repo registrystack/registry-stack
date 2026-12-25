@@ -128,20 +128,22 @@ rstack casework apply --runtime-config "$next" --posture development --operator-
 The ledger now names `package-2` as active, with the run's package as its predecessor.
 `--operator-reference` is optional and follows the shared 1 to 64 character ASCII identifier
 grammar documented in [Deploy Registry Casework](../casework/#plan-apply-and-serve).
-Applying it again is refused, because there is nothing left to apply:
+Applying it again is safe. The database is already at the target, so `apply` records nothing:
 
-```sh test-exit="1"
+```sh
 rstack casework apply --runtime-config "$next" --posture development
 ```
 
-```text test-expect
-error[casework.activation.already-active] runtime.yaml:/package
-  package sha256:<digest> is already the active package in this database; nothing needs applying
-  next: The package is already active. Check caseworkctl status before choosing a different package.
-1 error, 0 warnings
+```json test-excerpt
+{"change": "none", "applied": false, "schemaVersionsApplied": []}
 ```
 
-{/* Evidence: crates/registry-casework/src/activation.rs, apply_activation() and already-active;
+The exit code is `0` in both cases, so read `change` in a script: a recorded activation says `activate`.
+`activeActivationId` and `activatedAt` come from the ledger.
+The answer covers the database only. As `nextStep` says, restart Casework unless you know that it was restarted
+after that activation finished. If open work is blocked, `apply` still warns you with today's numbers.
+
+{/* Evidence: crates/registry-casework/src/activation.rs, apply_activation() and unchanged_in();
     crates/registry-caseworkctl/src/lib.rs, parse_operator_reference();
     crates/registry-caseworkctl/src/project.rs, apply(). */}
 

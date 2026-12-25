@@ -32,8 +32,7 @@ producer. The request carries its own snapshot, so no source registry is needed.
 Check that the [latest release](https://github.com/registrystack/registry-stack/releases/latest) is 0.51 or later and supports your platform.
 If it is older, choose its documentation in the version picker.
 
-To [verify the publisher](../../configure/run-a-project-with-rstack-dev/#install-or-update-rstack), follow the signature checks before installing.
-For a first install with file checksums alone, run this in an empty directory.
+Run this in an empty directory. To confirm first who published the files, [check the release](../../operate/advanced/check-a-release/).
 
 ```sh wrap test-skip="downloads the latest release installer"
 curl -fsSLO https://github.com/registrystack/registry-stack/releases/latest/download/rstack-install.sh &&

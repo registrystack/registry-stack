@@ -89,7 +89,11 @@ To remove a Proposal's frozen values and files too, run [erase Proposal detail](
 
 `operatorReference` in the request file must follow the shared identifier grammar in [operator references across BReg commands](../breg/#operator-references-across-breg-commands).
 `reason` stays separate free bounded text.
-Both values are recorded only as keyed hashes under `operatorReference` and `reasonReference` in `breg-history-erasure-audit/v4`, so read the original reference from your external change or ticket record.
+The request entry names `recordType`, `eraseThroughRevision`, the slots in `eraseFiles`, and the Record as the keyed `recordReference` that other entries of the same activation use.
+Read it after a restore to see which erasures to repeat.
+Keep the request file or the Record id in your change ticket: the entry alone does not identify the Record to a person.
+The reference depends on the audit key, so an entry from before a key change matches no reference made with the new key.
+`operatorReference` and `reason` are recorded only as keyed hashes under `operatorReference` and `reasonReference` in `breg-history-erasure-audit/v4`, so read the original reference from your external change or ticket record.
 
 Snapshot references at or after the earliest erased commit become unavailable (and erasing a record's baseline invalidates all snapshot coverage).
 Successor activation still proceeds when the only coverage gap is a committed erasure (any other gap fails with `apply.history.coverage-incomplete` until rebaselined).
