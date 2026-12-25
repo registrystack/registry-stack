@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- A live hold survives a policy change that leaves its offerings alone. Before,
+  every published policy, and some release upgrades, made each open hold answer
+  `policy.changed`. Confirming now compares the whole entry of every offering the
+  hold uses with the current policy, and the appointment names the current
+  policy revision. If an entry changed, its `label` and `because` included, the
+  answer stays `412 policy.changed` and nothing is booked: release the hold and
+  hold again (#3420).
+  A process that was not restarted after `schedulingctl apply` answers a hold
+  confirmation with `503 service.unavailable` where it answered `412`, and
+  stores nothing, so the same `Idempotency-Key` works after the restart. A key
+  that already holds a stored `412` keeps answering it, so confirm that hold
+  under a new key.
+- Confirming a hold on an arrival window now checks that the location is still
+  open, as an exact-time hold does. A closure in the records answers
+  `409 location.closed`, and a day that the policy no longer opens answers
+  `422 schedule.unpublished`. Before, the hold was booked into the closed day
+  (#3420).
+- An exact-time hold whose offering changed its duration now answers
+  `412 policy.changed` where it answered `422 request.unprocessable`.
 - BREAKING: `schedulingctl apply` with the package that is already active now
   exits `0` when the database is at the target. Releases before v0.63.0 exited `1` with
   `schedulingctl.activation.package-already-active`. A pipeline that read that

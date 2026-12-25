@@ -268,11 +268,14 @@ Pool members may carry dated `availability` with `openings` and `closures` (up t
 Omitted `openings` add no constraint, `openings: []` publishes no supply, closures win, and supply must cover the full occupied interval including setup and cleanup.
 
 Absences, removed resources, and stock reductions block new admissions, reschedules into the gap, and confirmation of affected holds, without cancelling or reassigning existing bookings.
+A location closure also blocks confirmation of the holds it covers, with `location.closed`.
 Run `records apply --format json` to read `resourceImpacts` (up to 256 affected live allocations plus exact total, without owner identity or absence reason), then use scoped appointment reads to arrange authorised reschedules or cancellations.
 Availability cursors last at most 15 minutes, and callers deduplicate overlapping entries by start time.
 
 {/* Evidence: crates/registry-schedulingctl/src/records.rs resource_impacts;
-    crates/registry-scheduling-core/src/resource_availability.rs ResourceAvailability. */}
+    crates/registry-scheduling-core/src/resource_availability.rs ResourceAvailability;
+    crates/registry-scheduling/tests/postgres_commitments/hold_publication.rs,
+    a_window_hold_is_not_confirmed_into_a_day_the_records_closed. */}
 
 ## Serve
 
@@ -353,6 +356,19 @@ Run `schedulingctl test`, package into a new directory, update `package.root`, t
 The new activation advances `policyRevision` (callers on the old revision receive `policy.changed` and re-read).
 An offering with live holds or appointments must keep its service, location, mode, and pool or window (`schedulingctl.activation.policy-in-use` otherwise).
 Earlier packages can be reapplied as a new activation.
+
+A live hold can still be confirmed if you did not change any offering it uses and the held time is still open.
+A new `label` or `because` on the offering counts as a change.
+If the offering changed, the caller receives `policy.changed`. The hold keeps its place until the caller releases it or it expires. The caller can release it and hold again.
+
+Restart every Scheduling process after `apply`.
+A process that still serves the earlier policy confirms no hold. It answers `503 service.unavailable`, and the same request with the same `Idempotency-Key` works after the restart.
+
+{/* Evidence: crates/registry-scheduling/src/store.rs, check_held_offerings, CommitError::PolicyStale;
+    crates/registry-scheduling/tests/postgres_commitments/hold_publication.rs,
+    a_hold_confirms_after_another_offering_changes,
+    a_hold_whose_offering_changed_is_refused_and_stays_live,
+    a_confirm_that_waited_for_a_publication_books_nothing_and_its_key_still_works. */}
 
 ## Retention
 

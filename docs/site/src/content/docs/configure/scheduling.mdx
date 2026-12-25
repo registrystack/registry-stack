@@ -136,8 +136,12 @@ reminders:
 duplicateActiveKey: subject
 ```
 
+A change to `holdPolicy` applies to new holds only.
+A change to an offering means its live holds can no longer be confirmed.
+See [Change the policy](../../operate/scheduling/#change-the-policy).
+
 {/* Evidence: crates/registry-scheduling-core/src/policy.rs, HoldPolicy, OfferingPolicy,
-    ReminderOffsetPolicy. */}
+    ReminderOffsetPolicy; crates/registry-scheduling/src/store.rs, check_held_offerings. */}
 
 ## Tell another system when an appointment is confirmed
 
