@@ -390,20 +390,31 @@ fn below(schema: &Value) -> impl Iterator<Item = (String, &Value)> {
 }
 
 /// The place of a `$ref` whose check can lead back to it. Everything inside a
-/// value counts as a part of it, so no word of JSON Schema is overlooked. The
+/// value counts as a part of it, so no word of JSON Schema is overlooked. Only
+/// the values of `const` and the like are data, unless a `$ref` leads there. The
 /// check of such a schema has no limit in time.
 pub(crate) fn comes_back(root: &Value) -> Option<String> {
+    const DATA: [&str; 4] = ["const", "enum", "default", "examples"];
+    /// The members of these are schemas under free names, `const` among them.
+    const NAMED: [&str; 6] = [
+        "properties",
+        "patternProperties",
+        "$defs",
+        "definitions",
+        "dependentSchemas",
+        "dependencies",
+    ];
     struct Walk<'a> {
         root: &'a Value,
         open: Vec<&'a Value>,
-        done: Vec<*const Value>,
+        done: Vec<(*const Value, bool)>,
     }
     impl<'a> Walk<'a> {
-        fn enter(&mut self, value: &'a Value, place: &str) -> Option<String> {
+        fn enter(&mut self, value: &'a Value, place: &str, named: bool) -> Option<String> {
             if self.open.iter().any(|known| std::ptr::eq(*known, value)) {
                 return Some(place.to_owned());
             }
-            if simple(value) || self.done.iter().any(|known| std::ptr::eq(*known, value)) {
+            if simple(value) || self.done.contains(&(std::ptr::from_ref(value), named)) {
                 return None;
             }
             // A reference that is not a plain path in this schema can lead
@@ -417,19 +428,23 @@ pub(crate) fn comes_back(root: &Value) -> Option<String> {
             }
             self.open.push(value);
             let found = match value {
-                Value::Object(members) => members.iter().find_map(|(name, member)| {
-                    let name = name.replace('~', "~0").replace('/', "~1");
-                    self.enter(member, &format!("{place}/{name}"))
-                }),
+                Value::Object(members) => members
+                    .iter()
+                    .filter(|(name, _)| named || !DATA.contains(&name.as_str()))
+                    .find_map(|(name, member)| {
+                        let named = !named && NAMED.contains(&name.as_str());
+                        let name = name.replace('~', "~0").replace('/', "~1");
+                        self.enter(member, &format!("{place}/{name}"), named)
+                    }),
                 Value::Array(items) => items
                     .iter()
                     .enumerate()
-                    .find_map(|(index, item)| self.enter(item, &format!("{place}/{index}"))),
+                    .find_map(|(index, item)| self.enter(item, &format!("{place}/{index}"), false)),
                 _ => None,
             }
-            .or_else(|| self.enter(target(self.root, value)?, place));
+            .or_else(|| self.enter(target(self.root, value)?, place, false));
             self.open.pop();
-            self.done.push(value);
+            self.done.push((std::ptr::from_ref(value), named));
             found
         }
     }
@@ -438,47 +453,60 @@ pub(crate) fn comes_back(root: &Value) -> Option<String> {
         open: Vec::new(),
         done: Vec::new(),
     }
-    .enter(root, "")
+    .enter(root, "", false)
 }
 
-/// The word of a schema whose check can get slow with a reply that is made for
-/// it. `uniqueItems` can compare each entry with each other one, some patterns
-/// try one way after the other, and `format: regex` compiles what the service
-/// sends. `unevaluatedProperties` can check the whole object again for each of its
-/// fields. Everything inside a value counts as a part of the schema.
-pub(crate) fn slow_word(schema: &Value) -> Option<&'static str> {
+/// The word of a schema whose check can get slow with some values, and its
+/// place. `uniqueItems` can compare each entry with each other one, some
+/// patterns try one way after the other, and `format: regex` compiles what
+/// comes in. `unevaluatedProperties` can check the whole object again for each
+/// of its fields. Everything inside a value counts as a part of the schema.
+/// `bounded` says that `check_value` comes first: with its 256 entries for a
+/// list `uniqueItems` ends soon.
+pub(crate) fn slow_word(schema: &Value, bounded: bool) -> Option<(String, &'static str)> {
+    let within = |name: &str, member| {
+        slow_word(member, bounded).map(|(place, word)| (format!("/{name}{place}"), word))
+    };
     let words = match schema {
         Value::Object(words) => words,
-        Value::Array(items) => return items.iter().find_map(slow_word),
+        Value::Array(items) => {
+            return items
+                .iter()
+                .enumerate()
+                .find_map(|(index, item)| within(&index.to_string(), item))
+        }
         _ => return None,
     };
     let text = |word: &str| words.get(word).and_then(Value::as_str);
-    if words.get("uniqueItems") == Some(&Value::Bool(true)) {
-        return Some("uniqueItems");
+    let here = |word| Some((String::new(), word));
+    if !bounded && words.get("uniqueItems") == Some(&Value::Bool(true)) {
+        return here("uniqueItems");
     }
     // The library ignores the value `true`.
     if words
         .get("unevaluatedProperties")
         .is_some_and(|value| *value != Value::Bool(true))
     {
-        return Some("unevaluatedProperties");
+        return here("unevaluatedProperties");
     }
     if text("format") == Some("regex") {
-        return Some("format: regex");
+        return here("format: regex");
     }
     if text("pattern").is_some_and(tries_again) {
-        return Some("the look-around, back reference, possessive repeat, \\b or (?x) in pattern");
+        return here("the look-around, back reference, possessive repeat, \\b or (?x) in pattern");
     }
     if words
         .get("patternProperties")
         .and_then(Value::as_object)
         .is_some_and(|patterns| patterns.keys().any(|pattern| tries_again(pattern)))
     {
-        return Some(
+        return here(
             "the look-around, back reference, possessive repeat, \\b or (?x) in patternProperties",
         );
     }
-    words.values().find_map(slow_word)
+    words
+        .iter()
+        .find_map(|(name, member)| within(&name.replace('~', "~0").replace('/', "~1"), member))
 }
 
 /// Whether the regular expression library of the schema check leaves its engine
@@ -613,6 +641,17 @@ mod tests {
             json!({"$ref": "#node", "$defs": {"node": {"$anchor": "node"}}}),
         ] {
             assert!(comes_back(&schema).is_some(), "{schema}");
+        }
+        for word in ["const", "enum", "default", "examples"] {
+            // The word holds data, which nobody follows.
+            assert_eq!(comes_back(&json!({word: [{"$ref": "#"}]})), None, "{word}");
+            // A path into the data makes a schema of it.
+            let path = format!("#/{word}/0");
+            let entered = json!({word: [{"$ref": path}], "not": {"$ref": path}});
+            assert!(comes_back(&entered).is_some(), "{entered}");
+            // A field with this name holds a schema.
+            let field = json!({"properties": {word: {"$ref": "#"}}});
+            assert!(comes_back(&field).is_some(), "{field}");
         }
     }
 
