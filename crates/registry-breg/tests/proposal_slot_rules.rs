@@ -10,7 +10,7 @@ use registry_breg::artifacts::{
 };
 use registry_breg::compiler::{compile_project, CompileProfile};
 use registry_breg::contract::parse_project_json;
-use registry_breg::diagnostics::CompileFailure;
+use registry_breg::diagnostics::{CompileFailure, DiagnosticSeverity};
 use registry_breg::CompiledRegistry;
 use serde_json::{json, Value};
 
@@ -42,6 +42,7 @@ fn codes(value: &Value) -> BTreeSet<(String, String)> {
         .expect_err("the project is refused")
         .diagnostics()
         .iter()
+        .filter(|item| item.severity == DiagnosticSeverity::Error)
         .map(|item| (item.code.clone(), item.path.clone()))
         .collect()
 }

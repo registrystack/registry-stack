@@ -7323,7 +7323,7 @@
       "description": "Base Registry Engine portable Action contract export schema, reproduced from the canonical compiled project.",
       "source": {
         "path": "crates/registry-breg/src/artifacts.rs",
-        "sha256": "ff7e01ce7ccc9587aa7db9e04d27e73337b2dbc9ab84907757f5ed865cfd28b6"
+        "sha256": "61db7b9d0a48a4be392422847e8c11b924a10681d1ba28c330bfcc04503360d8"
       },
       "artifact": {
         "path": "products/breg/generated/facility/generated/action-contracts.schema.json",
@@ -7341,11 +7341,11 @@
       "description": "Base Registry Engine bregctl explain output JSON Schemas, written by hand and held to bregctl's output by its contract test.",
       "source": {
         "path": "products/breg/contracts/explain/ActionsExplanation.schema.json",
-        "sha256": "89c93d3830f317f2c76b6d0cf279764ede195a7840c1908d41e864441efebd5b"
+        "sha256": "7d03d4cc44a72eba9475f22f4a93eba8e94396a61d749d25538603c8b198a983"
       },
       "artifact": {
         "path": "products/breg/contracts/explain/ActionsExplanation.schema.json",
-        "sha256": "89c93d3830f317f2c76b6d0cf279764ede195a7840c1908d41e864441efebd5b",
+        "sha256": "7d03d4cc44a72eba9475f22f4a93eba8e94396a61d749d25538603c8b198a983",
         "mediaType": "application/schema+json"
       }
     },
@@ -7521,11 +7521,11 @@
       "description": "Base Registry Engine bregctl explain output JSON Schemas, written by hand and held to bregctl's output by its contract test.",
       "source": {
         "path": "products/breg/contracts/explain/ModelExplanation.schema.json",
-        "sha256": "45cc895aeb5c6fc3efe703ab0d90a6d63d42f651e6f610dd3243a57787c5dc97"
+        "sha256": "24b82de551ef8018b420e1725997dfb7282d7e66a0ce9d11ed95fbce35a3e4ad"
       },
       "artifact": {
         "path": "products/breg/contracts/explain/ModelExplanation.schema.json",
-        "sha256": "45cc895aeb5c6fc3efe703ab0d90a6d63d42f651e6f610dd3243a57787c5dc97",
+        "sha256": "24b82de551ef8018b420e1725997dfb7282d7e66a0ce9d11ed95fbce35a3e4ad",
         "mediaType": "application/schema+json"
       }
     },
@@ -7561,7 +7561,7 @@
       },
       "artifact": {
         "path": "products/breg/generated/authoring/registry-module.schema.json",
-        "sha256": "75c4f36ba78b7703ff943f657ed6595c127ee578bc3aa1324f4330d0bf5d23a9",
+        "sha256": "c5d3e1d226c251bd28d70a65962f317b529eb0ff34a5fd849d4d48128398f3d3",
         "mediaType": "application/schema+json"
       }
     },
@@ -7579,7 +7579,7 @@
       },
       "artifact": {
         "path": "products/breg/generated/authoring/registry-project.schema.json",
-        "sha256": "fa8dab09b919310f8cf9c00ca095930a2c2372e83608b4e2fac3db8a7ee51237",
+        "sha256": "56e34be164d05d97d09a2074ab9ba1e5e21fbf7f05283065980930b55088c5ab",
         "mediaType": "application/schema+json"
       }
     },
@@ -7593,11 +7593,11 @@
       "description": "Base Registry Engine bregctl explain output JSON Schemas, written by hand and held to bregctl's output by its contract test.",
       "source": {
         "path": "products/breg/contracts/explain/ProposalsExplanation.schema.json",
-        "sha256": "3b2cd155169ddf2fac5a900737569272609cb97647cb0486c3e124c79b6544fe"
+        "sha256": "093e4dce02f993cf711201b2492344430f5b8dff7cb5abf4a9950d9231667cae"
       },
       "artifact": {
         "path": "products/breg/contracts/explain/ProposalsExplanation.schema.json",
-        "sha256": "3b2cd155169ddf2fac5a900737569272609cb97647cb0486c3e124c79b6544fe",
+        "sha256": "093e4dce02f993cf711201b2492344430f5b8dff7cb5abf4a9950d9231667cae",
         "mediaType": "application/schema+json"
       }
     },

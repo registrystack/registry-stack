@@ -2189,6 +2189,19 @@ fn explain_lists_the_record_rules_a_form_cannot_follow() {
         let explanation = explain(subject, &project);
         assert_matches_contract("record rules", kind, &explanation);
         assert_eq!(reasons(&explanation, "correct-licence"), correction);
+        let schema = load_schema(kind);
+        let index = item_index(&explanation["actions"], "correct-licence");
+        for (member, invalid) in [
+            ("id", json!("permit-number")),
+            ("reads", json!(["nationality-status", "nationality-status"])),
+        ] {
+            let mut document = explanation.clone();
+            document["actions"][index]["uncarriedRules"][0][member] = invalid;
+            assert!(
+                !schema.is_valid(&document),
+                "{kind} accepts invalid {member}"
+            );
+        }
         assert!(reasons(&explanation, "apply-licence").is_empty());
         if subject != "proposals" {
             assert_eq!(

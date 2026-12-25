@@ -11,10 +11,21 @@ use registry_breg::CompiledRegistry;
 /// The table this release adds to the engine's own schema.
 pub const CONTINUATIONS: &str = "registry_internal.registry_action_continuations";
 
+/// Reproduce the same v0.62.0 schema for rehearsal and activation.
+pub async fn restore_v062_schema(migration: &impl tokio_postgres::GenericClient) {
+    migration
+        .batch_execute(&format!(
+            "DROP TABLE {CONTINUATIONS};
+             ALTER TABLE registry_internal.registry_proposal_attachments DROP COLUMN document_type"
+        ))
+        .await
+        .expect("v0.62.0 lacks the continuations table and the document type column");
+}
+
 /// Leaves the empty database of `migration` as v0.62.0 left it with the package
-/// of `registry` active, which served `registry_revision`: the schema of this
-/// release without the table it adds. The caller compares the fingerprint with
-/// the sealed one, which proves that nothing else differs.
+/// of `registry` active, which served `registry_revision`.
+/// The caller compares the fingerprint with the sealed one, which proves
+/// that nothing else differs.
 pub async fn activate_as_v062(
     migration: &tokio_postgres::Client,
     runtime_role: &SqlIdentifier,
@@ -26,10 +37,7 @@ pub async fn activate_as_v062(
     install_compiled_schema(migration, registry, runtime_role)
         .await
         .unwrap();
-    migration
-        .batch_execute(&format!("DROP TABLE {CONTINUATIONS}"))
-        .await
-        .unwrap();
+    restore_v062_schema(migration).await;
     let identity = initialize_compiled_registry_state_for_test(
         migration,
         runtime_role,
