@@ -6,6 +6,9 @@
 mod every_command;
 #[path = "support/facility_register.rs"]
 mod facility_register;
+#[path = "support/sent_record.rs"]
+#[allow(dead_code)]
+mod sent_record;
 mod support;
 #[path = "support/worker_cli.rs"]
 #[allow(dead_code)]
@@ -23,6 +26,7 @@ use axum::{
     http::{Method, Request, Response},
     Router,
 };
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use every_command::{opened, project_that_sends, ID};
 use registry_coordinator::{
     adapters::{ConnectionConfig, HttpAdapters},
@@ -37,6 +41,8 @@ use support::TRACE;
 use uuid::Uuid;
 
 const TOKEN: &str = "/token";
+/// Who signs in for a command. No row shows it.
+const CALLER: &str = "synthetic-caller";
 /// The end of the task grant in `project_that_sends`.
 const GRANT_ENDS: i64 = 1_900_000_000;
 
@@ -86,7 +92,9 @@ async fn answer(State(products): State<Products>, request: Request<Body>) -> Res
     let (method, path) = (request.method().clone(), request.uri().path().to_owned());
     to_bytes(request.into_body(), 65_536).await.unwrap();
     let (seen, status, body) = if path == TOKEN {
-        let token = json!({"access_token": "fixture-token", "token_type": "Bearer",
+        let claims = json!({"iss": "https://issuer.example", "sub": CALLER}).to_string();
+        let access = format!("e30.{}.c2ln", URL_SAFE_NO_PAD.encode(claims));
+        let token = json!({"access_token": access, "token_type": "Bearer",
             "expires_in": 3600,
             "issued_token_type": "urn:ietf:params:oauth:token-type:access_token"});
         (Seen::SignIn { marked }, 200, token)
@@ -361,6 +369,21 @@ async fn every_command_is_signed_in_then_marked_and_then_sent() {
             "{name}: {seen:?}"
         );
         assert!(status.uncertain, "{name}: {failure:?}");
+
+        // The mark saved who signed in, whenever somebody did before it.
+        let (client, connection) = tokio_postgres::connect(&database, tokio_postgres::NoTls)
+            .await
+            .unwrap();
+        tokio::spawn(async move { connection.await.unwrap() });
+        let record = sent_record::sent_record(&client, &products.namespace, run, &status.step)
+            .await
+            .expect("a record of the send");
+        assert_eq!(
+            record.get("caller").is_some(),
+            !AFTER_THE_MARK.contains(&name),
+            "{name}"
+        );
+        assert!(!record.to_string().contains(CALLER), "{name}");
     }
     assert_eq!(sent, 21, "the catalogue has {sent} such operations");
 }

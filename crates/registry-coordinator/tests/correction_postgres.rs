@@ -930,6 +930,27 @@ async fn two_corrections_and_one_notice(mut h: Journey) {
     h.products.verify().await;
 }
 
+/// A correction runs its steps again as new sends. The record of the round
+/// before goes with its command. This one cannot be read, so it would hold the
+/// second request if it stayed.
+#[tokio::test]
+async fn a_correction_forgets_the_send_of_the_round_before() {
+    let h = Journey::installed(false, false, support::RECORD, EXAMPLE, None).await;
+    h.read(0).await;
+    h.advance("request-review").await;
+    let (first, key, _) = h.submit(0, false).await;
+    h.sql("UPDATE {schema}.jobs SET sent='{}' WHERE step='request-review' AND sent IS NOT NULL")
+        .await;
+    h.reply(&first, &first).await;
+    h.advance("decide").await;
+    h.advance("read-application").await;
+    h.sql("UPDATE {schema}.completion_waits SET not_before=clock_timestamp(); UPDATE {schema}.jobs SET next_attempt_at=clock_timestamp() WHERE state='pending'").await;
+    h.read(1).await;
+    h.advance("request-review").await;
+    let (_, next_key, _) = h.submit(1, false).await;
+    assert_ne!(key, next_key);
+}
+
 /// A retained definition without a correction window gives the applicant until
 /// the case ends, also when that is more than a year away.
 #[tokio::test]

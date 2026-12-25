@@ -519,7 +519,7 @@ impl ExternalHttpConnection {
             .join(path.as_str())
             .map_err(|_| refused("external-invalid-command"))?;
         let timeout = Duration::from_millis(self.config.attempt_timeout_milliseconds.get());
-        let request = tokio::time::timeout(
+        let (request, caller) = tokio::time::timeout(
             PREPARATION_TIMEOUT,
             self.request(url, reqwest::Method::POST, PREPARATION_TIMEOUT, timeout),
         )
@@ -544,7 +544,8 @@ impl ExternalHttpConnection {
             tokio::time::timeout_at(deadline, self.send_command(request, final_attempt))
                 .await
                 .unwrap_or_else(|_| uncertain("attempt-timeout"))
-        }))
+        })
+        .signed_in_as(caller))
     }
 
     async fn send_command(
@@ -611,7 +612,7 @@ impl ExternalHttpConnection {
             .request(url, reqwest::Method::GET, timeout, timeout)
             .await
         {
-            Ok(request) => request,
+            Ok((request, _)) => request,
             Err(outcome) => return outcome,
         };
         let response = match request.send().await {
@@ -674,7 +675,7 @@ impl ExternalHttpConnection {
                 .request(url, reqwest::Method::GET, timeout, timeout)
                 .await
             {
-                Ok(request) => request.header(reqwest::header::ACCEPT_ENCODING, "identity"),
+                Ok((request, _)) => request.header(reqwest::header::ACCEPT_ENCODING, "identity"),
                 Err(outcome) => return outcome,
             };
             let Some(request) = run_context(request, attempt, deadline) else {
@@ -706,14 +707,15 @@ impl ExternalHttpConnection {
             .unwrap_or_else(|_| unavailable())
     }
 
-    /// A request to the validated destination with its attempt credential.
+    /// A request to the validated destination with its attempt credential, and
+    /// the digest of the caller that the credential names.
     async fn request(
         &self,
         url: Url,
         method: reqwest::Method,
         lookup: Duration,
         timeout: Duration,
-    ) -> std::result::Result<reqwest::RequestBuilder, CallOutcome> {
+    ) -> std::result::Result<(reqwest::RequestBuilder, Option<[u8; 32]>), CallOutcome> {
         // The destination was reviewed by the operator. Institutional HTTPS
         // peers may be private, but metadata and non-loopback cleartext remain
         // denied. Each request connects to only the addresses validated here.
@@ -743,6 +745,7 @@ impl ExternalHttpConnection {
                 Ok(request) => request.header(reqwest::header::ACCEPT, "application/json"),
                 Err(_) => return Err(refused("external-destination-refused")),
             };
+        let mut caller = None;
         if let Some(tokens) = &self.tokens {
             let token = match tokens.bearer_token().await {
                 Ok(token) => token,
@@ -752,8 +755,9 @@ impl ExternalHttpConnection {
                 reqwest::header::AUTHORIZATION,
                 token.authorization_header_value(),
             );
+            caller = token.caller_digest();
         }
-        Ok(request)
+        Ok((request, caller))
     }
 
     /// The typed `{status, body}` reply, when the body is strict JSON (or

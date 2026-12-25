@@ -320,6 +320,8 @@ There is no upgrade in place. A case that is still open stays in the old databas
 
 Your services now get several calls at the same time, up to 4 for a product and up to 2 for an outside service. Before, they got one. If a provider can take only one, set [`maximumConcurrentCalls`](../../../reference/coordinator-configuration/#calls-at-the-same-time) to `1` first.
 
+A command that may have arrived now goes out again only as the caller of its first send. Before you change the identity that a connection signs in with, settle the steps in doubt. Otherwise these cases wait for a person with [`caller-changed`](../../coordinator/#send-a-held-command-again).
+
 Keep the old database, state keys, packages, runtime file and binaries. You need them to look up an old case and to go back.
 Never run one version on the database of the other. Cases that started on v0.63.0 stay in its database, so finish them before you go back.
 

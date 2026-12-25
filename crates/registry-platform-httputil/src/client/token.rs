@@ -9,6 +9,7 @@ use std::fmt;
 use async_trait::async_trait;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use http::HeaderValue;
+use registry_platform_crypto::domain_separated_sha256;
 use thiserror::Error;
 use zeroize::Zeroizing;
 
@@ -17,6 +18,8 @@ use super::TransportKind;
 /// Longest accepted credential. Access tokens are bounded well below this; the
 /// limit keeps a hostile provider from handing over an unbounded header.
 pub(crate) const MAXIMUM_TOKEN_BYTES: usize = 8 * 1024;
+
+const CALLER_DIGEST_DOMAIN: &[u8] = b"registry-platform-httputil/caller/v1\0";
 
 /// Read a compact JWT payload for refusal checks on a token from a configured
 /// issuer. Verify the token before relying on its claims to grant access.
@@ -69,6 +72,24 @@ impl BearerToken {
             .expect("BearerToken construction guarantees a valid header value");
         value.set_sensitive(true);
         value
+    }
+
+    /// A digest of the issuer and the subject that this credential names, or
+    /// nothing when it is not a JWT with both.
+    ///
+    /// The token is not verified. The digest only tells whether two credentials
+    /// from a configured issuer name the same caller. It grants nothing.
+    #[must_use]
+    pub fn caller_digest(&self) -> Option<[u8; 32]> {
+        let claims = unverified_jwt_claims(&self.0)?;
+        let mut named = Vec::new();
+        for claim in ["iss", "sub"] {
+            let value = claims.get(claim)?.as_str()?;
+            // The length keeps two pairs apart whose texts join to the same.
+            named.extend_from_slice(&(value.len() as u64).to_be_bytes());
+            named.extend_from_slice(value.as_bytes());
+        }
+        Some(domain_separated_sha256(CALLER_DIGEST_DOMAIN, &named))
     }
 
     /// The credential text for provider internals and same-crate tests only.
@@ -269,6 +290,40 @@ mod tests {
         let authorization = token.authorization_header_value();
         assert_eq!(authorization.to_str().unwrap(), "Bearer header-safe-token");
         assert!(authorization.is_sensitive());
+    }
+
+    #[test]
+    fn a_caller_digest_changes_only_with_the_issuer_and_the_subject() {
+        let digest = |claims: serde_json::Value| {
+            let payload = URL_SAFE_NO_PAD.encode(claims.to_string());
+            BearerToken::new(format!("e30.{payload}.c2ln"))
+                .expect("a header-safe token")
+                .caller_digest()
+        };
+        let first = digest(serde_json::json!({"iss": "ab", "sub": "c", "exp": 1}));
+        assert!(first.is_some());
+        assert_eq!(
+            first,
+            digest(serde_json::json!({"sub": "c", "exp": 2, "jti": "x", "iss": "ab"}))
+        );
+        for other in [
+            serde_json::json!({"iss": "ab", "sub": "d"}),
+            serde_json::json!({"iss": "b", "sub": "c"}),
+            serde_json::json!({"iss": "a", "sub": "bc"}),
+        ] {
+            let other = digest(other);
+            assert!(other.is_some());
+            assert_ne!(first, other);
+        }
+        for unnamed in [
+            serde_json::json!({"iss": "ab"}),
+            serde_json::json!({"sub": "c"}),
+            serde_json::json!({"iss": "ab", "sub": 7}),
+        ] {
+            assert_eq!(digest(unnamed), None);
+        }
+        let opaque = BearerToken::new("header-safe-token").expect("a header-safe token");
+        assert_eq!(opaque.caller_digest(), None);
     }
 
     #[test]

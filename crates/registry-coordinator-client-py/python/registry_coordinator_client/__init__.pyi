@@ -44,7 +44,13 @@ class _OperatorReasonOptional(TypedDict, total=False):
 class OperatorReason(_OperatorReasonOptional):
     reasonCode: CoordinatorReasonCode
 
-class ExpectedRetry(TypedDict):
+# code is the failure code of the inspected run. Coordinator requires it for
+# caller-changed, repeat-too-late and send-record-missing: it says that somebody
+# looked at the receiver, and the command goes out again.
+class _ExpectedRetryOptional(TypedDict, total=False):
+    code: str
+
+class ExpectedRetry(_ExpectedRetryOptional):
     step: str
     generation: int
 
@@ -458,7 +464,7 @@ class CoordinatorClient:
     # checked before sending (`operatorReference` is required with "other").
     def retry_same(self, token: str, run_id: RunId, reason: OperatorReason) -> Complete[RetryScheduled]: ...
     # Retry only while the run is still at the exact step and positive
-    # generation observed by the caller. The expectation is checked before
+    # generation observed by the caller, with the code if one is named. The expectation is checked before
     # sending, and the request is sent exactly once.
     def retry_same_if(self, token: str, run_id: RunId, reason: OperatorReason, expected: ExpectedRetry) -> Complete[RetryScheduled]: ...
     # Stop further progression; never undoes a product effect. Takes no key,

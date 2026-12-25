@@ -117,6 +117,7 @@ const retried: Promise<CoordinatorOutcome<RetryScheduled>> = client.retrySame(
   { reasonCode: 'receiver-recovered' },
 )
 const expectedRetry: ExpectedRetry = { step: 'read-record', generation: 1 }
+const namedRetry: ExpectedRetry = { ...expectedRetry, code: 'caller-changed' }
 const conditionalRetry: Promise<CoordinatorOutcome<RetryScheduled>> = client.retrySameIf(
   'header.payload.signature',
   '0f8c2a51-6d3e-4b7a-9c10-2e5f7a8b9c0d',
@@ -135,7 +136,7 @@ const conditionalCancel: Promise<CoordinatorOutcome<RunStatus>> = client.cancelI
   { reasonCode: 'request-withdrawn' },
   expectedCancel,
 )
-void [started, status, inspected, reconciled, listed, attention, followed, retried, conditionalRetry, cancelled, conditionalCancel]
+void [started, status, inspected, reconciled, listed, attention, followed, retried, namedRetry, conditionalRetry, cancelled, conditionalCancel]
 
 declare const run: RunStatus
 declare const step: StepStatus

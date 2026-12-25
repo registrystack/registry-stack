@@ -287,11 +287,22 @@ impl Scheduling {
     }
 
     pub fn agent_token(&self) -> BearerToken {
-        token(&self.signing_key, true)
+        BearerToken::new(self.agent_token_text(Utc::now().timestamp() + 600)).unwrap()
+    }
+
+    /// The text of an agent token whose task grant ends at this time, for a
+    /// test that plays the token endpoint.
+    pub fn agent_token_text(&self, grant_expires_at: i64) -> String {
+        token(&self.signing_key, Some(grant_expires_at))
     }
 
     pub fn reader_token(&self) -> BearerToken {
-        token(&self.signing_key, false)
+        BearerToken::new(self.reader_token_text()).unwrap()
+    }
+
+    /// The text of a token for the same caller without a task grant.
+    pub fn reader_token_text(&self) -> String {
+        token(&self.signing_key, None)
     }
 
     pub fn auth<'a>(&self, token: &'a BearerToken) -> SchedulingAuth<'a> {
@@ -320,7 +331,7 @@ impl Drop for Scheduling {
     }
 }
 
-fn token(key: &PrivateJwk, with_grant: bool) -> BearerToken {
+fn token(key: &PrivateJwk, grant_expires_at: Option<i64>) -> String {
     let now = Utc::now().timestamp();
     let mut claims = json!({
         "iss":"https://scheduling-issuer.example.invalid",
@@ -328,11 +339,11 @@ fn token(key: &PrivateJwk, with_grant: bool) -> BearerToken {
         "sub":"coordinator-lifecycle-agent",
         "azp":CLIENT,
         "scope":"scheduling:read",
-        "registry_actor_kind":if with_grant { "agent" } else { "service" },
+        "registry_actor_kind":if grant_expires_at.is_some() { "agent" } else { "service" },
         "iat":now,
         "exp":now + 300
     });
-    if with_grant {
+    if let Some(grant_expires_at) = grant_expires_at {
         claims.as_object_mut().unwrap().extend(
             json!({
                 "registry_purpose":"synthetic-lifecycle-notice",
@@ -340,7 +351,7 @@ fn token(key: &PrivateJwk, with_grant: bool) -> BearerToken {
                 "registry_grant_source_issuer":"https://task-authority.example.invalid",
                 "registry_grant_client":CLIENT,
                 "registry_grant_resource":AUDIENCE,
-                "registry_grant_exp":now + 600,
+                "registry_grant_exp":grant_expires_at,
                 "registry_grant_bounds":{"type":"scheduling","permissions":[{
                     "service":"registry-update","location":"north-counter",
                     "actions":["appointment.create","appointment.reschedule","appointment.cancel"]
@@ -358,7 +369,7 @@ fn token(key: &PrivateJwk, with_grant: bool) -> BearerToken {
     let claims = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&claims).unwrap());
     let signing_input = format!("{header}.{claims}");
     let signature = URL_SAFE_NO_PAD.encode(sign(signing_input.as_bytes(), key).unwrap());
-    BearerToken::new(format!("{signing_input}.{signature}")).unwrap()
+    format!("{signing_input}.{signature}")
 }
 
 fn policy(reminder_offset_minutes: Option<u32>) -> String {

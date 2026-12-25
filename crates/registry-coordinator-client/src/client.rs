@@ -716,8 +716,8 @@ impl CoordinatorClient {
             .await
     }
 
-    /// Schedule the run's saved command again only if its current step and
-    /// generation still match the caller's latest inspection. This route is
+    /// Schedule the run's saved command again only if its current step,
+    /// generation and named code still match the caller's latest inspection. This route is
     /// sent exactly once, as [`Self::retry_same`] is.
     pub async fn retry_same_if(
         &self,
@@ -726,7 +726,11 @@ impl CoordinatorClient {
         reason: &CoordinatorReason,
         expected: &ExpectedRetry,
     ) -> Result<CoordinatorComplete<RetryScheduled>, Error> {
-        if !valid_identifier(&expected.step) || expected.generation <= 0 {
+        let named = expected.code.as_deref();
+        if !valid_identifier(&expected.step)
+            || expected.generation <= 0
+            || !named.is_none_or(valid_identifier)
+        {
             return Err(Error::invalid_request("the retry expectation is invalid"));
         }
         reason.check().map_err(|_| {

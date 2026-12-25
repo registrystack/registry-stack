@@ -1681,6 +1681,7 @@ async fn conditional_retry_sends_the_expected_step_and_generation_once() {
     let expected = ExpectedRetry {
         step: "notify".into(),
         generation: 7,
+        code: Some("caller-changed".into()),
     };
 
     let scheduled = client
@@ -1703,7 +1704,7 @@ async fn conditional_retry_sends_the_expected_step_and_generation_once() {
         json!({
             "reasonCode":"receiver-recovered",
             "operatorReference":"CHG-4821",
-            "expected":{"step":"notify","generation":7}
+            "expected":{"step":"notify","generation":7,"code":"caller-changed"}
         })
     );
     assert!(seen[0].2.is_none());
@@ -1761,22 +1762,32 @@ async fn invalid_conditional_retry_expectations_are_refused_before_io() {
         ExpectedRetry {
             step: String::new(),
             generation: 1,
+            code: None,
         },
         ExpectedRetry {
             step: "has space".into(),
             generation: 1,
+            code: None,
         },
         ExpectedRetry {
             step: "s".repeat(65),
             generation: 1,
+            code: None,
         },
         ExpectedRetry {
             step: "notify".into(),
             generation: 0,
+            code: None,
         },
         ExpectedRetry {
             step: "notify".into(),
             generation: -1,
+            code: None,
+        },
+        ExpectedRetry {
+            step: "notify".into(),
+            generation: 1,
+            code: Some("has space".into()),
         },
     ] {
         assert!(matches!(
@@ -3703,14 +3714,19 @@ fn cancel_confirmation_decodes_only_named_fields() {
 
 #[test]
 fn retry_confirmation_decodes_only_named_fields() {
-    let object = json!({"step":"notify","generation":2});
-    let expected: ExpectedRetry = serde_json::from_value(object.clone()).unwrap();
-    assert_eq!(serde_json::to_value(expected).unwrap(), object);
+    for object in [
+        json!({"step":"notify","generation":2}),
+        json!({"step":"notify","generation":2,"code":"caller-changed"}),
+    ] {
+        let expected: ExpectedRetry = serde_json::from_value(object.clone()).unwrap();
+        assert_eq!(serde_json::to_value(expected).unwrap(), object);
+    }
     for invalid in [
         json!(["notify", 2]),
         Value::Null,
         json!({"step":"notify"}),
         json!({"generation":2}),
+        json!({"step":"notify","generation":2,"code":null}),
         json!({"step":"notify","generation":2,"extra":true}),
     ] {
         assert!(serde_json::from_value::<ExpectedRetry>(invalid).is_err());

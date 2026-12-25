@@ -2355,6 +2355,76 @@ async fn cancel_can_confirm_what_was_inspected() {
     }
 }
 
+/// A retry sends the step, its generation and the code that the operator names,
+/// and only when they give them.
+#[tokio::test]
+async fn retry_same_can_name_what_was_inspected() {
+    let base = ["retry-same", "--run", RUN, "--reason-code", "incident"];
+    let inspected = ["--expected-step", "notify", "--expected-generation", "2"];
+    let named = [&inspected[..], &["--expected-code", "caller-changed"]].concat();
+    for (more, expected) in [
+        (vec![], None),
+        (
+            inspected.to_vec(),
+            Some(json!({"step":"notify","generation":2})),
+        ),
+        (
+            named,
+            Some(json!({"step":"notify","generation":2,"code":"caller-changed"})),
+        ),
+    ] {
+        let server = MockServer::start().await;
+        let root = tempfile::tempdir().unwrap();
+        let token = root.path().join("token");
+        fs::write(&token, TOKEN).unwrap();
+        Mock::given(method("GET"))
+            .and(path("/v1/doctor"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(format!("/v1/runs/{RUN}/retry-same")))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(json!({"runId":RUN,"status":"retry-scheduled"})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        let origin = server.uri();
+        let arguments: Vec<&str> = [&base[..], &more[..]].concat();
+        let arguments: Vec<String> = arguments.into_iter().map(str::to_owned).collect();
+        let output = tokio::task::spawn_blocking(move || {
+            Command::new(env!("CARGO_BIN_EXE_coordinatorctl"))
+                .env_remove("REGISTRY_STACK_POSTURE")
+                .args(["--format", "json"])
+                .args(arguments)
+                .args(["--url", &origin, "--token-file"])
+                .arg(token)
+                .output()
+                .unwrap()
+        })
+        .await
+        .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let requests = server.received_requests().await.unwrap();
+        let sent: Value = serde_json::from_slice(&requests.last().unwrap().body).unwrap();
+        assert_eq!(sent.get("expected"), expected.as_ref());
+    }
+    for half in [
+        &["--expected-code", "caller-changed"][..],
+        &["--expected-step", "notify"],
+        &["--expected-generation", "2"],
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_coordinatorctl"))
+            .args(base)
+            .args(half)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{half:?}");
+    }
+}
+
 /// Every typed command reads through the declared posture, so a development
 /// peer is refused under production and accepted under development, with the
 /// same refusal as `doctor`.

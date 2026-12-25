@@ -4211,6 +4211,7 @@ async fn expired_settled_payloads_are_erased_but_live_uncertain_and_restored_wor
             None => {}
             _ => unreachable!(),
         }
+        h.sql("UPDATE {schema}.jobs SET sent='{}'").await;
         let expected = i64::from(guard.is_none());
         assert_eq!(h.store.doctor().await.unwrap().terminal_payloads, expected);
         assert_eq!(
@@ -4229,6 +4230,8 @@ async fn expired_settled_payloads_are_erased_but_live_uncertain_and_restored_wor
         let row = client.query_one(&format!("SELECT snapshot IS NULL AND input IS NULL AND outputs IS NULL AND terminal_output IS NULL,payload_erased_at IS NOT NULL FROM {}.runs WHERE run_id=$1",h.namespace), &[&run]).await.unwrap();
         assert_eq!(row.get::<_, bool>(0), guard.is_none());
         assert_eq!(row.get::<_, bool>(1), guard.is_none());
+        let sent = restored_current_job(&h, run).await["sent"].clone();
+        assert_eq!(sent.is_null(), guard.is_none());
         if guard.is_none() {
             let inspection = h
                 .store
@@ -5308,6 +5311,10 @@ struct ReadyFirst {
     change: String,
     /// How long a call may take.
     time: std::time::Duration,
+    /// Who signs in for the command.
+    caller: Mutex<Option<[u8; 32]>>,
+    /// Why the next command cannot be made ready.
+    not_ready: Mutex<Option<CallOutcome>>,
     made_ready: std::sync::atomic::AtomicUsize,
     sent: std::sync::atomic::AtomicUsize,
     outcomes: Mutex<VecDeque<CallOutcome>>,
@@ -5319,6 +5326,8 @@ impl ReadyFirst {
             url: h.url.clone(),
             change: String::new(),
             time: std::time::Duration::from_secs(2),
+            caller: Mutex::new(None),
+            not_ready: Mutex::new(None),
             made_ready: 0.into(),
             sent: 0.into(),
             outcomes: Mutex::new(outcomes.into()),
@@ -5350,11 +5359,13 @@ impl AdapterSet for ReadyFirst {
             .unwrap();
         tokio::spawn(async move { connection.await.unwrap() });
         client.batch_execute(&self.change).await.unwrap();
-        Ok(ReadyCall::new(
-            request.operation,
-            self.time,
-            self.call(request),
-        ))
+        if let Some(outcome) = self.not_ready.lock().unwrap().take() {
+            return Err(outcome);
+        }
+        Ok(
+            ReadyCall::new(request.operation, self.time, self.call(request))
+                .signed_in_as(*self.caller.lock().unwrap()),
+        )
     }
 
     async fn call(&self, request: &CallRequest) -> CallOutcome {
@@ -5439,6 +5450,7 @@ async fn a_slow_mark_sends_nothing_and_leaves_no_doubt() {
     assert_eq!(job["state"], "pending");
     assert_eq!(job["uncertain"], false);
     assert_eq!(job["failure_code"], "attempt-timeout");
+    assert_eq!(job["sent"], Value::Null, "the day begins with a send");
     assert_eq!(adapters.sent(), 0);
     let not_sent = [
         "call-sent message",
@@ -8443,3 +8455,8 @@ mod story;
 
 #[path = "support/run_history.rs"]
 mod run_history;
+
+#[path = "support/first_send.rs"]
+mod first_send;
+#[path = "support/sent_record.rs"]
+mod sent_record;

@@ -203,6 +203,10 @@ name = "scheduling_event_native"
 required-features = ["postgres-test"]
 
 [[test]]
+name = "scheduling_grant_native"
+required-features = ["postgres-test"]
+
+[[test]]
 name = "service_function_postgres"
 required-features = ["postgres-test"]
 

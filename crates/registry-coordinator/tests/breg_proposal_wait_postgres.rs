@@ -5,6 +5,8 @@
 //! PostgreSQL proof. Missing database configuration fails.
 #![cfg(feature = "postgres-test")]
 
+#[path = "support/sent_record.rs"]
+mod sent_record;
 mod support;
 
 use async_trait::async_trait;
@@ -21,8 +23,8 @@ use registry_coordinator::{
     reason::{CoordinatorReason, CoordinatorReasonCode},
     runtime::RuntimeConfig,
     store::{
-        Actor, EffectState, ProposalTurn, RetryBlockReason, RunInspection, RunListFilter,
-        RunStatus, StepStatus, Store,
+        Actor, EffectState, ExpectedRetry, ProposalTurn, RetryBlockReason, RunInspection,
+        RunListFilter, RunStatus, StepStatus, Store,
     },
     worker::Worker,
 };
@@ -1111,6 +1113,74 @@ async fn retry_keeps_an_accepted_draft_but_uncertainty_takes_precedence() {
     }
     let held = run.inspect_after_restart().await;
     assert_unknown_submit(&held, "receipt-expired");
+}
+
+/// An accepted draft is an effect without a doubt. Another caller would start a
+/// second one, so the submit does not go again.
+#[tokio::test]
+async fn a_submit_with_an_accepted_draft_goes_again_only_as_its_first_caller() {
+    let run = submit_run(project(), None).await;
+    let refusal = problem(BRegProblemCode::ProfileNotAuthorized);
+    run.refuse_write(true, refusal).await;
+    run.h.drain(&run.worker).await;
+    assert_draft_effect(&run.inspect().await, true);
+
+    let client = run.h.client().await;
+    let namespace = &run.h.namespace;
+    let mut record = sent_record::sent_record(&client, namespace, run.id, "call")
+        .await
+        .expect("a record of the send");
+    assert!(record["caller"].is_string());
+    record["caller"] = json!("another caller");
+    sent_record::replace_sent_record(&client, namespace, run.id, "call", &record).await;
+    let sent = run.sent_to().await;
+    run.h
+        .store
+        .retry_same(run.id, &run.inspect().await.run.binding_digest)
+        .await
+        .unwrap();
+    run.h.drain(&run.worker).await;
+
+    let held = run.inspect().await;
+    assert_eq!(held.run.state, "attention");
+    assert_eq!(held.run.failure_code.as_deref(), Some("caller-changed"));
+    assert_draft_effect(&held, true);
+    assert_eq!(run.sent_to().await, sent);
+
+    // Somebody looked for the draft in the register and says so.
+    let expected = ExpectedRetry {
+        step: "call".into(),
+        generation: held.steps[0].generation,
+        code: Some("caller-changed".into()),
+    };
+    let binding = &held.run.binding_digest;
+    let looked = CoordinatorReason {
+        reason_code: CoordinatorReasonCode::ReceiverRecovered,
+        operator_reference: None,
+    };
+    run.h
+        .store
+        .retry_same_owned_if(run.id, binding, &operator(), &looked, Some(&expected))
+        .await
+        .unwrap();
+    // The worker is killed before the mark. The same retry goes on by itself,
+    // so the name still counts.
+    run.h
+        .sql(
+            "UPDATE {schema}.jobs SET state='leased',attempt=1,next_attempt_at=NULL,attempt_started_at=clock_timestamp()-interval '60 seconds',lease_expires_at=clock_timestamp()-interval '1 second',lease_token=gen_random_uuid() WHERE run_id=$1 AND step='call'",
+            run.id,
+        )
+        .await;
+    run.h.drain(&run.worker).await;
+    assert_eq!(run.sent_to().await, sent);
+    run.h
+        .sql(
+            "UPDATE {schema}.jobs SET next_attempt_at=clock_timestamp() WHERE run_id=$1 AND state='pending'",
+            run.id,
+        )
+        .await;
+    run.h.drain(&run.worker).await;
+    assert_eq!(run.sent_to().await, [&sent[..], &sent[..]].concat());
 }
 
 fn assert_unknown_submit(held: &RunInspection, code: &str) {

@@ -176,6 +176,25 @@ impl<'a> Entry<'a> {
             ..Self::default()
         }
     }
+
+    /// Somebody acted. Without an actor it is an operator.
+    pub fn of_action(
+        step: &'a str,
+        action: &'a str,
+        actor: Option<&Actor>,
+        reason: Option<&'a CoordinatorReason>,
+    ) -> Self {
+        let kind = if actor.is_none_or(|actor| actor.operator) {
+            kind::OPERATOR_ACTION
+        } else {
+            kind::REQUESTER_ACTION
+        };
+        Self {
+            result: Some(action),
+            reason,
+            ..Self::at(kind, step)
+        }
+    }
 }
 
 /// One page of what happened to a run, oldest first.
@@ -356,8 +375,7 @@ impl Store {
         self.note(tx, run, entry).await.map_err(unavailable)
     }
 
-    /// Somebody did something that changed the run. Without an actor it is an
-    /// operator. Who it was stands only in the audit journal, as a keyed value.
+    /// Somebody did something that changed the run. Who it was stands only in the audit journal, as a keyed value.
     pub(super) async fn note_action(
         &self,
         tx: &Transaction<'_>,
@@ -367,17 +385,8 @@ impl Store {
         actor: Option<&Actor>,
         reason: Option<&CoordinatorReason>,
     ) -> std::result::Result<(), DispatchError> {
-        let kind = if actor.is_none_or(|actor| actor.operator) {
-            kind::OPERATOR_ACTION
-        } else {
-            kind::REQUESTER_ACTION
-        };
-        let entry = Entry {
-            result: Some(action),
-            reason,
-            ..Entry::at(kind, step)
-        };
-        self.note(tx, run, entry).await
+        self.note(tx, run, Entry::of_action(step, action, actor, reason))
+            .await
     }
 
     /// The command goes out now. Written with the mark that its result is

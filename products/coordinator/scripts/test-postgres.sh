@@ -50,4 +50,4 @@ cargo test --locked -p registry-coordinator --features postgres-test --lib -- --
 cargo test --locked -p registry-coordinator --features postgres-test --test procedure_draft -- \
 	examples::runtime:: observations::runtime:: water::runtime::
 cargo test --locked -p registry-coordinator --features postgres-test \
-	--test scheduling_event_native -- --ignored --nocapture
+	--test scheduling_event_native --test scheduling_grant_native -- --ignored --nocapture

@@ -529,7 +529,7 @@
             ]
           },
           "cause": {
-            "description": "A failure code, or for example answer, time-limit or case-limit when a wait ended.",
+            "description": "A failure code, or for example answer, time-limit or case-limit when a wait ended. For the action retry-same it is the code that the operator named, if they named one that held a command.",
             "type": [
               "string",
               "null"
@@ -1372,6 +1372,11 @@
             "additionalProperties": false,
             "description": "Confirm the current step and its generation from inspection. A mismatch refuses the retry with 409 retry.refused.",
             "properties": {
+              "code": {
+                "description": "The failureCode of the run from inspection. Required when the run waits with caller-changed, repeat-too-late or send-record-missing, and optional otherwise. With one of these codes it says that somebody looked at the receiver and that the command may be sent again, although the receiver may take it for a new one.",
+                "pattern": "^[A-Za-z0-9_-]{1,64}$",
+                "type": "string"
+              },
               "generation": {
                 "format": "int64",
                 "minimum": 1,

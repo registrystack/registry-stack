@@ -11,7 +11,7 @@ locale: en
 standards_referenced: []
 ---
 
-This page states Registry Coordinator's trust boundaries, guarantees (`COORDINATOR-INV-01` to `COORDINATOR-INV-20`), numbered operator obligations (1 to 20), and accepted residual risks (`COORDINATOR-RES-01` to `COORDINATOR-RES-37`, with gaps where risks were closed). See [Author a Coordinator workflow](../../configure/coordinator/) and [Deploy Registry Coordinator](../../operate/coordinator/).
+This page states Registry Coordinator's trust boundaries, guarantees (`COORDINATOR-INV-01` to `COORDINATOR-INV-20`), numbered operator obligations (1 to 20), and accepted residual risks (`COORDINATOR-RES-01` to `COORDINATOR-RES-38`, with gaps where risks were closed). See [Author a Coordinator workflow](../../configure/coordinator/) and [Deploy Registry Coordinator](../../operate/coordinator/).
 
 ## Scope and trust boundaries
 
@@ -118,7 +118,7 @@ An existing deployment continues to use its admitted definitions.
 
 After a worker lease lapses, a step goes on by itself only while no command of this step is in doubt. That holds for reads, waits, timers, choices and endings, and for a mutation or an evaluation whose worker stopped before the command was marked as sent. Coordinator signs in and checks what the command needs first, then commits this mark, and then sends. So a marked command counts as sent, and a worker that stops while it signs in leaves nothing in doubt (`COORDINATOR-INV-03`). A marked mutation or evaluation holds as `unknown`, whatever its operation is. The one exception is `casework.cancel-review-request/v1` (`COORDINATOR-INV-11`).
 
-"No command in doubt" does not say that nothing went out. A read can have reached its product, and a wait can have sent a reminder or the message about a correction. A Proposal draft can have been accepted while its submission was told to try later. The next attempt then uses the same two keys, so nothing doubles. A reminder in doubt is never sent again: the wait goes on and the service log names the run (`reminder-unconfirmed`).
+"No command in doubt" does not say that nothing went out. A read can have reached its product, and a wait can have sent a reminder or the message about a correction. A Proposal draft can have been accepted while its submission was told to try later. The next attempt then uses the same two keys under the same caller, so nothing doubles. A reminder in doubt is never sent again: the wait goes on and the service log names the run (`reminder-unconfirmed`).
 
 The step keeps its budget of 10 attempts, and `lease-lapsed` is in the audit journal before it is due again. A lapse in the tenth attempt holds the run for a person, also after the run limit. A wait is not due again before its own next read is allowed, so that a pause cannot give the attempts back. When the wait ends before that time, one last read comes before the timeout route, so an answer that was already given counts. Only a poll of an outside service is due at the end of its wait and takes the route without another read. When the run limit passed meanwhile, a call or a wait ends `expired` and its office gets the work. A choice or an ending has no limit of its own and still goes on. The generation, the attempt and the lease token fence the old worker out.
 
@@ -136,9 +136,17 @@ Casework never erases an open request, so the conflict proves that this run has 
 In a rare case the earlier attempt did arrive, the office finished it, and Casework erased it after `accountabilityRetentionDays`. Then another case asked with other content. Coordinator can't tell this case apart and doesn't use an answer from then.
 An expired reply (`review-result-expired`) does not clear the uncertainty. Under the same service identity, Casework recognizes our own request by its idempotency key and does not answer it with this code. If the service identity changed between the two attempts, the refusal can be about our own request, and the office may still be working on it.
 
+The mark also saves when the command was first sent and a digest of the issuer and subject that signed in, sealed for this step of this run. A command that is in doubt, or that left an accepted Proposal draft, goes out again only for the same issuer and subject, if the token of the first send names them. Otherwise Coordinator cannot see a change (`COORDINATOR-RES-38`). The products bind a key to its caller, so another caller would start a second effect. A command in doubt whose product may forget its key also stays back when the first send is more than one day ago. Without a readable record the command stays back too. The step then holds for a person with `caller-changed`, `repeat-too-late`, `send-record-missing` or `send-record-unreadable`, and keeps its doubt. `retry-same` sends it again only when the operator names this code, which says that they looked at the receiver. The name is saved in the sealed record and is good for one send of this retry, under the identity that the service then has. If the retry ends before it sends, the step is held under the same code again, and the operator has to look and name it once more. That also holds when the mark was saved too late to send: the end of that attempt puts the record back as it was before. If this end cannot be saved, the command counts as sent. The next send removes the name from the record. The audit journal keeps the code, with a keyed reference of the person and the reference that they gave. The history keeps the code and that given reference, but not the person. It covers its own check and the later ones, in the order missing record, caller, time. With `send-record-unreadable` nothing is sent again. No repeat and no `retry-same` moves the time of the first send. If the record is missing and a person names that, Coordinator takes the time when the run was admitted, which is earlier than any send. A step that a correction runs again starts a new record, and erasure removes the record with the case. A withdrawal of a review request is exempt, because a second one closes nothing more (`COORDINATOR-RES-38` names the limits).
+
 A register that does not take a saved BReg command (`action-contract-changed`, `action-unavailable`, `prepared-command-mismatch`) holds the run for a person. Coordinator never prepares the command again by itself, and never accepts another contract than the saved one. BReg's typed refusal of an Action (`422 action.refused`) proves that this attempt changed no record, also when the saved contract does not know its code. An unknown code takes no authored route, and it does not clear the uncertainty of an earlier attempt.
 
-{/* Evidence: crates/registry-coordinator/src/breg_action.rs REGISTER_HOLDS, declared_refusal; crates/registry-coordinator/src/worker.rs person_hold, keep_uncertain;
+{/* Evidence: crates/registry-coordinator/src/store/sent.rs a_command_goes_again_only_as_its_first_caller_and_within_a_day, a_name_of_an_earlier_retry_holds_the_command_again;
+    crates/registry-coordinator/tests/support/first_send.rs a_step_in_doubt_goes_again_only_as_the_caller_of_its_first_send, a_repeat_keeps_the_time_of_the_first_send, a_step_in_doubt_does_not_go_again_after_a_day, a_step_in_doubt_without_its_own_record_is_held, the_caller_shows_in_no_row_and_no_answer, a_held_command_goes_again_once_when_a_person_names_its_code, a_named_code_ends_with_the_retry_that_it_was_named_for, a_slow_mark_uses_up_no_name, a_kill_after_a_named_send_uses_up_the_name, two_operators_who_name_one_code_send_one_command, the_journal_and_the_history_keep_the_code_that_a_person_named, no_name_sends_a_command_with_an_unreadable_record;
+    crates/registry-coordinator/tests/breg_proposal_wait_postgres.rs a_submit_with_an_accepted_draft_goes_again_only_as_its_first_caller;
+    crates/registry-coordinator/tests/correction_postgres.rs a_correction_forgets_the_send_of_the_round_before;
+    crates/registry-coordinator/tests/support/leased_withdrawal.rs a_withdrawal_in_doubt_goes_again_as_another_caller_from_another_database;
+    crates/registry-coordinator/tests/command_order.rs every_command_is_signed_in_then_marked_and_then_sent;
+    crates/registry-coordinator/src/breg_action.rs REGISTER_HOLDS, declared_refusal; crates/registry-coordinator/src/worker.rs person_hold, keep_uncertain;
     crates/registry-coordinator/tests/postgres_state.rs a_changed_register_action_holds_the_run_and_its_command_goes_on_later, an_unknown_action_refusal_is_certain_only_for_its_own_attempt. */}
 
 ### `COORDINATOR-INV-02`: Scheduling commands are never replayed on inference
@@ -154,7 +162,7 @@ Every command to a product or an outside service keeps this order in each attemp
 1. Look up and check the address of an outside service.
 2. Sign in. A command under a task grant exchanges the grant once for each attempt.
 3. Compare a BReg command with the register.
-4. Commit the mark that the command is sent. This commit refuses a cancel, a passed limit, a lost lease, a restore hold and a changed activation. A step that fails before it leaves no doubt.
+4. Commit the mark that the command is sent. This commit refuses a cancel, a passed limit, a lost lease, a restore hold and a changed activation. For a command that may have arrived it also refuses another caller, a first send more than one day ago, and a missing or unreadable record. A step that fails before it leaves no new doubt.
 5. Send, to the addresses that were checked and with the token of this attempt.
 
 An attempt counts on the clock of the worker, from just before the worker asks for the step. The lease counts on the clock of the database and ends later, so the two clocks may differ. Coordinator marks a command only while the whole time of its call plus one second is left in the attempt. When the mark itself takes longer than one second, the call is not sent and the step is due again. If an earlier attempt is in doubt, the run waits for a person instead, and only a withdrawal stays due. When the step is due again, the doubt of this attempt is taken back in the same transaction that ends the attempt. The doubt of an earlier attempt always stays, and if the end cannot be saved, the step stays in doubt. The run history only grows. It keeps the `call-sent` entry of such an attempt, and a `call-not-sent` entry after it says that nothing left. That entry is missing while an earlier attempt is in doubt. A permit for one attempt lets no other call go. A command without the mark is refused with `protected-state-invalid`.
@@ -165,6 +173,7 @@ Four things differ from this order. An evaluation looks up its address and reads
     crates/registry-coordinator/tests/command_order.rs every_command_is_signed_in_then_marked_and_then_sent, an_attempt_ends_ten_seconds_after_its_claim_was_asked_for;
     crates/registry-coordinator/src/evidence_tests.rs a_restart_consumes_only_the_committed_fresh_finding_and_never_resends;
     crates/registry-coordinator/tests/postgres_state.rs a_change_between_the_sign_in_and_the_mark_stops_the_send, a_slow_mark_sends_nothing_and_leaves_no_doubt, an_attempt_that_sends_nothing_keeps_the_doubt_of_an_earlier_one, a_slow_mark_stays_in_doubt_when_its_end_cannot_be_saved, an_attempt_without_time_for_its_call_is_due_again_and_not_marked;
+    crates/registry-coordinator/tests/support/first_send.rs an_answer_from_before_the_mark_leaves_no_doubt;
     crates/registry-coordinator/tests/worker_kill.rs a_review_request_whose_worker_is_killed_while_it_signs_in_goes_out_once, an_action_whose_worker_is_killed_while_it_checks_the_register_goes_out_once. */}
 
 ### `COORDINATOR-INV-04`: `coordinatorctl --token-file` reads only a regular file
@@ -240,7 +249,7 @@ The link stays out of workflow results and does not settle the wait.
     crates/registry-coordinator/src/adapters.rs collection_checkout;
     products/adapter/scripts/test-payment-native.mjs. */}
 
-Payment operations accept only exact authoritative IDs (`billId`/`billVersion`, `collectionId`, `instructionRecordId`/`instructionVersion`, `disbursementId`), never workflow-supplied amounts, destinations, or paid states. Unresolved/malformed replies stay uncertain. `payments.request-disbursement/v1` sets `hold-after-dispatch` (no `retry-same`, read-only `reconcile` only), while confirmation reporting permits keyed `retry-same`. Waits settle only on Adapter-verified terminal `confirmed`/`provider-confirmed` or `failed`. Coordinator holds no BReg bill/instruction grants.
+Payment operations accept only exact authoritative IDs (`billId`/`billVersion`, `collectionId`, `instructionRecordId`/`instructionVersion`, `disbursementId`), never workflow-supplied amounts, destinations, or paid states. Unresolved/malformed replies stay uncertain. `payments.request-disbursement/v1` sets `hold-after-dispatch` (no `retry-same` while it is in doubt, only the read-only `reconcile`), while confirmation reporting permits keyed `retry-same`. Waits settle only on Adapter-verified terminal `confirmed`/`provider-confirmed` or `failed`. Coordinator holds no BReg bill/instruction grants.
 
 ### `COORDINATOR-INV-17`: a service function call holds no credential the runtime file gives a product
 
@@ -818,6 +827,17 @@ Residuals reference these obligations by number. Secret files follow [Secret fil
 
 {/* Evidence: crates/registry-coordinator/src/lanes.rs LanePlan;
     crates/registry-coordinator/src/store.rs lane_dispatchers, connection_load. */}
+
+### `COORDINATOR-RES-38`: some changes of the caller stay unseen
+
+- **Condition**: a connection signs in with a token that is not a JWT with `iss` and `sub`, with a fixed key, or not at all, or the receiver tells callers apart by something else, such as the client ID or the access profile. An evaluation and an Evidence request sign in only after the mark, so they have no caller to compare. The message to the applicant about a correction has a mark of its own, without a caller. When its answer is lost, Coordinator sends it again by itself at the next check of the register, also under another identity.
+- **Consequence**: Coordinator repeats a command in doubt although the receiver sees another caller, and the effect can happen twice. For an outside service or a function, Coordinator also doesn't know how long the receiver keeps a key, so no time limit holds the repeat back. Evaluations in doubt are never repeated by themselves. After a change of the identity, Messaging takes a repeated message for a new one, and the applicant can get it twice.
+- **Mitigation**: use an issuer that gives JWT access tokens with a stable subject. Before you change the identity or the profile of a connection, settle the steps in doubt and the messages that `coordinatorctl list --unknown-reminders` shows. Agree with the owner of an outside service how long it keeps a key (`COORDINATOR-RES-06`).
+
+{/* Evidence: crates/registry-coordinator/src/store/sent.rs SentRecord, REPEATS_FOR;
+    crates/registry-platform-httputil/src/client/token.rs caller_digest;
+    crates/registry-coordinator/src/protocol.rs keeps_spent_key;
+    crates/registry-coordinator/src/worker.rs tell_applicant; crates/registry-coordinator/src/store/continuity.rs reserve_notice. */}
 
 ## Report a vulnerability
 

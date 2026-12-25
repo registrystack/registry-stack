@@ -77,6 +77,7 @@ const retried: Promise<CoordinatorOutcome<RetryScheduled>> = client.retrySame(
   { reasonCode: 'receiver-recovered' },
 )
 const expected: ExpectedRetry = { step: 'read-record', generation: 1 }
+const namedRetry: ExpectedRetry = { ...expected, code: 'caller-changed' }
 const conditionalRetry: Promise<CoordinatorOutcome<RetryScheduled>> = client.retrySameIf(
   'header.payload.signature',
   '0f8c2a51-6d3e-4b7a-9c10-2e5f7a8b9c0d',
@@ -97,7 +98,7 @@ const conditionalCancel: Promise<CoordinatorOutcome<RunStatus>> = client.cancelI
 )
 declare const inspection: RunInspection
 const retryAuthorized: boolean | undefined = inspection.recovery.retryAuthorized
-void [started, status, inspected, reconciled, listed, attention, followed, finished, retried, conditionalRetry, cancelled, conditionalCancel, retryAuthorized]
+void [started, status, inspected, reconciled, listed, attention, followed, finished, retried, namedRetry, conditionalRetry, cancelled, conditionalCancel, retryAuthorized]
 
 // @ts-expect-error Coordinator start requires a caller-selected idempotency key.
 client.start('header.payload.signature', { workflow: 'decision-follow-up', "workflowRevision": "sha256:0000000000000000000000000000000000000000000000000000000000000000", input: {} })

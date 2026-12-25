@@ -783,7 +783,7 @@ class NativeRequestTests(unittest.TestCase):
         self.assertEqual(json.loads(observed["body"]), REASON_RECOVERED)
 
     def test_retry_same_if_posts_the_expected_step_and_generation_once(self) -> None:
-        expected = {"step": "read-record", "generation": 7}
+        expected = {"step": "read-record", "generation": 7, "code": "caller-changed"}
         self.service.script(ok(RETRY_SCHEDULED))
 
         outcome = self.client.retry_same_if(
@@ -809,6 +809,8 @@ class NativeRequestTests(unittest.TestCase):
             {"step": "read-record", "generation": -1},
             {"step": "read-record", "generation": 1.5},
             {"step": "read-record", "generation": True},
+            {"step": "read-record", "generation": 1, "code": None},
+            {"step": "read-record", "generation": 1, "code": "has space"},
             {"step": "read-record", "generation": 1, "extra": True},
         ):
             with self.subTest(expected=invalid):
