@@ -17,6 +17,7 @@ on:
       - release/scripts/rehearse-upgrade.py
       - release/scripts/test_rehearse_upgrade.py
       - release/scripts/breg_answers.py
+      - crates/registry-breg/**
       - products/breg/contracts/rebuild-requests.yaml
       - products/breg/acceptance/release-rebuild/**
       - products/breg/acceptance/release-rebuild-mandates/**

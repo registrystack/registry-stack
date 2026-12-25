@@ -130,7 +130,8 @@ What 1.0 promises the institutions that run this.
       by that release, and anti-rollback monotonic rejection remain outside this
       run).
       The [upgrade rehearsal](../.github/workflows/release-upgrade-rehearsal.yml)
-      runs on every pull request that changes a release manifest:
+      runs on every pull request that changes a release manifest, the rehearsal
+      or the BReg runtime crate:
       [`rehearse-upgrade.py`](scripts/rehearse-upgrade.py) writes state with the
       previous release's verified Evidence, Messaging, BReg, Casework and
       Scheduling binaries, upgrades it with binaries built from the source, and
