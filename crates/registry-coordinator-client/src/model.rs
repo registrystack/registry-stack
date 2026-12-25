@@ -1259,7 +1259,7 @@ pub struct HistoryEntry {
     pub attempts: Option<u32>,
     /// The next step, the action, the state, or what a check found.
     pub result: Option<String>,
-    /// The label of the step in `result`, for `route-chosen` and `timer-passed`.
+    /// The label of the step in `result`, when `result` is the next step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result_label: Option<String>,
     pub cause: Option<String>,

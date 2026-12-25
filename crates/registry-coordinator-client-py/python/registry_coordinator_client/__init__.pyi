@@ -401,7 +401,7 @@ class HistoryEntry(TypedDict):
     attempts: int | None
     # The next step, the action, the state, or what a check found.
     result: str | None
-    # The label of the step in result, for route-chosen and timer-passed.
+    # The label of the step in result, when result is the next step.
     resultLabel: NotRequired[str]
     cause: str | None
     reasonCode: str | None

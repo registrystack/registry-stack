@@ -62,8 +62,8 @@
   no longer advises a retry for this code.
 - The operator page says what `lease-lapsed` means, with and without a request in
   doubt, and how soon an early decision counts.
-- The history names the next step: an entry `route-chosen` or `timer-passed` has
-  `resultLabel` beside `result`. It is absent when the step has no label or the
+- The history names the next step: every entry whose `result` is the next step has
+  `resultLabel` beside it. It is absent when the step has no label or the
   stored definition cannot be opened. The steps in `ranOut` of the run counts
   have `workflowLabel` and `stepLabel`, as the groups have. Rust callers that
   build `RanOutStep` or `HistoryEntry` themselves must set the new members.

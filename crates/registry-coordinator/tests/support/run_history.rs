@@ -88,6 +88,8 @@ async fn an_entry_that_leads_to_a_step_names_that_step() {
     let mut frozen: Value = serde_json::from_str(&h.definition.snapshot().unwrap()).unwrap();
     frozen["workflow"]["presentation"] = json!({"steps": {
         "read": {"label": "Read the case"},
+        "choose": {"label": "Look at the case"},
+        "done": {"label": "The letter is sent"},
         "message": {"label": "Send the letter"},
     }});
     h.definition = Definition::from_snapshot(&frozen.to_string()).unwrap();
@@ -106,7 +108,9 @@ async fn an_entry_that_leads_to_a_step_names_that_step() {
         named,
         [
             ("timer-passed", "read", "Read the case"),
+            ("call-accepted", "choose", "Look at the case"),
             ("route-chosen", "message", "Send the letter"),
+            ("call-accepted", "done", "The letter is sent"),
         ]
     );
 }
