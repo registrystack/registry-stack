@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Authority-preserving Registry package activation.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use registry_breg::audit::RegistryAudit;
@@ -18,7 +19,8 @@ use registry_breg::package::{
 };
 use registry_breg::postgres::{ConnectionConfig, ExpectedRegistryIdentity};
 use registry_breg::runtime_config::{load_runtime_config, RuntimeConfig, RuntimeConfigError};
-use registry_breg::unattended::{unattended_reasons, UnattendedReason};
+use registry_breg::unattended::{unattended_reasons, SuccessorChecks, UnattendedReason};
+use sha2::{Digest, Sha256};
 
 #[derive(Debug)]
 pub(crate) enum ApplyLifecycleError {
@@ -53,6 +55,9 @@ pub(crate) enum ApplyLifecycleError {
     BackupArgument,
     Runtime,
     Audit,
+    /// The file of this program could not be read, so an apply with no person
+    /// present could not record which program decided it.
+    ProgramFile(std::io::ErrorKind),
     /// The package needs a person and the apply runs unattended. Never
     /// empty: every reason `plan` reports for the same package.
     NeedsAPerson(Vec<UnattendedReason>),
@@ -83,6 +88,8 @@ pub(crate) struct ApplyLifecycleRequest<'a> {
     /// The plan the decision to apply was made from. An apply that finds the
     /// database in another state refuses.
     pub expected_plan: Option<&'a ActivationPlan>,
+    /// The digest of the program that decided to apply with no person present.
+    pub unattended_program: Option<&'a str>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -98,6 +105,8 @@ pub(crate) struct ApplyLifecycleOutcome {
     pub package_digest: String,
     pub schema_fingerprint: String,
     pub change: ApplyLifecycleChange,
+    /// What an activation with no person present rests on.
+    pub checks: SuccessorChecks,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -174,6 +183,7 @@ pub(crate) struct PlanLifecycleOutcome {
     /// Why the planned activation needs a person; empty when it applies
     /// unattended.
     pub unattended_reasons: Vec<UnattendedReason>,
+    pub checks: SuccessorChecks,
 }
 
 pub(crate) struct PlanLifecycleRequest<'a> {
@@ -188,21 +198,49 @@ pub(crate) fn run(
     posture: registry_platform_config::DeclaredPosture,
     request: ApplyLifecycleRequest<'_>,
 ) -> Result<ApplyLifecycleOutcome, ApplyLifecycleError> {
+    let program;
     let planned;
+    let mut checks = SuccessorChecks::default();
     let mut request = request;
     if request.unattended {
         // The plan below has no operator reference, so it would not refuse
         // this one before it reads the database.
         refuse_malformed_reference(request.operator_reference)?;
+        program =
+            program_digest().map_err(|error| ApplyLifecycleError::ProgramFile(error.kind()))?;
         planned = planned_unattended(posture, &request)?;
         request.expected_digest = Some(&planned.package_digest);
         request.expected_database_id = Some(&planned.database_id);
         request.expected_plan = Some(&planned.plan);
+        request.unattended_program = Some(&program);
+        checks = planned.checks.clone();
     }
     match execute(posture, request, LifecycleMode::Apply)? {
-        Executed::Applied(outcome) => Ok(*outcome),
+        Executed::Applied(mut outcome) => {
+            if matches!(outcome.change, ApplyLifecycleChange::Activated(_)) {
+                outcome.checks = checks;
+            }
+            Ok(*outcome)
+        }
         Executed::Planned(_) => Err(ApplyLifecycleError::Apply(MigrationError::ApplyFailed)),
     }
+}
+
+/// The digest of the file that this program runs from.
+fn program_digest() -> std::io::Result<String> {
+    let mut file = std::fs::File::open(std::env::current_exe()?)?;
+    let mut digest = Sha256::new();
+    let mut buffer = vec![0; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        digest.update(&buffer[..read]);
+    }
+    let digest = digest.finalize();
+    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    Ok(format!("sha256:{hex}"))
 }
 
 /// Computes the answer `plan` gives for this package against this database,
@@ -214,7 +252,8 @@ pub(crate) fn run(
 /// destination or writes anything, and the apply is pinned to the package and
 /// the state it was computed for. Under its lock the activation binds the
 /// active package again, compares the state it finds with the plan's, and
-/// refuses to block any open work. A grant lost in between, for the active
+/// refuses to block any open work. An answer that rests on a trial
+/// installation is tried again there. A grant lost in between, for the active
 /// package or a successor, or an activation that stopped part way, therefore
 /// still needs a person.
 fn planned_unattended(
@@ -261,6 +300,7 @@ pub(crate) fn plan(
             accepted_blocks: 0,
             unattended: false,
             expected_plan: None,
+            unattended_program: None,
         },
         LifecycleMode::Plan,
     )? {
@@ -645,6 +685,9 @@ fn execute(
     if let Some(plan) = request.expected_plan {
         apply = apply.with_expected_plan(plan);
     }
+    if let Some(digest) = request.unattended_program {
+        apply = apply.with_unattended_program(digest);
+    }
     if repeat.is_some() {
         apply = apply.only_unchanged();
     } else {
@@ -675,6 +718,12 @@ fn execute(
             .migration_summary()
             .map_err(ApplyLifecycleError::TargetPackage)?;
         let unattended_reasons = unattended_reasons(&plan, &target, current_package.as_ref());
+        let checks = SuccessorChecks::of(
+            &plan,
+            &target,
+            current_package.as_ref(),
+            &unattended_reasons,
+        );
         return Ok(Executed::Planned(Box::new(PlanLifecycleOutcome {
             diagnostics,
             package_digest: target.package_digest().to_owned(),
@@ -691,6 +740,7 @@ fn execute(
             plan,
             migration,
             unattended_reasons,
+            checks,
         })));
     }
     let apply = apply.with_index_preparation_observer(std::sync::Arc::new(|event| {
@@ -827,6 +877,7 @@ fn execute(
         package_digest: identity.package_digest,
         schema_fingerprint: identity.schema_fingerprint,
         change,
+        checks: SuccessorChecks::default(),
     })))
 }
 
@@ -914,6 +965,15 @@ mod tests {
             Some(&before)
         ));
         assert!(!reached(None, Some(&before)));
+    }
+
+    #[test]
+    fn the_program_digest_covers_the_whole_file_that_runs() {
+        let file = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+        assert_eq!(
+            program_digest().unwrap(),
+            registry_platform_config::sha256_uri(&file)
+        );
     }
 
     #[test]

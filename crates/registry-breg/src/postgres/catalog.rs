@@ -4558,10 +4558,10 @@ async fn catalog_entries(
 /// server sorts by now: the database default, and every collation an index of
 /// a managed schema uses. Such an index can miss rows until it is rebuilt.
 #[cfg_attr(
-    not(all(test, feature = "postgres-test")),
+    not(any(feature = "tooling", all(test, feature = "postgres-test"))),
     expect(
         dead_code,
-        reason = "only the PostgreSQL tests call it until a plan does"
+        reason = "only the tooling decides whether a plan needs a trial"
     )
 )]
 pub(crate) async fn outdated_text_sorting(client: &impl GenericClient) -> Result<Vec<String>> {

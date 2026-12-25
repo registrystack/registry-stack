@@ -58,6 +58,8 @@ pub use catalog::{
     initialize_registry_state_for_catalog_test, test_activation_id, test_package_digest,
     RegistryStateTestIdentity,
 };
+#[cfg(feature = "tooling")]
+pub(crate) use catalog::{outdated_text_sorting, CatalogDifference};
 pub(crate) use config::MAX_POOL_TIMEOUT;
 pub use config::{
     set_application_name, ConnectionConfig, DatabaseConnectionCause, PoolBounds, RuntimePool,
@@ -144,6 +146,8 @@ pub(crate) use interlock::{
     ReviewedFieldEncryptionContext, ReviewedMigrationProgress, ReviewedPackageExecutionRequest,
     SettledOpenWork, SuccessorCatalogCheck,
 };
+#[cfg(feature = "tooling")]
+pub(crate) use interlock::{EngineTable, TrialFailure, TrialInstallation, TrialNotRun};
 pub use interlock::{RegistryLockKey, RetainedHookDestinations, RetainedLocalHookDeliveries};
 pub(crate) use migration_ledger::{
     statement_checksum, BackupReference, MigrationArtifactBinding, MigrationKind,
@@ -360,7 +364,7 @@ pub(crate) use schema::{
     compiled_membership_source, compiled_pattern_field, is_spatial_candidate_view_sql,
 };
 #[cfg(feature = "runtime")]
-pub(crate) use schema::{outdated_policies, RecordPolicy};
+pub(crate) use schema::{outdated_policies, postgres_major, RecordPolicy};
 #[cfg(all(feature = "runtime", feature = "tooling"))]
 pub use schema::{
     prepare_schema_test_database_with_connections, PreparedSchemaTestDatabase, SchemaMeasurement,

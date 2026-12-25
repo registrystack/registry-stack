@@ -2,9 +2,11 @@
 
 use super::*;
 use crate::package::{
-    load_package, load_predecessor_package, prepare_package, PackageBuildRequest,
-    PackageLoadContext, PackageMigrationPlanInput, PackageSourceFile, FIXTURE_JOURNEYS_PATH,
+    load_package, load_predecessor_package, prepare_package, CompilerIdentity, PackageBuildRequest,
+    PackageEnvelope, PackageLoadContext, PackageManifest, PackageMigrationPlanInput,
+    PackageSourceFile, FIXTURE_JOURNEYS_PATH,
 };
+use crate::release_steps::{RELEASE_STEPS, STAND_IN_STEP};
 use std::path::Path;
 
 const MINIMAL: &str = include_str!(concat!(
@@ -155,7 +157,7 @@ fn active_and_candidate_after(
 /// as an active package, whose documents nobody derives again.
 fn seal_as(root: &Path, release: &str) {
     reseal(root, |envelope| {
-        envelope["manifest"]["compiler"]["release"] = serde_json::json!(release);
+        crate::sealed_release::record_release(&mut envelope["manifest"], release);
     });
 }
 
@@ -163,6 +165,15 @@ fn seal_as(root: &Path, release: &str) {
 /// compiler writes it differently would have sealed it, and closes the
 /// package again. Returns the packaged path of the document.
 fn edit_document(root: &Path, role: &str, edit: impl FnOnce(&mut Value)) -> String {
+    edit_file(root, role, |bytes| {
+        let mut document = serde_json::from_slice(&bytes).unwrap();
+        edit(&mut document);
+        registry_platform_canonical_json::canonicalize_json(&document).unwrap()
+    })
+}
+
+/// As [`edit_document`], for a packaged file of any format.
+fn edit_file(root: &Path, role: &str, edit: impl FnOnce(Vec<u8>) -> Vec<u8>) -> String {
     let mut path = String::new();
     reseal(root, |envelope| {
         let entry = envelope["manifest"]["files"]
@@ -172,10 +183,7 @@ fn edit_document(root: &Path, role: &str, edit: impl FnOnce(&mut Value)) -> Stri
             .find(|entry| entry["role"] == role)
             .unwrap();
         path = entry["path"].as_str().unwrap().to_owned();
-        let mut document: Value =
-            serde_json::from_slice(&std::fs::read(root.join(&path)).unwrap()).unwrap();
-        edit(&mut document);
-        let bytes = registry_platform_canonical_json::canonicalize_json(&document).unwrap();
+        let bytes = edit(std::fs::read(root.join(&path)).unwrap());
         entry["size"] = serde_json::json!(bytes.len());
         entry["sha256"] = serde_json::json!(sha256(&bytes));
         std::fs::write(root.join(&path), bytes).unwrap();
@@ -222,7 +230,9 @@ fn reseal(root: &Path, edit: impl FnOnce(&mut Value)) {
 fn plan(activation: PlannedActivation) -> ActivationPlan {
     ActivationPlan {
         activation,
+        active_activation_id: None,
         role_mode: "split",
+        postgres_major: 17,
         resumes_activation_id: None,
         required_backups: Vec::new(),
         timer_previews: Vec::new(),
@@ -236,7 +246,31 @@ fn plan(activation: PlannedActivation) -> ActivationPlan {
         active_catalog_finding: None,
         repaired_row_policies: Vec::new(),
         only_row_policies: false,
+        trial: SuccessorTrial::NotTried,
+        trial_time: None,
         checks: &[],
+    }
+}
+
+/// `plan` after its trial installation passed.
+fn tried(plan: ActivationPlan) -> ActivationPlan {
+    ActivationPlan {
+        trial: SuccessorTrial::Passed,
+        ..plan
+    }
+}
+
+/// A successor for a register that serves with one database role. No release
+/// step holds for it, whichever release sealed the active package.
+fn plan_without_a_step() -> ActivationPlan {
+    let role_mode = "single";
+    assert!(RELEASE_STEPS
+        .iter()
+        .chain([&STAND_IN_STEP])
+        .all(|step| step.role_mode != role_mode));
+    ActivationPlan {
+        role_mode,
+        ..plan(PlannedActivation::Successor)
     }
 }
 
@@ -258,6 +292,16 @@ fn without_proposal_action(source: &str) -> String {
     assert_eq!(source.matches(PROPOSAL_START_GRANT).count(), 1);
     source = source.replace(PROPOSAL_START_GRANT, "");
     let grants = source.find(PROPOSAL_GRANTS).unwrap();
+    source.truncate(grants);
+    source
+}
+
+/// The minimal example with its generated operations alone.
+fn without_actions(source: &str) -> String {
+    let start = source.find("\nactions:\n").unwrap();
+    let end = source.find(PROPOSAL_ACTION_END).unwrap();
+    let mut source = format!("{}{}", &source[..start], &source[end..]);
+    let grants = source.find("      actions:\n").unwrap();
     source.truncate(grants);
     source
 }
@@ -501,8 +545,9 @@ fn an_access_change_needs_a_person() {
 }
 
 /// A rebuild with no change, zero changes and zero generated statements,
-/// applies unattended when the fingerprints agree, and needs a person when
-/// they do not: the difference can only be the engine's own schema.
+/// applies unattended when the fingerprints agree and its trial passed. It
+/// needs a person when they do not agree: the difference can only be the
+/// engine's own schema, and without a step no trial explains it.
 #[test]
 fn a_rebuild_with_no_change_applies_unattended_unless_the_fingerprints_differ() {
     let current = env!("CARGO_PKG_VERSION");
@@ -514,7 +559,7 @@ fn a_rebuild_with_no_change_applies_unattended_unless_the_fingerprints_differ() 
         (
             Some(previous_minor.as_str()),
             OTHER_FINGERPRINT,
-            vec![ENGINE_SCHEMA_CHANGE],
+            vec![ENGINE_SCHEMA_CHANGE, RELEASE_NOT_PROVEN],
         ),
     ] {
         let parent = tempfile::tempdir().unwrap();
@@ -526,11 +571,7 @@ fn a_rebuild_with_no_change_applies_unattended_unless_the_fingerprints_differ() 
             candidate.manifest().compiler.release.as_deref(),
             Some(current)
         );
-        let reasons = unattended_reasons(
-            &plan(PlannedActivation::Successor),
-            &candidate,
-            Some(&active),
-        );
+        let reasons = unattended_reasons(&tried(plan_without_a_step()), &candidate, Some(&active));
         assert_eq!(codes(&reasons), expected, "{release:?} {fingerprint}");
         if let Some(reason) = reasons.first() {
             assert_eq!(reason.path, "schemaFingerprint");
@@ -552,16 +593,17 @@ fn a_change_across_compiler_releases_with_another_fingerprint_needs_a_person() {
         OTHER_FINGERPRINT,
         Some(&previous_minor),
     );
-    let reasons = unattended_reasons(
-        &plan(PlannedActivation::Successor),
-        &candidate,
-        Some(&active),
-    );
+    let reasons = unattended_reasons(&plan_without_a_step(), &candidate, Some(&active));
     assert_eq!(
         codes(&reasons)
             .into_iter()
             .collect::<std::collections::BTreeSet<_>>(),
-        [ENGINE_SCHEMA_CHANGE, PACKAGE_FILE_CHANGED].into()
+        [
+            ENGINE_SCHEMA_CHANGE,
+            PACKAGE_FILE_CHANGED,
+            RELEASE_NOT_PROVEN
+        ]
+        .into()
     );
 }
 
@@ -588,18 +630,15 @@ fn a_document_that_differs_across_releases_needs_a_person() {
                         seal_as(root, release);
                     }
                 });
-            let reasons = unattended_reasons(
-                &plan(PlannedActivation::Successor),
-                &candidate,
-                Some(&active),
-            );
+            let reasons =
+                unattended_reasons(&tried(plan_without_a_step()), &candidate, Some(&active));
             if !needs_a_person {
                 assert_eq!(reasons, Vec::new(), "{role}");
                 continue;
             }
             assert_eq!(
                 codes(&reasons),
-                [PACKAGE_FILE_CHANGED],
+                [PACKAGE_FILE_CHANGED, RELEASE_NOT_PROVEN],
                 "{role}: {reasons:?}"
             );
             assert_eq!(reasons[0].path, "packageDigest");
@@ -662,8 +701,7 @@ fn every_file_that_differs_across_releases_is_named() {
             "a",
         ),
     ];
-    let mut reasons = Vec::new();
-    package_file_reasons(&active, &candidate, &mut reasons);
+    let reasons = package_file_reasons(&active, &candidate);
     let messages: Vec<&str> = reasons
         .iter()
         .map(|reason| reason.message.as_str())
@@ -679,6 +717,233 @@ fn every_file_that_differs_across_releases_is_named() {
     assert!(reasons
         .iter()
         .all(|reason| reason.code == PACKAGE_FILE_CHANGED));
+}
+
+/// The package of [`MINIMAL`] as the stand-in release sealed it, and the one
+/// this release builds from the same source, with another schema fingerprint.
+/// `prepare_active` runs on the first before it is read.
+fn stand_in_package_and_its_rebuild(
+    parent: &Path,
+    prepare_active: impl FnOnce(&Path),
+) -> (VerifiedPredecessorPackage, VerifiedPackage) {
+    let source = uncovered_source();
+    active_and_candidate_after(parent, &source, &source, OTHER_FINGERPRINT, |root| {
+        seal_as(root, STAND_IN_STEP.from);
+        prepare_active(root);
+    })
+}
+
+/// The files that the reasons name, in the order of the reasons.
+fn changed_files(reasons: &[UnattendedReason]) -> Vec<&str> {
+    reasons
+        .iter()
+        .filter(|reason| reason.code == PACKAGE_FILE_CHANGED)
+        .map(|reason| {
+            let (_, named) = reason.message.split_once(" the candidate ").unwrap();
+            named.split('`').nth(1).unwrap()
+        })
+        .collect()
+}
+
+/// A step names what this release adds to the engine. A project with a feature
+/// that no request covers still needs a person, and so does its schema.
+#[test]
+fn a_step_leaves_a_feature_without_a_request_to_a_person() {
+    let parent = tempfile::tempdir().unwrap();
+    let (active, candidate) = stand_in_package_and_its_rebuild(parent.path(), |_| {});
+    let reasons = unattended_reasons(
+        &plan(PlannedActivation::Successor),
+        &candidate,
+        Some(&active),
+    );
+    assert_eq!(
+        codes(&reasons),
+        [ENGINE_SCHEMA_CHANGE, FEATURE_NOT_PROVEN],
+        "{reasons:?}"
+    );
+    let features = &reasons[1];
+    assert_eq!(features.path, "activePackageDigest");
+    for stated in [
+        UNCOVERED_FEATURE,
+        "People chose the requests",
+        "each feature alone",
+        "an accepted signed review completion",
+        "a mandate check that says yes",
+    ] {
+        assert!(features.message.contains(stated), "{stated}: {features:?}");
+    }
+}
+
+/// Without a rehearsed run every difference is named, and the features are not
+/// looked at.
+#[test]
+fn a_rebuild_without_a_rehearsed_run_names_every_difference() {
+    let rehearsed = STAND_IN_STEP.from;
+    let on_18 = format!("v{rehearsed} on PostgreSQL 18");
+    for (release, postgres_major, role_mode, named) in [
+        ("0.62.0", 17, "split", "v0.62.0 on PostgreSQL 17"),
+        (rehearsed, 18, "split", on_18.as_str()),
+        (rehearsed, 17, "single", "with the role mode `single`"),
+    ] {
+        let parent = tempfile::tempdir().unwrap();
+        let mut path = String::new();
+        let (active, candidate) = stand_in_package_and_its_rebuild(parent.path(), |root| {
+            path = edit_document(root, "generated_openapi", |document| {
+                document["x-earlier-member"] = json!(true);
+            });
+            seal_as(root, release);
+        });
+        let plan = ActivationPlan {
+            postgres_major,
+            role_mode,
+            ..plan(PlannedActivation::Successor)
+        };
+        let reasons = unattended_reasons(&plan, &candidate, Some(&active));
+        assert_eq!(
+            codes(&reasons),
+            [
+                ENGINE_SCHEMA_CHANGE,
+                PACKAGE_FILE_CHANGED,
+                RELEASE_NOT_PROVEN
+            ],
+            "{named}: {reasons:?}"
+        );
+        assert_eq!(changed_files(&reasons), [path.as_str()], "{named}");
+        assert!(reasons[2].message.contains(named), "{named}: {reasons:?}");
+    }
+}
+
+/// A step explains no packaged file. One that differs needs a person, and is
+/// named.
+#[test]
+fn a_step_leaves_a_difference_in_every_file() {
+    type Edit = fn(&Path) -> String;
+    let edits: [(&str, Edit); 4] = [
+        ("one more member in the OpenAPI document", |root| {
+            edit_document(root, "generated_openapi", |document| {
+                document["x-earlier-member"] = json!(true);
+            })
+        }),
+        ("another rule in the generated SQL", |root| {
+            edit_file(root, "generated_ddl", |bytes| {
+                let sql = String::from_utf8(bytes).unwrap();
+                let changed = sql.replacen("record_revision > 0", "record_revision >= 0", 1);
+                assert_ne!(changed, sql);
+                changed.into_bytes()
+            })
+        }),
+        ("another route", |root| {
+            edit_document(root, "route_inventory", |document| {
+                document["routes"][0]["path"] = json!("/v1/records/licences");
+            })
+        }),
+        ("another caller-safe text", |root| {
+            edit_document(root, "caller_safe_metadata", |document| {
+                document["x-earlier-member"] = json!(true);
+            })
+        }),
+    ];
+    for (case, edit) in edits {
+        let parent = tempfile::tempdir().unwrap();
+        let mut path = String::new();
+        let (active, candidate) =
+            stand_in_package_and_its_rebuild(parent.path(), |root| path = edit(root));
+        let reasons = unattended_reasons(
+            &plan(PlannedActivation::Successor),
+            &candidate,
+            Some(&active),
+        );
+        assert_eq!(
+            changed_files(&reasons),
+            [path.as_str()],
+            "{case}: {reasons:?}"
+        );
+    }
+}
+
+/// The effective model does not hold which services may check mandates, so a
+/// change of it has to be seen in the access inventory.
+#[test]
+fn a_changed_right_to_check_mandates_across_releases_needs_a_person() {
+    let source = uncovered_source();
+    let parent = tempfile::tempdir().unwrap();
+    let mut path = String::new();
+    let (active, candidate) =
+        active_and_candidate_after(parent.path(), &source, &source, FINGERPRINT, |root| {
+            path = edit_document(root, "access_inventory", |document| {
+                let scopes = &mut document["mandateChecks"][0]["profile"]["requiredScopes"];
+                assert_eq!(*scopes, serde_json::json!(["registry:mandates:check"]));
+                *scopes = serde_json::json!(["registry:mandates:ask"]);
+            });
+            seal_as(root, STAND_IN_STEP.from);
+        });
+    let reasons = unattended_reasons(
+        &plan(PlannedActivation::Successor),
+        &candidate,
+        Some(&active),
+    );
+    assert_eq!(
+        codes(&reasons),
+        [
+            ACCESS_OR_DISCLOSURE_CHANGE,
+            FEATURE_NOT_PROVEN,
+            PACKAGE_FILE_CHANGED
+        ],
+        "{reasons:?}"
+    );
+    assert_eq!(changed_files(&reasons), [path.as_str()]);
+    assert!(
+        reasons[1].message.contains(UNCOVERED_FEATURE),
+        "{reasons:?}"
+    );
+}
+
+/// The comparison of two packages reads their files and their schema
+/// fingerprint. Here is why it needs no other member of the manifest. A member
+/// that a release adds stops this test from compiling until somebody decides
+/// about it.
+#[test]
+fn every_manifest_member_outside_the_files_has_a_reason_to_be_left_out() {
+    let parent = tempfile::tempdir().unwrap();
+    let (_, candidate) = stand_in_package_and_its_rebuild(parent.path(), |_| {});
+    let active: PackageEnvelope =
+        serde_json::from_slice(&std::fs::read(parent.path().join("active/package.json")).unwrap())
+            .unwrap();
+    let [active, candidate] = [&active.manifest, candidate.manifest()].map(|manifest| {
+        let PackageManifest {
+            // The registry id of the project file, checked when a package loads.
+            // Apply refuses a successor of another registry.
+            package_id,
+            compiler:
+                CompilerIdentity {
+                    // Both load only with one fixed value.
+                    id,
+                    profile,
+                    // Stands in the project file too, checked when a package loads.
+                    source_revision,
+                    // Selects the release step.
+                    release: _,
+                },
+            // Loads only with the set that this release has.
+            engine_features,
+            // Compared, with a reason of its own.
+            schema_fingerprint: _,
+            // Paths and roles of source files, which `files` holds too.
+            sources,
+            files: _,
+            // Differs in every successor, and each condition reads what it holds.
+            migration_plan: _,
+        } = manifest;
+        (
+            package_id,
+            id,
+            profile,
+            source_revision,
+            engine_features,
+            sources,
+        )
+    });
+    assert_eq!(active, candidate);
 }
 
 /// The whole closed list: only the files of one activation may differ.
@@ -764,7 +1029,7 @@ fn an_unread_optional_field_across_releases_needs_a_person_whatever_is_open() {
             release.as_deref(),
         );
         for open in [0, 3] {
-            let mut plan = plan(PlannedActivation::Successor);
+            let mut plan = plan_without_a_step();
             plan.open_proposals = vec![continuing_proposals(open)];
             let reasons = unattended_reasons(&plan, &candidate, Some(&active));
             assert_eq!(
@@ -775,7 +1040,7 @@ fn an_unread_optional_field_across_releases_needs_a_person_whatever_is_open() {
             assert!(
                 reasons
                     .iter()
-                    .all(|reason| reason.code == PACKAGE_FILE_CHANGED),
+                    .all(|reason| [PACKAGE_FILE_CHANGED, RELEASE_NOT_PROVEN].contains(&reason.code)),
                 "{reasons:?}"
             );
         }
@@ -1546,6 +1811,765 @@ fn an_added_field_is_removed_from_the_comparison_only_when_plain() {
             reasons(&with(extra.clone())),
             [UNCLASSIFIED_CHANGE],
             "{extra}"
+        );
+    }
+}
+
+/// A project whose features all have a request in the upgrade rehearsal.
+const COVERED: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../products/breg/acceptance/release-rebuild-mandates/registry.yaml"
+));
+
+/// [`COVERED`] with the revision that [`request`] states.
+fn covered_source() -> String {
+    let revision = "release-rebuild-mandates-0.1.0";
+    assert_eq!(COVERED.matches(revision).count(), 1);
+    COVERED.replace(revision, "local-directory-0.1.0")
+}
+
+/// [`covered_source`] with a service that may check mandates, for which the
+/// upgrade rehearsal has no request.
+fn uncovered_source() -> String {
+    let source = covered_source();
+    let profiles = "\naccessProfiles:\n";
+    assert_eq!(source.matches(profiles).count(), 1);
+    source.replace(
+        profiles,
+        "\naccessProfiles:\n  mandate-checker:\n    label: Mandate checker\n    \
+         description: A service that asks whether a person holds a mandate.\n    \
+         actorKind: service\n    requesterClients: [mandate-desk]\n    \
+         principalClaim: sub\n    requiredScopes: [\"registry:mandates:check\"]\n    \
+         permissions:\n      mandateChecks: [mandate]\n",
+    )
+}
+
+/// The name of the feature that [`uncovered_source`] adds.
+const UNCOVERED_FEATURE: &str = "right to check mandates";
+
+/// The package of [`COVERED`] as `release` sealed it, and the successor that
+/// this release builds from `edit` of the same source.
+fn covered_package_and_its_successor(
+    parent: &Path,
+    release: &str,
+    fingerprint: &str,
+    edit: impl FnOnce(&str) -> String,
+) -> (VerifiedPredecessorPackage, VerifiedPackage) {
+    let source = covered_source();
+    active_and_candidate_after(parent, &source, &edit(&source), fingerprint, |root| {
+        seal_as(root, release);
+    })
+}
+
+fn covered_package_and_its_rebuild(parent: &Path) -> (VerifiedPredecessorPackage, VerifiedPackage) {
+    covered_package_and_its_successor(parent, STAND_IN_STEP.from, OTHER_FINGERPRINT, str::to_owned)
+}
+
+fn needs_a_trial(
+    plan: &ActivationPlan,
+    candidate: &VerifiedPackage,
+    active: &VerifiedPredecessorPackage,
+) -> bool {
+    NeededTrial::of(plan, candidate, active).is_some()
+}
+
+/// Only a trial that passed explains the engine's own change. No other outcome
+/// is an answer, and a plan without a trial is not one either.
+#[test]
+fn only_a_passed_trial_lets_a_rebuild_apply_unattended() {
+    let parent = tempfile::tempdir().unwrap();
+    let (active, candidate) = covered_package_and_its_rebuild(parent.path());
+    let successor = || plan(PlannedActivation::Successor);
+    let needed = NeededTrial::of(&successor(), &candidate, &active).expect("a trial decides");
+    let tables = &needed.engine_tables;
+    assert_eq!(tables.len(), 1);
+    assert_eq!(
+        tables[0].name,
+        "registry_internal.registry_action_continuations"
+    );
+    let answer = |trial| {
+        let plan = ActivationPlan {
+            trial,
+            ..successor()
+        };
+        unattended_reasons(&plan, &candidate, Some(&active))
+    };
+
+    assert_eq!(answer(SuccessorTrial::Passed), Vec::new());
+    assert_eq!(
+        codes(&answer(SuccessorTrial::NotTried)),
+        [ENGINE_SCHEMA_CHANGE, TRIAL_NOT_FINISHED]
+    );
+    for reason in [
+        TrialNotRun::LockWait,
+        TrialNotRun::Deadline,
+        TrialNotRun::SessionLost,
+        TrialNotRun::RowsNotCounted,
+    ] {
+        let reasons = answer(TrialInstallation::NotRun(reason).into());
+        assert_eq!(
+            codes(&reasons),
+            [ENGINE_SCHEMA_CHANGE, TRIAL_NOT_FINISHED],
+            "{reason:?}"
+        );
+        let message = &reasons[1].message;
+        assert!(
+            message.contains("says nothing about the change"),
+            "{message}"
+        );
+        assert!(
+            message
+                .to_lowercase()
+                .contains("run the same command again"),
+            "{message}"
+        );
+        assert_eq!(
+            message.contains("a running backup") && message.contains("when that session has ended"),
+            reason == TrialNotRun::LockWait,
+            "{message}"
+        );
+        // Another try finds the same setting.
+        assert_eq!(
+            message.contains("If it says this again, a person looks"),
+            reason != TrialNotRun::RowsNotCounted,
+            "{message}"
+        );
+        assert_eq!(
+            message.contains("`track_counts`"),
+            reason == TrialNotRun::RowsNotCounted,
+            "{message}"
+        );
+    }
+    let changed = |part: &str, object: &str| {
+        TrialFailure::Changed(CatalogDifference {
+            part: part.to_owned(),
+            object: object.to_owned(),
+        })
+    };
+    let reasons = answer(TrialInstallation::Failed(vec![changed("grant", "schema public")]).into());
+    assert_eq!(
+        codes(&reasons),
+        [ENGINE_GRANTS_CHANGED, ENGINE_SCHEMA_CHANGE]
+    );
+    // An empty list of findings is no pass.
+    assert_eq!(
+        codes(&answer(SuccessorTrial::Failed(Vec::new()))),
+        [ENGINE_SCHEMA_CHANGE]
+    );
+}
+
+/// Each finding of a trial names its object under the code for grants or for
+/// the schema, and says what a person does next.
+#[test]
+fn every_finding_of_a_trial_has_its_reason() {
+    let changed = |part: &str| {
+        TrialFailure::Changed(CatalogDifference {
+            part: part.to_owned(),
+            object: "table t".to_owned(),
+        })
+    };
+    let table = || "registry_internal.t".to_owned();
+    let refusal = || {
+        TrialFailure::Refused(crate::postgres::PostgresKernelError::CatalogInvariant(
+            "the catalog is another one",
+        ))
+    };
+    for (failure, code, named) in [
+        (
+            changed("grant"),
+            ENGINE_GRANTS_CHANGED,
+            "grant of `table t`",
+        ),
+        (
+            changed("default privileges"),
+            ENGINE_GRANTS_CHANGED,
+            "default privileges of `table t`",
+        ),
+        (
+            changed("membership"),
+            ENGINE_GRANTS_CHANGED,
+            "membership of `table t`",
+        ),
+        (
+            changed("policy"),
+            ENGINE_SCHEMA_CHANGE,
+            "policy of `table t`",
+        ),
+        (changed("owner"), ENGINE_SCHEMA_CHANGE, "owner of `table t`"),
+        (
+            TrialFailure::TablesExist {
+                tables: vec![table()],
+            },
+            ENGINE_SCHEMA_CHANGE,
+            "registry_internal.t",
+        ),
+        (
+            TrialFailure::TableDefinition {
+                table: table(),
+                measured: Some(FINGERPRINT.to_owned()),
+            },
+            ENGINE_SCHEMA_CHANGE,
+            "adds the engine table `registry_internal.t` with other",
+        ),
+        (
+            TrialFailure::TableDefinition {
+                table: table(),
+                measured: None,
+            },
+            ENGINE_SCHEMA_CHANGE,
+            "does not add the engine table `registry_internal.t`",
+        ),
+        (
+            TrialFailure::RowsWritten { table: table() },
+            ENGINE_SCHEMA_CHANGE,
+            "other rows to `registry_internal.t`",
+        ),
+        (
+            TrialFailure::TableInUse { table: table() },
+            ENGINE_SCHEMA_CHANGE,
+            "depends on the engine table `registry_internal.t`",
+        ),
+        (
+            refusal(),
+            ENGINE_SCHEMA_CHANGE,
+            "the catalog is another one",
+        ),
+    ] {
+        let refused = matches!(
+            failure,
+            TrialFailure::Refused(_) | TrialFailure::TablesExist { .. }
+        );
+        let trial = SuccessorTrial::from(TrialInstallation::Failed(vec![failure]));
+        let SuccessorTrial::Failed(reasons) = trial else {
+            panic!("a finding is a failure: {trial:?}");
+        };
+        assert_eq!(codes(&reasons), [code], "{named}");
+        assert_eq!(reasons[0].path, "trialInstallation");
+        let message = &reasons[0].message;
+        assert!(message.contains(named), "{named}: {message}");
+        // An apply stops where the trial was refused, so nobody is sent there.
+        assert_eq!(
+            message.contains("Do not apply this package"),
+            refused,
+            "{message}"
+        );
+        assert_eq!(
+            message.contains("`bregctl apply` without `--unattended`"),
+            !refused,
+            "{message}"
+        );
+    }
+    // One refusal holds for every finding beside it.
+    let trial = SuccessorTrial::from(TrialInstallation::Failed(vec![changed("grant"), refusal()]));
+    let SuccessorTrial::Failed(reasons) = trial else {
+        panic!("a finding is a failure: {trial:?}");
+    };
+    assert!(
+        reasons
+            .iter()
+            .all(|reason| reason.message.contains("Do not apply this package")),
+        "{reasons:?}"
+    );
+}
+
+/// A trial holds the locks of the registry, so it runs only where its answer
+/// decides. A trial that passed changes no other reason.
+#[test]
+fn a_trial_is_needed_only_when_nothing_else_needs_a_person() {
+    let parent = tempfile::tempdir().unwrap();
+    let (active, candidate) = covered_package_and_its_rebuild(parent.path());
+    let successor = || plan(PlannedActivation::Successor);
+    assert!(needs_a_trial(&successor(), &candidate, &active));
+    for (case, plan) in [
+        ("a first activation", plan(PlannedActivation::Initial)),
+        ("other roles", plan(PlannedActivation::RoleChange)),
+        ("nothing pending", plan(PlannedActivation::AlreadyActive)),
+        (
+            "a resumed activation",
+            ActivationPlan {
+                resumes_activation_id: Some("00000000-0000-4000-8000-000000000000".to_owned()),
+                ..successor()
+            },
+        ),
+        (
+            "a changed database",
+            ActivationPlan {
+                active_catalog_finding: Some("the runtime role lost a grant".to_owned()),
+                ..successor()
+            },
+        ),
+        (
+            "a blocked import run",
+            ActivationPlan {
+                open_import_runs: OpenImportRunImpact {
+                    blocked: 1,
+                    ..OpenImportRunImpact::default()
+                },
+                ..successor()
+            },
+        ),
+        (
+            "a server that no step names",
+            ActivationPlan {
+                postgres_major: 18,
+                ..successor()
+            },
+        ),
+        ("roles that no step names", plan_without_a_step()),
+    ] {
+        assert!(!needs_a_trial(&plan, &candidate, &active), "{case}");
+        let reasons = unattended_reasons(&plan, &candidate, Some(&active));
+        assert_eq!(
+            unattended_reasons(&tried(plan.clone()), &candidate, Some(&active)),
+            reasons,
+            "{case}"
+        );
+        if plan.activation != PlannedActivation::AlreadyActive {
+            assert!(!reasons.is_empty(), "{case}");
+        }
+        assert!(
+            reasons
+                .iter()
+                .all(|reason| reason.code != TRIAL_NOT_FINISHED),
+            "{case}: {reasons:?}"
+        );
+    }
+
+    // The same for the packages: a feature without a request, a listed change,
+    // and a candidate of another release.
+    let uncovered = tempfile::tempdir().unwrap();
+    let (active, candidate) = stand_in_package_and_its_rebuild(uncovered.path(), |_| {});
+    assert!(!needs_a_trial(&successor(), &candidate, &active));
+    assert_eq!(
+        codes(&unattended_reasons(
+            &tried(successor()),
+            &candidate,
+            Some(&active)
+        )),
+        [ENGINE_SCHEMA_CHANGE, FEATURE_NOT_PROVEN]
+    );
+    for release in [STAND_IN_STEP.from, env!("CARGO_PKG_VERSION")] {
+        let changed = tempfile::tempdir().unwrap();
+        let fingerprint = OTHER_FINGERPRINT;
+        let (active, candidate) = covered_package_and_its_successor(
+            changed.path(),
+            release,
+            fingerprint,
+            |source| {
+                let last =
+                    "        maximumLength: 160\n        classification: internal\n\n  mandate:";
+                assert_eq!(source.matches(last).count(), 1);
+                source.replace(
+                    last,
+                    "        maximumLength: 160\n        classification: internal\n      - id: phone\n        type: string\n        maximumLength: 40\n        classification: internal\n\n  mandate:",
+                )
+            },
+        );
+        assert!(!candidate.manifest().migration_plan.changes.is_empty());
+        assert!(!needs_a_trial(&successor(), &candidate, &active));
+        // Within one release this change applies with no person present, and
+        // its answer asks for no trial.
+        let reasons = unattended_reasons(&successor(), &candidate, Some(&active));
+        assert_eq!(
+            reasons.is_empty(),
+            release == env!("CARGO_PKG_VERSION"),
+            "{reasons:?}"
+        );
+    }
+
+    // A listed change that runs no statement is decided by its class too. Each
+    // successor drops the earlier policies of an Action, so there is none here.
+    let widened = tempfile::tempdir().unwrap();
+    let source = |note: &str| without_actions(&with_secret_note(MINIMAL, note));
+    let (active, candidate) = active_and_candidate_from(
+        widened.path(),
+        &source(SECRET_NOTE),
+        &source(&SECRET_NOTE.replace("maximumLength: 40", "maximumLength: 80")),
+        FINGERPRINT,
+        None,
+    );
+    let content = &candidate.manifest().migration_plan;
+    assert_eq!(
+        (content.changes.len(), content.statements.len()),
+        (1, 0),
+        "{:?}",
+        content.statements
+    );
+    assert!(!needs_a_trial(&successor(), &candidate, &active));
+    assert_eq!(
+        unattended_reasons(&successor(), &candidate, Some(&active)),
+        []
+    );
+}
+
+/// Two packages of one release, and two of different ones, can hold the same
+/// files. Neither proves what the database makes of the successor, and no
+/// server or role mode takes the trial away.
+#[test]
+fn a_successor_that_changes_no_file_needs_a_trial_without_a_step() {
+    let release = previous_minor();
+    for release in [None, Some(release.as_str())] {
+        let parent = tempfile::tempdir().unwrap();
+        let (active, candidate) =
+            active_and_candidate(parent.path(), MINIMAL, FINGERPRINT, release);
+        for (postgres_major, role_mode) in
+            [(17, "split"), (17, "single"), (18, "split"), (18, "single")]
+        {
+            let plan = ActivationPlan {
+                postgres_major,
+                role_mode,
+                ..plan(PlannedActivation::Successor)
+            };
+            let needed = NeededTrial::of(&plan, &candidate, &active).expect("a trial decides");
+            assert!(needed.engine_tables.is_empty(), "{release:?}");
+            assert_eq!(
+                codes(&unattended_reasons(&plan, &candidate, Some(&active))),
+                [TRIAL_NOT_FINISHED]
+            );
+            assert_eq!(
+                unattended_reasons(&tried(plan), &candidate, Some(&active)),
+                Vec::new()
+            );
+        }
+    }
+}
+
+/// The register revision covers files that no package holds. Across releases
+/// it has to be the recorded one.
+#[test]
+fn another_recorded_register_revision_across_releases_needs_a_person() {
+    let parent = tempfile::tempdir().unwrap();
+    let (active, candidate) = covered_package_and_its_rebuild(parent.path());
+    let needed = NeededTrial::of(&plan(PlannedActivation::Successor), &candidate, &active).unwrap();
+    assert!(!needed.engine_tables.is_empty());
+    assert_eq!(
+        needed.revision_reason(&candidate, candidate.registry().revision()),
+        None
+    );
+    let reason = needed
+        .revision_reason(&candidate, OTHER_FINGERPRINT)
+        .expect("a person compares the files");
+    assert_eq!(
+        (reason.code, reason.path),
+        (PACKAGE_FILE_CHANGED, "registryRevision")
+    );
+    for named in [
+        "`generated/action-contracts.json`",
+        "`bregctl generate actions`",
+    ] {
+        assert!(reason.message.contains(named), "{named}: {reason:?}");
+    }
+
+    let unchanged = tempfile::tempdir().unwrap();
+    let release = previous_minor();
+    for (release, other_is_a_change) in [(Some(release.as_str()), true), (None, false)] {
+        let parent = unchanged.path().join(release.unwrap_or("this-release"));
+        std::fs::create_dir(&parent).unwrap();
+        let (active, candidate) = active_and_candidate(&parent, MINIMAL, FINGERPRINT, release);
+        let needed = NeededTrial::of(&plan_without_a_step(), &candidate, &active).unwrap();
+        let revision = candidate.registry().revision();
+        assert_eq!(needed.revision_reason(&candidate, revision), None);
+        assert_eq!(
+            needed
+                .revision_reason(&candidate, OTHER_FINGERPRINT)
+                .is_some(),
+            other_is_a_change,
+            "{release:?}"
+        );
+    }
+}
+
+#[test]
+fn an_outdated_text_sorting_order_names_each_one_and_the_way_out() {
+    assert_eq!(text_sorting_reason(&[]), None);
+    let outdated = ["collation public.names", "database default"].map(str::to_owned);
+    let reason = text_sorting_reason(&outdated).unwrap();
+    assert_eq!(reason.code, TEXT_SORTING_CHANGED);
+    for named in [
+        "collation public.names, database default",
+        "`REINDEX`",
+        "`ALTER DATABASE ... REFRESH COLLATION VERSION`",
+        "`ALTER COLLATION ... REFRESH VERSION`",
+        "run `bregctl plan` again",
+    ] {
+        assert!(reason.message.contains(named), "{named}: {reason:?}");
+    }
+}
+
+/// A person who reads that a rebuild changes the engine's tables is not sent
+/// to build the same rebuild again.
+#[test]
+fn the_engine_change_of_a_rebuild_does_not_ask_for_another_rebuild() {
+    let parent = tempfile::tempdir().unwrap();
+    let (active, candidate) = covered_package_and_its_rebuild(parent.path());
+    let reasons = unattended_reasons(
+        &plan(PlannedActivation::Successor),
+        &candidate,
+        Some(&active),
+    );
+    let message = &reasons[0].message;
+    assert_eq!(reasons[0].code, ENGINE_SCHEMA_CHANGE);
+    assert!(!message.contains("rebuild with no change"), "{message}");
+    assert!(message.contains("no trial installation"), "{message}");
+}
+
+/// The members a plan report shows for a successor.
+fn checks(
+    plan: &ActivationPlan,
+    candidate: &VerifiedPackage,
+    active: &VerifiedPredecessorPackage,
+) -> Value {
+    let reasons = unattended_reasons(plan, candidate, Some(active));
+    serde_json::to_value(SuccessorChecks::of(plan, candidate, Some(active), &reasons)).unwrap()
+}
+
+/// The difference that the stand-in step names.
+fn named_differences() -> Value {
+    json!([{
+        "id": "table-action-continuations",
+        "reason": "stores the list of earlier register revisions; the runtime role may read it",
+    }])
+}
+
+/// A person reads from the report what was compared and tried. A trial that
+/// did not end with an answer never reads as one that passed.
+#[test]
+fn a_report_of_a_rebuild_names_each_difference_and_how_its_trial_ended() {
+    let parent = tempfile::tempdir().unwrap();
+    let (active, candidate) = covered_package_and_its_rebuild(parent.path());
+    let time = Some(std::time::Duration::from_micros(1_234_567));
+    let changed = TrialFailure::Changed(CatalogDifference {
+        part: "grant".to_owned(),
+        object: "schema public".to_owned(),
+    });
+    let sorting = text_sorting_reason(&["database default".to_owned()]).unwrap();
+    for (trial, trial_time, expected) in [
+        (
+            SuccessorTrial::Passed,
+            time,
+            json!({"outcome": "passed", "milliseconds": 1234}),
+        ),
+        (
+            TrialInstallation::Failed(vec![changed]).into(),
+            time,
+            json!({"outcome": "failed", "milliseconds": 1234}),
+        ),
+        (
+            TrialInstallation::NotRun(TrialNotRun::LockWait).into(),
+            time,
+            json!({"outcome": "not-finished", "milliseconds": 1234}),
+        ),
+        (
+            SuccessorTrial::Failed(vec![sorting]),
+            None,
+            json!({"outcome": "not-run", "why": "a check before it already needs a person"}),
+        ),
+    ] {
+        let plan = ActivationPlan {
+            trial,
+            trial_time,
+            ..plan(PlannedActivation::Successor)
+        };
+        assert_eq!(
+            checks(&plan, &candidate, &active),
+            json!({
+                "releaseRebuild": {
+                    "activeRelease": STAND_IN_STEP.from,
+                    "release": env!("CARGO_PKG_VERSION"),
+                    "sameSchema": false,
+                    "releaseStep": "rehearsed",
+                    "postgresMajor": plan.postgres_major,
+                    "roleMode": plan.role_mode,
+                    "featuresWithoutRequest": [],
+                },
+                "releaseDifferences": named_differences(),
+                "trialInstallation": expected,
+            })
+        );
+    }
+}
+
+/// Two packages with the same files and the same schema need no person, also
+/// when no rehearsal ran between their releases and a feature has no request.
+/// The report names both, because they are about the programs.
+#[test]
+fn a_report_of_an_equal_rebuild_names_what_no_rehearsal_covered() {
+    let parent = tempfile::tempdir().unwrap();
+    let release = previous_minor();
+    let source = uncovered_source();
+    let (active, candidate) =
+        active_and_candidate_from(parent.path(), &source, &source, FINGERPRINT, Some(&release));
+    for (postgres_major, role_mode) in [(17, "split"), (18, "split"), (17, "single")] {
+        let plan = ActivationPlan {
+            postgres_major,
+            role_mode,
+            ..tried(plan(PlannedActivation::Successor))
+        };
+        assert_eq!(unattended_reasons(&plan, &candidate, Some(&active)), []);
+        assert_eq!(
+            checks(&plan, &candidate, &active),
+            json!({
+                "releaseRebuild": {
+                    "activeRelease": release,
+                    "release": env!("CARGO_PKG_VERSION"),
+                    "sameSchema": true,
+                    "releaseStep": "not-rehearsed",
+                    "postgresMajor": postgres_major,
+                    "roleMode": role_mode,
+                    "featuresWithoutRequest": [UNCOVERED_FEATURE],
+                },
+                "trialInstallation": {"outcome": "passed"},
+            })
+        );
+    }
+}
+
+/// A report says less where less was compared, and why there was no trial.
+#[test]
+fn a_report_claims_no_check_that_did_not_run() {
+    let other_reasons = json!({"outcome": "not-run", "why": "other reasons already need a person"});
+    let parent = tempfile::tempdir().unwrap();
+    let successor = || plan(PlannedActivation::Successor);
+
+    // A feature without a request is a reason here, because the release itself
+    // changes something.
+    let uncovered = tempfile::tempdir_in(parent.path()).unwrap();
+    let (active, candidate) = stand_in_package_and_its_rebuild(uncovered.path(), |_| {});
+    assert_eq!(
+        checks(&successor(), &candidate, &active),
+        json!({
+            "releaseRebuild": {
+                "activeRelease": STAND_IN_STEP.from,
+                "release": env!("CARGO_PKG_VERSION"),
+                "sameSchema": false,
+                "releaseStep": "rehearsed",
+                "postgresMajor": 17,
+                "roleMode": "split",
+                "featuresWithoutRequest": [UNCOVERED_FEATURE],
+            },
+            "releaseDifferences": named_differences(),
+            "trialInstallation": other_reasons,
+        })
+    );
+    // Another file is no rebuild of the same package.
+    let changed = tempfile::tempdir_in(parent.path()).unwrap();
+    let (active, candidate) = stand_in_package_and_its_rebuild(changed.path(), |root| {
+        edit_document(root, "generated_openapi", |document| {
+            document["x-earlier-member"] = json!(true);
+        });
+    });
+    assert_eq!(
+        checks(&successor(), &candidate, &active),
+        json!({
+            "releaseDifferences": named_differences(),
+            "trialInstallation": other_reasons,
+        })
+    );
+
+    // One release built both packages.
+    let minimal = without_proposal_action(MINIMAL);
+    let own = tempfile::tempdir_in(parent.path()).unwrap();
+    let (active, candidate) = active_and_candidate_from(
+        own.path(),
+        &minimal,
+        &with_optional_field(&minimal),
+        FINGERPRINT,
+        None,
+    );
+    assert_eq!(
+        checks(&successor(), &candidate, &active),
+        json!({"trialInstallation": {
+            "outcome": "not-run",
+            "why": "one release built both packages, and the plan lists every change",
+        }})
+    );
+    for other in [
+        PlannedActivation::Initial,
+        PlannedActivation::RoleChange,
+        PlannedActivation::AlreadyActive,
+    ] {
+        assert_eq!(checks(&plan(other), &candidate, &active), json!({}));
+    }
+}
+
+/// The audit request of an activation with no person present holds names of
+/// this release and results, and nothing of the project. It names no check that
+/// the activation did not need.
+#[test]
+fn the_audit_request_names_the_program_and_the_checks_and_nothing_else() {
+    let parent = tempfile::tempdir().unwrap();
+    let successor = || plan(PlannedActivation::Successor);
+    let record = |plan: &ActivationPlan, candidate: &VerifiedPackage, active, trial| {
+        unattended_record(plan, candidate, active, FINGERPRINT, trial)
+    };
+    let rebuilt = tempfile::tempdir_in(parent.path()).unwrap();
+    let (active, candidate) = covered_package_and_its_rebuild(rebuilt.path());
+    for (trial, recorded) in [
+        (RecordedTrial::Passed, "passed"),
+        (RecordedTrial::NotRun, "not-run"),
+    ] {
+        assert_eq!(
+            record(&tried(successor()), &candidate, Some(&active), trial),
+            json!({
+                "activeRelease": STAND_IN_STEP.from,
+                "release": env!("CARGO_PKG_VERSION"),
+                "programDigest": FINGERPRINT,
+                "packageFiles": "equal",
+                "differences": ["table-action-continuations"],
+                "trialInstallation": recorded,
+                "releaseStep": "rehearsed",
+                "featuresWithoutRequest": 0,
+            })
+        );
+    }
+
+    let equal = tempfile::tempdir_in(parent.path()).unwrap();
+    let release = previous_minor();
+    let source = uncovered_source();
+    let (active, candidate) =
+        active_and_candidate_from(equal.path(), &source, &source, FINGERPRINT, Some(&release));
+    assert_eq!(
+        record(
+            &tried(plan_without_a_step()),
+            &candidate,
+            Some(&active),
+            RecordedTrial::Passed
+        ),
+        json!({
+            "activeRelease": release,
+            "release": env!("CARGO_PKG_VERSION"),
+            "programDigest": FINGERPRINT,
+            "packageFiles": "equal",
+            "trialInstallation": "passed",
+            "releaseStep": "not-rehearsed",
+            "featuresWithoutRequest": 1,
+        })
+    );
+
+    // Neither a listed change within one release nor the active package again
+    // compares releases or tries anything.
+    let minimal = without_proposal_action(MINIMAL);
+    let own = tempfile::tempdir_in(parent.path()).unwrap();
+    let (active, candidate) = active_and_candidate_from(
+        own.path(),
+        &minimal,
+        &with_optional_field(&minimal),
+        FINGERPRINT,
+        None,
+    );
+    for (plan, active, files) in [
+        (successor(), Some(&active), "changed"),
+        (plan(PlannedActivation::RoleChange), None, "equal"),
+    ] {
+        assert_eq!(
+            record(&plan, &candidate, active, RecordedTrial::NotNeeded),
+            json!({
+                "activeRelease": env!("CARGO_PKG_VERSION"),
+                "release": env!("CARGO_PKG_VERSION"),
+                "programDigest": FINGERPRINT,
+                "packageFiles": files,
+                "trialInstallation": "not-needed",
+            })
         );
     }
 }
