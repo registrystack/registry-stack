@@ -1129,6 +1129,54 @@
   "requiredCases": [
     {
       "coveredBy": [],
+      "kind": "result",
+      "result": "free",
+      "step": "work-1"
+    },
+    {
+      "coveredBy": [],
+      "kind": "result",
+      "result": "taken",
+      "step": "work-1"
+    },
+    {
+      "coveredBy": [],
+      "kind": "result",
+      "result": "could-not-do",
+      "step": "work-1"
+    },
+    {
+      "coveredBy": [],
+      "kind": "result",
+      "result": "closed-without-answer",
+      "step": "work-1"
+    },
+    {
+      "coveredBy": [],
+      "kind": "result",
+      "result": "wide",
+      "step": "work-2"
+    },
+    {
+      "coveredBy": [],
+      "kind": "result",
+      "result": "could-not-do",
+      "step": "work-2"
+    },
+    {
+      "coveredBy": [],
+      "kind": "result",
+      "result": "closed-without-answer",
+      "step": "work-2"
+    },
+    {
+      "coveredBy": [],
+      "kind": "result",
+      "result": "pending-at-limit",
+      "step": "work-2"
+    },
+    {
+      "coveredBy": [],
       "kind": "ending",
       "step": "end-1"
     },

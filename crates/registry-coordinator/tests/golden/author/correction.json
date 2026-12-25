@@ -1386,6 +1386,39 @@
   "requiredCases": [
     {
       "coveredBy": [
+        "corrected-after-a-question",
+        "asked-twice"
+      ],
+      "kind": "result",
+      "result": "acceptable",
+      "step": "work-3"
+    },
+    {
+      "coveredBy": [
+        "asked-twice"
+      ],
+      "kind": "result",
+      "result": "not-acceptable",
+      "step": "work-3"
+    },
+    {
+      "coveredBy": [
+        "question-closed"
+      ],
+      "kind": "result",
+      "result": "closed-without-answer",
+      "step": "work-3"
+    },
+    {
+      "coveredBy": [
+        "question-open"
+      ],
+      "kind": "result",
+      "result": "pending-at-limit",
+      "step": "work-3"
+    },
+    {
+      "coveredBy": [
         "corrected-after-a-question"
       ],
       "kind": "result",

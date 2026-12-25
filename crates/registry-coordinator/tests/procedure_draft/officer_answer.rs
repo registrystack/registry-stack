@@ -8,7 +8,7 @@ use std::{fs, path::Path};
 
 const DIGEST: &str = "sha256:0000000000000000000000000000000000000000000000000000000000000001";
 
-fn installation() -> tempfile::TempDir {
+pub(super) fn installation() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     let source = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../products/coordinator/starters/officer-answer");
@@ -110,7 +110,7 @@ fn ask_when_conditional(edit: &mut Value) {
         {"from":"work-3","exit":"closed-without-answer","to":"end-4"}]);
 }
 
-fn journey() -> Value {
+pub(super) fn journey() -> Value {
     let mut edit = base();
     ask_when_conditional(&mut edit);
     edit
@@ -161,7 +161,7 @@ fn base_examples() -> Vec<Value> {
 }
 
 // The example of a conditional report keeps its name with a new prediction.
-fn examples() -> Vec<Value> {
+pub(super) fn examples() -> Vec<Value> {
     let access = ("end-4", "accessibility");
     let asked = |id: &str, results: &[&str], end| {
         example(id, &[&["selected", "conditional"], results].concat(), end)
@@ -190,7 +190,7 @@ fn try_example(root: &Path, input: &Value, success: bool) -> Value {
     run(root, "author", &["--example"], success)
 }
 
-fn promote(root: &Path, examples: &[Value], success: bool) -> Value {
+pub(super) fn promote(root: &Path, examples: &[Value], success: bool) -> Value {
     fs::write(
         root.join("examples.json"),
         json!({"project":{"id":"seat-review","label":"Review the journey"},"examples":examples})
@@ -200,7 +200,7 @@ fn promote(root: &Path, examples: &[Value], success: bool) -> Value {
     run(root, "author", &["--promote", "--deny-warnings"], success)
 }
 
-fn install(files: &Value) -> tempfile::TempDir {
+pub(super) fn install(files: &Value) -> tempfile::TempDir {
     let dir = installation();
     fs::create_dir_all(dir.path().join("fixtures")).unwrap();
     for (name, body) in files.as_object().unwrap() {
@@ -911,7 +911,8 @@ fn a_step_without_its_information_is_named_before_rehearsal() {
     }
 }
 
-// Many answers that share a destination need one example between them.
+// Saving asks for an example of each answer. Before that, answers that share a
+// destination count once, so that a version saved without them still opens.
 #[test]
 fn answers_with_one_shared_ending_do_not_use_up_the_example_limit() {
     let temp = installation();
