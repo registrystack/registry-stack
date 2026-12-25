@@ -2233,6 +2233,32 @@ pub(super) async fn reissue_engine_state_grants(
     Ok(())
 }
 
+/// Whether the runtime role lacks `USAGE` on `registry_internal` or one of its
+/// [`ENGINE_STATE_GRANTS`]. Every release that built a package this one applies
+/// gives these alike, so they are compared without the catalog of a package. A
+/// missing table is no lost grant.
+pub(crate) async fn engine_state_grants_missing(
+    client: &impl GenericClient,
+    runtime_role: &SqlIdentifier,
+) -> Result<bool> {
+    let held: BTreeSet<(String, String, String)> =
+        query_categorized_acl(client, runtime_role, &BTreeSet::new())
+            .await?
+            .into_iter()
+            .filter(|row| row.get::<_, &str>(2) == "runtime")
+            .map(|row| (row.get(0), row.get(1), row.get(3)))
+            .collect();
+    let missing_tables = missing_engine_state_tables(client).await?;
+    let schema = std::iter::once(("schema", "registry_internal", "USAGE"));
+    let tables = ENGINE_STATE_GRANTS
+        .iter()
+        .filter(|(table, _)| !missing_tables.contains(*table))
+        .map(|(table, privilege)| ("table", *table, *privilege));
+    Ok(schema.chain(tables).any(|(kind, name, privilege)| {
+        !held.contains(&(kind.to_owned(), name.to_owned(), privilege.to_owned()))
+    }))
+}
+
 /// The tables of [`ENGINE_STATE_GRANTS`] that are not in the database, read
 /// from the system catalogs, so a role without `USAGE` on the schema can tell.
 async fn missing_engine_state_tables(client: &impl GenericClient) -> Result<BTreeSet<String>> {

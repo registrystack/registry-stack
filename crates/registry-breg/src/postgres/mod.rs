@@ -44,8 +44,9 @@ pub use catalog::{
     MANAGED_SCHEMAS,
 };
 pub(crate) use catalog::{
-    catalog_finding_with_grants, pre_1_0_attachment_verification_present, registry_state_shape,
-    runtime_grants_missing, RegistryStateShape,
+    catalog_finding_with_grants, engine_state_grants_missing,
+    pre_1_0_attachment_verification_present, registry_state_shape, runtime_grants_missing,
+    RegistryStateShape,
 };
 #[cfg(feature = "postgres-test")]
 #[doc(hidden)]

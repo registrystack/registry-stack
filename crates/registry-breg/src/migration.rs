@@ -1709,13 +1709,22 @@ async fn serving_findings(
 /// naming it, and stops in maintenance when the rest of the catalog differs.
 /// Enforcement: the plan names the difference as a reason for a person, and an
 /// apply that expects a plan compares it under its lock. An activation of the
-/// active package gives every lost grant back too, and this release built that
-/// package wherever the grants are compared here. Across compiler releases the
-/// begin refuses another catalog itself, grants included, and a candidate of
-/// another release than this one needs a person anyway, so for these only what
-/// startup refuses is read here: the instance claim and the role attributes.
-/// The same holds without a verified predecessor, whose catalog cannot be
-/// computed.
+/// active package gives every lost grant back too. What is compared depends on
+/// the releases that built the two packages:
+///
+/// - This release built both: every grant and the rest of the catalog.
+/// - This release built only the candidate: the begin refuses another catalog
+///   itself, grants included.
+/// - Another release built the candidate: the begin compares no catalog, and
+///   here only the grants on `registry_internal` and its state tables are
+///   compared, which every release gives alike. No other grant is, and nothing
+///   else in the catalog. Such a candidate needs a person anyway.
+///
+/// Without a verified predecessor, whose catalog cannot be computed, the same
+/// grants are compared as in the last case. What startup refuses beside the
+/// catalog, the instance claim and the role attributes, is read in every case.
+/// A stopped activation that is resumed is not compared: finishing it is what
+/// gives a lost grant back, and it needs a person.
 async fn predecessor_state_finding(
     connection: &mut VerifiedPackageApplyConnection,
     current: &ExpectedRegistryIdentity,
@@ -1725,13 +1734,13 @@ async fn predecessor_state_finding(
     let mut findings = serving_findings(connection, roles.runtime, true)
         .await
         .map_err(refusal_before_maintenance)?;
+    let split = RoleMode::from_roles(roles.migration, roles.runtime) == RoleMode::Split;
     if let Some(archive) = request.verified_predecessor.filter(|archive| {
         request.package.built_by_this_release()
             && !archive.crosses_compiler_release(request.package)
     }) {
         let (catalog, _) =
             ExpectedManagedCatalog::for_predecessor(request.package.registry(), archive);
-        let split = RoleMode::from_roles(roles.migration, roles.runtime) == RoleMode::Split;
         let changed = if split
             && connection
                 .runtime_grants_missing(roles.runtime, &catalog)
@@ -1739,7 +1748,7 @@ async fn predecessor_state_finding(
                 .map_err(refusal_before_maintenance)?
         {
             Some(
-                "the runtime role lost a grant. Find out who took it away. Then run `bregctl apply` with the active package, which gives it back, before you apply this one. The rest of the catalog was not compared. `bregctl doctor` names other differences"
+                "the runtime role lost a grant. Find out who took it away. Then run `bregctl apply` with the active package, which gives it back, before you apply this one. The rest of the catalog was not compared. Run `bregctl plan` again when the grant is back, it then compares the rest"
                     .to_owned(),
             )
         } else {
@@ -1761,6 +1770,19 @@ async fn predecessor_state_finding(
             }
         };
         findings.splice(0..0, changed);
+    } else if split
+        && crate::postgres::engine_state_grants_missing(
+            connection.client_for_activation_inspection(),
+            roles.runtime,
+        )
+        .await
+        .map_err(refusal_before_maintenance)?
+    {
+        findings.insert(
+            0,
+            "the runtime role lost a grant on the schema registry_internal or on one of its state tables. Find out who took it away. Then run `bregctl apply` with the active package, which gives it back, before you apply this one. If this release refuses the active package, use the release that built it. No other grant and nothing else in the catalog was compared. Run `bregctl doctor` when the grant is back, it names other differences"
+                .to_owned(),
+        );
     }
     Ok((!findings.is_empty()).then(|| findings.join(". Also, ")))
 }
