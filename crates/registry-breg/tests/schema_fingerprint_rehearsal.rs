@@ -84,7 +84,7 @@ const SOURCE_REVISION: &str = "rehearsal-source-revision";
 // Proposal attachments carry the nullable document type the applicant stated,
 // with the check that a stated type is not empty and leaves with its file.
 const PORTABLE_SCHEMA_FINGERPRINT: &str =
-    "sha256:9391466d009a2bd5eb0479a17a1a081f998b4bfeb2e1f7b9038e908338606973";
+    "sha256:a294fe6a0c799566fc4b52ccf4360c3daef4d2ed4dd6474436eb3cc3a2971cba";
 const FIXTURE_JOURNEYS: &[u8] = br#"apiVersion: id.registrystack.org/formats/breg/journeys/v1
 kind: BRegJourneys
 journeys: []
