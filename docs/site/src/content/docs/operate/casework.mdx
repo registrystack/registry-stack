@@ -242,6 +242,7 @@ A review is blocked when:
 
 - the package no longer has a queue its remaining stages use, or any access profile that may decide one of them
 - a deciding profile or a named initiator would be identified by another principal claim
+- it names an initiator that a remaining stage excludes, and its producer has another `trustedInitiatorIssuer`, or none any more, than when it was accepted
 - its producer, or its context provider and contract, is not the one it was accepted with
 - this release cannot read or verify its stored policy.
 
@@ -282,6 +283,9 @@ The producer of a blocked review sees it as open and can cancel it while it keep
     crates/registry-casework/src/review/recovery.rs, cancel_blocked_review();
     crates/registry-casework/tests/support/open_work.rs, removing_a_queue_blocks_its_reviews_until_an_operator_cancels_them,
     an_operator_cannot_cancel_with_a_configuration_that_is_not_active, a_blocked_review_can_be_released_and_noted,
+    another_initiator_issuer_blocks_the_open_reviews_that_exclude_their_initiator,
+    another_initiator_issuer_leaves_a_review_that_excludes_nobody_any_more,
+    a_review_that_a_release_stored_waits_for_its_initiator_issuer,
     a_review_whose_provider_changed_is_named_to_the_operator_only, a_cancelled_result_waits_for_the_producers_old_identity,
     deliveries_to_an_unconfigured_destination_wait_for_it, a_deciding_profile_that_asks_for_more_stalls_its_people_only;
     crates/registry-casework/tests/support/inbox_pagination_http.rs, the_next_review_is_the_first_one_that_can_continue;

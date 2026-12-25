@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- An open review is blocked when a remaining stage excludes its initiator and the
+  package names another `trustedInitiatorIssuer` for its producer than when the
+  review was accepted. `plan` counts these reviews, and `apply` needs
+  `--accept-blocked` for them. This includes reviews that are open during the
+  upgrade: run `plan` with the tools of this release before you restart Casework.
+  Finish or cancel open reviews before you change this setting.
 - BREAKING: `caseworkctl apply` with the package that is already active now
   exits `0` when the database is at the target. Releases before v0.63.0 exited `1` with
   `casework.activation.already-active`. A pipeline that read that exit code as

@@ -11,6 +11,10 @@ use registry_casework::{
 /// PostgreSQL stored it. It is never regenerated.
 const RELEASED_CLOSURE: &str =
     include_str!("../fixtures/v0.60.0-stored-closure/policy-snapshot.json");
+/// The same project, as the v0.62.0 runtime stored it for a review it accepted.
+/// It is never regenerated.
+const RELEASED_CLOSURE_V062: &str =
+    include_str!("../fixtures/v0.62.0-stored-closure/policy-snapshot.json");
 const DATABASE: &str = "casework-review-test";
 const DESTINATION: &str = "registry-completion";
 
@@ -172,7 +176,11 @@ async fn lifecycle(fixture: &Fixture, request_id: Uuid) -> String {
 /// Put the previous release's stored policy on an open review, as an upgrade
 /// finds it.
 async fn store_released_policy(fixture: &Fixture, request_id: Uuid) {
-    let closure: serde_json::Value = serde_json::from_str(RELEASED_CLOSURE).unwrap();
+    store_policy(fixture, request_id, RELEASED_CLOSURE).await;
+}
+
+async fn store_policy(fixture: &Fixture, request_id: Uuid, closure: &str) {
+    let closure: serde_json::Value = serde_json::from_str(closure).unwrap();
     fixture
         .database
         .execute(
@@ -1134,6 +1142,116 @@ async fn a_claim_change_blocks_open_reviews_and_no_settled_one() {
         matches!(refusal, Err(ReviewRuntimeError::Blocked(_))),
         "{refusal:?}"
     );
+}
+
+/// An initiator is recorded with the address they sign in at. When the package
+/// names another one, their review waits as it does after a claim change.
+#[tokio::test]
+async fn another_initiator_issuer_blocks_the_open_reviews_that_exclude_their_initiator() {
+    let fixture = fixture().await;
+    let request_id = open(&fixture, &fixture.service_v1, "open-initiator-issuer").await;
+    let mut changed = project("2");
+    changed.trusted_producers[0].trusted_initiator_issuer = Some("https://staff.test".into());
+    let destinations = [DESTINATION.to_owned()];
+    let planned = plan(&fixture, &changed, &destinations).await;
+    let [group] = open_work(&planned).reviews.blocked_by.as_slice() else {
+        panic!("one group: {planned:?}");
+    };
+    assert_eq!(group.request_ids, [request_id]);
+    let [reason] = group.reasons.as_slice() else {
+        panic!("one reason: {group:?}");
+    };
+    assert!(reason.contains("trustedInitiatorIssuer"), "{reason}");
+    assert!(group.exit.contains("trustedInitiatorIssuer"), "{group:?}");
+
+    let refusal = approve(
+        &fixture,
+        &service(&fixture, &changed),
+        &fixture.reviewer_a,
+        request_id,
+        0,
+    )
+    .await;
+    assert!(
+        matches!(refusal, Err(ReviewRuntimeError::Blocked(_))),
+        "{refusal:?}"
+    );
+    // The review goes on once the package names the recorded address again.
+    approve(
+        &fixture,
+        &fixture.service_v1,
+        &fixture.reviewer_a,
+        request_id,
+        0,
+    )
+    .await
+    .expect("the address the initiator was recorded with");
+}
+
+/// The stored form of v0.62.0 names the address, so a review that is open
+/// during an upgrade is found too.
+#[tokio::test]
+async fn a_review_that_a_release_stored_waits_for_its_initiator_issuer() {
+    let fixture = fixture().await;
+    let request_id = open(&fixture, &fixture.service_v1, "stored-by-v0.62.0").await;
+    store_policy(&fixture, request_id, RELEASED_CLOSURE_V062).await;
+    let mut changed = project("2");
+    changed.trusted_producers[0].trusted_initiator_issuer = Some("https://staff.test".into());
+    let destinations = [DESTINATION.to_owned()];
+
+    let planned = plan(&fixture, &changed, &destinations).await;
+    let [group] = open_work(&planned).reviews.blocked_by.as_slice() else {
+        panic!("one group: {planned:?}");
+    };
+    assert_eq!(group.request_ids, [request_id]);
+    let [reason] = group.reasons.as_slice() else {
+        panic!("one reason: {group:?}");
+    };
+    assert!(reason.contains("trustedInitiatorIssuer"), "{reason}");
+
+    let planned = plan(&fixture, &project("1"), &destinations).await;
+    assert_eq!(open_work(&planned).blocked(), 0, "{planned:?}");
+    approve(
+        &fixture,
+        &fixture.service_v1,
+        &fixture.reviewer_a,
+        request_id,
+        0,
+    )
+    .await
+    .expect("the address the initiator was recorded with");
+}
+
+/// The address counts only while a remaining stage excludes the initiator.
+#[tokio::test]
+async fn another_initiator_issuer_leaves_a_review_that_excludes_nobody_any_more() {
+    let fixture = fixture().await;
+    let mut reviewed = project("1");
+    reviewed.review_policies[0].stages[1].exclude_initiator = false;
+    let accepted = service(&fixture, &reviewed);
+    let request_id = open(&fixture, &accepted, "open-second-stage").await;
+    let mut changed = reviewed.clone();
+    changed.trusted_producers[0].trusted_initiator_issuer = Some("https://staff.test".into());
+    let destinations = [DESTINATION.to_owned()];
+
+    // Its first stage excludes the initiator.
+    let planned = plan(&fixture, &changed, &destinations).await;
+    assert_eq!(open_work(&planned).blocked(), 1, "{planned:?}");
+
+    approve(&fixture, &accepted, &fixture.reviewer_a, request_id, 0)
+        .await
+        .expect("the first stage");
+    let planned = plan(&fixture, &changed, &destinations).await;
+    assert_eq!(open_work(&planned).blocked(), 0, "{planned:?}");
+    approve(
+        &fixture,
+        &service(&fixture, &changed),
+        &fixture.reviewer_b,
+        request_id,
+        1,
+    )
+    .await
+    .expect("the second stage excludes nobody");
 }
 
 /// One person's value under the new claim may be another person's value under
