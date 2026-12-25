@@ -60,6 +60,8 @@
   with `uncertain: true` and does not take its refusal route. The operator page
   says how to look at the receiver and end the run. `coordinatorctl reconcile`
   no longer advises a retry for this code.
+- The operator page says what `lease-lapsed` means, with and without a request in
+  doubt, and how soon an early decision counts.
 - The history names the next step: an entry `route-chosen` or `timer-passed` has
   `resultLabel` beside `result`. It is absent when the step has no label or the
   stored definition cannot be opened. The steps in `ranOut` of the run counts
