@@ -781,7 +781,7 @@ Use `--workflow` for one of them.
 - `waiting` counts the runs of a group that wait for an answer. `endingSoon` are those whose wait ends in the next two days, or before `--wait-ends-before`.
 - `officeWork` counts the open handovers of each office. `office` is `null` when the newest of them cannot be read. The number is still right, and the service log names the run.
 - `runsWithUnconfirmedReminder` counts runs, not reminders.
-- `ranOut` counts the runs that ran out of time, by the step where they were then. It covers the last seven days, or the period from `--ran-out-after` until `--ran-out-before` of at most 31 days.
+- `ranOut` counts the runs that ran out of time, by the step where they were then, with the labels of the workflow and the step. It covers the last seven days, or the period from `--ran-out-after` until `--ran-out-before` of at most 31 days.
   - `byWaitLimit` are runs with a wait that reached its own limit. Many of them went on by themselves. A wait that ended for a deadline that its service set is not in this number.
   - `byCaseLimit` are runs that reached the limit of the case. A run with an unknown result is one of them. It has not ended and stands in `attention` with the code `deadline-reached`. A stopped run counts when it ends, which can be later than its limit. `--deadline-before` with the present time shows the others.
   - A run that waited twice at one step counts once. Only runs that retention has not erased are counted.
@@ -831,7 +831,7 @@ Each entry has a time, a `kind` and a `step`. The other values depend on the kin
 | `call-accepted`, `call-refused` | The service answered. `result` is the next step |
 | `call-uncertain` | Nobody knows whether the call took effect |
 | `call-failed` | The call gave no result that the workflow can use. It is also written when Coordinator could not make the call |
-| `route-chosen`, `timer-passed` | The run went on to the step in `result` |
+| `route-chosen`, `timer-passed` | The run went on to the step in `result`. `resultLabel` is the label of that step |
 | `wait-started`, `wait-ended` | A wait for an answer. `cause` says why it ended: `answer`, `time-limit`, `service-deadline`, `case-limit`, `cancelled` or `read-failed`. `attempts` is how often the wait read its service |
 | `correction-asked`, `correction-received` | The applicant had to correct the application, and did |
 | `operator-action`, `requester-action` | Somebody acted. `result` is the action, with the reason code and the reference. For a `retry-same` that [named a code](#send-a-held-command-again), `cause` is that code. For a `cancel --checked`, it is `receiver` or `payment-provider` |

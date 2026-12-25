@@ -1164,8 +1164,10 @@ pub struct RanOutCounts {
 #[serde(rename_all = "camelCase")]
 pub struct RanOutStep {
     pub workflow: String,
+    pub workflow_label: Option<String>,
     pub workflow_revision: String,
     pub step: String,
+    pub step_label: Option<String>,
     /// Includes runs that reached their limit with an unknown result.
     pub by_case_limit: u64,
     pub by_wait_limit: u64,
@@ -1257,6 +1259,9 @@ pub struct HistoryEntry {
     pub attempts: Option<u32>,
     /// The next step, the action, the state, or what a check found.
     pub result: Option<String>,
+    /// The label of the step in `result`, for `route-chosen` and `timer-passed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_label: Option<String>,
     pub cause: Option<String>,
     pub reason_code: Option<String>,
     pub operator_reference: Option<String>,

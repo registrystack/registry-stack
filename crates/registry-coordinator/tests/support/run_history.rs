@@ -83,6 +83,35 @@ fn told(rest: &[&str]) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn an_entry_that_leads_to_a_step_names_that_step() {
+    let mut h = harness().await;
+    let mut frozen: Value = serde_json::from_str(&h.definition.snapshot().unwrap()).unwrap();
+    frozen["workflow"]["presentation"] = json!({"steps": {
+        "read": {"label": "Read the case"},
+        "message": {"label": "Send the letter"},
+    }});
+    h.definition = Definition::from_snapshot(&frozen.to_string()).unwrap();
+    let run = h.admit().await;
+    finish(&h, vec![]).await;
+    let named: Vec<_> = entries(&h.store, run)
+        .await
+        .into_iter()
+        .filter_map(|entry| Some((entry.kind, entry.result?, entry.result_label?)))
+        .collect();
+    let named: Vec<_> = named
+        .iter()
+        .map(|(kind, step, label)| (kind.as_str(), step.as_str(), label.as_str()))
+        .collect();
+    assert_eq!(
+        named,
+        [
+            ("timer-passed", "read", "Read the case"),
+            ("route-chosen", "message", "Send the letter"),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn a_finished_run_tells_every_step_once_and_pages_in_a_stable_order() {
     let h = harness().await;
     let run = h.admit().await;
