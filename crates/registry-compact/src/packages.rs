@@ -37,6 +37,30 @@ pub(super) enum Member {
     Adapter(Box<registry_adapter::serve::StartupInputs>),
 }
 
+impl Member {
+    /// The same product without the work it does on its own that sends, retries
+    /// or erases. [`super::SENDING`] says which products can.
+    pub(super) fn without_sending(self) -> Result<Self, String> {
+        Ok(match self {
+            Self::Register(inputs) => Self::Register(Box::new(inputs.without_sending())),
+            Self::Casework(inputs) => Self::Casework(Box::new(inputs.without_sending())),
+            Self::Coordinator(inputs) => Self::Coordinator(Box::new(inputs.without_sending())),
+            Self::Messaging(inputs) => Self::Messaging(Box::new(inputs.without_sending())),
+            Self::Scheduling(inputs) => Self::Scheduling(Box::new(inputs.without_sending())),
+            Self::Documents(inputs) => Self::Documents(Box::new(inputs.without_sending())),
+            Self::Evidence(_) | Self::Discovery(_) | Self::Adapter(_) => {
+                return Err("it cannot be served without sending".to_owned())
+            }
+        })
+    }
+
+    /// Whether this is an Evidence that signs status lists from its ledger.
+    pub(super) fn publishes_credential_status(&self) -> bool {
+        matches!(self, Self::Evidence(inputs)
+            if inputs.runtime().config.credential_status.is_some())
+    }
+}
+
 /// Where a product writes its audit entries.
 pub(super) enum Audit {
     File(PathBuf),
@@ -1404,6 +1428,178 @@ mod tests {
         );
     }
 
+    fn is_held(member: &Member) -> bool {
+        match member {
+            Member::Register(inputs) => inputs.sending_held(),
+            Member::Casework(inputs) => inputs.sending_held(),
+            Member::Coordinator(inputs) => inputs.sending_held(),
+            Member::Messaging(inputs) => inputs.sending_held(),
+            Member::Scheduling(inputs) => inputs.sending_held(),
+            Member::Documents(inputs) => inputs.sending_held(),
+            _ => false,
+        }
+    }
+
+    fn scheduling() -> Prepared {
+        let example = "scheduling/examples/standalone-exact-time";
+        let prepared = Prepared::new(example, &format!("{example}/runtime.example.yaml"));
+        let limits = registry_scheduling::config::package_limits();
+        prepared.package("scheduling.yaml", &limits);
+        prepared
+    }
+
+    fn messaging(api: &str, metrics: &str) -> Prepared {
+        let example = "messaging/examples/starter";
+        let runtime = product_file(&format!("{example}/runtime.example.yaml"))
+            .replace("127.0.0.1:8107", api)
+            .replace("127.0.0.1:9107", metrics);
+        let prepared = Prepared::with_runtime(example, &runtime);
+        let package = prepared.runtime.with_file_name("package");
+        std::fs::create_dir(&package).unwrap();
+        for part in ["messaging.yaml", "providers", "templates"] {
+            copy(&prepared.project.join(part), &package.join(part));
+        }
+        let limits = Default::default();
+        registry_platform_config::package::write_sum_file(&package, None, &limits, "test").unwrap();
+        prepared
+    }
+
+    fn documents() -> Prepared {
+        let example = "documents/examples/starter";
+        let prepared = Prepared::new(example, &format!("{example}/runtime.example.yaml"));
+        let limits = registry_documents::package::package_limits();
+        prepared.package("documents.yaml", &limits);
+        prepared
+    }
+
+    /// A held product is held at its first start and at the start after a
+    /// failure, which loads its files again.
+    #[test]
+    fn a_held_product_stays_held_when_it_is_started_again() {
+        let posture = registry_platform_config::declared_from(Some("development"), None).unwrap();
+        let casework = casework();
+        casework.package("casework.yaml", &registry_casework::package_limits());
+        for (product, prepared) in [
+            ("breg", breg()),
+            ("casework", casework),
+            ("coordinator", coordinator()),
+            ("messaging", messaging("127.0.0.1:8107", "127.0.0.1:9107")),
+            ("scheduling", scheduling()),
+            ("documents", documents()),
+        ] {
+            for held in [true, false] {
+                let mut placement = prepared.placement(product);
+                if held {
+                    placement.held.insert(product);
+                }
+                let checked = crate::check(product, &placement, posture).unwrap();
+                let reviewed = (checked.runtime_digest, checked.verified.package);
+                let start =
+                    |first| crate::next_start(product, first, &placement, posture, &reviewed);
+                let first = start(Some(checked.verified.member)).unwrap();
+                assert_eq!(is_held(&first), held, "{product}");
+                assert_eq!(is_held(&start(None).unwrap()), held, "{product} again");
+            }
+        }
+    }
+
+    /// The table that admits a name and the match that holds it agree, for
+    /// every product.
+    #[tokio::test]
+    async fn every_product_that_can_be_named_for_a_hold_is_held() {
+        let casework = casework();
+        casework.package("casework.yaml", &registry_casework::package_limits());
+        let members = [
+            ("breg", breg()),
+            ("casework", casework),
+            ("coordinator", coordinator()),
+            ("messaging", messaging("127.0.0.1:8107", "127.0.0.1:9107")),
+            ("scheduling", scheduling()),
+            ("documents", documents()),
+        ];
+        assert_eq!(members.each_ref().map(|(name, _)| *name), crate::SENDING);
+        for (product, prepared) in members {
+            let member = prepared.verify(product).unwrap().member;
+            assert!(is_held(&member.without_sending().unwrap()), "{product}");
+        }
+    }
+
+    #[test]
+    fn an_inspection_reports_a_coordinator_that_starts_held() {
+        let posture = registry_platform_config::declared_from(Some("development"), None).unwrap();
+        let prepared = coordinator();
+        let journal = prepared.runtime.with_file_name("audit.jsonl");
+        prepared.edit_runtime(
+            "/var/lib/registry-coordinator/audit.jsonl",
+            journal.to_str().unwrap(),
+        );
+        for held in [&[][..], &["coordinator"]] {
+            let mut placement = prepared.placement("coordinator");
+            placement.held.extend(held);
+            let (report, ..) = crate::inspect(&placement, posture).unwrap();
+            assert_eq!(report["restoreHold"], serde_json::json!(held));
+            assert_eq!(report["sendingBesideHold"], serde_json::json!([]));
+        }
+    }
+
+    /// Evidence with a status ledger, whose provider has the HTTPS origin that
+    /// such a ledger needs.
+    fn evidence_with_status() -> Prepared {
+        let prepared = evidence();
+        let package = prepared.runtime.with_file_name("package");
+        set_modes(&package, 0o755, 0o644);
+        let bundle = package.join("evidence.yaml");
+        let text = std::fs::read_to_string(&bundle).unwrap();
+        let provider = "providerId: urn:example:provider:certificate-check";
+        assert!(text.contains(provider));
+        let text = text.replace(provider, "providerId: https://evidence.example.test");
+        std::fs::write(&bundle, text).unwrap();
+        std::fs::remove_file(package.join("SHA256SUMS")).unwrap();
+        let limits = registry_evidence::bundle::evidence_package_limits();
+        registry_platform_config::package::write_sum_file(&package, None, &limits, "test").unwrap();
+        set_modes(&package, 0o555, 0o444);
+        set_modes(&prepared.runtime, 0o755, 0o644);
+        prepared.append_to_runtime(
+            "credentialStatus:\n  database:\n    \
+             runtimeUrlRef: secret:file/status-runtime-url\n    \
+             migrationUrlRef: secret:file/status-migration-url\n    \
+             transport: loopback-plaintext\n  pseudonymKeys:\n    \
+             current: {version: 1, keyRef: secret:file/status-pseudonym-key}\n  \
+             holderDigestKeys:\n    \
+             current: {version: 1, keyRef: secret:file/status-holder-digest-key}\n",
+        );
+        set_modes(&prepared.runtime, 0o555, 0o444);
+        prepared
+    }
+
+    #[tokio::test]
+    async fn a_hold_is_refused_beside_an_evidence_that_publishes_credential_status() {
+        let posture = registry_platform_config::declared_from(Some("development"), None).unwrap();
+        let plain = activated(evidence()).await;
+        let with_status = activated(evidence_with_status()).await;
+        // Their audit directories do not exist, which is refused only after
+        // the hold was looked at.
+        let refusal = |prepared: &Prepared, held: bool| {
+            let mut placement = prepared.placement("evidence");
+            if held {
+                placement.held.insert("messaging");
+            }
+            crate::inspect(&placement, posture).err().unwrap()
+        };
+        let refused = refusal(&with_status, true);
+        assert!(
+            refused.starts_with("evidence: it publishes credential status"),
+            "{refused}"
+        );
+        assert!(refused.contains("--only"), "{refused}");
+        for other in [refusal(&with_status, false), refusal(&plain, true)] {
+            assert!(other.contains("audit file"), "{other}");
+        }
+        for prepared in [plain, with_status] {
+            set_modes(&prepared.runtime.with_file_name("package"), 0o755, 0o644);
+        }
+    }
+
     /// A register whose database secret is not there.
     fn breg() -> Prepared {
         let example = "breg/examples/minimal";
@@ -1429,10 +1625,9 @@ mod tests {
         prepared
     }
 
-    /// Evidence whose authority is activated and whose audit key is not there.
-    async fn activated_evidence() -> Prepared {
+    /// This Evidence with its authority activated. Its audit key is not there.
+    async fn activated(prepared: Prepared) -> Prepared {
         use registry_evidence::{audit::EvidenceAuditLog, authority::AuthorityDocument};
-        let prepared = evidence();
         let package = prepared.runtime.with_file_name("package");
         let authority = prepared.runtime.with_file_name("authority");
         // Its store refuses a directory that a group may write, whatever the
@@ -1499,51 +1694,22 @@ mod tests {
             let unused = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             unused.local_addr().unwrap()
         };
-        let scheduling = {
-            let example = "scheduling/examples/standalone-exact-time";
-            let prepared = Prepared::new(example, &format!("{example}/runtime.example.yaml"));
-            let limits = registry_scheduling::config::package_limits();
-            prepared.package("scheduling.yaml", &limits);
-            prepared
-        };
         let casework = casework();
         casework.package("casework.yaml", &registry_casework::package_limits());
-        let messaging = {
-            let example = "messaging/examples/starter";
-            let runtime = product_file(&format!("{example}/runtime.example.yaml"))
-                .replace("127.0.0.1:8107", &ephemeral().to_string())
-                .replace("127.0.0.1:9107", &ephemeral().to_string());
-            let prepared = Prepared::with_runtime(example, &runtime);
-            let package = prepared.runtime.with_file_name("package");
-            std::fs::create_dir(&package).unwrap();
-            for part in ["messaging.yaml", "providers", "templates"] {
-                copy(&prepared.project.join(part), &package.join(part));
-            }
-            let limits = Default::default();
-            registry_platform_config::package::write_sum_file(&package, None, &limits, "test")
-                .unwrap();
-            prepared
-        };
-        let documents = {
-            let example = "documents/examples/starter";
-            let prepared = Prepared::new(example, &format!("{example}/runtime.example.yaml"));
-            let limits = registry_documents::package::package_limits();
-            prepared.package("documents.yaml", &limits);
-            prepared
-        };
+        let messaging = messaging(&ephemeral().to_string(), &ephemeral().to_string());
         // Discovery needs no secret.
         let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let discovery = discovery(&taken.local_addr().unwrap().to_string());
         let posture = registry_platform_config::declared_from(Some("development"), None).unwrap();
         for (product, prepared) in [
-            ("scheduling", scheduling),
+            ("scheduling", scheduling()),
             ("casework", casework),
             ("messaging", messaging),
-            ("documents", documents),
+            ("documents", documents()),
             ("discovery", discovery),
             ("adapter", adapter()),
             ("breg", breg()),
-            ("evidence", activated_evidence().await),
+            ("evidence", activated(evidence()).await),
             ("coordinator", coordinator()),
         ] {
             let placement = std::sync::Arc::new(prepared.placement(product));

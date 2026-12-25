@@ -152,6 +152,8 @@ pub(super) struct Checked {
     pub runtime_digest: String,
     pub listeners: Vec<SocketAddr>,
     pub audit: Option<PathBuf>,
+    /// Whether this is an Evidence that signs status lists from its ledger.
+    pub publishes_credential_status: bool,
     pub stop_within: Option<Duration>,
 }
 
@@ -197,6 +199,8 @@ pub(super) fn check(service: &'static Service, placed: &Placed) -> Result<Checke
         runtime_digest: sha256_uri(&bytes),
         listeners,
         audit: audit["path"].as_str().map(PathBuf::from),
+        publishes_credential_status: service.name == "evidence"
+            && !runtime["credentialStatus"].is_null(),
         stop_within: (service.stop)(&runtime)?,
     })
 }

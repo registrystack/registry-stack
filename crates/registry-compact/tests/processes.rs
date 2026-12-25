@@ -138,6 +138,54 @@ impl Deployment {
         deployment
     }
 
+    /// Declare Scheduling beside Discovery. Its database secret is not there,
+    /// so it is verified and then fails each start.
+    fn with_scheduling(self) -> Self {
+        let example = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../products/scheduling/examples/standalone-exact-time");
+        let policy = fs::read(example.join("scheduling.yaml")).unwrap();
+        write(
+            &self.root.join("scheduling/scheduling.yaml"),
+            &policy,
+            0o600,
+        );
+        registry_platform_config::package::write_package(
+            &self.root.join("scheduling-package"),
+            &BTreeMap::from([("scheduling.yaml".to_owned(), policy)]),
+            None,
+            &registry_scheduling::config::package_limits(),
+            "test",
+        )
+        .unwrap();
+        let root = self.root.to_str().unwrap();
+        let runtime = fs::read_to_string(example.join("runtime.example.yaml"))
+            .unwrap()
+            .replace("127.0.0.1:8105", &unused().to_string())
+            .replace("127.0.0.1:9105", &unused().to_string())
+            .replace(
+                "/srv/registry-scheduling/package",
+                &format!("{root}/scheduling-package"),
+            )
+            .replace("/var/lib/registry-scheduling", root);
+        write(&self.root.join("scheduling/runtime.yaml"), runtime, 0o600);
+        let service = self.root.join("service.yaml");
+        let declared = fs::read_to_string(&service).unwrap();
+        fs::write(service, declared + "  scheduling:\n    path: scheduling\n").unwrap();
+        self
+    }
+
+    /// The host with `arguments` after the service file.
+    fn command(&self, inspect: bool, arguments: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_registry-compact"));
+        command
+            .args(inspect.then_some("--inspect"))
+            .arg("--development")
+            .arg(self.root.join("service.yaml"))
+            .args(arguments)
+            .stdin(Stdio::null());
+        command
+    }
+
     fn service_runtime(&self, more: &str) {
         let text = format!(
             "listener:\n  bind: {}\n  shutdownGraceMilliseconds: 300\n{more}",
@@ -534,6 +582,7 @@ fn version_and_help_need_no_service_and_no_log() {
         "--only",
         "--runtime",
         "--process",
+        "--restore-hold",
         "--external-functions",
     ] {
         assert!(help.contains(argument), "{argument}");
@@ -558,6 +607,8 @@ fn wrong_arguments_end_with_status_two_and_a_refused_file_with_one() {
         &[][..],
         &["runtime.yaml"],
         &["service.yaml", "--unknown"],
+        &["service.yaml", "--restore-hold"],
+        &["service.yaml", "--restore-hold", "discovery"],
         &["service.yaml", "--runtime", "breg", "runtime.yaml"],
         &["--version", "service.yaml"],
         &["--posture", "unknown", "service.yaml"],
@@ -568,6 +619,77 @@ fn wrong_arguments_end_with_status_two_and_a_refused_file_with_one() {
     let absent = &["/absent/service.yaml"][..];
     assert_eq!(refused(absent, Some("unknown")), (Some(2), true));
     assert_eq!(refused(absent, None), (Some(1), false));
+}
+
+#[test]
+fn a_hold_is_refused_or_reported_and_never_dropped() {
+    let deployment = Deployment::new().with_scheduling();
+    deployment.service_runtime("credentialStatus: {}\n");
+    let binary = deployment.root.join("service/binary");
+    let runtime = deployment.root.join("service/runtime.yaml");
+    let evidence = [
+        "--process",
+        "evidence",
+        binary.to_str().unwrap(),
+        runtime.to_str().unwrap(),
+    ];
+    let inspected = |arguments: &[&str]| {
+        let output = deployment.command(true, arguments).output().unwrap();
+        let log = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.success(), log.is_empty(), "{log}");
+        if output.status.success() {
+            let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(report["sendingBesideHold"], serde_json::json!([]));
+            return Ok(report["restoreHold"].clone());
+        }
+        assert_eq!(output.status.code(), Some(1), "{log}");
+        Err(log)
+    };
+    assert_eq!(inspected(&evidence), Ok(serde_json::json!([])));
+    for name in ["all", "scheduling"] {
+        assert_eq!(
+            inspected(&["--restore-hold", name]),
+            Ok(serde_json::json!(["scheduling"]))
+        );
+        let beside_evidence = [&["--restore-hold", name][..], &evidence].concat();
+        let refusal = inspected(&beside_evidence).unwrap_err();
+        assert!(
+            refusal.contains("evidence: it publishes credential status")
+                && refusal.contains("leave out --process evidence"),
+            "{refusal}"
+        );
+    }
+    for arguments in [
+        &["--restore-hold", "messaging"][..],
+        &["--only", "discovery", "--restore-hold", "all"],
+    ] {
+        let refusal = inspected(arguments).unwrap_err();
+        assert!(refusal.contains("does not serve"), "{refusal}");
+    }
+}
+
+#[test]
+fn a_host_that_holds_a_product_says_so_when_it_starts() {
+    let deployment = Deployment::new().with_scheduling();
+    let log = deployment.root.join("log");
+    let mut host = Host {
+        child: deployment
+            .command(false, &["--restore-hold", "all"])
+            .stdout(Stdio::null())
+            .stderr(fs::File::create(&log).unwrap())
+            .spawn()
+            .unwrap(),
+        log,
+    };
+    host.serving("discovery", 1);
+    until("the host says what it holds", || {
+        host.log().lines().any(|line| {
+            line.contains("HELD AFTER A RESTORE")
+                && line.contains("scheduling")
+                && !line.contains("discovery")
+        })
+    });
+    assert_eq!(host.stop().code(), Some(0), "{}", host.log());
 }
 
 #[test]

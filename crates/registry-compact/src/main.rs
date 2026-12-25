@@ -20,6 +20,7 @@ use std::{
     path::{Path, PathBuf},
     process::ExitCode,
     sync::Arc,
+    time::Duration,
 };
 use supervisor::{drain_bound, supervise, Restarts, Stop};
 use tokio::sync::oneshot;
@@ -41,6 +42,21 @@ const PRODUCTS: [&str; 9] = [
     "discovery",
     "adapter",
 ];
+/// The products that send or retry without being asked.
+/// [`Member::without_sending`] holds each of them back. The others send nothing
+/// on their own. The Adapter only erases expired stored answers.
+const SENDING: [&str; 6] = [
+    "breg",
+    "casework",
+    "coordinator",
+    "messaging",
+    "scheduling",
+    "documents",
+];
+/// Names every served product of [`SENDING`].
+const HOLD_ALL: &str = "all";
+/// How often the log repeats which products are held.
+const HOLD_REMINDER: Duration = Duration::from_secs(5 * 60);
 type Status = Result<(), &'static str>;
 
 const USAGE: &str = "\
@@ -54,6 +70,9 @@ Serve the products that service.yaml declares from one process.
   --only PRODUCT                 Serve only this product, repeat for more
   --runtime PRODUCT FILE         Absolute runtime file of a product, instead of the one in its project
   --process SERVICE BINARY FILE  Run a supporting service beside the products, with absolute paths
+  --restore-hold PRODUCT         After a restore, serve this product without letting it send, retry
+                                 or erase on its own, or all, repeat for more. Coordinator also
+                                 places the hold in its database, where a person has to release it
   --external-functions           Confirm that the declared Functions host runs elsewhere
   --version                      Print the version
   --help                         Print this text
@@ -131,6 +150,20 @@ struct Placement {
     functions: Vec<String>,
     workflows: Vec<PathBuf>,
     processes: BTreeMap<&'static str, process::Placed>,
+    /// The products that start without sending, now and after a failure.
+    held: BTreeSet<&'static str>,
+}
+
+impl Placement {
+    /// The served products of [`SENDING`] that a hold on others leaves out.
+    /// Empty without a hold.
+    fn sending_beside_hold(&self) -> BTreeSet<&'static str> {
+        SENDING
+            .into_iter()
+            .filter(|_| !self.held.is_empty())
+            .filter(|name| self.runtimes.contains_key(name) && !self.held.contains(name))
+            .collect()
+    }
 }
 
 /// What the arguments say, before any file is read.
@@ -139,6 +172,7 @@ struct Arguments {
     only: BTreeSet<String>,
     overrides: BTreeMap<String, PathBuf>,
     processes: BTreeMap<&'static str, process::Placed>,
+    holds: BTreeSet<String>,
     external_functions: bool,
     workspace: Option<PathBuf>,
 }
@@ -151,6 +185,7 @@ fn arguments(mut args: impl Iterator<Item = String>) -> Result<Arguments, &'stat
     let mut only = BTreeSet::new();
     let mut overrides = BTreeMap::new();
     let mut processes = BTreeMap::new();
+    let mut holds = BTreeSet::new();
     let mut external_functions = false;
     let mut workspace = None;
     while let Some(flag) = args.next() {
@@ -182,6 +217,18 @@ fn arguments(mut args: impl Iterator<Item = String>) -> Result<Arguments, &'stat
                     return Err("expected one absolute binary and runtime file per service");
                 }
             }
+            "--restore-hold" => {
+                let name = args.next().ok_or("missing product")?;
+                if name != HOLD_ALL && !SENDING.contains(&name.as_str()) {
+                    return Err(
+                        "--restore-hold takes all, breg, casework, coordinator, messaging, \
+                         scheduling or documents",
+                    );
+                }
+                if !holds.insert(name) {
+                    return Err("duplicate selection");
+                }
+            }
             "--workspace-root" if workspace.is_none() => {
                 workspace = Some(PathBuf::from(args.next().ok_or("missing workspace root")?));
             }
@@ -194,6 +241,7 @@ fn arguments(mut args: impl Iterator<Item = String>) -> Result<Arguments, &'stat
         only,
         overrides,
         processes,
+        holds,
         external_functions,
         workspace,
     })
@@ -206,6 +254,7 @@ fn assignments(arguments: Arguments, inspecting: bool) -> Result<Placement, &'st
         only,
         overrides,
         processes,
+        holds,
         external_functions,
         workspace,
     } = arguments;
@@ -283,6 +332,17 @@ fn assignments(arguments: Arguments, inspecting: bool) -> Result<Placement, &'st
     if processes.keys().any(|name| members.contains_key(name)) {
         return Err("a product already runs in the shared process, select the others with --only");
     }
+    let held = SENDING
+        .into_iter()
+        .filter(|name| members.contains_key(name))
+        .filter(|name| holds.contains(HOLD_ALL) || holds.contains(*name))
+        .collect::<BTreeSet<_>>();
+    if holds.iter().any(|name| match name.as_str() {
+        HOLD_ALL => held.is_empty(),
+        name => !held.contains(name),
+    }) {
+        return Err("--restore-hold names a product that this host does not serve");
+    }
     Ok(Placement {
         runtimes: members,
         projects,
@@ -290,6 +350,7 @@ fn assignments(arguments: Arguments, inspecting: bool) -> Result<Placement, &'st
         functions,
         workflows,
         processes,
+        held,
     })
 }
 
@@ -457,6 +518,15 @@ fn local_function_port(
     Ok(function_port(&document["connections"]["digester"]))
 }
 
+/// Evidence signs and publishes status lists from its ledger, and a restored
+/// ledger can show a revoked credential as valid. No hold reaches that.
+fn status_refusal(name: &str, remedy: &str) -> String {
+    format!(
+        "{name}: it publishes credential status, which --restore-hold does not hold back. Keep it \
+         stopped until its database is recovered through the last change: {remedy}"
+    )
+}
+
 /// What `--inspect` prints, and what the host starts.
 type Inspected = (
     Value,
@@ -475,6 +545,12 @@ fn inspect(placement: &Placement, posture: DeclaredPosture) -> Result<Inspected,
         let checked =
             check(name, placement, posture).map_err(|reason| format!("{name}: {reason}"))?;
         let verified = &checked.verified;
+        if !placement.held.is_empty() && verified.member.publishes_credential_status() {
+            return Err(status_refusal(
+                name,
+                "select the other products with --only",
+            ));
+        }
         verified
             .listeners
             .iter()
@@ -503,6 +579,9 @@ fn inspect(placement: &Placement, posture: DeclaredPosture) -> Result<Inspected,
             .ok_or_else(|| "unknown service".to_owned())
             .and_then(|service| process::check(service, placed))
             .map_err(|reason| format!("{name}: {reason}"))?;
+        if !placement.held.is_empty() && checked.publishes_credential_status {
+            return Err(status_refusal(name, "leave out --process evidence"));
+        }
         checked
             .listeners
             .iter()
@@ -552,6 +631,8 @@ fn inspect(placement: &Placement, posture: DeclaredPosture) -> Result<Inspected,
         "products": products,
         "processes": processes,
         "posture": posture.posture.as_str(),
+        "restoreHold": placement.held,
+        "sendingBesideHold": placement.sending_beside_hold(),
         "stopSeconds": stop_seconds,
         "stopsWithoutLimit": without_limit,
     });
@@ -617,6 +698,25 @@ fn workers(total: Option<usize>, products: usize) -> usize {
     total.map_or(2, |total| (total / products).max(1))
 }
 
+/// What the next start of a product serves: what the host verified, or after a
+/// failure what it verifies again. A held product is held every time.
+fn next_start(
+    name: &'static str,
+    first: Option<Member>,
+    placement: &Placement,
+    posture: DeclaredPosture,
+    (runtime_digest, package): &(String, String),
+) -> Result<Member, String> {
+    let member = match first {
+        Some(member) => member,
+        None => check_again(name, placement, posture, runtime_digest, package)?,
+    };
+    if placement.held.contains(name) {
+        return member.without_sending();
+    }
+    Ok(member)
+}
+
 /// How the supervisor starts and restarts one checked product.
 fn member(
     name: &'static str,
@@ -643,11 +743,7 @@ fn member(
             listeners.clone(),
             patience,
             move || async move {
-                let member = match first {
-                    Some(member) => member,
-                    None => check_again(name, &placement, posture, &reviewed.0, &reviewed.1)?,
-                };
-                match member {
+                match next_start(name, first, &placement, posture, &reviewed)? {
                     Member::Register(inputs) => {
                         Box::pin(run_register(*inputs, &placement.runtimes[name], stop)).await
                     }
@@ -713,6 +809,40 @@ fn take_posture(
         }
     }
     Ok((posture, rest))
+}
+
+/// Say which products are held, and which beside them send as usual, now and
+/// again for as long as the host runs, so that neither is overlooked.
+async fn remind_of_hold(
+    held: &BTreeSet<&'static str>,
+    not_held: &BTreeSet<&'static str>,
+) -> std::convert::Infallible {
+    if held.is_empty() {
+        return std::future::pending().await;
+    }
+    // The others are held by this process alone.
+    let coordinator = if held.contains("coordinator") {
+        ". Coordinator then stays held by its own database, until a person releases that hold with \
+         coordinatorctl"
+    } else {
+        ""
+    };
+    let mut interval = tokio::time::interval(HOLD_REMINDER);
+    loop {
+        interval.tick().await;
+        tracing::warn!(
+            products = ?held,
+            "HELD AFTER A RESTORE: these products answer requests, but send, retry and erase \
+             nothing on their own. Start without --restore-hold to end this{coordinator}"
+        );
+        if !not_held.is_empty() {
+            tracing::warn!(
+                products = ?not_held,
+                "NOT HELD: these products send, retry and erase on their own as usual. If the \
+                 database of one was restored, stop now and hold it too, or leave it out"
+            );
+        }
+    }
 }
 
 /// The products a start will serve, once verified.
@@ -896,9 +1026,11 @@ async fn start() -> Result<(), Failure> {
             start: Box::new(move |stop| process::start(&service, posture, stop)),
         }))
         .collect();
-    supervise(members, Restarts::HOST, requested)
-        .await
-        .map_err(Failure::Stopped)
+    let not_held = placement.sending_beside_hold();
+    tokio::select! {
+        ended = supervise(members, Restarts::HOST, requested) => ended.map_err(Failure::Stopped),
+        never = remind_of_hold(&placement.held, &not_held) => match never {},
+    }
 }
 
 // This runtime only supervises. Each product brings its own. It polls every
@@ -944,7 +1076,6 @@ async fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     fn assignments(
         args: impl Iterator<Item = String>,
@@ -1272,6 +1403,122 @@ mod tests {
         ] {
             assert!(input(options).is_err(), "{options}");
         }
+    }
+
+    #[test]
+    fn a_hold_reaches_only_products_that_are_served_and_send() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../products/platform/examples/service-previews/permit-review");
+        let input = |options: &str| {
+            let service = root.join("service.yaml").display().to_string();
+            assignments(
+                [service, "--external-functions".to_owned()]
+                    .into_iter()
+                    .chain(options.split_whitespace().map(str::to_owned)),
+                false,
+            )
+        };
+        let held = |options| input(options).unwrap().held.into_iter().collect::<Vec<_>>();
+        assert!(held("").is_empty());
+        assert_eq!(held("--restore-hold casework"), ["casework"]);
+        assert_eq!(
+            held("--restore-hold all"),
+            ["breg", "casework", "coordinator"]
+        );
+        assert_eq!(held("--only casework --restore-hold all"), ["casework"]);
+        let beside = |options| {
+            let placement = input(options).unwrap();
+            placement
+                .sending_beside_hold()
+                .into_iter()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(beside("--restore-hold casework"), ["breg", "coordinator"]);
+        // Nothing to point out without a hold, or when all are held.
+        for options in [
+            "",
+            "--restore-hold all",
+            "--only casework --restore-hold casework",
+        ] {
+            assert!(beside(options).is_empty(), "{options}");
+        }
+        for options in [
+            "--restore-hold",
+            "--restore-hold unknown",
+            "--restore-hold evidence",
+            "--restore-hold casework --restore-hold casework",
+            // Known, and not served here.
+            "--restore-hold messaging",
+            "--only casework --restore-hold breg",
+            "--restore-hold all --restore-hold messaging",
+        ] {
+            assert!(input(options).is_err(), "{options}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_hold_is_said_at_the_start_and_every_five_minutes() {
+        #[derive(Clone, Default)]
+        struct Text(Arc<std::sync::Mutex<Vec<u8>>>);
+        impl std::io::Write for Text {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let text = Text::default();
+        let writer = text.clone();
+        let _logs = tracing::subscriber::set_default(
+            tracing_subscriber::fmt()
+                .json()
+                .with_writer(move || writer.clone())
+                .finish(),
+        );
+        let said_of = |product: &str, start: &str| {
+            let text = String::from_utf8(text.0.lock().unwrap().clone()).unwrap();
+            let products = format!("{{\"{product}\"}}");
+            let held = |line: &&str| {
+                let line = serde_json::from_str::<Value>(line).unwrap();
+                line["level"] == "WARN"
+                    && line["fields"]["products"] == products.as_str()
+                    && line["fields"]["message"]
+                        .as_str()
+                        .unwrap()
+                        .starts_with(start)
+            };
+            text.lines().filter(held).count()
+        };
+        let said = || said_of("messaging", "HELD AFTER A RESTORE");
+        let wait_beside = |held: BTreeSet<_>, not_held: BTreeSet<_>, seconds| async move {
+            let reminding = remind_of_hold(&held, &not_held);
+            let ended = tokio::time::timeout(Duration::from_secs(seconds), reminding).await;
+            assert!(ended.is_err());
+        };
+        let wait = |held, seconds| wait_beside(held, BTreeSet::new(), seconds);
+        wait(BTreeSet::new(), 601).await;
+        assert_eq!(said(), 0);
+        wait(BTreeSet::from(["messaging"]), 1).await;
+        assert_eq!(said(), 1);
+        wait(BTreeSet::from(["messaging"]), 601).await;
+        assert_eq!(said(), 1 + 3);
+        assert_eq!(said_of("scheduling", "NOT HELD"), 0);
+        wait_beside(
+            BTreeSet::from(["messaging"]),
+            BTreeSet::from(["scheduling"]),
+            1,
+        )
+        .await;
+        assert_eq!(said_of("scheduling", "NOT HELD"), 1);
+
+        // Only Coordinator stays held after a start without the option.
+        let stays = "Coordinator then stays held by its own database";
+        let told = || String::from_utf8(text.0.lock().unwrap().clone()).unwrap();
+        assert!(!told().contains(stays));
+        wait(BTreeSet::from(["coordinator"]), 1).await;
+        assert!(told().lines().last().unwrap().contains(stays));
     }
 
     #[test]
