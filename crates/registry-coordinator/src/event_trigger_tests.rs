@@ -713,6 +713,159 @@ fn optional_event_maps_match_parser_and_generated_schema_bounds() {
     );
 }
 
+/// A package that is installed already, with this schema at `place`.
+fn installed(package: &Definition, place: &str, schema: Value) -> Definition {
+    let mut snapshot: Value = serde_json::from_str(&package.snapshot().unwrap()).unwrap();
+    *snapshot.pointer_mut(&format!("/workflow/{place}")).unwrap() = schema;
+    // A package names the revision of each of its Transforms.
+    let sources = snapshot["sources"].clone();
+    let transforms = snapshot["workflow"]["functions"].as_object_mut().unwrap();
+    for transform in transforms.values_mut() {
+        let declared = serde_json::from_value(transform.clone()).unwrap();
+        let source = sources[transform["source"].as_str().unwrap()]
+            .as_str()
+            .unwrap();
+        transform["revision"] = json!(crate::functions::revision(&declared, source).unwrap());
+    }
+    Definition::from_snapshot(&snapshot.to_string()).unwrap()
+}
+
+/// A workflow that starts from an event through a Transform, and whose first
+/// step waits for a time that another Transform names.
+fn transforms_during_a_start() -> Value {
+    let mut project = project_value();
+    let transform = |entrypoint: &str, input: &Value, output: Value| {
+        json!({"runtime":"rhai","source":"functions.rhai","entrypoint":entrypoint,
+            "inputs":{"value":input},"output":output})
+    };
+    let mapping = |transform: &str| json!({"type":"transform","transform":transform,"inputs":{"value":{"type":"input"}}});
+    let input = project["workflow"]["input"].clone();
+    project["transforms"] = json!({
+        "event-input":transform("event_input", &project["types"]["event"], input.clone()),
+        "first-due":transform("first_due", &input, json!({"type":"string","format":"date-time"})),
+    });
+    let workflow = &mut project["workflow"];
+    workflow["eventTriggers"]["record-saved"]["input"] = mapping("event-input");
+    workflow["start"] = json!("due");
+    workflow["steps"]["due"] =
+        json!({"type":"wait-until","next":"complete","waitUntil":mapping("first-due")});
+    project
+}
+
+fn load_with_transforms(project: &Value) -> Result<Definition> {
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join("workflow.yaml"), project.to_string()).unwrap();
+    let source = r#"
+        fn event_input(args) { #{recordId: args.value.data.recordId} }
+        fn first_due(args) { "2026-01-01T00:00:00Z" }
+    "#;
+    std::fs::write(folder.path().join("functions.rhai"), source).unwrap();
+    Definition::load(folder.path())
+}
+
+/// The schemas of a start or an event have to be quick to check for every text.
+#[test]
+fn a_new_package_has_no_word_with_a_slow_check_in_a_start_or_an_event() {
+    let slow = [
+        (
+            json!({"type":"string","pattern":r"^(a|b)\1$"}),
+            "pattern",
+            "characters around it",
+        ),
+        (
+            json!({"type":"object","patternProperties":{"^(?!x)":{"type":"string"}}}),
+            "patternProperties",
+            "characters around it",
+        ),
+        (
+            json!({"type":"object","unevaluatedProperties":false}),
+            "unevaluatedProperties",
+            "additionalProperties",
+        ),
+        (
+            json!({"type":"string","format":"regex"}),
+            "format: regex",
+            "maxLength",
+        ),
+        (json!({"$ref":"#/$defs/node"}), "$ref", "levels"),
+    ];
+    let package = load_with_transforms(&transforms_during_a_start()).unwrap();
+    // Where the author writes the schema, where the package has it, and which
+    // place the refusal names.
+    for (authored, part, field) in [
+        (
+            "/types/event",
+            "eventTriggers/record-saved/event",
+            "/workflow/eventTriggers/record-saved/event",
+        ),
+        ("/workflow/input", "input", "/workflow/input"),
+        (
+            "/transforms/event-input/inputs/value",
+            "functions/event-input/inputs/value",
+            "/transforms/event-input/inputs/value",
+        ),
+        (
+            "/transforms/event-input/output",
+            "functions/event-input/output",
+            "/transforms/event-input/output",
+        ),
+        (
+            "/transforms/first-due/inputs/value",
+            "functions/first-due/inputs/value",
+            "/transforms/first-due/inputs/value",
+        ),
+    ] {
+        for (schema, word, instead) in &slow {
+            let mut project = transforms_during_a_start();
+            let checked = project.pointer_mut(authored).unwrap();
+            checked["properties"]["note"] = schema.clone();
+            if *word == "$ref" {
+                checked["$defs"] = json!({"node":{
+                    "type":"object","properties":{"next":{"$ref":"#/$defs/node"}}
+                }});
+            }
+            let checked = checked.clone();
+            let Err(refused) = load_with_transforms(&project) else {
+                panic!("a new package accepts {schema} in {field}");
+            };
+            assert_eq!(
+                refused.code, "coordinator.definition.slow-check",
+                "{field}: {schema}"
+            );
+            assert_eq!(refused.field.as_deref(), Some(field));
+            let place = if *word == "$ref" {
+                "/next"
+            } else {
+                "/properties/note"
+            };
+            for named in [*word, place] {
+                assert!(refused.message.contains(named), "{}", refused.message);
+            }
+            let action = refused.suggested_action.as_deref().unwrap();
+            assert!(action.contains(instead), "{action}");
+
+            // An installed package and its open cases go on.
+            installed(&package, part, checked);
+        }
+    }
+    // Another Transform can read a reply, where the page allows these words.
+    let mut project = transforms_during_a_start();
+    let mut later = project["transforms"]["first-due"].clone();
+    later["inputs"]["value"]["properties"]["note"] = slow[0].0.clone();
+    project["transforms"]["later-due"] = later;
+    let mut wait = project["workflow"]["steps"]["due"].clone();
+    wait["waitUntil"]["transform"] = json!("later-due");
+    project["workflow"]["steps"]["due"]["next"] = json!("later");
+    project["workflow"]["steps"]["later"] = wait;
+    load_with_transforms(&project).unwrap();
+    // A list has at most 256 entries here, so `uniqueItems` ends soon. The
+    // contract of a review request has it.
+    let mut project = project_value();
+    project["workflow"]["input"]["properties"]["notes"] =
+        json!({"type":"array","uniqueItems":true,"items":{"type":"string","pattern":"^[a-z]+$"}});
+    definition(&project.to_string());
+}
+
 #[test]
 fn a_function_used_only_by_an_event_trigger_is_hash_covered() {
     let project = tempfile::tempdir().unwrap();
@@ -1370,22 +1523,6 @@ mod postgres {
     /// Enough to act during the check.
     const LONG: usize = 10;
 
-    /// A package that is installed already, with this schema at `place`.
-    fn installed(package: &Definition, place: &str, schema: Value) -> Definition {
-        let mut snapshot: Value = serde_json::from_str(&package.snapshot().unwrap()).unwrap();
-        *snapshot.pointer_mut(&format!("/workflow/{place}")).unwrap() = schema;
-        // A package names the revision of each of its Transforms.
-        let sources = snapshot["sources"].clone();
-        let transforms = snapshot["workflow"]["functions"].as_object_mut().unwrap();
-        for transform in transforms.values_mut() {
-            let declared = serde_json::from_value(transform.clone()).unwrap();
-            let source = sources[transform["source"].as_str().unwrap()]
-                .as_str()
-                .unwrap();
-            transform["revision"] = json!(crate::functions::revision(&declared, source).unwrap());
-        }
-        Definition::from_snapshot(&snapshot.to_string()).unwrap()
-    }
     fn slow_input(patterns: usize) -> Definition {
         let package = definition(&takes("slow-input").to_string());
         installed(&package, "input/properties/recordId", slow_type(patterns))

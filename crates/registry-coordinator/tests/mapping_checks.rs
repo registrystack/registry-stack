@@ -54,7 +54,15 @@ fn project() -> Value {
                                 "type": "string"
                             },
                             "child": {
-                                "$ref": "#/$defs/Node"
+                                "$ref": "#/$defs/Leaf"
+                            }
+                        }
+                    },
+                    "Leaf": {
+                        "type": "object",
+                        "properties": {
+                            "name": {
+                                "type": "string"
                             }
                         }
                     }
@@ -477,8 +485,21 @@ fn a_request_without_the_mark_cannot_name_a_piece_of_work() {
 #[test]
 fn open_members_accept_any_path_beneath_them() {
     let mut project = project();
-    project["workflow"]["steps"]["done"]["output"] = json!({"type": "transform", "transform": "combine", "inputs": {"arg0": {"type": "input", "path": "/labels/lname"}, "arg1": {"type": "input", "path": "/labels/other"}, "arg2": {"type": "input", "path": "/tree/child/child/child/name"}, "arg3": {"type": "input", "path": "/slots/3"}, "arg4": {"type": "input", "path": "/extra/any/depth"}, "arg5": {"type": "step", "step": "read", "path": "/data/domainData/any/0/depth"}, "arg6": {"type": "step", "step": "read", "path": "/data/extension"}, "arg7": {"type": "step", "step": "read", "path": "/links/self"}, "arg8": {"type": "step", "step": "lookup", "path": "/body/0/a~1b"}}});
+    project["workflow"]["steps"]["done"]["output"] = json!({"type": "transform", "transform": "combine", "inputs": {"arg0": {"type": "input", "path": "/labels/lname"}, "arg1": {"type": "input", "path": "/labels/other"}, "arg2": {"type": "input", "path": "/tree/child/name"}, "arg3": {"type": "input", "path": "/slots/3"}, "arg4": {"type": "input", "path": "/extra/any/depth"}, "arg5": {"type": "step", "step": "read", "path": "/data/domainData/any/0/depth"}, "arg6": {"type": "step", "step": "read", "path": "/data/extension"}, "arg7": {"type": "step", "step": "read", "path": "/links/self"}, "arg8": {"type": "step", "step": "lookup", "path": "/body/0/a~1b"}}});
     load(&project, "fn combine(__named) { let a = __named.arg0; let b = __named.arg1; let c = __named.arg2; let d = __named.arg3; let e = __named.arg4; let f = __named.arg5; let g = __named.arg6; let h = __named.arg7; let i = __named.arg8;  () }").unwrap();
+
+    // Only a reply can have a type that leads back to itself.
+    project["operations"]["external-get"]["responseSchema"] = json!({
+        "type": "object",
+        "properties": {"status": {"type": "integer"}, "body": {
+            "type": "object", "properties": {"tree": {"$ref": "#/$defs/Node"}}}},
+        "$defs": {"Node": {"type": "object", "properties": {
+            "name": {"type": "string"}, "child": {"$ref": "#/$defs/Node"}}}}
+    });
+    project["workflow"]["steps"]["done"]["output"]["inputs"] = json!({
+        "arg0": {"type": "step", "step": "lookup", "path": "/body/tree/child/child/child/name"}
+    });
+    load(&project, "fn combine(__named) { __named.arg0 }").unwrap();
 }
 
 #[test]
