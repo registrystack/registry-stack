@@ -31,7 +31,8 @@
 //! batches it committed, and the next run continues from there. A preview
 //! is one transaction that counts everything due. The runtime runs it on an interval with its own credential;
 //! `messagingctl retention erase-expired` runs it with the migration
-//! credential, as a preview unless applied. A cutoff later than the
+//! credential, as a preview unless applied. A runtime started without sending
+//! does not run it. A cutoff later than the
 //! database's clock is refused: retention erases what has expired, never
 //! what will.
 

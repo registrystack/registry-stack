@@ -32,7 +32,7 @@ use registry_messaging::dispatch::{
     PROVIDER_UNCONFIGURED,
 };
 use registry_messaging::messages::{OperatorAction, SettleOutcome};
-use registry_messaging::runtime::{assemble, Listeners};
+use registry_messaging::runtime::{assemble, Listeners, StartupInputs};
 use registry_messaging_core::{Channel, MessageStatus};
 use registry_platform_dispatch::postgres::{DispatchOutcome, DispatchWorker, WorkerConfig};
 use registry_platform_dispatch::{FailureCode, ReceiverReference, SendOutcome, Sent};
@@ -364,6 +364,85 @@ async fn a_submission_repeated_after_a_restore_keeps_its_message_id_and_provider
         "the same content repeats its provider key"
     );
     assert_ne!(keys[0], keys[2], "other content has another provider key");
+}
+
+/// The acceptance time a message row holds, in microseconds.
+async fn stored_acceptance(harness: &Harness, id: Uuid) -> i64 {
+    harness
+        .count(&format!(
+            "SELECT (extract(epoch FROM accepted_at) * 1000000)::bigint \
+               FROM messaging_messages WHERE message_id = '{id}'"
+        ))
+        .await
+}
+
+/// The email `Message-ID` is built from the acceptance time, so it must come
+/// from the stored row: the same for each attempt, also after the row went
+/// through a dump, and another one once the submission is accepted again.
+#[tokio::test]
+async fn every_attempt_carries_the_stored_acceptance_time_and_a_new_acceptance_another() {
+    let harness = Harness::start().await;
+    let transport = Scripted::new(Script::Transient(None));
+    let (dispatcher, sender) = worker_over(&harness, Arc::clone(&transport));
+
+    let (status, receipt) = harness
+        .submit(&sender_token(), "restored-key", &email_submission())
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{receipt}");
+    let id: Uuid = receipt["id"].as_str().unwrap().parse().unwrap();
+    // An acceptance long before the attempts, with every microsecond digit
+    // in use, so neither a clock nor a rounded value passes. A plain dump
+    // carries the column as this text.
+    harness
+        .execute(
+            "UPDATE messaging_messages \
+                SET accepted_at = '2026-09-21 14:13:20.123456+00'::timestamptz::text::timestamptz \
+              WHERE message_id = $1",
+            &[&id],
+        )
+        .await;
+    assert_eq!(stored_acceptance(&harness, id).await, 1_790_000_000_123_456);
+    for _ in 0..2 {
+        assert_eq!(
+            dispatcher.dispatch_once(&sender).await.unwrap(),
+            DispatchOutcome::RetryScheduled
+        );
+        harness
+            .execute(
+                "UPDATE messaging_dispatch_jobs SET next_attempt_at = now() WHERE message_id = $1",
+                &[&id],
+            )
+            .await;
+    }
+
+    rewind_submissions(&harness).await;
+    let (status, receipt) = harness
+        .submit(&sender_token(), "restored-key", &email_submission())
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{receipt}");
+    assert_eq!(receipt["id"], id.to_string());
+    let accepted_again = stored_acceptance(&harness, id).await;
+    assert_eq!(
+        dispatcher.dispatch_once(&sender).await.unwrap(),
+        DispatchOutcome::RetryScheduled
+    );
+
+    let seen: Vec<(Uuid, i64)> = transport
+        .seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|message| (message.message_id, message.accepted_at_micros))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            (id, 1_790_000_000_123_456),
+            (id, 1_790_000_000_123_456),
+            (id, accepted_again),
+        ]
+    );
+    assert_ne!(accepted_again, 1_790_000_000_123_456);
 }
 
 #[tokio::test]
@@ -1589,4 +1668,291 @@ async fn a_shutdown_finishes_the_send_in_flight_and_claims_nothing_more() {
     assert_eq!(harness.state(in_flight).await, "delivered");
     assert_eq!(transport.sends(after), 0);
     assert_eq!(harness.state(after).await, "pending");
+}
+
+/// A runtime file over the harness's database that serves with its own
+/// journal, a metrics listener and an issuer key the production verifier
+/// accepts, and a sender's bearer under that key.
+fn served_runtime(harness: &Harness) -> (std::path::PathBuf, String) {
+    let path = harness.runtime_path();
+    let root = path.parent().unwrap();
+    let mut runtime: Value = serde_norway::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let key = registry_platform_testing::access_token_test_key(jsonwebtoken::Algorithm::ES256);
+    let jwks = format!("MESSAGING_JWKS_{}", Uuid::new_v4().simple()).to_ascii_uppercase();
+    std::env::set_var(
+        &jwks,
+        registry_platform_testing::jwks_from_private_jwk(&key).to_string(),
+    );
+    let issuer = &mut runtime["authentication"]["oidc"]["issuers"]["main"];
+    issuer["scopeClaim"] = json!("registry_scopes");
+    issuer["jwksSource"]["documentRef"] = json!(format!("secret:env/{jwks}"));
+    let metrics = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    runtime["metricsListener"] = json!({"bind": metrics.to_string()});
+    runtime["audit"]["path"] = json!(root.join("served").join("audit.jsonl"));
+    std::fs::create_dir(root.join("served")).unwrap();
+    let served = root.join("served.yaml");
+    std::fs::write(&served, serde_norway::to_string(&runtime).unwrap()).unwrap();
+    let now = chrono::Utc::now().timestamp();
+    let mut claims = support::sender_claims(support::SENDER_PRINCIPAL);
+    claims["iss"] = json!(support::ISSUER);
+    claims["aud"] = json!(support::AUDIENCE);
+    claims["iat"] = json!(now);
+    claims["exp"] = json!(now + 300);
+    let bearer = registry_platform_testing::sign_compact_jwt_with_key(
+        &key,
+        "at+jwt",
+        key.kid.as_deref().unwrap(),
+        claims,
+    );
+    (served, bearer)
+}
+
+/// One start of the served runtime, held or ordinary.
+struct Served {
+    api: String,
+    metrics: String,
+    log: registry_platform_testing::CapturedDiagnosticLogs,
+    stop: tokio::sync::oneshot::Sender<()>,
+    task: tokio::task::JoinHandle<Result<(), registry_messaging::runtime::RuntimeError>>,
+}
+
+impl Served {
+    async fn start(runtime: &std::path::Path, transport: &Arc<Scripted>, held: bool) -> Self {
+        use tracing::instrument::WithSubscriber as _;
+
+        let mut inputs =
+            StartupInputs::load(runtime, registry_messaging::config::DEFAULT_POSTURE).unwrap();
+        if held {
+            inputs = inputs.without_sending();
+        }
+        let config = inputs.config();
+        let api = format!("http://{}", config.listener.bind.socket_addr());
+        let metrics = config.metrics_listener.as_ref().unwrap();
+        let metrics = format!("http://{}/metrics", metrics.bind.socket_addr());
+        let mut transports = Transports::new();
+        transports.insert("mail-relay", transport.clone()).unwrap();
+        let log = registry_platform_testing::CapturedDiagnosticLogs::default();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let task = tokio::spawn(
+            async move {
+                inputs
+                    .serve_until(transports, async {
+                        stopped.await.expect("the test requests the stop");
+                    })
+                    .await
+            }
+            .with_subscriber(log.subscriber()),
+        );
+        let client = registry_platform_httputil::reqwest_client();
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while client.get(format!("{api}/ready")).send().await.is_err() {
+                assert!(!task.is_finished(), "the runtime stopped before serving");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the runtime serves");
+        Self {
+            api,
+            metrics,
+            log,
+            stop,
+            task,
+        }
+    }
+
+    /// The background work the start named, in the order it named it.
+    fn workers(&self) -> String {
+        self.log
+            .text()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .find_map(|line| Some(line["fields"]["workers"].as_str()?.to_owned()))
+            .expect("the start names its background work")
+    }
+
+    /// The work the start warned it holds back, if it holds any.
+    fn waiting(&self) -> Option<String> {
+        self.log
+            .text()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter(|line| line["level"] == "WARN")
+            .find_map(|line| Some(line["fields"]["waiting"].as_str()?.to_owned()))
+    }
+
+    async fn scrape(&self) -> String {
+        let client = registry_platform_httputil::reqwest_client();
+        let answer = client.get(&self.metrics).send().await.unwrap();
+        answer.text().await.unwrap()
+    }
+
+    async fn stop(self) {
+        self.stop.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), self.task)
+            .await
+            .expect("the runtime stops")
+            .unwrap()
+            .expect("a requested stop is clean");
+    }
+}
+
+/// Every dispatch job, attempt and payload, as stored.
+async fn stored_work(harness: &Harness) -> String {
+    harness
+        .isolated
+        .admin
+        .query_one(
+            "SELECT concat((SELECT jsonb_agg(to_jsonb(job) ORDER BY message_id) \
+                              FROM messaging_dispatch_jobs AS job), \
+                           (SELECT jsonb_agg(to_jsonb(attempt) ORDER BY message_id, attempt) \
+                              FROM messaging_attempts AS attempt), \
+                           (SELECT jsonb_agg(to_jsonb(payload) ORDER BY message_id) \
+                              FROM messaging_message_payloads AS payload))",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0)
+}
+
+/// Cancel `id` so long ago that its payload is past the default payload period.
+async fn cancelled_long_ago(harness: &Harness, id: Uuid) {
+    let changed = harness
+        .execute(
+            "UPDATE messaging_dispatch_jobs \
+                SET state = 'cancelled', next_attempt_at = NULL, \
+                    updated_at = now() - interval '8 days' \
+              WHERE message_id = $1",
+            &[&id],
+        )
+        .await;
+    assert_eq!(changed, 1);
+}
+
+async fn payload_erased(harness: &Harness, id: Uuid) -> bool {
+    harness
+        .isolated
+        .admin
+        .query_one(
+            "SELECT erased_at IS NOT NULL FROM messaging_message_payloads WHERE message_id = $1",
+            &[&id],
+        )
+        .await
+        .unwrap()
+        .get(0)
+}
+
+/// A start without sending leaves a due message, a waiting retry, a lapsed
+/// lease, a message past its expiry and an overdue payload as they are while
+/// the API accepts and answers. The next ordinary start sends each waiting
+/// message once, expires the late one and erases the payload.
+#[tokio::test]
+async fn a_start_without_sending_keeps_the_queue_until_an_ordinary_start() {
+    let harness = Harness::start().await;
+    let transport = Scripted::new(Script::Transient(None));
+    let (dispatcher, sender) = worker_over(&harness, Arc::clone(&transport));
+    let retried = harness.accepted(&email_submission()).await;
+    assert_eq!(
+        dispatcher.dispatch_once(&sender).await.unwrap(),
+        DispatchOutcome::RetryScheduled
+    );
+    let lapsed = harness.accepted(&email_submission()).await;
+    drop(dispatcher.claim().await.unwrap().leased().unwrap());
+    lapse_lease(&harness, lapsed).await;
+    make_due(&harness, retried).await;
+    let due = harness.accepted(&email_submission()).await;
+    let overdue = harness.accepted(&email_submission()).await;
+    cancelled_long_ago(&harness, overdue).await;
+    let late = harness.accepted(&email_submission()).await;
+    lapse_expiry(&harness, late).await;
+    let before = stored_work(&harness).await;
+
+    let (runtime, bearer) = served_runtime(&harness);
+    let receiver = Scripted::new(Script::Accepted);
+    let held = Served::start(&runtime, &receiver, true).await;
+    // Three idle polls of the dispatch worker, and longer than the first
+    // retention sweep, which an ordinary start runs at once.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(receiver.total(), 0, "nothing is sent while held");
+    assert_eq!(
+        stored_work(&harness).await,
+        before,
+        "the queue and the payloads are as they were"
+    );
+    assert!(held.scrape().await.contains("\nmessaging_sending_held 1\n"));
+
+    let client = registry_platform_httputil::reqwest_client();
+    let accepted = client
+        .post(format!("{}/v1/messages", held.api))
+        .bearer_auth(&bearer)
+        .header("idempotency-key", "accepted-while-held")
+        .json(&email_submission())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(accepted.status().as_u16(), 202);
+    let accepted: Value = accepted.json().await.unwrap();
+    let submitted: Uuid = accepted["id"].as_str().unwrap().parse().unwrap();
+    let read = client
+        .get(format!("{}/v1/messages/{submitted}", held.api))
+        .bearer_auth(&bearer)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(read.status().as_u16(), 200);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(receiver.total(), 0, "nor is what the API accepts");
+    assert_eq!(harness.state(submitted).await, "pending");
+    assert_eq!(held.workers(), "");
+    assert_eq!(
+        held.waiting().as_deref(),
+        Some("retention sweep, dispatch worker")
+    );
+    held.stop().await;
+
+    let ordinary = Served::start(&runtime, &receiver, false).await;
+    tokio::time::timeout(Duration::from_secs(20), async {
+        for (id, settled) in [
+            (retried, "delivered"),
+            (due, "delivered"),
+            (submitted, "delivered"),
+            (lapsed, "unknown"),
+            (late, "expired"),
+        ] {
+            while harness.state(id).await != settled {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+        while !payload_erased(&harness, overdue).await {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the ordinary start works the queue off and erases the payload");
+    assert!(ordinary
+        .scrape()
+        .await
+        .contains("\nmessaging_sending_held 0\n"));
+    assert_eq!(ordinary.workers(), "retention sweep, dispatch worker");
+    assert_eq!(ordinary.waiting(), None);
+    ordinary.stop().await;
+    for id in [retried, due, submitted] {
+        assert_eq!(receiver.sends(id), 1);
+    }
+    assert_eq!(receiver.total(), 3, "each message leaves exactly once");
+
+    let journal =
+        std::fs::read_to_string(runtime.parent().unwrap().join("served").join("audit.jsonl"))
+            .unwrap();
+    let starts: Vec<Value> = journal
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|entry| entry["record"]["event"] == "messaging.runtime.started")
+        .map(|entry| entry["record"]["sendingHeld"].clone())
+        .collect();
+    assert_eq!(starts, [json!(true), json!(false)]);
 }

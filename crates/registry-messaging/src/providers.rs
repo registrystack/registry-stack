@@ -324,6 +324,7 @@ impl MessageTransport for SmtpTransport {
             .send_within(
                 &SmtpMessage {
                     message_id: &message_id,
+                    accepted_at_micros: message.accepted_at_micros,
                     from: &message.sender,
                     to: &message.recipient,
                     parts: &message.parts,

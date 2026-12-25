@@ -123,7 +123,9 @@ invariants:
       The core's check_message_visibility decision, applied on the status and
       cancel routes after authentication against the stored submitter: only
       the submitter and operator profiles see a message, and a missing message
-      answers exactly like an invisible one. Original receipt lookup requires
+      answers exactly like an invisible one. For a sender the store looks a
+      message up by its submitter too, so visibility is decided before the
+      attempts are read. Original receipt lookup requires
       the exact submitter issuer and subject, original key, and canonical request
       hash; a different principal never gains receipt ownership.
       The verified context cannot change the bearer principal, profile or
@@ -280,7 +282,8 @@ invariants:
       submission receipt is dropped when its
       retention.receiptRetentionDays end. Each terminal job is
       locked before its payload is erased, so an operator requeue that commits
-      first keeps the payload.
+      first keeps the payload. A runtime started without sending runs no
+      retention (MESSAGING-RES-11).
     refusal: >-
       Skip every pending, leased, or unknown message whatever its age, and
       erase every expired terminal payload; refuse a cutoff later than the

@@ -168,7 +168,7 @@ async fn plan_apply_and_status_are_one_operator_journey() {
         applied["activation"]["activationId"]
     );
     assert_eq!(unchanged["activatedAt"], applied["activation"]["appliedAt"]);
-    let next_step = "Restart the service unless you know that it was restarted after this activation finished. A restart is always safe. Then run `messagingctl status --runtime-config FILE`.";
+    let next_step = "Restart the service unless you know that it was restarted after this activation finished. Then run `messagingctl status --runtime-config FILE`.";
     assert_eq!(unchanged["nextStep"], next_step);
 
     let (code, refused) = json(&runtime, &["apply", "--apply"]);

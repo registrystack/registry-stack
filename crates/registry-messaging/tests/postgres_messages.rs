@@ -894,6 +894,50 @@ async fn a_predicted_message_id_does_not_tell_another_caller_whether_it_exists()
     assert_eq!(harness.state(stored).await, "pending");
 }
 
+/// SEC-04: visibility is decided before the attempts are read. With the
+/// attempts out of reach, a read that needs them fails, while a message the
+/// caller may not see and one that does not exist are both still answered.
+#[tokio::test]
+async fn visibility_is_decided_before_the_attempts_are_read() {
+    let harness = Harness::start().await;
+    let stored = harness.accepted(&email_submission()).await;
+    let absent = Uuid::new_v4();
+    harness
+        .execute(
+            "ALTER TABLE messaging_attempts RENAME TO messaging_attempts_out_of_reach",
+            &[],
+        )
+        .await;
+
+    let submitter = sender_token();
+    let other = sender_token_for(OTHER_SENDER_PRINCIPAL);
+    let operator = operator_token();
+    for (method, suffix) in [("GET", ""), ("POST", "/cancel")] {
+        for (token, id) in [(&submitter, stored), (&operator, stored)] {
+            let answer = harness
+                .call(method, &format!("/v1/messages/{id}{suffix}"), Some(token))
+                .await;
+            assert_problem(
+                &answer,
+                StatusCode::SERVICE_UNAVAILABLE,
+                "service.unavailable",
+            );
+        }
+        for (token, id) in [
+            (&other, stored),
+            (&other, absent),
+            (&submitter, absent),
+            (&operator, absent),
+        ] {
+            let answer = harness
+                .call(method, &format!("/v1/messages/{id}{suffix}"), Some(token))
+                .await;
+            assert_problem(&answer, StatusCode::NOT_FOUND, "message.not-visible");
+        }
+    }
+    assert_eq!(harness.state(stored).await, "pending");
+}
+
 /// SEC-01: only a sender submits, and only through what its profile lists.
 #[tokio::test]
 async fn a_submission_outside_the_callers_role_or_profile_is_refused_before_the_store() {

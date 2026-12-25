@@ -436,6 +436,7 @@ pub async fn serve_from_path_until(
 pub struct StartupInputs {
     config: RuntimeConfig,
     package: LoadedPackage,
+    held: bool,
 }
 
 impl StartupInputs {
@@ -445,7 +446,11 @@ impl StartupInputs {
         let package = config
             .load_package()
             .inspect_err(|_| config.posture_report().log_startup())?;
-        Ok(Self { config, package })
+        Ok(Self {
+            config,
+            package,
+            held: false,
+        })
     }
 
     #[must_use]
@@ -458,6 +463,23 @@ impl StartupInputs {
         &self.package
     }
 
+    /// Serve without the dispatch worker and the retention sweep, for a start
+    /// after a restore: no message is sent, retried, expired or recovered from
+    /// a lapsed lease, and nothing is erased, until a start without this. The
+    /// API runs, and deadlines keep running: the next ordinary start expires a
+    /// message whose `expiresAt` passed meanwhile.
+    #[must_use]
+    pub fn without_sending(mut self) -> Self {
+        self.held = true;
+        self
+    }
+
+    /// Whether [`Self::without_sending`] applies to this start.
+    #[must_use]
+    pub fn sending_held(&self) -> bool {
+        self.held
+    }
+
     /// Serve until `shutdown` resolves, then shut down gracefully, as
     /// [`Listeners::serve_until`] does.
     pub async fn serve_until(
@@ -465,10 +487,14 @@ impl StartupInputs {
         transports: Transports,
         shutdown: impl std::future::Future<Output = ()>,
     ) -> Result<(), RuntimeError> {
-        let Self { config, package } = self;
+        let Self {
+            config,
+            package,
+            held,
+        } = self;
         config.posture_report().log_startup();
         let listeners = Listeners::bind(&config).await?;
-        let app = assemble_package(&config, package, transports).await?;
+        let app = assemble_package(&config, package, transports, held).await?;
         tracing::info!(
             listener = %config.listener.bind.socket_addr(),
             metrics_listener = config.metrics_listener.is_some(),
@@ -483,8 +509,28 @@ impl StartupInputs {
 pub struct Assembled {
     public: axum::Router,
     metrics: axum::Router,
-    worker: DispatchWorker<crate::dispatch::MessageDispatchStore, MessageSender>,
-    retention: RetentionSweep,
+    /// Absent while sending is held.
+    worker: Option<DispatchWorker<crate::dispatch::MessageDispatchStore, MessageSender>>,
+    /// Absent while sending is held.
+    retention: Option<RetentionSweep>,
+}
+
+impl Assembled {
+    /// The background work of this service by name, each with whether it runs.
+    /// A new field does not compile until it is judged here: work that sends,
+    /// retries, expires or erases messages does not run while sending is held.
+    fn background_work(&self) -> [(&'static str, bool); 2] {
+        let Self {
+            public: _,
+            metrics: _,
+            worker,
+            retention,
+        } = self;
+        [
+            ("retention sweep", retention.is_some()),
+            ("dispatch worker", worker.is_some()),
+        ]
+    }
 }
 
 /// Load the access-token issuers and the independent Session key set once at startup.
@@ -522,13 +568,14 @@ pub async fn assemble(
     config: &RuntimeConfig,
     transports: Transports,
 ) -> Result<Assembled, RuntimeError> {
-    assemble_package(config, config.load_package()?, transports).await
+    assemble_package(config, config.load_package()?, transports, false).await
 }
 
 async fn assemble_package(
     config: &RuntimeConfig,
     loaded: LoadedPackage,
     transports: Transports,
+    held: bool,
 ) -> Result<Assembled, RuntimeError> {
     let secrets = config.secret_resolver()?;
     let store = PostgresStore::connect_runtime(
@@ -581,19 +628,21 @@ async fn assemble_package(
         Arc::clone(&audit),
     )
     .map_err(|error| RuntimeError::Dispatch(error.to_string()))?;
-    let metrics = Arc::new(Metrics::default());
-    let worker = DispatchWorker::new(
-        dispatcher.clone(),
-        Arc::new(MessageSender::new(
+    let metrics = Arc::new(Metrics::default().with_sending_held(held));
+    let worker = (!held).then(|| {
+        DispatchWorker::new(
             dispatcher.clone(),
-            transports,
-            Arc::clone(&metrics),
-        )),
-        WorkerConfig {
-            concurrency: WORKER_CONCURRENCY,
-            idle_poll: WORKER_IDLE_POLL,
-        },
-    );
+            Arc::new(MessageSender::new(
+                dispatcher.clone(),
+                transports,
+                Arc::clone(&metrics),
+            )),
+            WorkerConfig {
+                concurrency: WORKER_CONCURRENCY,
+                idle_poll: WORKER_IDLE_POLL,
+            },
+        )
+    });
     let messages = MessageService::new(
         MessageStore::new(store.clone(), dispatcher, Arc::clone(&audit)),
         Arc::clone(&audit),
@@ -605,6 +654,7 @@ async fn assemble_package(
             serde_json::to_value(RuntimeStarted::new(
                 config.retention,
                 loaded.package.digest().to_owned(),
+                held,
             ))
             .map_err(|error| RuntimeError::AuditJournal(error.to_string()))?,
         )
@@ -643,7 +693,7 @@ async fn assemble_package(
             config.posture_report().posture(),
         ),
         worker,
-        retention: RetentionSweep::new(store, audit, config.retention, metrics),
+        retention: (!held).then(|| RetentionSweep::new(store, audit, config.retention, metrics)),
     })
 }
 
@@ -696,9 +746,36 @@ impl Listeners {
         app: Assembled,
         shutdown: impl std::future::Future<Output = ()>,
     ) -> Result<(), RuntimeError> {
+        let work = app.background_work();
+        let named = |running: bool| {
+            let names = work.iter().filter(|(_, runs)| *runs == running);
+            names.map(|(name, _)| *name).collect::<Vec<_>>().join(", ")
+        };
+        tracing::info!(workers = %named(true), "Registry Messaging background work");
+        let waiting = named(false);
+        if !waiting.is_empty() {
+            tracing::warn!(
+                waiting = %waiting,
+                "Registry Messaging started without sending after a restore; this work does not run until an ordinary start"
+            );
+        }
         let (stop, stopped) = tokio::sync::watch::channel(false);
-        let worker = app.worker.run(stopped.clone());
-        let retention = app.retention.run(SWEEP_INTERVAL, stopped.clone());
+        let worker_stopped = stopped.clone();
+        // A worker that ends early is a failure, so a held one waits for the
+        // stop instead.
+        let worker = async move {
+            match app.worker {
+                Some(worker) => worker.run(worker_stopped).await,
+                None => stop_requested(worker_stopped).await,
+            }
+        };
+        let sweep_stopped = stopped.clone();
+        let retention = async move {
+            match app.retention {
+                Some(sweep) => sweep.run(SWEEP_INTERVAL, sweep_stopped).await,
+                None => stop_requested(sweep_stopped).await,
+            }
+        };
         let public = axum::serve(self.public, app.public)
             .with_graceful_shutdown(stop_requested(stopped.clone()));
         let metrics = self.metrics.map(|listener| {
@@ -745,9 +822,9 @@ async fn stop_requested(mut stopped: tokio::sync::watch::Receiver<bool>) {
     }
 }
 
-/// The start record: the runtime version, the active package digest, and
-/// the retention periods this deployment enforces. It names no principal,
-/// contact, or secret.
+/// The start record: the runtime version, the active package digest, the
+/// retention periods this deployment enforces, and whether sending is held.
+/// It names no principal, contact, or secret.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct RuntimeStarted {
@@ -755,15 +832,17 @@ struct RuntimeStarted {
     runtime_version: &'static str,
     package_digest: String,
     retention: serde_json::Value,
+    sending_held: bool,
 }
 
 impl RuntimeStarted {
-    fn new(retention: RetentionConfig, package_digest: String) -> Self {
+    fn new(retention: RetentionConfig, package_digest: String, sending_held: bool) -> Self {
         Self {
             event: RUNTIME_STARTED_EVENT,
             runtime_version: registry_platform_buildinfo::DISPLAY_VERSION,
             package_digest,
             retention: retention.report(),
+            sending_held,
         }
     }
 }
@@ -978,10 +1057,11 @@ mod tests {
     }
 
     #[test]
-    fn the_start_record_names_only_the_version_and_retention() {
+    fn the_start_record_names_only_the_version_the_package_the_retention_and_the_hold() {
         let record = serde_json::to_value(RuntimeStarted::new(
             RetentionConfig::default(),
             format!("sha256:{}", "a".repeat(64)),
+            false,
         ))
         .unwrap();
         let object = record.as_object().unwrap();
@@ -989,7 +1069,13 @@ mod tests {
         keys.sort_unstable();
         assert_eq!(
             keys,
-            ["event", "packageDigest", "retention", "runtimeVersion"]
+            [
+                "event",
+                "packageDigest",
+                "retention",
+                "runtimeVersion",
+                "sendingHeld"
+            ]
         );
         assert_eq!(object["event"], RUNTIME_STARTED_EVENT);
     }
@@ -1015,6 +1101,7 @@ mod tests {
                 serde_json::to_value(RuntimeStarted::new(
                     RetentionConfig::default(),
                     format!("sha256:{}", "a".repeat(64)),
+                    false,
                 ))
                 .unwrap(),
             )

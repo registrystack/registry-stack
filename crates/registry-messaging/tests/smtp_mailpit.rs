@@ -24,6 +24,7 @@ use uuid::Uuid;
 
 const SENDER: &str = "notices@agency.example";
 const RECIPIENT: &str = "resident.4471@citizen.example";
+const ACCEPTED_AT_MICROS: i64 = 1_790_000_000_123_456;
 
 fn relay() -> SocketAddr {
     std::env::var("MESSAGING_SMTP_TEST_MAILPIT_SMTP")
@@ -54,12 +55,13 @@ fn provider() -> SmtpProvider {
     settings.activate(&secrets).expect("activation")
 }
 
-/// Send one message and return Mailpit's full view of it.
+/// Send one message and return its message id and Mailpit's full view of it.
 async fn send_and_read(parts: &RenderedParts) -> (String, Value) {
     let message_id = Uuid::new_v4().simple().to_string();
     let sent = provider()
         .send(&SmtpMessage {
             message_id: &message_id,
+            accepted_at_micros: ACCEPTED_AT_MICROS,
             from: SENDER,
             to: RECIPIENT,
             parts,
@@ -72,11 +74,10 @@ async fn send_and_read(parts: &RenderedParts) -> (String, Value) {
     assert_eq!(sent.detail.stage, SmtpStage::EndOfData);
     assert_eq!(sent.detail.reply_code, Some(250));
 
-    let header = format!("{message_id}@agency.example");
     let client = registry_platform_httputil::reqwest_client();
     let summary = client
         .get(format!("{}/api/v1/search", api()))
-        .query(&[("query", format!("message-id:\"{header}\""))])
+        .query(&[("query", format!("message-id:\"{message_id}-\""))])
         .send()
         .await
         .expect("Mailpit search")
@@ -99,7 +100,7 @@ async fn send_and_read(parts: &RenderedParts) -> (String, Value) {
         .json::<Value>()
         .await
         .expect("Mailpit message body");
-    (header, message)
+    (message_id, message)
 }
 
 /// A part as the recipient reads it: SMTP carries CRLF line endings, so the
@@ -109,8 +110,12 @@ fn body(part: &Value) -> Option<String> {
         .map(|text| text.replace("\r\n", "\n").trim_end().to_owned())
 }
 
-fn assert_envelope(message: &Value, header: &str, subject: &str) {
-    assert_eq!(message["MessageID"], header, "{message}");
+fn assert_envelope(message: &Value, message_id: &str, subject: &str) {
+    assert_eq!(
+        message["MessageID"],
+        format!("{message_id}-{ACCEPTED_AT_MICROS}@agency.example"),
+        "{message}"
+    );
     assert_eq!(message["From"]["Address"], SENDER);
     let to = message["To"].as_array().expect("To array");
     assert_eq!(to.len(), 1, "{message}");
@@ -131,8 +136,12 @@ async fn a_message_with_text_and_html_arrives_whole() {
                 .to_owned(),
         ),
     };
-    let (header, message) = send_and_read(&parts).await;
-    assert_envelope(&message, &header, "Votre rendez-vous de mardi à Riverside");
+    let (message_id, message) = send_and_read(&parts).await;
+    assert_envelope(
+        &message,
+        &message_id,
+        "Votre rendez-vous de mardi à Riverside",
+    );
     assert_eq!(body(&message["Text"]), Some(parts.text.clone()));
     assert_eq!(body(&message["HTML"]), parts.html.clone());
 }
@@ -144,8 +153,8 @@ async fn a_text_only_message_arrives_without_html() {
         text: "Your appointment is on Tuesday.".to_owned(),
         html: None,
     };
-    let (header, message) = send_and_read(&parts).await;
-    assert_envelope(&message, &header, "Reminder");
+    let (message_id, message) = send_and_read(&parts).await;
+    assert_envelope(&message, &message_id, "Reminder");
     assert_eq!(body(&message["Text"]), Some(parts.text.clone()));
     assert_eq!(message["HTML"], "");
 }
