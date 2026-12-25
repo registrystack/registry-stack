@@ -3800,7 +3800,8 @@ pub(crate) mod postgres_tests {
         statement
             .execute_admin("SET statement_timeout = '2s'")
             .unwrap();
-        io.execute_admin("SET statement_timeout = '15s'").unwrap();
+        // Longer than the I/O deadline below, so that deadline fires first.
+        io.execute_admin("SET statement_timeout = '6s'").unwrap();
         // COMMENT locks the database object against DROP until this transaction
         // rolls back. The locks do not block inspection of the maintenance catalog.
         server.execute(&format!(
@@ -3821,25 +3822,42 @@ pub(crate) mod postgres_tests {
         let statement = cleanup(statement, 5);
         let io = cleanup(io, 3);
         start.wait();
+        let waiting_drops = || async {
+            server
+                .client
+                .query_one(
+                    "SELECT COUNT(*) FROM pg_catalog.pg_locks \
+                      WHERE locktype = 'object' AND classid = 'pg_catalog.pg_database'::regclass \
+                        AND NOT granted AND mode = 'AccessExclusiveLock' \
+                        AND objid IN (SELECT oid FROM pg_catalog.pg_database WHERE datname IN ($1, $2))",
+                    &[&statement_names.database, &io_names.database],
+                )
+                .await
+                .unwrap()
+                .get::<_, i64>(0)
+        };
         let both_waited = server.runtime.block_on(async {
             tokio::time::timeout(Duration::from_secs(2), async {
-                loop {
-                    let waiting = server.client.query_one(
-                        "SELECT COUNT(*) FROM pg_catalog.pg_locks \
-                          WHERE locktype = 'object' AND classid = 'pg_catalog.pg_database'::regclass \
-                            AND NOT granted AND mode = 'AccessExclusiveLock' \
-                            AND objid IN (SELECT oid FROM pg_catalog.pg_database WHERE datname IN ($1, $2))",
-                        &[&statement_names.database, &io_names.database],
-                    ).await.unwrap().get::<_, i64>(0);
-                    if waiting == 2 {
-                        break;
-                    }
+                while waiting_drops().await != 2 {
                     tokio::time::sleep(Duration::from_millis(20)).await;
                 }
-            }).await.is_ok()
+            })
+            .await
+            .is_ok()
         });
         let (statement_result, statement) = statement.join().unwrap();
         let (io_result, io) = io.join().unwrap();
+        // The client that met its I/O deadline is gone, but PostgreSQL still
+        // runs its DROP. Released now, the lock could let that DROP succeed.
+        let both_ended = server.runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(15), async {
+                while waiting_drops().await != 0 {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .is_ok()
+        });
         server.execute("ROLLBACK");
         drop(release_statement);
         drop(release_io);
@@ -3850,6 +3868,7 @@ pub(crate) mod postgres_tests {
             both_waited,
             "both drops must contend concurrently on their database locks"
         );
+        assert!(both_ended, "PostgreSQL must give up both blocked drops");
         for (result, runner, id, names, expected_failure) in [
             (
                 statement_result,
