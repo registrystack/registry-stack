@@ -598,7 +598,7 @@ pub(super) fn open(
         examples::validate_collection(&choices.examples)?;
     }
     if current {
-        examples::require_coverage(&choices, offers, &choices.examples)?;
+        examples::require_coverage(&choices, offers, &choices.examples, true)?;
     }
     // The version runs on its own, so its files prove that they still belong
     // together, whatever is installed now. They alone say which examples ask one

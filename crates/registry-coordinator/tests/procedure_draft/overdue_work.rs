@@ -88,6 +88,8 @@ fn examples() -> Vec<Value> {
     ));
     let silent = answer("work-6", 1, "pending-at-limit");
     examples.push(overdue("reason-unanswered", &[silent], "end-11"));
+    let closed = answer("work-6", 1, "closed-without-answer");
+    examples.push(overdue("reason-closed", &[closed], "end-4"));
     for (result, end) in [
         ("rejected", "end-2"),
         ("changes-requested", "end-2"),

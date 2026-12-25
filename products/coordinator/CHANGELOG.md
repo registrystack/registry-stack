@@ -300,6 +300,15 @@
     approval policy that differs is an error. A policy that is not in this Casework
     project, or whose digest could not be computed, is a warning, which
     `--deny-warnings` refuses. Before, Casework refused the first request instead.
+- `author --promote` asks for an example of each answer to a question, also where
+  several answers go the same way: each answer that the owner or the service lists,
+  "Could not do it" for a question of the owner, "Closed without an answer" and,
+  unless the question stays open, no answer in time. `requiredCases` lists them as
+  entries with `kind: result`. Before, one of them could stay untried without a word.
+  - A version that was saved without such an example still opens and passes `check`,
+    `test` and `package`, also with `--deny-warnings`. Nothing in it changes.
+    `requiredCases` shows the open case in its draft, and the next version cannot be
+    saved without an example of it.
 - The starters `event-permission` and `officer-decision` call the digest of a
   submitted version "Version seal" and no longer "Content fingerprint". In
   `officer-answer`, "Plan fingerprint" is now "Plan seal".

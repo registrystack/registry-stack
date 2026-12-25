@@ -693,7 +693,8 @@ fn some_example_has_to_send_a_second_version() {
         "approved",
         &[
             read(1),
-            site(1, "clear", None),
+            site(1, "unclear", None),
+            answer("work-3", 1, "acceptable"),
             decide(1, "approved"),
             record(1),
         ],

@@ -900,6 +900,42 @@
   "requiredCases": [
     {
       "coveredBy": [
+        "permitted",
+        "refused",
+        "cancelled",
+        "replaced",
+        "undecided"
+      ],
+      "kind": "result",
+      "result": "free",
+      "step": "work-1"
+    },
+    {
+      "coveredBy": [
+        "taken"
+      ],
+      "kind": "result",
+      "result": "taken",
+      "step": "work-1"
+    },
+    {
+      "coveredBy": [
+        "not-checked"
+      ],
+      "kind": "result",
+      "result": "could-not-do",
+      "step": "work-1"
+    },
+    {
+      "coveredBy": [
+        "closed"
+      ],
+      "kind": "result",
+      "result": "closed-without-answer",
+      "step": "work-1"
+    },
+    {
+      "coveredBy": [
         "permitted"
       ],
       "kind": "result",

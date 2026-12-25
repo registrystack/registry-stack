@@ -394,7 +394,8 @@ pub(super) enum Case<'a> {
         table: &'a super::super::classification::Classification,
         row: &'a super::super::classification::Row,
     },
-    /// A result of a decision, also where results lead to the same place.
+    /// A result of a decision or an answer to a question, also where results
+    /// lead to the same place.
     Result {
         placement: &'a Placement,
         result: &'a str,
@@ -408,6 +409,16 @@ pub(super) enum Case<'a> {
 const SECOND_VERSION: &str = "after a correction, with a second version";
 
 impl Case<'_> {
+    /// Whether a version that is already saved may lack this case. Releases up
+    /// to 0.62 did not ask for the answers to a question.
+    fn asked_only_when_saving(&self, offers: &Offers) -> bool {
+        let Self::Result { placement, .. } = self else {
+            return false;
+        };
+        let ask = offers[placement.selected()].ask();
+        ask.is_some_and(|ask| ask.purpose == Purpose::Answer)
+    }
+
     /// Whether these predictions try the case. Only the inputs of a table are
     /// compared. The compiled Transform determines the finding when the native
     /// simulator runs the fixture.
@@ -493,13 +504,11 @@ pub(super) fn required_cases<'a>(
 ) -> Result<Vec<Case<'a>>> {
     let mut found = combinations(&choices.placements, offers)?;
     // A shared destination cannot show which results were tried. A decision
-    // recorded too late is an example of no decision in time.
+    // recorded too late is an example of no decision in time. The exits of a
+    // question that stays open have no end of its time.
     for placement in &choices.placements {
         let installed = offers.get(placement.selected()).ok_or_else(invalid)?;
-        if installed
-            .ask()
-            .is_some_and(|ask| ask.purpose == Purpose::Approval)
-        {
+        if installed.ask().is_some() {
             let results = installed.exits.iter();
             found.extend(results.map(|result| Case::Result { placement, result }));
             if placement.correction_wait_seconds.is_some() {
@@ -511,11 +520,13 @@ pub(super) fn required_cases<'a>(
     Ok(found)
 }
 
-/// Refuse examples that leave a case untried.
+/// Refuse examples that leave a case untried. `saved` is whether they belong to
+/// a version that somebody saved before.
 pub(super) fn require_coverage(
     choices: &Choices,
     offers: &Offers,
     examples: &[Example],
+    saved: bool,
 ) -> Result<()> {
     let reads = examples.iter().flat_map(|example| &example.reads);
     require_rows(&choices.placements, offers, reads)
@@ -523,7 +534,7 @@ pub(super) fn require_coverage(
     let mut results = Vec::<(&Placement, Vec<String>)>::new();
     let mut endings = Vec::new();
     for case in required_cases(choices, offers)? {
-        let mut tried = false;
+        let mut tried = saved && case.asked_only_when_saving(offers);
         for example in examples {
             tried |= case.tried_by(example)?;
         }
@@ -555,7 +566,7 @@ pub(super) fn require_coverage(
         });
         let missing = missing.collect::<Vec<_>>().join(". At ");
         return refused(
-            format!("Try an example of every result of each decision. Still to try at {missing}."),
+            format!("Try an example of every result of each decision and of each question that you ask. Still to try at {missing}."),
             "Add one passing example for each of these results, also where results lead to the same place.",
         );
     }
@@ -2400,7 +2411,7 @@ pub(super) fn promote(
         on_disk("examples.json", &text, error)
     })?;
     // Every prediction counted here has just been proved by the simulator.
-    require_coverage(choices, offers, &collection.examples)
+    require_coverage(choices, offers, &collection.examples, false)
         .map_err(|error| on_disk(COLLECTION, &text, error))?;
     if cases.len() != collection.examples.len() {
         return Err(invalid());

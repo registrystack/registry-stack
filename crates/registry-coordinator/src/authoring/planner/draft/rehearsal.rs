@@ -329,6 +329,8 @@ fn hands_over(choices: &Choices, id: &str, exit: &str) -> bool {
 // this decision. An open exit needs at least one example, just like a finish.
 // A shared destination can be covered by whichever route the owner prefers, so
 // it is counted apart from the routes. Each count is a lower bound by itself.
+// Several answers to a question at one destination count once, so that
+// a version saved without an example of each still opens.
 fn minimum_examples(choices: &Choices, offers: &Offers, points: usize) -> usize {
     let used = choices.placements.len() + choices.joins.len();
     // A shared decision can be reached on several routes. Mandatory exits

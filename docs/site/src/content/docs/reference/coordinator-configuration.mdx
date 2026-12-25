@@ -1090,7 +1090,7 @@ Warnings stay under `diagnostics` and don't count as problems.
 | `kind` | The case | Members beside `step` |
 |---|---|---|
 | `observations` | One row of a findings table, at each use of the activity | `observations`, `finding` |
-| `result` | One result of a decision, including `pending-at-limit` | `result` |
+| `result` | One result of a decision, or one answer to a question of a service or [of the owner](#let-an-owner-write-a-question-for-an-office). Each has `pending-at-limit` too, except a question that keeps waiting | `result` |
 | `correction` | A decision on a second version, for a decision with `correctionWaitSeconds` | `label`, the case in words |
 | `ending` | One ending, named in `step` | none |
 
@@ -1100,6 +1100,8 @@ It counts the examples in `choices` and those in `examples.json`. One that both 
 An example counts here by what it predicts. `--plan` and `--draft` don't run it, so a listed case can still turn out wrong.
 `--promote` takes its examples from `examples.json` only. It asks for the same cases, runs each example and refuses a wrong prediction.
 `examples.json` needs a `project` with an `id` and a `label`. Without it, none of its examples count, and `problems` has an entry with the reason `examples`.
+
+v0.62.0 and earlier didn't ask for an example of each answer to a question. A version that was saved without one still opens and passes `check`, `test` and `package`. `requiredCases` shows the open case in its draft, and the next version needs an example of it.
 
 The report also has the words and rules that an editor needs beside a draft:
 
@@ -1309,6 +1311,7 @@ Review each saved prediction against the new provider codes.
 In `examples.json`, predict the raw codes under `reads[].observations` and the finding in `result`.
 Omit `observations` for results that bypass the table.
 Cover every ending and every row at each use, including repeated uses of the same activity.
+Also cover every result of a decision and every answer to a question, as [`requiredCases`](#what-a-draft-still-needs) lists them.
 One example can cover a row at several activities along its route.
 If `rehearsalBlocker` is `example-limit`, the routes and rows require more than 64 examples.
 

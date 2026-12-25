@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The draft report lists each case that an example has to try before the
 //! procedure can be saved. Saving uses the same list.
-use super::{observations as readings, officer_decision as permits, *};
+use super::{
+    late_steps, observations as readings, officer_answer as opinions, officer_decision as permits,
+    owner_question as asks, *,
+};
 
 fn cases(report: &Value) -> &Vec<Value> {
     report["requiredCases"].as_array().unwrap()
@@ -71,6 +74,177 @@ fn every_result_of_a_decision_and_every_ending_is_a_case() {
     // The last round left out the example without a decision.
     assert_eq!(by("work-1", "approved"), json!(["approved", "unpaid"]));
     assert_eq!(by("work-1", "pending-at-limit"), json!([]));
+}
+
+/// The place check with a third answer that goes the way of the first one.
+fn half_free() -> (Value, Value) {
+    let mut choices = asks::journey();
+    let answers = choices["placements"][0]["ask"]["answers"].as_array_mut();
+    answers
+        .unwrap()
+        .push(json!({"id":"half","label":"Only half of it"}));
+    choices["joins"] = json!([{"from":"work-1","exit":"half","to":"work-2"}]);
+    let reads = vec![asks::place("half", None), asks::decided("approved")];
+    (choices, asks::example("only-half", reads, "end-1"))
+}
+
+fn answer(result: &str, by: &[&str]) -> Value {
+    json!({"kind":"result","step":"work-1","result":result,"coveredBy":by})
+}
+
+#[test]
+fn every_answer_to_a_question_of_the_owner_is_a_case() {
+    let temp = asks::installation();
+    let root = temp.path();
+    let (choices, half) = half_free();
+    let report = plan(root, &choices, true);
+    let listed = cases(&report).iter();
+    let listed = listed.filter(|case| case["step"] == "work-1");
+    let results = [
+        "free",
+        "taken",
+        "half",
+        "could-not-do",
+        "closed-without-answer",
+        "pending-at-limit",
+    ];
+    assert_eq!(
+        listed.collect::<Vec<_>>(),
+        results
+            .map(|result| answer(result, &[]))
+            .iter()
+            .collect::<Vec<_>>()
+    );
+    save(root, &report);
+
+    // Each ending is reached without the third answer.
+    let refused = asks::promote(root, &asks::examples(), false);
+    let said = words(&refused["diagnostics"][0]);
+    for part in ["work-1", "Check the place", "Only half of it"] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+    assert!(!said.contains("taken"), "{said}");
+    let report = run(root, "author", &["--draft"], true);
+    assert_eq!(untried(&report), [&answer("half", &[])]);
+    let mut all = asks::examples();
+    all.push(half);
+    check(root, &all, asks::promote);
+}
+
+/// Nobody can choose the end of a step that waits as long as the case.
+#[test]
+fn a_question_that_stays_open_has_no_case_for_the_end_of_its_time() {
+    let temp = asks::installation();
+    let root = temp.path();
+    let (mut choices, half) = half_free();
+    let step = choices["placements"][0].as_object_mut().unwrap();
+    step.remove("waitSeconds");
+    step.insert("whenLate".into(), json!({"type":"keep-waiting"}));
+    let endings = choices["endings"].as_array_mut().unwrap();
+    endings.retain(|end| end["id"] != "end-6");
+    let report = plan(root, &choices, true);
+    let mut asked = cases(&report)
+        .iter()
+        .filter(|case| case["step"] == "work-1");
+    assert!(asked.all(|case| case["result"] != "pending-at-limit"));
+    save(root, &report);
+    let mut all = late_steps::kept(asks::examples());
+    all.push(half);
+    check(root, &all, asks::promote);
+}
+
+/// The files of a version as if it was saved without this example.
+fn without(mut files: Value, example: &str) -> Value {
+    let all = files.as_object_mut().unwrap();
+    all.remove(&format!("fixtures/{example}.yaml")).unwrap();
+    let workflow = all["workflow.yaml"].as_str().unwrap();
+    let entry = format!("- {example}");
+    let kept = workflow.split_inclusive('\n');
+    let kept = kept.filter(|line| line.trim() != entry).collect::<String>();
+    assert_eq!(kept.lines().count() + 1, workflow.lines().count());
+    all["workflow.yaml"] = json!(kept);
+    files
+}
+
+/// Before an answer was a case, a version could be saved without trying it.
+/// It holds what a version of now holds, less that example.
+#[test]
+fn a_version_that_never_tried_an_answer_still_opens_and_the_next_one_tries_it() {
+    let temp = asks::installation();
+    let root = temp.path();
+    let (choices, half) = half_free();
+    save(root, &plan(root, &choices, true));
+    let mut all = asks::examples();
+    all.push(half);
+    let whole = asks::promote(root, &all, true)["files"].clone();
+    let files = without(whole, "only-half");
+
+    let before = asks::install(root, &files);
+    let root = before.path();
+    run(root, "check", &["--deny-warnings"], true);
+    run(root, "test", &[], true);
+    let opened = run(root, "author", &["--draft"], true);
+    assert_eq!(opened["problems"], json!([]));
+    assert_eq!(untried(&opened), [&answer("half", &[])]);
+    save(root, &opened);
+    let refused = asks::promote(root, &asks::examples(), false);
+    assert!(
+        words(&refused["diagnostics"][0]).contains("Only half of it"),
+        "{refused}"
+    );
+    let next = asks::promote(root, &all, true);
+    assert_eq!(next["procedure"]["version"], "2");
+
+    // Every other case is still part of a saved version.
+    let files = without(files, "refused");
+    let cut = asks::install(root, &files);
+    run(cut.path(), "check", &[], false);
+}
+
+/// IT wrote this question in the service, and the same rule holds.
+#[test]
+fn every_answer_to_a_question_of_a_service_is_a_case() {
+    let temp = opinions::installation();
+    let root = temp.path();
+    let report = plan(root, &opinions::journey(), true);
+    let listed = cases(&report)
+        .iter()
+        .filter(|case| case["step"] == "work-3");
+    let results = [
+        "approved",
+        "not-suitable",
+        "closed-without-answer",
+        "pending-at-limit",
+    ];
+    assert_eq!(
+        listed.map(|case| &case["result"]).collect::<Vec<_>>(),
+        results
+    );
+    save(root, &report);
+
+    // Other examples reach the ending of this answer too.
+    let mut all = opinions::examples();
+    let unsuitable = |example: &Value| example["id"] == "not-suitable";
+    let at = all.iter().position(unsuitable).unwrap();
+    all[at]["id"] = json!("unsuitable");
+    let mut fewer = all.clone();
+    fewer.remove(at);
+    let refused = opinions::promote(root, &fewer, false);
+    let said = words(&refused["diagnostics"][0]);
+    for part in ["work-3", "Ask an accessibility office", "Not suitable"] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
+    let whole = opinions::promote(root, &all, true)["files"].clone();
+
+    // A version from before still opens, and its draft shows the open case.
+    let before = opinions::install(&without(whole, "unsuitable"));
+    let root = before.path();
+    run(root, "check", &["--deny-warnings"], true);
+    run(root, "test", &[], true);
+    let opened = run(root, "author", &["--draft"], true);
+    assert_eq!(opened["problems"], json!([]));
+    let open = json!({"kind":"result","step":"work-3","result":"not-suitable","coveredBy":[]});
+    assert_eq!(untried(&opened), [&open]);
 }
 
 #[test]
