@@ -3054,6 +3054,55 @@ async fn decision_cancellation_timeout_and_tampered_answer_or_policy_refusals() 
     stack.stop().await;
 }
 
+/// A decision names one exact version and digest of its policy. The digest also
+/// covers the producer entry of Coordinator, so a change there is enough.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires built Casework binaries and disposable databases; run products/coordinator/scripts/test-office-answer.sh"]
+async fn a_decision_waits_while_casework_has_another_version_of_its_policy() {
+    use office_answer::decision::DECISION_CASEWORK_PROFILE;
+
+    let soon = Duration::from_secs(20);
+    let mut stack = DecisionStack::start().await;
+    let queue = stack.expected.deciding_office.clone();
+    let reviewed = String::from_utf8(DECISION_CASEWORK_PROFILE.casework_yaml.to_vec()).unwrap();
+    let changed = reviewed.replacen("receiptRetentionDays: 30", "receiptRetentionDays: 29", 1);
+    assert_ne!(changed, reviewed);
+    stack.casework.reapply(changed.as_bytes()).await;
+
+    let run = stack
+        .coordinator
+        .admit_signed_event_with_data(
+            "evt-dec-policy-1",
+            "app-dec-policy-1",
+            1,
+            decision_event_data("1", &digest('c'), "street-market", "harbour-square"),
+        )
+        .await;
+    let held = stack
+        .coordinator
+        .wait_for_state(run, "attention", soon)
+        .await;
+    assert_eq!(held["failureCode"], "review-policy-differs", "{held}");
+    assert_eq!(held["uncertain"], false, "{held}");
+    assert!(stack.casework.supervisory_tasks(None).await.is_empty());
+
+    // The policy is as the procedure names it again.
+    stack.casework.reapply(reviewed.as_bytes()).await;
+    stack
+        .coordinator
+        .retry_same(run, "receiver-recovered", "decision-policy")
+        .await;
+    stack
+        .coordinator
+        .wait_for_active_wait(run, &stack.expected.decision_wait_step, soon)
+        .await;
+    stack
+        .casework
+        .wait_for_open_task_in_queue(&queue, "app-dec-policy-1", soon)
+        .await;
+    stack.stop().await;
+}
+
 /// Separate public admission of a newer revision for the same application,
 /// producer, and policy supersedes the still-open earlier Casework request
 /// (`superseded`, zero fee calls) while keeping the new revision an

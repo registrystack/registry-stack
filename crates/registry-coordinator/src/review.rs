@@ -20,6 +20,7 @@ use crate::{
     adapters::{command_input, command_key, product_call, refused, retryable, token_failure},
     own_work::{
         CASEWORK_CONTRACT_DIFFERS, CASEWORK_TOO_OLD, OFFICE_POLICY_CHANGED, QUESTION_CHANGED,
+        REVIEW_POLICY_DIFFERS,
     },
     protocol::{CallOutcome, CallRequest, CompletionObservation, Operation, ReadyCall},
     store::RESULT_EXPIRED,
@@ -333,6 +334,10 @@ fn failure(error: CaseworkClientError) -> CallOutcome {
             code: CaseworkProblemCode::RequestUnprocessable,
             ..
         } => refused(CASEWORK_CONTRACT_DIFFERS),
+        CaseworkClientError::Problem {
+            code: CaseworkProblemCode::ReviewPolicyMismatch,
+            ..
+        } => refused(REVIEW_POLICY_DIFFERS),
         error if error.is_outcome_unknown() => CallOutcome::Uncertain {
             code: "transport-uncertain".into(),
         },

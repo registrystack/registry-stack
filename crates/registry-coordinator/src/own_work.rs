@@ -28,6 +28,10 @@ pub(crate) const CASEWORK_TOO_OLD: &str = "casework-too-old";
 /// the two are different versions. It stored nothing. Bring both to versions
 /// that fit, then repeat the same request.
 pub(crate) const CASEWORK_CONTRACT_DIFFERS: &str = "casework-contract-differs";
+/// The request names one exact version of its policy, and Casework has another
+/// one. It stored nothing. Put the policy back, then repeat the same request, or
+/// save the procedure with the policy that Casework has now.
+pub(crate) const REVIEW_POLICY_DIFFERS: &str = "review-policy-differs";
 
 /// The only round Coordinator sends. A question that is asked again is asked
 /// about a newer version of the record.

@@ -416,6 +416,14 @@ async fn a_refused_question_of_the_owner_names_what_a_person_has_to_put_right() 
             CANARY,
         )
     };
+    let mismatch = || {
+        problem(
+            409,
+            "review.policy-mismatch",
+            "Review policy mismatch",
+            CANARY,
+        )
+    };
     let cases = [
         (
             refused_at(unprocessable(), "$.work"),
@@ -462,11 +470,19 @@ async fn a_refused_question_of_the_owner_names_what_a_person_has_to_put_right() 
         ),
         (conflict(), "question-changed", Some("product-refused")),
         (expired(), "review-result-expired", Some("product-refused")),
+        // A decision names one exact version of its policy, so a person has to
+        // choose between that version and a procedure that names another one.
+        (
+            mismatch(),
+            "office-policy-changed",
+            Some("review-policy-differs"),
+        ),
     ];
     for (answer, own, other) in cases {
         for (request, expected) in [
             (own_question(), Some(own)),
-            // A request without `work` keeps its outcome, except for a 422.
+            // A request without `work` keeps its outcome, except for a 422
+            // and a policy that differs from the one it names.
             (submit("review-key"), other),
         ] {
             let Some(expected) = expected else { continue };

@@ -3224,6 +3224,60 @@ async fn a_refused_question_of_the_owner_is_repeated_as_it_was_or_cancelled() {
     }
 }
 
+/// A decision names one exact version of its policy. When Casework has another
+/// one, only a person can put that right, so each `retry-same` asks once and the
+/// case never repeats by itself.
+#[tokio::test]
+async fn a_decision_under_another_policy_waits_for_a_person_and_asks_once_for_each_retry() {
+    let refused = || CallOutcome::Refused {
+        code: "review-policy-differs".into(),
+    };
+    let held = (
+        "attention".into(),
+        None,
+        Some("review-policy-differs".into()),
+    );
+
+    // The policy is put back after two more tries.
+    let h = harness(false).await;
+    let fake = Fake::with_submit(vec![refused(), refused(), refused()], vec![], None);
+    let worker = Worker::new(h.store.clone(), fake.clone());
+    let run = h.admit().await;
+    for sent in 1..=3 {
+        h.drain(&worker).await;
+        assert_eq!(status(&h, run).await, held);
+        assert_eq!(fake.requests().len(), sent);
+        let inspected = h.store.inspect(run, "binding-a").await.unwrap();
+        assert_eq!(inspected.run.next_due_at, None, "nothing goes by itself");
+        assert!(!inspected.run.uncertain);
+        assert!(inspected.effects.is_empty());
+        assert!(inspected.recovery.retry_allowed);
+        h.store.retry_same(run, "binding-a").await.unwrap();
+    }
+    h.drain(&worker).await;
+    assert_eq!(status(&h, run).await.0, "running");
+    let sent = fake.requests();
+    assert_eq!(sent.len(), 4);
+    for request in &sent {
+        assert_eq!(request.input, sent[0].input);
+        assert_eq!(request.idempotency_key, sent[0].idempotency_key);
+    }
+
+    // The new policy stays, so the case ends and starts again on a procedure
+    // that names it. Nothing is open in Casework.
+    let h = harness(false).await.handed_over_at_the_limit();
+    let worker = Worker::new(
+        h.store.clone(),
+        Fake::with_submit(vec![refused()], vec![], None),
+    );
+    let run = h.admit().await;
+    h.drain(&worker).await;
+    assert_eq!(status(&h, run).await, held);
+    assert_eq!(cancel_open_review(&h, run).await.unwrap(), "cancelled");
+    h.assert_cancelled_with_one_duty(run, "cancelled", "another policy")
+        .await;
+}
+
 #[tokio::test]
 async fn an_answer_that_this_version_does_not_know_holds_the_case_until_it_is_cancelled() {
     let h = own_question().await.edited(|flow| {
