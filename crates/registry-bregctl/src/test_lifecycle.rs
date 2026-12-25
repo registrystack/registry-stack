@@ -1290,6 +1290,12 @@ bindings:
                 first: "destinations.hooks.receiver.hmacSha256KeyRef".to_owned(),
                 second: "reviewAuthorities.casework.completion.hmacSha256KeyRef".to_owned(),
             },
+            EventDestinationActivationError::ClassificationAboveCeiling {
+                destination: "receiver".to_owned(),
+                ceiling: "internal",
+                hook: "issued".to_owned(),
+                required: "restricted",
+            },
         ] {
             cases.push((
                 SchemaTestRuntimeSetupError::EventDestinations(error),
@@ -1300,7 +1306,8 @@ bindings:
         for (error, code, path) in cases {
             let activation_message = match &error {
                 SchemaTestRuntimeSetupError::EventDestinations(
-                    cause @ EventDestinationActivationError::RepeatedSigningKey { .. },
+                    cause @ (EventDestinationActivationError::RepeatedSigningKey { .. }
+                    | EventDestinationActivationError::ClassificationAboveCeiling { .. }),
                 ) => Some(cause.to_string()),
                 _ => None,
             };

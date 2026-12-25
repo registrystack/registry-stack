@@ -6153,7 +6153,12 @@ fn runtime_destination_classification_ceiling_cannot_widen_compiled_event_disclo
         below_compiled_classification
             .activate_event_destinations(&compiled)
             .expect_err("runtime destination cannot accept a higher-classified event"),
-        EventDestinationActivationError::DeliveryCeilingWidening
+        EventDestinationActivationError::ClassificationAboveCeiling {
+            destination: "shared-destination".to_owned(),
+            ceiling: "public",
+            hook: "case-event-0".to_owned(),
+            required: "restricted",
+        }
     );
 }
 

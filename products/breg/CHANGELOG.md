@@ -134,8 +134,17 @@
   the added fields and their classification, and for a hook on reads the access
   profiles whose reads it newly reports (`readBy`). `changedRulesAroundActions`
   lists the Actions that stay the same while their grant or a rule around them
-  changes, such as the time zone or a row boundary. Both are left out when there is nothing to name,
-  and neither changes `appliesUnattended`.
+  changes, such as the time zone or a row boundary. Both are left out when
+  there is nothing to name, and neither changes `appliesUnattended`.
+- A hook with `trigger: read` can have a receiver. `bregctl check` ended with
+  `bregctl.internal-error` for such a hook with a handler in every release that
+  has this trigger, and a production package refuses a hook without one, so
+  nobody could use it. The alert names who read which Record, the purpose and
+  the reason. It therefore always counts as `restricted`, and its destination
+  needs `classificationCeiling: restricted`. Only `type: url` is allowed, and
+  no `principal`.
+- BReg names the destination, the hook and both levels when a hook sends data
+  above the `classificationCeiling` of its destination.
 - A repeated Action call or Proposal Start with the same `Idempotency-Key` gets
   its first answer also after an activation that only added an optional field
   nothing reads. The same holds for `lookupReceipt`. BReg answered

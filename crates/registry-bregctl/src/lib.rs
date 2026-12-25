@@ -8476,7 +8476,8 @@ fn schema_test_runtime_setup_failure(
                 EventDestinationActivationError::SigningKeyUnavailable { .. }
                 | EventDestinationActivationError::InvalidSigningKey { .. }
                 | EventDestinationActivationError::RepeatedSigningKey { .. }
-                | EventDestinationActivationError::PreviousEqualsCurrent { .. } => "",
+                | EventDestinationActivationError::PreviousEqualsCurrent { .. }
+                | EventDestinationActivationError::ClassificationAboveCeiling { .. } => "",
                 _ => "check the destination bindings, delivery ceilings, and referenced secret, signing, and TLS material before retrying",
             },
         ),

@@ -8147,10 +8147,15 @@ fn maximum_field_json_bytes(field_type: &FieldTypeSource) -> Option<u64> {
 
 /// Derive outbound classification from every value the event can disclose.
 /// Mutation planning uses this same rule when checking the compiled inventory.
+/// A read event discloses no field. It names who read which Record and gives
+/// the reason as free text, so it is restricted whatever the Record type is.
 pub(crate) fn event_classification_ceiling(
     entity: &CompiledEntity,
     event: &crate::contract::HookSource,
 ) -> Option<Classification> {
+    if event.trigger == EventTrigger::Read {
+        return Some(Classification::Restricted);
+    }
     let condition_fields = event_condition_fields(event);
     event
         .projection
