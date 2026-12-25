@@ -5,6 +5,11 @@
   "type": "object",
   "additionalProperties": false,
   "$defs": {
+    "DerivedId": {
+      "description": "An identifier the compiler derives from local identifiers: two or more local identifiers joined by `.`. It is never authored.",
+      "pattern": "^[a-z][a-z0-9_-]{0,63}(\\.[a-z][a-z0-9_-]{0,63})+$",
+      "type": "string"
+    },
     "LocalId": {
       "description": "A local identifier: a lowercase letter, then up to 63 lowercase letters, digits, `_`, or `-`.",
       "pattern": "^[a-z][a-z0-9_-]{0,63}$",
@@ -189,7 +194,7 @@
               ],
               "properties": {
                 "id": {
-                  "type": "string"
+                  "$ref": "#/$defs/DerivedId"
                 },
                 "recordType": {
                   "$ref": "#/$defs/LocalId"
@@ -215,7 +220,8 @@
                   "type": "array",
                   "items": {
                     "$ref": "#/$defs/LocalId"
-                  }
+                  },
+                  "uniqueItems": true
                 },
                 "input": {
                   "$ref": "#/$defs/LocalId",

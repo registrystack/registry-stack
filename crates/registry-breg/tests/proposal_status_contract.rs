@@ -383,7 +383,10 @@ fn every_proposal_error_response_declares_its_problem_body() {
                     if method == "post" {
                         expected.insert(Code::AttachmentLimitReached);
                     }
-                } else if method != "delete" {
+                } else if method == "delete" {
+                    // Removing a file refuses a Registry-Document-Type header.
+                    expected.insert(Code::AttachmentDocumentType);
+                } else {
                     expected.insert(Code::UnsupportedMediaType);
                 }
                 if id == "proposals.submit" {

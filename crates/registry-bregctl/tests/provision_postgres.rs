@@ -1664,6 +1664,20 @@ async fn has_continuations(session: &tokio_postgres::Client) -> bool {
         .get(0)
 }
 
+async fn has_document_type(session: &tokio_postgres::Client) -> bool {
+    session
+        .query_one(
+            "SELECT EXISTS (SELECT FROM information_schema.columns
+              WHERE table_schema = 'registry_internal'
+                AND table_name = 'registry_proposal_attachments'
+                AND column_name = 'document_type' AND data_type = 'text' AND is_nullable = 'YES')",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0)
+}
+
 /// A frozen package the released v0.62.0 sealed.
 fn sealed_by_v062(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -2247,6 +2261,7 @@ async fn a_waiting_v062_package_is_refused_and_the_rebuilt_one_adds_the_table() 
 
     assert_rebuild_required(&session, &runtime, &waiting).await;
     assert!(!has_continuations(&session).await);
+    assert!(!has_document_type(&session).await);
 
     let context = PackageLoadContext {
         posture: Posture::Production,
@@ -2264,6 +2279,7 @@ async fn a_waiting_v062_package_is_refused_and_the_rebuilt_one_adds_the_table() 
     let applied = run("apply", &runtime, &rebuilt);
     assert_eq!(applied["activation"], "successor", "{applied:#}");
     assert_eq!(applied["schemaFingerprint"], fingerprint);
+    assert!(has_document_type(&session).await);
     let runtime = deployment.write_runtime("rebuilt", &database, &rebuilt, "127.0.0.1:0");
     let (code, healthy) = doctor(&runtime);
     assert_eq!(code, 0, "{healthy:#}");

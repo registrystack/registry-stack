@@ -952,6 +952,7 @@
           "$ref": "#/$defs/LocalId"
         },
         "label": {
+          "minLength": 1,
           "type": "string"
         }
       },
@@ -979,6 +980,7 @@
         },
         "description": {
           "description": "Help text shown beside the file.",
+          "minLength": 1,
           "type": "string"
         },
         "documentTypes": {
@@ -995,6 +997,7 @@
         },
         "label": {
           "description": "The name an applicant sees for this file.",
+          "minLength": 1,
           "type": "string"
         },
         "maximumBytes": {

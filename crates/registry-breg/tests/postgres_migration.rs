@@ -72,7 +72,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 use uuid::Uuid;
-use v062_register::{activate_as_v062, CONTINUATIONS};
+use v062_register::{activate_as_v062, restore_v062_schema};
 
 const ENVIRONMENT: &str = "local";
 const INSTANCE: &str = "migration-instance";
@@ -4827,8 +4827,7 @@ async fn successor_sealed_by(
     successor_named_by(None, release, from, to).await
 }
 
-/// The same with two packages that name v0.62.0, over a database without the
-/// table that this release adds.
+/// The same with two packages that name v0.62.0, over a database of that release.
 async fn successor_of_v062(
     from: &serde_json::Value,
     to: &serde_json::Value,
@@ -10313,7 +10312,7 @@ async fn initial_fingerprint(database: &TestDatabase, registry: &CompiledRegistr
 }
 
 /// The fingerprint a package of `release` seals, or of this release when none
-/// is given. One of v0.62.0 leaves out the table that this release adds.
+/// is given. A v0.62.0 package seals the schema of that release.
 async fn fingerprint_named_by(
     release: Option<&str>,
     database: &TestDatabase,
@@ -10329,10 +10328,7 @@ async fn fingerprint_named_by(
         .await
         .expect("initial schema rehearses");
     if release.is_some() {
-        transaction
-            .batch_execute(&format!("DROP TABLE {CONTINUATIONS}"))
-            .await
-            .expect("the schema of v0.62.0 lacks the table");
+        restore_v062_schema(&transaction).await;
     }
     let fingerprint = managed_schema_fingerprint(
         &transaction,
