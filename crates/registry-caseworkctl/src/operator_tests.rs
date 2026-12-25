@@ -375,6 +375,56 @@ fn submit_review(deployment: &OperatorDeployment, id: &str) -> String {
         })
 }
 
+/// The rule needs the package and the runtime file, so every command that
+/// reads both says it.
+#[cfg(all(feature = "postgres-test", unix))]
+#[test]
+fn every_activation_command_names_the_entry_where_officers_sign_in_at_another_address() {
+    let deployment = OperatorDeployment::new();
+    let policy = deployment.project.join("casework.yaml");
+    let authored = std::fs::read_to_string(&policy).unwrap();
+    let next = authored
+        .replace("excludeInitiator: false", "excludeInitiator: true")
+        .replace(
+            "    sourceNamespaces: [standalone]\n",
+            "    trustedInitiatorIssuer: https://applicants.example.test\n    trustedInitiatorPrincipalClaim: sub\n    sourceNamespaces: [standalone]\n",
+        );
+    assert_ne!(next, authored);
+    std::fs::write(&policy, next).unwrap();
+    let package = deployment.project.join("next-package");
+    project::package(&deployment.project, &package, None).unwrap();
+    let mut runtime = registry_platform_yaml::Reader::new("runtime.yaml")
+        .scan(&std::fs::read(&deployment.config).unwrap())
+        .unwrap()
+        .expect("the deployment has a runtime file")
+        .to_json_value();
+    runtime["package"]["root"] = json!(package);
+    std::fs::write(
+        &deployment.config,
+        serde_norway::to_string(&runtime).unwrap(),
+    )
+    .unwrap();
+
+    for command in ["plan", "apply", "doctor"] {
+        let (exit, report) = deployment.invoke(&[command], "development", &[]);
+        assert_eq!(exit, ExitCode::SUCCESS, "{command}: {report:?}");
+        let warnings: Vec<_> = report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|found| found["code"] == "casework.runtime.initiator-issuer-differs")
+            .collect();
+        let [warning] = warnings.as_slice() else {
+            panic!("{command}: one entry differs: {report:?}");
+        };
+        assert_eq!(warning["severity"], "warning");
+        assert_eq!(
+            warning["path"],
+            "runtime.yaml:/authentication/oidc/issuers/main/issuer"
+        );
+    }
+}
+
 /// The whole operator path: a package that strands a review is planned with
 /// the count to accept, refused without it, applied with it, reported by
 /// doctor, and the review is ended by one audited command.

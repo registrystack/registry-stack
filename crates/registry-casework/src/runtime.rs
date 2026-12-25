@@ -843,6 +843,15 @@ async fn serve_inputs(
              documentStore is configured; every other case is served"
         );
     }
+    for warning in config.initiator_issuer_warnings(project) {
+        tracing::warn!(
+            code = %warning.code,
+            path = %warning.path,
+            action = %warning.suggested_action,
+            "{}",
+            warning.message
+        );
+    }
     let service = CaseworkService::new(store.clone(), project.clone(), providers)?
         .with_task_authority(task_authority)
         .with_document_store(document_store)

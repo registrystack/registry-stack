@@ -1203,6 +1203,19 @@ impl ActivationInputs {
         })
     }
 
+    /// What to look at in the runtime file beside the package. The report names
+    /// the file, so the path does too.
+    fn initiator_issuer_warnings(&self) -> Vec<Diagnostic> {
+        self.config
+            .initiator_issuer_warnings(self.package.project())
+            .into_iter()
+            .map(|mut warning| {
+                warning.path = format!("runtime.yaml:{}", warning.path);
+                warning
+            })
+            .collect()
+    }
+
     fn provider_refs(&self) -> Vec<&dyn registry_casework_core::ReviewContextProvider> {
         self.providers
             .iter()
@@ -1337,7 +1350,9 @@ pub(super) fn plan(runtime_config: &Path, declared: DeclaredPosture) -> Result<V
     if refused {
         report["diagnostics"] = serde_json::to_value(&plan.refusals)?;
     } else {
-        report["diagnostics"] = serde_json::to_value(planned_warnings(&plan))?;
+        let mut warnings = planned_warnings(&plan);
+        warnings.extend(inputs.initiator_issuer_warnings());
+        report["diagnostics"] = serde_json::to_value(warnings)?;
         let blocked = plan
             .effects
             .as_ref()
@@ -1405,13 +1420,15 @@ pub(super) fn apply(
         })
         .context("applying the Casework package")?;
     let role_mode = applied.activation.role_mode;
+    let mut warnings = blocked_work_warnings(&applied.effects.open_work);
+    warnings.extend(inputs.initiator_issuer_warnings());
     let mut report = json!({
         "ok": true,
         "command": "apply",
         "runtimeConfig": inputs.runtime_config,
         "change": if applied.recorded { "activate" } else { "none" },
         "applied": applied.recorded,
-        "diagnostics": blocked_work_warnings(&applied.effects.open_work),
+        "diagnostics": warnings,
         "schemaVersionsApplied": applied.schema_versions_applied,
         "effects": applied.effects,
         "singleRoleStatement": single_role_statement(Some(role_mode)),
@@ -1623,6 +1640,7 @@ pub(super) fn doctor(path: &Path, declared: DeclaredPosture) -> Result<Value> {
         )
     }));
     diagnostics.extend(planned_warnings(&plan));
+    diagnostics.extend(inputs.initiator_issuer_warnings());
 
     Ok(
         json!({"ok":plan.refusals.is_empty(),"diagnostics":diagnostics,"command":"doctor","runtimeConfig":path,"packageDigest":inputs.package.digest(),"activation":plan,"checks":{"configuration":"ready","package":"ready","database":"ready","audit":"ready"}}),
