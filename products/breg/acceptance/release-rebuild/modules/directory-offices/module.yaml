@@ -9,6 +9,7 @@ recordTypes:
     route: offices
     primaryDataset: directory
     mutationMode: mutable
+    tombstone: true
     classification: public
     label: Office
     description: A place where contacts work. Everybody who may read the directory may read it.

@@ -74,6 +74,7 @@ recordTypes:
     route: filings
     primaryDataset: mandates
     mutationMode: mutable
+    tombstone: true
     label: Filing
     description: A filing of one organization, which may have one open filing at a time.
     fields:
@@ -103,6 +104,9 @@ recordTypes:
         when:
           field: open
           equals: true
+      # A removed filing keeps its subject.
+      - type: unique
+        fields: [organization, subject]
 
 actions:
   close-filing:
@@ -175,7 +179,7 @@ actions:
 accessProfiles:
   registrar:
     label: Registrar
-    description: Registers organizations and the mandates of their delegates.
+    description: Registers organizations and the mandates of their delegates, and removes filings.
     principalClaim: sub
     requiredScopes: ["registry:mandates:register"]
     permissions:
@@ -191,7 +195,7 @@ accessProfiles:
           writableFields: [organization, delegate, active, valid-from, valid-until]
           rowBoundaries: unrestricted
         - recordType: filing
-          operations: [get, revisions]
+          operations: [get, revisions, tombstone]
           readableFields: [organization, subject, open]
           revisionAccess: true
           rowBoundaries: unrestricted

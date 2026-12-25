@@ -16,7 +16,7 @@ package:
 modules:
   directory-offices:
     version: 0.1.0
-    digest: "sha256:8f144352cad1ee56b3ba72c15c773cab1c70319b2a6d8b519cf234f90e1eecec"
+    digest: "sha256:9864ac788c9b3a528f8c8889df62b89a2996180ecfe31fc915d6833932ebc3eb"
 
 vocabularies:
   office-status:
@@ -25,38 +25,6 @@ vocabularies:
     values: [inspection, repair, closing]
   sector:
     values: [health, education]
-
-manifestProjection:
-  accessProfile: directory-reader
-  classificationCeiling: internal
-  catalog:
-    baseUrl: https://directory.example.gov
-    title: Contact directory
-    description: Institutional contacts and their offices.
-    publisher:
-      id: directory-authority
-      name: Directory Authority
-      iri: https://directory.example.gov/authority
-  datasets:
-    - id: directory
-      title: Contact directory
-      description: Institutional contacts and their offices.
-      owner: Directory Authority
-      status: active
-  dataServices:
-    - id: directory-api
-      title: Contact directory API
-      endpointUrl: https://directory.example.gov
-      servesDatasets: [directory]
-  authorities:
-    - id: directory-authority
-      name: Directory Authority
-      iri: https://directory.example.gov/authority
-  publicServices:
-    - id: directory-service
-      title: Contact directory
-      competentAuthority: directory-authority
-  distributions: []
 
 datasets:
   directory:
@@ -446,7 +414,7 @@ accessProfiles:
             - selector: number
               valueOrigin: request
         - recordType: office
-          operations: [create, get, list]
+          operations: [create, get, list, tombstone]
           readableFields:
             [name, status, opened-on, desks, closed-at, jurisdiction, accessible, inspection-due-on, finding, visit, visit-on, visit-purpose]
           writableFields: [name, status, opened-on, desks, closed-at, jurisdiction, accessible, inspection-due-on]
@@ -574,7 +542,8 @@ accessProfiles:
               operator: equals
       proposals:
         - action: correct-contact-name
-          operations: [get-review-context]
+          operations: [get, get-review-context]
+          readableInputs: [contact, name]
           readableContextFields: [contactId, currentName, proposedName]
           targets:
             - recordType: contact
