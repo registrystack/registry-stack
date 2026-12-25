@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! What an activation does to open work, as `bregctl plan` and
 //! `bregctl apply` report it: the open submitted Proposals of each changed
-//! Proposal Action, and the open import runs.
+//! Proposal Action, the open import runs, and the events whose answer an
+//! activation refuses.
 //!
 //! The report adds no rule of its own: the blocks come from the count the
 //! activation guard uses, and the submissions that continue are the ones the
@@ -17,7 +18,9 @@ use serde::Serialize;
 use tokio_postgres::GenericClient;
 use uuid::Uuid;
 
-use crate::model::{CompiledAction, CompiledActionExecution, CompiledRegistry};
+use crate::model::{
+    record_type_delivery_id, CompiledAction, CompiledActionExecution, CompiledRegistry,
+};
 use crate::package::CompiledRegistryMigrationBaseline;
 use crate::postgres::ExpectedRegistryIdentity;
 use crate::proposal_retention::{
@@ -85,6 +88,85 @@ pub struct OpenImportRunImpact {
     /// When the oldest blocked run was opened.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub oldest_blocked_at: Option<DateTime<Utc>>,
+}
+
+/// The events of one `url` hook that can answer with a change, captured under
+/// the active activation. BReg refuses an answer that arrives after the next
+/// one, also after a replay, so somebody makes that change again. The id is
+/// authored configuration.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenHookAnswers {
+    pub compiled_delivery_id: String,
+    /// Events that are pending or leased. They end by themselves while the
+    /// registry serves.
+    pub unfinished: u64,
+    /// Dead letters that a replay can still send. An operator replays the ones
+    /// that matter before the activation and leaves the others.
+    pub dead_lettered: u64,
+}
+
+/// The events that end by themselves and whose answer an activation refuses.
+#[must_use]
+pub fn unfinished_hook_answers(answers: &[OpenHookAnswers]) -> u64 {
+    answers.iter().map(|hook| hook.unfinished).sum()
+}
+
+/// Reads [`OpenHookAnswers`] for each hook that has any. `active` names the
+/// hooks that declare a principal, and only those can answer with a change.
+/// Without it every `url` hook counts. A successor runs a local hook itself, so
+/// its answer stands.
+pub(crate) async fn read_open_hook_answers(
+    client: &impl GenericClient,
+    active_activation_id: &str,
+    active: Option<&CompiledRegistryMigrationBaseline>,
+) -> std::result::Result<Vec<OpenHookAnswers>, tokio_postgres::Error> {
+    let proposing: Option<Vec<String>> = active.map(|active| {
+        active
+            .entities
+            .iter()
+            .flat_map(|(record_type, entity)| {
+                entity
+                    .hooks
+                    .iter()
+                    .filter(|(_, hook)| hook.principal.is_some())
+                    .map(|(hook, _)| record_type_delivery_id(record_type, hook))
+            })
+            .collect()
+    });
+    let rows = client
+        .query(
+            "SELECT delivery.compiled_delivery_id,
+                    pg_catalog.count(*) FILTER (WHERE state.state <> 'dead-lettered'),
+                    pg_catalog.count(*) FILTER (WHERE state.state = 'dead-lettered')
+               FROM registry_internal.registry_webhook_deliveries AS delivery
+               JOIN registry_internal.registry_webhook_delivery_state AS state
+                 ON state.event_id = delivery.event_id
+                AND state.compiled_delivery_id = delivery.compiled_delivery_id
+               JOIN registry_internal.registry_outbox AS outbox
+                 ON outbox.event_id = delivery.event_id
+              WHERE delivery.handler_kind = 'url'
+                AND delivery.package_revision = $1
+                AND ($2::text[] IS NULL OR delivery.compiled_delivery_id = ANY($2))
+                AND (state.state IN ('pending', 'leased')
+                     OR (state.state = 'dead-lettered'
+                         AND delivery.operator_replay
+                         AND outbox.payload IS NOT NULL
+                         AND outbox.payload_expires_at > transaction_timestamp()))
+              GROUP BY delivery.compiled_delivery_id
+              ORDER BY delivery.compiled_delivery_id",
+            &[&active_activation_id, &proposing],
+        )
+        .await?;
+    rows.iter()
+        .map(|row| {
+            Ok(OpenHookAnswers {
+                compiled_delivery_id: row.try_get(0)?,
+                unfinished: row.try_get::<_, i64>(1)?.unsigned_abs(),
+                dead_lettered: row.try_get::<_, i64>(2)?.unsigned_abs(),
+            })
+        })
+        .collect()
 }
 
 /// The open work an activation did block, as `bregctl apply` reports it and the

@@ -63,7 +63,9 @@ use crate::generated_ddl::{DdlStatement, DdlStatementKind};
 use crate::member_coverage::{features, unproven_members};
 use crate::migration::{ActivationPlan, PlannedActivation};
 use crate::model::{CompiledActionExecution, CompiledActionInventory};
-use crate::open_work_report::{OpenImportRunImpact, OpenProposalImpact};
+use crate::open_work_report::{
+    unfinished_hook_answers, OpenHookAnswers, OpenImportRunImpact, OpenProposalImpact,
+};
 use crate::package::{
     CompiledRegistryChange, CompiledRegistryChangeClass, CompiledRegistryChangeCode, PackageFile,
     PackageFileRole, VerifiedPackage, VerifiedPredecessorPackage,
@@ -133,6 +135,7 @@ const DERIVED_SQL_CHANGED: &str = "breg.unattended.derived-sql-changed";
 const TIMEZONE_CHANGED: &str = "breg.unattended.timezone-changed";
 const FROZEN_PROPOSALS_AFFECTED: &str = "breg.unattended.frozen-proposals-affected";
 const OPEN_IMPORT_RUNS_AFFECTED: &str = "breg.unattended.open-import-runs-affected";
+const OPEN_HOOK_ANSWERS_REFUSED: &str = "breg.unattended.open-hook-answers-refused";
 const UNRECOGNISED_STATEMENT: &str = "breg.unattended.unrecognised-statement";
 const PACKAGE_FILE_CHANGED: &str = "breg.unattended.package-file-changed";
 const RELEASE_NOT_PROVEN: &str = "breg.unattended.release-not-proven";
@@ -620,6 +623,7 @@ fn reasons_without_a_trial(
         PlannedActivation::RoleChange if plan.only_row_policies => {
             blocked_proposal_reasons(&plan.open_proposals, &mut reasons);
             blocked_import_run_reason(&plan.open_import_runs, &mut reasons);
+            open_hook_answer_reason(&plan.open_hook_answers, &mut reasons);
         }
         PlannedActivation::RoleChange => reasons.push(UnattendedReason::new(
             ROLE_MODE_CHANGE,
@@ -726,6 +730,7 @@ fn successor_reasons(
     }
     blocked_proposal_reasons(&plan.open_proposals, reasons);
     blocked_import_run_reason(&plan.open_import_runs, reasons);
+    open_hook_answer_reason(&plan.open_hook_answers, reasons);
     if !plan.timer_previews.is_empty() {
         reasons.push(UnattendedReason::new(
             TIMER_CHANGE,
@@ -1062,6 +1067,37 @@ fn blocked_import_run_reason(runs: &OpenImportRunImpact, reasons: &mut Vec<Unatt
             ),
         ));
     }
+}
+
+/// Every activation refuses the answer to an event from before it, whatever the
+/// package changes. An event that is pending or leased ends by itself while the
+/// registry serves. A dead letter does not, so it is no reason.
+fn open_hook_answer_reason(answers: &[OpenHookAnswers], reasons: &mut Vec<UnattendedReason>) {
+    let unfinished = unfinished_hook_answers(answers);
+    if unfinished == 0 {
+        return;
+    }
+    let hooks = answers
+        .iter()
+        .filter(|hook| hook.unfinished > 0)
+        .map(|hook| hook.compiled_delivery_id.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let dead_lettered: u64 = answers.iter().map(|hook| hook.dead_lettered).sum();
+    let dead_letters = if dead_lettered == 0 {
+        String::new()
+    } else {
+        format!(
+            ". The {dead_lettered} dead letter(s) of such hooks do not end by waiting: replay the ones that matter before the activation, and leave the others"
+        )
+    };
+    reasons.push(UnattendedReason::new(
+        OPEN_HOOK_ANSWERS_REFUSED,
+        "openHookAnswers",
+        format!(
+            "{unfinished} event(s) of `url` hooks that can answer with a change are pending or leased: {hooks}. An answer that arrives after the activation is refused, and somebody must then make that change again. While `breg` serves, wait until `bregctl hook list` shows no pending or leased event of these hooks, then run the same command again. If `breg` is already stopped, waiting does not help: start the release that served before again, let the events end, and run the same command again, or a person decides to apply without the answers{dead_letters}"
+        ),
+    ));
 }
 
 /// A generated statement whose shape is known not to scan, rewrite or hold a

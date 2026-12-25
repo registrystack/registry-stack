@@ -243,6 +243,7 @@ fn plan(activation: PlannedActivation) -> ActivationPlan {
         prepared_indexes: Vec::new(),
         hierarchy_fills: Vec::new(),
         open_import_runs: OpenImportRunImpact::default(),
+        open_hook_answers: Vec::new(),
         active_catalog_finding: None,
         repaired_row_policies: Vec::new(),
         only_row_policies: false,
@@ -408,6 +409,58 @@ fn a_successor_that_blocks_open_import_runs_needs_a_person() {
         blocked[0].message.contains("2 open import run(s)"),
         "{blocked:?}"
     );
+}
+
+/// Every activation refuses the answers, also one that installs only row
+/// policies. The reason names the way out while the registry serves and after
+/// it stopped. A dead letter alone needs nobody.
+#[test]
+fn an_activation_that_refuses_the_answer_to_an_event_needs_a_person() {
+    let parent = tempfile::tempdir().unwrap();
+    let (active, candidate) = active_and_candidate(
+        parent.path(),
+        &with_optional_field(MINIMAL),
+        OTHER_FINGERPRINT,
+        None,
+    );
+    let hook = |hook: &str, unfinished, dead_lettered| OpenHookAnswers {
+        compiled_delivery_id: format!("events.contact.{hook}.webhook"),
+        unfinished,
+        dead_lettered,
+    };
+    let successor = plan(PlannedActivation::Successor);
+    let repair = ActivationPlan {
+        only_row_policies: true,
+        ..plan(PlannedActivation::RoleChange)
+    };
+    for plan in [successor, repair] {
+        let reasons = |open_hook_answers| {
+            let plan = ActivationPlan {
+                open_hook_answers,
+                ..plan.clone()
+            };
+            unattended_reasons(&plan, &candidate, Some(&active))
+        };
+        assert_eq!(reasons(vec![hook("checked", 0, 4)]), []);
+        let waiting = reasons(vec![hook("checked", 2, 0), hook("left", 0, 0)]);
+        assert_eq!(codes(&waiting), [OPEN_HOOK_ANSWERS_REFUSED]);
+        assert_eq!(waiting[0].path, "openHookAnswers");
+        let message = &waiting[0].message;
+        for part in [
+            "2 event(s)",
+            "events.contact.checked.webhook.",
+            "wait until `bregctl hook list` shows no pending or leased event",
+            "start the release that served before again",
+        ] {
+            assert!(message.contains(part), "{part}: {message}");
+        }
+        assert!(!message.contains("left"), "{message}");
+        assert!(!message.contains("dead letter"), "{message}");
+        let message = &reasons(vec![hook("checked", 2, 1), hook("left", 1, 3)])[0].message;
+        for part in ["3 event(s)", "left", "4 dead letter(s)", "replay the ones"] {
+            assert!(message.contains(part), "{part}: {message}");
+        }
+    }
 }
 
 /// The minimal example with `field` appended to the contact record type.

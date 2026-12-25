@@ -683,7 +683,7 @@ pub(crate) fn exact_entity_event_deliveries(
             .map_err(|_| MutationError::Unavailable)?;
         if !delivery_ids.insert(delivery.id.as_str())
             || !delivered_events.insert(delivery.event_id.as_str())
-            || delivery.id != format!("events.{}.{}.webhook", entity.id, event.id)
+            || delivery.id != crate::model::record_type_delivery_id(&entity.id, &event.id)
             || delivery.owner
                 != (crate::model::CompiledEventOwner::RecordType {
                     record_type: entity.id.clone(),
