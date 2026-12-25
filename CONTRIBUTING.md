@@ -110,12 +110,13 @@ number of passing tests beside a filtered command.
 Two jobs share a suite only when each runs tests the other cannot. The
 Coordinator PostgreSQL job runs the database tests of the library and the
 procedure drafts, and the package tests run the rest. A second part of that
-job runs the office journeys against a built Casework and Messaging, and a
-third runs the register journeys against a built Base Registry Engine. The Base
-Registry Engine PostgreSQL shards leave the server targets to the package tests
-whenever CI selects them. Name every feature that gates an integration test in
-the `required-features` of its target, so jobs without the feature skip it
-instead of linking an empty program.
+job runs the office journeys against a built Casework and Messaging, a third
+runs the register journeys against a built Base Registry Engine, and a fourth
+runs the recovery scripts, which need PostgreSQL programs of the server's
+version. The Base Registry Engine PostgreSQL shards leave the server targets to
+the package tests whenever CI selects them. Name every feature that gates an
+integration test in the `required-features` of its target, so jobs without the
+feature skip it instead of linking an empty program.
 
 A new Base Registry Engine test file in `crates/registry-breg/tests/` that needs
 no database, server or process state joins `tests/contract/main.rs`, where one

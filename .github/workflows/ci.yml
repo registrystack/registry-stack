@@ -2184,10 +2184,10 @@ jobs:
     strategy:
       fail-fast: false
       # The office journeys build Casework and wait for its real polling
-      # intervals, and the register journeys build BReg, so each runs beside
-      # the runtime suite instead of after it.
+      # intervals, the register journeys build BReg, and the recovery scripts
+      # load backups, so each runs beside the runtime suite instead of after it.
       matrix:
-        part: [runtime, office, register]
+        part: [runtime, office, register, recovery]
     services:
       postgres:
         image: docker.io/library/postgres:17.11@sha256:67f41722b7a8cbdb868a44a4995c846eddfdc2973bccb291ce937dce88ad5675
@@ -2257,6 +2257,33 @@ jobs:
         run: |
           products/coordinator/scripts/test-office-answer.sh --disposition
           python3 products/coordinator/scripts/test-breg-action.py
+      - name: Install the PostgreSQL client of the server's version
+        if: matrix.part == 'recovery'
+        # The runner's pg_dump 16 refuses to read a PostgreSQL 17 server.
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Use the Ubuntu archive if the runner's Azure mirror cannot resolve.
+          if [[ -f /etc/apt/apt-mirrors.txt ]] && ! timeout 10 getent ahosts azure.archive.ubuntu.com >/dev/null; then
+            mirror="$(bash .github/scripts/select-ubuntu-archive.sh)"
+            printf '%s\n' "$mirror" | sudo tee /etc/apt/apt-mirrors.txt >/dev/null
+          fi
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install --yes --no-install-recommends postgresql-client-17
+      - name: Hold Coordinator back after a restored backup
+        if: matrix.part == 'recovery'
+        shell: bash
+        env:
+          COORDINATOR_PG_DUMP: /usr/lib/postgresql/17/bin/pg_dump
+          COORDINATOR_PSQL: /usr/lib/postgresql/17/bin/psql
+          COORDINATOR_TEST_DATABASE_URL: postgresql://coordinator:coordinator_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/coordinator
+          COORDINATOR_MESSAGING_TEST_DATABASE_URL: postgresql://coordinator:coordinator_test@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/coordinator_messaging
+        run: |
+          set -euo pipefail
+          script=products/coordinator/scripts/test-restore.sh
+          "$script" | tee "${RUNNER_TEMP}/coordinator-restore.log"
+          # A filter that selects no test still exits 0.
+          [[ "$(grep -c '^test result: ok\. 1 passed' "${RUNNER_TEMP}/coordinator-restore.log")" == "$(grep -c -e '--exact' "$script")" ]] || { echo "::error::expected one passing test for each command of ${script}"; exit 1; }
 
   session-gateway:
     name: Registry Session gateway filters

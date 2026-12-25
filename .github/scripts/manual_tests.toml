@@ -132,25 +132,11 @@ tests = [
 ]
 
 [[manual]]
-file = "crates/registry-coordinator/tests/deployment_postgres.rs"
-reason = "Gap: test-restore.sh runs it, and no job provides the matching pg_dump and psql."
-tests = [
-    "restoring_a_two_flow_backup_keeps_every_flow_and_its_runs",
-]
-
-[[manual]]
 file = "crates/registry-coordinator/tests/evidence_service.rs"
 reason = "Gap: no Coordinator job builds the Evidence binaries it needs."
 tests = [
     "independent_enrollment_precedes_signed_two_role_acquisition",
     "two_households_require_the_exact_checked_roster_even_when_both_contain_the_candidate",
-]
-
-[[manual]]
-file = "crates/registry-coordinator/tests/messaging_integration.rs"
-reason = "Gap: test-restore.sh runs it, and no job provides the matching pg_dump and psql."
-tests = [
-    "restoring_an_older_backup_cannot_repeat_a_real_accepted_message",
 ]
 
 [[manual]]
