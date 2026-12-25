@@ -90,7 +90,7 @@ struct RetryExpectation {
     /// Retry only while that step still has this generation from the inspection.
     #[arg(long, value_name = "NUMBER", value_parser = clap::value_parser!(i64).range(1..), requires = "expected_step")]
     expected_generation: Option<i64>,
-    /// Name the failure code of the inspected run. Required for caller-changed, repeat-too-late and send-record-missing: look at the receiver first, because the command then goes out again.
+    /// Name the failure code of the inspected run. Required for caller-changed, database-changed, repeat-too-late and send-record-missing: look at the receiver first, because the command then goes out again.
     #[arg(long, value_name = "CODE", value_parser = workflow_name, requires = "expected_step")]
     expected_code: Option<String>,
 }

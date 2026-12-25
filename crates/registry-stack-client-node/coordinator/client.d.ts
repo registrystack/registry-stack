@@ -57,7 +57,7 @@ export interface ExpectedRetry {
   generation: SafeInteger
   /**
    * The failure code of the inspected run. Coordinator requires it for `caller-changed`,
-   * `repeat-too-late` and `send-record-missing`: it says that somebody looked at the
+   * `database-changed`, `repeat-too-late` and `send-record-missing`: it says that somebody looked at the
    * receiver, and the command goes out again.
    */
   code?: string

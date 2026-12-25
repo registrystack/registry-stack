@@ -165,6 +165,7 @@ async fn serve(
         deployment::warn_of_unapplied_settings(&store, &runtime, &workflows).await?;
     } else {
         store.check_runtime_bindings(&runtime).await?;
+        store.warn_of_another_database().await?;
     }
     let adapters: Arc<dyn AdapterSet> =
         Arc::new(HttpAdapters::with_event_keys(&runtime, event_keys)?);

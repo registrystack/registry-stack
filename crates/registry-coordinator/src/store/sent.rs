@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
-//! What the mark of a command remembers: when it was first sent, and as whom.
-//! A step in doubt goes out again only as the caller of the first send.
+//! What the mark of a command remembers: when it was first sent, as whom, and
+//! from which database. A step in doubt goes out again only as the caller of
+//! the first send, and only from the database that marked it.
 
 use chrono::{DateTime, TimeDelta, Utc};
+use registry_platform_crypto::domain_separated_sha256;
 use registry_platform_dispatch::{postgres::Fence, DispatchError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio_postgres::{Row, Transaction};
 use uuid::Uuid;
 
-use super::{refused, FrozenCommand, Store};
+use super::{refused, unavailable, FrozenCommand, Store};
 use crate::{protocol::Operation, Result};
 
 /// The step is in doubt, and nobody knows when or as whom it was sent.
@@ -18,6 +20,8 @@ const RECORD_MISSING: &str = "send-record-missing";
 pub(crate) const RECORD_UNREADABLE: &str = "send-record-unreadable";
 /// Another caller would send. To the product the key is then unused.
 const CALLER_CHANGED: &str = "caller-changed";
+/// Another database marked the send, so later marks can be missing in this one.
+const DATABASE_CHANGED: &str = "database-changed";
 /// The product may have forgotten the key.
 const REPEAT_TOO_LATE: &str = "repeat-too-late";
 
@@ -25,12 +29,19 @@ const REPEAT_TOO_LATE: &str = "repeat-too-late";
 /// the order of the checks. A person who names one has looked at the receiver,
 /// so the name covers the checks after it too, and none before it. Nothing
 /// covers `RECORD_UNREADABLE`: the name is saved in the record.
-pub(crate) const REFUSALS: [&str; 4] = [
+pub(crate) const REFUSALS: [&str; 5] = [
     RECORD_UNREADABLE,
     RECORD_MISSING,
     CALLER_CHANGED,
+    DATABASE_CHANGED,
     REPEAT_TOO_LATE,
 ];
+
+/// PostgreSQL did not say which database this is, so nothing was marked or
+/// sent. The next attempt asks again.
+pub(crate) const DATABASE_UNREAD: &str = "database-unread";
+
+const DATABASE_DOMAIN: &[u8] = b"registry-coordinator/sending-database/v1";
 
 /// The code of a held send, or nothing for any other text.
 pub(super) fn held_send(code: &str) -> Option<&'static str> {
@@ -72,6 +83,9 @@ struct SentRecord {
     first_sent_at: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     caller: Option<String>,
+    /// The digest of `Store::this_database` at the latest mark.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    database: Option<String>,
     /// What a person named with `retry-same`. The next send uses it up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     named: Option<Named>,
@@ -90,24 +104,33 @@ struct Named {
 impl SentRecord {
     /// The record for this send, or the reason why it must not go. `saved` is
     /// `Some(None)` for a record that cannot be read. A Proposal submit that
-    /// `left_a_draft` had an effect although it is not in doubt.
+    /// `left_a_draft` had an effect although it is not in doubt. `database` is
+    /// nothing when PostgreSQL did not say which one this is.
     fn next(
         saved: Option<Option<Self>>,
         uncertain: bool,
         left_a_draft: bool,
         sending: Sending,
         generation: i64,
+        database: Option<String>,
         now: DateTime<Utc>,
     ) -> std::result::Result<Self, &'static str> {
         let first = Self {
             version: VERSION,
             first_sent_at: now,
             caller: sending.caller.map(hex::encode),
+            database: database.clone(),
             named: None,
         };
         // A second withdrawal closes nothing more, so nothing keeps it back.
         if sending.operation == Operation::CancelReviewRequest {
-            return Ok(saved.flatten().unwrap_or(first));
+            return Ok(Self {
+                database,
+                ..saved.flatten().unwrap_or(first)
+            });
+        }
+        if database.is_none() {
+            return Err(DATABASE_UNREAD);
         }
         let had_an_effect = uncertain || left_a_draft;
         let saved = match saved {
@@ -120,6 +143,8 @@ impl SentRecord {
             None
         } else if saved.caller.is_some() && saved.caller != first.caller {
             Some(CALLER_CHANGED)
+        } else if saved.database != database {
+            Some(DATABASE_CHANGED)
         } else if uncertain
             && sending.operation.keeps_spent_key()
             && now - saved.first_sent_at > REPEATS_FOR
@@ -151,6 +176,7 @@ impl SentRecord {
         };
         Ok(Self {
             caller,
+            database,
             named: None,
             ..saved
         })
@@ -166,6 +192,7 @@ impl Store {
         fence: Fence<'_>,
         row: &Row,
         sending: Sending,
+        database: Option<String>,
     ) -> Result<std::result::Result<Value, &'static str>> {
         let saved = self.open_sent(fence.id, fence.part, row);
         let left_a_draft = match row.get::<_, Option<Value>>(2) {
@@ -180,10 +207,95 @@ impl Store {
             left_a_draft,
             sending,
             fence.generation,
+            database,
             row.get(3),
         )
         .map(|record| self.seal(fence.id, "sent", fence.part, &record))
         .map_or_else(|refusal| Ok(Err(refusal)), |sealed| sealed.map(Ok))
+    }
+
+    /// Names this database by one digest, which only a restore from a whole
+    /// dump, a copy inside the server, a switch to a standby or a recovery from
+    /// an archive changes. The timeline comes from the position in the log: on a
+    /// promoted standby the control file keeps the old one until the next
+    /// checkpoint. A database made with `TEMPLATE` keeps the object numbers of
+    /// its tables and has a number of its own. A copy of the files, a snapshot
+    /// or a dump of the data alone looks like the same database.
+    pub(crate) async fn read_database(
+        &self,
+        tx: &Transaction<'_>,
+    ) -> std::result::Result<String, tokio_postgres::Error> {
+        let row = tx
+            .query_one(
+                &format!(
+                    "SELECT concat_ws(':',
+                        (SELECT system_identifier FROM pg_catalog.pg_control_system()),
+                        substr(pg_catalog.pg_walfile_name(pg_catalog.pg_current_wal_lsn()),1,8),
+                        (SELECT oid FROM pg_catalog.pg_database WHERE datname=pg_catalog.current_database()),
+                        '{}.control'::pg_catalog.regclass::pg_catalog.oid)",
+                    self.namespace
+                ),
+                &[],
+            )
+            .await?;
+        let facts: &str = row.get(0);
+        let digest = domain_separated_sha256(DATABASE_DOMAIN, facts.as_bytes());
+        Ok(hex::encode(digest))
+    }
+
+    /// `read_database` without harm to `tx` when PostgreSQL refuses it. The
+    /// step then shows `DATABASE_UNREAD`.
+    pub(super) async fn this_database(
+        &self,
+        tx: &mut Transaction<'_>,
+    ) -> std::result::Result<Option<String>, tokio_postgres::Error> {
+        let point = tx.savepoint("this_database").await?;
+        if let Ok(database) = self.read_database(&point).await {
+            point.commit().await?;
+            return Ok(Some(database));
+        }
+        point.rollback().await?;
+        Ok(None)
+    }
+
+    /// Whether the newest saved send came from another database, or nothing
+    /// when that is not known. The next marked send ends it.
+    pub(super) async fn sent_from_another_database(
+        &self,
+        tx: &mut Transaction<'_>,
+    ) -> std::result::Result<Option<bool>, tokio_postgres::Error> {
+        let newest = tx
+            .query_opt(
+                &format!(
+                    "SELECT sent,run_id,step FROM {}.jobs WHERE sent IS NOT NULL ORDER BY updated_at DESC LIMIT 1",
+                    self.namespace
+                ),
+                &[],
+            )
+            .await?;
+        let Some(row) = newest else {
+            return Ok(Some(false));
+        };
+        let record = self.open_sent(row.get(1), row.get(2), &row).flatten();
+        let sent_from = record.and_then(|record| record.database);
+        let here = self.this_database(tx).await?;
+        Ok(sent_from.zip(here).map(|(then, now)| then != now))
+    }
+
+    /// One line at the start of the service when the newest send came from
+    /// another database. The start goes on in any case: `doctor` tells whether
+    /// the answer is known.
+    pub async fn warn_of_another_database(&self) -> Result<()> {
+        let mut client = self.client().await.map_err(unavailable)?;
+        let mut tx = client.transaction().await.map_err(unavailable)?;
+        let elsewhere = self.sent_from_another_database(&mut tx).await;
+        tx.commit().await.map_err(unavailable)?;
+        if elsewhere.map_err(unavailable)? == Some(true) {
+            tracing::warn!(
+                "The last command was sent from another database. After a planned switch this is expected. After a restore, stop Coordinator, place the restore hold and follow the restore page."
+            );
+        }
+        Ok(())
     }
 
     /// The record in the first column of `row`, `Some(None)` when it cannot be
@@ -248,6 +360,7 @@ impl Store {
                 version: VERSION,
                 first_sent_at: row.get(1),
                 caller: None,
+                database: None,
                 named: None,
             },
         };
@@ -289,6 +402,7 @@ mod tests {
             version: VERSION,
             first_sent_at: at(0),
             caller: caller.map(hex::encode),
+            database: here(),
             named: None,
         }
     }
@@ -302,6 +416,10 @@ mod tests {
             }),
             ..record(caller)
         }
+    }
+
+    fn here() -> Option<String> {
+        Some("this one".into())
     }
 
     /// One line for each row of the rule. The first send is at hour 0.
@@ -539,7 +657,8 @@ mod tests {
         ];
         for (name, saved, uncertain, left_a_draft, operation, caller, hour, expected) in cases {
             let sending = Sending { operation, caller };
-            let next = SentRecord::next(saved, uncertain, left_a_draft, sending, 1, at(hour));
+            let next =
+                SentRecord::next(saved, uncertain, left_a_draft, sending, 1, here(), at(hour));
             assert_eq!(next, expected, "{name}");
         }
     }
@@ -565,7 +684,7 @@ mod tests {
                 caller,
             };
             let saved = Some(Some(named(code, first)));
-            let next = SentRecord::next(saved, true, false, sending, 2, at(hour));
+            let next = SentRecord::next(saved, true, false, sending, 2, here(), at(hour));
             assert_eq!(next, expected, "{code} {hour}");
         }
     }
@@ -579,6 +698,8 @@ mod tests {
             (CALLER_CHANGED, ONE, ONE, 5, CALLER_CHANGED),
             (REPEAT_TOO_LATE, ONE, OTHER, 25, CALLER_CHANGED),
             (REPEAT_TOO_LATE, ONE, ONE, 25, REPEAT_TOO_LATE),
+            (DATABASE_CHANGED, ONE, ONE, 5, DATABASE_CHANGED),
+            (DATABASE_CHANGED, ONE, OTHER, 5, CALLER_CHANGED),
             (RECORD_MISSING, None, OTHER, 25, RECORD_MISSING),
             ("lease-lapsed", ONE, ONE, 5, RECORD_UNREADABLE),
         ];
@@ -589,7 +710,7 @@ mod tests {
             };
             let next = |uncertain| {
                 let saved = Some(Some(named(code, first)));
-                SentRecord::next(saved, uncertain, false, sending, 3, at(hour))
+                SentRecord::next(saved, uncertain, false, sending, 3, here(), at(hour))
             };
             assert_eq!(next(true), Err(expected), "{code} {hour}");
             // Without an effect there is nothing to look at.
@@ -597,11 +718,187 @@ mod tests {
         }
     }
 
+    /// The first send came from another database at hour 0.
+    #[test]
+    fn a_command_goes_again_only_from_the_database_that_marked_it() {
+        let elsewhere = || Some("another one".to_owned());
+        let saved = |code: Option<&str>| {
+            let record = code.map_or_else(|| record(ONE), |code| named(code, ONE));
+            Some(Some(SentRecord {
+                database: elsewhere(),
+                ..record
+            }))
+        };
+        let goes = Ok(record(ONE));
+        let changed = Err(DATABASE_CHANGED);
+        let cases = [
+            (
+                "in doubt",
+                saved(None),
+                true,
+                false,
+                ONE,
+                here(),
+                5,
+                changed.clone(),
+            ),
+            (
+                "a draft",
+                saved(None),
+                false,
+                true,
+                ONE,
+                here(),
+                5,
+                changed.clone(),
+            ),
+            (
+                "both differ",
+                saved(None),
+                true,
+                false,
+                OTHER,
+                here(),
+                5,
+                Err(CALLER_CHANGED),
+            ),
+            (
+                "after a day",
+                saved(None),
+                true,
+                false,
+                ONE,
+                here(),
+                25,
+                changed.clone(),
+            ),
+            (
+                "refused before",
+                saved(None),
+                false,
+                false,
+                ONE,
+                here(),
+                5,
+                goes.clone(),
+            ),
+            (
+                "named",
+                saved(Some(DATABASE_CHANGED)),
+                true,
+                false,
+                ONE,
+                here(),
+                25,
+                goes.clone(),
+            ),
+            (
+                "named, both differ",
+                saved(Some(DATABASE_CHANGED)),
+                true,
+                false,
+                OTHER,
+                here(),
+                5,
+                Err(CALLER_CHANGED),
+            ),
+            (
+                "caller named, both differ",
+                saved(Some(CALLER_CHANGED)),
+                true,
+                false,
+                OTHER,
+                here(),
+                5,
+                Ok(record(OTHER)),
+            ),
+            (
+                "too late named",
+                saved(Some(REPEAT_TOO_LATE)),
+                true,
+                false,
+                ONE,
+                here(),
+                25,
+                changed,
+            ),
+            (
+                "unread",
+                saved(None),
+                true,
+                false,
+                ONE,
+                None,
+                5,
+                Err(DATABASE_UNREAD),
+            ),
+            (
+                "unread is never the same",
+                Some(Some(SentRecord {
+                    database: None,
+                    ..record(ONE)
+                })),
+                true,
+                false,
+                ONE,
+                None,
+                5,
+                Err(DATABASE_UNREAD),
+            ),
+            (
+                "unread, first send",
+                None,
+                false,
+                false,
+                ONE,
+                None,
+                5,
+                Err(DATABASE_UNREAD),
+            ),
+        ];
+        for (name, saved, uncertain, left_a_draft, caller, database, hour, expected) in cases {
+            let operation = Operation::SubmitProposal;
+            let sending = Sending { operation, caller };
+            let next = SentRecord::next(
+                saved,
+                uncertain,
+                left_a_draft,
+                sending,
+                2,
+                database,
+                at(hour),
+            );
+            assert_eq!(next, expected, "{name}");
+        }
+        // A withdrawal goes out from any database, and says from which one.
+        let sending = Sending {
+            operation: Operation::CancelReviewRequest,
+            caller: ONE,
+        };
+        for database in [here(), None] {
+            let next = SentRecord::next(
+                saved(None),
+                true,
+                false,
+                sending,
+                2,
+                database.clone(),
+                at(5),
+            );
+            assert_eq!(next.unwrap().database, database);
+        }
+    }
+
     #[test]
     fn a_held_send_is_retried_only_by_its_name() {
         let answer = |held_by, named| Store::named_refusal(held_by, named).map_err(|e| e.code);
         let refused = || Err("retry-refused".to_owned());
-        for code in [RECORD_MISSING, CALLER_CHANGED, REPEAT_TOO_LATE] {
+        for code in [
+            RECORD_MISSING,
+            CALLER_CHANGED,
+            DATABASE_CHANGED,
+            REPEAT_TOO_LATE,
+        ] {
             assert_eq!(answer(Some(code), None), refused());
             assert_eq!(answer(Some(code), Some("lease-lapsed")), refused());
             assert_eq!(answer(Some(code), Some(code)), Ok(Some(code)));
@@ -609,7 +906,9 @@ mod tests {
         for named in [None, Some(RECORD_UNREADABLE)] {
             assert_eq!(answer(Some(RECORD_UNREADABLE), named), refused());
         }
-        assert_eq!(answer(Some("lease-lapsed"), None), Ok(None));
+        for free in ["lease-lapsed", DATABASE_UNREAD] {
+            assert_eq!(answer(Some(free), None), Ok(None));
+        }
         assert_eq!(answer(Some("lease-lapsed"), Some("lease-lapsed")), Ok(None));
         assert_eq!(answer(None, Some(CALLER_CHANGED)), refused());
         assert_eq!(answer(None, None), Ok(None));
@@ -635,7 +934,12 @@ mod tests {
                 members(&record).as_str(),
                 members(&record["named"]).as_str(),
             ),
-            (12, 1, "caller,firstSentAt,named,version", "code,generation"),
+            (
+                12,
+                1,
+                "caller,database,firstSentAt,named,version",
+                "code,generation"
+            ),
         );
     }
 
@@ -643,7 +947,7 @@ mod tests {
     fn a_record_of_a_later_version_is_not_read_as_this_one() {
         let later = serde_json::json!({"version": 2, "firstSentAt": at(0), "promise": "P1D"});
         assert!(serde_json::from_value::<SentRecord>(later).is_err());
-        for code in REFUSALS {
+        for code in REFUSALS.into_iter().chain([DATABASE_UNREAD]) {
             assert_eq!(crate::operations::failure_code(code), Some(code));
         }
     }

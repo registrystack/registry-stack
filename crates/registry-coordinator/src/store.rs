@@ -74,7 +74,7 @@ mod recovery;
 mod sent;
 pub use check_now::CheckNowAnswer;
 pub use recovery::{DoctorStatus, HeldRun, ProposalWaitsByTurn, HELD_RUNS_LISTED};
-pub(crate) use sent::{Sending, REFUSALS as SEND_REFUSALS};
+pub(crate) use sent::{Sending, DATABASE_UNREAD, REFUSALS as SEND_REFUSALS};
 
 enum InspectionBinding<'a> {
     RecordedOrRuntime(&'a crate::runtime::RuntimeConfig),
@@ -4421,7 +4421,7 @@ impl Store {
         let withdraws = || self.is_withdrawal(job.key.id(), job.key.part(), &job.job);
         let sending = sending.filter(|call| call.operation.has_dispatch_risk());
         let mut client = self.client().await.map_err(unavailable)?;
-        let tx = client.transaction().await.map_err(unavailable)?;
+        let mut tx = client.transaction().await.map_err(unavailable)?;
         self.verify_transaction(&tx).await.map_err(unavailable)?;
         // Hold control through the intent commit so restore/cancel races have a
         // truthful winner; effects already past this fence remain uncertain.
@@ -4456,10 +4456,13 @@ impl Store {
                 Some("restore-review-required") => Err("restore-review-required"),
                 Some("cancelled") => Err("cancelled"),
                 Some(_) => Err("deadline-reached"),
-                None => sending
-                    .map(|call| self.next_sent(fence, row, call))
-                    .transpose()?
-                    .transpose(),
+                None => match sending {
+                    None => Ok(None),
+                    Some(call) => {
+                        let database = self.this_database(&mut tx).await.map_err(unavailable)?;
+                        self.next_sent(fence, row, call, database)?.map(Some)
+                    }
+                },
             },
         };
         let sent = match permitted {

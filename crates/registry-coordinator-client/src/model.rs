@@ -1272,7 +1272,8 @@ pub struct ExpectedRetry {
     pub step: String,
     pub generation: i64,
     /// The failure code of the inspected run. Coordinator requires it for
-    /// `caller-changed`, `repeat-too-late` and `send-record-missing`: it says
+    /// `caller-changed`, `database-changed`, `repeat-too-late` and
+    /// `send-record-missing`: it says
     /// that somebody looked at the receiver, and the command goes out again.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,

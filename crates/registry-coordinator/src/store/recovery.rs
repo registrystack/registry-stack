@@ -37,6 +37,9 @@ pub struct DoctorStatus {
     pub held_runs: Vec<HeldRun>,
     /// The processes that serve this deployment, or `None` when not known.
     pub processes: Option<Vec<ServingProcess>>,
+    /// The newest saved send came from another database. `None` when that is
+    /// not known.
+    pub last_send_from_another_database: Option<bool>,
 }
 
 /// The audit action for a hold that a start lifts.
@@ -1793,7 +1796,7 @@ impl Store {
 
     pub async fn doctor(&self) -> Result<DoctorStatus> {
         let mut client = self.client().await.map_err(unavailable)?;
-        let tx = client
+        let mut tx = client
             .build_transaction()
             .read_only(true)
             .start()
@@ -1845,6 +1848,10 @@ impl Store {
             .await
             .map_err(unavailable)?
             .get(0);
+        let last_send_from_another_database = self
+            .sent_from_another_database(&mut tx)
+            .await
+            .map_err(unavailable)?;
         tx.commit().await.map_err(unavailable)?;
         drop(client);
         Ok(DoctorStatus {
@@ -1869,6 +1876,7 @@ impl Store {
             },
             held_run_count,
             held_runs,
+            last_send_from_another_database,
         })
     }
     pub async fn set_restore_hold(&self, actor: &Actor, reason: &CoordinatorReason) -> Result<()> {

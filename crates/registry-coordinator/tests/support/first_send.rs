@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-//! A step in doubt goes out again only as the caller of its first send, and
-//! only while the product keeps the key.
+//! A step in doubt goes out again only as the caller of its first send, only
+//! from the database that marked it, and only while the product keeps the key.
 use super::*;
+use own_database::OwnDatabase;
 use registry_coordinator::store::ExpectedRetry;
+use registry_platform_testing::CapturedDiagnosticLogs;
 use sent_record::{replace_sent_record, sent_record};
 
 const ONE: Option<[u8; 32]> = Some([0xa1; 32]);
@@ -23,12 +25,15 @@ fn rate_limited() -> CallOutcome {
 }
 
 async fn client(h: &Harness) -> tokio_postgres::Client {
-    let (client, connection) = tokio_postgres::connect(&h.url, tokio_postgres::NoTls)
-        .await
-        .unwrap();
-    tokio::spawn(async move { connection.await.unwrap() });
-    client
+    own_database::connect(&h.url).await
 }
+
+/// The rows of `control` in a table that was made again, as after a dump was
+/// loaded.
+const LOADED_AGAIN: &str = "ALTER TABLE {schema}.control RENAME TO control_before;
+    CREATE TABLE {schema}.control (LIKE {schema}.control_before INCLUDING ALL);
+    INSERT INTO {schema}.control SELECT * FROM {schema}.control_before;
+    DROP TABLE {schema}.control_before;";
 
 async fn record_of(h: &Harness, run: Uuid) -> Option<Value> {
     sent_record(&client(h).await, &h.namespace, run, "message").await
@@ -39,7 +44,15 @@ async fn sent_once(
     caller: Option<[u8; 32]>,
     outcomes: Vec<CallOutcome>,
 ) -> (Harness, Uuid, Arc<ReadyFirst>, Worker) {
-    let (h, run) = before_a_message().await;
+    sent_once_in(harness().await, caller, outcomes).await
+}
+
+async fn sent_once_in(
+    h: Harness,
+    caller: Option<[u8; 32]>,
+    outcomes: Vec<CallOutcome>,
+) -> (Harness, Uuid, Arc<ReadyFirst>, Worker) {
+    let (h, run) = before_a_message_in(h).await;
     let adapters = Arc::new(ReadyFirst {
         caller: Mutex::new(caller),
         ..ReadyFirst::new(&h, outcomes)
@@ -152,6 +165,7 @@ async fn held_under(code: &str) -> (Harness, Uuid, Arc<ReadyFirst>, Worker) {
     let (h, run, adapters, worker) = sent_once(ONE, vec![lost(), lost()]).await;
     match code {
         "caller-changed" => *adapters.caller.lock().unwrap() = OTHER,
+        "database-changed" => h.sql(LOADED_AGAIN).await,
         "repeat-too-late" => {
             let mut record = record_of(&h, run).await.unwrap();
             record["firstSentAt"] = json!(Utc::now() - Duration::hours(25));
@@ -177,7 +191,12 @@ async fn held_under(code: &str) -> (Harness, Uuid, Arc<ReadyFirst>, Worker) {
 /// send, and the time of the first send stays.
 #[tokio::test]
 async fn a_held_command_goes_again_once_when_a_person_names_its_code() {
-    for code in ["caller-changed", "repeat-too-late", "send-record-missing"] {
+    for code in [
+        "caller-changed",
+        "database-changed",
+        "repeat-too-late",
+        "send-record-missing",
+    ] {
         let (h, run, adapters, worker) = held_under(code).await;
         let before = record_of(&h, run).await;
         let sealed = restored_current_job(&h, run).await["sent"].clone();
@@ -199,7 +218,10 @@ async fn a_held_command_goes_again_once_when_a_person_names_its_code() {
         assert!(after.get("named").is_none(), "{code}");
         let caller = adapters.caller.lock().unwrap().map(hex::encode);
         assert_eq!(after["caller"], json!(caller), "{code}");
+        assert!(after["database"].is_string(), "{code}");
         if let Some(before) = before {
+            let same = code != "database-changed";
+            assert_eq!(after["database"] == before["database"], same, "{code}");
             assert_eq!(after["firstSentAt"], before["firstSentAt"], "{code}");
         } else {
             let admitted = h.store.status(run).await.unwrap().admitted_at;
@@ -214,6 +236,292 @@ async fn a_held_command_goes_again_once_when_a_person_names_its_code() {
         let status = h.store.status(run).await.unwrap();
         assert_eq!(status.failure_code.as_deref(), Some("caller-changed"));
     }
+}
+
+/// The hardest reason shows first, and the name of a softer one does not cover
+/// it.
+#[tokio::test]
+async fn another_caller_is_named_before_another_database() {
+    let (h, run, adapters, worker) = held_under("database-changed").await;
+    *adapters.caller.lock().unwrap() = OTHER;
+    retry(&h, run, Some("database-changed")).await.unwrap();
+    assert!(worker.tick().await.unwrap());
+    assert_held(&h, run, &adapters, "caller-changed").await;
+    retry(&h, run, Some("caller-changed")).await.unwrap();
+    assert!(worker.tick().await.unwrap());
+    assert_eq!(adapters.sent(), 2);
+}
+
+/// What `doctor` says and what a start writes to the log.
+async fn from_another_database(store: &Store) -> (Option<bool>, usize) {
+    let logs = CapturedDiagnosticLogs::default();
+    let captured = tracing::dispatcher::set_default(&logs.subscriber());
+    store.warn_of_another_database().await.unwrap();
+    drop(captured);
+    let said = logs.text().matches("sent from another database").count();
+    let doctor = store.doctor().await.unwrap();
+    (doctor.last_send_from_another_database, said)
+}
+
+/// Only the newest saved send counts, and the next one ends the notice.
+#[tokio::test]
+async fn doctor_and_the_start_say_that_the_last_command_came_from_another_database() {
+    let (h, _) = before_a_message().await;
+    assert_eq!(from_another_database(&h.store).await, (Some(false), 0));
+
+    // The answer was a definite refusal, so nothing is in doubt.
+    let (h, run, adapters, worker) = sent_once(ONE, vec![rate_limited(), lost()]).await;
+    assert_eq!(from_another_database(&h.store).await, (Some(false), 0));
+    h.sql(LOADED_AGAIN).await;
+    assert_eq!(from_another_database(&h.store).await, (Some(true), 1));
+    h.sql(DUE_AGAIN).await;
+    assert!(worker.tick().await.unwrap());
+    assert_eq!(adapters.sent(), 2);
+    assert_eq!(from_another_database(&h.store).await, (Some(false), 0));
+
+    let mut record = record_of(&h, run).await.unwrap();
+    record["version"] = json!(2);
+    replace_sent_record(&client(&h).await, &h.namespace, run, "message", &record).await;
+    assert_eq!(from_another_database(&h.store).await, (None, 0));
+}
+
+/// The check compares only what the loaded rows say. A command whose mark is
+/// not in them goes out a second time, so the check never replaces the restore
+/// hold.
+#[tokio::test]
+async fn a_command_whose_mark_the_backup_lacks_goes_out_again() {
+    let (h, run, adapters, worker) = sent_once(ONE, vec![lost(), lost()]).await;
+    h.sql(LOADED_AGAIN).await;
+    h.sql("UPDATE {schema}.jobs SET uncertain=false,sent=NULL WHERE step='message'")
+        .await;
+    h.sql(DUE_AGAIN).await;
+    assert!(worker.tick().await.unwrap());
+    assert_eq!(adapters.sent(), 2);
+    let status = h.store.status(run).await.unwrap();
+    assert_ne!(status.failure_code.as_deref(), Some("database-changed"));
+}
+
+/// PostgreSQL does not say which database this is. Nothing goes out, the doubt
+/// stays as it was, and the next attempt asks again.
+#[tokio::test]
+async fn a_database_that_cannot_be_read_stops_the_send_until_it_can() {
+    const HIDDEN: &str =
+        "ALTER FUNCTION pg_catalog.pg_control_system() RENAME TO pg_control_system_away";
+    const BACK: &str =
+        "ALTER FUNCTION pg_catalog.pg_control_system_away() RENAME TO pg_control_system";
+    let own = OwnDatabase::create().await;
+    let (h, run, adapters, worker) =
+        sent_once_in(harness_in(own.url.clone()).await, ONE, vec![lost(), lost()]).await;
+    let before = record_of(&h, run).await;
+    h.sql(HIDDEN).await;
+    h.sql(DUE_AGAIN).await;
+    assert!(worker.tick().await.unwrap());
+    assert_eq!(adapters.sent(), 1);
+    let status = h.store.status(run).await.unwrap();
+    assert_eq!(status.state, "running");
+    assert_eq!(status.failure_code.as_deref(), Some("database-unread"));
+    assert!(status.uncertain);
+    assert_eq!(record_of(&h, run).await, before);
+    assert_eq!(from_another_database(&h.store).await, (None, 0));
+
+    h.sql(BACK).await;
+    h.sql(DUE_AGAIN).await;
+    assert!(worker.tick().await.unwrap());
+    assert_eq!(adapters.sent(), 2);
+
+    // The first send of a command stops in the same way, without any doubt.
+    let (h, run) = before_a_message_in(harness_in(own.url.clone()).await).await;
+    let adapters = Arc::new(ReadyFirst::new(&h, vec![lost()]));
+    let worker = Worker::new(h.store.clone(), adapters.clone());
+    h.sql(HIDDEN).await;
+    assert!(worker.tick().await.unwrap());
+    assert_eq!(adapters.sent(), 0);
+    let status = h.store.status(run).await.unwrap();
+    assert_eq!(status.state, "running");
+    assert_eq!(status.failure_code.as_deref(), Some("database-unread"));
+    assert!(!status.uncertain);
+    drop((worker, h));
+    own.drop().await;
+}
+
+/// A real dump, loaded into the database it came from.
+#[tokio::test]
+#[ignore = "test-restore.sh selects PostgreSQL tools of the server's version"]
+async fn a_loaded_dump_holds_a_command_in_doubt() {
+    let (h, run, adapters, worker) = sent_once(ONE, vec![lost(), lost()]).await;
+    dump_and_load(&h, &[], "DROP SCHEMA {schema} CASCADE").await;
+    assert_eq!(from_another_database(&h.store).await, (Some(true), 1));
+    h.sql(DUE_AGAIN).await;
+    assert!(worker.tick().await.unwrap());
+    assert_held(&h, run, &adapters, "database-changed").await;
+}
+
+/// The rows alone, loaded into the same tables, look like the same database. A
+/// command in doubt then goes out again, and only the restore hold stops that.
+#[tokio::test]
+#[ignore = "test-restore.sh selects PostgreSQL tools of the server's version"]
+async fn a_dump_of_the_data_alone_looks_like_the_same_database() {
+    const EMPTIED: &str = "DO $$ BEGIN EXECUTE (
+        SELECT 'TRUNCATE ' || string_agg(format('%I.%I', schemaname, tablename), ',')
+        FROM pg_catalog.pg_tables WHERE schemaname='{schema}'); END $$";
+    let (h, _, adapters, worker) = sent_once(ONE, vec![lost(), lost()]).await;
+    dump_and_load(&h, &["--data-only"], EMPTIED).await;
+    assert_eq!(from_another_database(&h.store).await, (Some(false), 0));
+    h.sql(DUE_AGAIN).await;
+    assert!(worker.tick().await.unwrap());
+    assert_eq!(adapters.sent(), 2);
+}
+
+/// Dump the schema, make room for it, and load it into the same database.
+async fn dump_and_load(h: &Harness, selected: &[&str], make_room: &str) {
+    let backup = h.project.path().join("backup.sql");
+    let tool = |name: &str| std::env::var(name).expect("test-restore.sh names the tools");
+    let dumped = postgres_tool::command(&tool("COORDINATOR_PG_DUMP"), &h.url)
+        .args(["--no-password", "--no-owner", "--no-acl"])
+        .args(selected)
+        .args(["--schema", &h.namespace, "--file"])
+        .arg(&backup)
+        .output()
+        .expect("start pg_dump");
+    assert!(dumped.status.success(), "{dumped:?}");
+    h.sql(make_room).await;
+    let loaded = postgres_tool::command(&tool("COORDINATOR_PSQL"), &h.url)
+        .args(["--no-password", "--no-psqlrc", "--set", "ON_ERROR_STOP=1"])
+        .arg("--file")
+        .arg(&backup)
+        .output()
+        .expect("start psql");
+    assert!(loaded.status.success(), "{loaded:?}");
+}
+
+/// The same deployment on the database at `url`, with its command due again.
+async fn moved_to(h: &Harness, url: &str, adapters: &Arc<ReadyFirst>) -> (Arc<Store>, Worker) {
+    let store = Arc::new(Store::connect(url, &h.namespace).await.unwrap());
+    let there = own_database::connect(url).await;
+    let due = DUE_AGAIN.replace("{schema}", &h.namespace);
+    there.batch_execute(&due).await.unwrap();
+    let worker = Worker::new(store.clone(), adapters.clone());
+    (store, worker)
+}
+
+/// `CREATE DATABASE ... TEMPLATE` keeps the object numbers of the tables, so
+/// only the number of the database itself tells the copy from the original.
+#[tokio::test]
+async fn a_copy_inside_the_server_holds_a_command_in_doubt() {
+    let own = OwnDatabase::create().await;
+    let original = harness_in(own.url.clone()).await;
+    let (h, run, adapters, worker) = sent_once_in(original, ONE, vec![lost()]).await;
+    drop(worker);
+    let mut url = url::Url::parse(&own.url).unwrap();
+    let name = url.path().trim_start_matches('/').to_owned();
+    let copy = format!("{name}_copy");
+    url.set_path(&copy);
+    let shared = std::env::var("COORDINATOR_TEST_DATABASE_URL").unwrap();
+    let server = own_database::connect(&shared).await;
+    // PostgreSQL copies only a database that nobody uses.
+    for statement in [
+        format!("ALTER DATABASE {name} ALLOW_CONNECTIONS false"),
+        format!("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='{name}'"),
+        format!("CREATE DATABASE {copy} TEMPLATE {name}"),
+        // The service of this test looks into the original when it signs in.
+        format!("ALTER DATABASE {name} ALLOW_CONNECTIONS true"),
+    ] {
+        server.batch_execute(&statement).await.unwrap();
+    }
+
+    let (store, worker) = moved_to(&h, url.as_str(), &adapters).await;
+    assert_eq!(from_another_database(&store).await, (Some(true), 1));
+    assert!(worker.tick().await.unwrap());
+    assert_eq!(adapters.sent(), 1);
+    let status = store.status(run).await.unwrap();
+    assert_eq!(status.failure_code.as_deref(), Some("database-changed"));
+    assert!(status.uncertain);
+
+    drop((worker, store, h));
+    let dropped = format!("DROP DATABASE {copy} WITH (FORCE)");
+    server.batch_execute(&dropped).await.unwrap();
+    own.drop().await;
+}
+
+/// A copy of the files that is started as it is looks like the same database.
+/// A command in doubt goes out again, and only the restore hold stops that.
+#[tokio::test]
+#[ignore = "test-standby.sh starts a primary and the copy of its files"]
+async fn a_plain_copy_of_the_files_looks_like_the_same_database() {
+    let url = |name: &str| std::env::var(name).expect("test-standby.sh sets it");
+    let primary = harness_in(url("COORDINATOR_TEST_PRIMARY_URL")).await;
+    let (h, _, adapters, _) = sent_once_in(primary, ONE, vec![lost(), lost()]).await;
+    // The container of the copy waits for this table before it takes the files.
+    h.sql("CREATE TABLE public.copy_now ()").await;
+    let copy = url("COORDINATOR_TEST_COPY_URL");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while tokio_postgres::connect(&copy, tokio_postgres::NoTls)
+        .await
+        .is_err()
+    {
+        assert!(std::time::Instant::now() < deadline, "the copy is late");
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    let (store, worker) = moved_to(&h, &copy, &adapters).await;
+    assert_eq!(from_another_database(&store).await, (Some(false), 0));
+    assert!(worker.tick().await.unwrap());
+    assert_eq!(adapters.sent(), 2);
+}
+
+/// A standby takes over while it still has data to write out. Its control file
+/// names the old timeline then, and the position in its log the new one.
+#[tokio::test]
+#[ignore = "test-standby.sh starts a primary and a standby of its own"]
+async fn a_promoted_standby_holds_a_command_in_doubt() {
+    let url = |name: &str| std::env::var(name).expect("test-standby.sh sets it");
+    let primary = harness_in(url("COORDINATOR_TEST_PRIMARY_URL")).await;
+    let (h, run, adapters, worker) = sent_once_in(primary, ONE, vec![lost(), lost()]).await;
+    h.sql(
+        "CREATE TABLE {schema}.unwritten AS SELECT repeat('x',500) FROM generate_series(1,150000)",
+    )
+    .await;
+    let from = client(&h).await;
+    let end: String = from
+        .query_one("SELECT pg_current_wal_lsn()::text", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let standby_url = url("COORDINATOR_TEST_STANDBY_URL");
+    let standby = own_database::connect(&standby_url).await;
+    let caught_up = format!("SELECT pg_last_wal_replay_lsn()>='{end}'::pg_lsn");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !standby
+        .query_one(&caught_up, &[])
+        .await
+        .unwrap()
+        .get::<_, bool>(0)
+    {
+        assert!(std::time::Instant::now() < deadline, "the standby is late");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let promoted = standby.query_one("SELECT pg_promote()", &[]).await.unwrap();
+    assert!(promoted.get::<_, bool>(0));
+
+    let store = Arc::new(Store::connect(&standby_url, &h.namespace).await.unwrap());
+    let on_the_standby = Worker::new(store.clone(), adapters.clone());
+    let due = DUE_AGAIN.replace("{schema}", &h.namespace);
+    standby.batch_execute(&due).await.unwrap();
+    assert_eq!(from_another_database(&store).await, (Some(true), 1));
+    assert!(on_the_standby.tick().await.unwrap());
+    assert_eq!(adapters.sent(), 1);
+    let status = store.status(run).await.unwrap();
+    assert_eq!(status.state, "attention");
+    assert_eq!(status.failure_code.as_deref(), Some("database-changed"));
+    let control_file = standby
+        .query_one("SELECT timeline_id FROM pg_control_checkpoint()", &[])
+        .await
+        .unwrap();
+    assert_eq!(control_file.get::<_, i32>(0), 1, "the control file is late");
+
+    // The old primary, had it stayed alone, repeats as always.
+    h.sql(DUE_AGAIN).await;
+    assert!(worker.tick().await.unwrap());
+    assert_eq!(adapters.sent(), 2);
 }
 
 /// Naming a code allows a second effect. The next send removes the name from the
@@ -273,7 +581,12 @@ async fn the_journal_and_the_history_keep_the_code_that_a_person_named() {
 /// anything. Whoever retries next did not look, so the step is held again.
 #[tokio::test]
 async fn a_named_code_ends_with_the_retry_that_it_was_named_for() {
-    for code in ["caller-changed", "repeat-too-late", "send-record-missing"] {
+    for code in [
+        "caller-changed",
+        "database-changed",
+        "repeat-too-late",
+        "send-record-missing",
+    ] {
         for killed in [false, true] {
             let (h, run, adapters, worker) = held_under(code).await;
             retry(&h, run, Some(code)).await.unwrap();
@@ -292,7 +605,8 @@ async fn a_named_code_ends_with_the_retry_that_it_was_named_for() {
             };
             assert_held(&h, run, &adapters, ended).await;
 
-            if code != "repeat-too-late" {
+            // Another caller again. The two softer codes would not cover it.
+            if matches!(code, "caller-changed" | "send-record-missing") {
                 *adapters.caller.lock().unwrap() = Some([0xc3; 32]);
             }
             h.store.retry_same(run, "binding-a").await.unwrap();
