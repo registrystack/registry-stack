@@ -320,17 +320,18 @@ async fn mutate(
             }
         };
     }
-    let Some(key) =
-        single_header(&headers, "idempotency-key").filter(|key| valid_idempotency_key(key))
-    else {
-        return super::proposals::admitted_http_refusal(
-            mutations,
-            &authority,
-            mutation_method(removal, addition),
-            &correlation,
-            missing_idempotency_key(),
-        )
-        .await;
+    let key = match required_idempotency_key(&headers) {
+        Ok(key) => key,
+        Err(response) => {
+            return super::proposals::admitted_http_refusal(
+                mutations,
+                &authority,
+                mutation_method(removal, addition),
+                &correlation,
+                response,
+            )
+            .await;
+        }
     };
     let Some(etag) = single_header(&headers, "if-match").filter(|etag| valid_if_match(etag)) else {
         return super::proposals::admitted_http_refusal(

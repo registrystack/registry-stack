@@ -2071,10 +2071,7 @@ fn generated_artifacts_cover_the_effective_model_metadata_and_seven_routes() {
             .expect("the mutation declares its idempotency header");
         assert_eq!(idempotency["schema"]["minLength"], 1);
         assert_eq!(idempotency["schema"]["maxLength"], 256);
-        assert_eq!(
-            idempotency["schema"]["pattern"],
-            r"^[\x21-\x2B\x2D-\x3A\x3C-\x7E]+$"
-        );
+        assert_eq!(idempotency["schema"]["pattern"], "^[!-~]+$");
         assert!(idempotency["schema"].get("format").is_none());
     }
     for (path, item) in openapi["paths"].as_object().unwrap() {

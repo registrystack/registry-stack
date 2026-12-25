@@ -2380,6 +2380,9 @@ fn problem_detail(code: BRegProblemCode) -> &'static str {
         Code::IdempotencyExpired => {
             "The held response of the idempotency key expired; the key stays spent."
         }
+        Code::IdempotencyKeyInvalid => {
+            "Supply one Idempotency-Key header of 1 to 256 visible ASCII bytes."
+        }
         Code::IngestionChunkMismatch => "The chunk does not match the expected next chunk.",
         Code::IngestionProfileMismatch => {
             "The selected access profile does not match the run's bound profile."

@@ -216,6 +216,9 @@
 //! `continuesFrom` on an Action and the unread database as a reason for `503`
 //! in `GET /v1/registry` change `generated/openapi.json` for all four fixtures.
 //! Only their compiled revisions move.
+//! `400 idempotency.key-invalid`, the `Idempotency-Key` parameter, and the inline
+//! Action availability on the operations that serve it change
+//! `generated/openapi.json` likewise. Only the compiled revisions move.
 
 use registry_breg::compiler::{compile_project, compile_project_with_assets, CompileProfile};
 use registry_breg::contract::{parse_module_yaml, parse_project_yaml};
@@ -249,7 +252,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/asset-registration-actions/modules/asset-registration-actions-core/module.yaml"
         )),
         ddl_sha256: "27e14fd494f04f3be67087657d73ffce484e198f8ad326947e6e62a3373dff7a",
-        revision: "sha256:370c063dc8db72d0121171d584aef07d6c70f34581e006835b398b796e8fb12c",
+        revision: "sha256:39c4c76e62e63b03b109d1fcff67d9c017dbe33e3cdc5f0990df9f3c16f3449e",
     },
     Fixture {
         name: "facility-registry-actions",
@@ -260,7 +263,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/facility-registry-actions/modules/facility-registry-actions-core/module.yaml"
         )),
         ddl_sha256: "5b0b804d39c17b6812179ff177ddba5b31bcfecfbcabb49deb983e334e6306cd",
-        revision: "sha256:35fd562eb05042230a3ca88f28f1ac448cbc06c2aabb46df8225952e993c8af6",
+        revision: "sha256:412d06984dc27593bf498e3aa783c3da9646fef2d6e11735c25dc1e1175508c8",
     },
     Fixture {
         name: "household-contact-actions",
@@ -271,7 +274,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/household-contact-actions/modules/household-contact-actions-core/module.yaml"
         )),
         ddl_sha256: "86c5f334c1235a8ec4223e5e892a3f075f324975374e9ae171db5ede37fa74d7",
-        revision: "sha256:037d05b76d937b1cbb49a34f29100c993d17490806c9ae3ba7c10aa9a09f2289",
+        revision: "sha256:9760cc648b588ea9f8361c32d2d32a3e9a9111355f638fdc3a6f40474005f160",
     },
 ];
 

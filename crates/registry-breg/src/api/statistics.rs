@@ -1532,9 +1532,7 @@ async fn execute(
             ))
         }
         Kind::Publish | Kind::Withdraw => {
-            let key = single_header(headers, IDEMPOTENCY_KEY_HEADER)
-                .filter(|k| valid_idempotency_key(k))
-                .ok_or_else(invalid_idempotency_key)?;
+            let key = required_idempotency_key(headers)?;
             if !single_content_type(headers, "application/json") {
                 return Err(unsupported_media_type());
             }

@@ -12,8 +12,9 @@ use super::*;
 use crate::action_handler::{ActionHandlerError, ActionHandlerOutcome};
 use crate::contract::{ConstraintSource, FieldTypeSource};
 use crate::model::{
-    CompiledAction, CompiledActionExecution, CompiledCommitGuard, CompiledPlanEffect,
-    CompiledPlanMutation, CompiledPlanTargetBinding, CompiledPlanValue, DisclosureWithhold,
+    record_target_input, CompiledAction, CompiledActionExecution, CompiledCommitGuard,
+    CompiledPlanEffect, CompiledPlanMutation, CompiledPlanTargetBinding, CompiledPlanValue,
+    DisclosureWithhold,
 };
 use crate::postgres::availability::{
     begin_availability_read_transaction, check_candidate_record_rules_readonly, is_non_jsonb_field,

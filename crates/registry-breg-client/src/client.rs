@@ -3506,7 +3506,10 @@ impl BRegProblemPath {
             ),
             Self::FieldRuleField => code == BRegProblemCode::FieldRuleFailed,
             Self::ActionRequest | Self::RecordRequest | Self::RequestMember | Self::Header => {
-                code == BRegProblemCode::RequestInvalid
+                matches!(
+                    code,
+                    BRegProblemCode::RequestInvalid | BRegProblemCode::IdempotencyKeyInvalid
+                )
             }
             Self::StatisticalDimension => {
                 code == BRegProblemCode::StatisticalDatasetDomainViolation

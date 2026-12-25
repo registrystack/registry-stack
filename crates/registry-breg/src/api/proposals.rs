@@ -1782,17 +1782,18 @@ pub(super) async fn start(
         )
         .await;
     }
-    let Some(key) =
-        single_header(&headers, "idempotency-key").filter(|key| valid_idempotency_key(key))
-    else {
-        return admitted_http_refusal(
-            mutations,
-            &authority,
-            HttpMethod::Post,
-            &correlation,
-            missing_idempotency_key(),
-        )
-        .await;
+    let key = match required_idempotency_key(&headers) {
+        Ok(key) => key,
+        Err(response) => {
+            return admitted_http_refusal(
+                mutations,
+                &authority,
+                HttpMethod::Post,
+                &correlation,
+                response,
+            )
+            .await;
+        }
     };
     let Ok(bytes) = bounded_body_to(body, action.maximum_snapshot_bytes as usize).await else {
         return admitted_http_refusal(
@@ -2055,17 +2056,18 @@ pub(super) async fn transition(
         )
         .await;
     }
-    let Some(key) =
-        single_header(&headers, "idempotency-key").filter(|key| valid_idempotency_key(key))
-    else {
-        return admitted_http_refusal(
-            mutations,
-            &authority,
-            HttpMethod::Post,
-            &correlation,
-            missing_idempotency_key(),
-        )
-        .await;
+    let key = match required_idempotency_key(&headers) {
+        Ok(key) => key,
+        Err(response) => {
+            return admitted_http_refusal(
+                mutations,
+                &authority,
+                HttpMethod::Post,
+                &correlation,
+                response,
+            )
+            .await;
+        }
     };
     let Some(etag) = single_header(&headers, "if-match").filter(|etag| valid_if_match(etag)) else {
         return admitted_http_refusal(

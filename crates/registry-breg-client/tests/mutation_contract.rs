@@ -8,7 +8,13 @@ use serde_json::{json, Map, Value};
 
 #[test]
 fn idempotency_key_uses_the_exact_header_grammar_and_redacts_debug() {
-    for value in ["a", "request-42_!", &"k".repeat(256)] {
+    for value in [
+        "a",
+        "request-42_!",
+        "has,comma",
+        "has;semicolon",
+        &"k".repeat(256),
+    ] {
         let key = BRegIdempotencyKey::parse(value).expect("valid key");
         assert_eq!(key.as_str(), value);
     }
@@ -19,8 +25,6 @@ fn idempotency_key_uses_the_exact_header_grammar_and_redacts_debug() {
     for value in [
         "",
         "has space",
-        "has,comma",
-        "has;semicolon",
         "has\nnewline",
         "non-ascii-é",
         &"k".repeat(257),

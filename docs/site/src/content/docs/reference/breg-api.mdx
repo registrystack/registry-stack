@@ -213,7 +213,7 @@ Send `Content-Type: application/json` for Create and Batch, `Content-Type: appli
 
 ### Idempotency
 
-Send `Idempotency-Key` (1 to 256 visible ASCII bytes, no comma or semicolon) on direct Record writes, `:batch`, Proposal starts/transitions, attachment changes, immediate Actions, and statistics publications.
+Send `Idempotency-Key` (1 to 256 visible ASCII bytes, `0x21` to `0x7E`) on direct Record writes, `:batch`, Proposal starts/transitions, attachment changes, immediate Actions, and statistics publications.
 
 - Scoped per verified issuer and principal.
 - Binding covers route, method, target, body, the Record type contract or Action revision, profile, negotiated representation, verified claims and, when acting for a party, the party, basis and any stated actor. Any mismatch returns `409 idempotency.key-reused`. A package activation that leaves the contract unchanged keeps replays working. For an Action call and a Proposal Start, so does one that only adds an optional field nothing reads. Each replay checks the caller's current access first.
@@ -221,11 +221,11 @@ Send `Idempotency-Key` (1 to 256 visible ASCII bytes, no comma or semicolon) on 
 - Only committed successes spend a key. Fix a refused request and retry with the same key.
 - Exact replays return the held response for `retention.receiptRetentionDays` (default 7 days), then answer `410 idempotency.expired` without re-executing (the original write committed: read the record instead).
 
-{/* Evidence: crates/registry-breg/src/api/mod.rs, create_dispatch(), batch_dispatch(), patch_dispatch(), tombstone_dispatch(), precondition_required(), valid_idempotency_key(), MAX_IDEMPOTENCY_KEY_BYTES;
+{/* Evidence: crates/registry-breg/src/api/mod.rs, create_dispatch(), batch_dispatch(), patch_dispatch(), tombstone_dispatch(), precondition_required(), required_idempotency_key();
     crates/registry-breg/src/generated_ddl.rs, record_reference_lifecycle;
     crates/registry-breg/src/problem_location.rs, batch item members operation, recordId, ifMatch, patch;
     crates/registry-breg/src/artifacts.rs, batch_response_schema;
-    crates/registry-breg/src/idempotency.rs, IdempotencyPolicy, resolve_binding(), KEY_SCOPE_MUTATION, SpentKeyCaller and PartyBinding;
+    crates/registry-breg/src/idempotency.rs, MAX_IDEMPOTENCY_KEY_BYTES, IdempotencyPolicy, resolve_binding(), KEY_SCOPE_MUTATION, SpentKeyCaller and PartyBinding;
     crates/registry-breg/tests/postgres_reference_integrity.rs, active_references_refuse_tombstones_and_preserve_retained_links();
     crates/registry-breg/tests/postgres_mutation.rs, real_postgres_http_mutations_are_guarded_and_exactly_replayable,
     real_postgres_retry_after_receipt_horizon_is_refused_and_the_sweep_keeps_the_key_spent. */}

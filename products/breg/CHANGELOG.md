@@ -176,6 +176,24 @@
     active package as `--baseline-package`. Then run `bregctl plan` and
     `bregctl apply`, and only then start the new `breg`. The database, its
     Records and its open Proposals stay.
+- BREAKING: a malformed or repeated `Idempotency-Key` header answers
+  `400 idempotency.key-invalid` with `fieldPath: Idempotency-Key`, instead of
+  `400 request.invalid`. A missing key still answers `400 request.invalid`.
+  - What to change: callers that branch on the code of this refusal add
+    `idempotency.key-invalid`.
+- An `Idempotency-Key` may contain `,` and `;`. Every visible ASCII byte
+  (`0x21` to `0x7E`) counts, up to 256 bytes. The Rust, Node.js and Python
+  clients accept the same keys.
+- The OpenAPI document also declares: the `include=actions` and `actions` query
+  parameters with their `actions` and `actionsChecked` members, on Get and List
+  routes whose access profiles can see an Action; the `Registry-Access-Reason`
+  header on Action and Proposal routes that read it;
+  `410 proposal.evaluation-contract-retired` on Proposal Apply;
+  `403 write.outside-boundary` on an immediate Action that patches a field of a
+  row boundary; and the format `int64` of `observedRevision` in every
+  availability answer.
+- The authoring schemas describe `commitGuards.targets[].when` without an internal
+  reference.
 - BREAKING: an immediate Action and the Apply of a Proposal check the row
   boundary, the memberships and the disclosure conditions of the rows they
   write before the guards, and answer `403 write.outside-boundary`. When both

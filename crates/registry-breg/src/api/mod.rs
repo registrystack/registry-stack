@@ -41,12 +41,9 @@ pub use context::{
 };
 pub use mandate_checks::AdmittedMandateCheck;
 pub(crate) use service::{
-    action_offered_to_profile, action_targets_entity, has_value_guards_elsewhere,
-    record_target_input, target_value_guards,
-};
-pub(crate) use service::{
     cursor_query_reference_value, valid_text_search_term, CursorQueryReferenceInput,
 };
+pub(crate) use service::{has_value_guards_elsewhere, target_value_guards};
 pub use service::{
     ActingForPartiesPage, ActingForPartiesPageInfo, ActingForPartiesRequest, ActingForParty,
     ActingForPartySource, ActingForSourceQuery, ActionRequestAttachment,
@@ -73,9 +70,9 @@ use crate::cursor::{
 };
 use crate::idempotency::{HeldResponse, PermittedResponseHeader};
 use crate::model::{
-    CompiledEntity, CompiledMetadataEntity, CompiledMetadataEntry, CompiledQueryKind,
-    CompiledQueryOperation, CompiledQuerySortDirection, CompiledReadPath, CompiledRegistry,
-    CompiledRevisionKind, CompiledRoute, MAX_REVISION_HISTORY_RECORDS,
+    action_targets_entity, CompiledEntity, CompiledMetadataEntity, CompiledMetadataEntry,
+    CompiledQueryKind, CompiledQueryOperation, CompiledQuerySortDirection, CompiledReadPath,
+    CompiledRegistry, CompiledRevisionKind, CompiledRoute, MAX_REVISION_HISTORY_RECORDS,
 };
 use crate::mutation::{parse_json_patch_document, BatchMutationItem, MutationError};
 use crate::problem::ProblemCode;
@@ -96,12 +93,10 @@ use crate::artifacts::{
 
 const MAX_MUTATION_BODY_BYTES: usize = 2 * 1024 * 1024;
 const MAX_LOOKUP_BODY_BYTES: usize = 16 * 1024;
-const MAX_IDEMPOTENCY_KEY_BYTES: usize = 256;
 const MAX_RAW_QUERY_BYTES: usize = 16 * 1024;
 const MAX_FILTER_CLAUSES: usize = 32;
 const MAX_IN_VALUES: usize = 100;
 const MAX_REVIEW_COMPLETION_BODY_BYTES: usize = 2048;
-const IDEMPOTENCY_KEY_HEADER: &str = "idempotency-key";
 const REVIEW_COMPLETION_RECIPIENT_HEADER: &str = "registry-recipient-binding";
 
 /// Construct the low-level route set for callers that already hold verified
@@ -781,6 +776,7 @@ async fn openapi(
             readable_fields,
             access_profiles,
             proposal_links,
+            inline_actions: caller_may_observe_actions(&service, &claims, surface),
         };
         methods.insert(
             method_name(surface.route.method).to_owned(),
@@ -1810,7 +1806,7 @@ async fn read_dispatch(
                                 action,
                                 selected_profile,
                                 &claims,
-                            ) && service::action_targets_entity(action, &surface.response_entity.id)
+                            ) && action_targets_entity(action, &surface.response_entity.id)
                         })
                 });
                 if !valid {
@@ -2859,28 +2855,20 @@ async fn create_dispatch(
     if let Some(refusal) = field_encryption_refusal(&service, surface.entity) {
         return refusal;
     }
-    let Some(idempotency_key) = single_header(&headers, "idempotency-key") else {
-        return audited_mutation_refusal(
-            mutations,
-            &route,
-            &surface.context,
-            None,
-            missing_idempotency_key(),
-            &correlation,
-        )
-        .await;
+    let idempotency_key = match required_idempotency_key(&headers) {
+        Ok(key) => key,
+        Err(response) => {
+            return audited_mutation_refusal(
+                mutations,
+                &route,
+                &surface.context,
+                None,
+                response,
+                &correlation,
+            )
+            .await;
+        }
     };
-    if !valid_idempotency_key(idempotency_key) {
-        return audited_mutation_refusal(
-            mutations,
-            &route,
-            &surface.context,
-            None,
-            invalid_idempotency_key(),
-            &correlation,
-        )
-        .await;
-    }
     if !single_content_type(&headers, "application/json") {
         return audited_mutation_refusal(
             mutations,
@@ -3025,28 +3013,20 @@ async fn patch_dispatch(
     if let Some(refusal) = field_encryption_refusal(&service, surface.entity) {
         return refusal;
     }
-    let Some(idempotency_key) = single_header(&headers, "idempotency-key") else {
-        return audited_mutation_refusal(
-            mutations,
-            &route,
-            &surface.context,
-            Some(record_id.as_str()),
-            missing_idempotency_key(),
-            &correlation,
-        )
-        .await;
+    let idempotency_key = match required_idempotency_key(&headers) {
+        Ok(key) => key,
+        Err(response) => {
+            return audited_mutation_refusal(
+                mutations,
+                &route,
+                &surface.context,
+                Some(record_id.as_str()),
+                response,
+                &correlation,
+            )
+            .await;
+        }
     };
-    if !valid_idempotency_key(idempotency_key) {
-        return audited_mutation_refusal(
-            mutations,
-            &route,
-            &surface.context,
-            Some(record_id.as_str()),
-            invalid_idempotency_key(),
-            &correlation,
-        )
-        .await;
-    }
     let Some(if_match) = single_header(&headers, IF_MATCH.as_str()) else {
         return audited_mutation_refusal(
             mutations,
@@ -3234,28 +3214,27 @@ async fn batch_dispatch(
         )
         .await;
     };
-    let Some(idempotency_key) = single_header(&headers, "idempotency-key") else {
-        return audited_mutation_refusal(
-            mutations,
-            &route,
-            &surface.context,
-            None,
-            missing_idempotency_key(),
-            &correlation,
-        )
-        .await;
+    let idempotency_key = match required_idempotency_key(&headers) {
+        Ok(key) => key,
+        Err(response) => {
+            return audited_mutation_refusal(
+                mutations,
+                &route,
+                &surface.context,
+                None,
+                response,
+                &correlation,
+            )
+            .await;
+        }
     };
-    if !valid_idempotency_key(idempotency_key) || headers.contains_key(IF_MATCH) {
+    if headers.contains_key(IF_MATCH) {
         return audited_mutation_refusal(
             mutations,
             &route,
             &surface.context,
             None,
-            if valid_idempotency_key(idempotency_key) {
-                unexpected_batch_if_match()
-            } else {
-                invalid_idempotency_key()
-            },
+            unexpected_batch_if_match(),
             &correlation,
         )
         .await;
@@ -3405,28 +3384,20 @@ async fn tombstone_dispatch(
     if let Some(refusal) = field_encryption_refusal(&service, surface.entity) {
         return refusal;
     }
-    let Some(idempotency_key) = single_header(&headers, "idempotency-key") else {
-        return audited_mutation_refusal(
-            mutations,
-            &route,
-            &surface.context,
-            Some(record_id.as_str()),
-            missing_idempotency_key(),
-            &correlation,
-        )
-        .await;
+    let idempotency_key = match required_idempotency_key(&headers) {
+        Ok(key) => key,
+        Err(response) => {
+            return audited_mutation_refusal(
+                mutations,
+                &route,
+                &surface.context,
+                Some(record_id.as_str()),
+                response,
+                &correlation,
+            )
+            .await;
+        }
     };
-    if !valid_idempotency_key(idempotency_key) {
-        return audited_mutation_refusal(
-            mutations,
-            &route,
-            &surface.context,
-            Some(record_id.as_str()),
-            invalid_idempotency_key(),
-            &correlation,
-        )
-        .await;
-    }
     let Some(if_match) = single_header(&headers, IF_MATCH.as_str()) else {
         return audited_mutation_refusal(
             mutations,
@@ -3681,6 +3652,25 @@ fn visible_openapi_surfaces<'a>(
             fit_route(service, route, claims, options, true, check_claims).ok()
         })
         .collect()
+}
+
+/// Whether the caller may observe, under a profile admitted on `surface`, an
+/// Action that its read reports beside a Record.
+fn caller_may_observe_actions(
+    service: &HttpService,
+    claims: &VerifiedRequestClaims,
+    surface: &AuthorizedSurface<'_>,
+) -> bool {
+    service.registry.actions().actions.iter().any(|action| {
+        crate::artifacts::read_reports_action(
+            surface.route,
+            surface.entity,
+            surface.response_entity,
+            action,
+        ) && surface.admitted_profiles.iter().any(|profile| {
+            actions::availability::action_authorized_for_profile(service, action, profile, claims)
+        })
+    })
 }
 
 fn admitted_readable_fields(surface: &AuthorizedSurface<'_>) -> BTreeSet<String> {
@@ -7350,12 +7340,17 @@ fn single_content_type(headers: &HeaderMap, expected: &str) -> bool {
     single_header(headers, CONTENT_TYPE.as_str()) == Some(expected)
 }
 
-fn valid_idempotency_key(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= MAX_IDEMPOTENCY_KEY_BYTES
-        && value
-            .bytes()
-            .all(|byte| matches!(byte, 0x21..=0x7e) && byte != b',' && byte != b';')
+#[allow(clippy::result_large_err)] // HTTP errors carry their complete response.
+fn required_idempotency_key(headers: &HeaderMap) -> Result<&str, Response> {
+    registry_platform_httpsec::extract_idempotency_key(headers).map_err(|error| match error {
+        registry_platform_httpsec::IdempotencyKeyError::Missing => missing_idempotency_key(),
+        registry_platform_httpsec::IdempotencyKeyError::Duplicate
+        | registry_platform_httpsec::IdempotencyKeyError::Invalid => invalid_idempotency_key(),
+    })
+}
+
+fn unexpected_idempotency_key() -> Response {
+    missing_idempotency_key()
 }
 
 fn valid_if_match(value: &str) -> bool {
@@ -7384,9 +7379,16 @@ fn invalid_request_at(location: &RequestLocation) -> Response {
     )
 }
 
-/// A malformed `Idempotency-Key` names the header, like a missing one.
+/// A malformed or repeated `Idempotency-Key` answers `idempotency.key-invalid`
+/// and names the header.
 fn invalid_idempotency_key() -> Response {
-    missing_idempotency_key()
+    crate::correlation::problem_response_with_field_path(
+        StatusCode::BAD_REQUEST,
+        ProblemCode::IdempotencyKeyInvalid.title(),
+        ProblemCode::IdempotencyKeyInvalid.description(),
+        ProblemCode::IdempotencyKeyInvalid.code(),
+        crate::problem_location::IDEMPOTENCY_KEY_HEADER,
+    )
 }
 
 /// A required mutation header was absent. The problem keeps the registered

@@ -3012,6 +3012,57 @@ async fn real_postgres_http_mutations_are_guarded_and_exactly_replayable() {
         before_missing_idempotency.audit + 1
     );
 
+    // Malformed and duplicate Idempotency-Key headers answer 400
+    // idempotency.key-invalid, while visible ASCII punctuation (`,` and `;`)
+    // is accepted.
+    for (label, headers) in [
+        (
+            "bad-space",
+            vec![
+                ("content-type", "application/json-patch+json"),
+                ("if-match", created.etag.as_str()),
+                ("idempotency-key", "bad key"),
+            ],
+        ),
+        (
+            "duplicate",
+            vec![
+                ("content-type", "application/json-patch+json"),
+                ("if-match", created.etag.as_str()),
+                ("idempotency-key", "dup-a"),
+                ("idempotency-key", "dup-b"),
+            ],
+        ),
+    ] {
+        let refused = send(
+            &app,
+            Method::PATCH,
+            &format!("/v1/records/widgets/{record_id}"),
+            Some(claims.clone()),
+            &headers,
+            br#"[{"op":"replace","path":"/data/label","value":"x"}]"#.to_vec(),
+        )
+        .await;
+        assert_eq!(refused.status(), StatusCode::BAD_REQUEST, "{label}");
+        let body = body_json(refused).await;
+        assert_eq!(body["code"], "idempotency.key-invalid", "{label}: {body}");
+        assert_eq!(body["title"], "Bad Request", "{label}: {body}");
+        assert_eq!(body["fieldPath"], "Idempotency-Key", "{label}: {body}");
+    }
+    let punctuated = send(
+        &app,
+        Method::POST,
+        "/v1/records/widgets",
+        Some(claims.clone()),
+        &[
+            ("content-type", "application/json"),
+            ("idempotency-key", "key,with;punctuation"),
+        ],
+        br#"{"data":{"jurisdiction":"zone-a","label":"punctuated","quantity":1}}"#.to_vec(),
+    )
+    .await;
+    assert_eq!(punctuated.status(), StatusCode::CREATED);
+
     for (key, content_type, if_match, expected, code) in [
         (
             "patch-revision",
@@ -3758,7 +3809,12 @@ async fn record_and_query_refusals_name_only_fixed_members_and_admitted_fields()
         .await,
     )
     .await;
-    assert_request_invalid_at(&bad_key, Some("Idempotency-Key"));
+    assert_problem_at(
+        &bad_key,
+        "idempotency.key-invalid",
+        "Supply one Idempotency-Key header of 1 to 256 visible ASCII bytes.",
+        Some("Idempotency-Key"),
+    );
 
     let created = response_parts(
         create(

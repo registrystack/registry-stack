@@ -125,6 +125,7 @@ fn answer_openapi_declares_the_exact_problem_set_and_closed_ask_documents() {
         Code::MutationConflict,
         Code::IdempotencyConflict,
         Code::IdempotencyExpired,
+        Code::IdempotencyKeyInvalid,
         Code::ProposalRejected,
         Code::PreconditionRequired,
         Code::UnsupportedMediaType,
