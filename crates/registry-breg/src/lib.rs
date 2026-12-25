@@ -206,6 +206,12 @@ pub mod tooling;
 #[cfg(all(feature = "runtime", feature = "tooling"))]
 pub mod unattended;
 pub mod unique_set;
+#[cfg(feature = "runtime")]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the activation checks that ask it are not built")
+)]
+pub(crate) mod unread_field;
 
 pub use artifacts::{GeneratedArtifact, GeneratedArtifacts};
 #[cfg(feature = "runtime")]
