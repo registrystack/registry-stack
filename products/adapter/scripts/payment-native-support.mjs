@@ -69,7 +69,7 @@ export function start(binary, args, logPath, env = process.env) {
     child.once('error', () => reject(new Error('native fixture process could not start')));
   });
   return {
-    child, exited,
+    child, exited, logPath,
     async stop() {
       if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
       let timer;
@@ -125,10 +125,19 @@ export async function exchange(method, url, { token, body, key, expected = [200]
   return { status: response.status, body: value };
 }
 
+// Products name a refused start in one `<program>: <reason>` line without
+// configured values. The rest of the log stays private.
+async function refusal(logPath) {
+  const lines = (await readFile(logPath, 'utf8')).split('\n').filter((line) => /^[a-z][a-z-]{1,40}: \S/.test(line));
+  return lines.at(-1)?.slice(0, 300) ?? 'its log names no reason';
+}
+
 export async function ready(url, processHandle, expected = [200, 401]) {
   for (let attempt = 0; attempt < 200; attempt += 1) {
-    assert(processHandle.child.exitCode === null && processHandle.child.signalCode === null,
-      'native service exited before readiness; inspect its private log');
+    const { exitCode, signalCode } = processHandle.child;
+    if (exitCode !== null || signalCode !== null) {
+      throw new Error(`native service exited before readiness (${exitCode ?? signalCode}): ${await refusal(processHandle.logPath)}`);
+    }
     try {
       const response = await fetch(url, { signal: AbortSignal.timeout(300), redirect: 'manual' });
       if (expected.includes(response.status)) return;

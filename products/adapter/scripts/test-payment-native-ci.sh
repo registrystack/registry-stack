@@ -170,7 +170,10 @@ node products/adapter/scripts/test-payment-native.mjs \
 	--build-record "${run_root}/build-record.json" \
 	--state-dir "$acceptance_root" >"${run_root}/payment-acceptance.log" 2>&1 || {
 	completed=$(grep -c '^PASS ' "${run_root}/payment-acceptance.log" || true)
-	printf 'Native payment acceptance failed after %s of 16 checks. See the run-local report.\n' "$completed" >&2
+	printf 'Native payment acceptance failed after %s of 16 checks.\n' "$completed" >&2
+	# The harness writes its error messages without private values.
+	grep -m 1 -E '^([A-Za-z]*Error( \[[A-Z_]+\])?): ' "${run_root}/payment-acceptance.log" >&2 ||
+		printf 'The acceptance log names no error.\n' >&2
 	exit 1
 }
 
