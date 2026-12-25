@@ -142,6 +142,7 @@ fn deadline_route(target: &str) -> Detail {
 fn person_hold(code: &str) -> Option<&'static str> {
     use crate::own_work::{
         CASEWORK_CONTRACT_DIFFERS, CASEWORK_TOO_OLD, OFFICE_POLICY_CHANGED, QUESTION_CHANGED,
+        REVIEW_POLICY_DIFFERS,
     };
     [
         OFFICE_POLICY_CHANGED,
@@ -149,6 +150,7 @@ fn person_hold(code: &str) -> Option<&'static str> {
         RESULT_EXPIRED,
         CASEWORK_TOO_OLD,
         CASEWORK_CONTRACT_DIFFERS,
+        REVIEW_POLICY_DIFFERS,
     ]
     .into_iter()
     .chain(crate::breg_action::REGISTER_HOLDS)
@@ -2327,6 +2329,7 @@ mod tests {
     fn only_a_changed_question_proves_that_no_request_is_open() {
         use crate::own_work::{
             CASEWORK_CONTRACT_DIFFERS, CASEWORK_TOO_OLD, OFFICE_POLICY_CHANGED, QUESTION_CHANGED,
+            REVIEW_POLICY_DIFFERS,
         };
         for (code, uncertain) in [
             (QUESTION_CHANGED, false),
@@ -2334,6 +2337,7 @@ mod tests {
             (OFFICE_POLICY_CHANGED, true),
             (CASEWORK_TOO_OLD, true),
             (CASEWORK_CONTRACT_DIFFERS, true),
+            (REVIEW_POLICY_DIFFERS, true),
         ] {
             let refused = CallOutcome::Refused { code: code.into() };
             let sent = keep_uncertain(call_result(refused, "next", None, true), true);
@@ -2980,13 +2984,14 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_question_of_the_owner_holds_the_run_and_keeps_what_is_unknown() {
+    fn a_refused_review_request_holds_the_run_and_keeps_what_is_unknown() {
         for reason in [
             "office-policy-changed",
             "question-changed",
             "review-result-expired",
             "casework-too-old",
             "casework-contract-differs",
+            "review-policy-differs",
         ] {
             for uncertain in [false, true] {
                 let sent = call_result(

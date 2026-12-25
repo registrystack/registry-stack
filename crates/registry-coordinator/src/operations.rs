@@ -8,6 +8,7 @@ use crate::{
     definition::MANDATE_NOT_HELD,
     own_work::{
         CASEWORK_CONTRACT_DIFFERS, CASEWORK_TOO_OLD, OFFICE_POLICY_CHANGED, QUESTION_CHANGED,
+        REVIEW_POLICY_DIFFERS,
     },
     protocol::{Operation, RecoverySemantics},
 };
@@ -451,6 +452,7 @@ pub fn failure_code(code: &str) -> Option<&'static str> {
         QUESTION_CHANGED => Some(QUESTION_CHANGED),
         CASEWORK_TOO_OLD => Some(CASEWORK_TOO_OLD),
         CASEWORK_CONTRACT_DIFFERS => Some(CASEWORK_CONTRACT_DIFFERS),
+        REVIEW_POLICY_DIFFERS => Some(REVIEW_POLICY_DIFFERS),
         MANDATE_NOT_HELD => Some(MANDATE_NOT_HELD),
         "proposal-unreadable" => Some("proposal-unreadable"),
         "proposal-handoff-refused" => Some("proposal-handoff-refused"),
