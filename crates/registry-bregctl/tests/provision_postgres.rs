@@ -1660,6 +1660,405 @@ async fn a_repeated_apply_answers_unchanged_at_every_step_of_an_update() {
     unchanged(&successor, None, &repaired);
 }
 
+/// The table this release adds to the engine's own schema.
+const CONTINUATIONS: &str = "registry_internal.registry_action_continuations";
+
+async fn has_continuations(session: &tokio_postgres::Client) -> bool {
+    session
+        .query_one(
+            "SELECT to_regclass($1::text) IS NOT NULL",
+            &[&CONTINUATIONS],
+        )
+        .await
+        .unwrap()
+        .get(0)
+}
+
+/// A frozen package the released v0.62.0 sealed.
+fn sealed_by_v062(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(format!(
+            "../registry-breg/tests/fixtures/v0.62.0-action-{name}/package"
+        ))
+        .canonicalize()
+        .unwrap()
+}
+
+/// The database the released v0.62.0 left with its own `package` active: the
+/// schema of this release without the table it adds. The fingerprint v0.62.0
+/// sealed proves that nothing else differs.
+async fn activate_as_v062(deployment: &Deployment, database: &str, package: &Path) {
+    use registry_breg::postgres::{
+        initialize_compiled_registry_state_for_test, install_compiled_schema,
+        RegistryStateTestIdentity, SqlIdentifier,
+    };
+    let package = load_package(
+        package,
+        &PackageLoadContext {
+            posture: Posture::Production,
+        },
+    )
+    .unwrap();
+    let registry = package.registry();
+    let url = deployment.url(&deployment.migration, &deployment.passwords[0], database);
+    let migration = connect_verified(&url, &deployment.ca, None).await;
+    let runtime_role = SqlIdentifier::parse(&deployment.runtime_role).unwrap();
+    install_compiled_schema(&migration, registry, &runtime_role)
+        .await
+        .unwrap();
+    migration
+        .batch_execute(&format!("DROP TABLE {CONTINUATIONS}"))
+        .await
+        .unwrap();
+    let identity = initialize_compiled_registry_state_for_test(
+        &migration,
+        &runtime_role,
+        registry,
+        RegistryStateTestIdentity {
+            package_id: registry.registry_id(),
+            database_id: "provision-proof",
+            label: package.package_digest(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(identity.package_digest, package.package_digest());
+    assert_eq!(
+        identity.schema_fingerprint,
+        package.manifest().schema_fingerprint
+    );
+    // An apply records the register revision it serves.
+    migration
+        .execute(
+            "UPDATE registry_internal.registry_migrations SET registry_revision = $1",
+            &[&registry.revision()],
+        )
+        .await
+        .unwrap();
+}
+
+/// Copies the project of `package` and answers it with the schema fingerprint
+/// this release measures for it. `configure` completes the runtime file.
+fn measured_by_this_release(
+    deployment: &mut Deployment,
+    package: &Path,
+    configure: impl Fn(&str),
+) -> (PathBuf, String) {
+    let project_root = deployment.path("project");
+    std::fs::create_dir_all(project_root.join("tests")).unwrap();
+    std::fs::copy(
+        package.join("source/registry.yaml"),
+        project_root.join("registry.yaml"),
+    )
+    .unwrap();
+    std::fs::copy(
+        package.join("tests/journeys.yaml"),
+        project_root.join("tests/journeys.yaml"),
+    )
+    .unwrap();
+    let rehearsal_database = format!("breg_v062_test_{}", deployment.suffix);
+    deployment.databases.push(rehearsal_database.clone());
+    let empty_package = deployment.path("empty-package");
+    std::fs::create_dir(&empty_package).unwrap();
+    let rehearsal = deployment.write_runtime(
+        "rehearsal",
+        &rehearsal_database,
+        &empty_package,
+        "127.0.0.1:0",
+    );
+    configure(&rehearsal);
+    let (code, provisioned) = deployment.provision_project(&rehearsal, &project_root);
+    assert_eq!(code, 0, "{provisioned:#}");
+    let measured = ctl_ok(&[
+        "test".as_ref(),
+        project_root.as_os_str(),
+        "--runtime-config".as_ref(),
+        rehearsal.as_ref(),
+        "--fingerprint-only".as_ref(),
+    ]);
+    let fingerprint = measured["schemaFingerprint"].as_str().unwrap().to_owned();
+    (project_root, fingerprint)
+}
+
+/// Seals `source` with this release as the successor of `active`.
+fn publish_successor(
+    active: &VerifiedPredecessorPackage,
+    project_root: &Path,
+    source: &str,
+    fingerprint: &str,
+    to: &Path,
+) {
+    let revision = source
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("sourceRevision: "))
+        .unwrap();
+    prepare_package(PackageBuildRequest {
+        from_package_digest: Some(active.package_digest().into()),
+        compiler_source_revision: revision.into(),
+        schema_fingerprint: fingerprint.into(),
+        project: PackageSourceFile {
+            path: "source/registry.yaml".into(),
+            bytes: source.as_bytes().to_vec(),
+        },
+        modules: vec![],
+        fixture_journeys: PackageSourceFile {
+            path: "tests/journeys.yaml".into(),
+            bytes: std::fs::read(project_root.join("tests/journeys.yaml")).unwrap(),
+        },
+        migration_plan: PackageMigrationPlanInput::SuccessorFromBaseline {
+            prior_baseline: Box::new(active.migration_baseline().clone()),
+        },
+    })
+    .unwrap()
+    .publish_to_directory(to)
+    .unwrap();
+}
+
+/// An operator who changes only the programs keeps the package v0.62.0 sealed.
+/// `doctor` and `plan` accept it, and it activates again with other database
+/// roles. The same project sealed by this release then adds the table, and the
+/// calls prepared under v0.62.0 continue.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_untouched_v062_package_is_accepted_changes_roles_and_then_upgrades() {
+    let mut deployment = Deployment::new().await;
+    let package = sealed_by_v062("predecessor");
+    let database = format!("breg_v062_{}", deployment.suffix);
+    deployment.databases.push(database.clone());
+    let runtime = deployment.write_runtime("activation", &database, &package, "127.0.0.1:0");
+    let (code, provisioned) = deployment.provision(&runtime, Some(&package));
+    assert_eq!(code, 0, "{provisioned:#}");
+    activate_as_v062(&deployment, &database, &package).await;
+
+    let run = |command: &str, package: &Path| {
+        ctl_ok(&[
+            command.as_ref(),
+            "--runtime-config".as_ref(),
+            runtime.as_ref(),
+            "--package".as_ref(),
+            package.as_os_str(),
+        ])
+    };
+    let doctor = || {
+        ctl_ok(&[
+            "doctor".as_ref(),
+            "--runtime-config".as_ref(),
+            runtime.as_ref(),
+        ])
+    };
+    doctor();
+    let unchanged = run("plan", &package);
+    assert_eq!(unchanged["activation"], "none", "{unchanged:#}");
+    assert_eq!(unchanged["pending"], false);
+    assert_eq!(unchanged["appliesUnattended"], true, "{unchanged:#}");
+
+    // The register now serves with the migration role alone.
+    let migration_role = deployment.migration.clone();
+    let use_one_role = |runtime: &str| {
+        let mut config: Value =
+            serde_norway::from_str(&std::fs::read_to_string(runtime).unwrap()).unwrap();
+        config["database"]["roles"]["runtime"] = json!(migration_role);
+        config["database"]["runtimeUrlRef"] = config["database"]["migrationUrlRef"].clone();
+        std::fs::write(runtime, serde_norway::to_string(&config).unwrap()).unwrap();
+    };
+    use_one_role(&runtime);
+    let (code, provisioned) = deployment.provision(&runtime, Some(&package));
+    assert_eq!(code, 0, "{provisioned:#}");
+    assert_eq!(run("plan", &package)["activation"], "role-change");
+    let changed = run("apply", &package);
+    assert_eq!(changed["activation"], "role-change", "{changed:#}");
+    assert_eq!(changed["packageDigest"], unchanged["packageDigest"]);
+    assert_eq!(changed["schemaFingerprint"], unchanged["schemaFingerprint"]);
+    let session = connect_verified(&deployment.base_url, &deployment.ca, Some(&database)).await;
+    assert!(!has_continuations(&session).await);
+    doctor();
+
+    // The same project, sealed by this release.
+    let (project_root, fingerprint) =
+        measured_by_this_release(&mut deployment, &package, use_one_role);
+    let active = load_predecessor_package(
+        &package,
+        &PackageLoadContext {
+            posture: Posture::Production,
+        },
+    )
+    .unwrap();
+    let source = std::fs::read_to_string(project_root.join("registry.yaml")).unwrap();
+    let rebuilt = deployment.path("rebuilt");
+    publish_successor(&active, &project_root, &source, &fingerprint, &rebuilt);
+    let planned = run("plan", &rebuilt);
+    assert_eq!(planned["activation"], "successor", "{planned:#}");
+    assert_eq!(planned["migration"]["changeCount"], 0);
+    // A person looks at the engine's own change first.
+    assert_eq!(planned["appliesUnattended"], false);
+    assert!(
+        planned["unattendedReasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|reason| reason["code"] == "breg.unattended.engine-schema-change"),
+        "{planned:#}"
+    );
+    run("apply", &rebuilt);
+    let continued: Vec<(String, String)> = session
+        .query(
+            &format!("SELECT action_id, registry_revision FROM {CONTINUATIONS} ORDER BY action_id"),
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect();
+    let context = PackageLoadContext {
+        posture: Posture::Production,
+    };
+    let sealed = load_package(&package, &context).unwrap();
+    let earlier = sealed.registry().revision();
+    assert_eq!(
+        continued,
+        ["renew-permit", "request-permit"].map(|action| (action.to_owned(), earlier.to_owned()))
+    );
+}
+
+/// A package v0.62.0 sealed waits while the operator moves to this release. It
+/// activates as it did with v0.62.0, and the engine's table comes with the
+/// first package this release seals.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_waiting_v062_package_activates_and_the_next_one_adds_the_table() {
+    let mut deployment = Deployment::new().await;
+    let first = sealed_by_v062("predecessor");
+    let waiting = sealed_by_v062("successor");
+    let database = format!("breg_v062_next_{}", deployment.suffix);
+    deployment.databases.push(database.clone());
+    let runtime = deployment.write_runtime("first", &database, &first, "127.0.0.1:0");
+    let (code, provisioned) = deployment.provision(&runtime, Some(&waiting));
+    assert_eq!(code, 0, "{provisioned:#}");
+    activate_as_v062(&deployment, &database, &first).await;
+    let run = |command: &str, runtime: &str, package: &Path| {
+        ctl_ok(&[
+            command.as_ref(),
+            "--runtime-config".as_ref(),
+            runtime.as_ref(),
+            "--package".as_ref(),
+            package.as_os_str(),
+        ])
+    };
+    let doctor = |runtime: &str| {
+        ctl(&[
+            "doctor".as_ref(),
+            "--runtime-config".as_ref(),
+            runtime.as_ref(),
+        ])
+    };
+    let session = connect_verified(&deployment.base_url, &deployment.ca, Some(&database)).await;
+
+    let planned = run("plan", &runtime, &waiting);
+    assert_eq!(planned["activation"], "successor", "{planned:#}");
+    let applied = run("apply", &runtime, &waiting);
+    assert_eq!(applied["activation"], "successor", "{applied:#}");
+    assert_eq!(
+        applied["schemaFingerprint"], planned["schemaFingerprint"],
+        "the schema is the one v0.62.0 sealed"
+    );
+    assert!(!has_continuations(&session).await);
+    let runtime = deployment.write_runtime("waiting", &database, &waiting, "127.0.0.1:0");
+    let (code, healthy) = doctor(&runtime);
+    assert_eq!(code, 0, "{healthy:#}");
+
+    // A difference elsewhere is not blamed on the table, which no package of
+    // v0.62.0 has.
+    let extra = "ALTER TABLE registry_internal.registry_state";
+    session
+        .batch_execute(&format!("{extra} ADD CONSTRAINT extra CHECK (true)"))
+        .await
+        .unwrap();
+    let (code, differs) = doctor(&runtime);
+    assert_eq!(code, 1, "{differs:#}");
+    assert!(!differs.to_string().contains(CONTINUATIONS), "{differs:#}");
+    session
+        .batch_execute(&format!("{extra} DROP CONSTRAINT extra"))
+        .await
+        .unwrap();
+
+    let (project_root, fingerprint) = measured_by_this_release(&mut deployment, &waiting, |_| ());
+    let context = PackageLoadContext {
+        posture: Posture::Production,
+    };
+    let active = load_predecessor_package(&waiting, &context).unwrap();
+    let source = std::fs::read_to_string(project_root.join("registry.yaml")).unwrap();
+    let rebuilt = deployment.path("rebuilt");
+    publish_successor(&active, &project_root, &source, &fingerprint, &rebuilt);
+    run("apply", &runtime, &rebuilt);
+    let runtime = deployment.write_runtime("rebuilt", &database, &rebuilt, "127.0.0.1:0");
+    let (code, healthy) = doctor(&runtime);
+    assert_eq!(code, 0, "{healthy:#}");
+    let served = load_package(&waiting, &context).unwrap();
+    let continued = session
+        .query(
+            &format!("SELECT DISTINCT registry_revision FROM {CONTINUATIONS}"),
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(continued.len(), 1);
+    assert_eq!(
+        continued[0].get::<_, String>(0),
+        served.registry().revision()
+    );
+
+    // A package of v0.62.0 that still waits now is refused, and nothing changes.
+    for command in ["plan", "apply"] {
+        let (code, refused) = ctl(&[
+            command.as_ref(),
+            "--runtime-config".as_ref(),
+            runtime.as_ref(),
+            "--package".as_ref(),
+            waiting.as_os_str(),
+        ]);
+        assert_eq!(code, 1, "{refused:#}");
+        assert_eq!(
+            refused["diagnostics"][0]["code"], "apply.package.refused",
+            "{refused:#}"
+        );
+    }
+    let (code, healthy) = doctor(&runtime);
+    assert_eq!(code, 0, "{healthy:#}");
+
+    // Lost, the table is what `doctor` names, with the way out.
+    session
+        .batch_execute(&format!("DROP TABLE {CONTINUATIONS}"))
+        .await
+        .unwrap();
+    let (code, lost) = doctor(&runtime);
+    assert_eq!(code, 1, "{lost:#}");
+    let lost = lost.to_string();
+    assert!(lost.contains("startup.database.catalog-drift"), "{lost}");
+    assert!(lost.contains(CONTINUATIONS), "{lost}");
+    assert!(
+        lost.contains("build a package with your next change"),
+        "{lost}"
+    );
+
+    // With a runtime grant lost too, an apply of the active package gives both
+    // back. The list is empty then, so clients hold what they prepared.
+    session
+        .batch_execute(&format!(
+            "REVOKE SELECT ON registry_internal.registry_state FROM \"{}\"",
+            deployment.runtime_role
+        ))
+        .await
+        .unwrap();
+    run("apply", &runtime, &rebuilt);
+    let (code, healthy) = doctor(&runtime);
+    assert_eq!(code, 0, "{healthy:#}");
+    let listed: i64 = session
+        .query_one(&format!("SELECT count(*) FROM {CONTINUATIONS}"), &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(listed, 0);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn junit_reports_the_passing_journey_and_the_failing_list_step() {
     let mut deployment = Deployment::new().await;

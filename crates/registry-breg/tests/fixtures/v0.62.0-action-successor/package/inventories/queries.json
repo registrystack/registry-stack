@@ -1,0 +1,1 @@
+{"operations":[{"allowCount":false,"filterFields":[],"id":"records.permit.permit-officer.list","kind":"list","maxPageSize":100,"processingFields":["expires-on","holder","number","status"],"profileId":"permit-officer","projectionFields":["expires-on","holder","number","status"],"recordType":"permit","routeId":"records.permit.list","sortFields":[],"stableTieBreaker":"record_id"}]}
