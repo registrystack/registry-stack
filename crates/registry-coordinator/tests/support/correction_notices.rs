@@ -696,3 +696,77 @@ async fn a_refusal_of_an_attempt_without_its_lease_settles_nothing() {
     assert_eq!(h.notices().await, [(1, "unknown".into())]);
     assert!(!h.listed(rejected()).await);
 }
+
+/// The message comes from a Transform whose check takes a while. The case is not
+/// locked during that check.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_is_built_before_its_case_is_locked() {
+    const TEXT: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!";
+    let slow = [r#"{type: string, pattern: '^((a|aa)\2?)+$'}"#; 20].join(", ");
+    let transform = format!(
+        "transforms:\n  tell:\n    runtime: rhai\n    source: functions.rhai\n    entrypoint: tell\n    \
+         inputs:\n      reason: {{anyOf: [{slow}, {{type: string}}]}}\n    \
+         output: {{operationInput: tell-applicant}}\n  report-request:\n"
+    );
+    let changes = [
+        NOTICE[0],
+        (
+            "workflow.yaml",
+            "      submittedAtField: submittedAt\n",
+            "      submittedAtField: submittedAt\n      notice:\n        operation: tell-applicant\n        withoutReason: No reason was given.\n        \
+             input:\n          type: transform\n          transform: tell\n          inputs:\n            \
+             reason: {type: step, step: await-review, path: /publicReason}\n",
+        ),
+        ("workflow.yaml", "transforms:\n  report-request:\n", &transform),
+        (
+            "functions.rhai",
+            "fn subject(data) {",
+            r#"fn tell(args) {
+    #{senderProfile: "transactional", to: #{email: "applicant@example.invalid"}, locale: "en",
+      template: #{id: "correction-asked", version: "1"}, data: #{version: "1", reason: args.reason}}
+}
+
+fn subject(data) {"#,
+        ),
+    ];
+    // An installed package can have a pattern that a new one cannot have.
+    let definition = Definition::load_installed(Journey::files(&changes).path()).unwrap();
+    let h = Journey::admit(definition, None).await;
+    h.clear_reports();
+    h.drain().await;
+
+    let (client, connection) = tokio_postgres::connect(&h.url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(async move { connection.await.unwrap() });
+    client
+        .batch_execute(&format!("SET search_path TO {}", h.namespace))
+        .await
+        .unwrap();
+    let ended = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let checked = ended.clone();
+    // A task of its own, because the check keeps the task that does it.
+    let look = tokio::spawn(async move {
+        let mut free = 0;
+        while !checked.load(std::sync::atomic::Ordering::SeqCst) {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            let row = client
+                .query_opt(
+                    "SELECT 1 FROM runs r JOIN jobs j USING (run_id,step)
+                     WHERE r.step='read-application' AND j.state='leased'
+                       AND NOT EXISTS (SELECT 1 FROM run_work w WHERE w.run_id=r.run_id)
+                     FOR UPDATE OF r SKIP LOCKED",
+                    &[],
+                )
+                .await
+                .unwrap();
+            free += u32::from(row.is_some());
+        }
+        free
+    });
+    h.return_it(Some(TEXT), vec![]).await;
+    ended.store(true, std::sync::atomic::Ordering::SeqCst);
+    let free = look.await.unwrap();
+    assert_eq!(h.told(), [said("1", TEXT)]);
+    assert!(free >= 5, "the case was free {free} times during the check");
+}

@@ -574,6 +574,10 @@ impl Journey {
     }
 
     fn project(changes: &[(&str, &str, &str)]) -> Definition {
+        Definition::load(Self::files(changes).path()).unwrap()
+    }
+
+    fn files(changes: &[(&str, &str, &str)]) -> tempfile::TempDir {
         let project = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/repeat-checks");
         let copy = tempfile::tempdir().unwrap();
         for name in ["functions.rhai", "workflow.yaml", "procedure.bpmn"] {
@@ -591,7 +595,7 @@ impl Journey {
             copy.path().join("permits.contract.json"),
         )
         .unwrap();
-        Definition::load(copy.path()).unwrap()
+        copy
     }
 
     async fn admit(definition: Definition, casework: Option<Arc<HttpAdapters>>) -> Self {

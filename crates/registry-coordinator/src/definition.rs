@@ -1892,11 +1892,14 @@ impl Definition {
             .outcome_schemas
             .get(outcome)
             .ok_or_else(|| fail("definition.outcome"))?;
-        if let Err(errors) = schema.validate(output) {
-            let field = errors
-                .into_iter()
-                .next()
-                .map(|error| format!("outcomes.{outcome}{}", error.schema_path))
+        // The first error alone, because the check has to end inside its lane.
+        let broken = crate::kept::in_lane(|| {
+            let mut errors = schema.validate(output).err()?;
+            Some(errors.next().map(|error| error.schema_path.to_string()))
+        });
+        if let Some(rule) = broken {
+            let field = rule
+                .map(|rule| format!("outcomes.{outcome}{rule}"))
                 .unwrap_or_else(|| format!("outcomes.{outcome}"));
             return Err(fail("definition.outcome").at("workflow.yaml", field)
                 .suggest("Correct the final output mapping to satisfy its authored schema; rejected values are omitted."));

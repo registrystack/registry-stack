@@ -234,6 +234,15 @@ impl Transforms {
             .entries
             .get(name)
             .ok_or_else(|| failure("transform.definition"))?;
+        crate::kept::in_lane(|| Self::run(name, function, inputs, synthetic))
+    }
+
+    fn run(
+        name: &str,
+        function: &CompiledFunction,
+        inputs: &Value,
+        synthetic: bool,
+    ) -> Result<Value> {
         check_value(inputs)?;
         if !function.input.is_valid(inputs) {
             return Err(contract_failure(
