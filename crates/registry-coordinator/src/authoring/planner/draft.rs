@@ -2226,9 +2226,6 @@ fn version_outdated(version: &str, outdated: &checked::Outdated) -> Diagnostic {
             "A choice of the version no longer fits, so the tool cannot compare the rest.",
         ),
     }
-    if !outdated.played {
-        message.push_str(" The examples of the version were not played, because it asks the same question twice under one policy.");
-    }
     message.push_str(" The tool cannot find every change by hand, and the next version keeps what it does not find.");
     if !outdated.unread.is_empty() {
         let unread = listed(outdated.unread.iter().map(LocalId::as_str));
@@ -2250,6 +2247,18 @@ fn version_outdated(version: &str, outdated: &checked::Outdated) -> Diagnostic {
         });
     }
     warning
+}
+
+/// An example that asks one question twice stops there, so nothing after that
+/// place is compared with what it predicts.
+fn version_unplayed(version: &str, unplayed: &[String]) -> Diagnostic {
+    let unplayed = listed(unplayed);
+    of_version(
+        "procedure.version.examples-not-played",
+        "/authoring/examples",
+        format!("These examples of version {version} were not played, because they ask the same question twice under one policy: {unplayed}. The tool did not check where they end."),
+        "Compare these examples with your last copy. If the procedure still asks twice, choose another office for the later question. Then check the procedure and save a new version. That runs every case again.",
+    )
 }
 
 /// A version counts its calendar limits in its own time zone, and the next one
@@ -2356,6 +2365,8 @@ pub(super) fn render(
     notices.extend(
         outdated.map(|(base, outdated)| version_outdated(&base.identity.version, outdated)),
     );
+    let unplayed = base.filter(|base| !base.unplayed.is_empty());
+    notices.extend(unplayed.map(|base| version_unplayed(&base.identity.version, &base.unplayed)));
     notices.extend(rezoned);
     for notice in &notices {
         diagnostics.push(notice.clone());
@@ -2454,6 +2465,11 @@ pub(super) fn render(
             return Err(refusal(
                 "Finish the checked procedure and resolve any draft before sharing selected work.",
             ));
+        }
+        if unplayed.is_some() {
+            let error = refusal("Some examples of the checked procedure ask the same question twice under one policy, so they cannot run.");
+            let error = error.suggest("Open the procedure with author . --draft, choose another office for the later question and save a new version. Then share the selected work from that version.");
+            return Err(beside(&notices, error));
         }
         // A shared activity carries the names of its service, not local ones.
         for placement in &mut choices.placements {
@@ -2873,15 +2889,23 @@ pub(super) fn verify_checked(
     installation: &Installation,
     starts: &Starts,
     offers: &Offers,
+    diagnostics: &mut registry_platform_yaml::Report,
 ) -> Result<()> {
     let project = Release::project(root)?;
     let mut titles = Titles::default();
     let (base, _) = checked::open(&project, installation, starts, offers, &mut titles)?;
-    let base = base.ok_or_else(|| {
+    let mut base = base.ok_or_else(|| {
         refusal("Restore the checked workflow before verifying its service selection.")
     })?;
     if base.outdated.is_some() {
         return Err(checked::outdated());
+    }
+    titles.name(&mut base.again, Identifiers::Behind);
+    for mut finding in base.again {
+        if let Some(source) = &mut finding.source {
+            source.file = root.join(&source.file).display().to_string();
+        }
+        diagnostics.push(finding);
     }
     Ok(())
 }

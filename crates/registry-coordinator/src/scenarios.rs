@@ -5,6 +5,7 @@ use crate::{
     authoring::{self, CandidateBpmn, CandidateInputs},
     contracts::{OperationContract, Violation},
     definition::{class, parse_timestamp, CompletionKind, CompletionReference, Definition, Step},
+    error::RefusalDetail,
     operations::MINIMUM_OBSERVATION_INTERVAL_SECONDS,
     protocol::{CallRequest, DeclaredRefusal},
     CoordinatorError, Result,
@@ -13,8 +14,8 @@ use chrono::{DateTime, Utc};
 use registry_platform_config::AuthoredExpressions;
 use registry_platform_yaml::{
     lookalike_local_id_pairs, ApiVersion, BoundedU32, Diagnostic, Document, EnvelopeRule, Expect,
-    ExternalId, ForeignValue, FormatSpec, Invalid, LocalId, Reader, Report, RetiredApiVersion,
-    Severity, Source,
+    ExternalId, ForeignValue, FormatSpec, Invalid, LocalId, NodeValue, Reader, Report,
+    RetiredApiVersion, Severity, Source,
 };
 use registry_review_protocol::{
     ReviewCancelResponse, ReviewCreateRequest, ReviewRequestAccepted, ReviewResult,
@@ -1144,6 +1145,109 @@ pub(crate) fn check_promotion(
     fixtures: &BTreeMap<String, String>,
     diagnostics: &mut Report,
 ) -> Result<Vec<Value>> {
+    let loaded = promoted_fixtures(fixtures, diagnostics)?;
+    let candidate = executable(executable_bpmn, functions, contracts);
+    check_candidate(workflow_yaml, candidate, &loaded, diagnostics)
+}
+
+/// What the examples of a saved version show.
+#[derive(Default)]
+pub(crate) struct SavedExamples {
+    /// Every ending that an example reaches, or expects if it cannot run.
+    pub endings: BTreeSet<String>,
+    /// The examples that cannot run, because they ask one question twice.
+    pub unplayed: Vec<String>,
+    /// The steps that ask again in these examples.
+    pub again: BTreeSet<String>,
+}
+
+impl SavedExamples {
+    fn leave_out(&mut self, scenario: &Scenario) {
+        self.unplayed.push(scenario.name.clone());
+        self.endings.extend(scenario.expect.outcome.clone());
+    }
+}
+
+/// Check a saved version like [`check_promotion`], so that its owner can open
+/// it. An earlier release saved examples that ask one question twice under one
+/// policy, and versions in which every route does. Only these examples are left
+/// out. Every other finding refuses.
+pub(crate) fn check_saved(
+    workflow_yaml: &[u8],
+    executable_bpmn: &str,
+    functions: &str,
+    contracts: &BTreeMap<String, Vec<u8>>,
+    fixtures: &BTreeMap<String, String>,
+    diagnostics: &mut Report,
+) -> Result<SavedExamples> {
+    let mut loaded = promoted_fixtures(fixtures, diagnostics)?;
+    let candidate = executable(executable_bpmn, functions, contracts);
+    let mut saved = SavedExamples::default();
+    let (definition, workflow) = match Definition::for_candidate(workflow_yaml, candidate) {
+        Err(error) if always_asks_twice(&error) => {
+            for fixture in &loaded {
+                saved.leave_out(&fixture.scenario);
+            }
+            return Ok(saved);
+        }
+        read => read?,
+    };
+    diagnostics.extend(workflow.warnings());
+    let (mut cases, mut findings) = run_fixtures(&definition, &workflow, &loaded);
+    if !findings.is_empty() {
+        loaded.retain(|fixture| {
+            let Some(step) = asks_again(&definition, fixture) else {
+                return true;
+            };
+            saved.leave_out(&fixture.scenario);
+            saved.again.insert(step);
+            false
+        });
+        (cases, findings) = run_fixtures(&definition, &workflow, &loaded);
+    }
+    if !findings.is_empty() {
+        return Err(CoordinatorError::from_diagnostics(&findings));
+    }
+    let reached = cases.iter().filter_map(|case| case["outcome"].as_str());
+    saved.endings.extend(reached.map(str::to_owned));
+    Ok(saved)
+}
+
+/// Whether a workflow is refused only because every route asks a question twice.
+fn always_asks_twice(error: &CoordinatorError) -> bool {
+    let mut findings = error.diagnostics.iter();
+    !error.diagnostics.is_empty()
+        && findings.all(|finding| finding.code == "coordinator.definition.repeated-question")
+}
+
+/// The step that asks again, if this is the only reason to refuse the example.
+fn asks_again(definition: &Definition, fixture: &LoadedFixture) -> Option<String> {
+    if !unknown_references(definition, &fixture.document, &fixture.scenario).is_empty() {
+        return None;
+    }
+    let refused = compare(definition, &fixture.scenario).err()?;
+    match *refused.refusal_detail? {
+        RefusalDetail::AskedAgain { step, .. } => Some(step),
+        _ => None,
+    }
+}
+
+fn executable<'a>(
+    bpmn: &'a str,
+    functions: &'a str,
+    contracts: &'a BTreeMap<String, Vec<u8>>,
+) -> CandidateInputs<'a> {
+    CandidateInputs {
+        bpmn: CandidateBpmn::Executable(bpmn),
+        transforms: Some(functions),
+        contracts,
+    }
+}
+
+fn promoted_fixtures(
+    fixtures: &BTreeMap<String, String>,
+    diagnostics: &mut Report,
+) -> Result<Vec<LoadedFixture>> {
     if !(1..=MAX_FIXTURES_PER_PROJECT).contains(&fixtures.len()) {
         return Err(CoordinatorError::new(
             "scenario.bound",
@@ -1180,16 +1284,7 @@ pub(crate) fn check_promotion(
     if !findings.is_empty() {
         return Err(CoordinatorError::from_diagnostics(&findings));
     }
-    check_candidate(
-        workflow_yaml,
-        CandidateInputs {
-            bpmn: CandidateBpmn::Executable(executable_bpmn),
-            transforms: Some(functions),
-            contracts,
-        },
-        &loaded,
-        diagnostics,
-    )
+    Ok(loaded)
 }
 
 impl CoordinatorFixture {
@@ -3703,12 +3798,20 @@ fn play(
                     .workflow
                     .question_refusal(&step, &value, &outputs)
                 {
-                    return Err(error(
+                    let mut refused = error(
                         "scenario.call-input",
                         format!("/replies/{step}"),
                         refusal.message,
                         refusal.repair,
-                    ));
+                    );
+                    let first = definition.workflow.asked_before(&step, &value, &outputs);
+                    refused.refusal_detail = first.map(|first| {
+                        Box::new(RefusalDetail::AskedAgain {
+                            step: step.clone(),
+                            first: first.to_owned(),
+                        })
+                    });
+                    return Err(refused);
                 }
                 if !definition.workflow.review_capacity(&step, &review_ids) {
                     return Err(error(
@@ -5148,7 +5251,7 @@ pub(crate) fn run_fixtures(
                 }
                 Err(refused) => (
                     json!({"name": scenario.name}),
-                    placed(refused, workflow, document),
+                    placed(in_owner_words(refused, workflow), workflow, document),
                 ),
             }
         };
@@ -5269,6 +5372,37 @@ fn unknown_references(
         );
     }
     findings
+}
+
+/// Name both questions and the office of a question that an example asks again.
+/// Only a workflow that `author` wrote says which office a step asks. It has the
+/// label of an office only when that office also gets follow-up work.
+fn in_owner_words(mut refused: CoordinatorError, workflow: &Document) -> CoordinatorError {
+    let Some(RefusalDetail::AskedAgain { step, first }) = refused.refusal_detail.as_deref() else {
+        return refused;
+    };
+    let text = |pointer: String| match &workflow.root().pointer(&pointer)?.value {
+        NodeValue::String(text) => Some(text.text.as_str()),
+        _ => None,
+    };
+    let named = |kind: &str, id: &str| match text(format!("/workflow/{kind}/{id}/label")) {
+        Some(label) => format!("{id} ({label})"),
+        None => id.to_owned(),
+    };
+    let message = text(format!("/authoring/placements/{step}/office")).map(|office| {
+        format!(
+            "{} asks the office {} about the same version as {}, under the same policy. Casework would return that request, also when it was withdrawn, and nobody would be asked.",
+            named("activities", step),
+            named("workLists", office),
+            named("activities", first),
+        )
+    });
+    let action = format!("Choose another office for {step}, or a reading of a newer version. To wait longer, raise waitSeconds (the time limit) of {first} instead.");
+    if let Some(message) = message {
+        refused.message = message;
+        refused = refused.suggest(action);
+    }
+    refused
 }
 
 /// The findings of one refusal from a fixture, placed in the workflow when a

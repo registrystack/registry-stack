@@ -625,7 +625,7 @@ pub(crate) fn problem(error: CoordinatorError) -> Response {
         let mut note = RefusalNote::new(check);
         match error.refusal_detail.map(|detail| *detail) {
             Some(RefusalDetail::Remedy(remedy)) => note = note.with_remedy(remedy),
-            Some(RefusalDetail::Members(_)) => {}
+            Some(RefusalDetail::Members(_) | RefusalDetail::AskedAgain { .. }) => {}
             Some(RefusalDetail::Scope(scope)) => {
                 response.extensions_mut().insert(scope);
             }

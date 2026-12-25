@@ -12,7 +12,7 @@ use super::{
     valid_id, Choices, Installation, Offers, WhenLate,
 };
 use crate::{definition::Meaning, CoordinatorError, Result};
-use registry_platform_yaml::Related;
+use registry_platform_yaml::{Diagnostic, Related};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -75,7 +75,9 @@ impl Titles {
         }
         let quoted = |title: &str| format!("\"{title}\"");
         if let Some((service, title)) = self.steps.get(word) {
-            let after = rest.strip_prefix(&format!(" ({service})"));
+            // A checked workflow holds the title, and no name of the service.
+            let mut names = [service, title].into_iter();
+            let after = names.find_map(|name| rest.strip_prefix(&format!(" ({name})")));
             return Some((quoted(title), after.unwrap_or(rest)));
         }
         let mut same = self.words.iter().filter(|(id, _)| id == word);
@@ -125,15 +127,20 @@ impl Titles {
         said
     }
 
+    /// Say the titles in these findings.
+    pub fn name(&self, findings: &mut [Diagnostic], place: Identifiers) {
+        for finding in findings {
+            let named = &mut finding.related;
+            finding.message = self.say(&finding.message, place, named);
+            finding.suggested_action = self.say(&finding.suggested_action, place, named);
+        }
+    }
+
     /// Say the titles in what `author` answers, a report or a refusal.
     pub fn apply(&self, answer: Result<Value>, place: Identifiers) -> Result<Value> {
         let mut report = answer.map_err(|mut error| {
             let mut report = error.report();
-            for finding in report.diagnostics_mut() {
-                let named = &mut finding.related;
-                finding.message = self.say(&finding.message, place, named);
-                finding.suggested_action = self.say(&finding.suggested_action, place, named);
-            }
+            self.name(report.diagnostics_mut(), place);
             let mut said = CoordinatorError::from_report(report).with_exit(error.exit_code);
             said.refusal_detail = error.refusal_detail.take();
             said

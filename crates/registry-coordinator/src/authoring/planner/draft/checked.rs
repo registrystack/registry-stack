@@ -2,12 +2,14 @@
 //! A checked procedure remains executable on its own. To revise it, verify
 //! its local service selection, checked sources and complete BPMN structure.
 use super::{
-    calculate, examples, refusal, rehearsal, reopen, Choices, Files, Installation, Offers,
-    Placement, Release, SourceChoice, Starts, Titles,
+    calculate, cautions, examples, refusal, rehearsal, reopen, Choices, Files, Installation,
+    Offers, Placement, Release, SourceChoice, Starts, Titles,
 };
 use crate::{CoordinatorError, Result};
 use registry_platform_config::sha256_uri;
-use registry_platform_yaml::{Digest, DisplayText, Expect, LocalId, Reader, Report, UniqueList};
+use registry_platform_yaml::{
+    Diagnostic, Digest, DisplayText, Expect, LocalId, Reader, Report, UniqueList,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest as _, Sha256};
@@ -80,6 +82,11 @@ pub(super) struct Base {
     pub timezone: Option<String>,
     /// Set when the version does not match the services and offices of now.
     pub outdated: Option<Outdated>,
+    /// The warnings that `check` repeats, placed in the workflow. They name each
+    /// office that some cases ask twice, if no saved example shows it.
+    pub again: Vec<Diagnostic>,
+    /// The examples that ask one question twice, and so cannot run.
+    pub unplayed: Vec<String>,
 }
 
 /// What can still be said about a version that does not match the installed
@@ -87,8 +94,6 @@ pub(super) struct Base {
 pub(super) struct Outdated {
     /// The examples that cannot be read with the services of now.
     pub unread: Vec<LocalId>,
-    /// Whether its examples ran. Those of a version that asks twice cannot.
-    pub played: bool,
     pub rest: Rest,
 }
 
@@ -363,13 +368,6 @@ fn sources(workflow: &Value) -> Result<Vec<String>> {
     Ok(named)
 }
 
-/// Whether a version is refused only because it asks one question twice.
-fn asks_twice(error: &CoordinatorError) -> bool {
-    let mut findings = error.diagnostics.iter();
-    !error.diagnostics.is_empty()
-        && findings.all(|finding| finding.code == "coordinator.definition.repeated-question")
-}
-
 /// Read the version in the project with the services and offices of now. A
 /// version that was saved with other ones is read too, and says so: only its
 /// owner may go on from it.
@@ -451,9 +449,7 @@ pub(super) fn open(
         references(&choices, installation, alias, offers)
             .is_ok_and(|now| now["dependencies"] == json!(origin.dependencies))
     });
-    // An earlier version saved procedures that ask one office twice about one
-    // reading. Their examples cannot run, and the owner opens them for repair.
-    let mut runs = true;
+    let mut again = Vec::new();
     let candidate = match refused {
         Some(error) => Err(error),
         None => calculate(
@@ -465,7 +461,8 @@ pub(super) fn open(
             super::Picker::Verify,
         )
         .and_then(|preview| {
-            runs = preview.repeated.is_empty();
+            again.extend_from_slice(&preview.readings);
+            again.retain(|finding| finding.code == cautions::ASKED_AGAIN);
             rehearsal::prepare(&choices, preview, installation, starts, offers)
         }),
     };
@@ -602,33 +599,39 @@ pub(super) fn open(
         examples::require_coverage(&choices, offers, &choices.examples)?;
     }
     // The version runs on its own, so its files prove that they still belong
-    // together, whatever is installed now. With other services, only its own
-    // files can say whether it asks twice.
-    let mut played = false;
-    if runs || !current {
-        let mut diagnostics = Report::default();
-        let cases = match crate::scenarios::check_promotion(
-            &workflow,
-            &bpmn,
-            &functions,
-            &contracts,
-            &files,
-            &mut diagnostics,
-        ) {
-            Err(error) if asks_twice(&error) => None,
-            cases => Some(cases?),
-        };
-        played = cases.is_some();
-        // The files are the ones the owner saved. A warning about them, also one
-        // that a later release adds, is for the reader of `check`.
-        let missed = |cases: Vec<Value>| {
-            let mut endings = choices.endings.iter();
-            endings.any(|end| !cases.iter().any(|case| case["outcome"] == end.id))
-        };
-        if diagnostics.has_errors() || cases.is_some_and(missed) {
-            return Err(changed());
-        }
+    // together, whatever is installed now. They alone say which examples ask one
+    // question twice. An earlier release saved such ones, and the owner opens
+    // the version for repair.
+    let mut diagnostics = Report::default();
+    let saved = crate::scenarios::check_saved(
+        &workflow,
+        &bpmn,
+        &functions,
+        &contracts,
+        &files,
+        &mut diagnostics,
+    )?;
+    // The files are the ones the owner saved. A warning about them, also one
+    // that a later release adds, is for the reader of `check`.
+    let mut endings = choices.endings.iter();
+    if diagnostics.has_errors() || endings.any(|end| !saved.endings.contains(end.id.as_str())) {
+        return Err(changed());
     }
+    again.retain_mut(|finding| {
+        let mut placed = choices.placements.iter().enumerate();
+        let at = placed.find(|(at, _)| finding.path == format!("/placements/{at}/office"));
+        let Some((_, step)) = at.filter(|(_, step)| !saved.again.contains(step.id.as_str())) else {
+            return false;
+        };
+        *finding = source.diagnostic_at_value(
+            finding.severity,
+            &finding.code,
+            &format!("/authoring/placements/{}/office", step.id),
+            &finding.message,
+            &finding.suggested_action,
+        );
+        true
+    });
     let mut read = BTreeMap::from([
         (WORKFLOW.to_owned(), sha256_uri(&workflow)),
         (DIAGRAM.to_owned(), sha256_uri(bpmn.as_bytes())),
@@ -667,11 +670,9 @@ pub(super) fn open(
             .iter()
             .map(|e| (e.id.clone(), e.events.keys().cloned().collect()))
             .collect(),
-        outdated: (!current).then_some(Outdated {
-            unread,
-            played,
-            rest,
-        }),
+        outdated: (!current).then_some(Outdated { unread, rest }),
+        again,
+        unplayed: saved.unplayed,
     };
     base.version()?;
     Ok((Some(base), choices))
