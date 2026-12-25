@@ -4662,7 +4662,7 @@ mod tests {
         assert!(captured.get("application").is_none());
         assert!(serde_json::to_value(&plan).unwrap()["application"].is_null());
         drop(listener);
-        assert!(TcpListener::bind(address).is_ok());
+        products::rebind(|| Ok(TcpListener::bind(address)?));
         let mut missing = paired_run_issuer_plan();
         missing.bindings.breg_review_authority = None;
         assert!(reserve_project_issuer(&mut missing, None, false).is_err());
@@ -4685,10 +4685,10 @@ mod tests {
         write_private(&path, address.port().to_string().as_bytes()).unwrap();
         drop(first);
 
-        let mut restarted = paired_run_issuer_plan();
-        let restarted = reserve_project_issuer(&mut restarted, Some(&state), false)
-            .unwrap()
-            .unwrap();
+        let restarted = products::rebind(|| {
+            reserve_project_issuer(&mut paired_run_issuer_plan(), Some(&state), false)
+        })
+        .unwrap();
         assert_eq!(restarted.local_addr().unwrap(), address);
 
         let refusal =
@@ -6077,7 +6077,7 @@ exit {exit}
             .to_string()
             .contains("live development run"));
         drop(held);
-        assert!(lock_project(&root, &key).is_ok());
+        products::rebind(|| lock_project(&root, &key));
     }
 
     #[test]
@@ -6119,20 +6119,24 @@ exit {exit}
         fs::write(&input, captured.to_string()).unwrap();
         let held = lock_project(&root, &key).unwrap();
         let run = root.clone();
+        let released = Arc::new(AtomicBool::new(false));
+        let releasing = released.clone();
         let ending = thread::spawn(move || {
             while !run.join("stop").exists() {
                 thread::sleep(Duration::from_millis(10));
             }
             fs::remove_dir_all(&run).unwrap();
             thread::sleep(Duration::from_millis(400));
+            releasing.store(true, Ordering::SeqCst);
             drop(held);
         });
         let report = stop_at(&root, RUN_ID, Duration::from_secs(30)).unwrap();
         assert_eq!(report["status"], "stopped");
         assert!(
-            lock_project(&root, &key).is_ok(),
+            released.load(Ordering::SeqCst),
             "a stopped run holds its project no longer"
         );
+        products::rebind(|| lock_project(&root, &key));
         ending.join().unwrap();
     }
 

@@ -5168,9 +5168,9 @@ fn unkept_listener(
     }
 }
 
-/// Bind a closed listener's port again, retrying for a short, fixed time. A
-/// process that a parallel test starts can hold a copy of the closed listener
-/// until its exec.
+/// Bind a closed listener's port, or take a released file lock, again. Retries
+/// for a short, fixed time: a process that a parallel test starts can hold a
+/// copy of the closed listener or lock file until its exec.
 #[cfg(test)]
 pub(super) fn rebind<T>(mut bind: impl FnMut() -> Result<T>) -> T {
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -11938,7 +11938,7 @@ exit 1
         let listener = coordinator_issuer_listener(Some(state.path()), "coordinator").unwrap();
         let address = listener.local_addr().unwrap();
         drop(listener);
-        let restarted = coordinator_issuer_listener(Some(state.path()), "coordinator").unwrap();
+        let restarted = rebind(|| coordinator_issuer_listener(Some(state.path()), "coordinator"));
         assert_eq!(restarted.local_addr().unwrap(), address);
     }
 
@@ -13271,7 +13271,7 @@ exit 1
             );
         }
         drop(runner);
-        assert!(TcpListener::bind(address).is_ok());
+        rebind(|| Ok(TcpListener::bind(address)?));
     }
 
     #[test]

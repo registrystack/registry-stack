@@ -1282,12 +1282,12 @@ audit: {hashKeyRef: secret:file/authored-audit, path: /var/log/session.jsonl, re
         drop(listener);
         // Keep the accepted connection while the supervisor releases its
         // listener. A restart must use the recorded address or fail closed.
-        let resumed = shared_listener(Some(&path)).unwrap();
+        let resumed = super::super::products::rebind(|| shared_listener(Some(&path)));
         assert_eq!(resumed.local_addr().unwrap(), address);
         drop(resumed);
         drop(connection);
         drop(peer);
-        let restarted = shared_listener(Some(&path)).unwrap();
+        let restarted = super::super::products::rebind(|| shared_listener(Some(&path)));
         assert_eq!(restarted.local_addr().unwrap(), address);
     }
 
