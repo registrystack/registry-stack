@@ -8,7 +8,7 @@
 //   upgrade-build-stub.mjs YAML_MODULE run [--volume SOURCE:TARGET[:ro]]... breg-admin ARGS...
 //   upgrade-build-stub.mjs YAML_MODULE tool PROGRAM ARGS...
 import { createPublicKey, verify } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
@@ -33,7 +33,14 @@ while (args[0] === '--volume') {
   mounts[target] = source
 }
 const command = args[1]
-if (command === 'provision' && !existsSync(database)) writeFileSync(database, 'new')
+if (command === 'provision') {
+  // An existing database stays as it is.
+  try {
+    writeFileSync(database, 'new', { flag: 'wx' })
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error
+  }
+}
 if (command === 'test') {
   if (readFileSync(database, 'utf8') !== 'new') throw new Error('The schema-test database is not clean.')
   writeFileSync(database, 'used')
