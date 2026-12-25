@@ -26,7 +26,8 @@ use axum::http::{Request, StatusCode};
 use registry_messaging::config::{RuntimeConfig, DEFAULT_POSTURE};
 use registry_messaging::dispatch::{dispatcher, Transports};
 use registry_messaging::messages::{
-    prepare_submission, MessageStore, MessageStoreError, OperatorAction, SettleOutcome,
+    idempotency_key_reference, message_id_for, prepare_submission, MessageStore, MessageStoreError,
+    OperatorAction, SettleOutcome, SUBMIT_OPERATION,
 };
 use registry_messaging::runtime::{assemble, message_reader, Listeners};
 use registry_messaging_core::{AccessProfiles, ActorKind, Caller, CallerIdentity, READY_PATH};
@@ -793,6 +794,104 @@ async fn concurrent_submissions_under_one_key_record_one_message() {
             .await,
         1
     );
+}
+
+/// The id a sender's submission under `key` is given, as anyone who knows
+/// the issuer, the subject, and the key can compute it.
+fn predicted_id(subject: &str, key: &str) -> Uuid {
+    message_id_for(&idempotency_key_reference(
+        &CallerIdentity {
+            issuer: support::ISSUER.to_owned(),
+            subject: subject.to_owned(),
+        },
+        SUBMIT_OPERATION,
+        key,
+    ))
+}
+
+/// A message whose spent-key row is missing keeps its id taken: a submission
+/// that would be given that id fails, and the stored message is neither
+/// replaced nor answered as the new submission's.
+#[tokio::test]
+async fn a_submission_meeting_a_message_that_holds_its_id_is_refused_and_changes_nothing() {
+    let harness = Harness::start().await;
+    let key = "orphaned-key";
+    let (status, receipt) = harness
+        .submit(&sender_token(), key, &email_submission())
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{receipt}");
+    let id = predicted_id(SENDER_PRINCIPAL, key);
+    assert_eq!(receipt["id"], id.to_string());
+    harness
+        .execute("DELETE FROM messaging_idempotency", &[])
+        .await;
+    let stored = async || -> String {
+        harness
+            .isolated
+            .admin
+            .query_one(
+                "SELECT jsonb_build_array(to_jsonb(message), to_jsonb(payload), \
+                                          to_jsonb(job))::text \
+                   FROM messaging_messages AS message \
+                   JOIN messaging_message_payloads AS payload USING (message_id) \
+                   JOIN messaging_dispatch_jobs AS job USING (message_id)",
+                &[],
+            )
+            .await
+            .expect("exactly one message")
+            .get(0)
+    };
+    let before = stored().await;
+
+    let mut other = email_submission();
+    other["to"] = json!({"email": "someone.else@example.org"});
+    for body in [email_submission(), other] {
+        let refused = harness.submit(&sender_token(), key, &body).await;
+        assert_problem(
+            &refused,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "service.unavailable",
+        );
+        assert_eq!(stored().await, before);
+        assert_eq!(
+            harness
+                .count("SELECT count(*) FROM messaging_idempotency")
+                .await,
+            0
+        );
+    }
+}
+
+/// SEC-04: predicting an id tells another caller nothing. The id of a stored
+/// message and the id of one never submitted get the same answer on every
+/// message route.
+#[tokio::test]
+async fn a_predicted_message_id_does_not_tell_another_caller_whether_it_exists() {
+    let harness = Harness::start().await;
+    let (status, receipt) = harness
+        .submit(&sender_token(), "guessable-1", &email_submission())
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{receipt}");
+    let stored = predicted_id(SENDER_PRINCIPAL, "guessable-1");
+    assert_eq!(receipt["id"], stored.to_string());
+    let absent = predicted_id(SENDER_PRINCIPAL, "guessable-2");
+
+    let other = sender_token_for(OTHER_SENDER_PRINCIPAL);
+    for (method, suffix) in [("GET", ""), ("POST", "/cancel")] {
+        let mut answers = Vec::new();
+        for id in [stored, absent] {
+            let mut answer = harness
+                .call(method, &format!("/v1/messages/{id}{suffix}"), Some(&other))
+                .await;
+            assert_problem(&answer, StatusCode::NOT_FOUND, "message.not-visible");
+            // The trace id is the request's own.
+            answer.1.as_object_mut().unwrap().remove("traceId");
+            assert!(!answer.1.to_string().contains(&id.to_string()));
+            answers.push(answer);
+        }
+        assert_eq!(answers[0], answers[1], "{method} {suffix}");
+    }
+    assert_eq!(harness.state(stored).await, "pending");
 }
 
 /// SEC-01: only a sender submits, and only through what its profile lists.

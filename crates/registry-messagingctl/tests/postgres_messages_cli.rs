@@ -162,6 +162,14 @@ async fn plan_apply_and_status_are_one_operator_journey() {
     assert_eq!(unchanged["activeDigest"], digest);
     assert_eq!(unchanged["change"], "none");
     assert_eq!(unchanged["applied"], false);
+    assert!(unchanged.get("restartRequired").is_none(), "{unchanged}");
+    assert_eq!(
+        unchanged["activeActivationId"],
+        applied["activation"]["activationId"]
+    );
+    assert_eq!(unchanged["activatedAt"], applied["activation"]["appliedAt"]);
+    let next_step = "Restart the service unless you know that it was restarted after this activation finished. A restart is always safe. Then run `messagingctl status --runtime-config FILE`.";
+    assert_eq!(unchanged["nextStep"], next_step);
 
     let (code, refused) = json(&runtime, &["apply", "--apply"]);
     assert_eq!(code, 2, "{refused}");

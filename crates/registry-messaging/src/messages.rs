@@ -14,13 +14,15 @@
 //!
 //! The idempotency key is scoped to the caller's issuer and subject, and
 //! recorded and found under a digest of the two with the key, which
-//! outlives the raw values once retention erases the receipt. The
-//! same key with the same canonical request replays the stored status and
-//! receipt; the same key with another request is refused with
-//! `idempotency.key-reused`, whatever the key's age; the same request under
-//! a key whose receipt is older than `retention.receiptRetentionDays` is
-//! refused with `idempotency.expired`. A replay is authorized and rendered again against
-//! the active package before its receipt is answered.
+//! outlives the raw values once retention erases the receipt. The message
+//! id is derived from that digest, so a submission repeated after a database
+//! restore keeps its id. The same key with the same canonical request
+//! replays the stored status and receipt; the same key with another request
+//! is refused with `idempotency.key-reused`, whatever the key's age; the
+//! same request under a key whose receipt is older than
+//! `retention.receiptRetentionDays` is refused with `idempotency.expired`. A
+//! replay is authorized and rendered again against the active package before
+//! its receipt is answered.
 //!
 //! The status view and every operator report name the recipient's kind
 //! only, with the contact masked, and never return a part or template data.
@@ -68,6 +70,7 @@ pub const MASKED_CONTACT: &str = "redacted";
 
 const REQUEST_HASH_DOMAIN: &[u8] = b"registry-messaging-submit-v1";
 const KEY_REFERENCE_DOMAIN: &[u8] = b"registry-messaging-idempotency-key-v1";
+const MESSAGE_ID_DOMAIN: &[u8] = b"registry-messaging-message-id-v1";
 const SECONDS_PER_DAY: u64 = 86_400;
 
 /// The reference a spent idempotency key is recorded and found under: a
@@ -87,6 +90,28 @@ pub fn idempotency_key_reference(caller: &CallerIdentity, operation: &str, key: 
             key.as_bytes(),
         ],
     )
+}
+
+/// The id of the message a submission under `key_reference` (an
+/// [`idempotency_key_reference`]) creates: a version 8 UUID over the first
+/// 128 bits of a SHA-256 digest with its own domain. A caller that repeats a
+/// submission after a restore to before it gets the same id, and so the same
+/// provider key for the same content. The derivation must never change.
+///
+/// The id is not a secret: whoever knows the issuer, the subject, and the
+/// key can compute it, so no check may rest on it being hard to guess. The
+/// request is left out on purpose. The id appears in links, logs, audit
+/// records, and `Message-ID` headers, where a digest that covered the
+/// recipient would confirm a guessed contact.
+#[must_use]
+pub fn message_id_for(key_reference: &str) -> Uuid {
+    let digest = idempotency_key(MESSAGE_ID_DOMAIN, &[key_reference.as_bytes()]);
+    let leading = digest
+        .strip_prefix("sha256:")
+        .and_then(|hex| hex.get(..32))
+        .and_then(|hex| u128::from_str_radix(hex, 16).ok())
+        .unwrap_or_else(|| unreachable!("a digest is `sha256:` and 64 hex digits"));
+    uuid::Builder::from_custom_bytes(leading.to_be_bytes()).into_uuid()
 }
 
 /// Whether `key` is an acceptable `Idempotency-Key`: one to
@@ -1196,7 +1221,7 @@ impl MessageService {
             }
             check_daily_limit(&transaction, &caller.profile.id, limit, now).await?;
         }
-        let message_id = Uuid::new_v4();
+        let message_id = message_id_for(&key_reference);
         let receipt = serde_json::to_value(MessageReceipt {
             id: message_id.to_string(),
             status: MessageStatus::Queued,
@@ -1694,6 +1719,44 @@ mod tests {
             references[0],
             idempotency_key_reference(&caller("issuer", "subject"), SUBMIT_OPERATION, "key"),
             "one caller's key always has one reference"
+        );
+    }
+
+    #[test]
+    fn a_message_id_is_fixed_by_the_caller_and_the_key() {
+        let id = |issuer: &str, subject: &str, key: &str| {
+            message_id_for(&idempotency_key_reference(
+                &caller(issuer, subject),
+                SUBMIT_OPERATION,
+                key,
+            ))
+        };
+        let first = id("issuer", "subject", "key");
+        assert_eq!(first, id("issuer", "subject", "key"));
+        let distinct = BTreeSet::from([
+            first,
+            id("other", "subject", "key"),
+            id("issuer", "other", "key"),
+            id("issuer", "subject", "other"),
+        ]);
+        assert_eq!(distinct.len(), 4, "{distinct:?}");
+        assert_eq!(first.get_version_num(), 8);
+        assert_eq!(first.get_variant(), uuid::Variant::RFC4122);
+    }
+
+    /// This value must never change: a caller repeating a submission after
+    /// a restore, possibly to a newer release, relies on it to get the same
+    /// message id and the same provider key.
+    #[test]
+    fn a_message_id_never_changes_for_one_caller_and_key() {
+        let reference = idempotency_key_reference(
+            &caller("https://identity.example.test", "staff.member@example.org"),
+            SUBMIT_OPERATION,
+            "key-1",
+        );
+        assert_eq!(
+            message_id_for(&reference).to_string(),
+            "eedb7de6-01e9-838d-9037-7bb46217f14f"
         );
     }
 

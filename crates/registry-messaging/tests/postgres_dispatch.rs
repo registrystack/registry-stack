@@ -26,6 +26,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use axum::http::StatusCode;
 use registry_messaging::dispatch::{
     dispatcher, MessageDispatcher, MessageSender, MessageTransport, OutboundMessage, Transports,
     PROVIDER_UNCONFIGURED,
@@ -35,8 +36,8 @@ use registry_messaging::runtime::{assemble, Listeners};
 use registry_messaging_core::{Channel, MessageStatus};
 use registry_platform_dispatch::postgres::{DispatchOutcome, DispatchWorker, WorkerConfig};
 use registry_platform_dispatch::{FailureCode, ReceiverReference, SendOutcome, Sent};
-use serde_json::Value;
-use support::{email_submission, sms_submission, Harness, NAME, RECIPIENT};
+use serde_json::{json, Value};
+use support::{email_submission, sender_token, sms_submission, Harness, NAME, RECIPIENT};
 use tokio::sync::watch;
 use uuid::Uuid;
 
@@ -317,6 +318,52 @@ async fn an_accepted_send_carries_the_rendered_parts_and_leaves_the_message_subm
         .view;
     assert_eq!(view.attempts.len(), 1);
     assert!(view.attempts[0].provider_reference);
+}
+
+/// Delete every message and every spent key, which leaves the database as a
+/// restore to before the first submission does.
+async fn rewind_submissions(harness: &Harness) {
+    harness.execute("DELETE FROM messaging_messages", &[]).await;
+    harness
+        .execute("DELETE FROM messaging_idempotency", &[])
+        .await;
+}
+
+/// A provider that deduplicates on the key it is sent sees one message when
+/// a caller repeats a submission after a restore, and two when the content
+/// under the caller's key differs.
+#[tokio::test]
+async fn a_submission_repeated_after_a_restore_keeps_its_message_id_and_provider_key() {
+    let harness = Harness::start().await;
+    let transport = Scripted::new(Script::Accepted);
+    let (dispatcher, sender) = worker_over(&harness, Arc::clone(&transport));
+    let mut changed = email_submission();
+    changed["to"] = json!({"email": "someone.else@example.org"});
+
+    let mut ids = Vec::new();
+    for body in [email_submission(), email_submission(), changed] {
+        rewind_submissions(&harness).await;
+        let (status, receipt) = harness.submit(&sender_token(), "restored-key", &body).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{receipt}");
+        ids.push(receipt["id"].as_str().unwrap().to_owned());
+        assert_eq!(
+            dispatcher.dispatch_once(&sender).await.unwrap(),
+            DispatchOutcome::Delivered
+        );
+    }
+    assert_eq!(ids[0], ids[1]);
+    assert_eq!(ids[0], ids[2]);
+    let seen = transport.seen.lock().unwrap().clone();
+    let keys: Vec<&str> = seen
+        .iter()
+        .map(|message| message.idempotency_key.as_str())
+        .collect();
+    assert_eq!(keys.len(), 3);
+    assert_eq!(
+        keys[0], keys[1],
+        "the same content repeats its provider key"
+    );
+    assert_ne!(keys[0], keys[2], "other content has another provider key");
 }
 
 #[tokio::test]

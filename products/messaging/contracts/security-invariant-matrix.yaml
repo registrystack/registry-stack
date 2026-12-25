@@ -127,7 +127,9 @@ invariants:
       the exact submitter issuer and subject, original key, and canonical request
       hash; a different principal never gains receipt ownership.
       The verified context cannot change the bearer principal, profile or
-      receipt owner on any of these routes.
+      receipt owner on any of these routes. A message identifier can be
+      computed from the submitter's issuer, subject and key, so the decision
+      never rests on an identifier being hard to guess.
     refusal: >-
       Answer 404 message.not-visible to every other caller, whether or not the
       message exists.
