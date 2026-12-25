@@ -281,6 +281,24 @@ fn encrypted_field_compiles_to_envelope_and_blind_index_storage() {
         .any(|stored| stored == "secret"));
 }
 
+#[test]
+fn the_canonical_id_beside_an_encrypted_field_stays_plaintext() {
+    let registry = compile_value(&encrypted_project()).unwrap();
+    assert!(encrypted_field(&registry).encryption.is_some());
+    assert!(registry.entities()["case"]
+        .canonical_id
+        .encryption
+        .is_none());
+
+    let mut source = encrypted_project();
+    source["recordTypes"]["case"]["canonicalId"] = json!({"encrypted": true});
+    let failure = parse_project_json(&serde_json::to_vec(&source).unwrap()).unwrap_err();
+    assert!(failure
+        .diagnostics()
+        .iter()
+        .any(|diagnostic| diagnostic.code == "config.unknown-key"));
+}
+
 fn quote(identifier: &str) -> String {
     format!("\"{identifier}\"")
 }

@@ -484,6 +484,13 @@ fn action_requirements_reject_unknown_fields_values_and_unbound_inputs() {
             "predicate.literal-type",
         ),
         (
+            json!({"input": "parent", "when": {"allOf": [
+                {"field": "status", "equals": "active"},
+                {"output": "evidence-output-canary", "equals": true}
+            ]}}),
+            "predicate.test-not-allowed",
+        ),
+        (
             json!({"input": "unknown-input-canary", "when": {"field": "status", "equals": "active"}}),
             "breg.action.commit-guards.targets-input-unknown",
         ),

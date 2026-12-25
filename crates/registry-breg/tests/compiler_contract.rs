@@ -6738,6 +6738,10 @@ fn partial_unique_rejects_empty_unknown_duplicate_and_contradictory_when_predica
             "predicate.field-unknown",
         ),
         (
+            r#"{"output":"status-holds","equals":true}"#,
+            "predicate.test-not-allowed",
+        ),
+        (
             r#"{"not":{"field":"optional","isNull":true}}"#,
             "predicate.negation-redundant",
         ),
