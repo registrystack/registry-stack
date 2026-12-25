@@ -207,7 +207,7 @@ pub struct RunHistory {
     pub workflow_revision: String,
     /// Whether the history begins with the start of the run.
     pub complete: bool,
-    pub entries: Vec<HistoryEntry>,
+    pub items: Vec<HistoryEntry>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
 }
@@ -241,7 +241,7 @@ impl RunHistory {
             workflow: "permit".into(),
             workflow_revision: "sha256:revision".into(),
             complete: true,
-            entries: vec![HistoryEntry {
+            items: vec![HistoryEntry {
                 recorded_at: DateTime::<Utc>::UNIX_EPOCH,
                 kind: kind::STARTED.into(),
                 step: "review".into(),
@@ -720,7 +720,7 @@ impl Store {
                 .then(|| self.history_cursor(run, rows[limit - 1].get(0)))
                 .transpose()?;
             let names = self.snapshot_names(run, row.get::<_, Option<Value>>(1).as_ref());
-            let entries = rows
+            let items = rows
                 .iter()
                 .take(limit)
                 .map(|row| self.history_entry(run, &names.steps, row))
@@ -730,7 +730,7 @@ impl Store {
                 workflow: row.get(0),
                 workflow_revision: row.get(4),
                 complete: row.get(3),
-                entries,
+                items,
                 next_cursor,
             })
         })

@@ -13,7 +13,7 @@ pub async fn entries(store: &Store, run: Uuid) -> Vec<HistoryEntry> {
     let page = store.history_owned(run, 100, None, &reader).await.unwrap();
     assert!(page.complete, "the history begins with the start");
     assert!(page.next_cursor.is_none(), "one page holds this history");
-    page.entries
+    page.items
 }
 
 /// `kind step > result (cause)`, without the parts that an entry leaves out.

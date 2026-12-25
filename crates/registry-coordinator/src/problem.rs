@@ -545,6 +545,10 @@ pub(crate) fn for_error(code: &str) -> Option<ProblemCode> {
         "event-unauthenticated" => ProblemCode::EventUnauthenticated,
         "reason-invalid"
         | "reason-code-invalid"
+        | "reason-code-not-settled"
+        | "reason-code-not-other"
+        | "reason-outcome-reference-invalid"
+        | "reason-notice-reference-invalid"
         | "reason-reference-invalid"
         | "reason-reference-required" => ProblemCode::RequestReasonInvalid,
         "retention-invalid" => ProblemCode::RequestRetentionInvalid,

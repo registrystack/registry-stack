@@ -112,7 +112,7 @@ async fn a_finished_run_tells_every_step_once_and_pages_in_a_stable_order() {
             .history_owned(run, 2, cursor.as_deref(), &reader)
             .await
             .unwrap();
-        paged.extend(page.entries.iter().map(story::line));
+        paged.extend(page.items.iter().map(story::line));
         cursor = page.next_cursor;
         if cursor.is_none() {
             break;

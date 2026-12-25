@@ -1808,7 +1808,7 @@
             "description": "Whether the history begins with the start of the run.",
             "type": "boolean"
           },
-          "entries": {
+          "items": {
             "items": {
               "$ref": "#/components/schemas/HistoryEntry"
             },
@@ -1836,7 +1836,7 @@
           "workflow",
           "workflowRevision",
           "complete",
-          "entries"
+          "items"
         ],
         "type": "object"
       },

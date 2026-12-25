@@ -608,6 +608,26 @@ pub(crate) fn problem(error: CoordinatorError) -> Response {
             "reasonCode must be one of Coordinator's closed operator reason codes.",
             Some("/reasonCode"),
         ),
+        "reason-code-not-settled" => problem_response_detail(
+            problem,
+            "reasonCode must be settled-out-of-band for this operation.",
+            Some("/reasonCode"),
+        ),
+        "reason-code-not-other" => problem_response_detail(
+            problem,
+            "reasonCode must be other for this operation.",
+            Some("/reasonCode"),
+        ),
+        "reason-outcome-reference-invalid" => problem_response_detail(
+            problem,
+            "outcomeReference must be 1 to 64 ASCII letters, digits, and . _ : / # -, starting with a letter or a digit.",
+            Some("/outcomeReference"),
+        ),
+        "reason-notice-reference-invalid" => problem_response_detail(
+            problem,
+            "noticeReference must be 1 to 64 ASCII letters, digits, and . _ : / # -, starting with a letter or a digit.",
+            Some("/noticeReference"),
+        ),
         "reason-reference-invalid" => problem_response_detail(
             problem,
             "operatorReference must be 1 to 64 ASCII letters, digits, and . _ : / # -, starting with a letter or a digit.",
@@ -2088,7 +2108,7 @@ mod problem_tests {
             1000
         );
         let answer = serde_json::to_value(crate::store::RunHistory::example()).unwrap();
-        assert_eq!(answer["entries"].as_array().unwrap().len(), 1);
+        assert_eq!(answer["items"].as_array().unwrap().len(), 1);
         check(schemas, &schemas["RunHistory"], &answer);
         for kind in crate::store::HISTORY_KINDS {
             let documented = &schemas["HistoryEntry"]["properties"]["kind"]["description"];
@@ -3098,12 +3118,21 @@ async fn resolve_late_decision(
                 ));
             }
             let body: OfficeException = json_body(&headers, body).await?;
-            let reason =
-                parse_wire_reason("settled-out-of-band", Some(&body.outcome_reference), true)?;
+            let outcome = crate::reason::OperatorReference::parse(&body.outcome_reference)
+                .map_err(|_| {
+                    CoordinatorError::new(
+                        "reason-outcome-reference-invalid",
+                        "Supply a non-personal reference for the office's resolution.",
+                    )
+                })?;
+            let reason = crate::reason::CoordinatorReason {
+                reason_code: crate::reason::CoordinatorReasonCode::SettledOutOfBand,
+                operator_reference: Some(outcome),
+            };
             let notice =
                 crate::reason::OperatorReference::parse(&body.notice_reference).map_err(|_| {
                     CoordinatorError::new(
-                        "request.invalid",
+                        "reason-notice-reference-invalid",
                         "Supply a non-personal reference for the notice receipt.",
                     )
                 })?;
@@ -4105,7 +4134,7 @@ pub fn openapi() -> Value {
     schemas["RunCounts"] = json!({"type":"object","additionalProperties":false,"required":["observedAt","scope","truncated","deadlineBefore","waitEndsBefore","groups","officeWork","runsWithUnconfirmedReminder","ranOut"],"properties":{"observedAt":date,"scope":{"type":"object","additionalProperties":false,"required":["workflows"],"description":"The workflows that these numbers cover: those that the caller may inspect.","properties":{"workflows":{"type":"array","maxItems":64,"items":{"type":"string"}}}},"truncated":{"type":"boolean","description":"More than 1000 groups, 1000 entries of office work or 1000 steps of ranOut exist. The answer keeps stopped runs first and then the nearest time limit, the oldest office work, and the steps with the most runs."},"deadlineBefore":{"type":"string","format":"date-time","description":"The time that deadlineSoon used. Pass it to listRuns to open the same runs."},"waitEndsBefore":{"type":"string","format":"date-time","description":"The time that waiting.endingSoon used. Pass it to listRuns to open the same runs."},"groups":{"type":"array","maxItems":1000,"items":{"$ref":"#/components/schemas/RunGroup"}},"officeWork":{"type":"array","maxItems":1000,"items":{"$ref":"#/components/schemas/OfficeWorkCount"}},"runsWithUnconfirmedReminder":{"type":"integer","minimum":0,"description":"Runs, not reminders. listRuns with reminder=unknown returns them."},"ranOut":{"type":"object","additionalProperties":false,"required":["from","to","steps"],"description":"Runs that ran out of time in the period, among the runs still kept: retention erases this record with the run.","properties":{"from":date,"to":{"type":"string","format":"date-time","description":"The period does not include this time."},"steps":{"type":"array","maxItems":1000,"items":{"$ref":"#/components/schemas/RanOutStep"}}}}}});
     schemas["RanOutStep"] = json!({"type":"object","additionalProperties":false,"description":"Runs, not visits: a run whose wait ran out twice at one step counts once. listRuns with workflow, workflowRevision, ranOutStep, ranOut, ranOutAfter=from and ranOutBefore=to returns them.","required":["workflow","workflowRevision","step","byCaseLimit","byWaitLimit"],"properties":{"workflow":{"type":"string"},"workflowRevision":{"type":"string"},"step":{"type":"string","description":"The step where the runs were then. They can be at another step now."},"byCaseLimit":{"type":"integer","minimum":0,"description":"Runs that reached their deadlineAt before they had ended. Includes a run in attention with the code deadline-reached, whose result is unknown. ranOut=case opens them."},"byWaitLimit":{"type":"integer","minimum":0,"description":"Runs with a wait that reached its own time limit. A wait that ended for the case limit or for a deadline that its service set is not one. ranOut=wait opens them."}}});
     schemas["RunGroup"] = json!({"type":"object","additionalProperties":false,"description":"Current runs with the same workflow, revision, step, state, failure code and doubt. listRuns with current=true and these values returns them. Use failureCode=none when it is null.","required":["workflow","workflowLabel","workflowRevision","step","stepLabel","state","failureCode","uncertain","connection","count","earliestAdmittedAt","latestAdmittedAt","earliestStoppedAt","latestStoppedAt","nearestDeadlineAt","deadlineSoon","waiting"],"properties":{"workflow":{"type":"string"},"workflowLabel":{"type":["string","null"],"description":"From the active package if it has this revision, and otherwise from the newest run of the group's revision."},"workflowRevision":{"type":"string"},"step":{"type":"string"},"stepLabel":{"type":["string","null"]},"state":run_state,"failureCode":{"type":["string","null"]},"uncertain":{"type":"boolean"},"connection":{"type":["string","null"],"description":"The configured name of the connection that the step calls. For a wait it is the connection of the step it observes. Null for a step that calls nothing, and when the stored definition cannot be opened."},"count":{"type":"integer","minimum":1},"earliestAdmittedAt":date,"latestAdmittedAt":date,"earliestStoppedAt":optional_date,"latestStoppedAt":optional_date,"nearestDeadlineAt":{"type":["string","null"],"format":"date-time","description":"Null for runs that have ended."},"deadlineSoon":{"type":"integer","minimum":0,"description":"Runs of the group whose limit is before deadlineBefore, including limits that have passed. Add deadlineBefore to the group's list to open them."},"waiting":{"type":"object","additionalProperties":false,"required":["count","oldestStartedAt","endingSoon"],"properties":{"count":{"type":"integer","minimum":0,"description":"Runs of the group that wait now for an answer. Add waiting=true to the group's list to open them."},"oldestStartedAt":optional_date,"endingSoon":{"type":"integer","minimum":0,"description":"Waits that end before waitEndsBefore. Add waitEndsBefore to the group's list to open them."}}}}});
-    schemas["RunHistory"] = json!({"type":"object","additionalProperties":false,"required":["runId","workflow","workflowRevision","complete","entries"],"properties":{"runId":{"type":"string","format":"uuid"},"workflow":{"type":"string"},"workflowRevision":{"type":"string","description":"The revision that the run was admitted with. A run keeps it."},"complete":{"type":"boolean","description":"Whether the history begins with the start of the run."},"entries":{"type":"array","maxItems":100,"items":{"$ref":"#/components/schemas/HistoryEntry"}},"nextCursor":{"type":"string","description":"Present when more entries follow."}}});
+    schemas["RunHistory"] = json!({"type":"object","additionalProperties":false,"required":["runId","workflow","workflowRevision","complete","items"],"properties":{"runId":{"type":"string","format":"uuid"},"workflow":{"type":"string"},"workflowRevision":{"type":"string","description":"The revision that the run was admitted with. A run keeps it."},"complete":{"type":"boolean","description":"Whether the history begins with the start of the run."},"items":{"type":"array","maxItems":100,"items":{"$ref":"#/components/schemas/HistoryEntry"}},"nextCursor":{"type":"string","description":"Present when more entries follow."}}});
     schemas["HistoryEntry"] = json!({"type":"object","additionalProperties":false,"description":"One thing that happened to a run. It never holds an input, an output, a person or text from a service. Accept a kind and a cause that you do not know.","required":["recordedAt","kind","step","stepLabel","visit","attempts","result","cause","reasonCode","operatorReference"],"properties":{"recordedAt":date,"kind":{"type":"string","description":"started, call-sent, call-not-sent, call-accepted, call-refused, call-uncertain, call-failed, route-chosen, timer-passed, wait-started, wait-ended, correction-asked, correction-received, operator-action, requester-action, receipt-check, work-opened, work-closed, reminder-sent, reminder-settled, limit-reached, held, hold-lifted, stopped or ended. call-sent stands only for a call that changes something. call-not-sent after it says that this call never left Coordinator. call-failed can also mean that the call was not made."},"step":{"type":"string"},"stepLabel":{"type":["string","null"]},"visit":{"type":["integer","null"],"minimum":1,"description":"Counts repeated calls, waits and corrections of the same step, from 1."},"attempts":{"type":["integer","null"],"minimum":0,"description":"The attempts of a call, or how often a wait read its service."},"result":{"type":["string","null"],"description":"The next step, the action, the state, or what a check found."},"cause":{"type":["string","null"],"description":"A failure code, or for example answer, time-limit or case-limit when a wait ended. For the action retry-same it is the code that the operator named, if they named one that held a command. For the action cancel it is receiver or payment-provider, if the operator looked there."},"reasonCode":{"type":["string","null"],"description":"The reason that the operator or requester gave for an action."},"operatorReference":{"type":["string","null"],"description":"The external reference that came with the reason."}}});
     schemas["OfficeWorkCount"] = json!({"type":"object","additionalProperties":false,"description":"Open handovers of one office in one workflow. listRuns with workflow, office and openWork=true returns their runs.","required":["workflow","office","officeLabel","count","oldestRecordedAt"],"properties":{"workflow":{"type":"string"},"office":{"type":["string","null"],"description":"Null when the newest open work of the office cannot be read. The count is still right, and the service log names a run."},"officeLabel":{"type":["string","null"]},"count":{"type":"integer","minimum":1},"oldestRecordedAt":date}});
     schemas["RetrySame"]["properties"]["expected"] = json!({

@@ -2616,8 +2616,8 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
     assert_eq!(told["runId"], *id);
     assert_eq!(told["workflowRevision"], body["workflowRevision"]);
     assert_eq!(told["complete"], true);
-    assert_eq!(told["entries"].as_array().unwrap().len(), 1);
-    assert_eq!(told["entries"][0]["kind"], "started");
+    assert_eq!(told["items"].as_array().unwrap().len(), 1);
+    assert_eq!(told["items"][0]["kind"], "started");
     assert!(!told.to_string().contains("recordId"));
     for (query, code) in [
         ("?limit=0", "request.limit-out-of-range"),
@@ -8442,7 +8442,7 @@ async fn a_start_lifts_the_hold_of_a_run_that_can_be_read_again() {
     assert_eq!(status["state"], "running", "{status}");
     assert!(status.get("failureCode").is_none_or(Value::is_null));
     let story = read(format!("/v1/runs/{again}/history?limit=100")).await;
-    let holds: Vec<_> = story["entries"]
+    let holds: Vec<_> = story["items"]
         .as_array()
         .unwrap()
         .iter()
@@ -9685,6 +9685,56 @@ async fn operator_reason_validation_returns_value_free_pointer_problems() {
             "operatorReference",
             None,
             &format!("other without ref on {route}"),
+        );
+    }
+
+    // These routes take one reason code, or name the references that they take.
+    for (action, payload, pointer, detail) in [
+        (
+            "resolve-follow-up",
+            json!({"reasonCode": "incident", "operatorReference": "OPS-1"}),
+            "/reasonCode",
+            "reasonCode must be settled-out-of-band",
+        ),
+        (
+            "settle-reminder",
+            json!({"step": "due", "visit": 1, "reasonCode": "incident", "operatorReference": "OPS-1"}),
+            "/reasonCode",
+            "reasonCode must be settled-out-of-band",
+        ),
+        (
+            "accept-late-decision",
+            json!({"reasonCode": "incident", "operatorReference": "OPS-1"}),
+            "/reasonCode",
+            "reasonCode must be other",
+        ),
+        (
+            "resolve-late-decision",
+            json!({"outcomeReference": "OPS-1", "noticeReference": ref_canary}),
+            "/noticeReference",
+            "noticeReference must be 1 to 64",
+        ),
+        (
+            "resolve-late-decision",
+            json!({"outcomeReference": ref_canary, "noticeReference": "OPS-1"}),
+            "/outcomeReference",
+            "outcomeReference must be 1 to 64",
+        ),
+    ] {
+        let resp = http
+            .post(format!("{origin}/v1/runs/{run}/{action}"))
+            .bearer_auth(&operator)
+            .json(&payload)
+            .send()
+            .await
+            .unwrap();
+        assert_reason_invalid(
+            resp.status(),
+            resp.json().await.unwrap(),
+            pointer,
+            detail,
+            Some("secret-ref-canary-654"),
+            &format!("{pointer} on {action}"),
         );
     }
 
