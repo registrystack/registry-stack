@@ -152,10 +152,16 @@ unset COMPOSE_PROFILES
 
 The base Compose file names the business-registration function host's inputs
 even though this overlay removes that service, so the environment file gives
-them placeholders that nothing reads, as the runner does.
+them placeholders that nothing reads, as the runner does. The first four lines
+are for [a new shell](#use-a-new-shell), and Compose does not read them.
 
 ```bash
+PROJECT=reviewed-notice
 cat >"$REFERENCE_ENV" <<EOF
+PROJECT=$PROJECT
+REPO=$REPO
+WORK=$WORK
+REFERENCE_CA=$REFERENCE_CA
 REFERENCE_CONFIG=$REFERENCE_CONFIG
 REFERENCE_ARTIFACTS=$REFERENCE_ARTIFACTS
 REFERENCE_SESSION_DIGEST=$REFERENCE_SESSION_DIGEST
@@ -164,7 +170,6 @@ REFERENCE_GID=$REFERENCE_GID
 REGISTRY_FUNCTIONS_BUNDLE=/nonexistent/unused
 REGISTRY_FUNCTIONS_BUNDLE_SHA256=unused
 EOF
-PROJECT=reviewed-notice
 compose=(docker compose --project-name "$PROJECT" --env-file "$REFERENCE_ENV"
   --file "$RECIPE/compose.yaml" --file "$RECIPE/casework/compose.yaml"
   --file "$RECIPE/reviewed-notice/compose.yaml")
@@ -258,7 +263,14 @@ sudo chmod -R u=rwX,go= "$REFERENCE_CONFIG/postgres"
 
 The schema test runs before the issuer exists, against its own
 `applications_schema_test` database on the instance's PostgreSQL, with a
-static key standing in for the issuer's.
+static key standing in for the issuer's. The test tokens of step 2 end after 30
+minutes. If step 2 was longer ago, write new ones first:
+
+```bash
+node "$RECIPE/schema-test-credentials.mjs" "$REFERENCE_CONFIG/breg/rehearsal" "$YAML_MODULE" "$SERVICE/breg"
+```
+
+Then run the test and build the package:
 
 ```bash
 install -d "$WORK/rehearsal" "$REFERENCE_CONFIG/breg/rehearsal/package"
@@ -453,6 +465,71 @@ cmp "$REFERENCE_CONFIG/gateway/envoy.json" "$REFERENCE_CONFIG/gateway-checked/en
 The `cmp` confirms the gateway serves the exact Envoy file you checked in
 step 7.
 
+### Use a new shell
+
+`REFERENCE_ENV` holds the values of the instance, and no secret. In a new shell,
+and at the top of a script for a scheduler, set `REFERENCE_ENV` to its absolute
+path and run this block. It writes nothing, and it removes an exported value
+that would win over the file:
+
+<!-- upgrade: shell -->
+```bash
+unset COMPOSE_PROFILES REFERENCE_RESTORE_HOLD
+for name in PROJECT REPO WORK REFERENCE_CA REFERENCE_CONFIG REFERENCE_ARTIFACTS REFERENCE_SESSION_DIGEST \
+  REFERENCE_UID REFERENCE_GID REFERENCE_COMPACT_IMAGE; do
+  unset "$name"
+  printf -v "$name" '%s' "$(sed -n "s|^$name=||p" "${REFERENCE_ENV:?}" | tail -n 1)"
+  if [[ -z "${!name}" && "$name" != REFERENCE_COMPACT_IMAGE ]]; then
+    printf '%s has no line for %s.\n' "$REFERENCE_ENV" "$name" >&2
+  fi
+done
+RECIPE="${REPO:?}/deploy/examples/business-registration"
+SERVICE="$REPO/products/coordinator/examples/reviewed-notice-service"
+WORKFLOW="$REPO/products/coordinator/examples/reviewed-notice"
+YAML_MODULE="$REPO/clients/typescript/node_modules/yaml/dist/index.js"
+compose=(docker compose --project-name "${PROJECT:?}" --env-file "$REFERENCE_ENV"
+  --file "$RECIPE/compose.yaml")
+# A locally built Session executable has a digest of 64 zeros.
+if [[ "$REFERENCE_SESSION_DIGEST" =~ ^sha256:0{64}$ ]]; then compose+=(--file "$RECIPE/compose.local.yaml"); fi
+compose+=(--file "$RECIPE/casework/compose.yaml" --file "$RECIPE/reviewed-notice/compose.yaml")
+native=("${compose[@]}")
+if [[ -n "$REFERENCE_COMPACT_IMAGE" ]]; then compose+=(--file "$RECIPE/reviewed-notice/compose.compact.yaml"); fi
+# A restored instance runs the images of its backup.
+if [[ -f "${WORK:?}/images.json" ]]; then compose+=(--file "$WORK/images.json"); fi
+run=("${compose[@]}" run -T --rm)
+```
+
+The blocks that back up the instance or renew its certificates also need this
+function. It stops them when the shell and `REFERENCE_ENV` name different
+instances or releases:
+
+<!-- upgrade: same-instance -->
+```bash
+same_instance() {
+  local name
+  if [[ " ${compose[*]} " != *" --project-name ${PROJECT:?} "* ]]; then
+    printf 'Stopped: the compose array is not for the project %s.\n' "$PROJECT" >&2
+    return 1
+  fi
+  for name in PROJECT REPO WORK REFERENCE_CA REFERENCE_CONFIG REFERENCE_ARTIFACTS REFERENCE_SESSION_DIGEST \
+    REFERENCE_UID REFERENCE_GID REFERENCE_COMPACT_IMAGE; do
+    if [[ "${!name-}" != "$(sed -n "s|^$name=||p" "$REFERENCE_ENV" | tail -n 1)" ||
+      (-z "${!name-}" && "$name" != REFERENCE_COMPACT_IMAGE) ]]; then
+      printf 'Stopped: %s in this shell is not the one in %s. Set the values as in "Use a new shell".\n' \
+        "$name" "$REFERENCE_ENV" >&2
+      return 1
+    fi
+  done
+}
+```
+
+The steps that call `tool` need its block from
+[Run a persistent instance](#run-a-persistent-instance) too.
+
+If the first block says that a value is missing, the instance was installed with
+v0.62.0 or earlier. Step 1 of [Upgrade](#upgrade) has the block that adds the
+missing lines.
+
 ### Operate the instance
 
 The review queue starts unstaffed. The journey staffs it once as the queue
@@ -472,8 +549,41 @@ When a run stops at its deadline, Coordinator keeps the work it leaves for the
 review office until an operator records how the office finished it. The
 `coordinator-operations` client reads and closes that work. Its key is
 `operations/key.json`. Give the key only to your operations tool, and run that
-tool beside `intake`, in the machine clients' namespace. This overlay has no
-such tool.
+tool beside `intake`, in the machine clients' namespace.
+
+`operate` is such a tool. It runs `coordinatorctl` as that client on the running
+instance and passes on its exit code. It needs the `compose` array, `REPO`,
+`REFERENCE_ARTIFACTS`, `REFERENCE_CONFIG`, `REFERENCE_UID` and `REFERENCE_GID`:
+
+<!-- operations: coordinatorctl -->
+```bash
+operate() (
+  set -euo pipefail
+  relay=$("${compose[@]}" ps --quiet backend-relay)
+  [[ -n "$relay" ]] || { printf 'The instance does not run.\n' >&2; exit 1; }
+  images=$("${compose[@]}" --profile setup config --format json |
+    jq -er '.services | .intake.image, .["coordinator-admin"].image')
+  scripts=${NEW_REPO:-$REPO}/deploy/examples/business-registration/reviewed-notice
+  inside=(docker run --rm --interactive --log-driver none --network "container:$relay" --read-only --tmpfs /tmp
+    --user "$REFERENCE_UID:$REFERENCE_GID" --cap-drop ALL --security-opt no-new-privileges:true)
+  "${inside[@]}" --env NODE_EXTRA_CA_CERTS=/run/trust/https-ca.pem --volume "$REFERENCE_CONFIG/trust:/run/trust:ro" \
+    --volume "$REFERENCE_CONFIG/operations/key.json:/run/intake/key.json:ro" \
+    --volume "$scripts/intake.mjs:/run/reference/intake.mjs:ro" \
+    --volume "$scripts/operations-token.mjs:/run/reference/operations-token.mjs:ro" \
+    "${images%%$'\n'*}" node /run/reference/operations-token.mjs </dev/null |
+    "${inside[@]}" --volume "$REFERENCE_ARTIFACTS/coordinatorctl:/opt/native/coordinatorctl:ro" "${images##*$'\n'}" bash -c '
+      umask 077
+      cat >/tmp/token
+      [[ -s /tmp/token ]] || exit 1
+      exec /opt/native/coordinatorctl "$@" --url http://127.0.0.1:8108 --token-file /tmp/token' bash "$@"
+)
+```
+
+For example, `operate list --state attention` shows the cases that need somebody,
+and `operate doctor` shows whether a hold stands. The other commands are on
+[Operate Coordinator](../../../../docs/site/src/content/docs/operate/coordinator.mdx).
+The token goes from one container to the other and ends with them. It is in no
+argument, no container log and no file of this server.
 
 The instance keeps its state in the project volumes `postgres-data`,
 `issuer-certs` and `issuer-secrets`, and in `REFERENCE_CONFIG`, which holds
@@ -487,6 +597,121 @@ To remove the instance, follow
 `compose` array. This overlay builds no local image and has no bundle image to
 remove. `WORK/identity/registry-schema` belongs to UID 10001 on Linux, so
 delete it with root.
+
+### Renew the certificates
+
+The three certificates and their CA last 30 days. After that the products cannot
+reach PostgreSQL or the issuer, and nobody can sign in. Nothing renews them by
+itself. Run this check each day and raise an alert when it prints `Renew now`,
+which is ten days before the end:
+
+<!-- upgrade: certificate-dates -->
+```bash
+for file in app-tls/app.crt issuer-tls/issuer.crt postgres/server.crt trust/https-ca.pem trust/postgres-ca.pem; do
+  sudo openssl x509 -in "$REFERENCE_CONFIG/$file" -noout -subject -enddate -checkend 864000 || printf 'Renew now: %s\n' "$file"
+done
+```
+
+To renew, run both blocks of [Use a new shell](#use-a-new-shell) and then this
+one. It keeps the keys and the names and changes only the dates, so old and new
+files fit together also when it stops halfway. It writes nothing to
+`REFERENCE_CONFIG` before all new files are made and checked, and it refuses
+certificates that the CA in `REFERENCE_CA` did not sign. It also works after the
+certificates and the CA have ended. **It stops the whole
+instance** for a minute or two, because every service reads these files only at
+its start:
+
+<!-- upgrade: renew-certificates -->
+```bash
+(
+  set -euo pipefail
+  umask 077
+  same_instance
+  ca=$REFERENCE_CA/reference-ca
+  leaves=(app-tls/app.crt issuer-tls/issuer.crt postgres/server.crt)
+  copies=(trust/https-ca.pem trust/postgres-ca.pem session/secrets/database-ca breg/rehearsal/secrets/database-ca)
+  for product in breg casework coordinator messaging; do
+    if sudo test -d "$REFERENCE_CONFIG/$product/runtime/secrets"; then copies+=("$product"/{admin,runtime}/secrets/database-ca); fi
+  done
+  for file in "${leaves[@]}" "${copies[@]}"; do
+    if ! sudo test -f "$REFERENCE_CONFIG/$file"; then
+      printf 'Stopped: %s is not there.\n' "$file" >&2
+      exit 1
+    fi
+  done
+  new=$(mktemp -d "$REFERENCE_CA/renewed.XXXXXX")
+  openssl x509 -in "$ca.pem" -signkey "$ca.key" -days 30 -out "$new/ca.pem"
+  for leaf in "${leaves[@]}"; do
+    name=${leaf##*/}
+    sudo cat "$REFERENCE_CONFIG/$leaf" >"$new/old-$name"
+    openssl verify -no_check_time -CAfile "$new/ca.pem" "$new/old-$name"
+    openssl x509 -x509toreq -copy_extensions copyall -in "$new/old-$name" -out "$new/$name.csr" \
+      -signkey <(sudo cat "$REFERENCE_CONFIG/${leaf%.crt}.key")
+    openssl x509 -req -copy_extensions copyall -in "$new/$name.csr" -CA "$new/ca.pem" -CAkey "$ca.key" -days 30 -out "$new/$name"
+    openssl verify -purpose sslserver -CAfile "$new/ca.pem" "$new/$name"
+  done
+
+  # Each file keeps its owner and its mode.
+  put() {
+    local owner group mode
+    read -r owner group mode < <(sudo stat -c '%u %g %a' "$2")
+    sudo install -o "$owner" -g "$group" -m "$mode" "$1" "$2.renewed"
+    sudo mv -T "$2.renewed" "$2"
+  }
+  for file in "${copies[@]}"; do put "$new/ca.pem" "$REFERENCE_CONFIG/$file"; done
+  for leaf in "${leaves[@]}"; do put "$new/${leaf##*/}" "$REFERENCE_CONFIG/$leaf"; done
+  put "$new/ca.pem" "$ca.pem"
+
+  "${compose[@]}" stop
+  "${compose[@]}" up --detach --wait --wait-timeout 120 --no-build
+
+  # Connect to each service. It must show the new certificate.
+  serves() { # serves NAME COMMAND...: the command prints what the service shows
+    local name=$1 try wanted served
+    shift
+    wanted=$(openssl x509 -in "$new/$name.crt" -noout -fingerprint -sha256)
+    for ((try = 0; try < 30; try++)); do
+      served=$("$@" </dev/null 2>/dev/null | openssl x509 -noout -fingerprint -sha256 2>/dev/null) || served=
+      if [[ "$served" == "$wanted" ]]; then return 0; fi
+      sleep 2
+    done
+    printf 'Stopped: %s does not serve its new certificate.\n' "$name" >&2
+    return 1
+  }
+  app=$("${compose[@]}" port edge 8080)
+  issuer=$("${compose[@]}" port edge 9443)
+  serves app openssl s_client -connect "$app" -CAfile "$new/ca.pem" -verify_return_error
+  serves issuer openssl s_client -connect "$issuer" -CAfile "$new/ca.pem" -verify_return_error
+  serves server "${compose[@]}" exec -T postgres openssl s_client -starttls postgres -connect 127.0.0.1:5432
+  "${run[@]}" breg-admin status --runtime-config /run/breg/runtime.yaml
+  printf 'Certificates renewed until %s\n' "$(openssl x509 -in "$new/ca.pem" -noout -enddate)"
+)
+```
+
+It ends with `Certificates renewed until`. Anything else is a failure. Correct
+the cause and run the block again. Then check that each product has a new
+`serving` line in its log, [take a backup](#back-up-without-a-stop), and delete
+the folder `renewed.*` in `REFERENCE_CA`. A browser or a client that trusts
+`trust/https-ca.pem` needs the new file before the old one ends.
+
+The issuer has two more certificates, in the `issuer-certs` volume. They hold the
+keys that sign the tokens. Look at their dates each day too:
+
+<!-- upgrade: issuer-dates -->
+```bash
+for file in signing.cert ecdsa-signing.cert; do
+  printf '%s ' "$file"
+  "${compose[@]}" exec -T thunderid cat "config/certs/$file" | openssl x509 -noout -enddate -checkend 7776000 ||
+    printf 'Ends within 90 days, or cannot be read: %s\n' "$file"
+done
+```
+
+`signing.cert` ends one year after the installation, `ecdsa-signing.cert` after
+ten. There is no tested way to renew them, here or in the documentation of
+ThunderID. Sign-in goes on when they have ended: ThunderID 1.0.3 and the products
+use the keys and not these dates, and the rehearsal below shows it. Before you
+change the ThunderID version, check that on a copy. Do not delete the files to
+get new ones: that also replaces the keys.
 
 ### Back up and restore the instance
 
@@ -507,13 +732,20 @@ run as on a new host. Keep the backup directory private: it holds every
 credential of the instance, and the backup makes each archive readable by root
 only.
 
+Run both blocks of [Use a new shell](#use-a-new-shell) first. They set `PROJECT`,
+which is no longer `reviewed-notice` once you
+[went back](#go-back-after-a-failed-upgrade):
+
 ```bash
-PROJECT=reviewed-notice
-backup=/srv/backups/reviewed-notice-$(date -u +%Y%m%dT%H%M%SZ)
+backup=/srv/backups/$PROJECT-$(date -u +%Y%m%dT%H%M%SZ)
 ```
 
 <!-- upgrade: stopped-backup -->
 ```bash
+(
+set -euo pipefail
+same_instance
+docker volume inspect "${PROJECT}_postgres-data" "${PROJECT}_issuer-certs" "${PROJECT}_issuer-secrets" >/dev/null
 sudo install -d -m 0700 "$backup"
 "${compose[@]}" stop
 for volume in postgres-data issuer-certs issuer-secrets; do
@@ -524,6 +756,7 @@ done
 sudo tar -C "$REFERENCE_CONFIG" --exclude "./relay/*" --exclude "./products-relay/*" --exclude "./functions/*" --exclude "./doors/*/*" --dereference --numeric-owner -cpzf "$backup/reference-config.tgz" .
 sudo tar -C / --dereference --numeric-owner -cpzf "$backup/outside-inputs.tgz" "${REFERENCE_ARTIFACTS#/}" "${REFERENCE_ENV#/}"
 sudo chmod 0600 "$backup"/{postgres-data,issuer-certs,issuer-secrets,reference-config,outside-inputs}.tgz
+)
 ```
 
 Then start the instance again:
@@ -693,17 +926,18 @@ machine. Run the same `up` command then.
 ### Back up without a stop
 
 With one backup a day you can lose up to one day of applications, decisions
-and notices. Everything after the last backup is gone.
+and notices. This recipe keeps no archive of the write-ahead log, so nothing
+brings back what came after the last backup.
 
 **Decide first if that is enough.**
 
-- **After a lost server, this recipe has no tested way to serve again.** The
-  backup keeps the registers and the reviews as they were, so that you can read
-  them.
-- **Do not start the ordinary Coordinator on a restored database**, and so not
-  `registry-compact`, which includes it. Nobody can prove what it accepted
-  after the backup, and nothing in this layout stops it from accepting more.
-  The two exceptions are the isolated [restore drill](#restore-drill) and
+- **After a lost server, only a part of this recipe can serve again.** BReg,
+  Casework and Messaging can. Coordinator normally starts no new case. See
+  [Serve again after a lost server](#serve-again-after-a-lost-server).
+- **Never start `registry-compact` on a restored database without
+  `--restore-hold`.** It can send again what left after the backup, and
+  Coordinator would accept cases that it may already have had. The two exceptions
+  are the isolated [restore drill](#restore-drill) and
   [going back](#go-back-after-a-failed-upgrade) before a new release has served.
 - A service that cannot live with this needs a continuous copy of the database
   on a second server, tested before going live. See the PostgreSQL
@@ -719,8 +953,9 @@ and notices. Everything after the last backup is gone.
   all key files in a third place. The audit copy helps in one case only: when
   it surely reaches the moment of the loss and shows that nothing happened
   after the backup.
-- Write down outside Coordinator which applications came in and which messages
-  and payments went out, so that you can compare after a loss.
+- Write down outside this server which applications came in, each with the
+  `applicationId` and the `runId` that the intake gives, and which messages and
+  payments went out. Only this shows after a loss which case belongs to whom.
 - Agree now on what you do after a loss. Finish open cases by hand, and never
   confirm a complete history that you cannot show.
 
@@ -741,15 +976,17 @@ the same moment.
   remove, each password or key you change, and each erasure you run. A
   restore brings all of them back, and only this list tells you what to repeat.
 
-**1. Run the backup.** The block needs the variables and the `compose` array
-of this page. Before an upgrade, set `CHECKPOINT=fast` so that it does not wait
+**1. Run the backup.** Run both blocks of [Use a new shell](#use-a-new-shell)
+first. Before an upgrade, set `CHECKPOINT=fast` so that the backup does not wait
 for a slow checkpoint.
 
-For a scheduler, put the block in a script after the lines that set them. Run
-it as the user who installed the recipe, with access to Docker and `sudo`
-without a password, and never as root. Take `REFERENCE_UID` and `REFERENCE_GID`
-from `REFERENCE_ENV` and not from `id`: with the wrong owner, a restored product
-cannot write its audit file.
+For a scheduler, write a script that sets `REFERENCE_ENV` and `BACKUPS` and then
+holds these three blocks. Run it as the user who installed the recipe, with
+access to Docker and `sudo` without a password, and never as root.
+
+The recipe only makes the backup. **It does not send it off this server, delete
+an old one or warn you when none was made.** Your script or your own tools do
+that.
 
 <!-- online-backup: backup -->
 ```bash
@@ -760,12 +997,9 @@ cannot write its audit file.
   data=$backup.partial/data
   keys=$backup.partial/keys
 
-  # The array and the volumes must belong to one instance. Docker makes a
+  # The values and the volumes must belong to one instance. Docker makes a
   # missing volume, empty, and the backup would then hold no keys.
-  if [[ " ${compose[*]} " != *" --project-name $PROJECT "* ]]; then
-    printf 'No backup: the compose array is not for the project %s.\n' "$PROJECT" >&2
-    exit 1
-  fi
+  same_instance
   docker volume inspect "${PROJECT}_postgres-data" "${PROJECT}_issuer-certs" "${PROJECT}_issuer-secrets" >/dev/null
 
   # Free space: the databases, the files and 4 GB for the images and changes.
@@ -841,8 +1075,9 @@ cannot write its audit file.
 )
 ```
 
-It ends with `Backup complete:` and the path. Anything else is not a backup:
-raise an alert when the command fails or the line is missing. A folder whose
+Its last line is `Backup complete:` and the path. Your script can read the path
+from that line with `sed -n 's/^Backup complete: //p'`. Anything else is not a
+backup: raise an alert when the command fails or the line is missing. A folder whose
 name ends in `.partial` is left from a backup that failed. Correct the cause,
 delete that folder and run the block again.
 
@@ -851,8 +1086,10 @@ data: applicants, messages, reviews and password hashes. `keys` also lets a
 person act as the instance. So send them to two places with different access.
 Set `backup` to the path that the backup printed, `DATA_HOST` and `KEYS_HOST` to
 two servers that you reach with `ssh`, and `BACKUP_KEY` to a file with your
-public GnuPG key. Nothing is written a second time on this server.
+public GnuPG key. Nothing is written a second time on this server. The tests of
+this recipe run the block with a small folder and without a network.
 
+<!-- online-backup: send -->
 ```bash
 (
   set -euo pipefail
@@ -866,6 +1103,7 @@ public GnuPG key. Nothing is written a second time on this server.
 
 Check each file where the private key is. This must end without an error:
 
+<!-- online-backup: check-sent -->
 ```bash
 (set -o pipefail; gpg --decrypt "$file" | tar -tf - >/dev/null)
 ```
@@ -935,8 +1173,9 @@ step 3.
 
 If a file differs, use another backup. The certificates of this recipe, with
 their CA, last 30 days. After that a backup does not start any more, and this
-page has no tested way to renew the certificates inside it. So make new ones in
-the live instance in time, and take a backup after that.
+page has no tested way to renew the certificates inside it. So
+[renew them](#renew-the-certificates) in the live instance in time, and take a
+backup after that.
 
 **3. Put the files, volumes and images back.** The block stops before it writes
 anything if `PROJECT` already has a volume or `REFERENCE_CONFIG` is not empty.
@@ -1015,8 +1254,11 @@ backup. A person whom you removed later can sign in and decide again, and an
 old password works again. Take your dated list and repeat each removal, each
 changed key or password and each erasure.
 [Repeat what the backup undid](../../../../docs/site/src/content/docs/operate/advanced/back-up-and-restore.mdx#repeat-what-the-backup-undid)
-has the BReg erasures. The gateway stays closed until step 7, so do the work
-that needs a running product after step 6. This ends every old sign-in:
+has the BReg erasures. The gateway stays closed until step 7. Do the work that
+needs a running product after step 6, and the work that needs a sign-in, such as
+the staff of a queue, after step 7. After a real loss,
+[Serve again](#serve-again-after-a-lost-server) does both before anybody else
+reaches the server. This ends every old sign-in:
 
 <!-- online-backup: sign-out -->
 ```bash
@@ -1104,6 +1346,205 @@ Delete the unpacked `$backup` folder, `REFERENCE_CONFIG`, `REFERENCE_ENV`,
 `WORK`, `REFERENCE_CA` and `REFERENCE_ARTIFACTS` on the drill server, or wipe
 the server. They hold every secret of the live instance.
 
+### Serve again after a lost server
+
+The guide has [the path in stages](../../../../docs/site/src/content/docs/operate/advanced/back-up-and-restore.mdx#start-again-in-stages)
+and the reason for each step. This section has the commands of this recipe.
+
+**It needs the shared process of v0.63.0 or later, and a backup from it.** Nothing
+else can hold back what the products send. The tests of this recipe do not cover
+the other two cases after a lost server:
+
+- **Separate containers.** Do steps 2 to 5 of the [restore drill](#restore-drill)
+  without the overlay in the array. A stopped backup has
+  [its own block](#back-up-and-restore-the-instance): leave out its last line, which
+  starts everything. Then follow the guide's way for products on their own servers:
+  keep each one stopped until its checks are done, and start Messaging last.
+- **A backup from v0.62.0.** This page has no complete commands for it on a new
+  server, so take a new backup right after the upgrade, as its last step says. If
+  you have only the old one, close the server in both directions first, as in step 1
+  below and in step 1 of the drill. Its products send as soon as they start. Before
+  you open anything:
+  mark and settle the notices with the newer `messagingctl`, take away again what
+  came back (step 5 of the drill), and cancel each case and each queued notice
+  whose notice had already left.
+
+| Part | After the loss |
+| --- | --- |
+| BReg, Casework, Messaging | They serve again from the time of the backup. `registry-compact` holds back what they send until you have checked it. |
+| Coordinator | It starts held too. Its hold is in its database, so no step below ends it. Only a person releases it, with [`operate`](#operate-the-instance) and [its restore steps](../../../../docs/site/src/content/docs/operate/coordinator.mdx#back-up-and-restore). |
+
+**Normally Coordinator takes no new case after such a loss.** For that you must
+show every case that it had accepted, and this backup ends before the loss. Its
+open cases go on only if you can show everything that it had sent. Without that,
+people can still file and read applications and decide the reviews that waited
+in the backup. Nothing asks for a review of a new application, and no decision
+leads to a notice. Do that work by hand. `/ready` of Coordinator stays at `503`.
+
+1. Close everything that leads people to this server, such as your proxy or a
+   firewall rule. The gateway itself listens only on `127.0.0.1`.
+2. Do steps 1 to 5 of the [restore drill](#restore-drill) on the new server, with
+   your own `PROJECT`. Put no sink in place of your real mail service. The hold
+   keeps the notices back instead. Adopt the copy only when the old server can
+   never come back.
+
+   Step 3 of the drill also brings back the old `REFERENCE_ENV`. If your
+   `PROJECT` has another name now, change its line in that file. In each new
+   shell, run the first block of [Use a new shell](#use-a-new-shell).
+3. Mark and settle the notices as in step 6 of the drill. Stop before its last
+   block, which starts everything. Then
+   [check the certificates](#renew-the-certificates), because the next steps can
+   take days. If it says `Renew now`, renew right after step 4 and never before:
+   the renewal starts all products.
+4. Start with everything held and the gateway closed. The block writes the hold
+   into `REFERENCE_ENV`. From then on every start holds the same, in each shell,
+   in your start script and when you renew the certificates. Never put an older
+   copy of `REFERENCE_ENV` in its place, because that ends the hold. A backup that
+   you take now has the line too, so its copy also starts held:
+
+   <!-- online-backup: hold-all -->
+   ```bash
+   (
+     set -euo pipefail
+     umask 077
+     { grep -v '^REFERENCE_RESTORE_HOLD=' "$REFERENCE_ENV"; echo 'REFERENCE_RESTORE_HOLD=all'; } >"$REFERENCE_ENV.new"
+     "${compose[@]}" --env-file "$REFERENCE_ENV.new" config --format json |
+       jq -e '.services.compact.command | arrays | index(["--restore-hold", "all"])' >/dev/null ||
+       { printf 'Nothing changed or started: this shell would not hold all. %s %s\n' \
+         'Run the first block of "Use a new shell" and try again.' \
+         'If that does not help, the recipe of this backup has no hold, or it runs separate containers.' >&2; exit 1; }
+     mv "$REFERENCE_ENV.new" "$REFERENCE_ENV"
+     "${compose[@]}" up --detach --wait --wait-timeout 120 --pull never --no-build --scale gateway=0
+     "${compose[@]}" logs compact
+   )
+   ```
+
+   After a few seconds the log says `HELD AFTER A RESTORE` and names `breg`,
+   `casework`, `coordinator` and `messaging`. If it does not yet, look again with
+   `"${compose[@]}" logs compact`.
+5. Open the gateway for this server alone, and first take away again whom you
+   removed after the backup. To change the staff of a queue, sign in as its
+   administrator from this server. Nobody else reaches the gateway while step 1
+   holds:
+
+   <!-- online-backup: hold-open -->
+   ```bash
+   "${compose[@]}" up --detach --wait --wait-timeout 120 --pull never --no-build --no-deps gateway
+   ```
+
+   Then do the rest of
+   [stage 1](../../../../docs/site/src/content/docs/operate/advanced/back-up-and-restore.mdx#stage-1-everything-is-held).
+6. Give the server its route to the systems that BReg and Casework call. Hold only
+   Messaging:
+
+   <!-- online-backup: hold-messaging -->
+   ```bash
+   (
+     set -euo pipefail
+     umask 077
+     { grep -v '^REFERENCE_RESTORE_HOLD=' "$REFERENCE_ENV"; echo 'REFERENCE_RESTORE_HOLD=messaging'; } >"$REFERENCE_ENV.new"
+     "${compose[@]}" --env-file "$REFERENCE_ENV.new" config --format json |
+       jq -e '.services.compact.command | arrays | index(["--restore-hold", "messaging"])' >/dev/null ||
+       { printf 'Nothing changed or started: this shell would not hold messaging. %s %s\n' \
+         'Run the first block of "Use a new shell" and try again.' \
+         'If that does not help, the recipe of this backup has no hold, or it runs separate containers.' >&2; exit 1; }
+     mv "$REFERENCE_ENV.new" "$REFERENCE_ENV"
+     "${compose[@]}" up --detach --wait --wait-timeout 120 --pull never --no-build --scale gateway=0
+     "${compose[@]}" logs compact
+   )
+   ```
+
+   Now `HELD AFTER A RESTORE` names `messaging` alone.
+
+   Before you repeat a case of Coordinator, find out whether its notice had left
+   before the loss. Neither Coordinator nor Messaging shows the applicant. Your own
+   record of the intake gives the `applicationId` of the `runId`, the application in
+   BReg gives the `email`, and the log of the old mail service shows what went there.
+
+   - It had not left: repeat the case with `retry-same`.
+   - It had left: end the case. This sends no notice, and withdraws a review that is
+     still open:
+     `operate cancel --run ID --reason-code settled-out-of-band --operator-reference TICKET`.
+   - You cannot find out, for example without the record: end the case too. Nobody can
+     take back a second notice. Then finish the applications in BReg by hand,
+     because one of them may have had no notice.
+
+   If you did step 5 of
+   [Coordinator's page](../../../../docs/site/src/content/docs/operate/coordinator.mdx#back-up-and-restore)
+   in stage 1, do its steps 6 to 8 now. What Coordinator asks for then waits in
+   Messaging.
+
+   Look at the queue, and once more right before step 7:
+
+   <!-- online-backup: queued -->
+   ```bash
+   "${compose[@]}" run -T --rm messaging-admin messages list --runtime-config /run/messaging/runtime.yaml --status queued --limit 500
+   ```
+
+   [Stage 2](../../../../docs/site/src/content/docs/operate/advanced/back-up-and-restore.mdx#stage-2-only-messages-are-held)
+   says why. Cancel each notice that must not leave. Set `message` to the
+   identifier at the start of its line:
+
+   <!-- online-backup: cancel -->
+   ```bash
+   "${compose[@]}" run -T --rm messaging-admin messages cancel --runtime-config /run/messaging/runtime.yaml --apply "$message"
+   ```
+
+7. Give the server its route to the mail service, and end the hold. Messaging
+   sends what is queued:
+
+   <!-- online-backup: release -->
+   ```bash
+   (
+     set -euo pipefail
+     umask 077
+     grep -v '^REFERENCE_RESTORE_HOLD=' "$REFERENCE_ENV" >"$REFERENCE_ENV.new"
+     mv "$REFERENCE_ENV.new" "$REFERENCE_ENV"
+     "${compose[@]}" config --format json | jq -e '.services.compact.command | arrays | index("--restore-hold") == null' >/dev/null ||
+       { printf 'Nothing started: this shell still holds. Run the first block of "Use a new shell" and repeat this block.\n' >&2; exit 1; }
+     "${compose[@]}" up --detach --wait --wait-timeout 120 --pull never --no-build
+   )
+   ```
+
+   As long as the hold of Coordinator stands, each start warns about it in the
+   log.
+8. Check that no start option holds a product any more, in the file and in the
+   running process:
+
+   <!-- online-backup: hold-ended -->
+   ```bash
+   (
+     set -euo pipefail
+     container=$("${compose[@]}" ps --quiet compact)
+     if grep '^REFERENCE_RESTORE_HOLD=' "$REFERENCE_ENV" ||
+       ! docker container inspect --format '{{json .Config.Cmd}}' "$container" | jq -e 'index("--restore-hold") == null' >/dev/null; then
+       printf 'A product is still held, or the shared process does not run. Repeat step 7.\n' >&2
+       exit 1
+     fi
+     printf 'The hold has ended.\n'
+   )
+   ```
+
+   Then undo step 1, so that people reach the server again.
+9. Take a [backup](#back-up-without-a-stop), and set up both daily jobs on this
+   server: the backup and the [check of the certificates](#renew-the-certificates).
+
+The test of this recipe runs these commands on a restored copy:
+
+- While everything is held, a waiting notice, a waiting review result and the open
+  cases of Coordinator stay where they are. The administrator can take a reviewer
+  out of the queue.
+- With only Messaging held, Coordinator takes the result and does nothing with it.
+  It refuses a new case. After a person released it and repeated the open cases,
+  the decided one goes on, and its notice waits in Messaging. A case that the
+  person ended asks for no notice. A renewal of the certificates keeps the hold.
+- After step 7 each waiting notice leaves once. A notice that had left before the
+  restore, or that a person cancelled, does not leave.
+
+It does not cover hooks of BReg, because this recipe has none, a gap in the
+history of Coordinator, a restore on another server, or the other work that you
+repeat by hand.
+
 ### What the backup holds
 
 | State | Where it comes from | In the backup | Without it |
@@ -1146,9 +1587,30 @@ first, and try the upgrade on a restored copy of your instance.
 [The rehearsal](#rehearse-the-upgrade) runs these steps on a small instance of
 this example. It does not know your data or your changes.
 
-1. Verify the new release's executables and get the new image as above. Keep
-   the shell of the running instance, with its values and its `run` array, and
-   set these, all as absolute paths:
+**Before an upgrade from v0.62.0, every open case has to end.** The Coordinator
+of this release starts with an empty database, so an open case would never
+continue. A review can wait 14 days, so begin early: step 1 shows how many cases
+are open, and new ones should not start. In a later release Coordinator may keep
+its database. Then the check in step 1 prints a plan, and open cases continue.
+
+1. If the instance was installed with v0.62.0 or earlier, `REFERENCE_ENV` lacks
+   four lines. Set `REFERENCE_ENV`, and set `PROJECT`, `REPO`, `WORK` and
+   `REFERENCE_CA` to the values of the running instance. `docker compose ls` shows
+   its project and, with the paths of the Compose files, its checkout. Then add
+   the lines. You can repeat this block, and it changes no line that is there:
+
+   <!-- upgrade: env-lines -->
+   ```bash
+   for name in PROJECT REPO WORK REFERENCE_CA; do
+     grep -q "^$name=." "$REFERENCE_ENV" || printf '%s=%s\n' "$name" "${!name:?Set it first}" >>"$REFERENCE_ENV"
+   done
+   ```
+
+   Run the blocks of [Use a new shell](#use-a-new-shell) and the block of `tool`.
+   They still use the running release.
+
+   Verify the new release's executables and get the new image as above. Set these,
+   all as absolute paths:
 
    | Variable | Value |
    | --- | --- |
@@ -1158,19 +1620,50 @@ this example. It does not know your data or your changes.
    | `NEW_COMPACT_IMAGE` | The ID of the new image |
    | `NEW_WORK` | A folder that does not exist yet. It takes the place of `WORK` |
 
+   Install the YAML module in the new checkout too:
+
+   ```bash
+   npm --prefix "$NEW_REPO/clients/typescript" ci --ignore-scripts --no-audit --no-fund
+   ```
+
+   With the block of `operate` from [Operate the instance](#operate-the-instance),
+   which needs `NEW_REPO` here, look at the cases:
+
+   <!-- upgrade: open-cases -->
+   ```bash
+   operate counts --format json |
+     jq '{openCases: ([.groups[].count] | add // 0), officeWork: ([.officeWork[].count] | add // 0), unconfirmedMessages: .runsWithUnconfirmedReminder}'
+   operate list --current --limit 100 --format json | jq -r '.runs[] | "\(.runId) \(.state) \(.step)"'
+   ```
+
    The schema test needs an empty test database, and it still holds the last
-   run. Drop it. This is not the live database, which is `applications`:
+   run. With it, `bregctl test` answers `schema-test database is not clean`.
+   Drop it. The next block creates it again. This is not the live database,
+   which is `applications`:
 
    <!-- upgrade: schema-test -->
    ```bash
    "${compose[@]}" exec -T --user postgres postgres psql --username postgres \
-     --command 'DROP DATABASE applications_schema_test'
+     --command 'DROP DATABASE IF EXISTS applications_schema_test'
    ```
 
    Build the four packages. These are the commands of steps 3, 5 and 6 with the
    new executables. They write to `NEW_WORK` and not to the running instance.
    The BReg package is built against the active one, as
-   [Upgrade the release](../README.md#upgrade-the-release) describes:
+   [Upgrade the release](../README.md#upgrade-the-release) describes.
+
+   The block builds from the projects of the running instance, which
+   `compact/workspace` in `REFERENCE_CONFIG` holds with your own changes. So
+   the upgrade changes the programs and not your service. Change the service at
+   another time. If the release notes ask for a change to a project, or you want
+   a change that the new example has, make it as a separate, reviewed step.
+
+   The test tokens of the installation ended 30 minutes after it, so the block
+   writes new ones. With old ones, `bregctl test` answers
+   `the fixture credential failed token verification`. The block replaces the
+   tokens and their key set in `breg/rehearsal`. Only the schema test reads them,
+   no running product. Before you repeat this block, drop the test database again
+   and move `NEW_WORK` aside:
 
    <!-- upgrade: build -->
    ```bash
@@ -1179,11 +1672,15 @@ this example. It does not know your data or your changes.
      mkdir -m 0700 "$NEW_WORK"
      mkdir "$NEW_WORK/projects" "$NEW_WORK/rehearsal"
      REPO=$NEW_REPO WORK=$NEW_WORK
-     SERVICE="$REPO/products/coordinator/examples/reviewed-notice-service"
+     running="$REFERENCE_CONFIG/compact/workspace"
+     cp -R "$running/reviewed-notice-service"/{service.yaml,breg,casework,messaging} \
+       "$running/reviewed-notice" "$WORK/projects/"
+     node "$REPO/deploy/examples/business-registration/schema-test-credentials.mjs" \
+       "$REFERENCE_CONFIG/breg/rehearsal" "$YAML_MODULE" "$WORK/projects/breg"
      rehearse=("${run[@]}" --volume "$NEW_ARTIFACTS/bregctl:/opt/native/bregctl:ro"
        --volume "$REFERENCE_CONFIG/breg/rehearsal:/run/breg:ro"
        --volume "$REFERENCE_CONFIG/breg/admin/package:/run/active:ro"
-       --volume "$WORK/rehearsal:/run/rehearsal" --volume "$SERVICE/breg:/run/project:ro" breg-admin)
+       --volume "$WORK/rehearsal:/run/rehearsal" --volume "$WORK/projects/breg:/run/project:ro" breg-admin)
      "${rehearse[@]}" provision /run/project --posture production --runtime-config /run/breg/runtime.yaml \
        --admin-url-file /run/breg/secrets/admin-database-url
      "${rehearse[@]}" test /run/project --posture production --runtime-config /run/breg/runtime.yaml \
@@ -1193,22 +1690,7 @@ this example. It does not know your data or your changes.
 
      # Only `tool` uses the new executables from here on. `run` stays with the old ones.
      REFERENCE_ARTIFACTS=$NEW_ARTIFACTS
-     cp -R "$SERVICE/casework" "$WORK/projects/casework"
-     cp -R "$REPO/products/coordinator/examples/reviewed-notice" "$WORK/projects/reviewed-notice"
-     node --input-type=module - "$YAML_MODULE" "$REFERENCE_CONFIG/thunderid/identity-receipt.json" \
-       "$WORK/projects/casework/casework.yaml" <<'JS'
-   import { readFileSync, writeFileSync } from 'node:fs'
-   import { pathToFileURL } from 'node:url'
-   const [yaml, receiptPath, casework] = process.argv.slice(2)
-   const { parse, stringify } = await import(pathToFileURL(yaml))
-   const receipt = JSON.parse(readFileSync(receiptPath, 'utf8'))
-   const subject = receipt.clients['coordinator-review-producer']?.sub
-   if (!subject) throw new Error('The identity receipt has no client coordinator-review-producer.')
-   const policy = parse(readFileSync(casework, 'utf8'))
-   Object.assign(policy.trustedProducers.coordinator, { issuer: receipt.issuer, subject })
-   writeFileSync(casework, stringify(policy))
-   JS
-     tool /opt/native/messagingctl package "$SERVICE/messaging" --output "$WORK/messaging-package"
+     tool /opt/native/messagingctl package "$WORK/projects/messaging" --output "$WORK/messaging-package"
      tool /opt/native/caseworkctl package "$WORK/projects/casework" --posture production --output "$WORK/casework-package"
      tool /opt/native/caseworkctl check "$WORK/projects/casework" --format json >"$WORK/casework-check.json"
      node "$REPO/deploy/examples/business-registration/reviewed-notice/bind-review-policy.mjs" \
@@ -1228,11 +1710,43 @@ this example. It does not know your data or your changes.
 
    If it prints a plan, set `NEW_COORDINATOR_NAMESPACE` to an empty value. Open
    cases continue after the upgrade. If it refuses with
-   `Another version created this namespace`, open cases do not continue. Finish
-   them now, while the old Coordinator still runs, as steps 1 and 2 of
-   [Replace the Coordinator database](https://docs.registrystack.org/operate/advanced/upgrade-and-retire/#replace-the-coordinator-database)
-   say. Set `NEW_COORDINATOR_NAMESPACE` to a name that the database does not use
-   yet, for example `coordinator_review_2`.
+   `Another version created this namespace`, open cases do not continue. Set
+   `NEW_COORDINATOR_NAMESPACE` to a name that the database does not use yet, for
+   example `coordinator_review_2`, and do this while the old Coordinator runs. The
+   guide has [the reasons and the special cases](https://docs.registrystack.org/operate/advanced/upgrade-and-retire/#upgrade-coordinator-to-v0630):
+
+   1. Stop your intake backend, or whatever else starts cases.
+   2. Let the reviewers decide each open case. A case in `attention` needs
+      [a recovery](https://docs.registrystack.org/operate/coordinator/#recover-a-run).
+      Run the block with the numbers again until `openCases` is 0.
+   3. Close the work that ended cases leave. `operate list --office review` shows
+      it. When the office has done it, record its ticket:
+      `operate resolve-follow-up --run ID --operator-reference TICKET`. For an
+      unconfirmed message, `operate list --unknown-reminders` names the case, and
+      [the guide](https://docs.registrystack.org/operate/coordinator/#messages-about-a-correction)
+      says how to settle it. In `operate doctor`, each number under
+      `dependentRuns` must be 0. Write down every case that you cannot close.
+   4. Erase what the ended cases hold. After the switch nothing erases data in the
+      old database. First look, which changes nothing:
+
+      <!-- upgrade: retain-check -->
+      ```bash
+      before=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+      operate retain --before "$before" --limit 100
+      ```
+
+      Then erase, 100 cases at a time, and look again. It must find none:
+
+      <!-- upgrade: retain -->
+      ```bash
+      while erased=$(operate retain --before "$before" --limit 100 --apply --format json | jq -er .erased) && ((erased > 0)); do
+        printf 'Erased: %s\n' "$erased"
+      done
+      operate retain --before "$before" --limit 100
+      ```
+
+      It leaves out the cases that you could not close. Set a date on which you
+      delete the old namespace.
 2. Create the PostgreSQL roles that the new BReg package needs, while the old
    release still serves. BReg runs each access profile under its own roles, and
    `plan`, `apply` and BReg itself refuse a database that lacks them. This is
@@ -1257,10 +1771,19 @@ this example. It does not know your data or your changes.
    "${compose[@]}" stop gateway compact
    ```
 
-   Run [the backup](#back-up-without-a-stop) with `CHECKPOINT=fast`. Use the
-   shell values and the source checkout of the running release until
-   `Backup complete:` appears, because the backup records both. Then dump the
-   database of each product. The backup brings the whole instance back at
+   Now make a backup, still with the shell values and the checkout of the running
+   release, because the backup records both.
+
+   - **If `pg_hba.conf` of the running recipe has no `local replication` line**,
+     as in v0.62.0 and earlier, take the
+     [backup of a stopped instance](#back-up-and-restore-the-instance). Do not
+     start the instance again. Start only `postgres` for the dumps:
+     `"${compose[@]}" up --detach --wait postgres`. That backup does not hold
+     `WORK`, so keep that folder.
+   - Otherwise run [the backup](#back-up-without-a-stop) with `CHECKPOINT=fast`,
+     until `Backup complete:` appears.
+
+   Then dump the database of each product. The backup brings the whole instance back at
    one moment. A dump can bring back one product alone.
 
    <!-- online-backup: dump -->
@@ -1281,31 +1804,31 @@ this example. It does not know your data or your changes.
    Expect four lines `Dump complete:`. The dumps show all personal data. Encrypt
    and send them like the backup, and delete them on the same end date. The
    products were stopped before this backup, so it misses no work.
-
-   If `pg_hba.conf` of the running recipe has no `local replication` line, the
-   backup block cannot connect. Then take the
-   [backup of a stopped instance](#back-up-and-restore-the-instance), do not
-   start the instance again, and start only `postgres` for the dumps:
-   `"${compose[@]}" up --detach --wait postgres`. That backup does not hold
-   `WORK`, so keep that folder.
-4. Switch the shell and the environment file to the new release. The shell needs
-   it too, because its exported values win over the file:
+4. Switch the environment file to the new release. The block keeps the old one as
+   `REFERENCE_ENV.before-upgrade`, for the way back:
 
    <!-- upgrade: switch -->
    ```bash
-   REPO=$NEW_REPO WORK=$NEW_WORK REFERENCE_ARTIFACTS=$NEW_ARTIFACTS
-   REFERENCE_SESSION_DIGEST=$NEW_SESSION_DIGEST REFERENCE_COMPACT_IMAGE=$NEW_COMPACT_IMAGE
-   RECIPE="$REPO/deploy/examples/business-registration"
-   SERVICE="$REPO/products/coordinator/examples/reviewed-notice-service"
-   WORKFLOW="$REPO/products/coordinator/examples/reviewed-notice"
-   sed -i -e "s|^REFERENCE_ARTIFACTS=.*|REFERENCE_ARTIFACTS=$REFERENCE_ARTIFACTS|" \
-     -e "s|^REFERENCE_SESSION_DIGEST=.*|REFERENCE_SESSION_DIGEST=$REFERENCE_SESSION_DIGEST|" \
-     -e "s|^REFERENCE_COMPACT_IMAGE=.*|REFERENCE_COMPACT_IMAGE=$REFERENCE_COMPACT_IMAGE|" "$REFERENCE_ENV"
+   (
+     set -euo pipefail
+     umask 077
+     same_instance
+     if [[ "$WORK" == "$NEW_WORK" ]]; then
+       printf 'Nothing changed: %s already names the new release.\n' "$REFERENCE_ENV" >&2
+       exit 1
+     fi
+     cp -p "$REFERENCE_ENV" "$REFERENCE_ENV.before-upgrade"
+     sed -e "s|^REPO=.*|REPO=$NEW_REPO|" -e "s|^WORK=.*|WORK=$NEW_WORK|" \
+       -e "s|^REFERENCE_ARTIFACTS=.*|REFERENCE_ARTIFACTS=$NEW_ARTIFACTS|" \
+       -e "s|^REFERENCE_SESSION_DIGEST=.*|REFERENCE_SESSION_DIGEST=$NEW_SESSION_DIGEST|" \
+       -e "s|^REFERENCE_COMPACT_IMAGE=.*|REFERENCE_COMPACT_IMAGE=$NEW_COMPACT_IMAGE|" \
+       "$REFERENCE_ENV.before-upgrade" >"$REFERENCE_ENV.new"
+     mv "$REFERENCE_ENV.new" "$REFERENCE_ENV"
+   )
    ```
 
-   Build the `compose`, `native` and `run` arrays again as in
-   [First run](#first-run), so that they use the new recipe. Leave out a file
-   `$WORK/images.json` from an earlier restore. It names the old images.
+   Run the blocks of [Use a new shell](#use-a-new-shell) again. The shell and the
+   arrays now use the new release.
 
    Then put the new packages in place. For Casework, Coordinator and Messaging,
    this moves the old package aside. For BReg, `breg/admin/package` stays as it
@@ -1398,10 +1921,10 @@ this example. It does not know your data or your changes.
      bash "$RECIPE/stage-runtime.sh" "$REFERENCE_CONFIG" coordinator review-completion-key application-reader-jwk \
        review-producer-jwk notices-jwk state-key-1 admission-key
      bash "$RECIPE/stage-runtime.sh" "$REFERENCE_CONFIG" --workspace \
-       reviewed-notice-service/service.yaml="$SERVICE/service.yaml" \
-       reviewed-notice-service/breg="$SERVICE/breg" \
+       reviewed-notice-service/service.yaml="$WORK/projects/service.yaml" \
+       reviewed-notice-service/breg="$WORK/projects/breg" \
        reviewed-notice-service/casework="$WORK/projects/casework" \
-       reviewed-notice-service/messaging="$SERVICE/messaging" \
+       reviewed-notice-service/messaging="$WORK/projects/messaging" \
        reviewed-notice="$WORK/projects/reviewed-notice"
    )
    ```
@@ -1418,6 +1941,12 @@ this example. It does not know your data or your changes.
    `DROP ROLE` statements from step 2, if there were any, and run them yourself.
    If Coordinator has a new namespace, tell its callers not to repeat a start
    from before the upgrade. It would open a second case.
+9. Copy the blocks of the new page into the script of your scheduler and run the
+   script once. It takes the values of the new release from `REFERENCE_ENV`. A
+   script that sets `REPO`, `WORK` or `REFERENCE_ARTIFACTS` itself still names the
+   old release, and the backup now refuses that. This new backup is the first one
+   that you can [serve again after a lost server](#serve-again-after-a-lost-server)
+   with everything held.
 
 If the upgrade fails, [go back](#go-back-after-a-failed-upgrade). Once
 `breg-admin apply` has run, never start an older BReg against that database,
@@ -1450,19 +1979,35 @@ does not mark them. Compare their audit files with the systems that they call.
      mv -T "$REFERENCE_ENV" "$REFERENCE_ENV.retired-$stopped"
    ```
 
-2. Set every shell value and the source checkout back to the old release, also
-   `WORK`. Set `backup` to the backup of the upgrade and `PROJECT` to a new name,
-   for example `reviewed-notice-2`. Build the `compose` and `run` arrays again and
-   add `--file "$WORK/images.json"` as the last file. Leave that file out for the
-   backup of a stopped instance, which has none.
+2. Open a new shell. Set `REFERENCE_ENV`, set `backup` to the backup of the
+   upgrade, and set `NEW_PROJECT` to a name that has no volumes yet, for example
+   `reviewed-notice-2`. This takes the values of the old release from the file
+   that step 4 of the upgrade kept:
+
+   <!-- upgrade: previous -->
+   ```bash
+   (
+     set -euo pipefail
+     umask 077
+     sed "s|^PROJECT=.*|PROJECT=${NEW_PROJECT:?}|" "$REFERENCE_ENV.before-upgrade" >"$REFERENCE_ENV.new"
+     mv "$REFERENCE_ENV.new" "$REFERENCE_ENV"
+   )
+   ```
+
+   Then run the blocks of [Use a new shell](#use-a-new-shell). For a backup that
+   was made without a stop, add the list of its images, which step 3 brings back:
+   `compose+=(--file "$WORK/images.json")`.
 3. Run the blocks of the [restore drill](#restore-drill) on this server: check
-   the backup (step 2), put it back (step 3) and adopt it (step 4). The flag is
-   right because you stopped the original in step 1.
+   the backup (step 2) and put it back (step 3). The backup brings its own
+   `REFERENCE_ENV` with the old project name, so run the block of step 2 here and
+   the blocks of [Use a new shell](#use-a-new-shell) again. Then adopt the copy
+   (step 4). The flag is right because you stopped the original in step 1.
 
    For the backup of a stopped instance, run
    `install -d -m 0700 "$REFERENCE_CONFIG"` and then the restore block of
    [Back up and restore the instance](#back-up-and-restore-the-instance)
-   instead. It also starts the instance. Skip step 5. If you ran step 8 of the
+   instead, and then the same blocks again. It also starts the instance. Skip
+   step 5. If you ran step 8 of the
    upgrade, leave out the last line of that block, which starts everything. Run
    `"${compose[@]}" up --detach --wait postgres`, adopt the copy (step 4 of the
    drill), mark and settle the notices, and then go on with step 4 here. If you
@@ -1477,23 +2022,34 @@ does not mark them. Compare their audit files with the systems that they call.
 5. Start everything except the gateway (step 6), look at the log, then open the
    gateway (step 7).
 6. **Do not delete anything.** Skip the end of step 7. This is your live instance
-   now. Use the new `PROJECT` and this `compose` array from now on, also in the
-   script of your scheduler, and take a backup.
+   now. `REFERENCE_ENV` names its new project. Take a backup. If the page of the
+   old release has other blocks, put those back into the script of your scheduler.
 
 ### Return to separate containers
 
 The native containers use the same databases, runtime files, secrets and audit
-files, so this needs no migration. Never run both layouts at once. Stop the
-gateway first, so that no request arrives during the change:
+files, so this needs no migration. Never run both layouts at once. The block
+stops the gateway first, so that no request arrives during the change. It refuses
+while a [hold after a restore](#serve-again-after-a-lost-server) stands, because
+separate containers would send:
 
+<!-- upgrade: separate -->
 ```bash
-"${compose[@]}" stop gateway
-"${compose[@]}" stop compact
-"${native[@]}" up --detach --remove-orphans --wait --wait-timeout 120
+(
+  set -euo pipefail
+  if grep '^REFERENCE_RESTORE_HOLD=' "$REFERENCE_ENV"; then
+    printf 'Nothing changed: separate containers cannot hold anything back. Finish "Serve again after a lost server" first.\n' >&2
+    exit 1
+  fi
+  "${compose[@]}" stop gateway
+  "${compose[@]}" stop compact
+  "${native[@]}" up --detach --remove-orphans --wait --wait-timeout 120
+)
 ```
 
 `--remove-orphans` removes the stopped `compact` container. Use the `native`
-array from then on, also for backups. To go the other way, stop the four
+array from then on, also for backups. Delete the line `REFERENCE_COMPACT_IMAGE`
+from `REFERENCE_ENV`, so that a new shell uses it too. To go the other way, stop the four
 product containers and run `up` with the `compose` array and
 `--remove-orphans`.
 
@@ -1508,8 +2064,7 @@ backup and restore it runs the commands of
 [restore drill](#restore-drill), under writes and with a journal that rotates
 during the copy. It needs a Linux host for that. Two notices wait in the queue
 at the backup, and one of them leaves the old instance afterwards. The restored
-instance sends only the other one. Hooks are not part of this check, and
-Coordinator is not held. Add
+instance sends only the other one. Hooks are not part of this check. Add
 `REFERENCE_COMPACT_ROLLBACK=1` to switch to the four native containers while an
 application awaits review, and back after the notice is delivered. The runner
 then restarts the container while Messaging may not log in to its database. It
@@ -1573,8 +2128,9 @@ listener in `upstreams` serves the same path on the private namespace at
 
 ## Not covered
 
-- Recovery of a lost server. The [restore drill](#restore-drill) proves the
-  backup on an isolated copy only.
+- Recovery of Coordinator with an incomplete history. It takes no new case then.
+  [Serve again after a lost server](#serve-again-after-a-lost-server) says what
+  its test leaves out.
 - Upgrade of the separate containers of this composition.
   [The rehearsal](#rehearse-the-upgrade) covers the shared process alone, and
   each product's operate page covers its own upgrade.

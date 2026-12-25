@@ -126,6 +126,7 @@ finish() {
   for copy in "$evidence"/{backups,outside,work,new-work,ca}; do
     if [[ -e "$copy" ]]; then command sudo -n rm -r -- "$copy" || status=1; fi
   done
+  export REFERENCE_CONFIG REFERENCE_SESSION_DIGEST REFERENCE_UID REFERENCE_GID
   export REFERENCE_ARTIFACTS=$old_programs REFERENCE_COMPACT_IMAGE=$old_image REFERENCE_APP_PORT=$app_port \
     REFERENCE_ISSUER_PORT=$issuer_port REGISTRY_FUNCTIONS_BUNDLE=/nonexistent/unused REGISTRY_FUNCTIONS_BUNDLE_SHA256=unused
   # `cleanup` removes the first project, and writes the report only after a success.
@@ -145,7 +146,7 @@ cp -R "$scratch/projects" "$evidence/work/projects"
 cp -p "$scratch"/reference-ca.{key,pem} "$evidence/ca/"
 REFERENCE_ENV="$evidence/outside/reference.env"
 # shellcheck disable=SC2034 # The page's blocks read these.
-REFERENCE_CA="$evidence/ca" BACKUPS="$evidence/backups" CHECKPOINT=fast
+BACKUPS="$evidence/backups" CHECKPOINT=fast
 # shellcheck disable=SC2034
 NEW_ARTIFACTS=$new_programs NEW_SESSION_DIGEST=$REFERENCE_SESSION_DIGEST NEW_COMPACT_IMAGE=$new_image NEW_WORK="$evidence/new-work"
 export -n REFERENCE_COMPACT_IMAGE REFERENCE_APP_PORT REFERENCE_ISSUER_PORT REGISTRY_FUNCTIONS_BUNDLE \
@@ -153,42 +154,40 @@ export -n REFERENCE_COMPACT_IMAGE REFERENCE_APP_PORT REFERENCE_ISSUER_PORT REGIS
 # Without its relay, Messaging keeps each notice in its queue.
 printf 'services:\n  mail-relay:\n    scale: 0\n' >"$evidence/no-relay.yaml"
 
-# use_compose PROJECT RECIPE [FILE...]: the arrays of the page for that recipe.
-use_compose() {
-  local from=$2 file
-  PROJECT=$1
-  shift 2
-  compose=(docker compose --progress quiet --project-name "$PROJECT" --env-file "$REFERENCE_ENV"
-    --file "$from/compose.yaml" --file "$from/compose.local.yaml" --file "$from/casework/compose.yaml"
-    --file "$from/reviewed-notice/compose.yaml" --file "$from/reviewed-notice/compose.compact.yaml")
+export COMPOSE_PROGRESS=quiet
+yaml_module=$YAML_MODULE
+# new_shell [FILE...]: every value and array as the page sets them in a new
+# shell, with FILE as a last Compose file. The checkouts here have no Node
+# packages, so the YAML module stays the one of this run.
+new_shell() {
+  local file
+  run_page shell
+  YAML_MODULE=$yaml_module
   for file in "$@"; do compose+=(--file "$file"); done
   run=("${compose[@]}" run -T --rm)
 }
-# use_old_release PROJECT [FILE...]: set every shell value back to the old release.
-use_old_release() {
-  local name=$1
-  shift
-  # shellcheck disable=SC2034 # The page's blocks read these.
-  REPO=$OLD_REPO WORK="$evidence/work" REFERENCE_COMPACT_IMAGE=$old_image
-  REFERENCE_ARTIFACTS="$evidence/outside/old-programs"
-  RECIPE=$old_recipe
-  # shellcheck disable=SC2034
-  SERVICE="$REPO/products/coordinator/examples/reviewed-notice-service" WORKFLOW="$REPO/products/coordinator/examples/reviewed-notice"
-  use_compose "$name" "$RECIPE" "$@"
-}
-use_old_release "$first_project"
+# The environment file as the page of the old release writes it.
 cat >"$REFERENCE_ENV" <<ENV
 REFERENCE_CONFIG=$REFERENCE_CONFIG
-REFERENCE_ARTIFACTS=$REFERENCE_ARTIFACTS
+REFERENCE_ARTIFACTS=$evidence/outside/old-programs
 REFERENCE_SESSION_DIGEST=$REFERENCE_SESSION_DIGEST
 REFERENCE_UID=$REFERENCE_UID
 REFERENCE_GID=$REFERENCE_GID
-REFERENCE_COMPACT_IMAGE=$REFERENCE_COMPACT_IMAGE
+REFERENCE_COMPACT_IMAGE=$old_image
 REFERENCE_APP_PORT=$app_port
 REFERENCE_ISSUER_PORT=$issuer_port
 REGISTRY_FUNCTIONS_BUNDLE=/nonexistent/unused
 REGISTRY_FUNCTIONS_BUNDLE_SHA256=unused
 ENV
+must_fail 'has no line for WORK' "$evidence/shell-incomplete.log" run_page shell
+# shellcheck disable=SC2034 # The page's block reads them.
+PROJECT=$first_project REPO=$OLD_REPO WORK="$evidence/work" REFERENCE_CA="$evidence/ca"
+run_page env-lines
+cp "$REFERENCE_ENV" "$evidence/complete.env"
+run_page env-lines
+cmp "$evidence/complete.env" "$REFERENCE_ENV" || refuse 'The page added the lines twice.'
+new_shell
+run_page same-instance
 
 # intake ARGS...: the machine client of this checkout, on the running instance.
 intake() {
@@ -200,15 +199,10 @@ start_case() {
   intake start "$1" >"$evidence/run-$1.json"
   jq -e '.runId and .applicationId and .workflowRevision' "$evidence/run-$1.json" >/dev/null || refuse "Case $1 did not start."
 }
-# open_cases: how many runs are not finished, as the operations client sees them.
+# open_cases: the numbers of the page as one line.
 open_cases() {
-  sed "s/^const client = 'application-intake'\$/const client = 'coordinator-operations'/" "$recipe/reviewed-notice/intake.mjs" \
-    >"$evidence/operations.mjs"
-  grep -q "^const client = 'coordinator-operations'\$" "$evidence/operations.mjs" || refuse 'The intake backend names its client in another way.'
-  "${run[@]}" --no-deps --entrypoint node --volume "$evidence/operations.mjs:/run/reference/intake.mjs:ro" \
-    --volume "$REFERENCE_CONFIG/operations/key.json:/run/intake/key.json:ro" \
-    --volume "$recipe/tests/upgrade-intake.mjs:/run/reference/upgrade-intake.mjs:ro" \
-    intake /run/reference/upgrade-intake.mjs open </dev/null | tail -n 1
+  run_page open-cases >"$evidence/open-cases.out"
+  sed '/^}/q' "$evidence/open-cases.out" | jq -c .
 }
 people() { node "$recipe/tests/upgrade-people.mjs" "$1" "$REFERENCE_CONFIG" "$app_port" "$issuer_port" "${@:2}"; }
 probes() { people probes "$(field m applicationId)" "${compose[@]:1}" >"$evidence/probes-$1.json"; }
@@ -238,10 +232,16 @@ notices_wait() {
   done
 }
 
+back_up_other_project() {
+  # shellcheck disable=SC2030 # Only the subshell of must_fail has the wrong name.
+  PROJECT=$PROJECT-other
+  run_page stopped-backup
+}
 # stop_and_back_up NAME: step 3 of the page. The backup of an old recipe without
 # the replication line is the one of a stopped instance.
 stop_and_back_up() {
   notices_wait
+  must_fail 'Stopped: the compose array is not for the project' "$evidence/other-project-$1.log" back_up_other_project
   stopped_at=$(date +%s)
   run_page stop
   record "$1"
@@ -259,9 +259,10 @@ stop_and_back_up() {
 }
 # apply_new_release: steps 4 to 6 of the page.
 apply_new_release() {
-  local project_now=$PROJECT
   run_page switch
-  use_compose "$project_now" "$RECIPE"
+  must_fail 'in this shell is not the one in' "$evidence/old-shell-$1.log" run_page stopped-backup
+  new_shell
+  # shellcheck disable=SC2153 # The page sets RECIPE.
   [[ "$RECIPE" == "$new_recipe" ]] || refuse 'The page did not switch to the new recipe.'
   run_page packages
   if [[ "$1" == first ]]; then
@@ -302,7 +303,11 @@ activation_before=$(ledger)
 
 step 'steps 1 and 2 of the page, while the old release serves'
 run_page tool
+[[ "$(open_cases)" == '{"openCases":1,"officeWork":0,"unconfirmedMessages":0}' ]] || refuse 'The page does not count the one open case.'
+grep -q "^$(field r runId) running await-review$" "$evidence/open-cases.out" || refuse 'The page does not name the open case.'
 run_page schema-test
+# An instance is older than the test tokens of its installation.
+node "$recipe/tests/expire-schema-test.mjs" "$REFERENCE_CONFIG/breg/rehearsal"
 run_page build >"$evidence/build.log"
 run_page roles >"$evidence/roles.log"
 # The plan runs with the options of an operator's shell, and its exit code decides.
@@ -318,7 +323,14 @@ if [[ "$coordinator_layout" == new-layout ]]; then
   await 90 'Case R did not finish.' at_step r notice-accepted
   await 30 'The notice of case R does not wait in the queue.' notice_waits r
   waiting_notices=(m r)
-  [[ "$(open_cases)" == 0 ]] || refuse 'The old Coordinator still has open cases.'
+  [[ "$(open_cases)" == '{"openCases":0,"officeWork":0,"unconfirmedMessages":0}' ]] || refuse 'The old Coordinator still has open cases.'
+  # The page takes the time in whole seconds.
+  sleep 2
+  run_page retain-check >"$evidence/retain-check.out" 2>&1
+  run_page retain >"$evidence/retain.out"
+  grep -qx 'Erased: 2' "$evidence/retain.out" || refuse 'The page did not erase the two ended cases.'
+  # shellcheck disable=SC2154 # The page sets `before`.
+  [[ "$(operate retain --before "$before" --limit 100 --format json | jq .eligible)" == 0 ]] || refuse 'The page left ended cases.'
 fi
 await 10 'The old release stopped serving during the preparation.' ready
 [[ "$activation_before" == "$(ledger)" ]] || refuse 'The preparation changed the active BReg package.'
@@ -331,18 +343,26 @@ keeps first applied-first
 
 step "go back to $upgrade_tag"
 run_page retire
-use_old_release "$second_project" "$evidence/no-relay.yaml"
+# shellcheck disable=SC2034 # The page's block reads it.
+NEW_PROJECT=$second_project
+run_page previous
+new_shell "$evidence/no-relay.yaml"
+[[ "$PROJECT" == "$second_project" && "$REPO" == "$OLD_REPO" ]] || refuse 'The page did not go back to the values of the old release.'
 coordinator_namespace=$old_namespace
 if [[ "$backup_kind" == online ]]; then
-  use_compose "$second_project" "$RECIPE" "$evidence/no-relay.yaml" "$WORK/images.json"
+  compose+=(--file "$WORK/images.json")
   run_page check
   run_page put-back
+  run_page previous
+  new_shell "$evidence/no-relay.yaml"
   run_page adopt
   run_page start
   run_page open
 else
   install -d -m 0700 "$REFERENCE_CONFIG"
   run_page stopped-restore
+  run_page previous
+  new_shell "$evidence/no-relay.yaml"
 fi
 await 90 'The old products do not serve after the way back.' ready
 serves_image "$old_image_id" || refuse 'The way back started another image.'
@@ -398,6 +418,35 @@ await 90 'The notice of the new case did not leave.' has_mails n 1
 record after
 keeps second after --written --ended-waits "$ended_waits"
 
+step 'let every certificate end, renew them and file one more case'
+[[ "$(run_page certificate-dates | grep -c '^Renew now: ')" == 5 ]] || refuse 'The page does not warn about certificates that end in two days.'
+owners() { sudo find "$REFERENCE_CONFIG" -type f ! -path '*/audit/*' -printf '%P %U:%G %m\n' | sort; }
+owners >"$evidence/owners-before"
+bash "$recipe/tests/end-certificates.sh" "$REFERENCE_CONFIG" "$REFERENCE_CA" "$PROJECT"
+"${compose[@]}" restart postgres edge
+certificate_ended() {
+  local answer
+  answer=$(curl --silent --show-error --cacert "$REFERENCE_CA/reference-ca.pem" --output /dev/null \
+    "https://$("${compose[@]}" port edge 8080)/" 2>&1)
+  [[ "$answer" == *'certificate has expired'* ]]
+}
+await 60 'The gateway does not show an ended certificate.' certificate_ended
+run_page renew-certificates >"$evidence/renew.out" 2>"$evidence/renew.log"
+grep -q '^Certificates renewed until ' "$evidence/renew.out" || refuse 'The page did not finish the renewal.'
+owners | diff "$evidence/owners-before" - >&2 || refuse 'The renewal changed an owner, a mode or the list of the files.'
+run_page certificate-dates >"$evidence/certificate-dates.out"
+[[ "$(grep -c '^Renew now: ' "$evidence/certificate-dates.out")" == 0 ]] || refuse 'A certificate still ends soon.'
+# The renewal does not touch the issuer's signing certificates. The last case shows that everybody still signs in.
+[[ "$(run_page issuer-dates | grep -c '^Ends within 90 days')" == 2 ]] || refuse 'The page does not warn about the ended certificates of the issuer.'
+await 90 'The products do not serve with the new certificates.' ready
+await 90 'The gateway does not answer with the new certificate.' gateway_answers
+probes renewed
+same_probes renewed 'after the renewal'
+start_case c
+await 90 'The case after the renewal did not reach its review.' at_step c await-review
+approve c
+await 90 'The notice after the renewal did not leave.' has_mails c 1
+
 digests() { (cd "$1" && sha256sum -- *) | jq -Rn '[inputs | capture("^(?<value>[0-9a-f]{64})  (?<key>.+)$")] | from_entries'; }
 # shellcheck disable=SC2154 # The runner of the old release sets proof, breg_digest and coordinator_digest.
 jq -n --arg tag "$upgrade_tag" --arg old_commit "$old_commit" --arg new_commit "$new_commit" --arg programs_commit "$programs_commit" --argjson new_changes "$new_changes" \
@@ -416,16 +465,21 @@ jq -n --arg tag "$upgrade_tag" --arg old_commit "$old_commit" --arg new_commit "
     coordinator: (if $layout == "new-layout" then "drained" else "continued" end),
     backup: $backup, downtimeSeconds: $downtime, probes: $probes[0],
     shows: ["Every step is a command block of the page.",
+      "The BReg package is built although the test tokens of the installation have ended.",
+      "The page counts and names the open case on the old release.",
+      "The values of the instance come from its environment file alone, also after the way back.",
+      "The certificates are renewed after they and their CA ended, and the instance takes one more case.",
+      "People and machine clients sign in although the two signing certificates of the issuer have ended.",
       "The old release serves again from the backup after the new packages were applied.",
       "Notices that waited in the queue leave once, after the upgrade.",
       "No table of the four products lost rows, and no audit journal lost entries.",
       "People and callers without a sign-in get the same answers before and after."],
-    doesNotShow: ["Whether something is sent twice after a restore when mail went out after the backup. The relay stayed stopped until the last start.",
+    doesNotShow: (["Whether something is sent twice after a restore when mail went out after the backup. The relay stayed stopped until the last start.",
       "A way back after the new release has served.",
       "The downtime with real data, or with a person who reads each plan.",
       "The commit of the new programs and image. programsCommit is what the caller gave, or null.",
       "The signature of the old programs and image. release/scripts/rehearse-upgrade.py checks it before this run.",
       "Separate containers, a changed register model, record timers, hooks, calendars and other mail services."]
-      + (if $layout == "new-layout" then ["An open case that continues over the upgrade. This Coordinator needs a new namespace, so every case was finished first."] else [] end)
+      + (if $layout == "new-layout" then ["An open case that continues over the upgrade. This Coordinator needs a new namespace, so every case was finished first."] else [] end))
   }' >"$proof"
 step "passed: $upgrade_tag to $new_commit, $downtime seconds without service, coordinator $coordinator_layout"

@@ -4,7 +4,8 @@
 # page comes from the page: page_block reads it by its marker, and this script
 # only adds what surrounds it. It takes the backup under load, with one run in
 # each state, then restores it under a new project name from the backup folder
-# alone.
+# alone. It serves the copy again in stages, lets a person release Coordinator
+# there, and then starts everything as the drill of the page does.
 #
 #   online-backup-restore.sh PROJECT REFERENCE_CONFIG SCRATCH APP_PORT ISSUER_PORT docker compose ARGS...
 #
@@ -46,11 +47,15 @@ REFERENCE_ENV="$outside/reference.env"
 WORK="$outside/work"
 REFERENCE_CA="$outside/ca"
 # shellcheck disable=SC2034 # The page's blocks read these.
-REPO=$(cd -- "$recipe/../../.." && pwd -P) BACKUPS="$evidence/backups" CHECKPOINT=fast PROJECT=$original
+REPO=$(cd -- "$recipe/../../.." && pwd -P) RECIPE=$recipe BACKUPS="$evidence/backups" CHECKPOINT=fast PROJECT=$original
 install -d -m 0700 "$WORK" "$REFERENCE_CA"
 cp -R "$scratch/projects" "$WORK/projects"
 cp -p "$scratch"/reference-ca.{key,pem} "$REFERENCE_CA/"
 cat >"$REFERENCE_ENV" <<ENV
+PROJECT=$PROJECT
+REPO=$REPO
+WORK=$WORK
+REFERENCE_CA=$REFERENCE_CA
 REFERENCE_CONFIG=$REFERENCE_CONFIG
 REFERENCE_ARTIFACTS=$REFERENCE_ARTIFACTS
 REFERENCE_SESSION_DIGEST=${REFERENCE_SESSION_DIGEST:?}
@@ -74,6 +79,7 @@ compose_for() {
   done
 }
 export REFERENCE_CONFIG REFERENCE_ARTIFACTS REFERENCE_SESSION_DIGEST REFERENCE_UID REFERENCE_GID
+run_page same-instance
 compose_for "$original"
 restored=$original-drill
 
@@ -104,6 +110,8 @@ start_run() {
 }
 # signed_in save|accepted|refused: keep one sign-in, and say what the running instance must answer it.
 signed_in() { node "$recipe/tests/online-backup-signin.mjs" "$1" "$REFERENCE_CONFIG" "$app_port" "$issuer_port" "$evidence/signin.json"; }
+# reviewer remove|return: take the reviewer out of the queue as its administrator, or put the reviewer back.
+reviewer() { node "$recipe/tests/online-backup-staff.mjs" "$1" "$REFERENCE_CONFIG" "$app_port" "$issuer_port"; }
 timeline() { sql postgres 'SELECT timeline_id FROM pg_control_checkpoint()'; }
 sealed_files() { find "$REFERENCE_CONFIG/breg/audit" -name 'audit.jsonl.[0-9]*' | wc -l; }
 more_sealed_than() { (($(sealed_files) > $1)); }
@@ -114,6 +122,53 @@ containers() {
     grep -v ' mail-relay$' | cut -d' ' -f1 | sort)
   docker inspect --format '{{.Id}} {{.State.StartedAt}} {{.RestartCount}}' "${ids[@]}"
 }
+
+# timed_page NAME: run a block of the page and add its time to page_ms.
+page_ms=0
+timed_page() {
+  local from
+  from=$(date +%s%3N)
+  run_page "$1"
+  page_ms=$((page_ms + $(date +%s%3N) - from))
+}
+# new_shell NAME: run a block in a shell that knows only REFERENCE_ENV, as after a break of some days.
+new_shell() {
+  local values commands extra=
+  values=$(page_block shell && page_block same-instance) || exit 1
+  commands=$(page_block "$1") || exit 1
+  # Only a test host has this file, so the page does not know it.
+  if [[ -n "${REFERENCE_EXTRA_COMPOSE_FILE:-}" ]]; then printf -v extra 'compose+=(--file %q)' "$REFERENCE_EXTRA_COMPOSE_FILE"; fi
+  env -i HOME="$HOME" PATH="$PATH" REFERENCE_ENV="$REFERENCE_ENV" bash -c "$values"$'\n'"$extra"$'\n'"$commands" </dev/null
+}
+# coordinator_answers PATH: the HTTP status of Coordinator.
+coordinator_answers() {
+  local namespace image
+  namespace=$("${compose[@]}" ps --quiet upstreams)
+  image=$("${compose[@]}" --profile setup config --format json | jq -er .services.intake.image)
+  docker run --rm --pull never --network "container:$namespace" --read-only --cap-drop ALL "$image" node -e '
+    fetch("http://127.0.0.1:8108" + process.argv[1], { signal: AbortSignal.timeout(2000) }).then(answer => console.log(answer.status))' "$1" </dev/null
+}
+# coordinator_steps: how often Coordinator tried each step of each case, and with which result.
+coordinator_steps() { sql review_coordinator "SELECT run_id, step, state, attempt FROM $coordinator_namespace.jobs ORDER BY run_id, step"; }
+# coordinator_holds: whether the holds on open cases and on new cases stand, as the operations client reads them.
+coordinator_holds() { operate doctor --format json | jq -er 'first(.. | objects | select(has("restoreHold"))) | "\(.restoreHold) \(.admissionsHold)"'; }
+# withdrawn NAME: whether the case of NAME ended as the workflow ends a cancel during an open review.
+withdrawn() { [[ "$(run_state "$(field "$1" runId)")" == '{"state":"finished","outcome":"review-operator-withdrawn"}' ]]; }
+# held_cases: each case that the recovery of Coordinator left to a person.
+held_cases() { sql review_coordinator "SELECT run_id FROM $coordinator_namespace.runs WHERE failure_code LIKE 'restore-%' ORDER BY run_id"; }
+# result_of NAME: the state of the result for NAME, its attempts and its identifier.
+result_of() {
+  sql review_casework "SELECT outbox.state, outbox.attempt, outbox.event_id FROM casework_review_completion_outbox AS outbox
+    JOIN casework_review_requests USING (request_id) WHERE subject_id = '$(field "$1" applicationId)'"
+}
+result_delivered() { [[ "$(result_of "$1")" == 'delivered|'* ]]; }
+held_products() {
+  local container started
+  container=$("${compose[@]}" ps --quiet compact)
+  started=$(docker container inspect --format '{{.State.StartedAt}}' "$container")
+  docker logs --since "$started" "$container" 2>&1 | grep -F 'HELD AFTER A RESTORE' | tail -n 1 | grep -oE '(breg|casework|coordinator|messaging)' | sort -u | paste -sd ' '
+}
+holds() { [[ "$(held_products)" == "$1" ]]; }
 
 # The journey's run is finished, and its notice left before the backup.
 cp "$scratch/journey.json" "$evidence/run-delivered.json"
@@ -126,11 +181,9 @@ done
 "${compose[@]}" restart compact
 await 90 'The products do not serve after the restart.' ready
 
-step 'leave one run waiting for its review and two notices waiting in the queue'
-start_run waiting
-start_run queued
-start_run held
-await 60 'The run did not reach its review.' at_step waiting await-review
+step 'leave four runs waiting for their review and two notices waiting in the queue'
+for run in waiting decided dropped ended queued held; do start_run "$run"; done
+for run in waiting decided dropped ended; do await 60 'The run did not reach its review.' at_step "$run" await-review; done
 "${compose[@]}" stop mail-relay
 for run in queued held; do
   await 60 'The run did not reach its review.' at_step "$run" await-review
@@ -145,11 +198,19 @@ other_backup() {
   PROJECT=$original-other
   run_page backup
 }
-must_fail 'No backup: the compose array is not for the project' "$evidence/backup-other.log" other_backup
-other_volumes() {
+must_fail 'Stopped: the compose array is not for the project' "$evidence/backup-other.log" other_backup
+other_values() {
   # shellcheck disable=SC2030,SC2031
   PROJECT=$original-other
   compose_for "$PROJECT"
+  run_page backup
+}
+must_fail 'Stopped: PROJECT in this shell is not the one in' "$evidence/backup-values.log" other_values
+sed "s|^PROJECT=.*|PROJECT=$original-other|" "$REFERENCE_ENV" >"$evidence/other.env"
+other_volumes() {
+  # shellcheck disable=SC2030,SC2031
+  REFERENCE_ENV=$evidence/other.env
+  run_page shell
   run_page backup
 }
 must_fail "$original-other_postgres-data" "$evidence/backup-volumes.log" other_volumes
@@ -320,9 +381,11 @@ step 'check the backup and put it back'
 PROJECT=$restored
 compose_for "$restored"
 compose+=(--file "$WORK/images.json")
-run_page check >"$evidence/check.out"
+timed_page check >"$evidence/check.out"
 [[ "$(grep -c 'Certificate will not expire' "$evidence/check.out")" == 5 ]] || refuse 'The page did not check five certificates.'
-run_page put-back >"$evidence/put-back.out"
+timed_page put-back >"$evidence/put-back.out"
+# The copy has another name than the original, so its line changes as the page says.
+sed -i "s|^PROJECT=.*|PROJECT=$restored|" "$REFERENCE_ENV"
 for input in artifacts work ca; do
   diff -r --exclude images.json "$evidence/set-aside/$input" "$outside/$input" >&2 || refuse "The backup did not bring back $input."
 done
@@ -341,7 +404,7 @@ for lost in casework/audit/audit.jsonl "breg/audit/$(basename "$(find "$REFERENC
 done
 
 step 'adopt the BReg copy'
-run_page adopt
+timed_page adopt
 after_timeline=$(timeline)
 ((after_timeline > before_timeline)) || refuse "The restored database is still on timeline $after_timeline."
 jq -es 'any(.record.operationId == "breg.instance_claim.adopt")' \
@@ -363,26 +426,138 @@ sorting=$(run_page sorting)
 sql applications 'ALTER DATABASE applications REFRESH COLLATION VERSION' >/dev/null
 
 step 'mark the notices that may have left, and settle each one'
-run_page sign-out
-run_page park-check >"$evidence/park-check.out"
-run_page park >"$evidence/park.out"
+timed_page sign-out
+timed_page park-check >"$evidence/park-check.out"
+timed_page park >"$evidence/park.out"
 for report in park-check park; do
   [[ "$(sed -n '2s/.*: //p' "$evidence/$report.out") $(tail -n 1 "$evidence/$report.out" | sed 's/.*: //')" == '2 0' ]] ||
     refuse "The page did not count two queued notices and no later one: $report."
 done
-run_page unknown >"$evidence/unknown.out"
+timed_page unknown >"$evidence/unknown.out"
 [[ "$(wc -l <"$evidence/unknown.out")" == 2 ]] || refuse 'The page did not list the two marked notices.'
 while read -r message _; do
   recipient=$(sql notice_messaging "SELECT recipient FROM messaging_message_payloads WHERE message_id = '$message'")
   if jq -e --arg to "$recipient" 'index($to)' "$evidence/provider.json" >/dev/null; then
-    run_page settle-sent
+    timed_page settle-sent
   else
-    run_page settle-not-sent
+    timed_page settle-not-sent
   fi </dev/null >>"$evidence/settle.out"
 done <"$evidence/unknown.out"
 [[ "$(run_page unknown)" == 'no messages' ]] || refuse 'A marked notice has no decision.'
 
-step 'start the restored instance'
+step 'serve again with everything held'
+# Without a hold, Coordinator would do this work at once.
+due=$(sql review_coordinator "WITH due AS (UPDATE $coordinator_namespace.jobs SET next_attempt_at = now() WHERE state = 'pending' RETURNING 1) SELECT count(*) FROM due")
+((due >= 4)) || refuse 'Coordinator has no work that is due.'
+steps_at_backup=$(coordinator_steps)
+# A line that names no product stops the start. It never means a start without a hold.
+for value in nobody ''; do
+  mapfile -t command < <(REFERENCE_RESTORE_HOLD=$value "${compose[@]}" config --format json | jq -r '.services.compact.command[]')
+  must_fail "$([[ -n "$value" ]] && printf -- '--restore-hold takes all, breg' || printf 'missing product')" \
+    "$evidence/wrong-hold.log" docker run --rm --pull never --network none "$REFERENCE_COMPACT_IMAGE" "${command[@]}"
+done
+timed_page hold-all >"$evidence/hold-all.out"
+from=$(date +%s%3N)
+await 90 'The held products do not serve.' ready 8100 8500 8107
+page_ms=$((page_ms + $(date +%s%3N) - from))
+await 30 'The log does not name the four held products.' holds 'breg casework coordinator messaging'
+[[ -z "$("${compose[@]}" ps --quiet gateway)" ]] || refuse 'The gateway started before it was opened.'
+[[ "$(coordinator_answers /health) $(coordinator_answers /ready)" == '200 503' ]] || refuse 'Coordinator does not say that it is held.'
+[[ "$(coordinator_holds)" == 'true true' ]] || refuse 'The start did not place the holds of Coordinator.'
+run_page hold-open
+signed_in refused
+reviewer remove
+reviewer return
+# The reviewer decides during the hold, so that one result waits in Casework.
+approve decided
+approve dropped
+[[ "$(result_of decided)" == 'pending|0|'* ]] || refuse 'The result of a decision does not wait.'
+hold_seconds=45
+sleep "$hold_seconds"
+[[ "$(result_of decided)" == 'pending|0|'* ]] || refuse 'Casework tried to send a result during the hold.'
+[[ "$(coordinator_steps)" == "$steps_at_backup" ]] || refuse 'Coordinator worked on a case during the hold.'
+[[ "$(recipients)" == '[]' ]] || refuse 'A notice left during the hold.'
+[[ "$(notice_state held)" == pending && "$(notice_state queued)" != pending ]] || refuse 'The queue changed during the hold.'
+
+step 'serve again with only Messaging held'
+new_shell hold-messaging >"$evidence/hold-messaging.out"
+await 90 'The products do not serve in stage 2.' ready 8100 8500 8107
+await 30 'The log does not name Messaging alone.' holds messaging
+[[ -z "$("${compose[@]}" ps --quiet gateway)" ]] || refuse 'The gateway stayed open in stage 2.'
+from=$SECONDS
+await "$hold_seconds" 'Coordinator did not take the waiting result in stage 2.' result_delivered decided
+result_seconds=$((SECONDS - from))
+"${compose[@]}" logs --no-log-prefix compact | grep -F 'The restore hold stands in the database.' >/dev/null || refuse 'Coordinator does not warn about its hold.'
+[[ "$(coordinator_answers /ready)" == 503 ]] || refuse 'Coordinator is ready while its hold stands.'
+must_fail 'Intake could not start the run (HTTP 409).' "$evidence/refused-case.log" start_run refused
+sleep "$hold_seconds"
+[[ "$(coordinator_steps)" == "$steps_at_backup" ]] || refuse 'Coordinator worked on a case while its hold stood.'
+
+step 'release Coordinator as a person'
+# This test knows everything that happened after the backup, so it may say so.
+person=(--reason-code database-restore --operator-reference restore-drill)
+# The backup can hold a case in the middle of a call. Then its receiver is asked first.
+reviewed() {
+  local run doubts
+  doubts=$(sql review_coordinator "SELECT run_id FROM $coordinator_namespace.jobs WHERE uncertain") || return
+  for run in $doubts; do operate reconcile --run "$run" "${person[@]}" || return; done
+  operate complete-execution-recovery "${person[@]}" --execution-history-complete --prior-deployment-fenced || return
+  [[ "$(sql review_coordinator "SELECT count(*) FROM $coordinator_namespace.runs WHERE restore_review_required")" == 0 ]]
+}
+await 60 'A case of Coordinator still needs its review.' reviewed >"$evidence/release.out"
+operate release-restore-hold "${person[@]}" >>"$evidence/release.out"
+operate release-admission-hold "${person[@]}" --admission-history-complete --prior-deployment-fenced >>"$evidence/release.out"
+[[ "$(coordinator_holds)" == 'false false' ]] || refuse 'The holds of Coordinator still stand.'
+await 30 'Coordinator is not ready after the release.' ready
+sleep 10
+at_step decided await-review || refuse 'A case went on before a person repeated it.'
+mapfile -t held < <(held_cases)
+((${#held[@]} >= 4)) || refuse 'Coordinator held fewer open cases than the backup has.'
+ended=$(field ended runId)
+operate cancel --run "$ended" --reason-code settled-out-of-band --operator-reference restore-drill >>"$evidence/release.out"
+for run in "${held[@]}"; do
+  if [[ "$run" != "$ended" ]]; then operate retry-same --run "$run" "${person[@]}" >>"$evidence/release.out"; fi
+done
+await 60 'The decided case did not go on after the release.' at_step decided notice-accepted
+await 60 'The second decided case did not go on after the release.' at_step dropped notice-accepted
+await 60 'The review of the case that a person ended is not withdrawn.' withdrawn ended
+[[ -z "$(notice_id ended)" ]] || refuse 'The case that a person ended asked for a notice.'
+# shellcheck disable=SC2034 # The page's block reads it.
+message=$(notice_id dropped)
+run_page cancel >"$evidence/cancel.out"
+run_page queued >"$evidence/queued.out"
+[[ "$(cut -d' ' -f1 "$evidence/queued.out" | sort)" == "$(printf '%s\n' "$(notice_id held)" "$(notice_id decided)" | sort)" ]] ||
+  refuse 'The page did not list the two queued notices.'
+[[ "$(recipients)" == '[]' ]] || refuse 'A notice left while Messaging was held.'
+
+step 'renew the certificates while Messaging is held'
+new_shell renew-certificates >"$evidence/renew.out" 2>"$evidence/renew.log"
+grep -q '^Certificates renewed until ' "$evidence/renew.out" || refuse 'The page did not finish the renewal.'
+await 90 'The products do not serve with the new certificates.' ready
+await 30 'The start of the renewal does not hold Messaging alone.' holds messaging
+sleep "$hold_seconds"
+[[ "$(recipients)" == '[]' ]] || refuse 'A notice left after the renewal, while Messaging was held.'
+
+step 'serve again without a hold'
+must_fail 'A product is still held' "$evidence/still-held.log" run_page hold-ended
+must_fail 'separate containers cannot hold anything back' "$evidence/separate.log" run_page separate
+from=$SECONDS
+new_shell release >"$evidence/release-hold.out"
+new_shell hold-ended >"$evidence/hold-ended.out"
+await "$hold_seconds" 'Messaging did not send the waiting notice after the hold.' has_mails held 1
+await "$hold_seconds" 'Messaging did not send the notice of the decided case after the hold.' has_mails decided 1
+notice_seconds=$((SECONDS - from))
+await 90 'The products do not serve in stage 3.' ready
+[[ -z "$(held_products)" ]] || refuse 'A product is still held in stage 3.'
+[[ -n "$("${compose[@]}" ps --quiet gateway)" ]] || refuse 'The gateway is closed in stage 3.'
+sleep "$hold_seconds"
+[[ "$(recipients)" == '["decided@example.invalid","held@example.invalid"]' ]] || refuse 'Stage 3 did not send each waiting notice once.'
+printf 'Online backup drill, serve again: %s seconds of commands from the empty folders to stage 1.\n' "$((page_ms / 1000))" >&2
+printf 'Online backup drill, holds: nothing left in %s seconds. After the hold the result came in %s and the notices in %s seconds.\n' \
+  "$hold_seconds" "$result_seconds" "$notice_seconds" >&2
+
+step 'start the restored instance with all products'
+# The drill of the page goes on from here. The hold has ended.
 run_page start >"$evidence/start.out"
 [[ -z "$("${compose[@]}" ps --quiet gateway)" ]] || refuse 'The gateway started before it was opened.'
 await 90 'The restored products do not serve.' ready
@@ -405,14 +580,14 @@ agrees() {
     *) return 1 ;;
   esac
 }
-for run in delivered queued held waiting during; do
+for run in delivered queued held waiting decided during; do
   await 60 "The application, the review and the run of $run do not agree." agrees "$run"
   if [[ -n "$(step_of "$run")" ]]; then
     grep -qxF "$(field "$run" applicationId)" "$evidence/stored" || refuse "The run of $run has no application."
   fi
   printf 'Run %s: step %s, review %s.\n' "$run" "$(step_of "$run")" "$(review_of "$run")" >&2
 done
-if ! { at_step delivered notice-accepted && at_step queued notice-accepted && at_step held notice-accepted && at_step waiting await-review; }; then
+if ! { at_step delivered notice-accepted && at_step queued notice-accepted && at_step held notice-accepted && at_step decided notice-accepted && at_step waiting await-review; }; then
   refuse 'A run is not where it was at the backup.'
 fi
 
@@ -420,13 +595,12 @@ step 'finish the waiting run on the restored instance'
 approve waiting
 await 60 'The waiting run did not finish.' at_step waiting notice-accepted
 await 90 'The restored instance did not send the notice of the waiting run.' has_mails waiting 1
-await 90 'The restored instance did not send the notice that had never left.' has_mails held 1
 [[ "$(sql notice_messaging "SELECT count(*) FROM messaging_dispatch_jobs WHERE state IN ('pending', 'leased')")" == 0 ]] ||
   refuse 'A notice still waits on the restored instance.'
 has_mails queued 0 || refuse 'The notice that had left before the restore was sent a second time.'
-[[ "$(recipients)" == '["held@example.invalid","waiting@example.invalid"]' ]] || refuse 'The restored instance sent another notice.'
+[[ "$(recipients)" == '["decided@example.invalid","held@example.invalid","waiting@example.invalid"]' ]] || refuse 'The restored instance sent another notice, or one of them twice.'
 start_run after
 printf 'Timeline: %s before the restore, %s after it.\n' "$before_timeline" "$after_timeline" >&2
 printf 'Journals up to the backup, by events and doubles: %s\n' "$(<"$evidence/journals.json")" >&2
-printf 'Not covered: hooks of BReg and Casework, and Coordinator. They go on from the backup and can send something a second time.\n' >&2
+printf 'Not covered: hooks of BReg, and Coordinator with a gap in its history. It then takes no new case.\n' >&2
 printf 'Online backup and restore drill passed. %s seconds.\n' "$SECONDS" >&2

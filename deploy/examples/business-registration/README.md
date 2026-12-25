@@ -1081,9 +1081,11 @@ The generator writes a schema-test copy of the BReg inputs in
 `breg/rehearsal/`: `runtime.yaml` for a separate `business-schema-test`
 database whose issuer is a static JWKS (`jwksSource.documentRef`), the
 `secrets/` it names (database URLs, `oidc-jwks` for a synthetic signing key and
-`test-token` signed with that key), `credentials.yaml` binding every preview
-journey step to that token, and an empty `package/`. The reference issuer is
-not running yet, so the schema test trusts only that synthetic key.
+a `token-` file for each preview journey step, signed with that key),
+`credentials.yaml` binding each step to its token, and an empty `package/`. The
+reference issuer is not running yet, so the schema test trusts only that
+synthetic key. The tokens end after 30 minutes, so the block with the schema
+test writes new ones first.
 
 The schema test needs the recipe's PostgreSQL. Set `REFERENCE_ENV` to the
 absolute path of the Compose environment file, extract ThunderID's database
@@ -1125,6 +1127,7 @@ rehearse() {
   "${compose[@]}" run -T --rm --volume "$REFERENCE_CONFIG/breg/rehearsal:/run/breg:ro" \
     --volume "$rehearsal:/run/rehearsal" --volume "$PREVIEW/project:/run/project:ro" breg-admin "$@"
 }
+node "$RECIPE/schema-test-credentials.mjs" "$REFERENCE_CONFIG/breg/rehearsal" "$YAML_MODULE" "$PREVIEW/project"
 rehearse provision /run/project --posture production --runtime-config /run/breg/runtime.yaml \
   --admin-url-file /run/breg/secrets/admin-database-url
 rehearse test /run/project --posture production --runtime-config /run/breg/runtime.yaml \
@@ -1540,6 +1543,29 @@ done
 After a restore, sign in again, read a Record written before the backup, and
 check that the issuer still serves the same signing keys.
 
+### Renew the certificates
+
+The certificates of the [manual steps](#prepare-the-breg-deployment-inputs-manually)
+and their CA last 30 days, and nothing renews them by itself. The three blocks
+of [Renew the certificates](reviewed-notice/README.md#renew-the-certificates) of
+the reviewed-notice recipe work here too. This recipe has no "Use a new shell".
+Set `RECIPE`, `REFERENCE_ENV`, `REFERENCE_CONFIG`, `REFERENCE_CA` and the
+`compose` array as in the manual steps, and run this block in its place:
+
+<!-- upgrade: base-same-instance -->
+```bash
+run=("${compose[@]}" run -T --rm)
+same_instance() {
+  if [[ " ${compose[*]} " != *" --env-file $REFERENCE_ENV "* ||
+    "$REFERENCE_CONFIG" != "$(sed -n 's|^REFERENCE_CONFIG=||p' "$REFERENCE_ENV" | tail -n 1)" ]]; then
+    printf 'Stopped: REFERENCE_CONFIG in this shell is not the one in %s.\n' "$REFERENCE_ENV" >&2
+    return 1
+  fi
+}
+```
+
+Afterwards, take the [backup of this recipe](#back-up-and-restore-the-instance).
+
 ### List provided databases for a logical backup
 
 With the exported bundle and the same `rstack` setup as for export, repeat
@@ -1568,8 +1594,8 @@ or `COMMENT ON ROLE` statement in the diagnostic and retry the deployment.
 
 Read the target release notes and rehearse the upgrade on a restored copy
 first. Prepare the successor as the [Helm upgrade](../../OPERATIONS.md#upgrade-a-release)
-describes: rebuild the BReg package with `--baseline-package` set to the
-active package, keep `project.version`, and follow the
+describes: step 5 rebuilds the BReg package against the active one. Keep
+`project.version`, and follow the
 [BReg reviewed migration procedure](https://docs.registrystack.org/operate/breg-changes/)
 for anything other than a compatible addition. If the recipe names another
 `postgres` image digest,
@@ -1659,12 +1685,47 @@ before BReg starts.
    starts. Keep the staged files afterwards, and keep them in every backup: a
    regenerated sealing key signs everyone out. Sign-ins held in the old
    release's memory end with this upgrade.
-5. Leave `breg/admin/package` as it is, because `bregctl` compares it with the
-   active package. Copy the successor package to `breg/admin/successor`, as the
-   operator and not as root. That folder must not exist yet. Set `NEW_DIGEST`
-   from the successor's `packageDigest`, as for the first package:
-   `NEW_DIGEST=$(jq -er '.packageDigest | select(test("^sha256:[a-f0-9]{64}$"))' "$rehearsal/package.json")`,
-   where `package.json` holds the successor's `package --format json` output.
+5. Build the successor package, as the operator and not as root. `PREVIEW` is
+   the copy that you exported the preview from. The block needs a schema-test
+   database that no test used and tokens that still live, so it drops the used
+   one and writes new tokens. With old ones, `bregctl test` answers
+   `the fixture credential failed token verification`. It writes the package to
+   `breg/admin/successor`, which must not exist yet. `breg/admin/package` stays
+   as it is, because `bregctl` compares it with the active package. To repeat
+   the block, set `rehearsal` again.
+
+   ```bash
+   rehearsal=$(mktemp -d)
+   ```
+
+   <!-- upgrade: base-package -->
+   ```bash
+   (
+     set -euo pipefail
+     successor="$REFERENCE_CONFIG/breg/admin/successor"
+     if [[ -e "$successor" ]]; then
+       printf 'Stopped: %s already exists.\n' "$successor" >&2
+       exit 1
+     fi
+     "${compose[@]}" exec -T --user postgres postgres psql --username postgres \
+       --command 'DROP DATABASE IF EXISTS business_schema_test'
+     node "$RECIPE/schema-test-credentials.mjs" "$REFERENCE_CONFIG/breg/rehearsal" \
+       "$PREVIEW/node_modules/yaml/dist/index.js" "$PREVIEW/project"
+     rehearse=("${compose[@]}" run -T --rm --volume "$REFERENCE_CONFIG/breg/rehearsal:/run/breg:ro"
+       --volume "$REFERENCE_CONFIG/breg/admin/package:/run/active:ro"
+       --volume "$rehearsal:/run/rehearsal" --volume "$PREVIEW/project:/run/project:ro" breg-admin)
+     "${rehearse[@]}" provision /run/project --posture production --runtime-config /run/breg/runtime.yaml \
+       --admin-url-file /run/breg/secrets/admin-database-url
+     "${rehearse[@]}" test /run/project --posture production --runtime-config /run/breg/runtime.yaml \
+       --credentials /run/breg/credentials.yaml --baseline-package /run/active --output /run/rehearsal/receipt.json
+     "${rehearse[@]}" package /run/project --posture production --test-receipt /run/rehearsal/receipt.json \
+       --baseline-package /run/active --output /run/rehearsal/build --format json >"$rehearsal/package.json"
+     cp -R "$rehearsal/build/package" "$successor"
+   )
+   ```
+
+   Set `NEW_DIGEST` as for the first package:
+   `NEW_DIGEST=$(jq -er '.packageDigest | select(test("^sha256:[a-f0-9]{64}$"))' "$rehearsal/package.json")`.
    Activate it, without `--initial`:
    `"${compose[@]}" run -T --rm breg-admin apply --posture production --runtime-config /run/breg/runtime.yaml --package /run/breg/successor --expected-digest "$NEW_DIGEST"`.
    Then move the old `breg/admin/package` aside and rename

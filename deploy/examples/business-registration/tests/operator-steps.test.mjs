@@ -502,7 +502,8 @@ test('reviewed-notice backs up and restores with its own commands, and the resto
   assert.doesNotMatch(readme, /base recipe's\s+commands/i,
     "The base recipe's backup archives a bundle this overlay does not have.")
   const section = readme.slice(readme.indexOf('### Back up and restore the instance'), readme.indexOf('## What the runner sets'))
-  assert.match(section, /\nPROJECT=reviewed-notice\n/)
+  assert.match(section, /\nbackup=\/srv\/backups\/\$PROJECT-/)
+  assert.doesNotMatch(section, /^PROJECT=/mu, 'The project comes from REFERENCE_ENV.')
   assert.doesNotMatch(section, /REGISTRY_FUNCTIONS_BUNDLE|--build/,
     'The overlay has no bundle and no application image to build.')
   const { backup, restore } = outsideInputCommands(section)
@@ -752,7 +753,7 @@ test('the reviewed-notice upgrade gives BReg a package beside the active one', (
 
 test('the reviewed-notice upgrade asks the new Coordinator before anything stops', () => {
   const names = [...upgradeBlocks().keys()]
-  assert.deepEqual(names, ['schema-test', 'build', 'coordinator-check', 'roles', 'stop', 'dump', 'switch', 'packages',
+  assert.deepEqual(names, ['env-lines', 'open-cases', 'schema-test', 'build', 'coordinator-check', 'retain-check', 'retain', 'roles', 'stop', 'dump', 'switch', 'packages',
     'plan', 'apply', 'activate', 'stage', 'serve'])
   const blocks = upgradeBlocks()
   assert.match(blocks.get('coordinator-check'), /\$NEW_ARTIFACTS\/coordinatorctl:[\s\S]* plan$/u)
@@ -788,6 +789,31 @@ test('the reviewed-notice restore marks and settles the waiting notices before a
   assert.match(block('settle-sent'), / --outcome sent --apply "\$message"$/u)
   assert.match(block('settle-not-sent'), / --outcome not-sent --apply "\$message"$/u)
   assert.match(drill, /Nothing keeps back Coordinator and the hooks of BReg and Casework/u)
+})
+
+test('serving again after a lost server holds every send, also of Coordinator', () => {
+  const again = noticeSection('Serve again after a lost server', 'What the backup holds').replace(/^ {3}/gmu, '')
+  const names = [...again.matchAll(/^<!-- online-backup: (\S+) -->$/gmu)].map(match => match[1])
+  assert.deepEqual(names, ['hold-all', 'hold-open', 'hold-messaging', 'queued', 'cancel', 'release', 'hold-ended'])
+  const block = name => again.split('<!-- online-backup: ' + name + ' -->\n```bash\n')[1].split('\n```')[0]
+  // The hold is in the environment file alone, so no shell and no script can lose it.
+  const hold = name => /echo 'REFERENCE_RESTORE_HOLD=(\w+)'/u.exec(block(name))?.[1]
+  assert.deepEqual(['hold-all', 'hold-messaging', 'release'].map(hold), ['all', 'messaging', undefined])
+  assert.doesNotMatch(again, /export|compose\+=/u)
+  for (const name of ['hold-all', 'hold-messaging']) assert.match(block(name), / --scale gateway=0$/mu)
+  assert.match(block('hold-open'), / --no-deps gateway$/mu)
+  assert.doesNotMatch(block('release'), /gateway/u)
+  // People reach the server only after those whom the restore brought back are out again.
+  const order = ['Close everything that leads people to this server', 'names `breg`,\n`casework`, `coordinator` and `messaging`',
+    'take away again whom you\nremoved', '<!-- online-backup: hold-open -->', '<!-- online-backup: release -->', '<!-- online-backup: hold-ended -->', 'undo step 1']
+    .map(text => again.indexOf(text))
+  assert.ok(order[0] >= 0, 'The page closes the way to the server first.')
+  assert.deepEqual(order, order.toSorted((one, other) => one - other))
+  const drill = readFileSync(join(recipe, 'tests/online-backup-restore.sh'), 'utf8')
+  // An operator needs days for these steps, so the later ones run in a new shell.
+  const later = ['hold-messaging', 'release', 'hold-ended']
+  assert.match(drill, /^new_shell renew-certificates\b/mu)
+  for (const name of names) assert.match(drill, new RegExp(`^${later.includes(name) ? 'new_shell' : '(?:run|timed)_page'} ${name}\\b`, 'mu'))
 })
 
 test('going back after the new release was started marks the notices first', () => {

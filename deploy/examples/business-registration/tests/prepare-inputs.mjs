@@ -1,7 +1,8 @@
-import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto'
+import { createHash, generateKeyPairSync, randomBytes, randomUUID } from 'node:crypto'
 import { chmod, copyFile, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { writeSchemaTestCredentials } from '../schema-test-credentials.mjs'
 import { functionRouteDifferences } from './routes.mjs'
 import { businessStreamNames } from './service-bundle.mjs'
 import { caseworkRoles, intakeClient, reviewFunction, withIntakeProducer } from './stage-casework-preview.mjs'
@@ -142,28 +143,7 @@ rehearsal.authentication.oidc.issuers.thunderid.jwksSource = { type: 'static', d
 await runtimeFiles('breg', 'rehearsal', 'business_schema_test', rehearsal, false)
 await mkdir(join(root, 'breg/rehearsal/package'))
 
-const jwtPart = value => Buffer.from(JSON.stringify(value)).toString('base64url')
-const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
-const kid = 'schema-test'
-const jwk = { ...publicKey.export({ format: 'jwk' }), alg: 'RS256', use: 'sig', kid }
-const now = Math.floor(Date.now() / 1000)
-const claims = {
-  iss: issuer, aud: 'urn:example:business-register',
-  sub: '00000000-0000-4000-8000-000000000201', iat: now, exp: now + 1800,
-  jti: randomUUID(), client_id: 'business-registrar', azp: 'business-registrar',
-  registry_actor_kind: 'human', registry_office: 'central', scope: 'registry:business:register',
-}
-const unsigned = jwtPart({ alg: 'RS256', kid, typ: 'at+jwt' }) + '.' + jwtPart(claims)
-await write('breg/rehearsal/secrets/oidc-jwks', JSON.stringify({ keys: [jwk] }))
-await write('breg/rehearsal/secrets/test-token', unsigned + '.' + sign('sha256', Buffer.from(unsigned), privateKey).toString('base64url'))
-const journeys = await read(join(previewProject, 'tests/journeys.yaml'))
-await yaml('breg/rehearsal/credentials.yaml', {
-  apiVersion: 'id.registrystack.org/formats/breg/schema-test-credentials/v1',
-  kind: 'BRegSchemaTestCredentials',
-  bindings: journeys.journeys.flatMap(journey => journey.steps.map(step => ({
-    journeyId: journey.id, stepId: step.id, credential: { type: 'bearer', tokenRef: 'secret:file/test-token' },
-  }))),
-})
+await writeSchemaTestCredentials(join(root, 'breg/rehearsal'), { parse, stringify }, previewProject)
 
 const identity = await read(new URL('identity-deployment.yaml', recipe))
 // Identity generation reads the roles beside identity-deployment.yaml. They
