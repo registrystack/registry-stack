@@ -34,14 +34,14 @@ pub(super) const ACCESS_INVENTORY: &str = "compiled/access.json";
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Rehearsal {
-    pub(super) projects: Vec<Project>,
+pub(crate) struct Rehearsal {
+    pub(crate) projects: Vec<Project>,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Project {
-    pub(super) id: String,
+pub(crate) struct Project {
+    pub(crate) id: String,
     pub(super) path: String,
     pub(super) requests: Vec<Request>,
 }
@@ -94,7 +94,7 @@ pub(super) struct Send {
 const NOT_USED: &str = "which stands for nothing that the project uses";
 
 impl Rehearsal {
-    pub(super) fn read(repository: &Path) -> Result<Self, String> {
+    pub(crate) fn read(repository: &Path) -> Result<Self, String> {
         Self::parse(&read(&repository.join(REQUESTS))?)
     }
 
@@ -149,7 +149,7 @@ impl Project {
         artifact(&self.compile(repository)?, EFFECTIVE_MODEL)
     }
 
-    pub(super) fn compile(&self, repository: &Path) -> Result<CompiledRegistry, String> {
+    pub(crate) fn compile(&self, repository: &Path) -> Result<CompiledRegistry, String> {
         compile(&repository.join(&self.path), CompileProfile::Production)
     }
 }
@@ -421,7 +421,7 @@ impl Uses {
 }
 
 /// Compile the project in `directory`.
-pub(super) fn compile(
+pub(crate) fn compile(
     directory: &Path,
     profile: CompileProfile,
 ) -> Result<CompiledRegistry, String> {
@@ -452,7 +452,7 @@ pub(super) fn compile(
 }
 
 /// The raw JSON of one compiled artifact.
-pub(super) fn artifact(compiled: &CompiledRegistry, name: &str) -> Result<Value, String> {
+pub(crate) fn artifact(compiled: &CompiledRegistry, name: &str) -> Result<Value, String> {
     let artifact = compiled
         .artifacts()
         .get(name)

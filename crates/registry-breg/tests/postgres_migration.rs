@@ -55,12 +55,12 @@ use registry_breg::package::{
 use registry_breg::postgres::{
     begin_record_transaction, find_runtime_write_authority_for_test, index_revisions_for_test,
     install_compiled_schema, managed_schema_fingerprint, rehearse_successor_migration,
-    verify_catalog_identity_for_catalog, ClaimContext, ExpectedManagedCatalog,
-    ExpectedRegistryIdentity, MigrationRehearsalError, PostgresFailure, PostgresKernelError,
-    RegistryLockKey, RehearsalAssertionPhase, RehearsalOutcome, RuntimeWriteAuthority,
-    SuccessorMigrationRehearsal, MANAGED_SCHEMAS,
+    verify_catalog_identity_for_catalog, ClaimContext, DedicatedApplyConnection,
+    ExpectedManagedCatalog, ExpectedRegistryIdentity, MigrationRehearsalError, PostgresFailure,
+    PostgresKernelError, RegistryLockKey, RehearsalAssertionPhase, RehearsalOutcome,
+    RuntimeWriteAuthority, SuccessorMigrationRehearsal, MANAGED_SCHEMAS,
 };
-use registry_breg::unattended::unattended_reasons;
+use registry_breg::unattended::{unattended_reasons, SuccessorTrial};
 use registry_breg::CompiledRegistry;
 use registry_platform_audit::AuditProfile;
 use registry_platform_canonical_json::canonicalize_json;
@@ -4153,6 +4153,8 @@ async fn real_postgres_a_successor_over_a_changed_database_is_named_before_it_be
     assert_eq!(ordinary.activation, PlannedActivation::Successor);
     assert_eq!(ordinary.active_catalog_finding, None);
     assert!(reasons(&ordinary).is_empty(), "{:?}", reasons(&ordinary));
+    // The listed change explains what the engine does.
+    assert_eq!(ordinary.trial, SuccessorTrial::NotTried);
 
     let runtime = database.runtime_role.as_str();
     let table = first_model_table(&database).await;
@@ -4202,6 +4204,7 @@ async fn real_postgres_a_successor_over_a_changed_database_is_named_before_it_be
             ["breg.unattended.package-not-servable"],
             "{change}"
         );
+        assert_eq!(named.trial, SuccessorTrial::NotTried, "{change}");
         let finding = named.active_catalog_finding.expect("the plan names it");
         assert!(finding.contains(expected), "{finding}");
         assert_eq!(
@@ -4244,6 +4247,631 @@ async fn real_postgres_a_successor_over_a_changed_database_is_named_before_it_be
         .get(0);
     assert!(granted, "the activation gives the grant back");
     database.cleanup().await;
+}
+
+/// Makes `statement` a part of the engine installation, right after the
+/// command `command` on `object`.
+async fn also_install(database: &TestDatabase, command: &str, object: &str, statement: &str) {
+    database
+        .admin
+        .batch_execute(&format!(
+            "CREATE FUNCTION public.also_install() RETURNS event_trigger
+                 LANGUAGE plpgsql SECURITY DEFINER AS $also$
+             BEGIN
+                 IF EXISTS (
+                     SELECT 1 FROM pg_catalog.pg_event_trigger_ddl_commands()
+                      WHERE command_tag = '{command}' AND object_identity = '{object}'
+                 ) THEN
+                     {statement};
+                 END IF;
+             END $also$;
+             CREATE EVENT TRIGGER also_install ON ddl_command_end
+                 EXECUTE FUNCTION public.also_install();"
+        ))
+        .await
+        .unwrap_or_else(|error| panic!("{statement}: {error}"));
+}
+
+/// The last function every engine installation creates again.
+const EVERY_INSTALLATION: (&str, &str) = (
+    "CREATE FUNCTION",
+    "registry_internal.expire_subject_access_log()",
+);
+/// Ends the session at the first installation after the begin of an activation.
+/// A trial begins in the transaction that it rolls back, so it goes on.
+const END_AFTER_THE_BEGIN: &str =
+    "PERFORM pg_catalog.pg_terminate_backend(pg_catalog.pg_backend_pid())
+        FROM registry_internal.registry_state AS state
+       WHERE state.maintenance_status = 'applying'
+         AND pg_catalog.pg_xact_status(state.xmin::text::xid8) = 'committed'";
+const NOTHING_ELSE_INSTALLED: &str =
+    "DROP EVENT TRIGGER also_install; DROP FUNCTION public.also_install()";
+
+/// The digest of the program that a job runs.
+const PROGRAM: &str = "sha256:3333333333333333333333333333333333333333333333333333333333333333";
+
+/// Plans, and applies with the plan a job read, a successor over one active
+/// package.
+struct Unattended<'a> {
+    database: &'a TestDatabase,
+    predecessor: &'a VerifiedPredecessorPackage,
+    active: &'a ExpectedRegistryIdentity,
+    successor: &'a VerifiedPackage,
+}
+
+impl Unattended<'_> {
+    /// The plan without the time of its trial, which is another one each time.
+    async fn plan(&self) -> ActivationPlan {
+        let mut plan = plan_verified_package(
+            ApplyVerifiedPackageRequest::plan(
+                &self.database.migration_config,
+                self.successor,
+                deployment(),
+                ApplyPrecondition::Successor {
+                    current: self.active,
+                },
+                ApplyRoles::new(&self.database.migration_role, &self.database.runtime_role),
+                timeouts(),
+            )
+            .with_verified_predecessor(self.predecessor),
+        )
+        .await
+        .expect("the successor plans");
+        let time = plan.trial_time.take();
+        if matches!(
+            plan.trial,
+            SuccessorTrial::Passed | SuccessorTrial::NotFinished(_)
+        ) {
+            assert!(time.expect("a trial has a time") > Duration::ZERO);
+        }
+        plan
+    }
+
+    fn codes(&self, plan: &ActivationPlan) -> BTreeSet<&'static str> {
+        unattended_reasons(plan, self.successor, Some(self.predecessor))
+            .iter()
+            .map(|reason| reason.code)
+            .collect()
+    }
+
+    async fn apply(&self, expected: &ActivationPlan) -> Result<ApplyOutcome, MigrationError> {
+        let precondition = ApplyPrecondition::Successor {
+            current: self.active,
+        };
+        apply_verified_package_with_report(
+            request(self.database, self.successor, precondition)
+                .with_verified_predecessor(self.predecessor)
+                .with_expected_plan(expected)
+                .with_unattended_program(PROGRAM),
+        )
+        .await
+    }
+
+    /// What the audit entries of the activation `id` say about the person who
+    /// was not there, oldest entry first.
+    fn recorded(&self, id: &str) -> Vec<serde_json::Value> {
+        activation_audit_records(self.database, id)
+            .into_iter()
+            .map(|(_, record)| record["unattended"].clone())
+            .collect()
+    }
+
+    /// The refusal of an apply that starts no activation, changes nothing and
+    /// writes no audit entry. The registry serves on.
+    async fn refused(&self, expected: &ActivationPlan, change: &str) -> MigrationError {
+        let before = plan_durable_state(self.database).await;
+        let refusal = self.apply(expected).await.expect_err(change);
+        assert_eq!(plan_durable_state(self.database).await, before, "{change}");
+        assert_eq!(
+            registry_state(self.database).await.0,
+            "ready",
+            "{change} leaves the registry ready"
+        );
+        refusal
+    }
+
+    async fn administer(&self, statements: &str) {
+        self.database
+            .admin
+            .batch_execute(statements)
+            .await
+            .unwrap_or_else(|error| panic!("the administrator runs {statements}: {error}"));
+    }
+
+    /// A change of the database that a trial or a check before it finds. The
+    /// plan names it, and an apply that expects `ordinary` is refused.
+    async fn assert_named(&self, ordinary: &ActivationPlan, code: &str, named: &str) {
+        let before = plan_durable_state(self.database).await;
+        let plan = self.plan().await;
+        assert_eq!(plan_durable_state(self.database).await, before, "{named}");
+        let SuccessorTrial::Failed(found) = &plan.trial else {
+            panic!("{named}: {:?}", plan.trial);
+        };
+        assert!(
+            found
+                .iter()
+                .any(|reason| reason.code == code && reason.message.contains(named)),
+            "{named}: {found:?}"
+        );
+        let codes = self.codes(&plan);
+        assert!(codes.contains(code), "{named}: {codes:?}");
+        assert_eq!(
+            self.refused(ordinary, named).await,
+            MigrationError::PlanOutdated
+        );
+    }
+
+    /// Something that ends a trial early. The plan is complete and says so, and
+    /// an apply that expects `ordinary` tries again and is refused.
+    async fn assert_not_finished(&self, ordinary: &ActivationPlan, why: &str) {
+        let plan = self.plan().await;
+        let SuccessorTrial::NotFinished(reason) = &plan.trial else {
+            panic!("{why}: {:?}", plan.trial);
+        };
+        assert!(reason.message.contains(why), "{reason:?}");
+        assert!(self
+            .codes(&plan)
+            .contains("breg.unattended.trial-not-finished"));
+        let refusal = self.refused(ordinary, why).await;
+        assert_eq!(
+            refusal,
+            MigrationError::TrialNotFinished(reason.message.clone())
+        );
+        assert_eq!(
+            ActivationPlan {
+                trial: ordinary.trial.clone(),
+                ..plan
+            },
+            *ordinary,
+            "the rest of the plan is complete"
+        );
+    }
+}
+
+/// The version that the server compares collations and statistics with.
+async fn postgres_major(database: &TestDatabase) -> i32 {
+    database
+        .admin
+        .query_one(
+            "SELECT current_setting('server_version_num')::integer / 10000",
+            &[],
+        )
+        .await
+        .expect("the server version reads")
+        .get(0)
+}
+
+/// The rebuild after a release that lacks one engine table adds that table and
+/// nothing else, which the stand-in release step names. The plan proves it with
+/// a trial installation, names whatever else this database would change, and
+/// the apply tries again before it activates.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_postgres_a_rebuild_with_a_stand_in_step_applies_unattended_after_its_trial() {
+    let Rebuild {
+        database,
+        predecessor,
+        active,
+        successor,
+    } = rebuild_with_a_stand_in_step().await;
+    let unattended = Unattended {
+        database: &database,
+        predecessor: &predecessor,
+        active: &active,
+        successor: &successor,
+    };
+    let before = plan_durable_state(&database).await;
+    let ordinary = unattended.plan().await;
+    assert_eq!(plan_durable_state(&database).await, before);
+    if postgres_major(&database).await != 17 {
+        // No rehearsed run had this server, so a person looks and no trial
+        // holds the locks of the registry.
+        assert_eq!(ordinary.trial, SuccessorTrial::NotTried);
+        assert_eq!(
+            unattended.codes(&ordinary),
+            [
+                "breg.unattended.engine-schema-change",
+                "breg.unattended.release-not-proven",
+            ]
+            .into()
+        );
+        database.cleanup().await;
+        return;
+    }
+    assert_eq!(ordinary.trial, SuccessorTrial::Passed);
+    assert_eq!(unattended.codes(&ordinary), BTreeSet::new());
+
+    let engine_schema = "breg.unattended.engine-schema-change";
+    let engine_grants = "breg.unattended.engine-grants-changed";
+    let intruder = database.intruder_role.as_str();
+    let revision = "UPDATE registry_internal.registry_migrations SET registry_revision =";
+    let (function, expire) = EVERY_INSTALLATION;
+    for (command, object, statement, code, named) in [
+        (
+            function,
+            expire,
+            format!("GRANT CREATE ON SCHEMA public TO \"{intruder}\""),
+            engine_grants,
+            "grant of `schema public`",
+        ),
+        (
+            "CREATE TABLE",
+            CONTINUATIONS,
+            format!("ALTER TABLE {CONTINUATIONS} ADD COLUMN extra text"),
+            engine_schema,
+            "adds the engine table `registry_internal.registry_action_continuations` with other",
+        ),
+        (
+            function,
+            expire,
+            "CREATE TABLE public.extra (id integer)".to_owned(),
+            engine_schema,
+            "relation of `table public.extra`",
+        ),
+    ] {
+        also_install(&database, command, object, &statement).await;
+        unattended.assert_named(&ordinary, code, named).await;
+        unattended.administer(NOTHING_ELSE_INSTALLED).await;
+    }
+    unattended
+        .administer(
+            "UPDATE pg_catalog.pg_database SET datcollversion = 'older'
+              WHERE datname = pg_catalog.current_database()",
+        )
+        .await;
+    unattended
+        .assert_named(
+            &ordinary,
+            "breg.unattended.text-sorting-changed",
+            "database default",
+        )
+        .await;
+    // The way out that the reason names.
+    let name: String = database
+        .admin
+        .query_one("SELECT pg_catalog.current_database()::text", &[])
+        .await
+        .expect("the database names itself")
+        .get(0);
+    unattended
+        .administer(&format!(
+            "ALTER DATABASE \"{name}\" REFRESH COLLATION VERSION"
+        ))
+        .await;
+    unattended
+        .administer(&format!("{revision} '{PROGRAM}'"))
+        .await;
+    unattended
+        .assert_named(
+            &ordinary,
+            "breg.unattended.package-file-changed",
+            "`generated/action-contracts.json`",
+        )
+        .await;
+    unattended
+        .administer(&format!("{revision} '{}'", successor.registry().revision()))
+        .await;
+
+    let elsewhere = ActivationPlan {
+        active_activation_id: Some(Uuid::from_u128(1).to_string()),
+        ..ordinary.clone()
+    };
+    assert_eq!(
+        unattended
+            .refused(&elsewhere, "another activation serves")
+            .await,
+        MigrationError::PlanOutdated
+    );
+    assert_eq!(unattended.plan().await, ordinary);
+
+    let ApplyOutcome::Activated(applied) = unattended
+        .apply(&ordinary)
+        .await
+        .expect("the rebuild applies with the plan of its trial")
+    else {
+        panic!("a successor is an activation");
+    };
+    assert_eq!(applied.identity.package_digest, successor.package_digest());
+    assert_eq!(
+        applied.identity.schema_fingerprint,
+        successor.manifest().schema_fingerprint
+    );
+    // The table and its indexes came, and no other relation, owner or grant
+    // changed. The trial said the same.
+    let after = plan_durable_state(&database).await;
+    let added: Vec<_> = after
+        .2
+        .iter()
+        .filter(|relation| !before.2.contains(relation))
+        .collect();
+    assert!(!added.is_empty());
+    assert!(
+        added
+            .iter()
+            .all(|relation| relation.starts_with(CONTINUATIONS)),
+        "{added:?}"
+    );
+    assert_eq!(after.2.len(), before.2.len() + added.len());
+    // Both packages have one register revision, so no prepared call needs a
+    // continuation.
+    let rows: i64 = database
+        .admin
+        .query_one(&format!("SELECT count(*) FROM {CONTINUATIONS}"), &[])
+        .await
+        .expect("the continuations read")
+        .get(0);
+    assert_eq!(rows, 0);
+    // The journal says why no person was needed, before and after.
+    let recorded = serde_json::json!({
+        "activeRelease": STAND_IN,
+        "release": env!("CARGO_PKG_VERSION"),
+        "programDigest": PROGRAM,
+        "packageFiles": "equal",
+        "differences": ["table-action-continuations"],
+        "trialInstallation": "passed",
+        "releaseStep": "rehearsed",
+        "featuresWithoutRequest": 0,
+    });
+    assert_eq!(
+        unattended.recorded(&applied.identity.activation_id),
+        [recorded.clone(), recorded]
+    );
+    database.cleanup().await;
+}
+
+/// A job that loses its session after the begin leaves its activation open.
+/// The next job is refused and changes nothing. A person finishes the same
+/// activation, and every Record stays as it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_postgres_a_rebuild_that_stopped_after_its_begin_waits_for_a_person() {
+    let Rebuild {
+        database,
+        predecessor,
+        active,
+        successor,
+    } = rebuild_without_a_step().await;
+    let unattended = Unattended {
+        database: &database,
+        predecessor: &predecessor,
+        active: &active,
+        successor: &successor,
+    };
+    let asset = &successor.registry().entities()["asset"];
+    let table = format!("registry_data.{}", quote(&asset.physical_table));
+    let column = |field: &str| quote(&asset.fields[field].physical_name);
+    unattended
+        .administer(&format!(
+            "INSERT INTO {table} (record_id, active_package_revision, {}, {})
+             SELECT pg_catalog.gen_random_uuid(), '{}', n % 2 = 0, DATE '2026-01-01' + n
+               FROM pg_catalog.generate_series(1, 25) AS n",
+            column("active"),
+            column("event-date"),
+            active.activation_id
+        ))
+        .await;
+    let records = || async {
+        database
+            .admin
+            .query(
+                &format!(
+                    "SELECT pg_catalog.to_jsonb(record) FROM {table} AS record ORDER BY record_id"
+                ),
+                &[],
+            )
+            .await
+            .expect("the Records read")
+            .iter()
+            .map(|row| row.get::<_, serde_json::Value>(0))
+            .collect::<Vec<_>>()
+    };
+    let before = records().await;
+    assert_eq!(before.len(), 25);
+    let ordinary = unattended.plan().await;
+    assert_eq!(unattended.codes(&ordinary), BTreeSet::new());
+
+    let (function, expire) = EVERY_INSTALLATION;
+    also_install(&database, function, expire, END_AFTER_THE_BEGIN).await;
+    assert_eq!(
+        unattended
+            .apply(&ordinary)
+            .await
+            .expect_err("the session ends after the begin"),
+        MigrationError::ApplyFailed
+    );
+    unattended.administer(NOTHING_ELSE_INSTALLED).await;
+    assert_eq!(
+        registry_state(&database).await,
+        ("applying".to_owned(), active.package_digest.clone())
+    );
+
+    let stopped = unattended.plan().await;
+    let open = stopped
+        .resumes_activation_id
+        .clone()
+        .expect("the activation is open");
+    assert_eq!(
+        unattended.recorded(&open)[0]["trialInstallation"],
+        "passed",
+        "the open activation began after its trial"
+    );
+    assert_eq!(
+        unattended.codes(&stopped),
+        ["breg.unattended.interrupted-activation"].into()
+    );
+    assert_eq!(stopped.trial, SuccessorTrial::NotTried);
+    let durable = plan_durable_state(&database).await;
+    assert_eq!(
+        unattended
+            .apply(&ordinary)
+            .await
+            .expect_err("a job with the earlier answer resumes nothing"),
+        MigrationError::PlanOutdated
+    );
+    assert_eq!(plan_durable_state(&database).await, durable);
+
+    let ApplyOutcome::Activated(finished) = apply_verified_package_with_report(
+        request(
+            &database,
+            &successor,
+            ApplyPrecondition::Successor { current: &active },
+        )
+        .with_verified_predecessor(&predecessor),
+    )
+    .await
+    .expect("a person finishes the activation") else {
+        panic!("a successor is an activation");
+    };
+    assert_eq!(finished.identity.activation_id, open);
+    assert_eq!(
+        registry_state(&database).await,
+        ("ready".to_owned(), successor.package_digest().to_owned())
+    );
+    assert_eq!(records().await, before);
+    // Its entries name no missing person.
+    assert_eq!(
+        unattended.recorded(&open).last(),
+        Some(&serde_json::Value::Null)
+    );
+    database.cleanup().await;
+}
+
+/// A trial that ends before its last check is no answer. The plan says so and
+/// stays complete, and an apply with an earlier answer starts no activation.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_postgres_a_trial_that_does_not_finish_never_lets_a_successor_apply() {
+    let Rebuild {
+        database,
+        predecessor,
+        active,
+        successor,
+    } = rebuild_without_a_step().await;
+    let unattended = Unattended {
+        database: &database,
+        predecessor: &predecessor,
+        active: &active,
+        successor: &successor,
+    };
+    // Nothing differs, so the trial runs on every server.
+    let ordinary = unattended.plan().await;
+    assert_eq!(unattended.codes(&ordinary), BTreeSet::new());
+    assert_eq!(ordinary.trial, SuccessorTrial::Passed);
+
+    let again = "Run the same command again at a quiet time";
+    let (reader, reader_task) = database.connect_admin().await;
+    let tables: String = reader
+        .query_one(
+            "SELECT string_agg(format('%I.%I', schemaname, tablename), ', ')
+               FROM pg_catalog.pg_tables WHERE schemaname LIKE 'registry\\_%'",
+            &[],
+        )
+        .await
+        .expect("the registry has tables")
+        .get(0);
+    reader
+        .batch_execute(&format!("BEGIN; LOCK TABLE {tables} IN ACCESS SHARE MODE"))
+        .await
+        .expect("a running backup reads every table");
+    unattended
+        .assert_not_finished(&ordinary, "another session held a lock")
+        .await;
+    reader
+        .batch_execute("ROLLBACK")
+        .await
+        .expect("the backup ends");
+    reader_task.abort();
+    let (function, expire) = EVERY_INSTALLATION;
+    for (statement, why) in [
+        (
+            "PERFORM pg_catalog.pg_terminate_backend(pg_catalog.pg_backend_pid())",
+            "its database session ended",
+        ),
+        (
+            "PERFORM pg_catalog.pg_sleep(60)",
+            "it took longer than it may",
+        ),
+        (
+            "PERFORM pg_catalog.set_config('track_counts', 'off', false)",
+            "`track_counts`",
+        ),
+    ] {
+        also_install(&database, function, expire, statement).await;
+        unattended.assert_not_finished(&ordinary, why).await;
+        unattended.administer(NOTHING_ELSE_INSTALLED).await;
+    }
+    let SuccessorTrial::NotFinished(reason) = ({
+        also_install(
+            &database,
+            function,
+            expire,
+            "PERFORM pg_catalog.pg_terminate_backend(pg_catalog.pg_backend_pid())",
+        )
+        .await;
+        unattended.plan().await.trial
+    }) else {
+        panic!("the session ended");
+    };
+    assert!(reason.message.contains(again), "{reason:?}");
+    unattended.administer(NOTHING_ELSE_INSTALLED).await;
+    assert_eq!(unattended.plan().await, ordinary);
+
+    // Nobody gets the registry lock between the second trial and the end of
+    // the activation it lets begin.
+    also_install(
+        &database,
+        function,
+        expire,
+        "PERFORM pg_catalog.pg_sleep(2)",
+    )
+    .await;
+    let next = async {
+        while database
+            .admin
+            .query_opt(
+                "SELECT 1 FROM pg_catalog.pg_stat_activity
+                  WHERE datname = pg_catalog.current_database() AND wait_event = 'PgSleep'",
+                &[],
+            )
+            .await
+            .expect("the server names its sessions")
+            .is_none()
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let state = registry_state(&database).await;
+        assert_eq!(state.1, active.package_digest, "the trial runs first");
+        let lock = DedicatedApplyConnection::acquire(
+            &database.migration_config,
+            RegistryLockKey::derive(&successor.manifest().package_id).expect("the lock derives"),
+            Duration::from_secs(60),
+        )
+        .await
+        .expect("the lock comes after the activation");
+        let state = registry_state(&database).await;
+        lock.release().await.expect("the lock goes back");
+        state
+    };
+    let (applied, state) = tokio::join!(unattended.apply(&ordinary), next);
+    assert!(matches!(
+        applied.expect("the successor applies"),
+        ApplyOutcome::Activated(_)
+    ));
+    assert_eq!(
+        state,
+        ("ready".to_owned(), successor.package_digest().to_owned())
+    );
+    database.cleanup().await;
+}
+
+/// The maintenance status and the active package of the registry.
+async fn registry_state(database: &TestDatabase) -> (String, String) {
+    let row = database
+        .admin
+        .query_one(
+            "SELECT maintenance_status, active_package_digest FROM registry_internal.registry_state",
+            &[],
+        )
+        .await
+        .expect("the state row reads");
+    (row.get(0), row.get(1))
 }
 
 /// The begin compares no catalog for a successor that another release built. Its
@@ -4835,7 +5463,135 @@ fn compile_standalone(project: &serde_json::Value) -> CompiledRegistry {
     compile_project(&project, &[], CompileProfile::Production).expect("the project compiles")
 }
 
-/// An active package that this release built, and a successor of it.
+/// The release that the stand-in step of the library starts at. It was never
+/// published, and only a test build knows the step.
+const STAND_IN: &str = "0.62.9999";
+
+/// A register that another release activated, and the package this release
+/// builds from the same source.
+struct Rebuild {
+    database: TestDatabase,
+    predecessor: VerifiedPredecessorPackage,
+    active: ExpectedRegistryIdentity,
+    successor: VerifiedPackage,
+}
+
+/// Two packages of this release, the first one recorded as the stand-in release
+/// over a database without the table that the step names. The features of this
+/// project all have a request in the upgrade rehearsal.
+async fn rebuild_with_a_stand_in_step() -> Rebuild {
+    let project = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../products/breg/acceptance/release-rebuild-mandates/registry.yaml"
+    ));
+    let journeys = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../products/breg/acceptance/release-rebuild-mandates/tests/journeys.yaml"
+    ));
+    rebuild_of(
+        STAND_IN,
+        "release-rebuild-mandates-0.1.0",
+        project,
+        journeys,
+    )
+    .await
+}
+
+/// The release before this one, with a patch that no release step names, and
+/// the engine of this release.
+async fn rebuild_without_a_step() -> Rebuild {
+    let mut parts = env!("CARGO_PKG_VERSION")
+        .split('.')
+        .map(|part| part.parse::<u64>().expect("a release has three numbers"));
+    let mut next = || parts.next().expect("a release has three numbers");
+    let release = match (next(), next(), next()) {
+        (major, minor, 0) => format!("{major}.{}.1", minor - 1),
+        (major, minor, patch) => format!("{major}.{minor}.{}", patch - 1),
+    };
+    let project = serde_json::to_vec(&counted_project()).expect("the project encodes");
+    rebuild_of(&release, SOURCE_REVISION, &project, FIXTURE_JOURNEYS).await
+}
+
+async fn rebuild_of(
+    release: &str,
+    source_revision: &str,
+    project: &[u8],
+    journeys: &[u8],
+) -> Rebuild {
+    let database = TestDatabase::create(1).await;
+    database
+        .admin
+        .batch_execute("CREATE EXTENSION btree_gist")
+        .await
+        .expect("administrator installs the required extension");
+    let parsed = parse_project_yaml(project).expect("the project parses");
+    let registry =
+        compile_project(&parsed, &[], CompileProfile::Production).expect("the project compiles");
+    let build = |prior: Option<&str>, fingerprint: &str, plan| {
+        let mut request = build_request(Variant::Base, prior, fingerprint, plan);
+        request.compiler_source_revision = source_revision.to_owned();
+        request.project.bytes = project.to_vec();
+        request.modules.clear();
+        request.fixture_journeys.bytes = journeys.to_vec();
+        prepare_package(request).expect("the package prepares")
+    };
+    let lacks_the_table = release == STAND_IN;
+    let fingerprint = initial_fingerprint(&database, &registry).await;
+    let earlier_fingerprint =
+        fingerprint_named_by(lacks_the_table.then_some(release), &database, &registry).await;
+    // `activate_as_v062` records this posture.
+    let context = PackageLoadContext {
+        posture: registry_platform_config::Posture::Production,
+    };
+    let published = publish_as(
+        build(
+            None,
+            &earlier_fingerprint,
+            PackageMigrationPlanInput::InitialCompiledDdl,
+        ),
+        Some(release),
+    );
+    let root = published.path().join("package");
+    let initial = load_package(&root, &context).expect("the active package loads");
+    let predecessor = load_predecessor_package(&root, &context).expect("it loads as a predecessor");
+    let active = if lacks_the_table {
+        let (migration, task) = database.connect_migration().await;
+        let active = activate_as_v062(
+            &migration,
+            &database.runtime_role,
+            DATABASE,
+            &registry,
+            initial.package_digest(),
+            registry.revision(),
+        )
+        .await;
+        task.abort();
+        assert_eq!(active.schema_fingerprint, earlier_fingerprint);
+        active
+    } else {
+        apply(&database, &initial, ApplyPrecondition::InitialActivation)
+            .await
+            .expect("the initial package activates")
+    };
+    let successor = publish_and_load(
+        build(
+            Some(&active.package_digest),
+            &fingerprint,
+            PackageMigrationPlanInput::SuccessorFromBaseline {
+                prior_baseline: Box::new(predecessor.migration_baseline().clone()),
+            },
+        ),
+        context,
+    );
+    Rebuild {
+        database,
+        predecessor,
+        active,
+        successor,
+    }
+}
+
+/// An active package and a successor of it, both built by this release.
 struct SuccessorOfOwnRelease {
     database: TestDatabase,
     initial: VerifiedPackage,

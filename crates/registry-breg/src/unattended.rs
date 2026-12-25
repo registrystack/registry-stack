@@ -16,14 +16,51 @@
 //! When the two packages come from different compiler releases, the listed
 //! changes only cover what this release compares, so every packaged file has
 //! to be the same too, apart from the few roles
-//! [`may_differ_across_releases`] lists.
+//! [`may_differ_across_releases`] lists. A [`release_step`] can name an engine
+//! table that this release adds. It helps only a package whose features all
+//! have a request in the upgrade rehearsal, because another difference can be
+//! in how the release behaves.
+//!
+//! What the engine changes by itself no list explains, so the database answers
+//! it: a [`SuccessorTrial`] installs the successor and rolls it back. A plan
+//! makes a trial only when nothing else needs a person, because it holds the
+//! registry's locks. Every combination ends in a trial, in a reason, or in a
+//! refusal of the command:
+//!
+//! | Activation | Active package | Trial | Without a trial |
+//! |---|---|---|---|
+//! | initial | none | no | `initial-activation` |
+//! | resumed, of any kind | any | no | `interrupted-activation` |
+//! | the active package again, other roles or a lost grant | any | no | `role-mode-change` |
+//! | the active package again, only row policies | built by this release | no | none, applies unattended |
+//! | none pending | any | no | none, or `package-not-servable` |
+//! | successor that another release built | any | no | `built-by-another-release` |
+//! | successor without a verified active package | not read | no | `unclassified-change` |
+//! | successor over a foreign instance claim or role attribute | any | no | `package-not-servable` |
+//! | successor over another catalog or a lost grant | built by this release | no | `package-not-servable` |
+//! | successor over another catalog or a lost grant | built by another release | no | the command, because the begin refuses |
+//! | successor with a listed change or a statement | built by this release | no | the reason of the change, or none |
+//! | successor with a listed change or a statement | built by another release | no | `package-file-changed` |
+//! | successor with the same model and tables | built by this release | no | the command, because the plan is empty |
+//! | successor with another model that no listed change explains | built by this release | no | `unclassified-change` |
+//! | successor that differs only in digests of the model | built by this release | yes | |
+//! | successor without a listed change, other fingerprint | built by this release | no | `engine-schema-change` |
+//! | successor, same files and fingerprint | built by another release | yes | |
+//! | successor, same files, a [`release_step`] names the added tables | built by another release | yes | |
+//! | the same, with a feature that no request covers | built by another release | no | `feature-not-proven` |
+//! | successor with another file | built by another release | no | `package-file-changed` |
+//! | successor with another file or fingerprint and no [`release_step`] | built by another release | no | `release-not-proven` |
+//!
+//! The PostgreSQL major version and the role mode decide only whether a
+//! [`release_step`] holds. The trial itself is the same for all of them.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::generated_ddl::{DdlStatement, DdlStatementKind};
+use crate::member_coverage::{features, unproven_members};
 use crate::migration::{ActivationPlan, PlannedActivation};
 use crate::model::{CompiledActionExecution, CompiledActionInventory};
 use crate::open_work_report::{OpenImportRunImpact, OpenProposalImpact};
@@ -31,6 +68,10 @@ use crate::package::{
     CompiledRegistryChange, CompiledRegistryChangeClass, CompiledRegistryChangeCode, PackageFile,
     PackageFileRole, VerifiedPackage, VerifiedPredecessorPackage,
 };
+use crate::postgres::{
+    CatalogDifference, EngineTable, TrialFailure, TrialInstallation, TrialNotRun,
+};
+use crate::release_steps::{release_step, NamedTable, ReleaseStep};
 use crate::tooling::locks_or_rewrites_a_table;
 
 /// One reason a planned activation needs a person. The code is stable, the
@@ -51,6 +92,26 @@ impl UnattendedReason {
             message: message.into(),
         }
     }
+}
+
+/// What the database says about a successor that nothing else sends to a
+/// person.
+///
+/// Threat: an apply with no person present installs an engine change, or a
+/// change that only this database makes of it, and nobody read it.
+/// Enforcement: the installation runs before the answer is given and is rolled
+/// back, and [`unattended_reasons`] answers "yes" for `Passed` alone.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub enum SuccessorTrial {
+    /// There was no trial.
+    #[default]
+    NotTried,
+    /// The installation changes only what this release names.
+    Passed,
+    /// Everything that was found, by a check before the trial or by the trial.
+    Failed(Vec<UnattendedReason>),
+    /// The trial ended before its last check, so it says nothing.
+    NotFinished(UnattendedReason),
 }
 
 const INITIAL_ACTIVATION: &str = "breg.unattended.initial-activation";
@@ -74,8 +135,16 @@ const FROZEN_PROPOSALS_AFFECTED: &str = "breg.unattended.frozen-proposals-affect
 const OPEN_IMPORT_RUNS_AFFECTED: &str = "breg.unattended.open-import-runs-affected";
 const UNRECOGNISED_STATEMENT: &str = "breg.unattended.unrecognised-statement";
 const PACKAGE_FILE_CHANGED: &str = "breg.unattended.package-file-changed";
+const RELEASE_NOT_PROVEN: &str = "breg.unattended.release-not-proven";
+const FEATURE_NOT_PROVEN: &str = "breg.unattended.feature-not-proven";
 const SYSTEM_GRANT_CHANGED: &str = "breg.unattended.system-grant-changed";
 const BUILT_BY_ANOTHER_RELEASE: &str = "breg.unattended.built-by-another-release";
+const ENGINE_GRANTS_CHANGED: &str = "breg.unattended.engine-grants-changed";
+const TEXT_SORTING_CHANGED: &str = "breg.unattended.text-sorting-changed";
+const TRIAL_NOT_FINISHED: &str = "breg.unattended.trial-not-finished";
+
+/// The plan report member that shows what a trial installation found.
+const TRIAL: &str = "trialInstallation";
 
 /// The reasons the activation `plan` describes needs a person, in a stable
 /// order without duplicates. An empty list means it applies unattended.
@@ -84,6 +153,450 @@ const BUILT_BY_ANOTHER_RELEASE: &str = "breg.unattended.built-by-another-release
 /// activation.
 #[must_use]
 pub fn unattended_reasons(
+    plan: &ActivationPlan,
+    candidate: &VerifiedPackage,
+    active: Option<&VerifiedPredecessorPackage>,
+) -> Vec<UnattendedReason> {
+    let mut reasons = reasons_without_a_trial(plan, candidate, active);
+    if active.is_some_and(|active| NeededTrial::after(&reasons, plan, candidate, active).is_some())
+    {
+        match &plan.trial {
+            SuccessorTrial::Passed => reasons.retain(|reason| reason.code != ENGINE_SCHEMA_CHANGE),
+            SuccessorTrial::Failed(found) => reasons.extend(found.iter().cloned()),
+            SuccessorTrial::NotFinished(reason) => reasons.push(reason.clone()),
+            SuccessorTrial::NotTried => reasons.push(UnattendedReason::new(
+                TRIAL_NOT_FINISHED,
+                TRIAL,
+                "the plan holds no trial installation. Run `bregctl plan` with this package again",
+            )),
+        }
+    }
+    reasons.sort();
+    reasons.dedup();
+    reasons
+}
+
+/// What the answer for a successor rests on. The reasons of
+/// [`unattended_reasons`] say what a person looks at, and this says what was
+/// compared and tried. It holds names of this release and no value of the
+/// project.
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SuccessorChecks {
+    /// Present when another release built the active package and every packaged
+    /// file is the same, apart from the files that belong to one activation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub release_rebuild: Option<ReleaseRebuild>,
+    /// What this release itself changes, as far as it names it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub release_differences: Vec<ReleaseDifference>,
+    /// Present for every successor.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trial_installation: Option<TrialReport>,
+}
+
+/// This release built the package of another one again.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReleaseRebuild {
+    /// The release that the active package names as its builder. Nothing
+    /// proves that name.
+    pub active_release: Option<String>,
+    pub release: &'static str,
+    /// Whether both packages name the same schema fingerprint.
+    pub same_schema: bool,
+    /// Whether an upgrade rehearsal ran between these releases on this
+    /// PostgreSQL major version and with this role mode.
+    pub release_step: RehearsedStep,
+    pub postgres_major: u16,
+    pub role_mode: &'static str,
+    /// The features of the project that no request of the upgrade rehearsal
+    /// covers. They are a reason only when the release itself changes
+    /// something.
+    pub features_without_request: Vec<String>,
+}
+
+/// Whether [`release_step`] knows the way from one release to another.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum RehearsedStep {
+    Rehearsed,
+    NotRehearsed,
+}
+
+/// One difference that this release names.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub struct ReleaseDifference {
+    pub id: &'static str,
+    pub reason: &'static str,
+}
+
+impl From<&NamedTable> for ReleaseDifference {
+    fn from(named: &NamedTable) -> Self {
+        Self {
+            id: named.id,
+            reason: named.reason,
+        }
+    }
+}
+
+/// The trial installation of a successor, as a report shows it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct TrialReport {
+    pub outcome: TrialOutcome,
+    /// Why there was no trial. The reasons tell what a trial found.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub why: Option<&'static str>,
+    /// How long the trial held the locks of the registry.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub milliseconds: Option<u64>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TrialOutcome {
+    Passed,
+    Failed,
+    /// The trial ended before its last check.
+    NotFinished,
+    NotRun,
+}
+
+impl TrialReport {
+    /// `reasons` is the answer that [`unattended_reasons`] gives for `plan`.
+    fn of(plan: &ActivationPlan, reasons: &[UnattendedReason]) -> Self {
+        let (outcome, why) = match &plan.trial {
+            SuccessorTrial::Passed => (TrialOutcome::Passed, None),
+            SuccessorTrial::Failed(found) if found.iter().any(|reason| reason.path == TRIAL) => {
+                (TrialOutcome::Failed, None)
+            }
+            SuccessorTrial::Failed(_) => (
+                TrialOutcome::NotRun,
+                Some("a check before it already needs a person"),
+            ),
+            SuccessorTrial::NotFinished(_) => (TrialOutcome::NotFinished, None),
+            SuccessorTrial::NotTried if reasons.is_empty() => (
+                TrialOutcome::NotRun,
+                Some("one release built both packages, and the plan lists every change"),
+            ),
+            SuccessorTrial::NotTried => (
+                TrialOutcome::NotRun,
+                Some("other reasons already need a person"),
+            ),
+        };
+        Self {
+            outcome,
+            why,
+            milliseconds: plan
+                .trial_time
+                .map(|time| u64::try_from(time.as_millis()).unwrap_or(u64::MAX)),
+        }
+    }
+}
+
+impl SuccessorChecks {
+    /// What the answer `reasons` rests on, which [`unattended_reasons`] gave
+    /// for the same activation. An activation without a successor has no such
+    /// checks.
+    #[must_use]
+    pub fn of(
+        plan: &ActivationPlan,
+        candidate: &VerifiedPackage,
+        active: Option<&VerifiedPredecessorPackage>,
+        reasons: &[UnattendedReason],
+    ) -> Self {
+        if plan.activation != PlannedActivation::Successor {
+            return Self::default();
+        }
+        let mut checks = Self {
+            trial_installation: Some(TrialReport::of(plan, reasons)),
+            ..Self::default()
+        };
+        let Some(active) = active.filter(|active| active.crosses_compiler_release(candidate))
+        else {
+            return checks;
+        };
+        let compared = ReleaseComparison::of(plan, candidate, active);
+        checks.release_rebuild = compared.changed_files.is_empty().then(|| ReleaseRebuild {
+            active_release: active.compiler_release().map(str::to_owned),
+            release: env!("CARGO_PKG_VERSION"),
+            same_schema: compared.same_schema,
+            release_step: rehearsed_step(plan, active),
+            postgres_major: plan.postgres_major,
+            role_mode: plan.role_mode,
+            features_without_request: unproven_features(active),
+        });
+        checks.release_differences = compared.differences();
+        checks
+    }
+}
+
+fn rehearsed_step(plan: &ActivationPlan, active: &VerifiedPredecessorPackage) -> RehearsedStep {
+    match release_step(
+        active.compiler_release(),
+        plan.postgres_major,
+        plan.role_mode,
+    ) {
+        Some(_) => RehearsedStep::Rehearsed,
+        None => RehearsedStep::NotRehearsed,
+    }
+}
+
+/// The trial of an activation with no person present, as its audit request
+/// names it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum RecordedTrial {
+    Passed,
+    NotNeeded,
+    /// The activation is refused before the trial.
+    NotRun,
+}
+
+/// What the audit request of an activation says when no person was present:
+/// which program decided it, and what the answer rests on. It names releases,
+/// differences, results and a number. No name and no value of the project or of
+/// the deployment is in it. What only a rebuild compares is left out for every
+/// other activation.
+pub(crate) fn unattended_record(
+    plan: &ActivationPlan,
+    candidate: &VerifiedPackage,
+    active: Option<&VerifiedPredecessorPackage>,
+    program_digest: &str,
+    trial: RecordedTrial,
+) -> Value {
+    // Only the active package itself has no predecessor beside it.
+    let (active_release, files_are_equal) = match active {
+        Some(active) => (
+            active.compiler_release(),
+            package_file_reasons(active.files(), &candidate.manifest().files).is_empty(),
+        ),
+        None => (candidate.manifest().compiler.release.as_deref(), true),
+    };
+    let mut record = json!({
+        "activeRelease": active_release,
+        "release": env!("CARGO_PKG_VERSION"),
+        "programDigest": program_digest,
+        "packageFiles": if files_are_equal { "equal" } else { "changed" },
+        "trialInstallation": match trial {
+            RecordedTrial::Passed => "passed",
+            RecordedTrial::NotNeeded => "not-needed",
+            RecordedTrial::NotRun => "not-run",
+        },
+    });
+    let checks = SuccessorChecks::of(plan, candidate, active, &[]);
+    if let Some(rebuild) = checks.release_rebuild {
+        record["releaseStep"] = json!(rebuild.release_step);
+        record["featuresWithoutRequest"] = json!(rebuild.features_without_request.len());
+    }
+    if !checks.release_differences.is_empty() {
+        record["differences"] = checks
+            .release_differences
+            .iter()
+            .map(|difference| difference.id)
+            .collect();
+    }
+    record
+}
+
+/// The trial that a successor needs before it applies unattended.
+pub(crate) struct NeededTrial {
+    /// The engine tables that explain the difference of the two schema
+    /// fingerprints. There are none when the fingerprints agree.
+    pub(crate) engine_tables: Vec<EngineTable<'static>>,
+    crosses_release: bool,
+}
+
+impl NeededTrial {
+    /// The trial the activation `plan` describes needs, or `None` when it
+    /// needs none or something else needs a person.
+    pub(crate) fn of(
+        plan: &ActivationPlan,
+        candidate: &VerifiedPackage,
+        active: &VerifiedPredecessorPackage,
+    ) -> Option<Self> {
+        let reasons = reasons_without_a_trial(plan, candidate, Some(active));
+        Self::after(&reasons, plan, candidate, active)
+    }
+
+    fn after(
+        reasons: &[UnattendedReason],
+        plan: &ActivationPlan,
+        candidate: &VerifiedPackage,
+        active: &VerifiedPredecessorPackage,
+    ) -> Option<Self> {
+        let migration = &candidate.manifest().migration_plan;
+        if plan.activation != PlannedActivation::Successor
+            || !migration.changes.is_empty()
+            || !migration.statements.is_empty()
+            || reasons
+                .iter()
+                .any(|reason| reason.code != ENGINE_SCHEMA_CHANGE)
+        {
+            return None;
+        }
+        let engine_tables = if reasons.is_empty() {
+            Vec::new()
+        } else {
+            release_step(
+                active.compiler_release(),
+                plan.postgres_major,
+                plan.role_mode,
+            )?
+            .engine_tables()
+        };
+        Some(Self {
+            engine_tables,
+            crosses_release: active.crosses_compiler_release(candidate),
+        })
+    }
+
+    /// Compares the register revision that the ledger holds for the active
+    /// package with the one of the candidate. The revision covers generated
+    /// files that no package holds. Within one release another revision is what
+    /// makes the candidate a successor.
+    pub(crate) fn revision_reason(
+        &self,
+        candidate: &VerifiedPackage,
+        recorded: &str,
+    ) -> Option<UnattendedReason> {
+        let same = !self.crosses_release || candidate.registry().revision() == recorded;
+        (!same).then(|| {
+            UnattendedReason::new(
+                PACKAGE_FILE_CHANGED,
+                "registryRevision",
+                "every packaged file is the same, but the register revision that the database holds for the active package is not the one this release computes for it. The revision also covers `generated/action-contracts.json` and its schema, which are not in the package. A person writes both with `bregctl generate actions`, once with the release that built the active package and once with this one, and compares them first",
+            )
+        })
+    }
+}
+
+/// The reason for text sorting orders whose version is not the one the server
+/// sorts by.
+pub(crate) fn text_sorting_reason(outdated: &[String]) -> Option<UnattendedReason> {
+    (!outdated.is_empty()).then(|| {
+        UnattendedReason::new(
+            TEXT_SORTING_CHANGED,
+            "databaseId",
+            format!(
+                "the server now sorts text in another way than when this database recorded it: {}. An index that was built before can miss Records. An administrator rebuilds the indexes that use it with `REINDEX`, then runs `ALTER DATABASE ... REFRESH COLLATION VERSION` for the database default, or `ALTER COLLATION ... REFRESH VERSION` for a collation. Then run `bregctl plan` again",
+                outdated.join(", ")
+            ),
+        )
+    })
+}
+
+impl From<TrialInstallation> for SuccessorTrial {
+    fn from(outcome: TrialInstallation) -> Self {
+        match outcome {
+            TrialInstallation::Passed => Self::Passed,
+            TrialInstallation::Failed(failures) => {
+                let refused = failures.iter().any(|failure| {
+                    matches!(
+                        failure,
+                        TrialFailure::Refused(_) | TrialFailure::TablesExist { .. }
+                    )
+                });
+                Self::Failed(
+                    failures
+                        .iter()
+                        .map(|failure| trial_failure_reason(failure, refused))
+                        .collect(),
+                )
+            }
+            TrialInstallation::NotRun(reason) => Self::NotFinished(trial_not_run_reason(reason)),
+        }
+    }
+}
+
+/// `refused` says whether an apply would stop where the trial did, for this
+/// failure or for another one.
+fn trial_failure_reason(failure: &TrialFailure, refused: bool) -> UnattendedReason {
+    let (code, found) = match failure {
+        TrialFailure::Refused(error) => (ENGINE_SCHEMA_CHANGE, format!("was refused: {error}")),
+        TrialFailure::TablesExist { tables } => (
+            ENGINE_SCHEMA_CHANGE,
+            format!(
+                "found engine tables that no activation added: {}",
+                tables.join(", ")
+            ),
+        ),
+        TrialFailure::TableDefinition {
+            table,
+            measured: Some(_),
+        } => (
+            ENGINE_SCHEMA_CHANGE,
+            format!(
+                "adds the engine table `{table}` with other columns, rules or grants than this release names"
+            ),
+        ),
+        TrialFailure::TableDefinition {
+            table,
+            measured: None,
+        } => (
+            ENGINE_SCHEMA_CHANGE,
+            format!("does not add the engine table `{table}`, which this release names"),
+        ),
+        TrialFailure::RowsWritten { table } => (
+            ENGINE_SCHEMA_CHANGE,
+            format!("writes other rows to `{table}` than an activation records"),
+        ),
+        TrialFailure::TableInUse { table } => (
+            ENGINE_SCHEMA_CHANGE,
+            format!("adds an object that depends on the engine table `{table}`"),
+        ),
+        TrialFailure::Changed(CatalogDifference { part, object }) => (
+            if grants_access(part) {
+                ENGINE_GRANTS_CHANGED
+            } else {
+                ENGINE_SCHEMA_CHANGE
+            },
+            format!("changes the {part} of `{object}`, which this release does not name"),
+        ),
+    };
+    let next = if refused {
+        "Do not apply this package: an apply would stop at the same point, and can leave the registry in maintenance. A person corrects the cause, then runs `bregctl plan` again"
+    } else {
+        "A person finds out what in this database causes it, for example an event trigger or default privileges, and decides whether to run `bregctl apply` without `--unattended`"
+    };
+    UnattendedReason::new(
+        code,
+        TRIAL,
+        format!("a trial installation, which was rolled back, {found}. {next}"),
+    )
+}
+
+/// Whether this part of the catalog says who may use an object.
+fn grants_access(part: &str) -> bool {
+    matches!(part, "grant" | "default privileges" | "membership")
+}
+
+fn trial_not_run_reason(reason: TrialNotRun) -> UnattendedReason {
+    const AGAIN: &str =
+        "Run the same command again at a quiet time. If it says this again, a person looks";
+    let (why, next) = match reason {
+        TrialNotRun::LockWait => (
+            "another session held a lock that it needs, for example a running backup or a long report",
+            "Run the same command again when that session has ended. If it says this again, a person looks",
+        ),
+        TrialNotRun::Deadline => ("it took longer than it may", AGAIN),
+        TrialNotRun::SessionLost => ("its database session ended", AGAIN),
+        TrialNotRun::RowsNotCounted => (
+            "PostgreSQL does not count the rows it writes",
+            "Turn on the PostgreSQL setting `track_counts` for the migration role, then run the same command again",
+        ),
+    };
+    UnattendedReason::new(
+        TRIAL_NOT_FINISHED,
+        TRIAL,
+        format!(
+            "the trial installation did not finish, because {why}. It was rolled back and says nothing about the change. {next}"
+        ),
+    )
+}
+
+/// The reasons that the packages and the plan give before a trial. A schema
+/// fingerprint that a trial can explain is still one of them.
+fn reasons_without_a_trial(
     plan: &ActivationPlan,
     candidate: &VerifiedPackage,
     active: Option<&VerifiedPredecessorPackage>,
@@ -127,8 +640,6 @@ pub fn unattended_reasons(
             ),
         ));
     }
-    reasons.sort();
-    reasons.dedup();
     reasons
 }
 
@@ -188,15 +699,22 @@ fn successor_reasons(
             // told apart from it.
             let crosses_release = active.compiler_release() != candidate_release;
             if crosses_release {
-                package_file_reasons(active.files(), &candidate.manifest().files, reasons);
+                release_reasons(plan, candidate, active, reasons);
             }
             if active.schema_fingerprint() != candidate_fingerprint
                 && (migration_plan.changes.is_empty() || crosses_release)
             {
+                let next = if migration_plan.changes.is_empty() {
+                    "no trial installation showed that it changes nothing else than this release names. If another reason asks to run the command again, do that first. Otherwise a person reviews this change"
+                } else {
+                    "apply a rebuild with no change first, which seals the package with this release, or have a person review this change"
+                };
                 reasons.push(UnattendedReason::new(
                     ENGINE_SCHEMA_CHANGE,
                     "schemaFingerprint",
-                    "the candidate's schema fingerprint differs from the active package's in a way the listed changes do not explain, so apply may change tables the engine owns; apply a rebuild with no change first, which seals the package with this release, or have a person review this change",
+                    format!(
+                        "the candidate's schema fingerprint differs from the active package's in a way the listed changes do not explain, so apply may change tables the engine owns; {next}"
+                    ),
                 ));
             }
         }
@@ -275,14 +793,118 @@ fn registry_setting_reasons(
     }
 }
 
+/// What the files and the engine schema of two packages from different compiler
+/// releases differ in.
+struct ReleaseComparison {
+    same_schema: bool,
+    /// One reason for each file that differs.
+    changed_files: Vec<UnattendedReason>,
+    /// The step that may explain another schema. There is none to look for
+    /// when nothing differs.
+    step: Option<&'static ReleaseStep>,
+}
+
+impl ReleaseComparison {
+    fn of(
+        plan: &ActivationPlan,
+        candidate: &VerifiedPackage,
+        active: &VerifiedPredecessorPackage,
+    ) -> Self {
+        let mut compared = Self {
+            same_schema: active.schema_fingerprint() == candidate.manifest().schema_fingerprint,
+            changed_files: package_file_reasons(active.files(), &candidate.manifest().files),
+            step: None,
+        };
+        if !compared.is_same() {
+            compared.step = release_step(
+                active.compiler_release(),
+                plan.postgres_major,
+                plan.role_mode,
+            );
+        }
+        compared
+    }
+
+    /// The differences of the step that these packages show.
+    fn differences(&self) -> Vec<ReleaseDifference> {
+        match self.step {
+            Some(step) if !self.same_schema => {
+                step.tables.iter().map(ReleaseDifference::from).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn is_same(&self) -> bool {
+        self.same_schema && self.changed_files.is_empty()
+    }
+}
+
+/// The reasons that come from the files of a package another compiler release
+/// sealed. Two packages with the same files and schema need no release step.
+fn release_reasons(
+    plan: &ActivationPlan,
+    candidate: &VerifiedPackage,
+    active: &VerifiedPredecessorPackage,
+    reasons: &mut Vec<UnattendedReason>,
+) {
+    let compared = ReleaseComparison::of(plan, candidate, active);
+    // The activation only takes over the same rules and the same tables, and
+    // the trial installation shows whether the database agrees. What the new
+    // release does otherwise comes with its programs, which start whether or
+    // not this package is activated. A step that nobody rehearsed or a feature
+    // without a request says nothing about the activation, so
+    // `SuccessorChecks` only reports it.
+    if compared.is_same() {
+        return;
+    }
+    reasons.extend(compared.changed_files);
+    if compared.step.is_none() {
+        reasons.push(UnattendedReason::new(
+            RELEASE_NOT_PROVEN,
+            "activePackageDigest",
+            format!(
+                "the upgrade rehearsal of this release has no run from {} on PostgreSQL {} with the role mode `{}`; a person compares both packages first",
+                active.compiler_release().map_or_else(
+                    || "a release that the active package does not name".to_owned(),
+                    |release| format!("v{release}"),
+                ),
+                plan.postgres_major,
+                plan.role_mode,
+            ),
+        ));
+        return;
+    }
+    let unproven = unproven_features(active);
+    if !unproven.is_empty() {
+        reasons.push(UnattendedReason::new(
+            FEATURE_NOT_PROVEN,
+            "activePackageDigest",
+            format!(
+                "the active package uses features that the upgrade rehearsal of this release has no request for: {}; a person compares what they do before and after. People chose the requests for the other features, and no program tests whether a request shows its feature. The rehearsal looks at each feature alone, not at two together. It never compares an accepted signed review completion or a mandate check that says yes, because both need your own runtime file",
+                unproven.join(", ")
+            ),
+        ));
+    }
+}
+
+/// The features of the active package that no request of the upgrade rehearsal
+/// names.
+fn unproven_features(active: &VerifiedPredecessorPackage) -> Vec<String> {
+    features(&unproven_members(
+        active.governed_model(),
+        active.access_inventory(),
+    ))
+}
+
 /// One reason for every packaged file two compiler releases do not write the
 /// same, added and removed files included. A file whose role may differ is
 /// left out.
 fn package_file_reasons(
     active: &[PackageFile],
     candidate: &[PackageFile],
-    reasons: &mut Vec<UnattendedReason>,
-) {
+) -> Vec<UnattendedReason> {
+    let mut reasons = Vec::new();
     let active = files_by_path(active);
     let candidate = files_by_path(candidate);
     let paths: BTreeSet<&str> = active.keys().chain(candidate.keys()).copied().collect();
@@ -309,6 +931,7 @@ fn package_file_reasons(
             ),
         ));
     }
+    reasons
 }
 
 fn files_by_path(files: &[PackageFile]) -> BTreeMap<&str, &PackageFile> {

@@ -6254,7 +6254,7 @@
           "name": "plan",
           "invocation": "bregctl plan",
           "about": "Report what `bregctl apply` would activate for one package, running its checks without changing the database",
-          "long_about": "Report what `bregctl apply` would activate for one package, running its checks without changing the database. A plan uses the migration credential, because apply's checks read what only the migration role may read. It rolls back every check it runs, appends no audit entry, and holds the apply lock while it checks. Pending changes exit 0; a refusal exits 1 and names the fix.",
+          "long_about": "Report what `bregctl apply` would activate for one package, running its checks without changing the database. A plan uses the migration credential, because apply's checks read what only the migration role may read. It rolls back every check it runs, appends no audit entry, and holds the apply lock while it checks. All requests wait while it checks, so do not run it during a backup or at the busiest time. Pending changes exit 0; a refusal exits 1 and names the fix.",
           "usage": "bregctl plan [OPTIONS] --runtime-config <ABSOLUTE_FILE> --package <ABSOLUTE_DIRECTORY>",
           "arguments": [],
           "options": [

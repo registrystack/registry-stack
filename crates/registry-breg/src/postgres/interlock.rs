@@ -128,10 +128,10 @@ pub(crate) struct EngineTable<'a> {
 /// Only `Passed` means every check ran and found nothing.
 #[derive(Debug)]
 #[cfg_attr(
-    not(all(test, feature = "postgres-test")),
+    not(any(feature = "tooling", all(test, feature = "postgres-test"))),
     expect(
         dead_code,
-        reason = "only the PostgreSQL tests read an outcome until a plan does"
+        reason = "only the tooling decides whether a plan needs a trial"
     )
 )]
 pub(crate) enum TrialInstallation {
@@ -143,10 +143,10 @@ pub(crate) enum TrialInstallation {
 
 #[derive(Debug)]
 #[cfg_attr(
-    not(all(test, feature = "postgres-test")),
+    not(any(feature = "tooling", all(test, feature = "postgres-test"))),
     expect(
         dead_code,
-        reason = "only the PostgreSQL tests read a failure until a plan does"
+        reason = "only the tooling decides whether a plan needs a trial"
     )
 )]
 pub(crate) enum TrialFailure {
@@ -2468,10 +2468,10 @@ impl DedicatedApplyConnection {
     /// which undoes the trial and frees the registry lock even if this process
     /// is gone. After that the connection only accepts [`Self::release`].
     #[cfg_attr(
-        not(all(test, feature = "postgres-test")),
+        not(any(feature = "tooling", all(test, feature = "postgres-test"))),
         expect(
             dead_code,
-            reason = "only the PostgreSQL tests call it until a plan does"
+            reason = "only the tooling decides whether a plan needs a trial"
         )
     )]
     #[allow(

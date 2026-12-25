@@ -179,6 +179,8 @@ pub(crate) mod record_contract;
 pub mod record_profile;
 mod record_rule_coverage;
 pub mod release_hooks;
+#[cfg(all(feature = "runtime", feature = "tooling"))]
+mod release_steps;
 pub mod review_integration;
 #[cfg(feature = "runtime")]
 pub mod review_recovery;

@@ -49,6 +49,10 @@ use crate::proposal_retention::RecordReads;
 use crate::timer_activation_preview::{
     timer_activation_preview_definitions, TimerActivationPreview,
 };
+#[cfg(feature = "tooling")]
+use crate::unattended::{
+    text_sorting_reason, unattended_record, NeededTrial, RecordedTrial, SuccessorTrial,
+};
 
 const MAX_LOCK_TIMEOUT: Duration = Duration::from_secs(300);
 const MAX_STATEMENT_TIMEOUT: Duration = Duration::from_secs(60 * 60);
@@ -161,6 +165,11 @@ pub enum MigrationError {
     /// database is in another one. Refused before the activation began.
     #[error("the database is not in the state the expected plan was made for")]
     PlanOutdated,
+    /// The trial installation the request repeats before its activation ended
+    /// before its last check, for the given reason. Refused before the
+    /// activation began.
+    #[error("{0}")]
+    TrialNotFinished(String),
     /// The runtime identity names a different database than the one the
     /// registry state records.
     #[error("the runtime identity names a different database than the registry records")]
@@ -1210,6 +1219,8 @@ pub struct ApplyVerifiedPackageRequest<'a> {
     accepted_blocks: u64,
     only_unchanged: bool,
     expected_plan: Option<&'a ActivationPlan>,
+    #[cfg(feature = "tooling")]
+    unattended_program: Option<&'a str>,
 }
 
 /// The key source one apply resolves field-encryption data keys through. It
@@ -1263,6 +1274,8 @@ impl<'a> ApplyVerifiedPackageRequest<'a> {
             accepted_blocks: 0,
             only_unchanged: false,
             expected_plan: None,
+            #[cfg(feature = "tooling")]
+            unattended_program: None,
         }
     }
 
@@ -1310,6 +1323,8 @@ impl<'a> ApplyVerifiedPackageRequest<'a> {
             accepted_blocks: 0,
             only_unchanged: false,
             expected_plan: None,
+            #[cfg(feature = "tooling")]
+            unattended_program: None,
         }
     }
 
@@ -1333,12 +1348,23 @@ impl<'a> ApplyVerifiedPackageRequest<'a> {
     /// from the plan covers what this apply does. The state is compared under
     /// the apply lock, and an activation over any other is refused before it
     /// starts. A database already at the target is answered as unchanged.
-    /// Open work is not compared: the accepted count decides it. The remaining
-    /// reasons for a person follow from the active package and the target
-    /// alone, and the apply binds both itself.
+    /// A successor that needed a trial installation gets another one, and only
+    /// one that passes is accepted. Open work is not compared: the accepted
+    /// count decides it. The remaining reasons for a person follow from the
+    /// active package and the target alone, and the apply binds both itself.
     #[must_use]
     pub fn with_expected_plan(mut self, plan: &'a ActivationPlan) -> Self {
         self.expected_plan = Some(plan);
+        self
+    }
+
+    /// Record in the activation audit that no person was present: which
+    /// program decided it, by the digest of its file, and what the expected
+    /// plan rests on.
+    #[cfg(feature = "tooling")]
+    #[must_use]
+    pub fn with_unattended_program(mut self, program_digest: &'a str) -> Self {
+        self.unattended_program = Some(program_digest);
         self
     }
 
@@ -1854,12 +1880,16 @@ async fn changed_catalog_finding(
 }
 
 fn already_active_plan(
+    current: &ExpectedRegistryIdentity,
     role_mode: RoleMode,
+    postgres_major: u16,
     active_catalog_finding: Option<String>,
 ) -> ActivationPlan {
     ActivationPlan {
         activation: PlannedActivation::AlreadyActive,
+        active_activation_id: Some(current.activation_id.clone()),
         role_mode: role_mode.as_str(),
+        postgres_major,
         resumes_activation_id: None,
         required_backups: Vec::new(),
         timer_previews: Vec::new(),
@@ -1873,6 +1903,10 @@ fn already_active_plan(
         active_catalog_finding,
         repaired_row_policies: Vec::new(),
         only_row_policies: false,
+        #[cfg(feature = "tooling")]
+        trial: SuccessorTrial::NotTried,
+        #[cfg(feature = "tooling")]
+        trial_time: None,
         checks: PlannedActivation::AlreadyActive.checks(),
     }
 }
@@ -1939,8 +1973,12 @@ pub struct AppliedActivation {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ActivationPlan {
     pub activation: PlannedActivation,
+    /// The activation the database serves, or `None` before the first one.
+    pub active_activation_id: Option<String>,
     /// `single` or `split`, as the configured roles make it.
     pub role_mode: &'static str,
+    /// The major version of the PostgreSQL server.
+    pub postgres_major: u16,
     /// The activation an interrupted apply of the same package recorded,
     /// which the next apply resumes instead of starting another.
     pub resumes_activation_id: Option<String>,
@@ -1985,6 +2023,13 @@ pub struct ActivationPlan {
     pub repaired_row_policies: Vec<String>,
     /// Whether those row policies are all that differs.
     pub only_row_policies: bool,
+    /// What a trial installation of a successor showed that nothing else
+    /// sends to a person.
+    #[cfg(feature = "tooling")]
+    pub trial: SuccessorTrial,
+    /// How long that trial held the locks of the registry.
+    #[cfg(feature = "tooling")]
+    pub trial_time: Option<Duration>,
     /// The database checks that passed, in the order they ran.
     pub checks: &'static [&'static str],
 }
@@ -2176,6 +2221,95 @@ async fn prepare_indexes(
     )
     .await
     .map_err(refusal_before_maintenance)
+}
+
+/// The trial that the activation `plan` describes needs before it applies with
+/// no person present.
+#[cfg(feature = "tooling")]
+fn needed_trial(
+    plan: &ActivationPlan,
+    request: &ApplyVerifiedPackageRequest<'_>,
+) -> Option<NeededTrial> {
+    NeededTrial::of(plan, request.package, request.verified_predecessor?)
+}
+
+/// Answers whether the database takes the successor as the packages promise,
+/// and how long the trial took. The two reads come first, because a trial
+/// holds locks and cannot change what they find. The connection only accepts a
+/// release after it.
+#[cfg(feature = "tooling")]
+async fn try_successor(
+    connection: &mut VerifiedPackageApplyConnection,
+    request: &ApplyVerifiedPackageRequest<'_>,
+    needed: &NeededTrial,
+    current: &ExpectedRegistryIdentity,
+    target: &ExpectedRegistryIdentity,
+    transition: MaintenanceTransition<'_>,
+    catalog_check: Option<SuccessorCatalogCheck<'_>>,
+) -> Result<(SuccessorTrial, Option<Duration>)> {
+    let client = connection.client_for_activation_inspection();
+    let outdated = crate::postgres::outdated_text_sorting(client)
+        .await
+        .map_err(refusal_before_maintenance)?;
+    let recorded = active_registry_revision(client)
+        .await
+        .map_err(refusal_before_maintenance)?;
+    let found: Vec<_> = text_sorting_reason(&outdated)
+        .into_iter()
+        .chain(needed.revision_reason(request.package, &recorded))
+        .collect();
+    if !found.is_empty() {
+        return Ok((SuccessorTrial::Failed(found), None));
+    }
+    let started = std::time::Instant::now();
+    let outcome = connection
+        .try_successor_installation(
+            request.package.registry(),
+            request.active_model_baseline().as_deref(),
+            current,
+            target,
+            transition,
+            request.event_destination_compatibility_inventory,
+            catalog_check,
+            &needed.engine_tables,
+        )
+        .await
+        .map_err(refusal_before_maintenance)?;
+    Ok((outcome.into(), Some(started.elapsed())))
+}
+
+/// What the audit request says when no person is present, or `None` when one
+/// is.
+#[cfg(feature = "tooling")]
+fn unattended_audit(
+    request: &ApplyVerifiedPackageRequest<'_>,
+    trial: RecordedTrial,
+) -> Option<Value> {
+    Some(unattended_record(
+        request.expected_plan?,
+        request.package,
+        request.verified_predecessor,
+        request.unattended_program?,
+        trial,
+    ))
+}
+
+/// The register revision the ledger holds for the active package.
+#[cfg(feature = "tooling")]
+async fn active_registry_revision(
+    client: &tokio_postgres::Client,
+) -> crate::postgres::Result<String> {
+    Ok(client
+        .query_one(
+            "SELECT migration.registry_revision
+               FROM registry_internal.registry_state AS state
+               JOIN registry_internal.registry_migrations AS migration
+                 ON migration.activation_id = state.active_activation_id
+              WHERE state.singleton AND migration.outcome = 'applied'",
+            &[],
+        )
+        .await?
+        .get(0))
 }
 
 async fn activate_inner(
@@ -2435,6 +2569,17 @@ async fn activate_inner(
         let _ = connection.release().await;
         return Err(prerequisite_refusal(error));
     }
+    let postgres_major = match crate::postgres::postgres_major(
+        connection.client_for_activation_inspection(),
+    )
+    .await
+    {
+        Ok(postgres_major) => postgres_major,
+        Err(error) => {
+            let _ = connection.release().await;
+            return Err(refusal_before_maintenance(error));
+        }
+    };
     // A retry of the same target resumes the activation its first attempt
     // recorded, with the roles that attempt started with; any other apply is
     // a fresh activation.
@@ -2546,7 +2691,9 @@ async fn activate_inner(
                         if mode == ApplyMode::Plan {
                             let _ = connection.release().await;
                             return Ok(Activated::Planned(already_active_plan(
+                                current,
                                 ledger.role_mode,
+                                postgres_major,
                                 finding,
                             )));
                         }
@@ -2626,6 +2773,8 @@ async fn activate_inner(
         Some(_) if role_change => PlannedActivation::RoleChange,
         Some(_) => PlannedActivation::Successor,
     };
+    // Every begin compares this activation with the locked state row.
+    let active_activation_id = current.map(|current| current.activation_id.clone());
     let statistical_release_impacts = match successor_history.and_then(|(baseline, _)| baseline) {
         Some(predecessor) if mode == ApplyMode::Plan || request.expected_plan.is_some() => {
             let impacts = read_statistical_release_impacts(
@@ -2646,6 +2795,7 @@ async fn activate_inner(
     };
     if let Some(expected) = request.expected_plan {
         if activation != expected.activation
+            || active_activation_id != expected.active_activation_id
             || resumes_activation_id != expected.resumes_activation_id
             || only_row_policies != expected.only_row_policies
             || repaired_row_policies != expected.repaired_row_policies
@@ -2814,11 +2964,12 @@ async fn activate_inner(
             Vec::new()
         };
         let hierarchy_fills = plan_hierarchy_fills(&mut connection, request).await?;
-        let released = connection.release().await;
-        released.map_err(|_| MigrationError::ApplyFailed)?;
-        return Ok(Activated::Planned(ActivationPlan {
+        #[cfg_attr(not(feature = "tooling"), allow(unused_mut))]
+        let mut plan = ActivationPlan {
             activation,
+            active_activation_id,
             role_mode: ledger.role_mode.as_str(),
+            postgres_major,
             resumes_activation_id,
             required_backups,
             timer_previews,
@@ -2832,13 +2983,52 @@ async fn activate_inner(
             active_catalog_finding: remaining_finding,
             repaired_row_policies,
             only_row_policies,
+            #[cfg(feature = "tooling")]
+            trial: SuccessorTrial::NotTried,
+            #[cfg(feature = "tooling")]
+            trial_time: None,
             checks: activation.checks(),
-        }));
+        };
+        // The trial is the last use of the connection, because PostgreSQL ends
+        // the session of one that takes too long.
+        #[cfg(feature = "tooling")]
+        if let (Some(current), Some(needed)) = (current, needed_trial(&plan, request)) {
+            (plan.trial, plan.trial_time) = try_successor(
+                &mut connection,
+                request,
+                &needed,
+                current,
+                &target,
+                transition(),
+                successor_catalog_check(),
+            )
+            .await?;
+        }
+        let released = connection.release().await;
+        released.map_err(|_| MigrationError::ApplyFailed)?;
+        return Ok(Activated::Planned(plan));
     }
     let Some(audit) = request.audit.as_ref() else {
         let _ = connection.release().await;
         return Err(MigrationError::ActivationAuditUnavailable);
     };
+    #[cfg(feature = "tooling")]
+    let needed = request
+        .expected_plan
+        .and_then(|expected| needed_trial(expected, request));
+    #[cfg(feature = "tooling")]
+    let unattended = |tried| {
+        unattended_audit(
+            request,
+            match (&needed, tried) {
+                (None, _) => RecordedTrial::NotNeeded,
+                (Some(_), true) => RecordedTrial::Passed,
+                (Some(_), false) => RecordedTrial::NotRun,
+            },
+        )
+    };
+    #[cfg(not(feature = "tooling"))]
+    let unattended = |_| None;
     if let (ApplyMode::Check, Some(current)) = (mode, current) {
         let checked = async {
             refuse_outside_dependents(&connection, request, retired_runtime_role.as_ref()).await?;
@@ -2884,8 +3074,11 @@ async fn activate_inner(
             Some(current),
             &target,
             &ledger,
-            request.accepted_blocks,
-            &repaired_row_policies,
+            ActivationTerms {
+                accepted_blocks: request.accepted_blocks,
+                repaired_row_policies: &repaired_row_policies,
+                unattended: unattended(false),
+            },
         )
         .await
         {
@@ -2896,14 +3089,46 @@ async fn activate_inner(
             }
         };
     }
+    // The trial of the plan ended with its transaction, so the expected plan
+    // is tried again in the session that activates. This session holds the
+    // registry lock from here to the commit of the activation.
+    #[cfg(feature = "tooling")]
+    if let (Some(current), Some(needed)) = (current, needed.as_ref()) {
+        let tried = try_successor(
+            &mut connection,
+            request,
+            needed,
+            current,
+            &target,
+            transition(),
+            successor_catalog_check(),
+        )
+        .await;
+        let refusal = match tried {
+            Ok((SuccessorTrial::Passed, _)) => None,
+            Ok((SuccessorTrial::Failed(_), _)) => Some(MigrationError::PlanOutdated),
+            Ok((SuccessorTrial::NotFinished(reason), _)) => {
+                Some(MigrationError::TrialNotFinished(reason.message))
+            }
+            Ok((SuccessorTrial::NotTried, _)) => Some(MigrationError::ApplyFailed),
+            Err(error) => Some(error),
+        };
+        if let Some(refusal) = refusal {
+            let _ = connection.release().await;
+            return Err(refusal);
+        }
+    }
     let attempt = match ActivationAttempt::begin(
         audit,
         request.deployment,
         current,
         &target,
         &ledger,
-        request.accepted_blocks,
-        &repaired_row_policies,
+        ActivationTerms {
+            accepted_blocks: request.accepted_blocks,
+            repaired_row_policies: &repaired_row_policies,
+            unattended: unattended(true),
+        },
     )
     .await
     {
@@ -3986,23 +4211,32 @@ struct ActivationAttempt {
     record: Value,
 }
 
+/// What an activation starts with, beside its identities.
+struct ActivationTerms<'a> {
+    /// How much open work it may block.
+    accepted_blocks: u64,
+    /// The row policies it is for, by name.
+    repaired_row_policies: &'a [String],
+    /// What the answer rests on when no person was present.
+    unattended: Option<Value>,
+}
+
 /// The largest integer the canonical audit entry carries exactly. An operator
 /// may accept any `u64`, and a larger one would refuse the entry.
 const MAX_AUDIT_INTEGER: u64 = (1 << 53) - 1;
 
 impl ActivationAttempt {
     /// Records identities, the plan shape, the role mode, the keyed operator
-    /// reference, how much open work it may block, and the row policies the
-    /// activation is for, by name; no package, catalog, or record value.
-    /// Request and response share the activation id as their correlation.
+    /// reference, and the terms of the activation; no package, catalog, or
+    /// record value. Request and response share the activation id as their
+    /// correlation.
     async fn begin(
         audit: &RegistryAudit,
         deployment: ActivationDeployment<'_>,
         prior: Option<&ExpectedRegistryIdentity>,
         target: &ExpectedRegistryIdentity,
         ledger: &MigrationLedgerEntry,
-        accepted_blocks: u64,
-        repaired_row_policies: &[String],
+        terms: ActivationTerms<'_>,
     ) -> Result<Self> {
         let mut record = json!({
             "operationId": ACTIVATION_AUDIT_OPERATION_ID,
@@ -4018,10 +4252,13 @@ impl ActivationAttempt {
             "instanceId": deployment.instance_id(),
             "roleMode": ledger.role_mode.as_str(),
             "operatorReference": ledger.operator_reference_hash,
-            "acceptedBlocks": accepted_blocks.min(MAX_AUDIT_INTEGER),
+            "acceptedBlocks": terms.accepted_blocks.min(MAX_AUDIT_INTEGER),
         });
-        if !repaired_row_policies.is_empty() {
-            record["repairedRowPolicies"] = json!(repaired_row_policies);
+        if !terms.repaired_row_policies.is_empty() {
+            record["repairedRowPolicies"] = json!(terms.repaired_row_policies);
+        }
+        if let Some(unattended) = terms.unattended {
+            record["unattended"] = unattended;
         }
         Self::open(audit, target.activation_id.clone(), record).await
     }

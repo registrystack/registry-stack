@@ -1021,6 +1021,21 @@ pub(crate) async fn verify_postgres_version(client: &impl GenericClient) -> Resu
     check_postgres_version_num(&version_num)
 }
 
+/// The major version of the PostgreSQL server.
+#[cfg(feature = "runtime")]
+pub(crate) async fn postgres_major(client: &impl GenericClient) -> Result<u16> {
+    let version: i32 = client
+        .query_one(
+            "SELECT current_setting('server_version_num')::integer / 10000",
+            &[],
+        )
+        .await?
+        .get(0);
+    u16::try_from(version).map_err(|_| {
+        PostgresKernelError::Configuration("the PostgreSQL major version is out of range")
+    })
+}
+
 /// Refuse a server older than PostgreSQL 17 or a database whose
 /// `server_encoding` is not UTF8.
 pub(crate) async fn verify_postgres_17_or_newer(client: &impl GenericClient) -> Result<()> {
@@ -1306,16 +1321,7 @@ pub(crate) async fn rehearse_schema_fingerprint_with_connection(
         let expected_catalog = ExpectedManagedCatalog::compiled(registry);
         let fingerprint =
             managed_schema_fingerprint(&transaction, runtime_role, &expected_catalog).await?;
-        let version: i32 = transaction
-            .query_one(
-                "SELECT current_setting('server_version_num')::integer / 10000",
-                &[],
-            )
-            .await?
-            .get(0);
-        let postgres_major = u16::try_from(version).map_err(|_| {
-            PostgresKernelError::Configuration("the PostgreSQL major version is out of range")
-        })?;
+        let postgres_major = postgres_major(&transaction).await?;
         transaction.rollback().await?;
         Ok(SchemaMeasurement {
             fingerprint,

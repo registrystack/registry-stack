@@ -776,6 +776,8 @@ pub struct VerifiedPredecessorPackage {
     /// only what the change set compares, so the unattended answer reads the
     /// rest here without changing what the package seals.
     governed_model: Value,
+    /// The archived access inventory, as read, for the same answer.
+    access_inventory: Value,
     translated_proposal_ownership_revision: Option<String>,
     history_schema_descriptor: HistorySchemaDescriptor,
     legacy_display: bool,
@@ -857,6 +859,12 @@ impl VerifiedPredecessorPackage {
     /// file.
     pub fn governed_model(&self) -> &Value {
         &self.governed_model
+    }
+
+    /// The archived access inventory document, as verified against the sum
+    /// file.
+    pub fn access_inventory(&self) -> &Value {
+        &self.access_inventory
     }
 
     pub(crate) fn governs_the_same_model(&self, successor: &VerifiedPackage) -> bool {
@@ -5485,12 +5493,15 @@ fn validate_predecessor_body(
         .map_err(predecessor_model_refusal)?;
 
     let governed_model = packaged_governed_model(&manifest, loaded)?;
+    let access_inventory =
+        packaged_manifest_value(&manifest, loaded, PackageFileRole::AccessInventory)?;
 
     Ok(VerifiedPredecessorPackage {
         manifest,
         package_digest,
         migration_baseline,
         governed_model,
+        access_inventory,
         translated_proposal_ownership_revision: governed.translated_proposal_ownership_revision,
         history_schema_descriptor,
         legacy_display: sources.has_legacy_display(),

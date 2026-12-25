@@ -39,6 +39,7 @@ use registry_breg::postgres::{BaselineFingerprintDrift, MigrationRehearsalError}
 use registry_breg::runtime_config::RuntimeConfigError;
 use registry_breg::timer_activation_preview::TimerActivationPreview;
 use registry_breg::tooling::{classify_registry_diff, CompiledRegistryDiff, DiffClassification};
+use registry_breg::unattended::{RehearsedStep, ReleaseRebuild, SuccessorChecks, TrialOutcome};
 use registry_breg::{
     compile_project_with_assets, parse_module_yaml, parse_project_yaml, CompileFailure,
     CompileProfile, CompiledRegistry, Diagnostic, DiagnosticSeverity, GeneratedArtifact,
@@ -316,7 +317,8 @@ enum Command {
     ///
     /// A plan uses the migration credential, because apply's checks read what only the migration
     /// role may read. It rolls back every check it runs, appends no audit entry, and holds the
-    /// apply lock while it checks. Pending changes exit 0; a refusal exits 1 and names the fix.
+    /// apply lock while it checks. All requests wait while it checks, so do not run it during a
+    /// backup or at the busiest time. Pending changes exit 0; a refusal exits 1 and names the fix.
     Plan(PlanArgs),
     /// Report the active package and the activation ledger the database records.
     ///
@@ -2843,6 +2845,13 @@ enum ApplyReportOutcome {
         /// that gave back a lost runtime grant.
         #[serde(skip_serializing_if = "Option::is_none")]
         finding: Option<String>,
+        /// What an operator does next, absent while `finding` says what stops
+        /// the service.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        next_step: Option<&'static str>,
+        /// What an activation with no person present rests on.
+        #[serde(flatten)]
+        checks: SuccessorChecks,
     },
     Unchanged {
         active_activation_id: String,
@@ -2855,8 +2864,12 @@ enum ApplyReportOutcome {
 /// Whether the service was restarted since the activation is not known here.
 const UNCHANGED_NEXT_STEP: &str = "Restart the service unless you know that it was restarted after this activation finished. Then run `bregctl doctor --runtime-config FILE`.";
 
-/// The same, while the runtime file names the package the target replaced.
-const RUNTIME_FILE_NEXT_STEP: &str = "Set `package.root` in the runtime file to this package, and `package.expectedDigest` to its digest. Then restart the service, and run `bregctl doctor --runtime-config FILE`.";
+/// The same after an activation of another package than the runtime file names.
+const RUNTIME_FILE_NEXT_STEP: &str = "Set `package.root` in the runtime file to this package, and `package.expectedDigest` to its digest. Run `bregctl verify --runtime-config FILE`. Then restart the service, wait until `/ready` answers 200, and run `bregctl doctor --runtime-config FILE`.";
+
+/// The same after another activation of the package the runtime file names.
+const RESTART_NEXT_STEP: &str =
+    "Restart the service, and wait until `/ready` answers 200. Running servers answer 503 until then.";
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -2871,6 +2884,8 @@ struct PlanSuccessReport {
     /// computed against this database and never taken from the caller.
     applies_unattended: bool,
     unattended_reasons: Vec<registry_breg::unattended::UnattendedReason>,
+    #[serde(flatten)]
+    successor_checks: SuccessorChecks,
     activation: PlanActivation,
     package_digest: String,
     database_id: String,
@@ -7819,6 +7834,7 @@ fn apply(posture: DeclaredPosture, args: &ApplyArgs) -> Result<ApplySuccessRepor
             accepted_blocks: args.accept_blocked,
             unattended: args.unattended,
             expected_plan: None,
+            unattended_program: None,
         },
     )
     .map_err(|error| match error {
@@ -7857,7 +7873,9 @@ fn apply(posture: DeclaredPosture, args: &ApplyArgs) -> Result<ApplySuccessRepor
                 open_import_runs: recorded.open_import_runs,
                 repaired_row_policies: recorded.repaired_row_policies,
                 only_row_policies: recorded.only_row_policies,
+                next_step: activated_next_step(recorded.activation, recorded.finding.as_deref()),
                 finding: recorded.finding,
+                checks: outcome.checks,
             },
         ),
         ApplyLifecycleChange::Unchanged {
@@ -7890,6 +7908,23 @@ fn apply(posture: DeclaredPosture, args: &ApplyArgs) -> Result<ApplySuccessRepor
         schema_fingerprint: outcome.schema_fingerprint,
         blocked_open_work,
         outcome: reported,
+    })
+}
+
+/// What an operator does after an activation, or `None` while `finding` says
+/// what stops the service.
+fn activated_next_step(
+    activation: ApplyLifecycleActivation,
+    finding: Option<&str>,
+) -> Option<&'static str> {
+    if finding.is_some() {
+        return None;
+    }
+    Some(match activation {
+        ApplyLifecycleActivation::RoleChange => RESTART_NEXT_STEP,
+        ApplyLifecycleActivation::Initial | ApplyLifecycleActivation::Successor => {
+            RUNTIME_FILE_NEXT_STEP
+        }
     })
 }
 
@@ -8046,6 +8081,7 @@ fn plan(posture: DeclaredPosture, args: &PlanArgs) -> Result<PlanSuccessReport, 
         pending: outcome.plan.activation.is_pending(),
         applies_unattended: outcome.unattended_reasons.is_empty(),
         unattended_reasons: outcome.unattended_reasons,
+        successor_checks: outcome.checks,
         activation: match outcome.plan.activation {
             registry_breg::migration::PlannedActivation::Initial => PlanActivation::Initial,
             registry_breg::migration::PlannedActivation::Successor => PlanActivation::Successor,
@@ -9091,6 +9127,20 @@ fn lifecycle_failure(command: &'static str, error: ApplyLifecycleError) -> Failu
             DiagnosticArtifact::RuntimeConfiguration,
             SuggestedAction::CorrectRuntimeConfiguration,
         ),
+        ApplyLifecycleError::ProgramFile(error) => {
+            return source_failure(
+                command,
+                diagnostic(
+                    "apply.program.unreadable",
+                    "program",
+                    &format!(
+                        "`bregctl apply --unattended` records the digest of its own program file, and it could not read that file: {error}. Nothing was changed. Run the installed `bregctl` again, from a file its user may read"
+                    ),
+                ),
+                DiagnosticArtifact::PackageActivation,
+                SuggestedAction::RetryPinnedApply,
+            );
+        }
         ApplyLifecycleError::Runtime => (
             "apply.runtime.unavailable",
             "runtime",
@@ -9364,6 +9414,20 @@ fn lifecycle_failure(command: &'static str, error: ApplyLifecycleError) -> Failu
                 DiagnosticArtifact::PackageActivation,
                 SuggestedAction::RerunPlanOnIntendedPackage,
             ),
+            registry_breg::migration::MigrationError::TrialNotFinished(reason) => {
+                return source_failure(
+                    command,
+                    diagnostic(
+                        "apply.trial.not-finished",
+                        "database",
+                        &format!(
+                            "`bregctl apply --unattended` tries the installation again before it activates the package. This time {reason}. No activation was started"
+                        ),
+                    ),
+                    DiagnosticArtifact::PackageActivation,
+                    SuggestedAction::RetryPinnedApply,
+                );
+            }
             registry_breg::migration::MigrationError::AlreadyActive => {
                 return FailureReport {
                     ok: false,
@@ -16670,7 +16734,7 @@ fn write_apply_success(
             ApplyActivation::Initial => "Activated the first package on this registry.",
             ApplyActivation::Successor => "Activated the package over its predecessor.",
             ApplyActivation::RoleChange if repaired => {
-                "Activated the active package again to install the row policies this release computes for it. Restart the service: running servers answer 503 until then."
+                "Activated the active package again to install the row policies this release computes for it."
             }
             ApplyActivation::RoleChange => {
                 "Activated the active package again with the configured database roles."
@@ -16700,6 +16764,8 @@ fn write_apply_success(
                 open_import_runs,
                 repaired_row_policies,
                 finding,
+                next_step,
+                checks,
                 ..
             } => {
                 pairs.push(("activation id", activation_id.clone()));
@@ -16723,6 +16789,11 @@ fn write_apply_success(
                 );
                 push_open_import_runs(open_import_runs, &mut lines);
                 push_blocked_open_work(&report.blocked_open_work, open_proposals, &mut lines);
+                push_successor_checks(checks, &mut lines);
+                if let Some(next_step) = next_step {
+                    lines.blank();
+                    lines.prose(0, next_step);
+                }
             }
             ApplyReportOutcome::Unchanged {
                 active_activation_id,
@@ -16740,6 +16811,113 @@ fn write_apply_success(
         stdout.write_all(lines.finish().as_bytes())
     };
     write_result(result, stderr)
+}
+
+/// What the answer for a successor rests on.
+fn push_successor_checks(checks: &SuccessorChecks, lines: &mut report::Lines) {
+    let rebuild = checks.release_rebuild.as_ref();
+    if let Some(rebuild) = rebuild {
+        let active = rebuild.active_release.as_deref().map_or_else(
+            || "does not say which release built it".to_owned(),
+            |active| format!("says that release {active} built it"),
+        );
+        let schema = match (rebuild.same_schema, checks.release_differences.is_empty()) {
+            (true, true) => "and the same schema.",
+            (false, true) => "but not the same schema.",
+            (_, false) => "and the same schema, apart from what the release itself changes.",
+        };
+        lines.blank();
+        lines.prose(
+            0,
+            &format!(
+                "Release {} rebuilt a package that {active}. Both hold the same files, except those that belong to one activation, {schema}",
+                rebuild.release
+            ),
+        );
+    }
+    if !checks.release_differences.is_empty() {
+        lines.blank();
+        lines.item("the release itself changes");
+        for difference in &checks.release_differences {
+            lines.item_at(1, &format!("{}: {}", difference.id, difference.reason));
+        }
+    }
+    if let Some(trial) = &checks.trial_installation {
+        let outcome = match trial.outcome {
+            TrialOutcome::Passed => "passed",
+            TrialOutcome::Failed => "failed",
+            TrialOutcome::NotFinished => "not finished",
+            TrialOutcome::NotRun => "not run",
+        };
+        let mut line = format!("Trial installation: {outcome}");
+        if let Some(time) = trial.milliseconds {
+            line.push_str(&format!(", {}.{} seconds", time / 1000, time % 1000 / 100));
+        }
+        if let Some(why) = trial.why {
+            line.push_str(&format!(", because {why}"));
+        }
+        line.push('.');
+        if trial.outcome == TrialOutcome::Passed && rebuild.is_some() {
+            line.push_str(" It changed nothing else.");
+        }
+        lines.blank();
+        lines.prose(0, &line);
+    }
+    if let Some(rebuild) = rebuild {
+        push_unchecked_behaviour(rebuild, lines);
+    }
+}
+
+/// What no comparison of two packages shows: how the release behaves.
+fn push_unchecked_behaviour(rebuild: &ReleaseRebuild, lines: &mut report::Lines) {
+    let release = rebuild.release;
+    lines.prose(
+        0,
+        &format!("This says nothing about how release {release} behaves. That changes when its programs start."),
+    );
+    let features = if rebuild.features_without_request.is_empty() {
+        "none".to_owned()
+    } else {
+        rebuild.features_without_request.join(", ")
+    };
+    lines.prose(
+        0,
+        &format!("Features of this project that the upgrade rehearsal has no request for: {features}. It tries each feature alone, not combinations."),
+    );
+    let ran = match rebuild.release_step {
+        RehearsedStep::Rehearsed => "An",
+        RehearsedStep::NotRehearsed => "No",
+    };
+    lines.prose(
+        0,
+        &format!(
+            "{ran} upgrade rehearsal ran from {} to release {release} on PostgreSQL {} with the role mode `{}`.",
+            rebuild
+                .active_release
+                .as_deref()
+                .map_or_else(|| "an unnamed release".to_owned(), |active| format!("release {active}")),
+            rebuild.postgres_major,
+            rebuild.role_mode
+        ),
+    );
+}
+
+/// What a plan of a rebuild left out, and what the activation ends.
+fn push_rebuild_limits(checks: &SuccessorChecks, unattended: bool, lines: &mut report::Lines) {
+    if checks.release_rebuild.is_none() {
+        return;
+    }
+    for line in [
+        Some("Not compared: runtime file, Casework policy, time zone data, Unicode data."),
+        Some("Requests wait while `plan` and `apply` run. After `operationalTimeouts.recordLockMilliseconds`, 5 seconds by default, they get 503."),
+        Some("The activation ends the list cursors and the Record ETags that BReg gave out before it. BReg answers 503 from then until it restarts with the new package."),
+        unattended.then_some("No person needs to compare the packages."),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        lines.prose(0, line);
+    }
 }
 
 fn push_repaired_row_policies(title: &str, policies: &[String], lines: &mut report::Lines) {
@@ -16905,6 +17083,12 @@ fn write_plan_success(
                 lines.item_at(1, binding);
             }
         }
+        push_successor_checks(&report.successor_checks, &mut lines);
+        push_rebuild_limits(
+            &report.successor_checks,
+            report.applies_unattended,
+            &mut lines,
+        );
         if !report.unattended_reasons.is_empty() {
             lines.blank();
             lines.item("needs a person because");
@@ -22960,6 +23144,7 @@ fn apply_lifecycle_enforces_shared_operator_reference_grammar_before_runtime_con
                 expected_database_id: None,
                 accepted_blocks: 0,
                 unattended: false,
+                unattended_program: None,
                 expected_plan: None,
             },
         )
@@ -23128,6 +23313,21 @@ fn apply_chain_refusals_name_the_operators_next_command() {
             "Run `bregctl plan` again",
         ),
         (
+            ApplyLifecycleError::Apply(MigrationError::TrialNotFinished(
+                "the trial installation did not finish. Run the same command again at a quiet time"
+                    .into(),
+            )),
+            "apply.trial.not-finished",
+            "database",
+            "Run the same command again at a quiet time",
+        ),
+        (
+            ApplyLifecycleError::ProgramFile(io::ErrorKind::PermissionDenied),
+            "apply.program.unreadable",
+            "program",
+            "from a file its user may read",
+        ),
+        (
             ApplyLifecycleError::Apply(MigrationError::AlreadyActive),
             "apply.package.already-active",
             "package",
@@ -23204,9 +23404,10 @@ fn apply_chain_refusals_name_the_operators_next_command() {
             "{next}: {}",
             diagnostic.message
         );
-        // An apply may build an index before it finds its answer outdated, so
-        // that refusal speaks only of the activation.
-        let database = if code == "apply.plan.outdated" {
+        // An apply may build an index before it finds its answer outdated or
+        // cannot repeat its trial, so these refusals speak only of the
+        // activation.
+        let database = if ["apply.plan.outdated", "apply.trial.not-finished"].contains(&code) {
             "No activation was started"
         } else {
             "Nothing was changed"
@@ -25050,6 +25251,250 @@ fn unique_indexes_built_ahead_are_named_by_plan_doctor_and_a_failed_apply() {
     let advisory = &report["advisories"][0];
     assert_eq!(advisory["code"], "database.unique-index-not-active");
     assert!(advisory["message"].as_str().unwrap().contains(repair));
+}
+
+#[cfg(test)]
+mod successor_check_tests {
+    use super::*;
+    use registry_breg::unattended::{ReleaseDifference, ReleaseRebuild, TrialReport};
+
+    fn rebuild_from_v062() -> ReleaseRebuild {
+        ReleaseRebuild {
+            active_release: Some("0.62.0".to_owned()),
+            release: "0.63.0",
+            same_schema: true,
+            release_step: RehearsedStep::NotRehearsed,
+            postgres_major: 17,
+            role_mode: "split",
+            features_without_request: Vec::new(),
+        }
+    }
+
+    fn trial(outcome: TrialOutcome, milliseconds: Option<u64>) -> Option<TrialReport> {
+        Some(TrialReport {
+            outcome,
+            why: None,
+            milliseconds,
+        })
+    }
+
+    /// What a plan report says, without its line breaks.
+    fn plan_text(checks: &SuccessorChecks, unattended: bool) -> String {
+        let mut lines = report::Lines::new();
+        push_successor_checks(checks, &mut lines);
+        push_rebuild_limits(checks, unattended, &mut lines);
+        flat(&lines.finish())
+    }
+
+    fn flat(text: &str) -> String {
+        anstream::adapter::strip_str(text)
+            .to_string()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    const LIMITS: &str = "Not compared: runtime file, Casework policy, time zone data, Unicode data. Requests wait while `plan` and `apply` run. After `operationalTimeouts.recordLockMilliseconds`, 5 seconds by default, they get 503. The activation ends the list cursors and the Record ETags that BReg gave out before it. BReg answers 503 from then until it restarts with the new package.";
+    const NO_PERSON: &str = "No person needs to compare the packages.";
+
+    /// The answer speaks about the packages and the database. It always says
+    /// that nobody looked at the behaviour, and what no rehearsal covered.
+    #[test]
+    fn a_plan_of_a_rebuild_says_what_is_the_same_and_what_nobody_checked() {
+        let checks = SuccessorChecks {
+            release_rebuild: Some(rebuild_from_v062()),
+            release_differences: Vec::new(),
+            trial_installation: trial(TrialOutcome::Passed, Some(80)),
+        };
+        assert_eq!(
+            plan_text(&checks, true),
+            [
+                "Release 0.63.0 rebuilt a package that says that release 0.62.0 built it.",
+                "Both hold the same files, except those that belong to one activation, and the same schema.",
+                "Trial installation: passed, 0.0 seconds. It changed nothing else.",
+                "This says nothing about how release 0.63.0 behaves. That changes when its programs start.",
+                "Features of this project that the upgrade rehearsal has no request for: none. It tries each feature alone, not combinations.",
+                "No upgrade rehearsal ran from release 0.62.0 to release 0.63.0 on PostgreSQL 17 with the role mode `split`.",
+                LIMITS,
+                NO_PERSON,
+            ]
+            .join(" ")
+        );
+    }
+
+    #[test]
+    fn a_plan_of_a_rebuild_names_what_the_release_itself_changes() {
+        let checks = SuccessorChecks {
+            release_rebuild: Some(ReleaseRebuild {
+                same_schema: false,
+                release_step: RehearsedStep::Rehearsed,
+                features_without_request: vec!["consents".to_owned(), "timers".to_owned()],
+                ..rebuild_from_v062()
+            }),
+            release_differences: vec![
+                ReleaseDifference {
+                    id: "table-one",
+                    reason: "stores a list",
+                },
+                ReleaseDifference {
+                    id: "table-two",
+                    reason: "stores another list",
+                },
+            ],
+            trial_installation: trial(TrialOutcome::Passed, Some(1_234)),
+        };
+        let text = plan_text(&checks, true);
+        for sentence in [
+            "Both hold the same files, except those that belong to one activation, and the same schema, apart from what the release itself changes.",
+            "the release itself changes table-one: stores a list table-two: stores another list Trial installation: passed, 1.2 seconds. It changed nothing else.",
+            "has no request for: consents, timers. It tries",
+            "An upgrade rehearsal ran from release 0.62.0 to release 0.63.0 on PostgreSQL 17",
+        ] {
+            assert!(text.contains(sentence), "{text}");
+        }
+    }
+
+    /// The reasons follow this text, so it only says how the trial ended, and
+    /// never that the packages need no look.
+    #[test]
+    fn a_plan_that_needs_a_person_never_says_that_none_is_needed() {
+        for (outcome, milliseconds, why, line) in [
+            (
+                TrialOutcome::Failed,
+                Some(2_050),
+                None,
+                "Trial installation: failed, 2.0 seconds. This says nothing",
+            ),
+            (
+                TrialOutcome::NotFinished,
+                Some(3_100),
+                None,
+                "Trial installation: not finished, 3.1 seconds. This says nothing",
+            ),
+            (
+                TrialOutcome::NotRun,
+                None,
+                Some("other reasons already need a person"),
+                "Trial installation: not run, because other reasons already need a person. This says nothing",
+            ),
+        ] {
+            let checks = SuccessorChecks {
+                release_rebuild: Some(ReleaseRebuild {
+                    active_release: None,
+                    same_schema: false,
+                    ..rebuild_from_v062()
+                }),
+                release_differences: Vec::new(),
+                trial_installation: Some(TrialReport {
+                    outcome,
+                    why,
+                    milliseconds,
+                }),
+            };
+            let text = plan_text(&checks, false);
+            for sentence in [
+                "rebuilt a package that does not say which release built it. Both hold the same files, except those that belong to one activation, but not the same schema.",
+                line,
+                "No upgrade rehearsal ran from an unnamed release to release 0.63.0",
+            ] {
+                assert!(text.contains(sentence), "{text}");
+            }
+            assert!(text.ends_with(LIMITS), "{text}");
+            assert!(!text.contains("changed nothing else"), "{text}");
+        }
+        // A change within one release is no rebuild.
+        let checks = SuccessorChecks {
+            trial_installation: trial(TrialOutcome::Passed, None),
+            ..SuccessorChecks::default()
+        };
+        assert_eq!(plan_text(&checks, true), "Trial installation: passed.");
+        assert_eq!(plan_text(&SuccessorChecks::default(), true), "");
+    }
+
+    /// The database is one step ahead of the service after each activation, so
+    /// the report names the rest, unless something still stops the service.
+    #[test]
+    fn an_activation_reports_what_is_left_to_do() {
+        use ApplyLifecycleActivation as Kind;
+        let report = |kind: Kind, finding: Option<&str>| {
+            let report = ApplySuccessReport {
+                diagnostics: Vec::new(),
+                ok: true,
+                command: "apply",
+                change: ApplyChange::Activate,
+                applied: true,
+                activation: ApplyActivation::Successor,
+                package_digest: "sha256:package".to_owned(),
+                schema_fingerprint: "sha256:schema".to_owned(),
+                blocked_open_work: BlockedOpenWork::default(),
+                outcome: ApplyReportOutcome::Activated {
+                    activation_id: "activation".to_owned(),
+                    open_proposals: Vec::new(),
+                    open_import_runs: OpenImportRunImpact::default(),
+                    repaired_row_policies: Vec::new(),
+                    only_row_policies: false,
+                    next_step: activated_next_step(kind, finding),
+                    finding: finding.map(str::to_owned),
+                    checks: SuccessorChecks {
+                        trial_installation: trial(TrialOutcome::Passed, Some(1_234)),
+                        ..SuccessorChecks::default()
+                    },
+                },
+            };
+            let render = |format| {
+                let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+                let exit = write_apply_success(&report, format, &mut stdout, &mut stderr);
+                assert_eq!(exit, ExitCode::SUCCESS);
+                String::from_utf8(stdout).unwrap()
+            };
+            let json: Value = serde_json::from_str(&render(OutputFormat::Json)).unwrap();
+            assert_eq!(json["trialInstallation"]["outcome"], "passed", "{json:#}");
+            (
+                flat(&render(OutputFormat::Human)),
+                json["nextStep"].as_str().map(str::to_owned),
+            )
+        };
+        for (kind, names) in [
+            (
+                Kind::Initial,
+                &[
+                    "`package.root`",
+                    "`package.expectedDigest`",
+                    "`bregctl verify",
+                    "`/ready`",
+                ][..],
+            ),
+            (
+                Kind::Successor,
+                &[
+                    "`package.root`",
+                    "`package.expectedDigest`",
+                    "`bregctl verify",
+                    "`/ready`",
+                ][..],
+            ),
+            (Kind::RoleChange, &["Restart the service", "`/ready`"][..]),
+        ] {
+            let (text, next_step) = report(kind, None);
+            let next_step = next_step.expect("an activation has a next step");
+            assert!(text.contains(&next_step), "{text}");
+            assert!(
+                text.contains("Trial installation: passed, 1.2 seconds."),
+                "{text}"
+            );
+            for name in names {
+                assert!(next_step.contains(name), "{next_step}");
+            }
+            assert_eq!(
+                next_step.contains("`package.root`"),
+                kind != Kind::RoleChange
+            );
+        }
+        let (text, next_step) = report(Kind::RoleChange, Some("the claim is another one"));
+        assert_eq!(next_step, None);
+        assert!(text.contains("the claim is another one"), "{text}");
+        assert!(!text.contains("`/ready`"), "{text}");
+    }
 }
 
 #[test]

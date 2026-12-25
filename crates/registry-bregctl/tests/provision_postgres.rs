@@ -915,8 +915,8 @@ async fn a_reproduced_active_package_from_an_earlier_release_plans_as_this_relea
     );
 
     // Another marker on an installed row policy refuses the start. `plan`
-    // and `doctor` name the policy and the next step. The rebuild below
-    // installs the computed policy.
+    // and `doctor` name the policy and the next step. A rebuild across
+    // releases cannot repair the marker unattended.
     let admin = connect_verified(&deployment.base_url, &deployment.ca, Some(&database)).await;
     let policy = admin
         .query_one(
@@ -1102,6 +1102,21 @@ async fn a_reproduced_active_package_from_an_earlier_release_plans_as_this_relea
     assert_eq!(ctl_ok(&status_args), before);
     admin
         .batch_execute(&format!("GRANT {grant} TO {role}"))
+        .await
+        .unwrap();
+
+    // The trial notices the changed policy comment and rolls back. Restore
+    // the marker before asking the job to activate an equal rebuild.
+    let (code, refused) = ctl(&unattended);
+    assert_eq!(code, 1, "{refused:#}");
+    assert_eq!(
+        codes(&refused["diagnostics"]),
+        ["breg.unattended.engine-schema-change"],
+        "{refused:#}"
+    );
+    assert_eq!(ctl_ok(&status_args), before);
+    admin
+        .batch_execute(&format!("COMMENT ON POLICY {on} IS '{marker}'"))
         .await
         .unwrap();
 
@@ -1411,6 +1426,9 @@ async fn a_repeated_apply_answers_unchanged_at_every_step_of_an_update() {
     assert_eq!(code, 0, "{initial:#}");
     assert_eq!(initial["change"], "activate");
     assert_eq!(initial["applied"], true);
+    let left = initial["nextStep"].as_str().unwrap();
+    assert!(left.contains("`bregctl verify"), "{left}");
+    assert!(initial.get("trialInstallation").is_none(), "{initial:#}");
     assert_eq!(unchanged(&first, Some("--initial"), &initial), restart);
     assert_eq!(unchanged(&first, None, &initial), restart);
     assert_eq!(unchanged(&first, Some("--unattended"), &initial), restart);
@@ -1418,44 +1436,6 @@ async fn a_repeated_apply_answers_unchanged_at_every_step_of_an_update() {
     let admin = connect_verified(&deployment.base_url, &deployment.ca, Some(&database)).await;
     let state = "SELECT ON registry_internal.registry_state";
     let role = &deployment.runtime_role;
-    // A grant lost after the apply computed its answer, and before it takes
-    // its lock to activate, is not in that answer: the apply refuses and gives
-    // nothing back. The command takes the apply lock three times for the
-    // answer, to read the recorded state twice and to plan, before it takes it
-    // again to apply. The lock goes to the waiting sessions in the order they
-    // asked for it, so two sessions of this test let it through one at a time.
-    let context = PackageLoadContext {
-        posture: Posture::Production,
-    };
-    let registry_id = load_package(&successor, &context)
-        .unwrap()
-        .manifest()
-        .package_id
-        .clone();
-    let lock = RegistryLockKey::derive(&registry_id).unwrap().get();
-    let waiting = |expected: i64| {
-        let admin = &admin;
-        async move {
-            for _ in 0..1500 {
-                let count: i64 = admin
-                    .query_one(
-                        "SELECT count(*) FROM pg_catalog.pg_locks
-                          WHERE locktype = 'advisory' AND NOT granted
-                            AND database = (SELECT oid FROM pg_catalog.pg_database
-                                             WHERE datname = pg_catalog.current_database())",
-                        &[],
-                    )
-                    .await
-                    .unwrap()
-                    .get(0);
-                if count == expected {
-                    return;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-            }
-            panic!("{expected} session(s) wait for the apply lock");
-        }
-    };
     let granted = || async {
         admin
             .query_one(
@@ -1466,40 +1446,19 @@ async fn a_repeated_apply_answers_unchanged_at_every_step_of_an_update() {
             .unwrap()
             .get::<_, bool>(0)
     };
+    // A grant lost after the apply computed its answer, and before it takes
+    // its lock to activate, is not in that answer: the apply refuses and gives
+    // nothing back.
     let grant_lost_after_the_answer = || async {
         let before = status();
-        let first_gate =
-            connect_verified(&deployment.base_url, &deployment.ca, Some(&database)).await;
-        let second_gate =
-            connect_verified(&deployment.base_url, &deployment.ca, Some(&database)).await;
-        let (take, give) = (
-            "SELECT pg_catalog.pg_advisory_lock($1)",
-            "SELECT pg_catalog.pg_advisory_unlock($1)",
-        );
-        first_gate.execute(take, &[&lock]).await.unwrap();
-        let arguments = args("apply", &successor, Some("--unattended"));
-        let raced = tokio::task::spawn_blocking(move || {
-            ctl(&arguments
-                .iter()
-                .map(|argument| argument.as_os_str())
-                .collect::<Vec<_>>())
-        });
-        let (mut holds, mut next) = (&first_gate, &second_gate);
-        for _ in 0..3 {
-            waiting(1).await;
-            let (taken, ()) = tokio::join!(async { next.execute(take, &[&lock]).await }, async {
-                waiting(2).await;
-                holds.execute(give, &[&lock]).await.unwrap();
-            });
-            taken.unwrap();
-            std::mem::swap(&mut holds, &mut next);
-        }
-        holds
-            .batch_execute(&format!("REVOKE {state} FROM {role}"))
-            .await
-            .unwrap();
-        holds.execute(give, &[&lock]).await.unwrap();
-        let (code, refused) = raced.await.unwrap();
+        let (code, refused) = apply_over_a_later_change(
+            &deployment,
+            &database,
+            &successor,
+            args("apply", &successor, Some("--unattended")),
+            &format!("REVOKE {state} FROM {role}"),
+        )
+        .await;
         assert_eq!(code, 1, "{refused:#}");
         assert_eq!(
             refused["diagnostics"][0]["code"], "apply.plan.outdated",
@@ -1651,6 +1610,81 @@ async fn a_repeated_apply_answers_unchanged_at_every_step_of_an_update() {
     assert_eq!(repaired["packageDigest"], applied["packageDigest"]);
     ctl_ok(&doctor);
     unchanged(&successor, None, &repaired);
+}
+
+/// Runs an `apply --unattended` of `package`, and `statements` in a session of
+/// their own after the command computed its answer and before it takes its lock
+/// to activate. That session stays open until the command ends.
+///
+/// The command takes the apply lock three times for the answer, to read the
+/// recorded state twice and to plan, before it takes it again to apply. The
+/// lock goes to the waiting sessions in the order they asked for it, so two
+/// sessions of this test let it through one at a time.
+async fn apply_over_a_later_change(
+    deployment: &Deployment,
+    database: &str,
+    package: &Path,
+    arguments: Vec<std::ffi::OsString>,
+    statements: &str,
+) -> (i32, Value) {
+    let session = || connect_verified(&deployment.base_url, &deployment.ca, Some(database));
+    let context = PackageLoadContext {
+        posture: Posture::Production,
+    };
+    let registry_id = load_package(package, &context)
+        .unwrap()
+        .manifest()
+        .package_id
+        .clone();
+    let lock = RegistryLockKey::derive(&registry_id).unwrap().get();
+    let (admin, first_gate, second_gate) = (session().await, session().await, session().await);
+    let waiting = |expected: i64| {
+        let admin = &admin;
+        async move {
+            for _ in 0..1500 {
+                let count: i64 = admin
+                    .query_one(
+                        "SELECT count(*) FROM pg_catalog.pg_locks
+                          WHERE locktype = 'advisory' AND NOT granted
+                            AND database = (SELECT oid FROM pg_catalog.pg_database
+                                             WHERE datname = pg_catalog.current_database())",
+                        &[],
+                    )
+                    .await
+                    .unwrap()
+                    .get(0);
+                if count == expected {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            panic!("{expected} session(s) wait for the apply lock");
+        }
+    };
+    let (take, give) = (
+        "SELECT pg_catalog.pg_advisory_lock($1)",
+        "SELECT pg_catalog.pg_advisory_unlock($1)",
+    );
+    first_gate.execute(take, &[&lock]).await.unwrap();
+    let raced = tokio::task::spawn_blocking(move || {
+        ctl(&arguments
+            .iter()
+            .map(|argument| argument.as_os_str())
+            .collect::<Vec<_>>())
+    });
+    let (mut holds, mut next) = (&first_gate, &second_gate);
+    for _ in 0..3 {
+        waiting(1).await;
+        let (taken, ()) = tokio::join!(async { next.execute(take, &[&lock]).await }, async {
+            waiting(2).await;
+            holds.execute(give, &[&lock]).await.unwrap();
+        });
+        taken.unwrap();
+        std::mem::swap(&mut holds, &mut next);
+    }
+    holds.batch_execute(statements).await.unwrap();
+    holds.execute(give, &[&lock]).await.unwrap();
+    raced.await.unwrap()
 }
 
 async fn has_continuations(session: &tokio_postgres::Client) -> bool {
@@ -1970,14 +2004,31 @@ async fn an_untouched_v062_package_is_refused_and_the_rebuilt_one_upgrades() {
     assert_eq!(planned["migration"]["changeCount"], 0);
     // A person looks at the engine's own change first.
     assert_eq!(planned["appliesUnattended"], false);
-    assert!(
-        planned["unattendedReasons"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|reason| reason["code"] == "breg.unattended.engine-schema-change"),
-        "{planned:#}"
-    );
+    // No upgrade from that release to this one was rehearsed, so nothing names
+    // the table that the engine adds.
+    let postgres_major: i32 = session
+        .query_one(
+            "SELECT current_setting('server_version_num')::integer / 10000",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let combination = format!("v0.62.0 on PostgreSQL {postgres_major} with the role mode `split`");
+    for (code, named) in [
+        ("breg.unattended.engine-schema-change", "schema fingerprint"),
+        ("breg.unattended.release-not-proven", combination.as_str()),
+    ] {
+        assert!(
+            planned["unattendedReasons"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|reason| reason["code"] == code
+                    && reason["message"].as_str().unwrap().contains(named)),
+            "{code}: {planned:#}"
+        );
+    }
     let files: Vec<&str> = planned["unattendedReasons"]
         .as_array()
         .unwrap()
@@ -2227,6 +2278,272 @@ async fn adopt_a_restored_copy(sealed_by: Option<&str>) {
             .contains("assess it with `bregctl migration reconcile`"),
         "{finding:#}"
     );
+}
+
+/// Another release built the active package, and a job applies the one that this
+/// release builds from the same source. Both hold the same files and tables.
+/// `plan` tries the installation and says that nobody is needed, and the apply
+/// tries again before it changes anything. What the database would change beside
+/// this release, and a trial that does not finish, stop both.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rebuild_of_another_releases_package_applies_with_no_person_present() {
+    let mut deployment = Deployment::new().await;
+    // Every feature of this project has a request in the upgrade rehearsal.
+    let covered = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../products/breg/acceptance/release-rebuild-mandates");
+    let sources = deployment.path("sources");
+    for (from, to) in [
+        ("registry.yaml", "source/registry.yaml"),
+        ("tests/journeys.yaml", "tests/journeys.yaml"),
+    ] {
+        let to = sources.join(to);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::copy(covered.join(from), to).unwrap();
+    }
+    let (project_root, fingerprint) = measured_by_this_release(&mut deployment, &sources);
+    let source = std::fs::read_to_string(project_root.join("registry.yaml")).unwrap();
+    let database = format!("breg_rebuild_job_{}", deployment.suffix);
+    deployment.databases.push(database.clone());
+    let package = deployment.path("active");
+    let runtime = deployment.write_runtime("activation", &database, &package, "127.0.0.1:0");
+    let (code, provisioned) = deployment.provision_project(&runtime, &project_root);
+    assert_eq!(code, 0, "{provisioned:#}");
+    prepare_package(PackageBuildRequest {
+        from_package_digest: None,
+        compiler_source_revision: "release-rebuild-mandates-0.1.0".into(),
+        schema_fingerprint: fingerprint.clone(),
+        project: PackageSourceFile {
+            path: "source/registry.yaml".into(),
+            bytes: source.as_bytes().to_vec(),
+        },
+        modules: vec![],
+        fixture_journeys: PackageSourceFile {
+            path: "tests/journeys.yaml".into(),
+            bytes: std::fs::read(project_root.join("tests/journeys.yaml")).unwrap(),
+        },
+        migration_plan: PackageMigrationPlanInput::InitialCompiledDdl,
+    })
+    .unwrap()
+    .publish_to_directory(&package)
+    .unwrap();
+    let release = release_outside_the_window();
+    seal_as(&package, &release);
+    ctl_ok(&[
+        "apply".as_ref(),
+        "--runtime-config".as_ref(),
+        runtime.as_ref(),
+        "--package".as_ref(),
+        package.as_os_str(),
+        "--initial".as_ref(),
+    ]);
+    let url = deployment.url(&deployment.migration, &deployment.passwords[0], &database);
+    let migration = connect_verified(&url, &deployment.ca, None).await;
+    let context = PackageLoadContext {
+        posture: Posture::Production,
+    };
+    let active = load_predecessor_package(&package, &context).unwrap();
+    assert_eq!(active.compiler_release(), Some(release.as_str()));
+    let rebuilt = deployment.path("rebuilt");
+    publish_successor(&active, &project_root, &source, &fingerprint, &rebuilt);
+
+    let digest = load_package(&rebuilt, &context)
+        .unwrap()
+        .package_digest()
+        .to_owned();
+    let args = |command: &str, options: &[&std::ffi::OsStr]| -> Vec<std::ffi::OsString> {
+        [
+            command.as_ref(),
+            "--runtime-config".as_ref(),
+            runtime.as_ref(),
+            "--package".as_ref(),
+            rebuilt.as_os_str(),
+        ]
+        .iter()
+        .chain(options)
+        .map(|argument| (*argument).to_owned())
+        .collect()
+    };
+    let unattended = || args("apply", &unattended_options(&digest));
+    let run = |arguments: Vec<std::ffi::OsString>| {
+        ctl(&arguments
+            .iter()
+            .map(|argument| argument.as_os_str())
+            .collect::<Vec<_>>())
+    };
+    let plan = || {
+        let (code, planned) = run(args("plan", &[]));
+        assert_eq!(code, 0, "{planned:#}");
+        planned
+    };
+    // What an apply writes for people: the ledger and the audit trail.
+    let recorded = || {
+        let status = ctl_ok(&[
+            "status".as_ref(),
+            "--runtime-config".as_ref(),
+            runtime.as_ref(),
+        ]);
+        let journal = deployment.path("audit/breg.bregctl.jsonl");
+        (status, std::fs::read_to_string(journal).unwrap())
+    };
+
+    let mut answer = plan();
+    assert_eq!(answer["activation"], "successor", "{answer:#}");
+    assert_eq!(answer["migration"]["changeCount"], 0);
+    assert_eq!(
+        answer["schemaFingerprint"],
+        answer["activeSchemaFingerprint"]
+    );
+    assert_eq!(answer["unattendedReasons"], json!([]), "{answer:#}");
+    assert_eq!(answer["appliesUnattended"], true);
+    assert!(answer.get("releaseDifferences").is_none(), "{answer:#}");
+    let postgres_major: i32 = migration
+        .query_one(
+            "SELECT current_setting('server_version_num')::integer / 10000",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let rebuilt_from = json!({
+        "activeRelease": release,
+        "release": env!("CARGO_PKG_VERSION"),
+        "sameSchema": true,
+        "releaseStep": "not-rehearsed",
+        "postgresMajor": postgres_major,
+        "roleMode": "split",
+        "featuresWithoutRequest": [],
+    });
+    assert_eq!(answer["releaseRebuild"], rebuilt_from);
+    let trial = answer["trialInstallation"].take();
+    assert_eq!(trial["outcome"], "passed", "{trial:#}");
+    assert!(trial["milliseconds"].is_u64(), "{trial:#}");
+
+    // A running backup reads every table. The plan is complete and says why it
+    // has no answer.
+    let tables: String = migration
+        .query_one(
+            "SELECT string_agg(format('%I.%I', schemaname, tablename), ', ')
+               FROM pg_catalog.pg_tables WHERE schemaname LIKE 'registry\\_%'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let backup = format!("BEGIN; LOCK TABLE {tables} IN ACCESS SHARE MODE");
+    migration.batch_execute(&backup).await.unwrap();
+    let before = recorded();
+    let mut held = plan();
+    let reasons = held["unattendedReasons"].take();
+    let codes = |findings: &Value| -> Vec<String> {
+        findings
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|finding| finding["code"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let not_finished = ["breg.unattended.trial-not-finished"];
+    assert_eq!(codes(&reasons), not_finished, "{reasons:#}");
+    assert_eq!(held["appliesUnattended"], false);
+    let trial = held["trialInstallation"].take();
+    assert_eq!(trial["outcome"], "not-finished", "{trial:#}");
+    held["appliesUnattended"] = json!(true);
+    held["unattendedReasons"] = json!([]);
+    assert_eq!(held, answer, "the rest of the plan is the same");
+    // A job at the hour of the backup stops, and nothing records it.
+    let (exit, refused) = run(unattended());
+    assert_eq!(exit, 1, "{refused:#}");
+    assert_eq!(codes(&refused["diagnostics"]), not_finished, "{refused:#}");
+    assert_eq!(recorded(), before);
+    migration.batch_execute("ROLLBACK").await.unwrap();
+
+    // Another backup, and a sorting order that changed, after the command had
+    // its answer.
+    for (change, code) in [
+        (backup.as_str(), "apply.trial.not-finished"),
+        (
+            "UPDATE pg_catalog.pg_database SET datcollversion = 'older'
+              WHERE datname = pg_catalog.current_database()",
+            "apply.plan.outdated",
+        ),
+    ] {
+        let (exit, refused) =
+            apply_over_a_later_change(&deployment, &database, &rebuilt, unattended(), change).await;
+        assert_eq!(exit, 1, "{refused:#}");
+        let diagnostic = &refused["diagnostics"][0];
+        assert_eq!(diagnostic["code"], code, "{refused:#}");
+        assert!(
+            diagnostic["message"]
+                .as_str()
+                .unwrap()
+                .contains("No activation was started"),
+            "{refused:#}"
+        );
+        assert_eq!(
+            recorded(),
+            before,
+            "{code}: a refused apply records nothing"
+        );
+    }
+    let (exit, refused) = run(unattended());
+    assert_eq!(exit, 1, "{refused:#}");
+    let owner = connect_verified(&deployment.base_url, &deployment.ca, Some(&database)).await;
+    owner
+        .batch_execute(&format!(
+            "ALTER DATABASE {database} REFRESH COLLATION VERSION"
+        ))
+        .await
+        .unwrap();
+
+    let (exit, applied) = run(unattended());
+    assert_eq!(exit, 0, "{applied:#}");
+    assert_eq!(applied["change"], "activate", "{applied:#}");
+    assert_eq!(applied["activation"], "successor");
+    assert_eq!(applied["packageDigest"], digest.as_str());
+    let after = recorded();
+    assert_ne!(after.0, before.0);
+
+    // The report and the journal say why no person was needed, and the report
+    // says what is left for the job.
+    assert_eq!(applied["releaseRebuild"], rebuilt_from);
+    assert_eq!(applied["trialInstallation"]["outcome"], "passed");
+    let next_step = applied["nextStep"].as_str().unwrap();
+    for named in ["`package.root`", "`bregctl verify", "`/ready`"] {
+        assert!(next_step.contains(named), "{next_step}");
+    }
+    let program = std::fs::read(env!("CARGO_BIN_EXE_bregctl")).unwrap();
+    let said: Vec<Value> = after
+        .1
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|entry| {
+            entry
+                .to_string()
+                .contains(applied["activationId"].as_str().unwrap())
+        })
+        .map(|entry| entry["record"]["unattended"].clone())
+        .collect();
+    assert_eq!(said.len(), 2, "a request and its answer");
+    for unattended in said {
+        assert_eq!(
+            unattended,
+            json!({
+                "activeRelease": release,
+                "release": env!("CARGO_PKG_VERSION"),
+                "programDigest": registry_platform_config::sha256_uri(&program),
+                "packageFiles": "equal",
+                "trialInstallation": "passed",
+                "releaseStep": "not-rehearsed",
+                "featuresWithoutRequest": 0,
+            })
+        );
+    }
+
+    let done = plan();
+    assert_eq!(done["activation"], "none");
+    for absent in ["releaseRebuild", "releaseDifferences", "trialInstallation"] {
+        assert!(done.get(absent).is_none(), "{done:#}");
+    }
 }
 
 /// A package v0.62.0 sealed waits while the operator moves to this release. It
