@@ -33,9 +33,9 @@ const DEFAULT_ATTEMPT_TIMEOUT_MILLISECONDS: u64 = 10_000;
 const MAXIMUM_ATTEMPT_TIMEOUT_MILLISECONDS: u64 = 120_000;
 const DEFAULT_RESPONSE_BYTES: u64 = 65_536;
 const MAXIMUM_RESPONSE_BYTES: u64 = 1_048_576;
-/// What a receipt may have, and a reply to a schema that refers to itself.
-/// Neither follows the setting.
-const SMALL_RESPONSE_BYTES: u64 = 65_536;
+/// What a receipt may have, and a reply to a schema whose check can be slow.
+/// Neither follows the setting. A reply up to this size is parsed in its lane.
+pub(crate) const SMALL_RESPONSE_BYTES: u64 = 65_536;
 
 /// What an attempt has beside its call: five seconds to look up the destination
 /// and sign in, and one second to mark the command as sent.
@@ -310,7 +310,7 @@ impl ExternalHttpConfig {
             refuse("responseSchema", "Remove the $ref that leads back to itself, or set maximumResponseBytes to 65536 or less. The check of such a schema has no time limit, so it takes no larger response.");
         } else if self.maximum_response_bytes.get() > SMALL_RESPONSE_BYTES {
             if let Some(word) = crate::kept::slow_word(&self.response_schema.0) {
-                refuse("responseSchema", &format!("Remove {word}, or set maximumResponseBytes to 65536 or less. The check of a larger response could take very long and hold up the responses of all outside services."));
+                refuse("responseSchema", &format!("Remove {word}, or set maximumResponseBytes to 65536 or less. The check of a larger response could take very long and hold up the large responses of all outside services."));
             }
         }
         if let Some(authorization) = &self.authorization {

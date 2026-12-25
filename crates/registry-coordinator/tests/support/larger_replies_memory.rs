@@ -21,7 +21,7 @@ const MEGABYTE: usize = 1_048_576;
 /// The name and the value of a field that nobody declared.
 const CANARY: &str = "undeclared-canary";
 /// What the memory may rise above that of the idle service.
-const ALLOWED: usize = 250 * MEGABYTE;
+const ALLOWED: usize = 200 * MEGABYTE;
 
 /// One case reads eight reports and keeps 112,000 bytes of each.
 fn write_project(root: &Path) {
