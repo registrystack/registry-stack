@@ -56,8 +56,8 @@ decisions:
       policy.
     contrast: >-
       Reschedule does check, and lets the policy guard outrank the revision
-      guard. Hold creation, direct appointment creation, and hold
-      confirmation check too.
+      guard. Hold creation and direct appointment creation check too. Hold
+      confirmation compares the held offerings instead (SCHEDULING-DEC-14).
     evidence:
       - {path: crates/registry-scheduling/tests/postgres_commitments.rs, name: cancellation_respects_the_cutoff_and_replays_its_verdict}
       - {path: crates/registry-scheduling/tests/postgres_commitments.rs, name: a_reschedule_moves_under_the_observed_revision_and_refuses_stale_ones}
@@ -269,3 +269,41 @@ decisions:
     evidence:
       - {path: crates/registry-scheduling/tests/postgres_commitments/public_availability.rs, name: the_availability_scope_reads_only_the_bounded_availability_route, features: [postgres-test]}
       - {path: crates/registry-scheduling/tests/postgres_commitments/public_availability.rs, name: a_public_availability_answer_requires_a_value_free_audit_receipt, features: [postgres-test]}
+  - id: SCHEDULING-DEC-14
+    subject: A live hold survives a policy publication that leaves its offerings alone
+    decision: >-
+      A hold is confirmed under the current policy revision when the whole
+      entry of every offering it uses, primary and additional, equals the
+      entry of the revision the hold was made under. Both are read by the
+      running release and compared as typed values, never as stored bytes or
+      a digest. Any other hold is refused as policy.changed, books nothing,
+      and stays live until it is released or expires.
+    alsoTrue: >-
+      Every authored member of the entry counts, its label and reason
+      included, and a member added to offerings later counts without a list
+      to extend. Openings, holiday sets, channels, hold length, holds per
+      caller, hooks, and retention are not part of the entry. A confirmation
+      of an exact-time or a window hold runs the opening check of a new
+      booking under the current policy and records, so a day closed since the
+      hold was made refuses it. A held revision that is absent, or stored in
+      an earlier release's form, refuses the hold as policy.changed. A
+      process that does not serve the current policy revision answers
+      service.unavailable and stores no receipt, so the same key works after
+      the restart. The appointment, its receipt, and its notice name the
+      current revision, and the consumed hold keeps its own.
+    residual: >-
+      The comparison sees a default as equal to the same value written out. A
+      release that changes what an omitted offering member means would
+      therefore confirm a hold under the later meaning, so a change to such a
+      default reviews this entry.
+    evidence:
+      - {path: crates/registry-scheduling/tests/postgres_commitments/hold_publication.rs, name: a_hold_confirms_after_another_offering_changes}
+      - {path: crates/registry-scheduling/tests/postgres_commitments/hold_publication.rs, name: a_hold_whose_offering_changed_is_refused_and_stays_live}
+      - {path: crates/registry-scheduling/tests/postgres_commitments/hold_publication.rs, name: a_bundle_hold_is_refused_when_only_an_additional_offering_changed}
+      - {path: crates/registry-scheduling/tests/postgres_commitments/hold_publication.rs, name: a_hold_confirms_when_the_offering_is_published_back}
+      - {path: crates/registry-scheduling/tests/postgres_commitments/hold_publication.rs, name: a_rewritten_policy_document_does_not_void_a_hold}
+      - {path: crates/registry-scheduling/tests/postgres_commitments/hold_publication.rs, name: an_unreadable_held_revision_is_refused_not_confirmed}
+      - {path: crates/registry-scheduling/tests/postgres_commitments/hold_publication.rs, name: a_window_hold_is_not_confirmed_into_a_day_the_policy_closed}
+      - {path: crates/registry-scheduling/tests/postgres_commitments/hold_publication.rs, name: a_window_hold_is_not_confirmed_into_a_day_the_records_closed}
+      - {path: crates/registry-scheduling/tests/postgres_commitments/hold_publication.rs, name: a_confirm_that_waited_for_a_publication_books_nothing_and_its_key_still_works}
+      - {path: crates/registry-scheduling/tests/postgres_commitments/hold_publication.rs, name: a_publication_waits_for_a_confirm_in_flight}

@@ -147,6 +147,7 @@ A caller can read any self-booked appointment there by ID. Source-managed bookin
 - **`SCHEDULING-RES-10` (trusted declared OIDC)**: declared issuer/JWKS URIs are trusted, and development `allowInsecureHttp: true` allows key substitution ([Token issuer and key endpoints](../#token-issuer-and-key-endpoints)). Related: `SCHEDULING-SEC-04`, `16`.
 - **`SCHEDULING-RES-11` (what an unchanged `apply` proves)**: `change: none` says that the ledger, recorded schema version, identity, policy digest, runtime role and grants match the target. It does not inspect the tables, recognise a copied or restored database, or show that the running service loaded the package. Related: `SCHEDULING-SEC-31`.
 - **`SCHEDULING-RES-12` (late erasure after a restore)**: retention waits while Scheduling runs without sending, so personal data can stay past its period. The next ordinary start erases what is overdue. This is deliberate: a restored appointment can carry an end date from before it was moved, and an erased owner cannot be put back. Keep that time short. Related: `SCHEDULING-SEC-34`.
+- **`SCHEDULING-RES-13` (a hold that outlives a policy change)**: a live hold can still be confirmed under the current policy if no offering it uses changed. The held time and resources are checked again. The comparison sees an omitted member as equal to its default value. If a later release changes such a default, a hold from before the upgrade can be confirmed under the new meaning. Read the release notes before an upgrade. If they name a changed offering default, let open holds expire first. Related: `SCHEDULING-SEC-10`.
 
 ### SCHEDULING-DEF-04: The channel is not bound to the verified caller
 
@@ -163,8 +164,9 @@ The index is not unique. A direct database write would bypass the check.
 Committed claims, history and pending or uncertain deliveries have no automatic expiry.
 [Retention settings](../../reference/scheduling-configuration/) cover receipts, raw owner identities, completed deliveries and audit files separately. Expiring a receipt leaves the underlying booking in place.
 
-{/* Evidence: products/scheduling/contracts/security-invariant-matrix.yaml SCHEDULING-SEC-08, SCHEDULING-SEC-09,
-    SCHEDULING-SEC-16, SCHEDULING-SEC-24, SCHEDULING-SEC-33, SCHEDULING-SEC-34, SCHEDULING-SEC-36, SCHEDULING-SEC-37,
+{/* Evidence: products/scheduling/contracts/recorded-decisions.yaml SCHEDULING-DEC-14;
+    products/scheduling/contracts/security-invariant-matrix.yaml SCHEDULING-SEC-08, SCHEDULING-SEC-09,
+    SCHEDULING-SEC-10, SCHEDULING-SEC-16, SCHEDULING-SEC-24, SCHEDULING-SEC-33, SCHEDULING-SEC-34, SCHEDULING-SEC-36, SCHEDULING-SEC-37,
     SCHEDULING-SEC-38, SCHEDULING-SEC-42, SCHEDULING-DEF-04, SCHEDULING-DEF-05, SCHEDULING-DEF-06;
     crates/registry-scheduling/src/config.rs UncheckedFinalFifteenMinutes, static_jwks_requires_unique_named_asymmetric_keys,
     signed_reminder_transport_applies_to_fallback_and_purposes_in_both_postures;

@@ -195,11 +195,16 @@ invariants:
       the request body. Records replacement requires changed window terms to
       advance that public revision, and the request revisions are fenced inside
       the capacity transaction after the supply anchor is locked and before the
-      claim is written.
+      claim is written. A hold confirmation names no revision: under the same
+      locks it compares every held offering with the current policy, and
+      checks the held time against the current openings.
     refusal: >-
       Refuse a stale policy revision with policy.changed ahead of any narrower
       mismatch, and refuse a stale window or appointment revision with
-      revision.mismatch.
+      revision.mismatch. Refuse a hold whose offering changed with
+      policy.changed, and one whose time is closed with location.closed or
+      schedule.unpublished. A process that does not serve the current policy
+      confirms no hold and answers service.unavailable.
     scopeNote: >-
       Cancellation is deliberately outside this row: it releases capacity and
       is guarded by the observed appointment revision and the cutoff, never by
