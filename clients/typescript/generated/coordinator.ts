@@ -1,5 +1,5 @@
 // Generated for Stack version 0.63.0, client version 0.63.0.
-// Source SHA-256 4c5e6218ea6e185f21ee32d88dfbb71760f57c11dad81c5d70a499331c57ffb3
+// Source SHA-256 c9abb0e9b1d06317bc8951ccf364c985aa7808f4c48d1019178a0f260f5fa98a
 // Unconstrained JSON /components/schemas/HookEnvelope/properties/data
 // Unconstrained JSON /components/schemas/RunStatus/properties/output
 // Unconstrained JSON /components/schemas/Start/properties/input
@@ -9,7 +9,7 @@ import { validator } from "../schema.ts"
 
 export type Schema_AdmissionHold = ({ "admissionsHold": (boolean) })
 export type Schema_AdmissionRelease = ({ "admissionHistoryComplete": (boolean); "operatorReference": Schema_OperatorReference; "priorDeploymentFenced": (boolean); "reasonCode": Schema_ReasonCode })
-export type Schema_CancelRun = ({ "expected"?: ({ "generation": (number); "held": (boolean); "step": (string) }); "operatorReference"?: Schema_OperatorReference; "reasonCode": Schema_ReasonCode })
+export type Schema_CancelRun = ({ "expected"?: ({ "attempt"?: (number); "checked"?: ("receiver" | "payment-provider") & (string); "generation": (number); "held": (boolean); "step": (string) }); "operatorReference"?: Schema_OperatorReference; "reasonCode": Schema_ReasonCode })
 export type Schema_CheckNow = ({ "step": (string) })
 export type Schema_CheckNowResult = ({ "nextObservationAt": (string | null); "observationLimit": (number); "observations": (number); "runId": (string); "step": (string) })
 export type Schema_CheckoutBill = ({ "billId": (string); "billVersion": (number) })
@@ -91,7 +91,7 @@ export interface Operations {
 const rules: Record<string, unknown> = Object.fromEntries([
   ["/components/schemas/AdmissionHold", JSON.parse("{\"properties\":{\"admissionsHold\":{\"type\":\"boolean\"}},\"required\":[\"admissionsHold\"],\"type\":\"object\"}")],
   ["/components/schemas/AdmissionRelease", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"admissionHistoryComplete\":{\"type\":\"boolean\"},\"operatorReference\":{\"$ref\":\"/components/schemas/OperatorReference\"},\"priorDeploymentFenced\":{\"type\":\"boolean\"},\"reasonCode\":{\"$ref\":\"/components/schemas/ReasonCode\"}},\"required\":[\"reasonCode\",\"operatorReference\",\"admissionHistoryComplete\",\"priorDeploymentFenced\"],\"type\":\"object\"}")],
-  ["/components/schemas/CancelRun", JSON.parse("{\"additionalProperties\":false,\"allOf\":[{\"if\":{\"properties\":{\"reasonCode\":{\"const\":\"other\"}},\"required\":[\"reasonCode\"]},\"then\":{\"required\":[\"operatorReference\"]}}],\"properties\":{\"expected\":{\"additionalProperties\":false,\"properties\":{\"generation\":{\"minimum\":1,\"type\":\"integer\"},\"held\":{\"type\":\"boolean\"},\"step\":{\"pattern\":\"^[A-Za-z0-9_-]{1,64}$\",\"type\":\"string\"}},\"required\":[\"step\",\"generation\",\"held\"],\"type\":\"object\"},\"operatorReference\":{\"$ref\":\"/components/schemas/OperatorReference\"},\"reasonCode\":{\"$ref\":\"/components/schemas/ReasonCode\"}},\"required\":[\"reasonCode\"],\"type\":\"object\"}")],
+  ["/components/schemas/CancelRun", JSON.parse("{\"additionalProperties\":false,\"allOf\":[{\"if\":{\"properties\":{\"reasonCode\":{\"const\":\"other\"}},\"required\":[\"reasonCode\"]},\"then\":{\"required\":[\"operatorReference\"]}}],\"properties\":{\"expected\":{\"additionalProperties\":false,\"dependentRequired\":{\"attempt\":[\"checked\"],\"checked\":[\"attempt\"]},\"properties\":{\"attempt\":{\"maximum\":32767,\"minimum\":0,\"type\":\"integer\"},\"checked\":{\"enum\":[\"receiver\",\"payment-provider\"],\"type\":\"string\"},\"generation\":{\"minimum\":1,\"type\":\"integer\"},\"held\":{\"type\":\"boolean\"},\"step\":{\"pattern\":\"^[A-Za-z0-9_-]{1,64}$\",\"type\":\"string\"}},\"required\":[\"step\",\"generation\",\"held\"],\"type\":\"object\"},\"operatorReference\":{\"$ref\":\"/components/schemas/OperatorReference\"},\"reasonCode\":{\"$ref\":\"/components/schemas/ReasonCode\"}},\"required\":[\"reasonCode\"],\"type\":\"object\"}")],
   ["/components/schemas/CheckNow", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"step\":{\"maxLength\":64,\"minLength\":1,\"pattern\":\"^[A-Za-z0-9_-]+$\",\"type\":\"string\"}},\"required\":[\"step\"],\"type\":\"object\"}")],
   ["/components/schemas/CheckNowResult", JSON.parse("{\"properties\":{\"nextObservationAt\":{\"type\":[\"string\",\"null\"]},\"observationLimit\":{\"minimum\":1,\"type\":\"integer\"},\"observations\":{\"minimum\":0,\"type\":\"integer\"},\"runId\":{\"type\":\"string\"},\"step\":{\"type\":\"string\"}},\"required\":[\"runId\",\"step\",\"nextObservationAt\",\"observations\",\"observationLimit\"],\"type\":\"object\"}")],
   ["/components/schemas/CheckoutBill", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"billId\":{\"type\":\"string\"},\"billVersion\":{\"maximum\":9007199254740991,\"minimum\":1,\"type\":\"integer\"}},\"required\":[\"billId\",\"billVersion\"],\"type\":\"object\"}")],

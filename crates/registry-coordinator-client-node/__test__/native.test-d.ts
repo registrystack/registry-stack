@@ -89,7 +89,7 @@ const cancelled: Promise<CoordinatorOutcome<RunStatus>> = client.cancel(
   '0f8c2a51-6d3e-4b7a-9c10-2e5f7a8b9c0d',
   { reasonCode: 'request-withdrawn', operatorReference: 'INC-1042' },
 )
-const expectedCancel: ExpectedCancel = { step: 'read-record', generation: 1, held: false }
+const expectedCancel: ExpectedCancel = { step: 'read-record', generation: 1, held: false, checked: 'receiver' }
 const conditionalCancel: Promise<CoordinatorOutcome<RunStatus>> = client.cancelIf(
   'header.payload.signature',
   '0f8c2a51-6d3e-4b7a-9c10-2e5f7a8b9c0d',

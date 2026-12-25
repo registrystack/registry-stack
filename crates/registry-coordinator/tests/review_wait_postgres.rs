@@ -4168,6 +4168,8 @@ async fn a_check_of_a_wait_makes_an_earlier_cancel_confirmation_stale() {
             step: "await-review".into(),
             generation: step.unwrap().generation,
             held: false,
+            checked: None,
+            attempt: None,
         }
     };
     let expected = inspected().await;

@@ -1,17 +1,23 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The way out for a run whose retained definition this version refuses. A
-//! cancel ends it, and so does its limit. Nothing here compiles the definition
-//! or calls a service: what the run did is read from its saved commands.
-use super::*;
+//! cancel ends it, and so does its limit. Nothing here compiles the definition:
+//! what the run did is read from its saved commands.
+use super::{recovery::Named, *};
 use crate::{
     definition::FrozenFacts,
-    protocol::{AdapterSet, CallRequest, Operation, ReceiptCheck, ReconciliationOutcome},
+    protocol::{
+        AdapterSet, CallRequest, Operation, ReceiptCheck, ReceiptCheckResult, ReconciliationOutcome,
+    },
     reason::{validate_reason, CoordinatorReason},
 };
+use serde_json::json;
 
 /// The failure code of a held run that a cancel ended while an office may still
 /// have its review. Nobody will withdraw that request.
 pub(crate) const REVIEW_LEFT_OPEN: &str = "review-left-open";
+/// The failure code of a step in doubt that a person closed after they looked at
+/// its receiver. The doubt stays, and nothing waits for its end any more.
+pub(super) const RECEIVER_CHECKED: &str = "receiver-checked";
 /// The most held runs that one sweep ends. The next sweep takes the rest.
 const HELD_RUNS_PER_SWEEP: usize = 20;
 
@@ -19,10 +25,12 @@ const HELD_RUNS_PER_SWEEP: usize = 20;
 pub(super) enum HeldEnd {
     Cancel,
     Limit,
+    /// A person looked at the receiver of the command in doubt.
+    Checked,
 }
 
-/// An attempt whose lease still runs. One whose lease lapsed can send nothing
-/// more, because it checks its lease before it sends.
+/// An attempt whose lease still runs. One whose lease lapsed sends nothing new,
+/// because it checks its lease before it sends. What it sent may still arrive.
 const IN_FLIGHT: &str = "(j.state='leased' AND j.lease_expires_at>clock_timestamp())";
 
 /// The current step of a run, locked before the run as Dispatch does.
@@ -81,6 +89,19 @@ impl Store {
             uncertain: row.get(6),
             failure_code: row.get(7),
         };
+        if why == HeldEnd::Checked {
+            tx.execute(
+                &format!(
+                    "UPDATE {ns}.jobs SET state='expired',expired_at=transaction_timestamp(),failure_code='{RECEIVER_CHECKED}',
+                       failure_path=NULL,hold_detail=NULL,next_attempt_at=NULL,attempt_started_at=NULL,lease_expires_at=NULL,
+                       lease_token=NULL,delivered_at=NULL,dead_lettered_at=NULL,updated_at=transaction_timestamp()
+                     WHERE run_id=$1 AND step=$2"
+                ),
+                &[&run, &current.step],
+            )
+            .await
+            .map_err(unavailable)?;
+        }
         let snapshot = current
             .snapshot
             .as_ref()
@@ -100,8 +121,10 @@ impl Store {
         // definition can be read or not. The code of the run then says that the
         // request may still be open, so the call no longer has to. A result that
         // Casework no longer keeps proves that the request has ended.
-        let withdrawal = self.saved_operation(run, &current.step, current.command.as_ref())
-            == Some(Operation::CancelReviewRequest);
+        // Somebody who looked at the receiver knows more, so their word stands.
+        let withdrawal = why != HeldEnd::Checked
+            && self.saved_operation(run, &current.step, current.command.as_ref())
+                == Some(Operation::CancelReviewRequest);
         let why = if why == HeldEnd::Cancel && current.overdue && withdrawal {
             HeldEnd::Limit
         } else {
@@ -131,7 +154,7 @@ impl Store {
             HeldEnd::Cancel if !current.restored && self.wrote_nothing(tx, run).await? => {
                 RunOutcome::Cancelled
             }
-            HeldEnd::Cancel => RunOutcome::CancelledAfterEffect,
+            HeldEnd::Cancel | HeldEnd::Checked => RunOutcome::CancelledAfterEffect,
         };
         // The withdrawal of the workflow does not run at the limit either, and
         // no link leads the office to the request.
@@ -143,6 +166,7 @@ impl Store {
             match why {
                 HeldEnd::Limit => "deadline-reached",
                 HeldEnd::Cancel => "cancelled",
+                HeldEnd::Checked => RECEIVER_CHECKED,
             }
         };
         // `cancelled` says that a step was never sent. One that may have been
@@ -168,7 +192,7 @@ impl Store {
                    authored_cancel_pending_step=NULL
                  WHERE run_id=$1"
             ),
-            &[&run, &outcome.as_str(), &code, &(why == HeldEnd::Cancel)],
+            &[&run, &outcome.as_str(), &code, &(why != HeldEnd::Limit)],
         )
         .await
         .map_err(unavailable)?;
@@ -305,11 +329,13 @@ impl Store {
                     .ok()?;
                 // Casework ended the request and no longer keeps the result.
                 let result_expired = row.get::<_, Option<&str>>(4) == Some(RESULT_EXPIRED);
+                // Somebody looked in Casework and closed what they found.
+                let checked = row.get::<_, Option<&str>>(4) == Some(RECEIVER_CHECKED);
                 let withdrawal = command.request().operation == Operation::CancelReviewRequest;
                 Some(ReviewCall {
                     request: command.request().clone(),
-                    delivered: row.get::<_, bool>(2) || withdrawal && result_expired,
-                    uncertain: row.get(3),
+                    delivered: row.get::<_, bool>(2) || withdrawal && (result_expired || checked),
+                    uncertain: row.get::<_, bool>(3) && !checked,
                     answered: current.failure_code.as_deref() == Some(RESULT_EXPIRED)
                         && facts.waits.get(&current.step) == Some(&step),
                     step,
@@ -457,6 +483,217 @@ impl Store {
         self.end_held_run(tx, run, HeldEnd::Cancel, false).await
     }
 
+    /// End a run whose command stays in doubt, because a person looked at its
+    /// receiver. Nothing goes out again and the doubt stays, but it holds back
+    /// neither a restore, nor an upgrade, nor the erasure any more.
+    ///
+    /// Where the service can answer for the original command, it is asked first.
+    /// A receipt settles the step, so the run goes on and is not cancelled.
+    /// Without an answer the word of the person counts. A payout costs money, so
+    /// it also needs an answer of its Adapter. `binding` is missing when nothing
+    /// says any more whom to ask.
+    pub async fn cancel_checked(
+        &self,
+        run: Uuid,
+        binding: Option<&str>,
+        actor: &Actor,
+        reason: &CoordinatorReason,
+        expected: &ExpectedCancel,
+        adapters: &dyn AdapterSet,
+    ) -> Result<RunStatus> {
+        let Some(checked) = expected.checked else {
+            return self
+                .cancel_owned_if(run, actor, reason, Some(expected))
+                .await;
+        };
+        Self::operator(actor)?;
+        validate_reason(reason, true)?;
+        let named = Named {
+            before: vec![
+                ("checked", json!(checked.as_str())),
+                ("stepRef", json!(self.reference("step-v1", &expected.step))),
+                ("generation", json!(expected.generation)),
+                ("attempt", json!(expected.attempt)),
+            ],
+            ..Named::default()
+        };
+        let work = async {
+            let mut client = self.client().await.map_err(unavailable)?;
+            let tx = client.transaction().await.map_err(unavailable)?;
+            let doubt = self
+                .doubt_to_close(&tx, run, actor, expected, checked)
+                .await?;
+            tx.commit().await.map_err(unavailable)?;
+            drop(client);
+            let Some(command) = doubt else {
+                return self.status(run).await;
+            };
+            let operation = command.request().operation;
+            // The names of the reviewed workflow. The caller only gave the step.
+            named.learned.get_or_init(|| {
+                vec![
+                    ("step", json!(expected.step)),
+                    ("operation", json!(operation.as_str())),
+                    ("connection", json!(command.request().connection)),
+                ]
+            });
+            if operation.supports_read_receipt() {
+                let answer = self
+                    .ask_before_closing(run, binding, expected.held, actor, reason, adapters)
+                    .await;
+                match answer {
+                    Some(ReceiptCheckResult::Confirmed) if expected.held => {
+                        return Err(refused(
+                            "cancel-refused",
+                            "the receipt was found; cancel without `checked`, then reconcile the ended run",
+                        ))
+                    }
+                    Some(ReceiptCheckResult::Confirmed) => {
+                        return Err(refused(
+                            "cancel-refused",
+                            "the receipt was found and settled the step; inspect the run",
+                        ))
+                    }
+                    Some(ReceiptCheckResult::NotConfirmed | ReceiptCheckResult::StillUnknown) => {}
+                    Some(ReceiptCheckResult::Unavailable) | None
+                        if operation == Operation::RequestDisbursement =>
+                    {
+                        return Err(refused(
+                            "cancel-refused",
+                            "the Adapter gave no usable answer; check its address and the rights of this connection, or whether the saved connections of this run can be read",
+                        ))
+                    }
+                    Some(ReceiptCheckResult::Unavailable) | None => {}
+                }
+            }
+            let mut client = self.client().await.map_err(unavailable)?;
+            let tx = client.transaction().await.map_err(unavailable)?;
+            // The run was free while the service was asked, so it is read again.
+            let mut ended = None;
+            if self
+                .doubt_to_close(&tx, run, actor, expected, checked)
+                .await?
+                .is_some()
+            {
+                let action = history::Entry {
+                    cause: Some(checked.as_str()),
+                    ..history::Entry::of_action(&expected.step, "cancel", Some(actor), Some(reason))
+                };
+                self.note(&tx, run, action).await.map_err(unavailable)?;
+                self.lift_restore_review(&tx, run)
+                    .await
+                    .map_err(unavailable)?;
+                ended = self.end_held_run(&tx, run, HeldEnd::Checked, false).await?;
+            }
+            tx.commit().await.map_err(unavailable)?;
+            drop(client);
+            if let Some((outcome, untold)) = ended {
+                self.metrics.record_run_finished(outcome);
+                for line in &untold {
+                    self.stops.write(line);
+                }
+            }
+            self.status(run).await
+        };
+        self.audited_naming("cancel", actor, Some(run), Some(reason), &named, work)
+            .await
+    }
+
+    /// What the service says about the command, or nothing when it could not be
+    /// asked, for example because its address changed. The question is an action
+    /// of its own in the journal and the history. For a held run nothing knows
+    /// the next step, so a receipt does not settle it here.
+    async fn ask_before_closing(
+        &self,
+        run: Uuid,
+        binding: Option<&str>,
+        held: bool,
+        actor: &Actor,
+        reason: &CoordinatorReason,
+        adapters: &dyn AdapterSet,
+    ) -> Option<ReceiptCheckResult> {
+        let asked = if held {
+            let work = self.check_held_receipt(run, actor, reason, adapters);
+            self.audited("reconcile", actor, Some(run), Some(reason), work)
+                .await
+                .map(Some)
+        } else {
+            self.reconcile_owned(run, binding?, actor, reason, adapters)
+                .await
+                .map(|inspection| inspection.receipt_check)
+        };
+        match asked {
+            Ok(check) => check.map(|check| check.result),
+            Err(error) => {
+                tracing::warn!(code = %error.code, "a receipt could not be read before a cancel");
+                None
+            }
+        }
+    }
+
+    /// The command in doubt that a person may close, or nothing when they
+    /// closed it before with the same word. Locks the step and then the run, as
+    /// Dispatch does.
+    async fn doubt_to_close(
+        &self,
+        tx: &Transaction<'_>,
+        run: Uuid,
+        actor: &Actor,
+        expected: &ExpectedCancel,
+        checked: Checked,
+    ) -> Result<Option<FrozenCommand>> {
+        self.authorize_run(tx, run, actor).await?;
+        let row = tx
+            .query_one(
+                &format!(
+                    "SELECT j.step=$2 AND j.generation=$3 AND j.attempt IS NOT DISTINCT FROM $4::smallint,r.state IN ({ENDED_STATES}),j.uncertain,
+                       j.failure_code IS NOT DISTINCT FROM '{RECEIVER_CHECKED}',r.hold_code IS NOT NULL,{IN_FLIGHT},j.command,r.snapshot
+                     FROM {0}.jobs j JOIN {0}.runs r ON r.run_id=j.run_id AND r.step=j.step
+                     WHERE j.run_id=$1 FOR UPDATE OF j,r",
+                    self.namespace
+                ),
+                &[&run, &expected.step, &expected.generation, &expected.attempt],
+            )
+            .await
+            .map_err(unavailable)?;
+        let refuse = |message| Err(refused("cancel-refused", message));
+        let (same, ended, uncertain): (bool, bool, bool) = (row.get(0), row.get(1), row.get(2));
+        let closed = same && ended && uncertain && row.get::<_, bool>(3);
+        if !same || ended != closed || !closed && expected.held != row.get::<_, bool>(4) {
+            return refuse("inspect the current step, its generation, its attempt and whether the run is held; if the command went out again, look at the receiver again");
+        }
+        if !uncertain {
+            return refuse("no command of this step is in doubt; cancel without `checked`");
+        }
+        if row.get(5) {
+            return refuse("an attempt is still running; when it ended, inspect the run and look at the receiver again");
+        }
+        let (Some(command), Some(snapshot)): (Option<Value>, Option<Value>) =
+            (row.get(6), row.get(7))
+        else {
+            if closed {
+                return Ok(None);
+            }
+            return refuse("the saved command is missing; keep the run for investigation");
+        };
+        // Its receipt also closes the work of another run.
+        let snapshot: RunSnapshot = self.open_value(run, "snapshot", "", &snapshot)?;
+        if matches!(snapshot, RunSnapshot::Continuation { .. }) {
+            return refuse("a late decision ends only with its receipt; use reconcile");
+        }
+        let command: FrozenCommand = self.open_value(run, "command", &expected.step, &command)?;
+        let operation = command.request().operation;
+        match (checked, operation == Operation::RequestDisbursement) {
+            (Checked::Receiver, true) => {
+                refuse("a payout is checked at the payment provider; look at the provider's statement and use `payment-provider`")
+            }
+            (Checked::PaymentProvider, false) => {
+                refuse("only a payout is checked at the payment provider; look at the receiver")
+            }
+            _ => Ok((!closed).then_some(command)),
+        }
+    }
+
     /// Check the receipt of an ended run for a call that may have taken effect.
     /// The saved command says what to ask and whom. A confirmed receipt settles
     /// the step and clears the doubt. It stores no output and starts nothing.
@@ -490,53 +727,17 @@ impl Store {
         refusal: CoordinatorError,
     ) -> Result<RunInspection> {
         let ns = &self.namespace;
-        let mut client = self.client().await.map_err(unavailable)?;
-        let tx = client.transaction().await.map_err(unavailable)?;
-        self.authorize_run(&tx, run, actor).await?;
-        let row = tx
-                .query_opt(
-                    &format!(
-                        "SELECT r.step,r.snapshot,r.binding_digest,r.outputs,j.command,j.generation
-                         FROM {ns}.runs r JOIN {ns}.jobs j ON j.run_id=r.run_id AND j.step=r.step
-                         WHERE r.run_id=$1 AND r.state IN ({ENDED_STATES}) AND j.uncertain AND j.command IS NOT NULL"
-                    ),
-                    &[&run],
-                )
-                .await
-                .map_err(unavailable)?;
-        tx.commit().await.map_err(unavailable)?;
-        drop(client);
-        let Some(row) = row else {
-            return Err(refusal);
-        };
-        let (step, binding): (String, String) = (row.get(0), row.get(2));
-        let (sealed, generation): (Value, i64) = (row.get(4), row.get(5));
-        let snapshot: Option<Value> = row.get(1);
-        let command: FrozenCommand = self.open_value(run, "command", &step, &sealed)?;
-        let request = command.request();
-        self.require_original_connection(run, snapshot.as_ref(), &binding, request, adapters)?;
-        if !request.operation.supports_read_receipt() {
-            return Err(refused(
-                    "reconciliation-unavailable",
-                    "this operation has no authoritative original-result lookup; ask the owning service what happened",
-                ));
-        }
-        let accepted = row
-            .get::<_, Option<Value>>(3)
-            .map(|sealed| self.open_value::<StoredOutputs>(run, "outputs", "", &sealed))
-            .transpose()?
-            .and_then(|mut stored| stored.outputs.remove(&step));
-        let observation = tokio::time::timeout(
-            Duration::from_secs(10),
-            adapters.reconcile(request, accepted.as_ref()),
-        )
-        .await;
-        let check = observation.as_ref().map_or(
-            ReceiptCheck::UNANSWERED,
-            ReconciliationOutcome::receipt_check,
-        );
-        if let Ok(ReconciliationOutcome::Confirmed(value)) = observation {
-            check_saved_answer(request, &value)?;
+        let ended = format!("r.state IN ({ENDED_STATES})");
+        let SavedReceipt {
+            step,
+            binding,
+            sealed,
+            generation,
+            check,
+        } = self
+            .ask_with_saved_command(run, actor, adapters, &ended, refusal)
+            .await?;
+        if check.result == ReceiptCheckResult::Confirmed {
             let mut client = self.client().await.map_err(unavailable)?;
             let tx = client.transaction().await.map_err(unavailable)?;
             self.authorize_run(&tx, run, actor).await?;
@@ -570,6 +771,96 @@ impl Store {
         let mut inspection = self.inspect(run, &binding).await?;
         inspection.receipt_check = Some(check);
         Ok(inspection)
+    }
+
+    /// Ask about the command in doubt of a run whose definition is refused, and
+    /// keep the answer in the history. It settles nothing.
+    async fn check_held_receipt(
+        &self,
+        run: Uuid,
+        actor: &Actor,
+        reason: &CoordinatorReason,
+        adapters: &dyn AdapterSet,
+    ) -> Result<ReceiptCheck> {
+        let held = format!("r.hold_code IS NOT NULL AND r.state NOT IN ({ENDED_STATES})");
+        let refusal = refused(
+            "reconcile-raced",
+            "run progress changed; inspect its current state",
+        );
+        let found = self
+            .ask_with_saved_command(run, actor, adapters, &held, refusal)
+            .await?;
+        self.keep_receipt_check(run, &found.step, None, found.check.result, reason)
+            .await?;
+        Ok(found.check)
+    }
+
+    /// Ask the service about the command in doubt of a run in one of `states`.
+    /// The saved command says what to ask and whom, so this takes no definition.
+    async fn ask_with_saved_command(
+        &self,
+        run: Uuid,
+        actor: &Actor,
+        adapters: &dyn AdapterSet,
+        states: &str,
+        refusal: CoordinatorError,
+    ) -> Result<SavedReceipt> {
+        let ns = &self.namespace;
+        let mut client = self.client().await.map_err(unavailable)?;
+        let tx = client.transaction().await.map_err(unavailable)?;
+        self.authorize_run(&tx, run, actor).await?;
+        let row = tx
+            .query_opt(
+                &format!(
+                    "SELECT r.step,r.snapshot,r.binding_digest,r.outputs,j.command,j.generation
+                         FROM {ns}.runs r JOIN {ns}.jobs j ON j.run_id=r.run_id AND j.step=r.step
+                         WHERE r.run_id=$1 AND {states} AND j.uncertain AND j.command IS NOT NULL"
+                ),
+                &[&run],
+            )
+            .await
+            .map_err(unavailable)?;
+        tx.commit().await.map_err(unavailable)?;
+        drop(client);
+        let Some(row) = row else {
+            return Err(refusal);
+        };
+        let (step, binding): (String, String) = (row.get(0), row.get(2));
+        let (sealed, generation): (Value, i64) = (row.get(4), row.get(5));
+        let snapshot: Option<Value> = row.get(1);
+        let command: FrozenCommand = self.open_value(run, "command", &step, &sealed)?;
+        let request = command.request();
+        self.require_original_connection(run, snapshot.as_ref(), &binding, request, adapters)?;
+        if !request.operation.supports_read_receipt() {
+            return Err(refused(
+                    "reconciliation-unavailable",
+                    "this operation has no authoritative original-result lookup; ask the owning service what happened",
+                ));
+        }
+        let accepted = row
+            .get::<_, Option<Value>>(3)
+            .map(|sealed| self.open_value::<StoredOutputs>(run, "outputs", "", &sealed))
+            .transpose()?
+            .and_then(|mut stored| stored.outputs.remove(&step));
+        let observation = tokio::time::timeout(
+            Duration::from_secs(10),
+            adapters.reconcile(request, accepted.as_ref()),
+        )
+        .await;
+        let check = observation.as_ref().map_or(
+            ReceiptCheck::UNANSWERED,
+            ReconciliationOutcome::receipt_check,
+        );
+        if let Ok(ReconciliationOutcome::Confirmed(value)) = &observation {
+            check_saved_answer(request, value)?;
+        }
+        Ok(SavedReceipt {
+            step,
+            binding,
+            sealed,
+            generation,
+            check,
+        })
     }
 
     /// The saved request may be asked about only where the run sent it. A name
@@ -609,6 +900,16 @@ impl Store {
         }
         Ok(())
     }
+}
+
+/// What a service said about the saved command of a step in doubt.
+struct SavedReceipt {
+    step: String,
+    binding: String,
+    /// The command as it is stored, and the generation that it belongs to.
+    sealed: Value,
+    generation: i64,
+    check: ReceiptCheck,
 }
 
 /// A saved command of a run, and what became of it.

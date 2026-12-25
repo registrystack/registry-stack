@@ -168,7 +168,11 @@ fn expected_cancel<'de, D: serde::Deserializer<'de>>(
 ) -> std::result::Result<Option<ExpectedCancel>, D::Error> {
     let fields = serde_json::Map::deserialize(deserializer)?;
     let expected = ExpectedCancel::deserialize(fields).map_err(serde::de::Error::custom)?;
-    if expected.generation <= 0 || !crate::definition::valid_name(&expected.step) {
+    if expected.generation <= 0
+        || !crate::definition::valid_name(&expected.step)
+        || expected.attempt.is_some() != expected.checked.is_some()
+        || expected.attempt.is_some_and(|attempt| attempt < 0)
+    {
         return Err(serde::de::Error::custom("invalid cancel confirmation"));
     }
     Ok(Some(expected))
@@ -1882,7 +1886,16 @@ mod problem_tests {
         body["expected"] = json!({"step": "notify", "generation": 2, "held": false});
         let expected = decode(body.clone()).unwrap().expected.unwrap();
         assert_eq!((expected.step.as_str(), expected.generation), ("notify", 2));
-        assert!(!expected.held);
+        assert!(!expected.held && expected.checked.is_none());
+        body["expected"]["checked"] = json!("payment-provider");
+        // `retry-same` sets the attempt to zero until the command goes out.
+        body["expected"]["attempt"] = json!(0);
+        let expected = decode(body.clone()).unwrap().expected.unwrap();
+        assert_eq!(
+            expected.checked,
+            Some(crate::store::Checked::PaymentProvider)
+        );
+        assert_eq!(expected.attempt, Some(0));
         for invalid in [
             Value::Null,
             json!(["notify", 2, false]),
@@ -1892,6 +1905,12 @@ mod problem_tests {
             json!({"step": "notify", "generation": 0, "held": false}),
             json!({"step": "has space", "generation": 2, "held": false}),
             json!({"step": "notify", "generation": 2, "held": false, "more": 1}),
+            json!({"step": "notify", "generation": 2, "held": false, "attempt": 1, "checked": null}),
+            json!({"step": "notify", "generation": 2, "held": false, "attempt": 1, "checked": "nobody"}),
+            json!({"step": "notify", "generation": 2, "held": false, "checked": "receiver"}),
+            json!({"step": "notify", "generation": 2, "held": false, "attempt": 1}),
+            json!({"step": "notify", "generation": 2, "held": false, "attempt": null, "checked": "receiver"}),
+            json!({"step": "notify", "generation": 2, "held": false, "attempt": -1, "checked": "receiver"}),
         ] {
             body["expected"] = invalid;
             assert!(decode(body.clone()).is_err(), "{body}");
@@ -1943,6 +1962,17 @@ mod problem_tests {
         assert_eq!(
             cancel["properties"]["expected"]["required"],
             json!(["step", "generation", "held"])
+        );
+        assert_eq!(
+            cancel["properties"]["expected"]["properties"]["checked"]["enum"],
+            json!([
+                crate::store::Checked::Receiver.as_str(),
+                crate::store::Checked::PaymentProvider.as_str()
+            ])
+        );
+        assert_eq!(
+            cancel["properties"]["expected"]["dependentRequired"],
+            json!({"checked": ["attempt"], "attempt": ["checked"]})
         );
         assert!(schemas["Reason"]["properties"].get("expected").is_none());
     }
@@ -2908,12 +2938,30 @@ async fn cancel(
             let body: CancelRun = json_body(&headers, body).await?;
             let reason =
                 parse_wire_reason(&body.reason_code, body.operator_reference.as_deref(), false)?;
-            let expected = body.expected.as_ref();
-            encode(
-                s.store
-                    .cancel_owned_if(run, &c.actor, &reason, expected)
-                    .await?,
-            )
+            let status = match body.expected.as_ref() {
+                Some(expected) if expected.checked.is_some() => {
+                    // Without its definition or its connection nothing says
+                    // whom to ask for a receipt. The cancel decides about that.
+                    let binding = binding(&s, run, &c).await.ok();
+                    let adapters = s.adapters.as_ref();
+                    s.store
+                        .cancel_checked(
+                            run,
+                            binding.as_deref(),
+                            &c.actor,
+                            &reason,
+                            expected,
+                            adapters,
+                        )
+                        .await?
+                }
+                expected => {
+                    s.store
+                        .cancel_owned_if(run, &c.actor, &reason, expected)
+                        .await?
+                }
+            };
+            encode(status)
         }
         .await,
     )
@@ -3901,7 +3949,7 @@ pub fn openapi() -> Value {
             ]);
         }
         if id == "cancelRun" {
-            op["description"] = json!("An authorized cancellation of a parked completion wait with onCancel records durable intent and takes that authored path, after any leased read settles or expires. On a live call whose direct next step is an observing wait-for with onCancel, cancellation before dispatch sends nothing: pending ends cancelled, while leased before the dispatch fence first answers attention with cancelRequested true and ends cancelled after settlement or lease expiry. After dispatch intent is recorded, cancellation records deferred intent (authoredCancelRequested true, cancelRequested false), and repeating cancellation preserves it. Accepted correlated settlement, through worker settlement or supported reconcile, takes onCancel in the same transaction without leaving a wait or reading its result. A definite first refusal, a definite retryable failure without prior uncertainty, or a route completed without effect ends ordinary cancelled with no cleanup. Any other non-wait or uncorrelatable settlement with dispatch risk ends cancelled-after-effect. While an automatic uncertain-busy retry is runnable, the run stays running with authoredCancelRequested true. Any other unknown outcome, or a refusal after an earlier unknown outcome, keeps attention, cleanup intent, and replay available for authorized retry-same with the frozen command and original idempotency key or supported reconcile, so a later accepted replay takes onCancel (withdrawing exactly once in the review example). If the receiver's idempotency receipt has expired, the run stays held unresolved. Other cancellation stops future calls where possible and never implicitly reverses an accepted product effect. See the Coordinator operate guide for recovery details.");
+            op["description"] = json!("An authorized cancellation of a parked completion wait with onCancel records durable intent and takes that authored path, after any leased read settles or expires. On a live call whose direct next step is an observing wait-for with onCancel, cancellation before dispatch sends nothing: pending ends cancelled, while leased before the dispatch fence first answers attention with cancelRequested true and ends cancelled after settlement or lease expiry. After dispatch intent is recorded, cancellation records deferred intent (authoredCancelRequested true, cancelRequested false), and repeating cancellation preserves it. Accepted correlated settlement, through worker settlement or supported reconcile, takes onCancel in the same transaction without leaving a wait or reading its result. A definite first refusal, a definite retryable failure without prior uncertainty, or a route completed without effect ends ordinary cancelled with no cleanup. Any other non-wait or uncorrelatable settlement with dispatch risk ends cancelled-after-effect. While an automatic uncertain-busy retry is runnable, the run stays running with authoredCancelRequested true. Any other unknown outcome, or a refusal after an earlier unknown outcome, keeps attention, cleanup intent, and replay available for authorized retry-same with the frozen command and original idempotency key or supported reconcile, so a later accepted replay takes onCancel (withdrawing exactly once in the review example). If the receiver's idempotency receipt has expired, the run stays held unresolved. Other cancellation stops future calls where possible and never implicitly reverses an accepted product effect. With expected.checked, an operator ends a run whose command is in doubt. See the Coordinator operate guide for recovery details.");
         }
         if id == "retainTerminal" {
             op["description"] = json!("Erases retained payloads of terminal runs completed before the requested cutoff up to the requested limit, or returns a read-only snapshot count of eligible runs when dryRun is true without taking write locks. A preview count reflects eligibility at one moment, so a later erase can differ if runs settle in between.");
@@ -4058,7 +4106,7 @@ pub fn openapi() -> Value {
     schemas["RanOutStep"] = json!({"type":"object","additionalProperties":false,"description":"Runs, not visits: a run whose wait ran out twice at one step counts once. listRuns with workflow, workflowRevision, ranOutStep, ranOut, ranOutAfter=from and ranOutBefore=to returns them.","required":["workflow","workflowRevision","step","byCaseLimit","byWaitLimit"],"properties":{"workflow":{"type":"string"},"workflowRevision":{"type":"string"},"step":{"type":"string","description":"The step where the runs were then. They can be at another step now."},"byCaseLimit":{"type":"integer","minimum":0,"description":"Runs that reached their deadlineAt before they had ended. Includes a run in attention with the code deadline-reached, whose result is unknown. ranOut=case opens them."},"byWaitLimit":{"type":"integer","minimum":0,"description":"Runs with a wait that reached its own time limit. A wait that ended for the case limit or for a deadline that its service set is not one. ranOut=wait opens them."}}});
     schemas["RunGroup"] = json!({"type":"object","additionalProperties":false,"description":"Current runs with the same workflow, revision, step, state, failure code and doubt. listRuns with current=true and these values returns them. Use failureCode=none when it is null.","required":["workflow","workflowLabel","workflowRevision","step","stepLabel","state","failureCode","uncertain","connection","count","earliestAdmittedAt","latestAdmittedAt","earliestStoppedAt","latestStoppedAt","nearestDeadlineAt","deadlineSoon","waiting"],"properties":{"workflow":{"type":"string"},"workflowLabel":{"type":["string","null"],"description":"From the active package if it has this revision, and otherwise from the newest run of the group's revision."},"workflowRevision":{"type":"string"},"step":{"type":"string"},"stepLabel":{"type":["string","null"]},"state":run_state,"failureCode":{"type":["string","null"]},"uncertain":{"type":"boolean"},"connection":{"type":["string","null"],"description":"The configured name of the connection that the step calls. For a wait it is the connection of the step it observes. Null for a step that calls nothing, and when the stored definition cannot be opened."},"count":{"type":"integer","minimum":1},"earliestAdmittedAt":date,"latestAdmittedAt":date,"earliestStoppedAt":optional_date,"latestStoppedAt":optional_date,"nearestDeadlineAt":{"type":["string","null"],"format":"date-time","description":"Null for runs that have ended."},"deadlineSoon":{"type":"integer","minimum":0,"description":"Runs of the group whose limit is before deadlineBefore, including limits that have passed. Add deadlineBefore to the group's list to open them."},"waiting":{"type":"object","additionalProperties":false,"required":["count","oldestStartedAt","endingSoon"],"properties":{"count":{"type":"integer","minimum":0,"description":"Runs of the group that wait now for an answer. Add waiting=true to the group's list to open them."},"oldestStartedAt":optional_date,"endingSoon":{"type":"integer","minimum":0,"description":"Waits that end before waitEndsBefore. Add waitEndsBefore to the group's list to open them."}}}}});
     schemas["RunHistory"] = json!({"type":"object","additionalProperties":false,"required":["runId","workflow","workflowRevision","complete","entries"],"properties":{"runId":{"type":"string","format":"uuid"},"workflow":{"type":"string"},"workflowRevision":{"type":"string","description":"The revision that the run was admitted with. A run keeps it."},"complete":{"type":"boolean","description":"Whether the history begins with the start of the run."},"entries":{"type":"array","maxItems":100,"items":{"$ref":"#/components/schemas/HistoryEntry"}},"nextCursor":{"type":"string","description":"Present when more entries follow."}}});
-    schemas["HistoryEntry"] = json!({"type":"object","additionalProperties":false,"description":"One thing that happened to a run. It never holds an input, an output, a person or text from a service. Accept a kind and a cause that you do not know.","required":["recordedAt","kind","step","stepLabel","visit","attempts","result","cause","reasonCode","operatorReference"],"properties":{"recordedAt":date,"kind":{"type":"string","description":"started, call-sent, call-not-sent, call-accepted, call-refused, call-uncertain, call-failed, route-chosen, timer-passed, wait-started, wait-ended, correction-asked, correction-received, operator-action, requester-action, receipt-check, work-opened, work-closed, reminder-sent, reminder-settled, limit-reached, held, hold-lifted, stopped or ended. call-sent stands only for a call that changes something. call-not-sent after it says that this call never left Coordinator. call-failed can also mean that the call was not made."},"step":{"type":"string"},"stepLabel":{"type":["string","null"]},"visit":{"type":["integer","null"],"minimum":1,"description":"Counts repeated calls, waits and corrections of the same step, from 1."},"attempts":{"type":["integer","null"],"minimum":0,"description":"The attempts of a call, or how often a wait read its service."},"result":{"type":["string","null"],"description":"The next step, the action, the state, or what a check found."},"cause":{"type":["string","null"],"description":"A failure code, or for example answer, time-limit or case-limit when a wait ended. For the action retry-same it is the code that the operator named, if they named one that held a command."},"reasonCode":{"type":["string","null"],"description":"The reason that the operator or requester gave for an action."},"operatorReference":{"type":["string","null"],"description":"The external reference that came with the reason."}}});
+    schemas["HistoryEntry"] = json!({"type":"object","additionalProperties":false,"description":"One thing that happened to a run. It never holds an input, an output, a person or text from a service. Accept a kind and a cause that you do not know.","required":["recordedAt","kind","step","stepLabel","visit","attempts","result","cause","reasonCode","operatorReference"],"properties":{"recordedAt":date,"kind":{"type":"string","description":"started, call-sent, call-not-sent, call-accepted, call-refused, call-uncertain, call-failed, route-chosen, timer-passed, wait-started, wait-ended, correction-asked, correction-received, operator-action, requester-action, receipt-check, work-opened, work-closed, reminder-sent, reminder-settled, limit-reached, held, hold-lifted, stopped or ended. call-sent stands only for a call that changes something. call-not-sent after it says that this call never left Coordinator. call-failed can also mean that the call was not made."},"step":{"type":"string"},"stepLabel":{"type":["string","null"]},"visit":{"type":["integer","null"],"minimum":1,"description":"Counts repeated calls, waits and corrections of the same step, from 1."},"attempts":{"type":["integer","null"],"minimum":0,"description":"The attempts of a call, or how often a wait read its service."},"result":{"type":["string","null"],"description":"The next step, the action, the state, or what a check found."},"cause":{"type":["string","null"],"description":"A failure code, or for example answer, time-limit or case-limit when a wait ended. For the action retry-same it is the code that the operator named, if they named one that held a command. For the action cancel it is receiver or payment-provider, if the operator looked there."},"reasonCode":{"type":["string","null"],"description":"The reason that the operator or requester gave for an action."},"operatorReference":{"type":["string","null"],"description":"The external reference that came with the reason."}}});
     schemas["OfficeWorkCount"] = json!({"type":"object","additionalProperties":false,"description":"Open handovers of one office in one workflow. listRuns with workflow, office and openWork=true returns their runs.","required":["workflow","office","officeLabel","count","oldestRecordedAt"],"properties":{"workflow":{"type":"string"},"office":{"type":["string","null"],"description":"Null when the newest open work of the office cannot be read. The count is still right, and the service log names a run."},"officeLabel":{"type":["string","null"]},"count":{"type":"integer","minimum":1},"oldestRecordedAt":date}});
     schemas["RetrySame"]["properties"]["expected"] = json!({
         "type":"object","additionalProperties":false,"required":["step","generation"],
@@ -4071,11 +4119,14 @@ pub fn openapi() -> Value {
     });
     schemas["CancelRun"]["properties"]["expected"] = json!({
         "type":"object","additionalProperties":false,"required":["step","generation","held"],
+        "dependentRequired":{"checked":["attempt"],"attempt":["checked"]},
         "description":"Confirm what the inspection showed: the current step, its generation, and whether the run is held. A mismatch refuses the cancel with 409 run.cancel-refused and changes nothing. Each check of a wait raises the generation, so inspect directly before the cancel. A run that has ended answers with its status.",
         "properties":{
             "step":{"type":"string","pattern":"^[A-Za-z0-9_-]{1,64}$"},
             "generation":{"type":"integer","minimum":1,"format":"int64"},
-            "held":{"type":"boolean","description":"Whether failureCode of the run is definition-refused. A held run ends without the cancel route of its workflow."}
+            "held":{"type":"boolean","description":"Whether failureCode of the run is definition-refused. A held run ends without the cancel route of its workflow."},
+            "checked":{"type":"string","enum":["receiver","payment-provider"],"description":"Ends a run whose command is in doubt, because somebody looked for its effect: at the service that received the command, or for payments.request-disbursement/v1 at the payment provider's own statement. Takes attempt and an operatorReference. Coordinator sends nothing again. Where the service can answer for the original command, Coordinator asks it first: a receipt settles the step, the run goes on, and the answer is 409 run.cancel-refused. A payout also needs an answer of its Adapter. Otherwise the run ends as cancelled-after-effect with the failureCode receiver-checked, and uncertain stays true. The same request again answers with the status."},
+            "attempt":{"type":"integer","minimum":0,"maximum":32767,"description":"The attempt of the step from the inspection, always and only with checked. A repeat that Coordinator makes by itself raises the attempt and keeps the generation. If a command went out after the inspection, the cancel is refused: look at the receiver again."}
         }
     });
     schemas["ReferencedReason"] = json!({"type":"object","additionalProperties":false,"required":["reasonCode","operatorReference"],"properties":{"reasonCode":{"$ref":"#/components/schemas/ReasonCode"},"operatorReference":{"$ref":"#/components/schemas/OperatorReference"}}});

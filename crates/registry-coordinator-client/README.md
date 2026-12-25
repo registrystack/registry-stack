@@ -110,7 +110,9 @@ latest inspection, and Coordinator refuses it if either value is stale. The
 legacy `retry_same` remains available for callers that do not supply that
 freshness check. `cancel_if` does the same for a cancel, which cannot be undone.
 Its `held` says whether the inspected run had the failure code
-`definition-refused`: such a run ends without its cancel route.
+`definition-refused`: such a run ends without its cancel route. Its `checked`
+ends a run whose command is in doubt, after somebody looked for the effect at the
+receiver, or for a payout at the payment provider. It takes an operator reference.
 Inspection's optional `recovery.retry_authorized` member is
 absent for an older Coordinator and otherwise preserves the caller-specific
 `true` or `false`. An explicit `null` is refused as a malformed response.

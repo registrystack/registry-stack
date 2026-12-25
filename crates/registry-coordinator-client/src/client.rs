@@ -784,7 +784,10 @@ impl CoordinatorClient {
 
     /// Cancel the run only if its current step, the generation of that step
     /// and its hold still match the caller's latest inspection. This route is
-    /// sent exactly once, as [`Self::cancel`] is.
+    /// sent exactly once, as [`Self::cancel`] is. With `checked`, a run whose
+    /// command is in doubt ends on the word of the person who looked at the
+    /// receiver, unless a receipt settles the step first. It takes the attempt
+    /// of the inspection, because a repeat may have gone out since then.
     pub async fn cancel_if(
         &self,
         token: &BearerToken,
@@ -792,12 +795,23 @@ impl CoordinatorClient {
         reason: &CoordinatorReason,
         expected: &ExpectedCancel,
     ) -> Result<CoordinatorComplete<RunStatus>, Error> {
-        if !valid_identifier(&expected.step) || expected.generation <= 0 {
+        if !valid_identifier(&expected.step)
+            || expected.generation <= 0
+            || expected.attempt.is_some_and(|attempt| attempt < 0)
+        {
             return Err(Error::invalid_request("the cancel expectation is invalid"));
         }
-        reason.check().map_err(|_| {
-            Error::invalid_request("the operator reason requires an operator reference")
-        })?;
+        if expected.attempt.is_some() != expected.checked.is_some() {
+            return Err(Error::invalid_request(
+                "the cancel expectation takes `checked` and `attempt` together",
+            ));
+        }
+        let missing =
+            |_| Error::invalid_request("the operator reason requires an operator reference");
+        reason.check().map_err(missing)?;
+        if expected.checked.is_some() {
+            reason.require_reference().map_err(missing)?;
+        }
         #[derive(Serialize)]
         #[serde(rename_all = "camelCase")]
         struct CancelRequest<'a> {

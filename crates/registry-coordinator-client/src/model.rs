@@ -1312,6 +1312,25 @@ pub struct ExpectedCancel {
     /// Whether the run was held with `definition-refused`. A held run ends
     /// without the cancel route of its workflow.
     pub held: bool,
+    /// Ends a run whose command is in doubt, because somebody looked for its
+    /// effect there. Takes an operator reference. Nothing is sent again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checked: Option<Checked>,
+    /// The attempt of the step from the inspection, always and only with
+    /// `checked`. A repeat that Coordinator makes by itself raises it and keeps
+    /// the generation, and then somebody has to look again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<i16>,
+}
+
+/// Where a person looked for the effect of a command in doubt.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Checked {
+    /// The service that the command was sent to. Refused for a payout.
+    Receiver,
+    /// The payment provider's own statement. Only for a payout.
+    PaymentProvider,
 }
 
 impl<'de> Deserialize<'de> for ExpectedCancel {
@@ -1322,6 +1341,16 @@ impl<'de> Deserialize<'de> for ExpectedCancel {
             step: String,
             generation: i64,
             held: bool,
+            #[serde(default, deserialize_with = "present")]
+            checked: Option<Checked>,
+            #[serde(default, deserialize_with = "present")]
+            attempt: Option<i16>,
+        }
+        // A null must not turn this into an ordinary cancel.
+        fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+            deserializer: D,
+        ) -> Result<Option<T>, D::Error> {
+            T::deserialize(deserializer).map(Some)
         }
 
         let fields = serde_json::Map::deserialize(deserializer)?;

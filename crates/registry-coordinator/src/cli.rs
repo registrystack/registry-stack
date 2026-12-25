@@ -7,7 +7,9 @@ use crate::{
     project,
     reason::{validate_reason, CoordinatorReason, CoordinatorReasonCode, OperatorReference},
     runtime::RuntimeConfig,
-    scenarios, CoordinatorError, Result,
+    scenarios,
+    store::Checked,
+    CoordinatorError, Result,
 };
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use registry_platform_config::{declared_with_production_alias, DeclaredPosture};
@@ -74,11 +76,28 @@ struct CancelExpectation {
     /// Say that the inspected run was held with definition-refused. Without it, a run that is held now is not cancelled.
     #[arg(long, requires = "expected_step")]
     expected_held: bool,
+    /// The attempt of that step from the inspection, together with --checked. If the command went out again since then, nothing is cancelled: look again.
+    #[arg(long, value_name = "NUMBER", value_parser = clap::value_parser!(i16).range(0..), requires = "checked")]
+    expected_attempt: Option<i16>,
+    /// End a run whose command is in doubt, because you looked for its effect there. Nothing is sent again, and the result stays unknown. Coordinator asks for a receipt first where the service has one. A payout takes only payment-provider.
+    #[arg(
+        long,
+        value_enum,
+        requires = "expected_attempt",
+        requires = "expected_step",
+        requires = "operator_reference"
+    )]
+    checked: Option<Checked>,
 }
 impl CancelExpectation {
     fn body(&self) -> Option<Value> {
         let (step, generation) = (self.expected_step.as_ref()?, self.expected_generation?);
-        Some(json!({"step":step,"generation":generation,"held":self.expected_held}))
+        let mut body = json!({"step":step,"generation":generation,"held":self.expected_held});
+        if let Some(checked) = self.checked {
+            body["checked"] = json!(checked.as_str());
+            body["attempt"] = json!(self.expected_attempt);
+        }
+        Some(body)
     }
 }
 /// What the inspection showed before a retry.
@@ -1529,11 +1548,11 @@ fn refusal_advice(problem: ProblemCode) -> Option<&'static str> {
         ProblemCode::AdmissionHeld => "Starts stay held after a restore; once execution hold is released, admission history is complete and the prior deployment is fenced, an operator runs coordinatorctl release-admission-hold --reason-code database-restore --operator-reference REFERENCE --admission-history-complete --prior-deployment-fenced.",
         ProblemCode::ExecutionHeld => "Execution is under restore hold; once fencing and reconciliation evidence is recorded, an operator runs coordinatorctl release-restore-hold --reason-code database-restore --operator-reference REFERENCE.",
         ProblemCode::RestoreHoldRequired => "Run coordinatorctl restore-hold first, then complete-execution-recovery while that hold remains.",
-        ProblemCode::RestoreUnresolved => "Find held work with coordinatorctl doctor and inspect, reconcile uncertain mutations and complete execution recovery where the history allows, then release the hold again.",
+        ProblemCode::RestoreUnresolved => "Find held work with coordinatorctl doctor and inspect, reconcile uncertain mutations and complete execution recovery where the history allows. End a run that stays in doubt with cancel --checked after you looked at its receiver. Then release the hold again.",
         ProblemCode::RestoreLeaseIncompatible => "Held work no longer matches its protected definition or prepared command; restore the run snapshots and prepared commands exactly as backed up, with the state keys and Coordinator version that wrote them, then run complete-execution-recovery again while execution hold remains.",
         ProblemCode::RestoreReviewRequired => "Pass --execution-history-complete and --prior-deployment-fenced only once both are established and recorded.",
         ProblemCode::RetryRefused => "Inspect the run: retry-same applies only to held work before its original deadline; cancel the run when no further execution is appropriate.",
-        ProblemCode::RunCancelRefused => "Inspect the run and cancel directly after it: each check of a wait raises the generation. Keep the --expected options, because a cancel cannot be undone. If the run changed since you looked, decide again. Otherwise keep it waiting, or withdraw the open request in the service that holds it so the run can read the result.",
+        ProblemCode::RunCancelRefused => "Inspect the run and cancel directly after it: each check of a wait raises the generation. Keep the --expected options, because a cancel cannot be undone. If the run changed since you looked, decide again. Otherwise keep it waiting, or withdraw the open request in the service that holds it so the run can read the result. With --checked, an attempt may still run or the command may have gone out again since you looked. Wait until no attempt runs, inspect the run and look at the receiver again. Or a receipt that was found has settled the step instead. A payout needs --checked payment-provider and an Adapter that answers: check its address and the rights of this connection.",
         ProblemCode::RunDefinitionIncompatible => crate::definition::HELD_RUN_ADVICE,
         ProblemCode::ReceiptExpired => "Consult the receiving product's own records for the original command rather than inferring it was not sent, and cancel the run when no further execution is appropriate.",
         ProblemCode::EventInvalid => "Correct the producer event contract or the reviewed trigger's event schema and input mapping before retrying delivery.",
@@ -1545,7 +1564,7 @@ fn refusal_advice(problem: ProblemCode) -> Option<&'static str> {
         ProblemCode::BindingConflict => "Restore the run's original connection settings in the runtime file and restart the service before retrying.",
         ProblemCode::BindingLiveConflict => "Restore the original connection settings live runs use, or start the service with --recovery-only to investigate.",
         ProblemCode::ReconcileRefused => "Inspect the run: reconcile applies to a held mutation with a prepared command, its original binding and no active lease; use retry-same for a read.",
-        ProblemCode::ReconcileUnsupported => "This operation has no original-result lookup; consult the receiving product's records. If inspect shows uncertain: true and retryAllowed: true, do not cancel the run, because only retry-same can still settle the result. Otherwise cancel it when no further execution is appropriate.",
+        ProblemCode::ReconcileUnsupported => "This operation has no original-result lookup; consult the receiving product's records. If inspect shows uncertain: true and retryAllowed: true, do not cancel the run, because only retry-same can still settle the result. Otherwise cancel it when no further execution is appropriate, or end it with cancel --checked receiver after you looked there.",
         ProblemCode::CheckNotWaiting => "Run coordinatorctl inspect for the run; Check now applies only to a step that is waiting for a result.",
         ProblemCode::ReconcileRaced => "Inspect the run again; its progress changed during reconciliation.",
         ProblemCode::DeploymentActivationChanged => "An apply changed the active packages; restart the service with the runtime file that apply used.",

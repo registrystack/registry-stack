@@ -13,7 +13,7 @@ use axum::{
     Router,
 };
 use registry_coordinator_client::{
-    BearerToken, CoordinatorClient, CoordinatorClientConfig, CoordinatorClientError,
+    BearerToken, Checked, CoordinatorClient, CoordinatorClientConfig, CoordinatorClientError,
     CoordinatorReason, CoordinatorReasonCode, DateTime, ExpectedCancel, ExpectedRetry,
     OperatorReference, ProposalTurn, RanOut, ReminderState, ResolvedBy, RunCountQuery,
     RunListOrder, RunListQuery, RunListState, StartRunRequest, Utc, Uuid,
@@ -1722,6 +1722,8 @@ async fn conditional_cancel_sends_the_inspected_state_once() {
         step: "notify".into(),
         generation: 7,
         held: true,
+        checked: None,
+        attempt: None,
     };
     let answer = client
         .cancel_if(&token(), run, &why, &expected)
@@ -1733,6 +1735,8 @@ async fn conditional_cancel_sends_the_inspected_state_once() {
             step: step.into(),
             generation,
             held: false,
+            checked: None,
+            attempt: None,
         };
         assert!(matches!(
             client.cancel_if(&token(), run, &why, &invalid).await,
@@ -1751,6 +1755,59 @@ async fn conditional_cancel_sends_the_inspected_state_once() {
         })
     );
     assert!(seen[0].2.is_none());
+}
+
+#[tokio::test]
+async fn a_cancel_after_a_look_at_the_receiver_needs_a_reference() {
+    let mut cancelled = status();
+    cancelled["state"] = json!("cancelled-after-effect");
+    let server = Server::new(cancelled).await;
+    let client = server.client();
+    let run = Uuid::parse_str(RUN).unwrap();
+    let expected = ExpectedCancel {
+        step: "notify".into(),
+        generation: 7,
+        held: false,
+        checked: Some(Checked::PaymentProvider),
+        attempt: Some(3),
+    };
+    let mut why = CoordinatorReason {
+        reason_code: CoordinatorReasonCode::SettledOutOfBand,
+        operator_reference: None,
+    };
+    assert!(matches!(
+        client.cancel_if(&token(), run, &why, &expected).await,
+        Err(CoordinatorClientError::InvalidRequest { .. })
+    ));
+    why.operator_reference = Some(OperatorReference::parse("TKT-1482").unwrap());
+    for (checked, attempt) in [
+        (expected.checked, None),
+        (None, expected.attempt),
+        (expected.checked, Some(-1)),
+    ] {
+        let half = ExpectedCancel {
+            checked,
+            attempt,
+            ..expected.clone()
+        };
+        assert!(matches!(
+            client.cancel_if(&token(), run, &why, &half).await,
+            Err(CoordinatorClientError::InvalidRequest { .. })
+        ));
+    }
+    client
+        .cancel_if(&token(), run, &why, &expected)
+        .await
+        .unwrap();
+    let seen = server.fixture.seen.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&seen[0].3).unwrap(),
+        json!({
+            "reasonCode":"settled-out-of-band", "operatorReference":"TKT-1482",
+            "expected":{"step":"notify","generation":7,"held":false,"checked":"payment-provider","attempt":3}
+        })
+    );
 }
 
 #[tokio::test]
@@ -3707,6 +3764,7 @@ fn cancel_confirmation_decodes_only_named_fields() {
         json!(["notify", 2, false]),
         json!({"step":"notify","generation":2}),
         json!({"step":"notify","generation":2,"held":false,"extra":true}),
+        json!({"step":"notify","generation":2,"held":false,"checked":"receiver","attempt":null}),
     ] {
         assert!(serde_json::from_value::<ExpectedCancel>(invalid).is_err());
     }

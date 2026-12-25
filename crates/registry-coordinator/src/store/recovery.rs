@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Owned access, cancellation, observation and custody maintenance.
-use super::*;
+use super::{held::RECEIVER_CHECKED, *};
 use crate::{
     access::invalid_context,
     definition::{ActingFor, PartyInput, Workflow},
@@ -12,7 +12,7 @@ use registry_platform_audit::AuditRequest;
 use registry_platform_authcommon::FailedCheck;
 use registry_platform_oidc::call_context::{CallContextVerificationError, VerifiedCallContext};
 use serde_json::json;
-use std::{collections::HashMap, future::Future};
+use std::{collections::HashMap, future::Future, sync::OnceLock};
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -261,6 +261,16 @@ impl ActingForPair {
     }
 }
 
+/// What the journal says of an action beside who, which run and why. It never
+/// has a value of a case.
+#[derive(Default)]
+pub(super) struct Named {
+    /// Written before anything changes.
+    pub(super) before: Vec<(&'static str, Value)>,
+    /// Known only after the run was read, also when the action is then refused.
+    pub(super) learned: OnceLock<Vec<(&'static str, Value)>>,
+}
+
 impl Store {
     pub fn audit_writer(&self) -> AuditWriter {
         self.security.audit.clone()
@@ -342,15 +352,15 @@ impl Store {
         actor: &Actor,
         run: Option<Uuid>,
         reason: Option<&CoordinatorReason>,
-        named: Option<&'static str>,
+        named: &Named,
     ) -> Result<AuditRequest> {
         let owner = self.owner(actor)?;
         let mut record = json!({"action":action,"actorRef":self.reference("actor-v1",&owner),"runRef":run.map(|r|self.reference("run-v1",&r.to_string()))});
         if let Some(reason) = reason {
             reason.name_in(&mut record);
         }
-        if let Some(named) = named {
-            record["namedCode"] = json!(named);
+        for (member, value) in &named.before {
+            record[*member] = value.clone();
         }
         if let Some(context) = crate::access::take_call_context_audit(&self.security.audit_profile)?
         {
@@ -375,24 +385,30 @@ impl Store {
         reason: Option<&CoordinatorReason>,
         work: impl Future<Output = Result<T>>,
     ) -> Result<T> {
-        self.audited_naming(action, actor, run, reason, None, work)
+        self.audited_naming(action, actor, run, reason, &Named::default(), work)
             .await
     }
 
-    /// `audited` for a person who names the code that holds a send. That allows
-    /// a second effect, so the journal has it before anything changes.
-    async fn audited_naming<T>(
+    /// `audited` for a person who takes something upon themselves: the code that
+    /// holds a send, or where they looked before a cancel. The journal says it
+    /// before anything changes, and at the end what it was about.
+    pub(super) async fn audited_naming<T>(
         &self,
         action: &str,
         actor: &Actor,
         run: Option<Uuid>,
         reason: Option<&CoordinatorReason>,
-        named: Option<&'static str>,
+        named: &Named,
         work: impl Future<Output = Result<T>>,
     ) -> Result<T> {
         let request = self.audit_begin(action, actor, run, reason, named).await?;
         let result = work.await;
-        request.finish(json!({"action":action,"outcome":if result.is_ok(){"accepted"}else{"unknown"}})).await.map_err(|_|refused("audit-response-unavailable","the operation may have completed; recover its original identity before trying again"))?;
+        let mut record =
+            json!({"action":action,"outcome":if result.is_ok(){"accepted"}else{"unknown"}});
+        for (member, value) in named.learned.get().into_iter().flatten() {
+            record[*member] = value.clone();
+        }
+        request.finish(record).await.map_err(|_|refused("audit-response-unavailable","the operation may have completed; recover its original identity before trying again"))?;
         result
     }
 
@@ -911,7 +927,12 @@ impl Store {
         validate_reason(reason, false)?;
         let named = expected
             .and_then(|expected| expected.code.as_deref())
-            .and_then(super::sent::held_send);
+            .and_then(super::sent::held_send)
+            .map(|code| ("namedCode", json!(code)));
+        let named = Named {
+            before: named.into_iter().collect(),
+            ..Named::default()
+        };
         let work = async {
             let mut client = self.client().await.map_err(unavailable)?;
             let tx = client.transaction().await.map_err(unavailable)?;
@@ -923,7 +944,7 @@ impl Store {
             owned.replay_reason = Some(reason.clone());
             owned.retry_same_if(run, binding, expected).await
         };
-        self.audited_naming("retry-same", actor, Some(run), Some(reason), named, work)
+        self.audited_naming("retry-same", actor, Some(run), Some(reason), &named, work)
             .await
     }
     /// End a held step that its run has left, or that a stopped run still
@@ -1335,8 +1356,14 @@ impl Store {
         format!("(EXISTS(SELECT 1 FROM {0}.jobs current_job WHERE current_job.run_id=r.run_id AND current_job.step=r.step AND current_job.state='delivered') OR EXISTS(SELECT 1 FROM {0}.run_work ended WHERE ended.run_id=r.run_id AND ended.visit=0))", self.namespace)
     }
 
+    /// A doubt that nobody has closed. One that a person closed after a look at
+    /// the receiver stays in the row, and holds nothing back.
+    pub(super) fn open_doubt() -> String {
+        format!("(j.uncertain AND j.failure_code IS DISTINCT FROM '{RECEIVER_CHECKED}')")
+    }
+
     pub(super) fn settled_jobs_predicate(&self) -> String {
-        format!("(r.state IN ('finished','cancelled','cancelled-after-effect','expired') OR (r.state='failed' AND {1})) AND NOT EXISTS(SELECT 1 FROM {0}.jobs j WHERE j.run_id=r.run_id AND (j.uncertain OR j.state IN ('pending','leased','unknown')))", self.namespace, self.settled_failure_predicate())
+        format!("(r.state IN ('finished','cancelled','cancelled-after-effect','expired') OR (r.state='failed' AND {1})) AND NOT EXISTS(SELECT 1 FROM {0}.jobs j WHERE j.run_id=r.run_id AND ({2} OR j.state IN ('pending','leased','unknown')))", self.namespace, self.settled_failure_predicate(), Self::open_doubt())
     }
 
     pub(super) fn terminal_retention_predicate(&self) -> String {
@@ -1349,7 +1376,7 @@ impl Store {
     // keeping recoverable `failed` runs and runs with active/uncertain jobs in
     // scope.
     pub(super) fn live_runs_predicate(&self) -> String {
-        format!("r.restore_review_required OR r.state NOT IN ('finished','cancelled','cancelled-after-effect','expired','failed') OR (r.state='failed' AND NOT {1}) OR EXISTS(SELECT 1 FROM {0}.jobs j WHERE j.run_id=r.run_id AND (j.uncertain OR j.state IN ('pending','leased','unknown'))) OR EXISTS(SELECT 1 FROM {0}.run_work w WHERE w.run_id=r.run_id AND w.state IN ('unknown','open'))", self.namespace, self.settled_failure_predicate())
+        format!("r.restore_review_required OR r.state NOT IN ('finished','cancelled','cancelled-after-effect','expired','failed') OR (r.state='failed' AND NOT {1}) OR EXISTS(SELECT 1 FROM {0}.jobs j WHERE j.run_id=r.run_id AND ({2} OR j.state IN ('pending','leased','unknown'))) OR EXISTS(SELECT 1 FROM {0}.run_work w WHERE w.run_id=r.run_id AND w.state IN ('unknown','open'))", self.namespace, self.settled_failure_predicate(), Self::open_doubt())
     }
 
     /// Serialize service startup checks with activation and admission, then
@@ -2033,7 +2060,7 @@ impl Store {
     }
 
     /// End the restore review of one run, if it has one.
-    async fn lift_restore_review(
+    pub(super) async fn lift_restore_review(
         &self,
         tx: &Transaction<'_>,
         run: Uuid,

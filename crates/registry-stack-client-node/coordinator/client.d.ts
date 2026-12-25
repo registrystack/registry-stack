@@ -69,6 +69,18 @@ export interface ExpectedCancel {
   generation: SafeInteger
   /** Whether the run was held with `definition-refused`. It then ends without the cancel route of its workflow. */
   held: boolean
+  /**
+   * Ends a run whose command is in doubt, because somebody looked for its effect there: at the service
+   * that received the command, or for a payout at the payment provider's own statement. Takes an
+   * `operatorReference` and `attempt`. Nothing is sent again, and the result stays unknown. A receipt
+   * that is found settles the step instead, and Coordinator refuses the cancel.
+   */
+  checked?: 'receiver' | 'payment-provider'
+  /**
+   * The `attempt` of the step from the inspection, always and only with `checked`. If Coordinator sent the
+   * command again since then, it refuses the cancel, and somebody has to look again.
+   */
+  attempt?: SafeInteger
 }
 
 /** The active compiled contract under current start authority. */

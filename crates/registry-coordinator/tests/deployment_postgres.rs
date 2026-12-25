@@ -2899,6 +2899,25 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
             "live-binding-conflict"
         );
     }
+    // A person looked at the receiver of this command in doubt and ended the
+    // run, so its connection may change. Without that word it may not.
+    admin.execute(&format!("UPDATE {namespace}.runs SET state='cancelled-after-effect',cancel_requested=true,restore_review_required=false WHERE run_id=$1"), &[&retired_run]).await.unwrap();
+    for (code, served) in [("receiver-checked", true), ("lease-lapsed", false)] {
+        fixture_job_state(&admin, &namespace, retired_run, "expired", true).await;
+        admin
+            .execute(
+                &format!("UPDATE {namespace}.jobs SET failure_code=$2 WHERE run_id=$1"),
+                &[&retired_run, &code],
+            )
+            .await
+            .unwrap();
+        let checked =
+            deployment::check_serving(&recovery_store, &recovery_runtime, recovery_flows.digest())
+                .await;
+        let refused = checked.err().map(|error| error.code);
+        let expected = (!served).then_some("live-binding-conflict");
+        assert_eq!(refused.as_deref(), expected, "{code}");
+    }
     admin.execute(&format!("UPDATE {namespace}.runs SET state='cancelled',cancel_requested=true,restore_review_required=false WHERE run_id=$1"), &[&retired_run]).await.unwrap();
     fixture_job_state(&admin, &namespace, retired_run, "expired", false).await;
     // With every old run settled, the normal service can start with the retired
