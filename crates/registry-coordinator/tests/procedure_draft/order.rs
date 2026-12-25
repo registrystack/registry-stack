@@ -123,7 +123,8 @@ fn an_order_starts_from_authorized_inputs_and_supplies_only_its_receipt() {
             "request":sorted.map(sent),
             "receipt":"laboratory-order",
             "refusals":["order-refused"],
-            "receiptProves":"order-accepted-only"
+            "receiptProves":"order-accepted-only",
+            "approval":"not-required"
         })
     );
     // Nobody can ask for a report before an order was accepted.
@@ -376,8 +377,10 @@ fn an_order_contract_names_its_inputs_and_one_receipt() {
             s["offers"]["order"]["function"]["after"] = json!("report");
         }),
         ("/offers/order/function/receipt", |s| {
-            s["offers"]["order"]["function"]["type"] = json!("after-disposition");
-            s["offers"]["order"]["function"]["after"] = json!("report");
+            let function = &mut s["offers"]["order"]["function"];
+            function.as_object_mut().unwrap().remove("approval");
+            function["type"] = json!("after-disposition");
+            function["after"] = json!("report");
         }),
         ("/offers/order/function", |s| {
             let function = s["offers"]["order"]["function"].as_object_mut().unwrap();

@@ -1120,8 +1120,15 @@ pub(crate) fn describe(
         let function_ready = installed.after().is_none_or(|after| {
             last_disposition.as_deref() == Some(format!("{}.{after}", installed.alias).as_str())
         });
+        let order_ready = installed.needed_decision().is_none_or(|needed| {
+            latest_decisions
+                .get(&format!("{}.{}", installed.alias, needed.decision))
+                .copied()
+                == Some(needed.on_decision)
+        });
         if !disposition_ready
             || !function_ready
+            || !order_ready
             || !installed.exits.iter().any(|id| id == exit)
             || installed
                 .facts()
@@ -1187,6 +1194,12 @@ pub(crate) fn describe(
                     == Some(disp.on_decision.as_str());
             if !ready {
                 missing.insert(format!("{}.{}", disp.decision, disp.on_decision));
+            }
+        }
+        if let Some(needed) = installed.needed_decision() {
+            let result = latest_decisions.get(&format!("{}.{}", installed.alias, needed.decision));
+            if result.copied() != Some(needed.on_decision) {
+                missing.insert(format!("{}.{}", needed.decision, needed.on_decision));
             }
         }
         if let Some(after) = installed.after() {

@@ -634,6 +634,12 @@ In `dependencies.yaml`, `facts` limits which facts a procedure's owner can show 
 It doesn't limit the owner's text. A question that stands after an earlier answer can repeat what that answer was, also when `resultOf` doesn't pass it on. Coordinator can't check this.
 The office also gets the reference and the ID and version of the record, which the service declares. Don't declare a field as `reference` that not every office may see, such as a national ID number.
 
+If a service says that an order needs an approval, Coordinator checks this when a version is saved and loaded. A withdrawal after the approval doesn't stop the order, and neither does a refusal by a different decision.
+The approval covers only the input that the decision is about. If the order also sends an amount from another reading, nobody has decided on that amount.
+One approval can stand for several orders. `author` warns only when the same order can run twice after it.
+If somebody deletes `requires` from a saved version by hand, `check` finds that only with the installed service beside the version.
+The service that receives the order must check what else it needs.
+
 Before setting a hard deadline, agree who will monitor [open handovers](../../operate/coordinator/#check-an-offices-work-list).
 An operator's reference cannot establish an authoritative decision.
 By default the open handover of a finished run can prevent erasure indefinitely, even if another service has closed the case.

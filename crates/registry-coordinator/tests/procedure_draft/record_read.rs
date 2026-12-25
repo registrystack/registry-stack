@@ -14,7 +14,7 @@ const DIGEST: &str = "sha256:000000000000000000000000000000000000000000000000000
 
 // The event names a record and nothing else. The register, this service and
 // the office's policy each use their own names for the same facts.
-fn register(service: &mut Value) {
+pub(super) fn register(service: &mut Value) {
     let reference = json!({"title":"Application reference","type":"string","format":"uuid"});
     service["types"]["application-reference"] = json!({"title":"Application reference",
         "type":"object","additionalProperties":false,"required":["application"],

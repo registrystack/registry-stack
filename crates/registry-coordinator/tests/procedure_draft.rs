@@ -38,6 +38,8 @@ mod officer_answer;
 mod officer_decision;
 #[path = "procedure_draft/order.rs"]
 mod order;
+#[path = "procedure_draft/order_approval.rs"]
+mod order_approval;
 #[path = "procedure_draft/overdue_work.rs"]
 mod overdue_work;
 #[path = "procedure_draft/owner_question.rs"]

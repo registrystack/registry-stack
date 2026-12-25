@@ -7824,11 +7824,11 @@
       "description": "Registry Coordinator service contract JSON Schema.",
       "source": {
         "path": "crates/registry-coordinator/src/authoring/planner.rs",
-        "sha256": "fa9548eaf313def8cf829776d6ab87a0205b5598812a468e01d16c9f78d32064"
+        "sha256": "6ac35367565d26089827f59ce056e58f315df0b355d3edc115e914320a2b70b5"
       },
       "artifact": {
         "path": "products/coordinator/generated/authoring/service.schema.json",
-        "sha256": "b48a4ee39323ec27efc6224128a5f43005cd0e5d1418252f466df6006c2d0287",
+        "sha256": "94e31e808d2e518bde56ab7df99d2f245f46ae8735566d663b18858db2b2dc82",
         "mediaType": "application/schema+json"
       }
     },

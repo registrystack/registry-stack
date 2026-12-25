@@ -6,5 +6,5 @@ releases:
   laboratory:
     publisher: example-laboratory
     id: laboratory-orders
-    version: 1.0.0
-    digest: sha256:b60bdbf020db659d52bc2d00b31b00e2536c1646992727b6dff4370cc19fd46b
+    version: 1.1.0
+    digest: sha256:339f5bd0db4cba858ef5278f5defb694fd97590cdf718cec946837e75f1984ac

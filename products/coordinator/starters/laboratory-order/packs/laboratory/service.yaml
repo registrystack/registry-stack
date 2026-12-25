@@ -99,6 +99,8 @@ offers:
         visit: {slot: visit, field: visit}
       receipt: laboratory-order
       refusals: [order-refused]
+      # This laboratory tests every sample. No office has to approve an order first.
+      approval: not-required
   report:
     label: Check the laboratory report
     kind: check-report

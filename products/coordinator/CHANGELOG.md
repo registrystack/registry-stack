@@ -252,11 +252,32 @@
   The warning also comes when the same office decides again on a later reading. If
   that reading always has a newer version, nothing is wrong: accept the warning in
   `check-acceptances.yaml`.
+- An activity of `type: order` can say in `function.approval` whether an office has
+  to decide first. `{decision: <activity>, onDecision: approved}` requires that
+  result on every way to the order, about the same information. Only the last answer
+  of that decision counts, so a later request for it takes the approval away. A
+  draft without it can be saved and lists the reason `decision-missing` in
+  `problems`. `--example` and `--promote` refuse it. The saved version holds the
+  requirement in `requires`.
+  `approval: not-required` says that the order needs no decision.
+  - Without `approval`, `author` and `check` give the warning
+    `procedure.order.approval-not-said` when a way reaches the order without an
+    approval. Saved versions open and run as before, but
+    `check --deny-warnings` refuses such a version. To keep the version, accept the
+    warning in `check-acceptances.yaml` with `file: workflow.yaml` and the `path`
+    of the step, such as `/authoring/placements/work-3`.
+  - To set `approval` instead, change the service and run
+    `coordinatorctl project lock`. The saved version then no longer fits the
+    service, and `check`, `test` and `package` refuse it. The owner has to open the
+    procedure, play the cases and save the next version. Package that one.
+  - The warning `procedure.order.approval-used-again` names an order that can run
+    twice after one approval.
 - The starter `officer-decision` calls the digest of a submitted version "Version seal"
   and no longer "Content fingerprint". In `officer-answer`, "Plan fingerprint" is now
   "Plan seal".
-- The services of two starters have a new version and digest: `officer-answer` and
-  `officer-decision` 1.0.1. A copy that you made before stays as it is.
+- The services of three starters have a new version and digest: `laboratory-order`
+  1.1.0, `officer-answer` and `officer-decision` 1.0.1. A copy that you made before
+  stays as it is.
 
 ## 0.62.0
 

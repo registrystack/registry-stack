@@ -51,8 +51,8 @@ fn a_procedure_in_seconds_keeps_every_file_of_its_draft_and_its_version() {
             ordered.path(),
             order,
             samples,
-            "sha256:1ebfab88e8c95023f51b545373b8815805feda029cba1532a0781e32c24d024d",
-            "sha256:7c48f4514d8ca314d16741dd27b22af038fb7c3489e66bd130de22770455a477",
+            "sha256:a62c16738a605b2828c5ea68a334634a9646d7398d45b0c32e046bc58ba1e6eb",
+            "sha256:b5f2726a33c065b7615dec4c2f633c05949b8a9b37f06454a7263e50cd52d647",
         ),
     ] {
         let digest = |report: &Value| sha256_uri(report["files"].to_string().as_bytes());

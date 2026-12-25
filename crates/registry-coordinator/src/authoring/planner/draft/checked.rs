@@ -83,7 +83,8 @@ pub(super) struct Base {
     /// Set when the version does not match the services and offices of now.
     pub outdated: Option<Outdated>,
     /// The warnings that `check` repeats, placed in the workflow. They name each
-    /// office that some cases ask twice, if no saved example shows it.
+    /// office that some cases ask twice, if no saved example shows it, and each
+    /// order whose service does not say whether it needs a decision.
     pub again: Vec<Diagnostic>,
     /// The examples that ask one question twice, and so cannot run.
     pub unplayed: Vec<String>,
@@ -463,6 +464,7 @@ pub(super) fn open(
         .and_then(|preview| {
             again.extend_from_slice(&preview.readings);
             again.retain(|finding| finding.code == cautions::ASKED_AGAIN);
+            again.extend(cautions::approval_not_said(&choices, offers));
             rehearsal::prepare(&choices, preview, installation, starts, offers)
         }),
     };
@@ -619,14 +621,20 @@ pub(super) fn open(
     }
     again.retain_mut(|finding| {
         let mut placed = choices.placements.iter().enumerate();
-        let at = placed.find(|(at, _)| finding.path == format!("/placements/{at}/office"));
-        let Some((_, step)) = at.filter(|(_, step)| !saved.again.contains(step.id.as_str())) else {
+        let Some((step, member)) = placed.find_map(|(at, step)| {
+            let member = finding.path.strip_prefix(&format!("/placements/{at}"))?;
+            matches!(member, "" | "/office").then(|| (step, member.to_owned()))
+        }) else {
             return false;
         };
+        // The examples of the version already show these requests.
+        if finding.code == cautions::ASKED_AGAIN && saved.again.contains(step.id.as_str()) {
+            return false;
+        }
         *finding = source.diagnostic_at_value(
             finding.severity,
             &finding.code,
-            &format!("/authoring/placements/{}/office", step.id),
+            &format!("/authoring/placements/{}{member}", step.id),
             &finding.message,
             &finding.suggested_action,
         );
