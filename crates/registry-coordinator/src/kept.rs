@@ -1,20 +1,27 @@
 // SPDX-License-Identifier: Apache-2.0
 //! What stays of a reply of an outside service. A reply may have up to 1 MB and
-//! become much larger in memory, so one reply at a time is parsed in this
-//! process, on a thread of its own and under a counted limit. With
+//! become much larger in memory, so of those above 64 KB one at a time is parsed
+//! in this process, on one thread for all of them. Each has a counted limit. With
 //! `keep: declared` everything that the author did not declare is dropped
 //! there. The worker and the offline check cut with the same function.
 
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::BTreeSet,
+    panic::{catch_unwind, AssertUnwindSafe},
+    sync::{Arc, LazyLock},
+};
 
 use jsonschema::JSONSchema;
 use registry_platform_canonical_json::{parse_json_strict_within, LimitedJsonError, ParseLimits};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio::sync::Semaphore;
+use tokio::{
+    runtime::{Builder, Runtime},
+    sync::Semaphore,
+};
 
 use crate::{
-    external_http::ExternalResponse,
+    external_http::{ExternalResponse, SMALL_RESPONSE_BYTES},
     functions::{measure, ValueLimit, MAXIMUM_VALUE_NODES},
 };
 
@@ -41,24 +48,49 @@ pub enum Keep {
     Declared,
 }
 
-/// The one reply that this process parses at a time.
+/// The one large reply that this process parses at a time.
 static ONE_REPLY: Semaphore = Semaphore::const_new(1);
+
+/// The thread for it. The allocator keeps freed memory for the thread that used
+/// it, so with the threads of the service each of them would add a reply.
+static READER: LazyLock<Runtime> = LazyLock::new(|| {
+    Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .thread_name("reply-reader")
+        .build()
+        .expect("a runtime without I/O and timers")
+});
 
 /// Run `job` alone. The permit belongs to the job and not to its caller: a
 /// caller that runs out of time does not make room for a second reply while
 /// the first one is still in memory.
 async fn alone<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static) -> Option<T> {
     let permit = ONE_REPLY.acquire().await.ok()?;
-    let ended = tokio::task::spawn_blocking(move || {
-        let done = job();
-        drop(permit);
-        done
-    })
-    .await;
-    if ended.as_ref().is_err_and(tokio::task::JoinError::is_panic) {
+    READER
+        .spawn_blocking(move || {
+            let done = job();
+            drop(permit);
+            done
+        })
+        .await
+        .ok()
+}
+
+/// Read a reply of `size` bytes: a large one alone, a small one here, so that it
+/// waits for no other. A crash is an error of this one call.
+async fn read(
+    size: usize,
+    job: impl FnOnce() -> Result<Value, &'static str> + Send + 'static,
+) -> Result<Value, &'static str> {
+    let done = if size as u64 > SMALL_RESPONSE_BYTES {
+        alone(job).await
+    } else {
+        catch_unwind(AssertUnwindSafe(job)).ok()
+    };
+    done.unwrap_or_else(|| {
         tracing::error!("reading a reply failed inside Coordinator, not in the outside service");
-    }
-    ended.ok()
+        Err(INVALID)
+    })
 }
 
 /// The `{status, body}` value of a reply, or the code that says why there is
@@ -70,7 +102,7 @@ pub(crate) async fn reply(
     whole: Arc<JSONSchema>,
     declared: Option<Arc<Value>>,
 ) -> Result<Value, &'static str> {
-    alone(move || {
+    read(bytes.len(), move || {
         let body = if bytes.is_empty() {
             Value::Null
         } else {
@@ -91,7 +123,6 @@ pub(crate) async fn reply(
         Ok(reply)
     })
     .await
-    .unwrap_or(Err(INVALID))
 }
 
 /// Whether a value may go on to a Transform and into the case.
@@ -573,6 +604,60 @@ mod tests {
             assert_eq!(fits(&value), Err(code));
         }
         assert_eq!(fits(&json!(vec![0; 256])), Ok(()));
+    }
+
+    /// Replies of 64 KB and less, in four lanes, while a larger one is read.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_large_reply_holds_up_no_small_one() {
+        let any = || Arc::new(JSONSchema::compile(&json!({})).unwrap());
+        let ask = |size: usize| {
+            let body = serde_json::to_vec(&json!("x".repeat(size - 2))).unwrap();
+            assert_eq!(body.len(), size);
+            tokio::spawn(reply(200, body, any(), Some(Arc::new(json!({})))))
+        };
+        let (started, has_started) = tokio::sync::oneshot::channel();
+        let (go_on, wait) = std::sync::mpsc::channel::<()>();
+        let slow = tokio::spawn(alone(move || {
+            started.send(()).unwrap();
+            wait.recv().unwrap();
+        }));
+        has_started.await.unwrap();
+        let large = ask(65_537);
+        for small in [ask(65_536), ask(65_536), ask(16), ask(16)] {
+            tokio::time::timeout(Duration::from_secs(10), small)
+                .await
+                .expect("a small reply waits for no other")
+                .unwrap()
+                .unwrap();
+        }
+        assert!(!large.is_finished());
+        go_on.send(()).unwrap();
+        slow.await.unwrap().unwrap();
+        large.await.unwrap().unwrap();
+    }
+
+    /// A mistake in Coordinator costs the call that met it, and no other.
+    #[tokio::test]
+    async fn a_crash_while_reading_ends_one_call() {
+        for size in [16, 1_048_576] {
+            let crashed = read(size, || -> Result<Value, &str> { panic!("synthetic") });
+            assert_eq!(crashed.await, Err(INVALID));
+            assert_eq!(read(size, || Ok(json!(1))).await, Ok(json!(1)));
+        }
+    }
+
+    /// The allocator keeps freed memory for the thread that used it, so each
+    /// further thread that parses would add the size of a reply to the process.
+    #[test]
+    fn every_reply_is_read_on_the_same_thread() {
+        let read = || {
+            tokio::runtime::Runtime::new()
+                .unwrap()
+                .block_on(alone(|| std::thread::current().id()))
+        };
+        let first = read();
+        assert!(first.is_some());
+        assert_eq!(first, read());
     }
 
     /// The caller gives up while its reply is parsed. The next reply starts
