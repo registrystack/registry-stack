@@ -14769,7 +14769,7 @@ fi
             runner
                 .plan_breg_event_triggers(&event_trigger_origins())
                 .unwrap();
-            runner.prepare_breg_hooks(&root).unwrap();
+            rebind(|| runner.prepare_breg_hooks(&root));
             let bindings: Value =
                 serde_json::from_slice(&fs::read(root.join("breg-hook-bindings.json")).unwrap())
                     .unwrap();
@@ -14840,7 +14840,7 @@ fi
             let terminate = AtomicBool::new(false);
             let mut runner = runner_with_context(input.clone(), &root, &terminate);
             for entry in &input.plan.products {
-                runner.prepare_breg_project_hooks(entry, &root).unwrap();
+                rebind(|| runner.prepare_breg_project_hooks(entry, &root));
             }
             runner
                 .project_breg_hooks
