@@ -1,16 +1,58 @@
 # yaml-language-server: $schema=https://id.registrystack.org/schemas/breg/project/project.v1.schema.json
 apiVersion: id.registrystack.org/formats/breg/project/v1
 kind: BRegProject
+# A contact directory that the release rehearsal asks the same questions before
+# and after an upgrade.
 project:
   id: release-rebuild
   canonicalBaseIri: https://directory.example.gov
   version: 0.1.0
   defaultLanguage: en
-  label: Release rebuild
-  description: A contact directory that the release rehearsal asks the same questions before and after an upgrade.
+  timezone: Pacific/Kiritimati
 
 package:
   sourceRevision: release-rebuild-0.1.0
+
+modules:
+  directory-offices:
+    version: 0.1.0
+    digest: "sha256:5cdaeae7bdd38f54015684f7f1fcd2ad8480e68357edd93894c1732f28f7bdee"
+
+vocabularies:
+  office-status:
+    values: [open, closed]
+
+manifestProjection:
+  accessProfile: directory-reader
+  classificationCeiling: internal
+  catalog:
+    baseUrl: https://directory.example.gov
+    title: Contact directory
+    description: Institutional contacts and their offices.
+    publisher:
+      id: directory-authority
+      name: Directory Authority
+      iri: https://directory.example.gov/authority
+  datasets:
+    - id: directory
+      title: Contact directory
+      description: Institutional contacts and their offices.
+      owner: Directory Authority
+      status: active
+  dataServices:
+    - id: directory-api
+      title: Contact directory API
+      endpointUrl: https://directory.example.gov
+      servesDatasets: [directory]
+  authorities:
+    - id: directory-authority
+      name: Directory Authority
+      iri: https://directory.example.gov/authority
+  publicServices:
+    - id: directory-service
+      title: Contact directory
+      competentAuthority: directory-authority
+  distributions: []
 
 datasets:
   directory:
@@ -53,6 +95,10 @@ recordTypes:
         type: string
         maximumLength: 200
         classification: restricted
+      - id: office
+        type: reference
+        target: office
+        classification: internal
       - id: code
         type: string
         required: true
@@ -306,8 +352,8 @@ accessProfiles:
       records:
         - recordType: contact
           operations: [create, get, list, patch, lookup, revisions]
-          readableFields: [name, email, jurisdiction, note, code, number]
-          writableFields: [name, email, jurisdiction, note]
+          readableFields: [name, email, jurisdiction, note, office, code, number]
+          writableFields: [name, email, jurisdiction, note, office]
           revisionAccess: true
           rowBoundaries:
             - field: jurisdiction
@@ -316,7 +362,24 @@ accessProfiles:
           lookups:
             - selector: number
               valueOrigin: request
+        - recordType: office
+          operations: [create, get, list]
+          readableFields: [name, status, opened-on, desks, closed-at]
+          writableFields: [name, status, opened-on, desks]
+          rowBoundaries: unrestricted
       actions:
+        - action: close-office
+          operations: [invoke]
+          targets:
+            - recordType: office
+              rowBoundaries: unrestricted
+          results: [office]
+        - action: reopen-office
+          operations: [invoke]
+          targets:
+            - recordType: office
+              rowBoundaries: unrestricted
+          results: [office]
         - action: update-contact-email
           operations: [invoke]
           targets:
@@ -425,4 +488,10 @@ accessProfiles:
           filterableFields: [name, jurisdiction]
           sortableFields: [name]
           allowCount: true
+          rowBoundaries: unrestricted
+        - recordType: office
+          operations: [get, list]
+          readableFields: [name, status, opened-on, desks]
+          filterableFields: [status, opened-on, desks]
+          sortableFields: [name]
           rowBoundaries: unrestricted

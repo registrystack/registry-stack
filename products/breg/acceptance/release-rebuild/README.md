@@ -7,12 +7,19 @@ contact directory, the parts of BReg whose result a package decides:
 
 - a random `code`, and a sequence `number` for each jurisdiction
 - a unique email address and a lookup by number
+- offices, which the module `directory-offices` adds. Their fields are public:
+  a status from a vocabulary, a date, a number and a time
+- a contact that may name the office where the contact works
 - three access profiles that differ in scope, purpose, kind of caller, client,
   row boundary and readable fields
 - `update-contact-email`, an immediate Action with a guard
 - `register-contact`, a Proposal without review that a person applies
 - `auto-register-contact`, a Proposal without review that BReg applies
 - `correct-contact-name`, a Proposal that BReg applies after its review
+- `close-office`, an Action whose guard compares a status, an input and today's
+  date in the time zone of the project, and `reopen-office`, which clears a
+  field
+- a catalogue of the directory, its dataset and its API
 - hooks for a created Record, a patched Record and a finished registration
 
 The requests are in
