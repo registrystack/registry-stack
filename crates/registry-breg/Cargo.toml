@@ -461,6 +461,9 @@ name = "membership_authoring"
 name = "native_source_conventions"
 
 [[test]]
+name = "compiler_release_readers"
+
+[[test]]
 name = "problem_code_catalogues"
 
 [[test]]
