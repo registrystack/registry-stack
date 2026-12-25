@@ -285,12 +285,37 @@ impl Store {
     /// One line at the start of the service when the newest send came from
     /// another database. The start goes on in any case: `doctor` tells whether
     /// the answer is known.
+    ///
+    /// While the restore hold stands, the hold is the one thing that a person
+    /// has to end. It is said first, and another database is then expected. The
+    /// hold on new runs can stand longer, and nothing else in the log names it.
     pub async fn warn_of_another_database(&self) -> Result<()> {
         let mut client = self.client().await.map_err(unavailable)?;
         let mut tx = client.transaction().await.map_err(unavailable)?;
+        let holds = tx
+            .query_one(&self.restore_hold_stands(), &[])
+            .await
+            .map_err(unavailable)?;
+        let held: bool = holds.get(0);
         let elsewhere = self.sent_from_another_database(&mut tx).await;
         tx.commit().await.map_err(unavailable)?;
-        if elsewhere.map_err(unavailable)? == Some(true) {
+        if held {
+            tracing::warn!(
+                "The restore hold stands in the database. No process on it starts or continues a case. An ordinary start does not end the hold. A person releases it with `coordinatorctl release-restore-hold`, and lets new cases in with `coordinatorctl release-admission-hold`. Follow the restore page of Coordinator."
+            );
+        } else if holds.get(1) {
+            tracing::warn!(
+                "The hold on new cases stands in the database. Every new case is refused, and `/ready` answers 503. Cases that are open go on. A person lets new cases in with `coordinatorctl release-admission-hold`, and only when the complete history of accepted cases is known."
+            );
+        }
+        if elsewhere.map_err(unavailable)? != Some(true) {
+            return Ok(());
+        }
+        if held {
+            tracing::info!(
+                "The last command was sent from another database. This is expected after a restore, and the restore hold covers it."
+            );
+        } else {
             tracing::warn!(
                 "The last command was sent from another database. After a planned switch this is expected. After a restore, stop Coordinator, place the restore hold and follow the restore page."
             );

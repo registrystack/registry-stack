@@ -5,7 +5,7 @@ use crate::{
     access::invalid_context,
     definition::{ActingFor, PartyInput, Workflow},
     protocol::{AdapterSet, ReceiptCheck, ReconciliationOutcome},
-    reason::{validate_reason, CoordinatorReason, OperatorReference},
+    reason::{validate_reason, CoordinatorReason, CoordinatorReasonCode, OperatorReference},
     runtime::{ConnectionConfig, RuntimeConfig},
 };
 use registry_platform_audit::AuditRequest;
@@ -44,6 +44,20 @@ pub struct DoctorStatus {
 
 /// The audit action for a hold that a start lifts.
 const DEFINITION_HOLD_LIFTED: &str = "definition-hold-lifted";
+
+/// The audit action for a restore hold that a start places.
+const RESTORE_HOLD_AT_START: &str = "restore-hold-at-start";
+
+/// Who places the hold at a start. It is no operator, so every command of an
+/// operator refuses it.
+fn held_start_actor() -> Actor {
+    Actor {
+        issuer: "urn:registrystack:coordinator:held-start".into(),
+        subject: "held-start".into(),
+        client_id: "held-start".into(),
+        operator: false,
+    }
+}
 
 /// The most held runs one doctor report lists.
 pub const HELD_RUNS_LISTED: usize = 100;
@@ -1913,43 +1927,110 @@ impl Store {
             let mut client = self.client().await.map_err(unavailable)?;
             let tx = client.transaction().await.map_err(unavailable)?;
             self.verify_transaction(&tx).await.map_err(unavailable)?;
-            tx.execute(
-                &format!(
-                    "UPDATE {}.control SET restore_hold=true,admissions_hold=true WHERE id",
-                    self.namespace
-                ),
-                &[],
-            )
-            .await
-            .map_err(unavailable)?;
-            // The hold stops a run that goes on. One that had stopped keeps its time.
-            let update = format!("UPDATE {0}.runs r SET restore_review_required=true,state_since=CASE WHEN EXISTS(SELECT 1 FROM {0}.jobs j WHERE j.run_id=r.run_id AND j.step=r.step AND {1} IN ({STOP_STATES})) THEN r.state_since ELSE transaction_timestamp() END WHERE NOT r.restore_review_required AND (r.state NOT IN ('finished','cancelled','cancelled-after-effect') OR EXISTS(SELECT 1 FROM {0}.jobs j WHERE j.run_id=r.run_id AND (j.uncertain OR j.state IN ('pending','leased','unknown'))))",self.namespace,Self::status_state());
-            let held = self
-                .note_changed(
-                    &tx,
-                    &update,
-                    &[],
-                    history::kind::HELD,
-                    history::cause::RESTORE_REVIEW,
-                )
-                .await
-                .map_err(unavailable)?;
-            // A message that had not gone out at the time of the backup may
-            // have gone out since. Its receipt decides.
-            tx.execute(
-                &format!(
-                    "UPDATE {}.run_work SET state='unknown' WHERE state='retry'",
-                    self.namespace
-                ),
-                &[],
-            )
-            .await
-            .map_err(unavailable)?;
-            tx.commit().await.map_err(unavailable)?;
+            let held = self.place_restore_hold(tx).await?;
             StopLog::write_many("restore-review-required", held);
             Ok(())
         })
         .await
+    }
+
+    /// Place the restore hold for a start that sends nothing after a restore,
+    /// and tell how many runs it stopped. It is `None` when the hold stands
+    /// already. That hold keeps its actor, its reason, its time and every
+    /// review as they are.
+    ///
+    /// The actor and the reason are fixed and used nowhere else, and nothing
+    /// here releases a hold.
+    pub(crate) async fn place_restore_hold_at_start(&self) -> Result<Option<u64>> {
+        let actor = held_start_actor();
+        let reason = CoordinatorReason {
+            reason_code: CoordinatorReasonCode::DatabaseRestore,
+            operator_reference: None,
+        };
+        let client = self.client().await.map_err(unavailable)?;
+        let standing = client
+            .query_one(&self.restore_hold_stands(), &[])
+            .await
+            .map_err(unavailable)?;
+        drop(client);
+        if standing.get(0) {
+            return Ok(None);
+        }
+        let named = Named::default();
+        self.audited_naming(
+            RESTORE_HOLD_AT_START,
+            &actor,
+            None,
+            Some(&reason),
+            &named,
+            async {
+                let mut client = self.client().await.map_err(unavailable)?;
+                let tx = client.transaction().await.map_err(unavailable)?;
+                self.verify_transaction(&tx).await.map_err(unavailable)?;
+                // Of two starts at the same moment, the second one sees here
+                // what the first one did.
+                let standing = tx
+                    .query_one(&format!("{} FOR UPDATE", self.restore_hold_stands()), &[])
+                    .await
+                    .map_err(unavailable)?;
+                if standing.get(0) {
+                    named
+                        .learned
+                        .get_or_init(|| vec![("outcome", json!("unchanged"))]);
+                    return Ok(None);
+                }
+                self.place_restore_hold(tx).await.map(Some)
+            },
+        )
+        .await
+    }
+
+    /// Whether the restore hold stands, and with it the hold on new runs. The
+    /// second column is the hold on new runs alone.
+    pub(super) fn restore_hold_stands(&self) -> String {
+        format!(
+            "SELECT restore_hold AND admissions_hold,admissions_hold FROM {}.control WHERE id",
+            self.namespace
+        )
+    }
+
+    /// Hold everything that could go on, commit, and tell how many runs this
+    /// stopped.
+    async fn place_restore_hold(&self, tx: Transaction<'_>) -> Result<u64> {
+        tx.execute(
+            &format!(
+                "UPDATE {}.control SET restore_hold=true,admissions_hold=true WHERE id",
+                self.namespace
+            ),
+            &[],
+        )
+        .await
+        .map_err(unavailable)?;
+        // The hold stops a run that goes on. One that had stopped keeps its time.
+        let update = format!("UPDATE {0}.runs r SET restore_review_required=true,state_since=CASE WHEN EXISTS(SELECT 1 FROM {0}.jobs j WHERE j.run_id=r.run_id AND j.step=r.step AND {1} IN ({STOP_STATES})) THEN r.state_since ELSE transaction_timestamp() END WHERE NOT r.restore_review_required AND (r.state NOT IN ('finished','cancelled','cancelled-after-effect') OR EXISTS(SELECT 1 FROM {0}.jobs j WHERE j.run_id=r.run_id AND (j.uncertain OR j.state IN ('pending','leased','unknown'))))",self.namespace,Self::status_state());
+        let held = self
+            .note_changed(
+                &tx,
+                &update,
+                &[],
+                history::kind::HELD,
+                history::cause::RESTORE_REVIEW,
+            )
+            .await
+            .map_err(unavailable)?;
+        // A message that had not gone out at the time of the backup may
+        // have gone out since. Its receipt decides.
+        tx.execute(
+            &format!(
+                "UPDATE {}.run_work SET state='unknown' WHERE state='retry'",
+                self.namespace
+            ),
+            &[],
+        )
+        .await
+        .map_err(unavailable)?;
+        tx.commit().await.map_err(unavailable)?;
+        Ok(held)
     }
     /// `reason` requires an `operatorReference` naming the operator's external
     /// fencing and recovery record. A database cannot observe a prior
@@ -2550,6 +2631,12 @@ mod tests {
             client_id: "client".to_owned(),
             operator,
         }
+    }
+
+    #[test]
+    fn the_identity_of_a_held_start_is_no_operator() {
+        let refusal = Store::operator(&held_start_actor()).unwrap_err();
+        assert_eq!(refusal.code, "access.denied");
     }
 
     #[test]

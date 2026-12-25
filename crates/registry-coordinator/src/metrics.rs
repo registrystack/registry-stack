@@ -57,6 +57,9 @@
 //! review withdrawals still repeated without a confirmation. A failed sample
 //! leaves all of them without samples for that scrape.
 //!
+//! `coordinator_sending_held` is not sampled. It says how this process was
+//! started, while `coordinator_hold_active` says what the database holds.
+//!
 //! Every counter is per process and starts from zero at each start; work done
 //! by `coordinatorctl` is a separate process and is recorded in the journal,
 //! not here.
@@ -64,7 +67,10 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::future::Future;
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
 use std::time::Instant;
 
 use axum::extract::State;
@@ -96,6 +102,8 @@ pub struct Metrics {
     refusals_by_check: Arc<RefusalRecorder>,
     /// Whether this process holds back the steps of each configured connection.
     paused: Mutex<BTreeMap<String, bool>>,
+    /// Whether this process was started without sending.
+    sending_held: AtomicBool,
 }
 
 impl fmt::Debug for Metrics {
@@ -139,6 +147,7 @@ impl Default for Metrics {
             ),
             refusals_by_check: Arc::new(RefusalRecorder::new("coordinator").expect(DECLARATION)),
             paused: Mutex::default(),
+            sending_held: AtomicBool::default(),
         }
     }
 }
@@ -359,6 +368,11 @@ impl Metrics {
         &self.refusals_by_check
     }
 
+    /// Say that this process was started without sending.
+    pub(crate) fn set_sending_held(&self) {
+        self.sending_held.store(true, Ordering::Relaxed);
+    }
+
     /// Say whether this process holds back the steps of a connection.
     pub(crate) fn set_connection_paused(&self, connection: &str, paused: bool) {
         self.paused
@@ -468,6 +482,18 @@ impl Metrics {
                 .expect(DECLARATION);
             }
         }
+        out.header(
+            "coordinator_sending_held",
+            Some("Whether this process was started without sending, 1 or 0."),
+            MetricKind::Gauge,
+        )
+        .expect(DECLARATION);
+        out.sample(
+            "coordinator_sending_held",
+            &[],
+            u8::from(self.sending_held.load(Ordering::Relaxed)),
+        )
+        .expect(DECLARATION);
         out.header(
             "coordinator_oldest_due_age_seconds",
             Some("Seconds since the oldest pending job was due, or 0 when none is overdue, sampled at scrape."),
@@ -739,6 +765,7 @@ mod tests {
                 "coordinator_runs_restore_review_required",
                 "coordinator_hold_active{hold=\"restore\"}",
                 "coordinator_hold_active{hold=\"admissions\"}",
+                "coordinator_sending_held",
                 "coordinator_oldest_due_age_seconds",
                 "coordinator_withdrawals_unconfirmed",
                 "coordinator_connection_oldest_due_age_seconds{connection=\"casework\"}",
@@ -874,6 +901,9 @@ coordinator_runs_restore_review_required 4
 # TYPE coordinator_hold_active gauge
 coordinator_hold_active{hold=\"restore\"} 1
 coordinator_hold_active{hold=\"admissions\"} 0
+# HELP coordinator_sending_held Whether this process was started without sending, 1 or 0.
+# TYPE coordinator_sending_held gauge
+coordinator_sending_held 0
 # HELP coordinator_oldest_due_age_seconds Seconds since the oldest pending job was due, or 0 when none is overdue, sampled at scrape.
 # TYPE coordinator_oldest_due_age_seconds gauge
 coordinator_oldest_due_age_seconds 90

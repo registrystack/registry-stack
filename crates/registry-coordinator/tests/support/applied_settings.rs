@@ -2,6 +2,8 @@
 //! `apply` records the connection settings. A process with other settings
 //! serves nothing, claims nothing and ends no case.
 use super::*;
+#[path = "held_start.rs"]
+mod held_start;
 use registry_coordinator::worker::Worker;
 use std::{path::PathBuf, time::Duration};
 use wiremock::{

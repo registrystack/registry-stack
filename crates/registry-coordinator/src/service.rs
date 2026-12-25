@@ -8,7 +8,8 @@ use crate::{
     protocol::AdapterSet,
     runtime::RuntimeConfig,
     runtime::MINIMUM_SHUTDOWN_GRACE,
-    stop_log::WriteAtEnd,
+    stop_log::{StopLog, WriteAtEnd},
+    store::Store,
     worker::Worker,
     CoordinatorError, Result,
 };
@@ -82,6 +83,8 @@ pub struct StartupInputs {
     declared: registry_platform_config::DeclaredPosture,
     runtime: RuntimeConfig,
     workflows: deployment::Workflows,
+    /// Whether this start sends nothing on its own.
+    held: bool,
 }
 
 impl StartupInputs {
@@ -96,6 +99,7 @@ impl StartupInputs {
             declared,
             runtime,
             workflows,
+            held: false,
         })
     }
 
@@ -114,7 +118,28 @@ impl StartupInputs {
         &self.workflows
     }
 
-    /// Run a normal worker and its listeners until `shutdown` resolves.
+    /// Serve without sending: the start for a restored database, whose newest
+    /// part is not known.
+    ///
+    /// The process then serves its recovery operations only, as with
+    /// `--recovery-only`. It admits no case, claims nothing and runs no sweep.
+    /// Every other process claims by the same database, so before it listens it
+    /// also places the restore hold there, or refuses the start. A hold that
+    /// stands stays as it is. An ordinary start does not end the hold. A person
+    /// releases it with `coordinatorctl`.
+    #[must_use]
+    pub fn without_sending(mut self) -> Self {
+        self.held = true;
+        self
+    }
+
+    /// Whether [`Self::without_sending`] applies to this start.
+    #[must_use]
+    pub fn sending_held(&self) -> bool {
+        self.held
+    }
+
+    /// Run the worker and its listeners until `shutdown` resolves.
     pub async fn serve_until(self, shutdown: impl Future<Output = ()>) -> Result<()> {
         serve(self, Duration::from_millis(100), false, shutdown).await
     }
@@ -142,7 +167,9 @@ async fn serve(
         declared,
         runtime,
         workflows,
+        held,
     } = inputs;
+    let recovery_only = recovery_only || held;
     let (runtime, workflows) = (Arc::new(runtime), Arc::new(workflows));
     log_posture(&runtime);
     let d = deployment::config(&runtime)?;
@@ -161,11 +188,25 @@ async fn serve(
         store.definitions().seed(package.definition.clone())?;
     }
     deployment::check_startup(&store, &runtime, workflows.digest()).await?;
-    if recovery_only {
-        deployment::warn_of_unapplied_settings(&store, &runtime, &workflows).await?;
-    } else {
+    if held {
+        let placed = place_restore_hold(&store).await?;
+        // The hold comes first in the log, before the runs that it stopped.
+        store.warn_of_another_database().await?;
+        match placed {
+            Some(runs) => StopLog::write_many("restore-review-required", runs),
+            // Its reviews can have ended before the backup. Then a person could
+            // release it at once, without a look at what went on after that.
+            None => tracing::warn!(
+                "The restore hold stood before this start, which changed nothing. If the backup already had it, place it again with `coordinatorctl restore-hold`, so that every open case is reviewed."
+            ),
+        }
+    } else if !recovery_only {
         store.check_runtime_bindings(&runtime).await?;
         store.warn_of_another_database().await?;
+    }
+    if recovery_only {
+        store.metrics().set_sending_held();
+        deployment::warn_of_unapplied_settings(&store, &runtime, &workflows).await?;
     }
     let adapters: Arc<dyn AdapterSet> =
         Arc::new(HttpAdapters::with_event_keys(&runtime, event_keys)?);
@@ -267,6 +308,19 @@ async fn serve(
         "serving Registry Coordinator"
     );
     serve_until(server, alongside(worker, sweeps), shutdown, stop, grace).await
+}
+
+/// Place the restore hold, or say why this start must not go on. Another
+/// process on this database, or the next ordinary start, sends without it.
+/// When only the last audit entry failed, the hold stands already.
+async fn place_restore_hold(store: &Store) -> Result<Option<u64>> {
+    store.place_restore_hold_at_start().await.map_err(|error| {
+        CoordinatorError {
+            message: format!("the restore hold could not be placed or recorded: {}", error.message),
+            ..error
+        }
+        .suggest("check the database and the audit journal, then start again with the hold; do not start it without the hold, because an ordinary start sends what is due")
+    })
 }
 
 /// Run the worker loop, and let the lanes finish whatever ends it: an attempt
