@@ -14,6 +14,7 @@ import tarfile
 import tempfile
 import unittest
 import unittest.mock
+from datetime import datetime
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -2343,6 +2344,66 @@ class BregAnswersTest(unittest.TestCase):
                 self.assertEqual(calls[0]["url"], "http://breg" + url)
                 self.assertEqual(calls[0]["headers"], {"Authorization": "Bearer token-of-synthetic-clerk"})
 
+    def test_what_a_request_withholds_stands_nowhere_in_its_answer_or_event(self) -> None:
+        def problems(change: Any = lambda recorded: None, **members: str) -> list[str]:
+            withheld = {"missing": "note", "shownBy": "clerk-reads", "entries": [], **members}
+            requests = [{"id": "clerk-reads", "send": {"profile": "clerk"}},
+                        {"id": "guest-changes", "send": {"profile": "guest"}, "withholds": [withheld]}]
+            recorded = [
+                {"answer": {"body": {"data": {"name": "Ada", "note": "confidential"}}}},
+                {"answer": {"body": {"items": [{"name": "Ada", "kind": "noted"}]}},
+                 "sent": [{"event_type": "note", "payload": {"data": {"values": {"name": "Ada"}}}}]}]
+            change(recorded)
+            return self.ANSWERS.withheld_problems(requests, recorded)
+
+        def answer(recorded: list[dict[str, Any]]) -> dict[str, Any]:
+            return recorded[1]["answer"]["body"]["items"][0]
+
+        def values(recorded: list[dict[str, Any]]) -> dict[str, Any]:
+            return recorded[1]["sent"][0]["payload"]["data"]["values"]
+
+        event = {"in": "event"}
+        cases = {
+            "withheld": ({}, None, []),
+            "a member": ({}, lambda recorded: answer(recorded).update(details={"note": None}),
+                         ["guest-changes as guest: note stands in the answer"]),
+            "a whole text": ({}, lambda recorded: answer(recorded).update(kinds=["note"]),
+                             ["guest-changes as guest: note stands in the answer"]),
+            "only the event": ({}, lambda recorded: values(recorded).update(note="x"), []),
+            "withheld from the event": (event, None, []),
+            "in the event": (event, lambda recorded: values(recorded).update(note="x"),
+                             ["guest-changes as guest: note stands in an event"]),
+            "no event": (event, lambda recorded: recorded[1]["sent"].clear(),
+                         ["guest-changes as guest: withholds note from an event and causes none"]),
+            "a misspelt name": ({"missing": "notes"}, None,
+                                ["guest-changes as guest: clerk-reads does not show notes"]),
+            "shown by an event": ({}, lambda recorded: recorded[0].update(
+                answer={"body": {}}, sent=[{"payload": {"note": "x"}}]), []),
+        }
+        for name, (members, change, expected) in cases.items():
+            with self.subTest(name):
+                self.assertEqual(problems(change or (lambda recorded: None), **members), expected)
+
+    def test_asks_again_when_midnight_passes_between_the_points(self) -> None:
+        # Kiritimati is 14 hours ahead: its midnight is 10:00 in UTC.
+        times = {
+            "same day": (["2026-03-01T09:00:00", "2026-03-01T09:59:59"], ["2026-03-01"], False),
+            "local midnight": (["2026-03-01T09:59:59", "2026-03-01T10:00:00", "2026-03-01T10:00:01",
+                                "2026-03-01T10:01:00"], ["2026-03-01", "2026-03-02"], True),
+            "midnight in UTC": (["2026-03-01T23:59:59", "2026-03-02T00:00:00", "2026-03-02T00:00:01",
+                                 "2026-03-02T00:01:00"], ["2026-03-02", "2026-03-02"], False),
+        }
+        for name, (clock, asked, ahead) in times.items():
+            with self.subTest(name):
+                moments = iter(datetime.fromisoformat(f"{moment}+00:00") for moment in clock)
+                days = []
+                answer, day = self.ANSWERS.within_one_day(
+                    "Pacific/Kiritimati", lambda day: days.append(day) or len(days), lambda: next(moments))
+                self.assertEqual([day.kept()["today"] for day in days], asked)
+                self.assertEqual((answer, day), (len(asked), days[-1]))
+                self.assertEqual(day.report()["differsFromUtc"], ahead)
+        self.assertEqual(day.kept(), {"today": "2026-03-02", "tomorrow": "2026-03-03"})
+
     def test_refuses_a_request_file_it_cannot_send(self) -> None:
         send = {"profile": "clerk", "method": "GET", "path": "/v1/registry"}
         good = {"id": "clerk-reads", "outcome": "allowed", "send": send, "exercises": []}
@@ -2351,7 +2412,12 @@ class BregAnswersTest(unittest.TestCase):
                 ([{**good, "outcome": "maybe"}], "the outcome must be allowed or refused"),
                 ([{**good, "send": {**send, "path": ""}}], "send has no path"),
                 ([{**good, "send": {**send, "boddy": {}}}], "unknown members boddy"),
-                ([{**good, "outcome": "refused", "send": {**send, "seed": True}}], "a seed request must be allowed")):
+                ([{**good, "outcome": "refused", "send": {**send, "seed": True}}], "a seed request must be allowed"),
+                ([{**good, "outcome": "refused", "withholds": []}, {**good, "id": "x", "withholds": [
+                    {"missing": "note", "shownBy": "clerk-reads", "entries": []}]}],
+                 "x: withholds note, and clerk-reads is no other allowed request"),
+                ([{**good, "withholds": [{"missing": "note", "shownBy": "clerk-reads", "entries": []}]}],
+                 "withholds note, and clerk-reads is no other allowed request")):
             with self.subTest(expected), self.assertRaisesRegex(self.ANSWERS.AnswersError, expected):
                 self.ANSWERS.check_requests({"projects": [{"id": "x", "path": "x", "requests": requests}]})
         with self.assertRaisesRegex(self.ANSWERS.AnswersError, "no earlier request kept a value named ada"):
@@ -2402,6 +2468,10 @@ class BregAnswersTest(unittest.TestCase):
         without = self.ANSWERS.derived_requests(
             model, routes, {"contact": [self.KNOWN]}, [], requests, lambda _request: {"items": []})
         self.assertNotIn("derived change without content", [request["id"] for request in without])
+        # A profile that may only search gets no list to take its values from.
+        refused = self.ANSWERS.derived_requests(
+            model, routes, {"contact": [self.KNOWN]}, [], requests, lambda _request: {"code": "query.filter-required"})
+        self.assertIn("derived contact.list by fullName", [request["id"] for request in refused])
 
     def test_rows_of_one_shape_stand_in_the_order_of_their_writes(self) -> None:
         def row(digit: str, second: int) -> dict[str, str]:

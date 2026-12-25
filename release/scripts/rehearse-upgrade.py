@@ -2588,29 +2588,38 @@ class BregAnswers:
             "SELECT proposal_id FROM registry_internal.registry_proposal_state ORDER BY proposal_id;")).split()
 
         rebuilt, rebuilt_digest = self.build(new, "to", package)
-        sent, recorded, role_changes = [], {}, []
-        for point, side in (("A", old), ("B", new), ("C", new)):
-            self.postgres.rewind_database(self.database)
-            self.authority.restore(reviews)
-            self.provision(old, runtime, package)
-            if point == "C":
-                role_changes = self.activate(new, runtime, rebuilt, rebuilt_digest)
-                runtime = self.runtime("runtime-to", self.database, rebuilt, rebuilt_digest)
-            with self.serving(side, runtime, point) as conversation:
-                conversation.first_calls, conversation.kept = dict(first_calls), dict(kept)
-                if not sent:
-                    # The reads come first, while every point holds the same rows.
-                    sent = breg_answers.derived_requests(
-                        effective, routes, records, proposals, requests,
-                        lambda request, ask=conversation: ask.send(request)["answer"]["body"]) + requests
-                recorded[point] = [conversation.send(request) for request in sent]
+
+        def ask(day: breg_answers.Day) -> tuple[list[dict[str, Any]], dict[str, Any], list[str]]:
+            sent, recorded, role_changes, served = [], {}, [], runtime
+            for point, side in (("A", old), ("B", new), ("C", new)):
+                self.postgres.rewind_database(self.database)
+                self.authority.restore(reviews)
+                self.provision(old, runtime, package)
+                if point == "C":
+                    role_changes = self.activate(new, runtime, rebuilt, rebuilt_digest)
+                    served = self.runtime("runtime-to", self.database, rebuilt, rebuilt_digest)
+                with self.serving(side, served, point) as conversation:
+                    conversation.first_calls, conversation.kept = dict(first_calls), {**kept, **day.kept()}
+                    if not sent:
+                        # The reads come first, while every point holds the same rows.
+                        sent = breg_answers.derived_requests(
+                            effective, routes, records, proposals, requests,
+                            lambda request, ask=conversation: ask.send(request)["answer"]["body"]) + requests
+                    recorded[point] = [conversation.send(request) for request in sent]
+                problems = breg_answers.withheld_problems(sent, recorded[point])
+                if problems:
+                    raise breg_answers.AnswersError(f"point {point}: " + "; ".join(problems))
+            return sent, recorded, role_changes
+
+        zone = self.model["project"].get("timezone", "UTC")
+        (sent, recorded, role_changes), day = breg_answers.within_one_day(zone, ask)
         write_secret(self.files.work / "recorded.json", json.dumps(recorded))
         compared = {point: breg_answers.compare(recorded["A"], recorded[point], point, shared)
                     for point in ("B", "C")}
         differences = [f"point {point}: {difference}" for point, result in compared.items()
                        for difference in result.differences]
         return {
-            "requests": len(sent), "statedRequests": len(requests),
+            "requests": len(sent), "statedRequests": len(requests), **day.report(),
             "byProfile": dict(sorted(collections.Counter(
                 request["send"]["profile"] for request in sent).items())),
             "expectedDifferences": {point: dict(sorted(result.expected.items()))

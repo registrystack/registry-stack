@@ -32,14 +32,15 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Iterator
-from datetime import datetime
+from datetime import UTC, date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import quote, urlencode, urlsplit
+from zoneinfo import ZoneInfo
 
 POINTS = ("A", "B", "C")
 OUTCOMES = ("allowed", "refused")
-REQUEST_MEMBERS = {"id", "outcome", "send", "exercises"}
+REQUEST_MEMBERS = {"id", "outcome", "send", "exercises", "withholds"}
 SEND_MEMBERS = {
     # The call.
     "profile", "method", "path", "query", "headers", "body",
@@ -71,6 +72,7 @@ def check_requests(document: dict[str, Any]) -> list[dict[str, Any]]:
     failures = []
     for project in document["projects"]:
         name = project["id"]
+        allowed = {request.get("id") for request in project["requests"] if request.get("outcome") == "allowed"}
         seen = set()
         for request in project["requests"]:
             label = f"{name} {request.get('id')}"
@@ -88,6 +90,10 @@ def check_requests(document: dict[str, Any]) -> list[dict[str, Any]]:
                 failures.append(f"{label}: unknown members {', '.join(sorted(unknown))}")
             if send.get("seed") and request.get("outcome") != "allowed":
                 failures.append(f"{label}: a seed request must be allowed")
+            for withheld in request.get("withholds", []):
+                if withheld["shownBy"] not in allowed - {request.get("id")}:
+                    failures.append(f"{label}: withholds {withheld['missing']}, and {withheld['shownBy']} "
+                                    "is no other allowed request")
     if failures:
         raise AnswersError("; ".join(failures))
     return document["projects"]
@@ -133,6 +139,38 @@ def resolve(value: Any, kept: dict[str, Any]) -> Any:
     return PLACEHOLDER.sub(lambda match: str(named(match[1])), value)
 
 
+def stands_in(document: Any, name: str) -> bool:
+    """Whether `name` is the name of a member or a whole text, at any depth."""
+    if isinstance(document, dict):
+        return name in document or any(stands_in(value, name) for value in document.values())
+    if isinstance(document, list):
+        return any(stands_in(value, name) for value in document)
+    return document == name
+
+
+def withheld_problems(requests: list[dict[str, Any]], recorded: list[dict[str, Any]]) -> list[str]:
+    """What stands in an answer or event of one point although its request withholds it."""
+    answers = {request["id"]: answered for request, answered in zip(requests, recorded, strict=True)}
+
+    def events(identifier: str) -> list[Any]:
+        return [event["payload"] for event in answers[identifier].get("sent", [])]
+
+    problems = []
+    for request in requests:
+        label = f"{request['id']} as {request['send']['profile']}"
+        for withheld in request.get("withholds", []):
+            missing, shown_by = withheld["missing"], withheld["shownBy"]
+            in_event = withheld.get("in") == "event"
+            looked_at = events(request["id"]) if in_event else [answers[request["id"]]["answer"]["body"]]
+            if not looked_at:
+                problems.append(f"{label}: withholds {missing} from an event and causes none")
+            if stands_in(looked_at, missing):
+                problems.append(f"{label}: {missing} stands in {'an event' if in_event else 'the answer'}")
+            if not stands_in([answers[shown_by]["answer"]["body"], *events(shown_by)], missing):
+                problems.append(f"{label}: {shown_by} does not show {missing}")
+    return problems
+
+
 def member(document: Any, pointer: str) -> Any:
     """The value at a JSON pointer."""
     for part in pointer.split("/")[1:]:
@@ -141,6 +179,36 @@ def member(document: Any, pointer: str) -> Any:
         except (KeyError, IndexError, ValueError, TypeError) as exc:
             raise AnswersError(f"the answer has no member {pointer}") from exc
     return document
+
+
+@dataclasses.dataclass(frozen=True)
+class Day:
+    """The date where a project is, and the date in UTC."""
+
+    zone: str
+    local: date
+    utc: date
+
+    @classmethod
+    def at(cls, zone: str, moment: datetime) -> Day:
+        return cls(zone, moment.astimezone(ZoneInfo(zone)).date(), moment.astimezone(UTC).date())
+
+    def kept(self) -> dict[str, str]:
+        """The dates that a request can name."""
+        return {"today": self.local.isoformat(), "tomorrow": (self.local + timedelta(days=1)).isoformat()}
+
+    def report(self) -> dict[str, Any]:
+        return {"timeZone": self.zone, "today": self.local.isoformat(), "differsFromUtc": self.local != self.utc}
+
+
+def within_one_day(zone: str, ask: Callable[[Day], Any],
+                   clock: Callable[[], datetime] = lambda: datetime.now(UTC)) -> tuple[Any, Day]:
+    """Ask again if midnight passed meanwhile, there or in UTC. Every point must see the same dates."""
+    while True:
+        day = Day.at(zone, clock())
+        answers = ask(day)
+        if Day.at(zone, clock()) == day:
+            return answers, day
 
 
 # ---------------------------------------------------------------------------
@@ -573,7 +641,8 @@ def derived_requests(model: dict[str, Any], routes: list[dict[str, Any]], record
 
 def list_queries(readable: list[str], answer: Any) -> Iterator[tuple[str, dict[str, str]]]:
     """A filter and an order on each field the profile reads, whether it may use them or not."""
-    first = answer["items"][0]["domainData"] if answer["items"] else {}
+    items = answer.get("items")
+    first = items[0]["domainData"] if items else {}
     yield "one per page", {"limit": "1"}
     yield "with its count", {"$count": "true"}
     for name in readable:

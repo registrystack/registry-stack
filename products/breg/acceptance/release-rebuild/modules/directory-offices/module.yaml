@@ -35,6 +35,11 @@ recordTypes:
       - id: closed-at
         type: timestamp
         classification: public
+    constraints:
+      - type: int-range
+        field: desks
+        minimum: 1
+        maximum: 500
 
 actions:
   close-office:

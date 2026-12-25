@@ -16,11 +16,13 @@ package:
 modules:
   directory-offices:
     version: 0.1.0
-    digest: "sha256:5cdaeae7bdd38f54015684f7f1fcd2ad8480e68357edd93894c1732f28f7bdee"
+    digest: "sha256:c3757a0d9aaf604f84b8799eb2c5076ca8ec9b74dd781bd031f50c6cfb800674"
 
 vocabularies:
   office-status:
     values: [open, closed]
+  sector:
+    values: [health, education]
 
 manifestProjection:
   accessProfile: directory-reader
@@ -90,6 +92,11 @@ recordTypes:
         required: true
         minimumLength: 1
         maximumLength: 40
+        pattern: '^zone-[a-z]$'
+        classification: internal
+      - id: sector
+        type: vocabulary-code
+        vocabulary: sector
         classification: internal
       - id: note
         type: string
@@ -215,6 +222,7 @@ actions:
         required: true
         minimumLength: 1
         maximumLength: 40
+        pattern: '^zone-[a-z]$'
         classification: internal
     plan:
       type: fixed
@@ -267,6 +275,7 @@ actions:
         required: true
         minimumLength: 1
         maximumLength: 40
+        pattern: '^zone-[a-z]$'
         classification: internal
     plan:
       type: fixed
@@ -352,8 +361,8 @@ accessProfiles:
       records:
         - recordType: contact
           operations: [create, get, list, patch, lookup, revisions]
-          readableFields: [name, email, jurisdiction, note, office, code, number]
-          writableFields: [name, email, jurisdiction, note, office]
+          readableFields: [name, email, jurisdiction, sector, note, office, code, number]
+          writableFields: [name, email, jurisdiction, sector, note, office]
           revisionAccess: true
           rowBoundaries:
             - field: jurisdiction
@@ -365,7 +374,7 @@ accessProfiles:
         - recordType: office
           operations: [create, get, list]
           readableFields: [name, status, opened-on, desks, closed-at]
-          writableFields: [name, status, opened-on, desks]
+          writableFields: [name, status, opened-on, desks, closed-at]
           rowBoundaries: unrestricted
       actions:
         - action: close-office
@@ -436,7 +445,7 @@ accessProfiles:
                   operator: equals
         - action: correct-contact-name
           operations: [get, list, submit, cancel]
-          readableInputs: [contact, name]
+          readableInputs: [name]
           party: owner
           targets:
             - recordType: contact
@@ -471,6 +480,64 @@ accessProfiles:
               rowBoundaries:
                 - field: jurisdiction
                   claim: jurisdiction
+                  operator: equals
+
+  # Asks for more than one scope, row and search field at once, and takes any of
+  # its purposes and clients.
+  directory-supervisor:
+    label: Directory supervisor
+    description: Corrects email addresses in one sector of one jurisdiction, and never reads the notes.
+    requesterClients: [directory-reports, supervision-desk]
+    principalClaim: registry_principal
+    requiredScopes: ["registry:directory:read", "registry:directory:supervise"]
+    requiredPurposes: [directory-administration, directory-supervision]
+    permissions:
+      records:
+        - recordType: contact
+          operations: [get, list]
+          readableFields: [name, email, jurisdiction, sector]
+          filterableFields: [name, email, jurisdiction]
+          requiredFilters:
+            - fields: [email]
+            - fields: [name, jurisdiction]
+          rowBoundaries:
+            - field: jurisdiction
+              claim: jurisdiction
+              operator: equals
+            - field: sector
+              claim: sector
+              operator: equals
+        - recordType: office
+          operations: [list]
+          readableFields: [name, status]
+          filterableFields: [status]
+          requiredFilters:
+            - fields: [status]
+          rowBoundaries: unrestricted
+      actions:
+        - action: update-contact-email
+          operations: [invoke]
+          targets:
+            - recordType: contact
+              rowBoundaries:
+                - field: jurisdiction
+                  claim: jurisdiction
+                  operator: equals
+                - field: sector
+                  claim: sector
+                  operator: equals
+      proposals:
+        - action: correct-contact-name
+          operations: [get-review-context]
+          readableContextFields: [contactId, currentName, proposedName]
+          targets:
+            - recordType: contact
+              rowBoundaries:
+                - field: jurisdiction
+                  claim: jurisdiction
+                  operator: equals
+                - field: sector
+                  claim: sector
                   operator: equals
 
   directory-reader:

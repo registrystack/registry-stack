@@ -3,8 +3,8 @@
 #
 # Two programs read this file:
 # - The rehearsal (release/scripts/rehearse-upgrade.py) sends every request
-#   below. It fails if it cannot send one, or if the answer does not match
-#   `outcome`.
+#   below. It fails if it cannot send one, if the answer does not match
+#   `outcome`, or if something under `withholds` is there.
 # - The generator of crates/registry-breg/src/member_coverage/coverage.json
 #   marks a part of the model as covered only if a request names it.
 #
@@ -20,27 +20,60 @@
 #       - "/recordTypes/*/accessProfiles/*/operations/[]: get"
 #       - "/recordTypes/*/accessProfiles/*/taskGrant: absent"
 #       - "/recordTypes/*/accessProfiles/*/**: unused"
+#     withholds:                           # may be left out
+#       - missing: note
+#         shownBy: supervisor-reads-an-application
+#         entries:
+#           - "/recordTypes/*/accessProfiles/*/readableFields/[]"
 #
-# `exercises` holds entries exactly as this command prints them for a project,
-# with the ones that a request must still name:
+# `exercises` and `entries` hold entries exactly as this command prints them
+# for a project, with the ones that a request must still name:
 #
 #   cargo run -p registry-breg --features schema --example member-coverage -- --missing PROJECT_ID
 #
 # The command marks an entry with:
 # - `access`: it decides who may do or see something, or whether a write is
 #   accepted. It counts only when one allowed and one refused request of the
-#   project exercise it.
+#   project exercise it. A refused request exercises only what refuses it.
+# - `limit`: it limits a value. The first limit that fails ends the check, so
+#   each limit needs a refused request of its own. The pattern of an Action
+#   input and the pattern of a field are two limits.
 # - `unused`: the member is left out, null, false or empty, and so nothing is
 #   allowed through it. A member that restricts something has no such mark: a
 #   profile without `requiredScopes` allows more, not less.
+# - `withholds`: it leaves something out of an answer and never refuses a
+#   request. It counts only under `withholds` of an allowed request.
+# - `withholds in: event`: the same for an event that the request causes.
 #
 # The command does not print names that the author chose. Any allowed request
 # of the project exercises them.
 #
+# One item of `withholds`:
+# - `missing`: the name of a member, or a whole text, that stands nowhere in
+#   the answer, at any depth.
+# - `shownBy`: another allowed request of the project. `missing` does stand in
+#   its answer or in an event that it causes. So a misspelt name fails.
+# - `in: event`: look in the events that the request causes and not in its
+#   answer.
+# - `entries`: what leaves it out.
+#
+# Some entries need a certain request:
+# - A list of `several` where every item must fit, as scopes, row boundaries
+#   and the fields of one required filter: a refused request where only one item
+#   fits.
+# - A list of `several` where any item is enough, as purposes, clients and
+#   required filters: an allowed request through the second item.
+# - `defaultProfileId` and `defaultAccessProfile`: a request that names no
+#   access profile where two of them fit, with an answer that shows which one
+#   the engine used.
+# - `timezone`: an allowed and a refused request at a moment when the local date
+#   differs from the UTC date.
+#
 # Two lines stand for more than one entry:
 # - `PLACE/**: unused` for every entry below the place that is marked `unused`.
 #   Those marked `access` still need an allowed and a refused request.
-# - `PLACE/**` for every entry below a place without an `access` entry.
+# - `PLACE/**` for every entry below a place without an entry marked `access` or
+#   `withholds`.
 #
 # The generated file lists every covered entry by its own name. So a member
 # that a later release adds is not covered by these lines until somebody
@@ -51,7 +84,11 @@
 # - a project id or a request id that is used twice;
 # - an entry that the project does not use;
 # - an entry that only refused requests exercise;
-# - `/**` at a place with an `access` entry below it.
+# - `/**` at a place with an `access` or `withholds` entry below it;
+# - a refused request with more than one `limit`, or with `withholds`;
+# - an entry marked `withholds` under `exercises`, and any other entry under
+#   `withholds`;
+# - a `shownBy` that names no other allowed request of the project.
 projects:
   - id: release-rebuild
     path: products/breg/acceptance/release-rebuild
@@ -82,6 +119,7 @@ projects:
               name: Ada
               email: ada@example.test
               jurisdiction: zone-a
+              sector: health
               note: Calls back on Monday
               office: "{north}"
           keep: {ada: /data/recordId}
@@ -100,7 +138,7 @@ projects:
           claims: {jurisdiction: zone-a}
           method: POST
           path: /v1/records/contacts
-          body: {data: {name: Bo, email: bo@example.test, jurisdiction: zone-a}}
+          body: {data: {name: Bo, email: bo@example.test, jurisdiction: zone-a, sector: health}}
           keep: {bo: /data/recordId}
         exercises: []
       - id: other-office-creates-cy
@@ -112,7 +150,7 @@ projects:
           claims: {jurisdiction: zone-b}
           method: POST
           path: /v1/records/contacts
-          body: {data: {name: Cy, email: cy@example.test, jurisdiction: zone-b}}
+          body: {data: {name: Cy, email: cy@example.test, jurisdiction: zone-b, sector: health}}
           keep: {cy: /data/recordId}
         exercises: []
       - id: editor-starts-the-waiting-registration
@@ -170,12 +208,13 @@ projects:
           method: GET
           path: /v1/records/contacts/{ada}
         exercises:
+          - "/recordTypes/*/accessProfiles/*/rowBoundaries: one"
           - "/recordTypes/*/accessProfiles/*/rowBoundaries/[]/claim"
           - "/recordTypes/*/accessProfiles/*/rowBoundaries/[]/operator: equals"
           - '/recordTypes/*/canonicalId/apiName: "id"'
           - '/recordTypes/*/canonicalId/id: "id"'
           - '/recordTypes/*/canonicalId/sqlName: "id"'
-          - "/recordTypes/*/accessProfiles/*/requiredScopes/[]"
+          - "/recordTypes/*/accessProfiles/*/requiredScopes: one"
           - "/recordTypes/*/accessProfiles/*/operations/[]: get"
           - "/recordTypes/*/accessProfiles/*/actorKind: absent"
           - "/recordTypes/*/accessProfiles/*/requesterClients: absent"
@@ -187,9 +226,8 @@ projects:
           - "/recordTypes/*/accessLog: absent"
           - "/recordTypes/*/accessRequirements: absent"
           - "/recordTypes/*/consentRequirements: absent"
-          - "/recordTypes/*/accessProfiles/*/requiredPurposes/[]"
+          - "/recordTypes/*/accessProfiles/*/requiredPurposes: one"
           - "/recordTypes/*/accessProfiles/*/principalClaim"
-          - "/recordTypes/*/accessProfiles/*/readableFields/[]"
           - "/recordTypes/*/classification: internal"
           - "/recordTypes/*/canonicalId/classification: internal"
           - "/recordTypes/*/fields/*/classification: internal"
@@ -200,6 +238,7 @@ projects:
           - "/recordTypes/*/disclosureConditions: absent"
           - "/recordTypes/*/fields/*/classification: restricted"
           - "/recordTypes/*/storedFields/[]/classification: restricted"
+          - "/recordTypes/*/canonicalId/fieldType/type: uuid"
       - id: editor-of-another-jurisdiction-reads-ada
         outcome: refused
         send:
@@ -208,6 +247,7 @@ projects:
           method: GET
           path: /v1/records/contacts/{ada}
         exercises:
+          - "/recordTypes/*/accessProfiles/*/rowBoundaries: one"
           - "/recordTypes/*/accessProfiles/*/rowBoundaries/[]/claim"
           - "/recordTypes/*/accessProfiles/*/rowBoundaries/[]/operator: equals"
           - '/recordTypes/*/canonicalId/apiName: "id"'
@@ -222,7 +262,7 @@ projects:
           method: GET
           path: /v1/records/contacts/{ada}
         exercises:
-          - "/recordTypes/*/accessProfiles/*/requiredScopes/[]"
+          - "/recordTypes/*/accessProfiles/*/requiredScopes: one"
           - "/recordTypes/*/accessProfiles/*/operations/[]: get"
           - "/recordTypes/*/accessProfiles/*/actorKind: absent"
           - "/recordTypes/*/accessProfiles/*/requesterClients: absent"
@@ -243,7 +283,7 @@ projects:
           method: GET
           path: /v1/records/contacts/{ada}
         exercises:
-          - "/recordTypes/*/accessProfiles/*/requiredPurposes/[]"
+          - "/recordTypes/*/accessProfiles/*/requiredPurposes: one"
       - id: reviewer-reads-ada
         outcome: allowed
         send:
@@ -254,7 +294,7 @@ projects:
         exercises:
           - "/recordTypes/*/accessProfiles/*/actorKind: human"
           - "/recordTypes/*/accessProfiles/*/actingFor: absent"
-          - "/recordTypes/*/accessProfiles/*/requesterClients/[]"
+          - "/recordTypes/*/accessProfiles/*/requesterClients: one"
       - id: reviewer-selects-the-email-of-ada
         outcome: refused
         send:
@@ -264,7 +304,6 @@ projects:
           path: /v1/records/contacts/{ada}
           query: {$select: email}
         exercises:
-          - "/recordTypes/*/accessProfiles/*/readableFields/[]"
           - "/recordTypes/*/classification: internal"
           - "/recordTypes/*/canonicalId/classification: internal"
           - "/recordTypes/*/fields/*/classification: internal"
@@ -295,7 +334,7 @@ projects:
           method: GET
           path: /v1/records/contacts/{ada}
         exercises:
-          - "/recordTypes/*/accessProfiles/*/requesterClients/[]"
+          - "/recordTypes/*/accessProfiles/*/requesterClients: one"
       - id: reader-reads-ada
         outcome: allowed
         send:
@@ -359,6 +398,144 @@ projects:
           profile: directory-editor
           defaultProfile: true
           claims: {jurisdiction: zone-b}
+          method: GET
+          path: /v1/records/contacts/{ada}
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/default: true"
+      - id: editor-reads-a-contact-with-a-malformed-id
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: GET
+          path: /v1/records/contacts/ada
+        exercises:
+          - "/recordTypes/*/canonicalId/fieldType/type: uuid"
+
+      # A profile with more than one scope and row boundary needs all of them. Of its
+      # purposes and clients any one is enough.
+      - id: supervisor-reads-ada
+        outcome: allowed
+        send:
+          profile: directory-supervisor
+          claims: {jurisdiction: zone-a, sector: health}
+          method: GET
+          path: /v1/records/contacts/{ada}
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/requiredScopes: several"
+          - "/recordTypes/*/accessProfiles/*/rowBoundaries: several"
+        withholds:
+          - missing: note
+            shownBy: editor-reads-ada
+            entries:
+              - "/recordTypes/*/accessProfiles/*/readableFields/[]"
+      - id: supervisor-reads-ada-with-its-second-client-and-purpose
+        outcome: allowed
+        send:
+          profile: directory-supervisor
+          client: supervision-desk
+          claims: {jurisdiction: zone-a, sector: health}
+          purpose: directory-supervision
+          method: GET
+          path: /v1/records/contacts/{ada}
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/requesterClients: several"
+          - "/recordTypes/*/accessProfiles/*/requiredPurposes: several"
+      - id: supervisor-with-another-client-reads-ada
+        outcome: refused
+        send:
+          profile: directory-supervisor
+          client: review-desk
+          claims: {jurisdiction: zone-a, sector: health}
+          method: GET
+          path: /v1/records/contacts/{ada}
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/requesterClients: several"
+      - id: supervisor-with-another-purpose-reads-ada
+        outcome: refused
+        send:
+          profile: directory-supervisor
+          claims: {jurisdiction: zone-a, sector: health}
+          purpose: statistics
+          method: GET
+          path: /v1/records/contacts/{ada}
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/requiredPurposes: several"
+      - id: supervisor-with-only-the-first-scope-reads-ada
+        outcome: refused
+        send:
+          profile: directory-supervisor
+          claims: {jurisdiction: zone-a, sector: health}
+          scopes: ["registry:directory:read"]
+          method: GET
+          path: /v1/records/contacts/{ada}
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/requiredScopes: several"
+      - id: supervisor-with-only-the-second-scope-reads-ada
+        outcome: refused
+        send:
+          profile: directory-supervisor
+          claims: {jurisdiction: zone-a, sector: health}
+          scopes: ["registry:directory:supervise"]
+          method: GET
+          path: /v1/records/contacts/{ada}
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/requiredScopes: several"
+      - id: supervisor-of-another-sector-reads-ada
+        outcome: refused
+        send:
+          profile: directory-supervisor
+          claims: {jurisdiction: zone-a, sector: education}
+          method: GET
+          path: /v1/records/contacts/{ada}
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/rowBoundaries: several"
+      - id: supervisor-of-another-jurisdiction-reads-ada
+        outcome: refused
+        send:
+          profile: directory-supervisor
+          claims: {jurisdiction: zone-b, sector: health}
+          method: GET
+          path: /v1/records/contacts/{ada}
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/rowBoundaries: several"
+
+      # A caller whom two profiles admit gets the default one, which shows the note.
+      - id: person-with-two-profiles-reads-ada-without-naming-one
+        outcome: allowed
+        send:
+          profile: directory-editor
+          defaultProfile: true
+          client: directory-reports
+          claims: {jurisdiction: zone-a, sector: health}
+          scopes: ["registry:directory:write", "registry:directory:read", "registry:directory:supervise"]
+          method: GET
+          path: /v1/records/contacts/{ada}
+          keep: {note-of-ada: /data/domainData/note}
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/default: true"
+      - id: person-with-two-profiles-reads-ada-as-supervisor
+        outcome: allowed
+        send:
+          profile: directory-supervisor
+          claims: {jurisdiction: zone-a, sector: health}
+          scopes: ["registry:directory:write", "registry:directory:read", "registry:directory:supervise"]
+          method: GET
+          path: /v1/records/contacts/{ada}
+        exercises: []
+        withholds:
+          - missing: note
+            shownBy: person-with-two-profiles-reads-ada-without-naming-one
+            entries:
+              - "/recordTypes/*/accessProfiles/*/readableFields/[]"
+      - id: person-with-two-other-profiles-reads-ada-without-naming-one
+        outcome: refused
+        send:
+          profile: directory-editor
+          defaultProfile: true
+          client: directory-reports
+          claims: {jurisdiction: zone-a, sector: health}
+          scopes: ["registry:directory:read", "registry:directory:supervise"]
           method: GET
           path: /v1/records/contacts/{ada}
         exercises:
@@ -436,7 +613,6 @@ projects:
           - "/metadataInventory/recordTypes/[]/entries/[]/operation: lookup"
           - "/metadataInventory/recordTypes/[]/entries/[]/operation: patch"
           - "/metadataInventory/recordTypes/[]/entries/[]/operation: revisions"
-          - "/metadataInventory/recordTypes/[]/entries/[]/readableFields/[]"
       - id: editor-without-the-scope-reads-the-schema-of-contacts
         outcome: refused
         send:
@@ -452,9 +628,20 @@ projects:
           - "/metadataInventory/recordTypes/[]/entries/[]/operation: lookup"
           - "/metadataInventory/recordTypes/[]/entries/[]/operation: patch"
           - "/metadataInventory/recordTypes/[]/entries/[]/operation: revisions"
-          - "/metadataInventory/recordTypes/[]/entries/[]/readableFields/[]"
           - "/metadataInventory/recordTypes/[]/entries/[]/**: unused"
           - "/datasets/[]/**: unused"
+      - id: reader-reads-the-schema-of-contacts
+        outcome: allowed
+        send:
+          profile: directory-reader
+          method: GET
+          path: /v1/schemas/contact
+        exercises: []
+        withholds:
+          - missing: note
+            shownBy: editor-reads-the-schema-of-contacts
+            entries:
+              - "/metadataInventory/recordTypes/[]/entries/[]/readableFields/[]"
 
       # Lists and the lookup.
       - id: editor-lists-contacts
@@ -467,7 +654,6 @@ projects:
         exercises:
           - "/recordTypes/*/accessProfiles/*/operations/[]: list"
           - "/queryInventory/operations/[]/kind: list"
-          - "/queryInventory/operations/[]/projectionFields/[]"
           - "/queryInventory/operations/[]/requiredFilters: absent"
           - "/recordTypes/*/accessProfiles/*/requiredFilters: absent"
       - id: reviewer-lists-contacts
@@ -480,7 +666,6 @@ projects:
         exercises:
           - "/recordTypes/*/accessProfiles/*/operations/[]: list"
           - "/queryInventory/operations/[]/kind: list"
-          - "/queryInventory/operations/[]/projectionFields/[]"
           - "/queryInventory/operations/[]/requiredFilters: absent"
           - "/recordTypes/*/accessProfiles/*/requiredFilters: absent"
       - id: reader-lists-one-name-with-its-count
@@ -521,6 +706,11 @@ projects:
           query: {$filter: "name in ('Ada','Cy')"}
         exercises:
           - "/queryInventory/operations/[]/filterFields/[]/operators/[]: in"
+        withholds:
+          - missing: note
+            shownBy: editor-reads-ada
+            entries:
+              - "/queryInventory/operations/[]/projectionFields/[]"
       - id: reader-lists-names-with-a-prefix
         outcome: allowed
         send:
@@ -625,6 +815,98 @@ projects:
         exercises:
           - "/recordTypes/*/accessProfiles/*/operations/[]: lookup"
 
+      # Lists that need a search. Any one of the stated sets of fields is enough.
+      - id: supervisor-finds-ada-by-email
+        outcome: allowed
+        send:
+          profile: directory-supervisor
+          claims: {jurisdiction: zone-a, sector: health}
+          method: GET
+          path: /v1/records/contacts
+          query: {$filter: "email eq 'ada@example.test'"}
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/requiredFilters: several"
+          - "/queryInventory/operations/[]/requiredFilters: several"
+      - id: supervisor-finds-ada-by-name-and-jurisdiction
+        outcome: allowed
+        send:
+          profile: directory-supervisor
+          claims: {jurisdiction: zone-a, sector: health}
+          method: GET
+          path: /v1/records/contacts
+          query: {$filter: "name eq 'Ada' and jurisdiction eq 'zone-a'"}
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/requiredFilters: several"
+          - "/queryInventory/operations/[]/requiredFilters: several"
+          - "/recordTypes/*/accessProfiles/*/requiredFilters/[]/fields: several"
+          - "/queryInventory/operations/[]/requiredFilters/[]: several"
+          - '/recordTypes/*/accessProfiles/*/requiredFilters/[]/fields/[]: "email"'
+          - '/recordTypes/*/accessProfiles/*/requiredFilters/[]/fields/[]: "jurisdiction"'
+          - '/recordTypes/*/accessProfiles/*/requiredFilters/[]/fields/[]: "name"'
+          - '/recordTypes/*/accessProfiles/*/requiredFilters/[]/fields/[]: "status"'
+          - '/queryInventory/operations/[]/requiredFilters/[]/[]: "email"'
+          - '/queryInventory/operations/[]/requiredFilters/[]/[]: "jurisdiction"'
+          - '/queryInventory/operations/[]/requiredFilters/[]/[]: "name"'
+          - '/queryInventory/operations/[]/requiredFilters/[]/[]: "status"'
+          - "/recordTypes/*/accessProfiles/*/requiredFilters/[]/minimumLength: absent"
+      - id: supervisor-searches-with-only-a-name
+        outcome: refused
+        send:
+          profile: directory-supervisor
+          claims: {jurisdiction: zone-a, sector: health}
+          method: GET
+          path: /v1/records/contacts
+          query: {$filter: "name eq 'Ada'"}
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/requiredFilters: several"
+          - "/queryInventory/operations/[]/requiredFilters: several"
+          - "/recordTypes/*/accessProfiles/*/requiredFilters/[]/fields: several"
+          - "/queryInventory/operations/[]/requiredFilters/[]: several"
+          - '/recordTypes/*/accessProfiles/*/requiredFilters/[]/fields/[]: "email"'
+          - '/recordTypes/*/accessProfiles/*/requiredFilters/[]/fields/[]: "jurisdiction"'
+          - '/recordTypes/*/accessProfiles/*/requiredFilters/[]/fields/[]: "name"'
+          - '/recordTypes/*/accessProfiles/*/requiredFilters/[]/fields/[]: "status"'
+          - '/queryInventory/operations/[]/requiredFilters/[]/[]: "email"'
+          - '/queryInventory/operations/[]/requiredFilters/[]/[]: "jurisdiction"'
+          - '/queryInventory/operations/[]/requiredFilters/[]/[]: "name"'
+          - '/queryInventory/operations/[]/requiredFilters/[]/[]: "status"'
+          - "/recordTypes/*/accessProfiles/*/requiredFilters/[]/minimumLength: absent"
+      - id: supervisor-lists-contacts-without-a-search
+        outcome: refused
+        send:
+          profile: directory-supervisor
+          claims: {jurisdiction: zone-a, sector: health}
+          method: GET
+          path: /v1/records/contacts
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/requiredFilters: several"
+          - "/queryInventory/operations/[]/requiredFilters: several"
+      - id: supervisor-lists-open-offices
+        outcome: allowed
+        send:
+          profile: directory-supervisor
+          claims: {jurisdiction: zone-a, sector: health}
+          method: GET
+          path: /v1/records/offices
+          query: {$filter: "status eq 'open'"}
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/requiredFilters: one"
+          - "/queryInventory/operations/[]/requiredFilters: one"
+          - "/recordTypes/*/accessProfiles/*/requiredFilters/[]/fields: one"
+          - "/queryInventory/operations/[]/requiredFilters/[]: one"
+      - id: supervisor-lists-offices-without-a-search
+        outcome: refused
+        send:
+          profile: directory-supervisor
+          claims: {jurisdiction: zone-a, sector: health}
+          method: GET
+          path: /v1/records/offices
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/requiredFilters: one"
+          - "/queryInventory/operations/[]/requiredFilters: one"
+          - "/recordTypes/*/accessProfiles/*/requiredFilters/[]/fields: one"
+          - "/queryInventory/operations/[]/requiredFilters/[]: one"
+
       # Before this point starts Proposals of its own: they have random identifiers.
       - id: editor-lists-its-proposals
         outcome: allowed
@@ -643,8 +925,6 @@ projects:
           path: /v1/proposals
         exercises:
           - "/actionInventory/actions/[]/execution/proposal/permissions/[]/operations/[]: list"
-          - '/actionInventory/actions/[]/execution/proposal/permissions/[]/profileId: "directory-editor"'
-          - '/actionInventory/actions/[]/execution/proposal/permissions/[]/profileId: "directory-reviewer"'
 
       # Creating a Record, with both kinds of generated identifier.
       - id: editor-creates-eli
@@ -659,14 +939,12 @@ projects:
         exercises:
           - "/recordTypes/*/accessProfiles/*/operations/[]: create"
           - "/recordTypes/*/accessProfiles/*/writableFields/[]"
-          - '/recordTypes/*/fields/*/generate/prefix: "REF-"'
-          - '/recordTypes/*/fields/*/generate/prefix: "SEQ-"'
-          - '/recordTypes/*/fields/*/generate/scope/[]: "jurisdiction"'
-          - "/recordTypes/*/fields/*/generate/strategy/length: 8"
-          - "/recordTypes/*/fields/*/generate/strategy/minimumDigits: 4"
+          - "/recordTypes/*/fields/*/generate/scope/[]"
+          - "/recordTypes/*/fields/*/generate/strategy/length"
+          - "/recordTypes/*/fields/*/generate/strategy/minimumDigits"
           - "/recordTypes/*/fields/*/generate/strategy/type: random"
-          - "/recordTypes/*/fields/*/generate/strategy/type: sequence"
           - "/recordTypes/*/fields/*/generate: absent"
+          - "/recordTypes/*/fields/*/generate/strategy/type: sequence"
           - "/recordTypes/*/fields/*/required: true"
           - "/recordTypes/*/fields/*/required: false"
           - "/recordTypes/*/storedFields/[]/required: true"
@@ -691,39 +969,6 @@ projects:
           - "/eventDeliveryInventory/deliveries/[]/retryProfile: registry-v1"
           - "/eventDeliveryInventory/deliveries/[]/owner/type: record-type"
           - "/eventDeliveryInventory/deliveries/[]/**: unused"
-          - '/recordTypes/*/hooks/*/id: "contact-created-v1"'
-          - '/recordTypes/*/hooks/*/id: "contact-patched-v1"'
-          - '/recordTypes/*/hooks/*/projection/[]: "code"'
-          - '/recordTypes/*/hooks/*/projection/[]: "email"'
-          - '/recordTypes/*/hooks/*/projection/[]: "jurisdiction"'
-          - '/recordTypes/*/hooks/*/projection/[]: "name"'
-          - '/recordTypes/*/hooks/*/projection/[]: "number"'
-          - '/recordTypes/*/hooks/*/handler/destinationId: "directory-events"'
-          - '/eventDeliveryInventory/deliveries/[]/id: "events.contact.contact-created-v1.webhook"'
-          - '/eventDeliveryInventory/deliveries/[]/id: "events.contact.contact-patched-v1.webhook"'
-          - '/eventDeliveryInventory/deliveries/[]/id: "events.proposals.auto-register-contact.registration-events.webhook"'
-          - '/eventDeliveryInventory/deliveries/[]/eventId: "contact-created-v1"'
-          - '/eventDeliveryInventory/deliveries/[]/eventId: "contact-patched-v1"'
-          - '/eventDeliveryInventory/deliveries/[]/eventId: "registration-events"'
-          - '/eventDeliveryInventory/deliveries/[]/destinationId: "directory-events"'
-          - '/eventDeliveryInventory/deliveries/[]/projectionFields/[]: "code"'
-          - '/eventDeliveryInventory/deliveries/[]/projectionFields/[]: "email"'
-          - '/eventDeliveryInventory/deliveries/[]/projectionFields/[]: "jurisdiction"'
-          - '/eventDeliveryInventory/deliveries/[]/projectionFields/[]: "name"'
-          - '/eventDeliveryInventory/deliveries/[]/projectionFields/[]: "number"'
-          - '/eventDeliveryInventory/deliveries/[]/dataSchema: "urn:breg:event-schema:release-rebuild:contact:contact-created-v1:sha256:080c1000e4f77bf4d9baf693de1bc09d18b80c5da725975be3969430cdad9a3d"'
-          - '/eventDeliveryInventory/deliveries/[]/dataSchema: "urn:breg:event-schema:release-rebuild:contact:contact-patched-v1:sha256:ad4ffd357df89dbb7b1af941d75db72dc9d3c268a4e0b8609b3a850cd1d2da75"'
-          - '/eventDeliveryInventory/deliveries/[]/dataSchema: "https://id.registrystack.org/contracts/breg/proposal-event/v1"'
-          - '/eventDeliveryInventory/deliveries/[]/dataSchemaArtifactPath: "generated/event-schemas/contact.contact-created-v1.schema.json"'
-          - '/eventDeliveryInventory/deliveries/[]/dataSchemaArtifactPath: "generated/event-schemas/contact.contact-patched-v1.schema.json"'
-          - '/eventDeliveryInventory/deliveries/[]/dataSchemaArtifactPath: "generated/event-schemas/proposal-lifecycle.schema.json"'
-          - '/eventDeliveryInventory/deliveries/[]/dataSchemaFingerprint: "sha256:080c1000e4f77bf4d9baf693de1bc09d18b80c5da725975be3969430cdad9a3d"'
-          - '/eventDeliveryInventory/deliveries/[]/dataSchemaFingerprint: "sha256:ad4ffd357df89dbb7b1af941d75db72dc9d3c268a4e0b8609b3a850cd1d2da75"'
-          - '/eventDeliveryInventory/deliveries/[]/dataSchemaFingerprint: "sha256:b7935d6208ea85076a0fb1f94380f98eb2a7efe4651735a8fb99ed9a47941847"'
-          - "/eventDeliveryInventory/deliveries/[]/maximumPayloadBytes: 5402"
-          - "/eventDeliveryInventory/deliveries/[]/maximumPayloadBytes: 4858"
-          - "/eventDeliveryInventory/deliveries/[]/maximumPayloadBytes: 8192"
-          - '/eventDeliveryInventory/deliveries/[]/owner/recordType: "contact"'
       - id: editor-reads-eli
         outcome: allowed
         send:
@@ -739,9 +984,23 @@ projects:
           claims: {jurisdiction: zone-a}
           method: POST
           path: /v1/records/contacts
-          body: {data: {name: Fay, email: fay@example.test, jurisdiction: zone-a, note: Second of this run}}
+          body: {data: {name: Fay, email: fay@example.test, jurisdiction: zone-a, sector: health, note: Second of this run}}
           keep: {fay: /data/recordId}
-        exercises: []
+        exercises:
+          - "/recordTypes/*/fields/*/fieldType/minimumLength"
+          - "/recordTypes/*/storedFields/[]/fieldType/minimumLength"
+          - "/recordTypes/*/fields/*/fieldType/maximumLength"
+          - "/recordTypes/*/storedFields/[]/fieldType/maximumLength"
+          - "/recordTypes/*/fields/*/pattern"
+          - "/recordTypes/*/fields/*/fieldType/values/[]"
+          - "/recordTypes/*/storedFields/[]/fieldType/values/[]"
+        withholds:
+          - missing: note
+            shownBy: editor-reads-ada
+            in: event
+            entries:
+              - "/recordTypes/*/hooks/*/projection/[]"
+              - "/eventDeliveryInventory/deliveries/[]/projectionFields/[]"
       - id: editor-uses-an-email-twice
         outcome: refused
         send:
@@ -777,39 +1036,6 @@ projects:
           - "/eventDeliveryInventory/deliveries/[]/retryProfile: registry-v1"
           - "/eventDeliveryInventory/deliveries/[]/owner/type: record-type"
           - "/eventDeliveryInventory/deliveries/[]/**: unused"
-          - '/recordTypes/*/hooks/*/id: "contact-created-v1"'
-          - '/recordTypes/*/hooks/*/id: "contact-patched-v1"'
-          - '/recordTypes/*/hooks/*/projection/[]: "code"'
-          - '/recordTypes/*/hooks/*/projection/[]: "email"'
-          - '/recordTypes/*/hooks/*/projection/[]: "jurisdiction"'
-          - '/recordTypes/*/hooks/*/projection/[]: "name"'
-          - '/recordTypes/*/hooks/*/projection/[]: "number"'
-          - '/recordTypes/*/hooks/*/handler/destinationId: "directory-events"'
-          - '/eventDeliveryInventory/deliveries/[]/id: "events.contact.contact-created-v1.webhook"'
-          - '/eventDeliveryInventory/deliveries/[]/id: "events.contact.contact-patched-v1.webhook"'
-          - '/eventDeliveryInventory/deliveries/[]/id: "events.proposals.auto-register-contact.registration-events.webhook"'
-          - '/eventDeliveryInventory/deliveries/[]/eventId: "contact-created-v1"'
-          - '/eventDeliveryInventory/deliveries/[]/eventId: "contact-patched-v1"'
-          - '/eventDeliveryInventory/deliveries/[]/eventId: "registration-events"'
-          - '/eventDeliveryInventory/deliveries/[]/destinationId: "directory-events"'
-          - '/eventDeliveryInventory/deliveries/[]/projectionFields/[]: "code"'
-          - '/eventDeliveryInventory/deliveries/[]/projectionFields/[]: "email"'
-          - '/eventDeliveryInventory/deliveries/[]/projectionFields/[]: "jurisdiction"'
-          - '/eventDeliveryInventory/deliveries/[]/projectionFields/[]: "name"'
-          - '/eventDeliveryInventory/deliveries/[]/projectionFields/[]: "number"'
-          - '/eventDeliveryInventory/deliveries/[]/dataSchema: "urn:breg:event-schema:release-rebuild:contact:contact-created-v1:sha256:080c1000e4f77bf4d9baf693de1bc09d18b80c5da725975be3969430cdad9a3d"'
-          - '/eventDeliveryInventory/deliveries/[]/dataSchema: "urn:breg:event-schema:release-rebuild:contact:contact-patched-v1:sha256:ad4ffd357df89dbb7b1af941d75db72dc9d3c268a4e0b8609b3a850cd1d2da75"'
-          - '/eventDeliveryInventory/deliveries/[]/dataSchema: "https://id.registrystack.org/contracts/breg/proposal-event/v1"'
-          - '/eventDeliveryInventory/deliveries/[]/dataSchemaArtifactPath: "generated/event-schemas/contact.contact-created-v1.schema.json"'
-          - '/eventDeliveryInventory/deliveries/[]/dataSchemaArtifactPath: "generated/event-schemas/contact.contact-patched-v1.schema.json"'
-          - '/eventDeliveryInventory/deliveries/[]/dataSchemaArtifactPath: "generated/event-schemas/proposal-lifecycle.schema.json"'
-          - '/eventDeliveryInventory/deliveries/[]/dataSchemaFingerprint: "sha256:080c1000e4f77bf4d9baf693de1bc09d18b80c5da725975be3969430cdad9a3d"'
-          - '/eventDeliveryInventory/deliveries/[]/dataSchemaFingerprint: "sha256:ad4ffd357df89dbb7b1af941d75db72dc9d3c268a4e0b8609b3a850cd1d2da75"'
-          - '/eventDeliveryInventory/deliveries/[]/dataSchemaFingerprint: "sha256:b7935d6208ea85076a0fb1f94380f98eb2a7efe4651735a8fb99ed9a47941847"'
-          - "/eventDeliveryInventory/deliveries/[]/maximumPayloadBytes: 5402"
-          - "/eventDeliveryInventory/deliveries/[]/maximumPayloadBytes: 4858"
-          - "/eventDeliveryInventory/deliveries/[]/maximumPayloadBytes: 8192"
-          - '/eventDeliveryInventory/deliveries/[]/owner/recordType: "contact"'
       - id: editor-writes-the-generated-code
         outcome: refused
         send:
@@ -820,14 +1046,32 @@ projects:
           body: {data: {name: Gus, email: gus@example.test, jurisdiction: zone-a, code: REF-AAAAAAAA}}
         exercises:
           - "/recordTypes/*/accessProfiles/*/writableFields/[]"
-          - '/recordTypes/*/fields/*/generate/prefix: "REF-"'
-          - '/recordTypes/*/fields/*/generate/prefix: "SEQ-"'
-          - '/recordTypes/*/fields/*/generate/scope/[]: "jurisdiction"'
-          - "/recordTypes/*/fields/*/generate/strategy/length: 8"
-          - "/recordTypes/*/fields/*/generate/strategy/minimumDigits: 4"
+          - "/recordTypes/*/fields/*/generate/scope/[]"
+          - "/recordTypes/*/fields/*/generate/strategy/length"
+          - "/recordTypes/*/fields/*/generate/strategy/minimumDigits"
           - "/recordTypes/*/fields/*/generate/strategy/type: random"
-          - "/recordTypes/*/fields/*/generate/strategy/type: sequence"
           - "/recordTypes/*/fields/*/generate: absent"
+      - id: editor-writes-the-generated-number
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/records/contacts
+          body: {data: {name: Gus, email: gus@example.test, jurisdiction: zone-a, number: SEQ-0009}}
+        exercises:
+          - "/recordTypes/*/fields/*/generate/strategy/type: sequence"
+      - id: other-office-creates-kim
+        outcome: allowed
+        send:
+          profile: directory-editor
+          principal: synthetic-other-editor
+          claims: {jurisdiction: zone-b}
+          method: POST
+          path: /v1/records/contacts
+          body: {data: {name: Kim, email: kim@example.test, jurisdiction: zone-b}}
+        exercises:
+          - "/recordTypes/*/fields/*/generate/scope/[]"
       - id: editor-leaves-out-the-email
         outcome: refused
         send:
@@ -844,6 +1088,63 @@ projects:
           - "/recordTypes/*/fields/*/requiredWhen: absent"
           - "/recordTypes/*/fields/*/allowedWhen: absent"
           - "/recordTypes/*/fields/*/pattern: absent"
+
+      # Each limit of a field.
+      - id: editor-creates-a-contact-with-an-empty-name
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/records/contacts
+          body: {data: {name: "", email: gus@example.test, jurisdiction: zone-a}}
+        exercises:
+          - "/recordTypes/*/fields/*/fieldType/minimumLength"
+          - "/recordTypes/*/storedFields/[]/fieldType/minimumLength"
+      - id: editor-creates-a-contact-with-a-name-that-is-too-long
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/records/contacts
+          body: {data: {name: GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG, email: gus@example.test, jurisdiction: zone-a}}
+        exercises:
+          - "/recordTypes/*/fields/*/fieldType/maximumLength"
+          - "/recordTypes/*/storedFields/[]/fieldType/maximumLength"
+      - id: editor-creates-a-contact-in-a-jurisdiction-of-another-form
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-1}
+          method: POST
+          path: /v1/records/contacts
+          body: {data: {name: Gus, email: gus@example.test, jurisdiction: zone-1}}
+        exercises:
+          - "/recordTypes/*/fields/*/pattern"
+      - id: editor-creates-a-contact-in-an-unknown-sector
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/records/contacts
+          body: {data: {name: Gus, email: gus@example.test, jurisdiction: zone-a, sector: fishing}}
+        exercises:
+          - "/recordTypes/*/fields/*/fieldType/values/[]"
+          - "/recordTypes/*/storedFields/[]/fieldType/values/[]"
+      - id: editor-creates-a-contact-in-an-office-with-a-malformed-id
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/records/contacts
+          body: {data: {name: Gus, email: gus@example.test, jurisdiction: zone-a, office: north}}
+        exercises:
+          - "/recordTypes/*/fields/*/fieldType/type: reference"
+          - "/recordTypes/*/storedFields/[]/fieldType/type: reference"
+
       - id: reader-creates-a-contact
         outcome: refused
         send:
@@ -950,6 +1251,7 @@ projects:
           - "/actionInventory/routes/[]/kind: target-conditions"
           - "/actionInventory/actions/[]/targetUses/[]/conditionRequired: true"
           - "/actionInventory/actions/[]/targetUses/[]/fields/[]"
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/rowBoundaries: one"
           - "/actionInventory/actions/[]/permissions/[]/targets/[]/rowBoundaries/[]/claim"
           - "/actionInventory/actions/[]/permissions/[]/targets/[]/rowBoundaries/[]/operator: equals"
           - "/actionInventory/actions/[]/permissions/[]/targets/[]/operation: get"
@@ -970,6 +1272,7 @@ projects:
           - "/actionInventory/routes/[]/kind: target-conditions"
           - "/actionInventory/actions/[]/targetUses/[]/conditionRequired: true"
           - "/actionInventory/actions/[]/targetUses/[]/fields/[]"
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/rowBoundaries: one"
           - "/actionInventory/actions/[]/permissions/[]/targets/[]/rowBoundaries/[]/claim"
           - "/actionInventory/actions/[]/permissions/[]/targets/[]/rowBoundaries/[]/operator: equals"
           - "/actionInventory/actions/[]/permissions/[]/targets/[]/operation: get"
@@ -1020,9 +1323,40 @@ projects:
           - "/actionInventory/actions/[]/effects/[]/mutations/[]/value/kind: from-input"
           - "/actionInventory/actions/[]/effects/[]/target/binding/kind: existing"
           - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/type: string"
-          - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/minimumLength"
-          - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/maximumLength"
           - "/actionInventory/actions/[]/permissions/[]/default: true"
+          - "/actionInventory/actions/[]/permissions/[]/results: []"
+          - "/actionInventory/actions/[]/requires: one"
+      - id: editor-changes-the-email-of-fay-to-nothing
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/actions/update-contact-email
+          body: {input: {contactId: "{fay}", currentEmail: fay@example.test, email: ""}, preconditions: "{fay-conditions}"}
+        exercises:
+          - "/actionInventory/actions/[]/inputs/[]/fieldType/minimumLength"
+      - id: editor-changes-the-email-of-fay-to-one-that-is-too-long
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/actions/update-contact-email
+          body: {input: {contactId: "{fay}", currentEmail: fay@example.test, email: ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff@example.test}, preconditions: "{fay-conditions}"}
+        exercises:
+          - "/actionInventory/actions/[]/inputs/[]/fieldType/maximumLength"
+      - id: editor-changes-the-email-of-a-contact-with-a-malformed-id
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/actions/update-contact-email
+          body: {input: {contactId: fay, currentEmail: fay@example.test, email: fay.changed@example.test}, preconditions: "{fay-conditions}"}
+        exercises:
+          - "/actionInventory/actions/[]/inputs/[]/fieldType/type: reference"
+          - "/actionInventory/actions/[]/inputs/[]/fieldType/onDelete: restrict"
       - id: editor-changes-the-email-of-fay
         outcome: allowed
         send:
@@ -1050,10 +1384,9 @@ projects:
           - "/actionInventory/routes/[]/operation: invoke"
           - "/actionInventory/actions/[]/execution/mode: immediate"
           - "/actionInventory/actions/[]/permissions/[]/operations/[]: invoke"
-          - "/actionInventory/actions/[]/permissions/[]/results/[]"
-          - "/actionInventory/actions/[]/permissions/[]/requiredScopes/[]"
+          - "/actionInventory/actions/[]/permissions/[]/requiredScopes: one"
           - "/actionInventory/actions/[]/permissions/[]/principalClaim"
-          - "/actionInventory/actions/[]/permissions/[]/requiredPurposes/[]"
+          - "/actionInventory/actions/[]/permissions/[]/requiredPurposes: one"
           - "/actionInventory/actions/[]/permissions/[]/actingFor: absent"
           - "/actionInventory/actions/[]/permissions/[]/actorKind: absent"
           - "/actionInventory/actions/[]/permissions/[]/requesterClients: absent"
@@ -1063,6 +1396,11 @@ projects:
           - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/type: string"
           - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/minimumLength"
           - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/maximumLength"
+          - "/actionInventory/actions/[]/requires: one"
+          - "/actionInventory/actions/[]/inputs/[]/fieldType/minimumLength"
+          - "/actionInventory/actions/[]/inputs/[]/fieldType/maximumLength"
+          - "/actionInventory/actions/[]/inputs/[]/fieldType/type: reference"
+          - "/actionInventory/actions/[]/inputs/[]/fieldType/onDelete: restrict"
       - id: reader-changes-the-email-of-fay
         outcome: refused
         send:
@@ -1077,10 +1415,9 @@ projects:
           - "/actionInventory/routes/[]/operation: invoke"
           - "/actionInventory/actions/[]/execution/mode: immediate"
           - "/actionInventory/actions/[]/permissions/[]/operations/[]: invoke"
-          - "/actionInventory/actions/[]/permissions/[]/results/[]"
-          - "/actionInventory/actions/[]/permissions/[]/requiredScopes/[]"
+          - "/actionInventory/actions/[]/permissions/[]/requiredScopes: one"
           - "/actionInventory/actions/[]/permissions/[]/principalClaim"
-          - "/actionInventory/actions/[]/permissions/[]/requiredPurposes/[]"
+          - "/actionInventory/actions/[]/permissions/[]/requiredPurposes: one"
           - "/actionInventory/actions/[]/permissions/[]/actingFor: absent"
           - "/actionInventory/actions/[]/permissions/[]/actorKind: absent"
           - "/actionInventory/actions/[]/permissions/[]/requesterClients: absent"
@@ -1088,6 +1425,138 @@ projects:
           - "/actionInventory/actions/[]/permissions/[]/taskGrant: absent"
           - "/actionInventory/actions/[]/permissions/[]/targets/[]/membershipBoundaries: absent"
           - "/actionInventory/actions/[]/**: unused"
+
+      # The same Action for the profile with several scopes, clients, purposes and rows.
+      - id: supervisor-asks-for-the-conditions-of-fay
+        outcome: allowed
+        send:
+          profile: directory-supervisor
+          claims: {jurisdiction: zone-a, sector: health}
+          method: POST
+          path: /v1/actions/update-contact-email/target-conditions
+          body: {input: {contactId: "{fay}"}}
+          keep: {fay-conditions-of-the-supervisor: /preconditions}
+        exercises: []
+      - id: supervisor-with-another-client-changes-the-email-of-fay
+        outcome: refused
+        send:
+          profile: directory-supervisor
+          client: review-desk
+          claims: {jurisdiction: zone-a, sector: health}
+          method: POST
+          path: /v1/actions/update-contact-email
+          body: {input: {contactId: "{fay}", currentEmail: fay.changed@example.test, email: fay.supervised@example.test}, preconditions: "{fay-conditions-of-the-supervisor}"}
+        exercises:
+          - "/actionInventory/actions/[]/permissions/[]/requesterClients: several"
+      - id: supervisor-with-another-purpose-changes-the-email-of-fay
+        outcome: refused
+        send:
+          profile: directory-supervisor
+          claims: {jurisdiction: zone-a, sector: health}
+          purpose: statistics
+          method: POST
+          path: /v1/actions/update-contact-email
+          body: {input: {contactId: "{fay}", currentEmail: fay.changed@example.test, email: fay.supervised@example.test}, preconditions: "{fay-conditions-of-the-supervisor}"}
+        exercises:
+          - "/actionInventory/actions/[]/permissions/[]/requiredPurposes: several"
+      - id: supervisor-with-only-the-first-scope-changes-the-email-of-fay
+        outcome: refused
+        send:
+          profile: directory-supervisor
+          claims: {jurisdiction: zone-a, sector: health}
+          scopes: ["registry:directory:read"]
+          method: POST
+          path: /v1/actions/update-contact-email
+          body: {input: {contactId: "{fay}", currentEmail: fay.changed@example.test, email: fay.supervised@example.test}, preconditions: "{fay-conditions-of-the-supervisor}"}
+        exercises:
+          - "/actionInventory/actions/[]/permissions/[]/requiredScopes: several"
+      - id: supervisor-of-another-sector-changes-the-email-of-fay
+        outcome: refused
+        send:
+          profile: directory-supervisor
+          claims: {jurisdiction: zone-a, sector: education}
+          method: POST
+          path: /v1/actions/update-contact-email
+          body: {input: {contactId: "{fay}", currentEmail: fay.changed@example.test, email: fay.supervised@example.test}, preconditions: "{fay-conditions-of-the-supervisor}"}
+        exercises:
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/rowBoundaries: several"
+      - id: supervisor-of-another-jurisdiction-changes-the-email-of-fay
+        outcome: refused
+        send:
+          profile: directory-supervisor
+          claims: {jurisdiction: zone-b, sector: health}
+          method: POST
+          path: /v1/actions/update-contact-email
+          body: {input: {contactId: "{fay}", currentEmail: fay.changed@example.test, email: fay.supervised@example.test}, preconditions: "{fay-conditions-of-the-supervisor}"}
+        exercises:
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/rowBoundaries: several"
+      - id: supervisor-with-its-second-client-and-purpose-changes-the-email-of-fay
+        outcome: allowed
+        send:
+          profile: directory-supervisor
+          client: supervision-desk
+          claims: {jurisdiction: zone-a, sector: health}
+          purpose: directory-supervision
+          method: POST
+          path: /v1/actions/update-contact-email
+          body: {input: {contactId: "{fay}", currentEmail: fay.changed@example.test, email: fay.supervised@example.test}, preconditions: "{fay-conditions-of-the-supervisor}"}
+        exercises:
+          - "/actionInventory/actions/[]/permissions/[]/requesterClients: several"
+          - "/actionInventory/actions/[]/permissions/[]/requiredPurposes: several"
+          - "/actionInventory/actions/[]/permissions/[]/requiredScopes: several"
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/rowBoundaries: several"
+          - "/actionInventory/actions/[]/permissions/[]/results: []"
+        withholds:
+          - missing: contact-email
+            shownBy: editor-changes-the-email-of-fay
+            entries:
+              - "/actionInventory/actions/[]/permissions/[]/results/[]"
+
+      # The default profile of the Action reaches a contact of another sector, and shows
+      # which one it changed. The other profile of the same caller does neither.
+      - id: person-with-two-profiles-asks-for-the-conditions-of-fay-without-naming-one
+        outcome: allowed
+        send:
+          profile: directory-editor
+          defaultProfile: true
+          client: directory-reports
+          claims: {jurisdiction: zone-a, sector: education}
+          scopes: ["registry:directory:write", "registry:directory:read", "registry:directory:supervise"]
+          method: POST
+          path: /v1/actions/update-contact-email/target-conditions
+          body: {input: {contactId: "{fay}"}}
+          keep: {fay-conditions-of-the-default: /preconditions}
+        exercises: []
+      - id: person-with-two-profiles-changes-the-email-of-fay-as-supervisor
+        outcome: refused
+        send:
+          profile: directory-supervisor
+          client: directory-reports
+          claims: {jurisdiction: zone-a, sector: education}
+          scopes: ["registry:directory:write", "registry:directory:read", "registry:directory:supervise"]
+          method: POST
+          path: /v1/actions/update-contact-email
+          body: {input: {contactId: "{fay}", currentEmail: fay.supervised@example.test, email: fay@example.test}, preconditions: "{fay-conditions-of-the-default}"}
+        exercises:
+          - "/actionInventory/access/[]/defaultProfileId"
+          - "/actionInventory/routes/[]/defaultAccessProfile"
+          - "/actionInventory/actions/[]/permissions/[]/default: true"
+      - id: person-with-two-profiles-changes-the-email-of-fay-without-naming-one
+        outcome: allowed
+        send:
+          profile: directory-editor
+          defaultProfile: true
+          client: directory-reports
+          claims: {jurisdiction: zone-a, sector: education}
+          scopes: ["registry:directory:write", "registry:directory:read", "registry:directory:supervise"]
+          method: POST
+          path: /v1/actions/update-contact-email
+          body: {input: {contactId: "{fay}", currentEmail: fay.supervised@example.test, email: fay@example.test}, preconditions: "{fay-conditions-of-the-default}"}
+          keep: {changed-fay: /results/contact-email/recordId}
+        exercises:
+          - "/actionInventory/access/[]/defaultProfileId"
+          - "/actionInventory/routes/[]/defaultAccessProfile"
+          - "/actionInventory/actions/[]/permissions/[]/default: true"
 
       # A Proposal without review that applies on Submit.
       - id: editor-starts-a-registration
@@ -1111,6 +1580,7 @@ projects:
           - "/actionInventory/actions/[]/inputs/[]/allowedWhen: absent"
           - "/actionInventory/actions/[]/inputs/[]/derivedRequiredWhen: absent"
           - "/actionInventory/actions/[]/inputs/[]/derivedAllowedWhen: absent"
+          - "/actionInventory/actions/[]/inputs/[]/pattern"
       - id: other-editor-reads-the-registration
         outcome: refused
         send:
@@ -1123,12 +1593,8 @@ projects:
         exercises:
           - "/actionInventory/actions/[]/execution/proposal/permissions/[]/operations/[]: get"
           - "/actionInventory/actions/[]/execution/proposal/permissions/[]/party: owner"
-          - '/actionInventory/actions/[]/execution/proposal/permissions/[]/principalClaim: "registry_principal"'
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/principalClaim"
           - "/actionInventory/actions/[]/execution/proposal/permissions/[]/default: true"
-          - '/actionInventory/actions/[]/execution/proposal/permissions/[]/readableInputs/[]: "email"'
-          - '/actionInventory/actions/[]/execution/proposal/permissions/[]/readableInputs/[]: "jurisdiction"'
-          - '/actionInventory/actions/[]/execution/proposal/permissions/[]/readableInputs/[]: "name"'
-          - '/actionInventory/actions/[]/execution/proposal/permissions/[]/readableInputs/[]: "contact"'
       - id: editor-without-the-scope-reads-the-registration
         outcome: refused
         send:
@@ -1138,8 +1604,7 @@ projects:
           method: GET
           path: /v1/proposals/{registration}
         exercises:
-          - '/actionInventory/actions/[]/execution/proposal/permissions/[]/requiredScopes/[]: "registry:directory:write"'
-          - '/actionInventory/actions/[]/execution/proposal/permissions/[]/requiredScopes/[]: "registry:directory:review"'
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/requiredScopes: one"
       - id: editor-with-another-purpose-reads-the-registration
         outcome: refused
         send:
@@ -1149,7 +1614,7 @@ projects:
           method: GET
           path: /v1/proposals/{registration}
         exercises:
-          - '/actionInventory/actions/[]/execution/proposal/permissions/[]/requiredPurposes/[]: "directory-administration"'
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/requiredPurposes: one"
       - id: editor-edits-the-registration
         outcome: allowed
         send:
@@ -1162,10 +1627,6 @@ projects:
         exercises:
           - "/actionInventory/actions/[]/execution/proposal/permissions/[]/operations/[]: edit"
           - "/actionInventory/actions/[]/execution/proposal/permissions/[]/writableInputs: absent"
-          - '/actionInventory/actions/[]/execution/proposal/permissions/[]/readableInputs/[]: "email"'
-          - '/actionInventory/actions/[]/execution/proposal/permissions/[]/readableInputs/[]: "jurisdiction"'
-          - '/actionInventory/actions/[]/execution/proposal/permissions/[]/readableInputs/[]: "name"'
-          - '/actionInventory/actions/[]/execution/proposal/permissions/[]/readableInputs/[]: "contact"'
       - id: editor-applies-the-registration
         outcome: refused
         send:
@@ -1184,21 +1645,6 @@ projects:
           - "/actionInventory/actions/[]/execution/proposal/review/type: none"
           - "/actionInventory/actions/[]/execution/proposal/systemApplyGrant/targets/[]/operation: create"
           - "/actionInventory/actions/[]/execution/proposal/systemApplyGrant/targets/[]/operation: get"
-          - '/actionInventory/actions/[]/execution/proposal/systemApplyGrant/actionId: "auto-register-contact"'
-          - '/actionInventory/actions/[]/execution/proposal/systemApplyGrant/actionId: "correct-contact-name"'
-          - '/actionInventory/actions/[]/execution/proposal/systemApplyGrant/actionRevision: "sha256:8b56e47287096f7fa08cc3d61405d4c54e6d2140aa158c512a261cb639bee038"'
-          - '/actionInventory/actions/[]/execution/proposal/systemApplyGrant/actionRevision: "sha256:e310a426bf0ad710b0f7926283bee35518508023b0914613e913f9845e5921b8"'
-          - '/actionInventory/actions/[]/execution/proposal/systemApplyGrant/revision: "sha256:593c0855c66d9bd4ad44796eb13eda357c34eb1333e3a49891e1678ea11dafbb"'
-          - '/actionInventory/actions/[]/execution/proposal/systemApplyGrant/revision: "sha256:713eb5a405c61fc92cc1fdd1f278fc81f70da0abaf617044e7a93a264fefbda8"'
-          - '/actionInventory/actions/[]/execution/proposal/systemApplyGrant/targets/[]/recordType: "contact"'
-          - '/actionInventory/actions/[]/execution/proposal/systemApplyGrant/targets/[]/fields/[]: "code"'
-          - '/actionInventory/actions/[]/execution/proposal/systemApplyGrant/targets/[]/fields/[]: "email"'
-          - '/actionInventory/actions/[]/execution/proposal/systemApplyGrant/targets/[]/fields/[]: "jurisdiction"'
-          - '/actionInventory/actions/[]/execution/proposal/systemApplyGrant/targets/[]/fields/[]: "name"'
-          - '/actionInventory/actions/[]/execution/proposal/systemApplyGrant/targets/[]/fields/[]: "number"'
-          - '/actionInventory/actions/[]/execution/proposal/systemApplyGrant/targets/[]/readFields/[]: "email"'
-          - '/actionInventory/actions/[]/execution/proposal/systemApplyGrant/targets/[]/readFields/[]: "jurisdiction"'
-          - '/actionInventory/actions/[]/execution/proposal/systemApplyGrant/targets/[]/readFields/[]: "name"'
       - id: editor-submits-the-registration
         outcome: allowed
         send:
@@ -1211,6 +1657,7 @@ projects:
           settled: {path: "/v1/proposals/{registration}", member: /state, equals: applied}
         exercises:
           - "/actionInventory/actions/[]/execution/proposal/permissions/[]/operations/[]: submit"
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/targets/[]/rowBoundaries: one"
           - "/actionInventory/actions/[]/execution/proposal/permissions/[]/targets/[]/rowBoundaries/[]/claim"
           - "/actionInventory/actions/[]/execution/proposal/permissions/[]/targets/[]/rowBoundaries/[]/operator: equals"
           - "/actionInventory/actions/[]/execution/proposal/permissions/[]/targets/[]/membershipBoundaries: absent"
@@ -1232,28 +1679,8 @@ projects:
           - "/actionInventory/actions/[]/execution/proposal/review/type: none"
           - "/actionInventory/actions/[]/execution/proposal/systemApplyGrant/targets/[]/operation: create"
           - "/actionInventory/actions/[]/execution/proposal/systemApplyGrant/targets/[]/operation: get"
-          - '/actionInventory/actions/[]/execution/proposal/permissions/[]/targets/[]/recordType: "contact"'
-          - '/actionInventory/actions/[]/execution/proposal/hooks/[]/id: "registration-events"'
-          - '/actionInventory/actions/[]/execution/proposal/hooks/[]/destinationId: "directory-events"'
-          - '/eventDeliveryInventory/deliveries/[]/owner/action: "auto-register-contact"'
-          - '/actionInventory/actions/[]/execution/proposal/systemApplyGrant/actionId: "auto-register-contact"'
-          - '/actionInventory/actions/[]/execution/proposal/systemApplyGrant/actionId: "correct-contact-name"'
-          - '/actionInventory/actions/[]/execution/proposal/systemApplyGrant/actionRevision: "sha256:8b56e47287096f7fa08cc3d61405d4c54e6d2140aa158c512a261cb639bee038"'
-          - '/actionInventory/actions/[]/execution/proposal/systemApplyGrant/actionRevision: "sha256:e310a426bf0ad710b0f7926283bee35518508023b0914613e913f9845e5921b8"'
-          - '/actionInventory/actions/[]/execution/proposal/systemApplyGrant/revision: "sha256:593c0855c66d9bd4ad44796eb13eda357c34eb1333e3a49891e1678ea11dafbb"'
-          - '/actionInventory/actions/[]/execution/proposal/systemApplyGrant/revision: "sha256:713eb5a405c61fc92cc1fdd1f278fc81f70da0abaf617044e7a93a264fefbda8"'
-          - '/actionInventory/actions/[]/execution/proposal/systemApplyGrant/targets/[]/recordType: "contact"'
-          - '/actionInventory/actions/[]/execution/proposal/systemApplyGrant/targets/[]/fields/[]: "code"'
-          - '/actionInventory/actions/[]/execution/proposal/systemApplyGrant/targets/[]/fields/[]: "email"'
-          - '/actionInventory/actions/[]/execution/proposal/systemApplyGrant/targets/[]/fields/[]: "jurisdiction"'
-          - '/actionInventory/actions/[]/execution/proposal/systemApplyGrant/targets/[]/fields/[]: "name"'
-          - '/actionInventory/actions/[]/execution/proposal/systemApplyGrant/targets/[]/fields/[]: "number"'
-          - '/actionInventory/actions/[]/execution/proposal/systemApplyGrant/targets/[]/readFields/[]: "email"'
-          - '/actionInventory/actions/[]/execution/proposal/systemApplyGrant/targets/[]/readFields/[]: "jurisdiction"'
-          - '/actionInventory/actions/[]/execution/proposal/systemApplyGrant/targets/[]/readFields/[]: "name"'
-          - '/actionInventory/actions/[]/execution/proposal/permissions/[]/requiredScopes/[]: "registry:directory:write"'
-          - '/actionInventory/actions/[]/execution/proposal/permissions/[]/requiredScopes/[]: "registry:directory:review"'
-          - '/actionInventory/actions/[]/execution/proposal/permissions/[]/requiredPurposes/[]: "directory-administration"'
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/requiredScopes: one"
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/requiredPurposes: one"
       - id: editor-reads-the-applied-registration
         outcome: allowed
         send:
@@ -1266,7 +1693,7 @@ projects:
         exercises:
           - "/actionInventory/actions/[]/execution/proposal/permissions/[]/operations/[]: get"
           - "/actionInventory/actions/[]/execution/proposal/permissions/[]/party: owner"
-          - '/actionInventory/actions/[]/execution/proposal/permissions/[]/principalClaim: "registry_principal"'
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/principalClaim"
           - "/actionInventory/actions/[]/execution/proposal/permissions/[]/default: true"
       - id: editor-reads-hal
         outcome: allowed
@@ -1299,6 +1726,7 @@ projects:
           body: {}
         exercises:
           - "/actionInventory/actions/[]/execution/proposal/permissions/[]/operations/[]: submit"
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/targets/[]/rowBoundaries: one"
           - "/actionInventory/actions/[]/execution/proposal/permissions/[]/targets/[]/rowBoundaries/[]/claim"
           - "/actionInventory/actions/[]/execution/proposal/permissions/[]/targets/[]/rowBoundaries/[]/operator: equals"
           - "/actionInventory/actions/[]/execution/proposal/permissions/[]/targets/[]/membershipBoundaries: absent"
@@ -1316,10 +1744,6 @@ projects:
           - "/actionInventory/actions/[]/execution/proposal/hooks/[]/transitions/[]: submitted"
           - "/actionInventory/actions/[]/execution/proposal/hooks/[]/transitions/[]: applied"
           - "/eventDeliveryInventory/deliveries/[]/owner/type: proposal-action"
-          - '/actionInventory/actions/[]/execution/proposal/permissions/[]/targets/[]/recordType: "contact"'
-          - '/actionInventory/actions/[]/execution/proposal/hooks/[]/id: "registration-events"'
-          - '/actionInventory/actions/[]/execution/proposal/hooks/[]/destinationId: "directory-events"'
-          - '/eventDeliveryInventory/deliveries/[]/owner/action: "auto-register-contact"'
       - id: reader-starts-a-registration
         outcome: refused
         send:
@@ -1339,6 +1763,16 @@ projects:
           - "/actionInventory/actions/[]/inputs/[]/allowedWhen: absent"
           - "/actionInventory/actions/[]/inputs/[]/derivedRequiredWhen: absent"
           - "/actionInventory/actions/[]/inputs/[]/derivedAllowedWhen: absent"
+      - id: editor-starts-a-registration-in-a-jurisdiction-of-another-form
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-1}
+          method: POST
+          path: /v1/actions/auto-register-contact/proposals
+          body: {input: {name: Gus, email: gus@example.test, jurisdiction: zone-1}}
+        exercises:
+          - "/actionInventory/actions/[]/inputs/[]/pattern"
 
       # The Proposal that was submitted before the upgrade and waits for Apply.
       - id: editor-applies-the-waiting-registration-with-another-digest
@@ -1381,7 +1815,7 @@ projects:
         exercises:
           - "/actionInventory/actions/[]/execution/proposal/reviewContext/fields/*/type: input"
           - "/actionInventory/actions/[]/execution/proposal/reviewContext/fields/*/type: record"
-          - '/actionInventory/actions/[]/execution/proposal/permissions/[]/requesterClients/[]: "review-desk"'
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/requesterClients: one"
           - "/actionInventory/actions/[]/execution/proposal/permissions/[]/actorKind: human"
           - "/actionInventory/actions/[]/execution/proposal/permissions/[]/actingFor: absent"
           - "/actionInventory/actions/[]/execution/proposal/permissions/[]/requireAccessReason: absent"
@@ -1389,15 +1823,9 @@ projects:
           - "/actionInventory/actions/[]/execution/proposal/permissions/[]/operations/[]: get-review-context"
           - "/actionInventory/actions/[]/execution/proposal/permissions/[]/party: absent"
           - "/actionInventory/actions/[]/execution/proposal/permissions/[]/reviewAuthority: absent"
-          - '/actionInventory/actions/[]/execution/proposal/permissions/[]/readableContextFields/[]: "contactId"'
-          - '/actionInventory/actions/[]/execution/proposal/permissions/[]/readableContextFields/[]: "currentName"'
-          - '/actionInventory/actions/[]/execution/proposal/permissions/[]/readableContextFields/[]: "proposedName"'
-          - '/actionInventory/actions/[]/execution/proposal/reviewContext/id: "contact-name-context"'
-          - '/actionInventory/actions/[]/execution/proposal/reviewContext/fields/*/field: "name"'
-          - '/actionInventory/actions/[]/execution/proposal/reviewContext/fields/*/input: "contact"'
-          - '/actionInventory/actions/[]/execution/proposal/reviewContext/fields/*/input: "name"'
-          - '/actionInventory/actions/[]/execution/proposal/permissions/[]/profileId: "directory-editor"'
-          - '/actionInventory/actions/[]/execution/proposal/permissions/[]/profileId: "directory-reviewer"'
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/readableContextFields/[]"
+          - "/actionInventory/actions/[]/execution/proposal/reviewContext/fields/*/field"
+          - "/actionInventory/actions/[]/execution/proposal/reviewContext/fields/*/input"
       - id: person-of-another-client-reads-the-review-context
         outcome: refused
         send:
@@ -1407,7 +1835,7 @@ projects:
           path: /v1/proposals/{waiting-correction}/review-context
           client: directory-reports
         exercises:
-          - '/actionInventory/actions/[]/execution/proposal/permissions/[]/requesterClients/[]: "review-desk"'
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/requesterClients: one"
       - id: service-reads-the-review-context
         outcome: refused
         send:
@@ -1431,10 +1859,8 @@ projects:
         exercises:
           - "/actionInventory/actions/[]/execution/proposal/reviewContext/fields/*/type: input"
           - "/actionInventory/actions/[]/execution/proposal/reviewContext/fields/*/type: record"
-          - '/actionInventory/actions/[]/execution/proposal/reviewContext/id: "contact-name-context"'
-          - '/actionInventory/actions/[]/execution/proposal/reviewContext/fields/*/field: "name"'
-          - '/actionInventory/actions/[]/execution/proposal/reviewContext/fields/*/input: "contact"'
-          - '/actionInventory/actions/[]/execution/proposal/reviewContext/fields/*/input: "name"'
+          - "/actionInventory/actions/[]/execution/proposal/reviewContext/fields/*/field"
+          - "/actionInventory/actions/[]/execution/proposal/reviewContext/fields/*/input"
       - id: editor-reads-the-review-context
         outcome: refused
         send:
@@ -1446,9 +1872,69 @@ projects:
           - "/actionInventory/actions/[]/execution/proposal/permissions/[]/operations/[]: get-review-context"
           - "/actionInventory/actions/[]/execution/proposal/permissions/[]/party: absent"
           - "/actionInventory/actions/[]/execution/proposal/permissions/[]/reviewAuthority: absent"
-          - '/actionInventory/actions/[]/execution/proposal/permissions/[]/readableContextFields/[]: "contactId"'
-          - '/actionInventory/actions/[]/execution/proposal/permissions/[]/readableContextFields/[]: "currentName"'
-          - '/actionInventory/actions/[]/execution/proposal/permissions/[]/readableContextFields/[]: "proposedName"'
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/readableContextFields/[]"
+      - id: supervisor-reads-the-review-context
+        outcome: allowed
+        send:
+          profile: directory-supervisor
+          client: supervision-desk
+          claims: {jurisdiction: zone-a, sector: health}
+          purpose: directory-supervision
+          method: GET
+          path: /v1/proposals/{waiting-correction}/review-context
+        exercises:
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/requesterClients: several"
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/requiredPurposes: several"
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/requiredScopes: several"
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/targets/[]/rowBoundaries: several"
+      - id: supervisor-with-another-client-reads-the-review-context
+        outcome: refused
+        send:
+          profile: directory-supervisor
+          client: review-desk
+          claims: {jurisdiction: zone-a, sector: health}
+          method: GET
+          path: /v1/proposals/{waiting-correction}/review-context
+        exercises:
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/requesterClients: several"
+      - id: supervisor-with-another-purpose-reads-the-review-context
+        outcome: refused
+        send:
+          profile: directory-supervisor
+          claims: {jurisdiction: zone-a, sector: health}
+          purpose: statistics
+          method: GET
+          path: /v1/proposals/{waiting-correction}/review-context
+        exercises:
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/requiredPurposes: several"
+      - id: supervisor-with-only-the-second-scope-reads-the-review-context
+        outcome: refused
+        send:
+          profile: directory-supervisor
+          claims: {jurisdiction: zone-a, sector: health}
+          scopes: ["registry:directory:supervise"]
+          method: GET
+          path: /v1/proposals/{waiting-correction}/review-context
+        exercises:
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/requiredScopes: several"
+      - id: supervisor-of-another-sector-reads-the-review-context
+        outcome: refused
+        send:
+          profile: directory-supervisor
+          claims: {jurisdiction: zone-a, sector: education}
+          method: GET
+          path: /v1/proposals/{waiting-correction}/review-context
+        exercises:
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/targets/[]/rowBoundaries: several"
+      - id: supervisor-of-another-jurisdiction-reads-the-review-context
+        outcome: refused
+        send:
+          profile: directory-supervisor
+          claims: {jurisdiction: zone-b, sector: health}
+          method: GET
+          path: /v1/proposals/{waiting-correction}/review-context
+        exercises:
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/targets/[]/rowBoundaries: several"
       - id: reviewer-cancels-the-waiting-correction
         outcome: refused
         send:
@@ -1473,6 +1959,11 @@ projects:
           settled: {path: "/v1/proposals/{waiting-correction}", member: /state, equals: applied}
         exercises:
           - "/actionInventory/actions/[]/execution/proposal/systemApplyGrant/targets/[]/operation: patch"
+        withholds:
+          - missing: contactId
+            shownBy: reviewer-reads-the-review-context
+            entries:
+              - "/actionInventory/actions/[]/execution/proposal/permissions/[]/readableInputs/[]"
       - id: editor-reads-the-corrected-bo
         outcome: allowed
         send:
@@ -1505,10 +1996,11 @@ projects:
           keep: {correction-digest: /effectDigest}
         exercises:
           - "/actionInventory/actions/[]/execution/proposal/review/type: required"
-          - '/actionInventory/actions/[]/execution/proposal/review/authority: "directory-review"'
-          - '/actionInventory/actions/[]/execution/proposal/review/source: "release-rebuild"'
-          - '/actionInventory/actions/[]/execution/proposal/review/policy/id: "directory-name-review"'
-          - '/reviewAuthorities/[]/id: "directory-review"'
+          - "/actionInventory/actions/[]/execution/proposal/review/policy/digest: absent"
+          - "/actionInventory/actions/[]/execution/proposal/review/policy/version: absent"
+          - "/actionInventory/actions/[]/execution/proposal/review/authority"
+          - "/actionInventory/actions/[]/execution/proposal/review/source"
+          - "/actionInventory/actions/[]/execution/proposal/review/policy/id"
           - '/reviewAuthorities/[]/protocol: "id.registrystack.org/protocols/review/v1"'
       - id: editor-applies-the-correction-before-its-review
         outcome: refused
@@ -1522,10 +2014,11 @@ projects:
         exercises:
           - "/actionInventory/actions/[]/execution/proposal/systemApplyGrant/targets/[]/operation: patch"
           - "/actionInventory/actions/[]/execution/proposal/review/type: required"
-          - '/actionInventory/actions/[]/execution/proposal/review/authority: "directory-review"'
-          - '/actionInventory/actions/[]/execution/proposal/review/source: "release-rebuild"'
-          - '/actionInventory/actions/[]/execution/proposal/review/policy/id: "directory-name-review"'
-          - '/reviewAuthorities/[]/id: "directory-review"'
+          - "/actionInventory/actions/[]/execution/proposal/review/policy/digest: absent"
+          - "/actionInventory/actions/[]/execution/proposal/review/policy/version: absent"
+          - "/actionInventory/actions/[]/execution/proposal/review/authority"
+          - "/actionInventory/actions/[]/execution/proposal/review/source"
+          - "/actionInventory/actions/[]/execution/proposal/review/policy/id"
           - '/reviewAuthorities/[]/protocol: "id.registrystack.org/protocols/review/v1"'
       - id: editor-rebases-the-correction
         outcome: refused
@@ -1628,17 +2121,23 @@ projects:
           claims: {jurisdiction: zone-a}
           method: POST
           path: /v1/records/offices
-          body: {data: {name: South, status: closed, openedOn: "2021-06-01", desks: 4}}
+          body: {data: {name: South, status: closed, openedOn: "2021-06-01", desks: 4, closedAt: "2023-05-01T16:30:00Z"}}
           keep: {south: /data/recordId}
         exercises:
           - "/recordTypes/*/fields/*/fieldType/type: vocabulary-code"
           - "/recordTypes/*/fields/*/fieldType/values/[]"
-          - "/recordTypes/*/fields/*/fieldType/vocabulary"
           - "/recordTypes/*/storedFields/[]/fieldType/type: vocabulary-code"
           - "/recordTypes/*/storedFields/[]/fieldType/values/[]"
-          - "/recordTypes/*/storedFields/[]/fieldType/vocabulary"
           - "/recordTypes/*/fields/*/fieldType/type: date"
           - "/recordTypes/*/storedFields/[]/fieldType/type: date"
+          - "/recordTypes/*/fields/*/fieldType/type: int64"
+          - "/recordTypes/*/storedFields/[]/fieldType/type: int64"
+          - "/recordTypes/*/constraints/*/type: int-range"
+          - "/recordTypes/*/constraints/*/minimum: 1"
+          - "/recordTypes/*/constraints/*/field"
+          - "/recordTypes/*/constraints/*/maximum: 500"
+          - "/recordTypes/*/fields/*/fieldType/type: timestamp"
+          - "/recordTypes/*/storedFields/[]/fieldType/type: timestamp"
       - id: editor-creates-an-office-with-an-unknown-status
         outcome: refused
         send:
@@ -1650,10 +2149,8 @@ projects:
         exercises:
           - "/recordTypes/*/fields/*/fieldType/type: vocabulary-code"
           - "/recordTypes/*/fields/*/fieldType/values/[]"
-          - "/recordTypes/*/fields/*/fieldType/vocabulary"
           - "/recordTypes/*/storedFields/[]/fieldType/type: vocabulary-code"
           - "/recordTypes/*/storedFields/[]/fieldType/values/[]"
-          - "/recordTypes/*/storedFields/[]/fieldType/vocabulary"
       - id: editor-creates-an-office-with-a-date-that-does-not-exist
         outcome: refused
         send:
@@ -1665,6 +2162,51 @@ projects:
         exercises:
           - "/recordTypes/*/fields/*/fieldType/type: date"
           - "/recordTypes/*/storedFields/[]/fieldType/type: date"
+      - id: editor-creates-an-office-with-half-a-desk
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/records/offices
+          body: {data: {name: West, status: open, openedOn: "2021-06-01", desks: 4.5}}
+        exercises:
+          - "/recordTypes/*/fields/*/fieldType/type: int64"
+          - "/recordTypes/*/storedFields/[]/fieldType/type: int64"
+      - id: editor-creates-an-office-without-a-desk
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/records/offices
+          body: {data: {name: West, status: open, openedOn: "2021-06-01", desks: 0}}
+        exercises:
+          - "/recordTypes/*/constraints/*/type: int-range"
+          - "/recordTypes/*/constraints/*/minimum: 1"
+          - "/recordTypes/*/constraints/*/field"
+      - id: editor-creates-an-office-with-too-many-desks
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/records/offices
+          body: {data: {name: West, status: open, openedOn: "2021-06-01", desks: 501}}
+        exercises:
+          - "/recordTypes/*/constraints/*/type: int-range"
+          - "/recordTypes/*/constraints/*/maximum: 500"
+      - id: editor-creates-an-office-with-a-malformed-closing-time
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/records/offices
+          body: {data: {name: West, status: open, openedOn: "2021-06-01", desks: 4, closedAt: yesterday}}
+        exercises:
+          - "/recordTypes/*/fields/*/fieldType/type: timestamp"
+          - "/recordTypes/*/storedFields/[]/fieldType/type: timestamp"
       - id: editor-creates-a-contact-in-an-unknown-office
         outcome: refused
         send:
@@ -1706,6 +2248,8 @@ projects:
           - "/actionInventory/actions/[]/requires/[]/when/allOf/[]/lessThan: absent"
           - "/actionInventory/actions/[]/requires/[]/when/allOf/[]/output: absent"
           - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/type: int64"
+          - "/actionInventory/actions/[]/requires: one"
+          - "/actionInventory/actions/[]/requires/[]/when/allOf: several"
       - id: reader-closes-north
         outcome: refused
         send:
@@ -1716,6 +2260,26 @@ projects:
         exercises:
           - "/actionInventory/actions/[]/inputs/[]/classification: public"
           - "/actionInventory/actions/[]/permissions/[]/targets/[]/rowBoundaries: []"
+      - id: editor-closes-north-after-counting-half-a-desk
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/actions/close-office
+          body: {input: {office: "{north}", desks: 12.5, closedAt: "2024-05-01T16:30:00Z"}, preconditions: "{close-north}"}
+        exercises:
+          - "/actionInventory/actions/[]/inputs/[]/fieldType/type: int64"
+      - id: editor-closes-north-at-a-malformed-time
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/actions/close-office
+          body: {input: {office: "{north}", desks: 12, closedAt: yesterday}, preconditions: "{close-north}"}
+        exercises:
+          - "/actionInventory/actions/[]/inputs/[]/fieldType/type: timestamp"
       - id: editor-asks-for-the-conditions-to-reopen-the-open-north
         outcome: allowed
         send:
@@ -1759,14 +2323,14 @@ projects:
           - "/actionInventory/actions/[]/requires/[]/when/allOf/[]/equals: (text)"
           - "/actionInventory/actions/[]/effects/[]/mutations/[]/value/kind: literal"
           - "/actionInventory/actions/[]/effects/[]/mutations/[]/value/value: (text)"
-          - "/actionInventory/actions/[]/requires/[]/when/allOf/[]/atMost/**: unused"
-          - "/actionInventory/actions/[]/requires/[]/when/allOf/[]/equals: absent"
-          - "/timezone: (another zone)"
           - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/type: int64"
           - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/type: vocabulary-code"
-          - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/values/[]"
-          - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/vocabulary"
           - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/type: date"
+          - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/values/[]"
+          - "/actionInventory/actions/[]/requires: one"
+          - "/actionInventory/actions/[]/requires/[]/when/allOf: several"
+          - "/actionInventory/actions/[]/inputs/[]/fieldType/type: int64"
+          - "/actionInventory/actions/[]/inputs/[]/fieldType/type: timestamp"
       - id: editor-asks-for-the-conditions-to-close-the-closed-south
         outcome: allowed
         send:
@@ -1790,43 +2354,74 @@ projects:
           - "/actionInventory/actions/[]/effects/[]/mutations/[]/value/kind: literal"
           - "/actionInventory/actions/[]/effects/[]/mutations/[]/value/value: (text)"
           - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/type: vocabulary-code"
-          - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/values/[]"
-          - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/vocabulary"
-      # The guard compares with today in the time zone of the project. The date
-      # stands so far ahead that every hour of every day gives this answer.
-      - id: editor-creates-an-office-of-the-far-future
+      # The guard compares with today in the time zone of the project. The rehearsal
+      # fills in {today} and {tomorrow} of that zone.
+      - id: editor-creates-an-office-that-opens-today
         outcome: allowed
         send:
           profile: directory-editor
           claims: {jurisdiction: zone-a}
           method: POST
           path: /v1/records/offices
-          body: {data: {name: East, status: open, openedOn: "2999-01-01", desks: 3}}
-          keep: {future-office: /data/recordId}
+          body: {data: {name: Of today, status: open, openedOn: "{today}", desks: 3}}
+          keep: {office-of-today: /data/recordId}
         exercises: []
-      - id: editor-asks-for-the-conditions-to-close-the-office-of-the-far-future
+      - id: editor-asks-for-the-conditions-to-close-the-office-of-today
         outcome: allowed
         send:
           profile: directory-editor
           claims: {jurisdiction: zone-a}
           method: POST
           path: /v1/actions/close-office/target-conditions
-          body: {input: {office: "{future-office}"}}
-          keep: {close-future-office: /preconditions}
+          body: {input: {office: "{office-of-today}"}}
+          keep: {close-office-of-today: /preconditions}
         exercises: []
-      - id: editor-closes-the-office-of-the-far-future
+      - id: editor-closes-the-office-that-opened-today
+        outcome: allowed
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/actions/close-office
+          body: {input: {office: "{office-of-today}", desks: 3, closedAt: "2024-05-01T16:30:00Z"}, preconditions: "{close-office-of-today}"}
+        exercises:
+          - "/actionInventory/actions/[]/requires/[]/when/allOf/[]/atMost/**: unused"
+          - "/actionInventory/actions/[]/requires/[]/when/allOf/[]/equals: absent"
+          - "/timezone: (another zone)"
+      - id: editor-creates-an-office-that-opens-tomorrow
+        outcome: allowed
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/records/offices
+          body: {data: {name: Of tomorrow, status: open, openedOn: "{tomorrow}", desks: 3}}
+          keep: {office-of-tomorrow: /data/recordId}
+        exercises: []
+      - id: editor-asks-for-the-conditions-to-close-the-office-of-tomorrow
+        outcome: allowed
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/actions/close-office/target-conditions
+          body: {input: {office: "{office-of-tomorrow}"}}
+          keep: {close-office-of-tomorrow: /preconditions}
+        exercises: []
+      - id: editor-closes-the-office-that-opens-tomorrow
         outcome: refused
         send:
           profile: directory-editor
           claims: {jurisdiction: zone-a}
           method: POST
           path: /v1/actions/close-office
-          body: {input: {office: "{future-office}", desks: 3, closedAt: "2024-05-01T16:30:00Z"}, preconditions: "{close-future-office}"}
+          body: {input: {office: "{office-of-tomorrow}", desks: 3, closedAt: "2024-05-01T16:30:00Z"}, preconditions: "{close-office-of-tomorrow}"}
         exercises:
           - "/actionInventory/actions/[]/requires/[]/when/allOf/[]/atMost/**: unused"
           - "/actionInventory/actions/[]/requires/[]/when/allOf/[]/equals: absent"
           - "/timezone: (another zone)"
           - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/type: date"
+
       - id: editor-reads-the-closed-north
         outcome: allowed
         send:
@@ -1880,7 +2475,7 @@ projects:
           method: GET
           path: /v1/records/applications/{ada}
         exercises:
-          - "/recordTypes/*/accessProfiles/*/requiredScopes/[]"
+          - "/recordTypes/*/accessProfiles/*/requiredScopes: one"
           - "/recordTypes/*/accessProfiles/*/operations/[]: get"
           - "/recordTypes/*/accessProfiles/*/requiredPurposes: []"
           - "/recordTypes/*/accessProfiles/*/taskGrant: absent"
@@ -1896,10 +2491,11 @@ projects:
           - "/recordTypes/*/accessProfiles/*/membershipBoundaries: absent"
           - "/recordTypes/*/membershipBoundaries: absent"
           - "/recordTypes/*/accessProfiles/*/requiredFilters: absent"
-          - "/recordTypes/*/accessProfiles/*/requesterClients/[]"
+          - "/recordTypes/*/accessProfiles/*/requesterClients: one"
           - "/recordTypes/*/accessProfiles/*/actorKind: service"
           - "/recordTypes/*/accessProfiles/*/actingFor: absent"
           - '/recordTypes/*/accessProfiles/*/principalClaim: "sub"'
+          - "/recordTypes/*/canonicalId/fieldType/type: uuid"
       - id: intake-without-the-scope-reads-ada
         outcome: refused
         send:
@@ -1908,7 +2504,7 @@ projects:
           method: GET
           path: /v1/records/applications/{ada}
         exercises:
-          - "/recordTypes/*/accessProfiles/*/requiredScopes/[]"
+          - "/recordTypes/*/accessProfiles/*/requiredScopes: one"
           - "/recordTypes/*/accessProfiles/*/operations/[]: get"
           - "/recordTypes/*/accessProfiles/*/requiredPurposes: []"
           - "/recordTypes/*/accessProfiles/*/taskGrant: absent"
@@ -1932,7 +2528,7 @@ projects:
           method: GET
           path: /v1/records/applications/{ada}
         exercises:
-          - "/recordTypes/*/accessProfiles/*/requesterClients/[]"
+          - "/recordTypes/*/accessProfiles/*/requesterClients: one"
       - id: intake-with-another-kind-reads-ada
         outcome: refused
         send:
@@ -1982,6 +2578,11 @@ projects:
           path: /v1/records/applications/{ada}
         exercises:
           - "/recordTypes/*/accessProfiles/*/actorKind: human"
+        withholds:
+          - missing: email
+            shownBy: intake-reads-ada
+            entries:
+              - "/recordTypes/*/accessProfiles/*/readableFields/[]"
       - id: reviewer-without-the-scope-reads-ada
         outcome: refused
         send:
@@ -2016,6 +2617,14 @@ projects:
           path: /v1/records/applications/{ada}
         exercises:
           - '/recordTypes/*/accessProfiles/*/principalClaim: "sub"'
+      - id: intake-reads-an-application-with-a-malformed-id
+        outcome: refused
+        send:
+          profile: intake
+          method: GET
+          path: /v1/records/applications/ada
+        exercises:
+          - "/recordTypes/*/canonicalId/fieldType/type: uuid"
       - id: workflow-selects-the-email-of-ada
         outcome: allowed
         send:
@@ -2024,7 +2633,6 @@ projects:
           path: /v1/records/applications/{ada}
           query: {$select: email}
         exercises:
-          - "/recordTypes/*/accessProfiles/*/readableFields/[]"
           - "/recordTypes/*/classification: internal"
           - "/recordTypes/*/canonicalId/classification: internal"
           - "/recordTypes/*/fields/*/classification: internal"
@@ -2041,7 +2649,6 @@ projects:
           path: /v1/records/applications/{ada}
           query: {$select: email}
         exercises:
-          - "/recordTypes/*/accessProfiles/*/readableFields/[]"
           - "/recordTypes/*/classification: internal"
           - "/recordTypes/*/canonicalId/classification: internal"
           - "/recordTypes/*/fields/*/classification: internal"
@@ -2076,7 +2683,6 @@ projects:
         exercises:
           - "/metadataInventory/recordTypes/[]/entries/[]/operation: create"
           - "/metadataInventory/recordTypes/[]/entries/[]/operation: get"
-          - "/metadataInventory/recordTypes/[]/entries/[]/readableFields/[]"
       - id: intake-without-the-scope-reads-the-schema-of-applications
         outcome: refused
         send:
@@ -2087,7 +2693,6 @@ projects:
         exercises:
           - "/metadataInventory/recordTypes/[]/entries/[]/operation: create"
           - "/metadataInventory/recordTypes/[]/entries/[]/operation: get"
-          - "/metadataInventory/recordTypes/[]/entries/[]/readableFields/[]"
           - "/metadataInventory/recordTypes/[]/entries/[]/**: unused"
           - "/datasets/[]/**: unused"
           - "/display/**: unused"
@@ -2115,6 +2720,14 @@ projects:
           - "/recordTypes/*/changeControl: absent"
           - "/recordTypes/*/fields/*/fieldType/type: int64"
           - "/recordTypes/*/storedFields/[]/fieldType/type: int64"
+          - "/recordTypes/*/fields/*/fieldType/type: boolean"
+          - "/recordTypes/*/storedFields/[]/fieldType/type: boolean"
+          - "/recordTypes/*/fields/*/fieldType/type: string"
+          - "/recordTypes/*/storedFields/[]/fieldType/type: string"
+          - "/recordTypes/*/fields/*/fieldType/minimumLength"
+          - "/recordTypes/*/storedFields/[]/fieldType/minimumLength"
+          - "/recordTypes/*/fields/*/fieldType/maximumLength"
+          - "/recordTypes/*/storedFields/[]/fieldType/maximumLength"
       - id: intake-reads-bo
         outcome: allowed
         send:
@@ -2155,6 +2768,46 @@ projects:
           body: {data: {applicantName: Cy, benefitProgram: housing-support, requestedAmount: 900, email: cy@example.test, noticeAllowed: true, reviewer: dee}}
         exercises:
           - "/recordTypes/*/fields/*/generate: absent"
+      - id: intake-files-a-name-as-a-number
+        outcome: refused
+        send:
+          profile: intake
+          method: POST
+          path: /v1/records/applications
+          body: {data: {applicantName: 7, benefitProgram: housing-support, requestedAmount: 900, email: cy@example.test, noticeAllowed: true}}
+        exercises:
+          - "/recordTypes/*/fields/*/fieldType/type: string"
+          - "/recordTypes/*/storedFields/[]/fieldType/type: string"
+      - id: intake-files-an-empty-name
+        outcome: refused
+        send:
+          profile: intake
+          method: POST
+          path: /v1/records/applications
+          body: {data: {applicantName: "", benefitProgram: housing-support, requestedAmount: 900, email: cy@example.test, noticeAllowed: true}}
+        exercises:
+          - "/recordTypes/*/fields/*/fieldType/minimumLength"
+          - "/recordTypes/*/storedFields/[]/fieldType/minimumLength"
+      - id: intake-files-a-name-that-is-too-long
+        outcome: refused
+        send:
+          profile: intake
+          method: POST
+          path: /v1/records/applications
+          body: {data: {applicantName: CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC, benefitProgram: housing-support, requestedAmount: 900, email: cy@example.test, noticeAllowed: true}}
+        exercises:
+          - "/recordTypes/*/fields/*/fieldType/maximumLength"
+          - "/recordTypes/*/storedFields/[]/fieldType/maximumLength"
+      - id: intake-files-a-permission-as-text
+        outcome: refused
+        send:
+          profile: intake
+          method: POST
+          path: /v1/records/applications
+          body: {data: {applicantName: Cy, benefitProgram: housing-support, requestedAmount: 900, email: cy@example.test, noticeAllowed: "true"}}
+        exercises:
+          - "/recordTypes/*/fields/*/fieldType/type: boolean"
+          - "/recordTypes/*/storedFields/[]/fieldType/type: boolean"
       - id: intake-changes-ada
         outcome: refused
         send:
@@ -2282,9 +2935,10 @@ projects:
           - '/recordTypes/*/canonicalId/apiName: "id"'
           - '/recordTypes/*/canonicalId/id: "id"'
           - '/recordTypes/*/canonicalId/sqlName: "id"'
+          - "/recordTypes/*/accessProfiles/*/rowBoundaries: one"
           - "/recordTypes/*/accessProfiles/*/rowBoundaries/[]/claim"
           - "/recordTypes/*/accessProfiles/*/rowBoundaries/[]/operator: equals"
-          - "/recordTypes/*/accessProfiles/*/requiredScopes/[]"
+          - "/recordTypes/*/accessProfiles/*/requiredScopes: one"
           - "/recordTypes/*/accessProfiles/*/operations/[]: get"
           - "/recordTypes/*/accessProfiles/*/requiredPurposes: []"
           - "/recordTypes/*/accessProfiles/*/taskGrant: absent"
@@ -2293,11 +2947,10 @@ projects:
           - "/recordTypes/*/accessLog: absent"
           - "/recordTypes/*/accessRequirements: absent"
           - "/recordTypes/*/consentRequirements: absent"
-          - "/recordTypes/*/accessProfiles/*/requesterClients/[]"
+          - "/recordTypes/*/accessProfiles/*/requesterClients: one"
           - '/recordTypes/*/accessProfiles/*/principalClaim: "sub"'
           - "/recordTypes/*/accessProfiles/*/actorKind: human"
           - "/recordTypes/*/accessProfiles/*/actingFor: absent"
-          - "/recordTypes/*/accessProfiles/*/readableFields/[]"
           - "/recordTypes/*/classification: internal"
           - "/recordTypes/*/canonicalId/classification: internal"
           - "/recordTypes/*/fields/*/classification: internal"
@@ -2317,6 +2970,7 @@ projects:
           - '/recordTypes/*/canonicalId/apiName: "id"'
           - '/recordTypes/*/canonicalId/id: "id"'
           - '/recordTypes/*/canonicalId/sqlName: "id"'
+          - "/recordTypes/*/accessProfiles/*/rowBoundaries: one"
           - "/recordTypes/*/accessProfiles/*/rowBoundaries/[]/claim"
           - "/recordTypes/*/accessProfiles/*/rowBoundaries/[]/operator: equals"
       - id: registrar-without-the-scope-reads-the-mill
@@ -2328,7 +2982,7 @@ projects:
           method: GET
           path: /v1/records/businesses/{mill}
         exercises:
-          - "/recordTypes/*/accessProfiles/*/requiredScopes/[]"
+          - "/recordTypes/*/accessProfiles/*/requiredScopes: one"
           - "/recordTypes/*/accessProfiles/*/operations/[]: get"
           - "/recordTypes/*/accessProfiles/*/requiredPurposes: []"
           - "/recordTypes/*/accessProfiles/*/taskGrant: absent"
@@ -2346,7 +3000,7 @@ projects:
           method: GET
           path: /v1/records/businesses/{mill}
         exercises:
-          - "/recordTypes/*/accessProfiles/*/requesterClients/[]"
+          - "/recordTypes/*/accessProfiles/*/requesterClients: one"
       - id: registrar-without-a-principal-reads-the-mill
         outcome: refused
         send:
@@ -2378,7 +3032,6 @@ projects:
         exercises:
           - "/recordTypes/*/accessProfiles/*/operations/[]: list"
           - "/queryInventory/operations/[]/kind: list"
-          - "/queryInventory/operations/[]/projectionFields/[]"
           - "/queryInventory/operations/[]/requiredFilters: absent"
           - "/recordTypes/*/accessProfiles/*/requiredFilters: absent"
       - id: registrar-reads-two-businesses-at-once
@@ -2408,7 +3061,6 @@ projects:
         exercises:
           - "/recordTypes/*/accessProfiles/*/operations/[]: list"
           - "/queryInventory/operations/[]/kind: list"
-          - "/queryInventory/operations/[]/projectionFields/[]"
           - "/queryInventory/operations/[]/requiredFilters: absent"
           - "/recordTypes/*/accessProfiles/*/requiredFilters: absent"
       - id: alice-reads-the-mill
@@ -2419,6 +3071,8 @@ projects:
           method: GET
           path: /v1/records/businesses/{mill}
         exercises:
+          - "/recordTypes/*/accessProfiles/*/membershipBoundaries: one"
+          - "/recordTypes/*/membershipBoundaries/*: one"
           - '/recordTypes/*/accessProfiles/*/membershipBoundaries/[]/field: "id"'
           - '/recordTypes/*/membershipBoundaries/*/[]/field: "id"'
           - "/recordTypes/*/accessProfiles/*/requiredScopes: []"
@@ -2440,6 +3094,8 @@ projects:
           method: GET
           path: /v1/records/businesses/{mill}
         exercises:
+          - "/recordTypes/*/accessProfiles/*/membershipBoundaries: one"
+          - "/recordTypes/*/membershipBoundaries/*: one"
           - '/recordTypes/*/accessProfiles/*/membershipBoundaries/[]/field: "id"'
           - '/recordTypes/*/membershipBoundaries/*/[]/field: "id"'
           - "/recordTypes/*/accessProfiles/*/requiredScopes: []"
@@ -2486,7 +3142,6 @@ projects:
           method: GET
           path: /v1/records/businesses/{mill}
         exercises:
-          - "/recordTypes/*/accessProfiles/*/readableFields/[]"
           - "/recordTypes/*/classification: internal"
           - "/recordTypes/*/canonicalId/classification: internal"
           - "/recordTypes/*/fields/*/classification: internal"
@@ -2632,7 +3287,6 @@ projects:
         exercises:
           - "/metadataInventory/recordTypes/[]/entries/[]/operation: get"
           - "/metadataInventory/recordTypes/[]/entries/[]/operation: list"
-          - "/metadataInventory/recordTypes/[]/entries/[]/readableFields/[]"
       - id: registrar-reads-the-schema-of-the-links
         outcome: refused
         send:
@@ -2643,7 +3297,6 @@ projects:
         exercises:
           - "/metadataInventory/recordTypes/[]/entries/[]/operation: get"
           - "/metadataInventory/recordTypes/[]/entries/[]/operation: list"
-          - "/metadataInventory/recordTypes/[]/entries/[]/readableFields/[]"
           - "/metadataInventory/recordTypes/[]/entries/[]/**: unused"
           - "/datasets/[]/**: unused"
           - "/display/**: unused"
@@ -2747,6 +3400,7 @@ projects:
           - "/recordTypes/*/constraints/*/type: unique"
           - "/recordTypes/*/constraints/*/activeOnly: absent"
           - "/recordTypes/*/constraints/*/when: absent"
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/rowBoundaries: one"
           - "/actionInventory/actions/[]/permissions/[]/targets/[]/rowBoundaries/[]/claim"
           - "/actionInventory/actions/[]/permissions/[]/targets/[]/rowBoundaries/[]/operator: equals"
           - "/actionInventory/actions/[]/permissions/[]/targets/[]/operation: create"
@@ -2755,21 +3409,23 @@ projects:
           - "/actionInventory/actions/[]/targetUses/[]/source/kind: effect"
           - "/actionInventory/access/[]/operation: invoke"
           - "/actionInventory/actions/[]/permissions/[]/operations/[]: invoke"
-          - "/actionInventory/actions/[]/permissions/[]/results/[]"
           - "/actionInventory/routes/[]/kind: invoke"
           - "/actionInventory/routes/[]/method: POST"
           - "/actionInventory/routes/[]/operation: invoke"
           - "/actionInventory/actions/[]/execution/mode: immediate"
           - "/actionInventory/actions/[]/handler/writes/[]/operation: create"
-          - "/actionInventory/actions/[]/permissions/[]/requiredScopes/[]"
+          - "/actionInventory/actions/[]/permissions/[]/requiredScopes: one"
           - "/actionInventory/actions/[]/permissions/[]/requiredPurposes: []"
           - "/actionInventory/actions/[]/permissions/[]/taskGrant: absent"
           - "/actionInventory/actions/[]/permissions/[]/requireAccessReason: absent"
           - '/actionInventory/actions/[]/permissions/[]/principalClaim: "sub"'
-          - "/actionInventory/actions/[]/permissions/[]/requesterClients/[]"
+          - "/actionInventory/actions/[]/permissions/[]/requesterClients: one"
           - "/actionInventory/actions/[]/permissions/[]/actorKind: human"
           - "/actionInventory/actions/[]/permissions/[]/actingFor: absent"
           - "/actionInventory/actions/[]/handler/limits/**"
+          - "/actionInventory/actions/[]/inputs/[]/fieldType/type: string"
+          - "/actionInventory/actions/[]/inputs/[]/fieldType/minimumLength"
+          - "/actionInventory/actions/[]/inputs/[]/fieldType/maximumLength"
       - id: registrar-reads-the-smithy
         outcome: allowed
         send:
@@ -2801,6 +3457,36 @@ projects:
           body: {input: {legalName: Forge Cooperative, registrationNumber: " "}}
         exercises:
           - "/actionInventory/actions/[]/handler/refusals/*"
+      - id: registrar-registers-a-name-as-a-number
+        outcome: refused
+        send:
+          profile: business-registrar
+          claims: {registry_office: central}
+          method: POST
+          path: /v1/actions/register-business
+          body: {input: {legalName: 7, registrationNumber: BR-0004}}
+        exercises:
+          - "/actionInventory/actions/[]/inputs/[]/fieldType/type: string"
+      - id: registrar-registers-an-empty-name
+        outcome: refused
+        send:
+          profile: business-registrar
+          claims: {registry_office: central}
+          method: POST
+          path: /v1/actions/register-business
+          body: {input: {legalName: "", registrationNumber: BR-0004}}
+        exercises:
+          - "/actionInventory/actions/[]/inputs/[]/fieldType/minimumLength"
+      - id: registrar-registers-a-name-that-is-too-long
+        outcome: refused
+        send:
+          profile: business-registrar
+          claims: {registry_office: central}
+          method: POST
+          path: /v1/actions/register-business
+          body: {input: {legalName: FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF, registrationNumber: BR-0004}}
+        exercises:
+          - "/actionInventory/actions/[]/inputs/[]/fieldType/maximumLength"
       - id: registrar-registers-a-number-twice
         outcome: refused
         send:
@@ -2822,6 +3508,7 @@ projects:
           path: /v1/actions/register-business
           body: {input: {legalName: Forge Cooperative, registrationNumber: BR-0004}}
         exercises:
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/rowBoundaries: one"
           - "/actionInventory/actions/[]/permissions/[]/targets/[]/rowBoundaries/[]/claim"
           - "/actionInventory/actions/[]/permissions/[]/targets/[]/rowBoundaries/[]/operator: equals"
           - "/actionInventory/actions/[]/permissions/[]/targets/[]/operation: create"
@@ -2838,7 +3525,7 @@ projects:
           path: /v1/actions/register-business
           body: {input: {legalName: Forge Cooperative, registrationNumber: BR-0004}}
         exercises:
-          - "/actionInventory/actions/[]/permissions/[]/requiredScopes/[]"
+          - "/actionInventory/actions/[]/permissions/[]/requiredScopes: one"
           - "/actionInventory/actions/[]/permissions/[]/requiredPurposes: []"
           - "/actionInventory/actions/[]/permissions/[]/taskGrant: absent"
           - "/actionInventory/actions/[]/permissions/[]/requireAccessReason: absent"
@@ -2863,7 +3550,7 @@ projects:
           path: /v1/actions/register-business
           body: {input: {legalName: Forge Cooperative, registrationNumber: BR-0004}}
         exercises:
-          - "/actionInventory/actions/[]/permissions/[]/requesterClients/[]"
+          - "/actionInventory/actions/[]/permissions/[]/requesterClients: one"
       - id: service-registers-a-business-as-registrar
         outcome: refused
         send:
@@ -2910,7 +3597,6 @@ projects:
         exercises:
           - "/actionInventory/access/[]/operation: invoke"
           - "/actionInventory/actions/[]/permissions/[]/operations/[]: invoke"
-          - "/actionInventory/actions/[]/permissions/[]/results/[]"
           - "/actionInventory/routes/[]/kind: invoke"
           - "/actionInventory/routes/[]/method: POST"
           - "/actionInventory/routes/[]/operation: invoke"
@@ -2955,6 +3641,7 @@ projects:
           - "/actionInventory/routes/[]/kind: target-conditions"
           - "/actionInventory/actions/[]/targetUses/[]/conditionRequired: true"
           - "/actionInventory/actions/[]/targetUses/[]/fields/[]"
+          - "/actionInventory/actions/[]/inputs/[]/classification: restricted"
       - id: steward-issues-a-proof-for-the-smithy
         outcome: allowed
         send:
@@ -2968,7 +3655,6 @@ projects:
           - "/actionInventory/actions/[]/requires/[]/when/in: absent"
           - "/actionInventory/actions/[]/inputs/[]/pattern"
           - "/actionInventory/actions/[]/inputs/[]/classification: restricted"
-          - "/recordTypes/*/fields/*/pattern"
           - "/recordTypes/*/mutationMode: mutable"
           - "/recordTypes/*/changeControl: absent"
       - id: steward-asks-for-the-conditions-of-the-claimed-mill
@@ -2991,6 +3677,16 @@ projects:
           - "/actionInventory/actions/[]/requires/[]/when/isNull: true"
           - "/actionInventory/actions/[]/requires/[]/revisionUnchanged: false"
           - "/actionInventory/actions/[]/requires/[]/when/in: absent"
+      - id: service-claims-a-business-with-a-malformed-id
+        outcome: refused
+        send:
+          profile: business-claim-service
+          method: POST
+          path: /v1/actions/claim-business
+          body: {input: {businessId: smithy, proof: BBBBBBBBBB, principal: bob}}
+        exercises:
+          - "/actionInventory/actions/[]/inputs/[]/fieldType/type: reference"
+          - "/actionInventory/actions/[]/inputs/[]/fieldType/onDelete: restrict"
       - id: service-claims-the-smithy-with-another-proof
         outcome: refused
         send:
@@ -2999,6 +3695,7 @@ projects:
           path: /v1/actions/claim-business
           body: {input: {businessId: "{smithy}", proof: CCCCCCCCCC, principal: bob}}
         exercises:
+          - "/actionInventory/actions/[]/requires: several"
           - "/actionInventory/actions/[]/requires/[]/when/equals/input"
           - "/actionInventory/actions/[]/requires/[]/when/isNull: absent"
           - "/actionInventory/actions/[]/evidence: absent"
@@ -3014,8 +3711,6 @@ projects:
           - "/actionInventory/actions/[]/effects/[]/mutations/[]/value/value: (boolean)"
           - "/actionInventory/actions/[]/effects/[]/mutations/[]/value/value: (null)"
           - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/type: string"
-          - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/minimumLength"
-          - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/maximumLength"
       - id: steward-claims-the-smithy
         outcome: refused
         send:
@@ -3049,6 +3744,9 @@ projects:
           path: /v1/actions/claim-business
           body: {input: {businessId: "{smithy}", proof: BBBBBBBBBB, principal: bob}}
         exercises:
+          - "/actionInventory/actions/[]/inputs/[]/fieldType/type: reference"
+          - "/actionInventory/actions/[]/inputs/[]/fieldType/onDelete: restrict"
+          - "/actionInventory/actions/[]/requires: several"
           - "/actionInventory/actions/[]/requires/[]/when/equals/input"
           - "/actionInventory/actions/[]/requires/[]/when/isNull: absent"
           - "/actionInventory/actions/[]/evidence: absent"
@@ -3106,11 +3804,9 @@ projects:
           profile: business-claim-steward
           method: POST
           path: /v1/actions/issue-business-claim-proof
-          body: {input: {businessId: "{smithy}", proof: short}, preconditions: "{smithy-conditions}"}
+          body: {input: {businessId: "{smithy}", proof: aaaaaaaaaa}, preconditions: "{smithy-conditions}"}
         exercises:
           - "/actionInventory/actions/[]/inputs/[]/pattern"
-          - "/actionInventory/actions/[]/inputs/[]/classification: restricted"
-          - "/recordTypes/*/fields/*/pattern"
       - id: service-asks-whether-it-can-claim-the-bakery
         outcome: allowed
         send:
