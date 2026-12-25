@@ -130,8 +130,10 @@ test('maxSkewSeconds replaces the default window', () => {
     () => verifyHookDelivery(fresh(-60, { maxSkewSeconds: 10 })),
     assertRefusal('stale-delivery'),
   );
+  // The timestamp drops the fraction of the second, so a delivery signed now can
+  // already be a full second old. One second ahead stays inside the smallest window.
   for (const edge of [1, 3600]) {
-    assert.equal(verifyHookDelivery(fresh(0, { maxSkewSeconds: edge })).id, id);
+    assert.equal(verifyHookDelivery(fresh(1, { maxSkewSeconds: edge })).id, id);
   }
 });
 
