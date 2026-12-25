@@ -145,28 +145,41 @@ pub(super) fn append_openapi(
     }
 }
 
-pub(super) fn metadata(
+/// The Actions the caller may start or invoke, each with the earlier register
+/// revisions the selected profile may continue a prepared call from. The error
+/// says that those revisions could not be read: without them a caller would
+/// hold a call that may go on.
+pub(super) async fn metadata(
     service: &HttpService,
     claims: &VerifiedRequestClaims,
     options: &QueryOptions,
-) -> Vec<Value> {
-    discover_actions(service, claims, options, valid_action_grant)
+) -> Result<Vec<Value>, crate::postgres::RegistryTransactionError> {
+    let surfaces = discover_actions(service, claims, options, valid_action_grant)
         .into_iter()
         .filter(|surface| surface.route.kind == ActionRouteKind::Invoke)
+        .collect::<Vec<_>>();
+    let Some(mutations) = service.mutations.as_ref().filter(|_| !surfaces.is_empty()) else {
+        return Ok(Vec::new());
+    };
+    let continuations = mutations.action_continuations().await?;
+    Ok(surfaces
+        .into_iter()
         .map(|surface| {
-            let mut entry = crate::artifacts::public_action_metadata_entry(
-                surface.action,
-                Some(surface.context.selected_profile()),
-            );
+            let profile = surface.context.selected_profile();
+            let mut entry =
+                crate::artifacts::public_action_metadata_entry(surface.action, Some(profile));
             if let Some(object) = entry.as_object_mut() {
                 object.insert(
                     "accessProfiles".to_owned(),
                     json!(surface.admitted_profiles),
                 );
+                if let Some(earlier) = continuations.of(&surface.action.id, profile) {
+                    object.insert("continuesFrom".to_owned(), json!(earlier));
+                }
             }
             entry
         })
-        .collect()
+        .collect())
 }
 
 /// The Proposal Actions that perform `operation` on this Record type and that

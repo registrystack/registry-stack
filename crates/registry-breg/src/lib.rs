@@ -16,6 +16,8 @@ pub use subject_access_log::{
 };
 
 #[cfg(feature = "runtime")]
+pub(crate) mod action_continuation;
+#[cfg(feature = "runtime")]
 pub mod action_evidence;
 #[cfg(feature = "runtime")]
 pub mod action_evidence_client;
@@ -187,6 +189,9 @@ pub mod runtime_config;
 #[cfg(feature = "schema")]
 pub mod schema;
 pub(crate) mod sealed_predicates;
+#[cfg(all(test, feature = "runtime", feature = "tooling"))]
+#[path = "../tests/support/sealed_release.rs"]
+mod sealed_release;
 #[cfg(feature = "runtime")]
 pub mod startup;
 pub(crate) mod statistical_artifacts;
@@ -207,12 +212,10 @@ pub mod tooling;
 pub mod unattended;
 pub mod unique_set;
 #[cfg(feature = "runtime")]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the activation checks that ask it are not built")
-)]
 pub(crate) mod unread_field;
 
+#[cfg(feature = "runtime")]
+pub use action_continuation::ACTION_CONTINUATIONS_TABLE;
 pub use artifacts::{GeneratedArtifact, GeneratedArtifacts};
 #[cfg(feature = "runtime")]
 pub use cli::command;

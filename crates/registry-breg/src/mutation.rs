@@ -77,7 +77,7 @@ use crate::history_commit::{
 use crate::history_context::{ChangeContext, CommitOrigin};
 use crate::history_schema::MAX_HISTORY_SNAPSHOT_BYTES;
 use crate::idempotency::{
-    insert_result, lock_and_load, resolve_action_binding, resolve_binding,
+    insert_result, lock_and_load, lock_and_load_continued, resolve_action_binding, resolve_binding,
     resolve_hook_action_binding, resolve_hook_key_reference, ActionIdempotencyBinding,
     HeldResponse, IdempotencyBinding, IdempotencyError, IdempotencyKeyDomain, IdempotencyPolicy,
     PermittedResponseHeader, StoredResultMetadata, MAX_HELD_BODY_BYTES, MAX_IDEMPOTENCY_KEY_BYTES,
@@ -373,6 +373,9 @@ pub async fn install_mutation_schema(
     crate::subject_access_log::install(migration, runtime_role)
         .await
         .map_err(|_| MutationError::Unavailable)?;
+    crate::action_continuation::install(migration, runtime_role)
+        .await
+        .map_err(|_| MutationError::Unavailable)?;
     // The run table references the authority table, so authorities install first.
     crate::import_authority::install(migration, runtime_role)
         .await
@@ -520,7 +523,10 @@ impl MutationPlan {
             route: route.clone(),
             entity: entity.clone(),
             event_deliveries,
-            contract_deliveries: crate::record_contract::contract_deliveries(registry, entity),
+            contract_deliveries: crate::record_contract::contract_deliveries(
+                registry.event_deliveries(),
+                entity,
+            ),
             constraint_names: inventory.constraints.clone(),
             temporal_exclusion_constraints,
             imported_item: false,

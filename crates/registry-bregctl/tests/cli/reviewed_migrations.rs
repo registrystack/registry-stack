@@ -301,7 +301,7 @@ fn release_only_successor_can_reach_database_checks() {
         } else {
             format!("{major}.{minor}.{}", patch - 1)
         };
-        manifest["compiler"]["release"] = json!(predecessor_release);
+        crate::sealed_release::record_release(&archived, manifest, &predecessor_release);
     });
     let config = active.variant(
         "historical-compiler",

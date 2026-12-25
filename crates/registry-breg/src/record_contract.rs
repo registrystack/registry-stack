@@ -20,8 +20,8 @@ use registry_platform_canonical_json::canonicalize_json;
 use serde_json::json;
 
 use crate::model::{
-    CompiledAction, CompiledEntity, CompiledEventDelivery, CompiledEventOwner,
-    CompiledHookRetryProfile, CompiledRegistry, CompiledStatisticalDataset,
+    CompiledAction, CompiledEntity, CompiledEventDelivery, CompiledEventDeliveryInventory,
+    CompiledEventOwner, CompiledHookRetryProfile, CompiledRegistry, CompiledStatisticalDataset,
 };
 
 const RECORD_CONTRACT_DOMAIN: &str = "breg-record-contract-v1";
@@ -37,17 +37,17 @@ pub(crate) fn registry_record_contract(
     profile_id: &str,
 ) -> Option<String> {
     let entity = registry.entities().get(entity_id)?;
-    entity
-        .access_profiles
-        .contains_key(profile_id)
-        .then(|| record_contract(entity, &contract_deliveries(registry, entity), profile_id))
+    entity.access_profiles.contains_key(profile_id).then(|| {
+        let deliveries = contract_deliveries(registry.event_deliveries(), entity);
+        record_contract(entity, &deliveries, profile_id)
+    })
 }
 
 /// The compiled hook deliveries the contract of `entity` covers: those of the
 /// Record type itself, and those the Actions of its timers may capture on
 /// other Record types.
 pub(crate) fn contract_deliveries(
-    registry: &CompiledRegistry,
+    inventory: &CompiledEventDeliveryInventory,
     entity: &CompiledEntity,
 ) -> Vec<CompiledEventDelivery> {
     let timed = entity
@@ -55,8 +55,7 @@ pub(crate) fn contract_deliveries(
         .values()
         .flat_map(|timer| &timer.event_deliveries)
         .collect::<BTreeSet<_>>();
-    registry
-        .event_deliveries()
+    inventory
         .deliveries
         .iter()
         .filter(|delivery| {
@@ -134,6 +133,17 @@ pub(crate) fn action_contract(
     action: &CompiledAction,
     profile_id: &str,
 ) -> String {
+    action_contract_at(registry, action, &action.definition_revision, profile_id)
+}
+
+/// The contract reference `action` had under the revision `action_revision` it
+/// continues from. The permission and the hook deliveries are those of today.
+pub(crate) fn action_contract_at(
+    registry: &CompiledRegistry,
+    action: &CompiledAction,
+    action_revision: &str,
+    profile_id: &str,
+) -> String {
     let written = action
         .target_uses
         .iter()
@@ -151,7 +161,7 @@ pub(crate) fn action_contract(
     reference(
         ACTION_CONTRACT_DOMAIN,
         &json!({
-            "actionRevision": action.definition_revision,
+            "actionRevision": action_revision,
             "permission": action
                 .permissions
                 .iter()

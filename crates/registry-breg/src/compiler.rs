@@ -678,14 +678,9 @@ fn compile_with_source_rules(
         let error = authority_error_at_source_position(error, project);
         CompileFailure::from_one(error).with_findings(&findings)
     })?;
-    let artifact_bytes = artifacts
-        .canonical_inventory_bytes()
+    let revision = artifacts
+        .revision()
         .map_err(|error| CompileFailure::from_one(error).with_findings(&findings))?;
-    let revision_digest = Sha256::digest(artifact_bytes);
-    let revision = format!(
-        "sha256:{}",
-        hex_prefix(&revision_digest, revision_digest.len())
-    );
     findings.sort();
 
     Ok(CompiledRegistry::new(

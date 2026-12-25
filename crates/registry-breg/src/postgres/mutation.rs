@@ -11,6 +11,7 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+use crate::action_continuation::PublishedContinuations;
 use crate::api::{
     ActionTargetConditionsInput, AuthorizedActionContext, AuthorizedRequestContext,
     BatchMutationInput, ConditionalMutationInput, CreateMutationInput, HeldReadResponse,
@@ -32,8 +33,9 @@ use crate::problem_location::RequestLocation;
 
 use super::cancellation::QueryCancellationGuard;
 use super::{
-    begin_record_transaction, ActionClaimContext, ClaimContext, ExpectedRegistryIdentity,
-    RegistryLockKey, RowBoundaryContext, RuntimePool,
+    begin_record_transaction, begin_registry_read_transaction_with_reason, ActionClaimContext,
+    ClaimContext, ExpectedRegistryIdentity, PostgresKernelError, RegistryLockKey,
+    RegistryTransactionError, RowBoundaryContext, RuntimePool,
 };
 
 pub(super) const REQUEST_ACTION_TIMEOUT: Duration = Duration::from_secs(30);
@@ -79,6 +81,7 @@ pub struct PostgresRecordMutationService {
     evidence_timeout: Duration,
     evidence_evaluator: Option<Arc<crate::action_evidence::ActionEvidenceEvaluator>>,
     review_result_source: Option<Arc<dyn crate::review_store::ReviewResultSource>>,
+    action_continuations: Arc<tokio::sync::OnceCell<PublishedContinuations>>,
     fault: MutationFaultControl,
 }
 
@@ -189,6 +192,39 @@ impl PostgresRecordMutationService {
 
     pub(crate) fn lock_timeout(&self) -> Duration {
         self.lock_timeout
+    }
+
+    /// The earlier register revisions a prepared Action call may continue
+    /// from. A failed read is tried again by the next caller.
+    pub(crate) async fn action_continuations(
+        &self,
+    ) -> std::result::Result<&PublishedContinuations, RegistryTransactionError> {
+        self.action_continuations
+            .get_or_try_init(|| async {
+                let mut client = self
+                    .pool
+                    .get()
+                    .await
+                    .map_err(|_| PostgresKernelError::RegistryUnavailable)?;
+                let guarded = begin_registry_read_transaction_with_reason(
+                    &mut client,
+                    self.lock_key,
+                    self.lock_timeout,
+                    &self.expected,
+                )
+                .await?;
+                Ok(PublishedContinuations::read(guarded.transaction(), &self.expected).await?)
+            })
+            .await
+    }
+
+    /// Serve `continuations` without a database.
+    #[cfg(test)]
+    pub(crate) fn with_action_continuations(self, continuations: PublishedContinuations) -> Self {
+        Self {
+            action_continuations: Arc::new(tokio::sync::OnceCell::new_with(Some(continuations))),
+            ..self
+        }
     }
 
     pub(crate) fn audit(&self) -> &RegistryAudit {
@@ -814,6 +850,7 @@ impl PostgresRecordMutationService {
             evidence_timeout: REQUEST_ACTION_TIMEOUT,
             evidence_evaluator: None,
             review_result_source: None,
+            action_continuations: Arc::default(),
             fault: MutationFaultControl::Disabled,
         }
     }

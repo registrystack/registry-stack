@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     fmt::Write,
 };
@@ -10,6 +11,7 @@ use tokio_postgres::GenericClient;
 
 use registry_platform_crypto::field_encryption::FIELD_ENCRYPTION_ALGORITHM;
 
+use crate::action_continuation::ACTION_CONTINUATIONS_TABLE;
 use crate::generated_ddl::{
     DdlObjectOwner, DdlPolicyRole, DdlStatementKind, PolicyCommand, PolicyRoleKey, PolicyRoleKind,
     TablePrivilege,
@@ -770,6 +772,9 @@ pub struct ExpectedManagedCatalog {
     declared_indexes: BTreeSet<String>,
     policy_layout: PolicyLayout,
     policy_roles: BTreeSet<PolicyRoleKey>,
+    /// Whether the package was sealed without the table of continued Action
+    /// revisions. Its activation then leaves the table out.
+    pub(super) sealed_without_continuations: bool,
 }
 
 const MAX_DIAGNOSTIC_CATALOG_OBJECTS: usize = 64;
@@ -784,6 +789,8 @@ pub async fn catalog_drift_objects(
     registry: &CompiledRegistry,
     expected_catalog: &ExpectedManagedCatalog,
 ) -> Result<Vec<String>> {
+    let installed = installed_inventory(client, expected_catalog).await?;
+    let expected_catalog = &*installed;
     let mut differences = BTreeSet::new();
     let rows = client
         .query(
@@ -918,6 +925,15 @@ pub async fn catalog_drift_objects(
             .any(|prefix| name.starts_with(prefix.as_str()))
     });
 
+    // The inventory accepts a database without this table, which the schema
+    // fingerprint of the package then refuses. Nothing else names it.
+    if differences.is_empty()
+        && !expected_catalog.sealed_without_continuations
+        && !crate::action_continuation::table_exists(client).await?
+    {
+        differences.insert(ACTION_CONTINUATIONS_TABLE.to_owned());
+    }
+
     Ok(differences
         .into_iter()
         .take(MAX_DIAGNOSTIC_CATALOG_OBJECTS)
@@ -969,6 +985,15 @@ impl ExpectedManagedCatalog {
     #[must_use]
     pub fn compiled(registry: &CompiledRegistry) -> Self {
         Self::from_ddl(registry, registry.ddl(), MembershipLocks::Current)
+    }
+
+    /// The inventory of a sealed package, whose release decides what its
+    /// schema fingerprint covers.
+    pub(crate) fn of_package(package: &crate::package::VerifiedPackage) -> Self {
+        Self {
+            sealed_without_continuations: package.predates_action_continuations(),
+            ..Self::compiled(package.registry())
+        }
     }
 
     fn from_ddl(
@@ -1606,6 +1631,7 @@ impl ExpectedManagedCatalog {
             declared_indexes: BTreeSet::new(),
             policy_layout,
             policy_roles: BTreeSet::new(),
+            sealed_without_continuations: false,
         };
         for schema in MANAGED_SCHEMAS {
             catalog.schema(schema);
@@ -1630,6 +1656,12 @@ impl ExpectedManagedCatalog {
         );
         catalog.table(
             super::prepared_indexes::PREPARED_INDEXES_TABLE,
+            ["SELECT"],
+            std::iter::empty::<&str>(),
+            Some((false, false)),
+        );
+        catalog.table(
+            ACTION_CONTINUATIONS_TABLE,
             ["SELECT"],
             std::iter::empty::<&str>(),
             Some((false, false)),
@@ -2560,6 +2592,26 @@ pub(crate) async fn verify_managed_catalog(
     .await
 }
 
+/// The part of `expected_catalog` this database must hold. The table of
+/// continued Action revisions appears with the first package a release that
+/// has it activates, so this release also serves a database without it.
+/// Leaving the table out here admits no other difference: the fingerprint
+/// recorded at each activation covers the table once it is there, so a
+/// register whose database lost it is still not served.
+async fn installed_inventory<'a>(
+    client: &impl GenericClient,
+    expected_catalog: &'a ExpectedManagedCatalog,
+) -> Result<Cow<'a, ExpectedManagedCatalog>> {
+    if crate::action_continuation::table_exists(client).await? {
+        return Ok(Cow::Borrowed(expected_catalog));
+    }
+    let mut installed = expected_catalog.clone();
+    installed.objects.retain(|object| {
+        !(object.kind == ManagedObjectKind::Table && object.name == ACTION_CONTINUATIONS_TABLE)
+    });
+    Ok(Cow::Owned(installed))
+}
+
 /// Verifies the catalog of the package that is active now, beside which a
 /// successor's indexes may still be building.
 async fn verify_serving_catalog(
@@ -2588,6 +2640,8 @@ async fn verify_catalog(
     runtime_role: &SqlIdentifier,
     unfinished: UnfinishedIndexes,
 ) -> Result<()> {
+    let installed = installed_inventory(client, expected_catalog).await?;
+    let expected_catalog = &*installed;
     // Ownership comes first: the migration role cannot read the index ledger
     // of a schema it does not own.
     verify_managed_owners_for_catalog(client, migration_role, runtime_role, expected_catalog)
@@ -3312,6 +3366,8 @@ pub(crate) async fn runtime_grants_missing(
     runtime_role: &SqlIdentifier,
     expected_catalog: &ExpectedManagedCatalog,
 ) -> Result<bool> {
+    let installed = installed_inventory(client, expected_catalog).await?;
+    let expected_catalog = &*installed;
     let held: BTreeSet<(String, String, String, String)> =
         query_categorized_acl(client, runtime_role, &expected_catalog.policy_roles)
             .await?
@@ -3387,7 +3443,13 @@ pub(crate) async fn catalog_finding_with_grants(
         crate::history_store::install_history_schema_store(&install, runtime_role)
             .await
             .map_err(|_| PostgresKernelError::Connection)?;
-        super::interlock::reconcile_runtime_acl_in(&install, registry, runtime_role).await
+        super::interlock::reconcile_package_runtime_acl_in(
+            &install,
+            registry,
+            runtime_role,
+            expected_catalog,
+        )
+        .await
     }
     .await;
     let compared = match installed {
@@ -3565,6 +3627,8 @@ pub async fn managed_schema_fingerprint(
     expected_catalog: &ExpectedManagedCatalog,
 ) -> Result<String> {
     let migration_role = current_role(client).await?;
+    let installed = installed_inventory(client, expected_catalog).await?;
+    let expected_catalog = &*installed;
     verify_managed_owners_for_catalog(client, &migration_role, runtime_role, expected_catalog)
         .await?;
     super::prepared_indexes::verify_managed_indexes_valid(
@@ -4513,6 +4577,7 @@ mod tests {
             declared_indexes: compiled.declared_indexes.clone(),
             policy_layout: compiled.policy_layout,
             policy_roles: compiled.policy_roles.clone(),
+            sealed_without_continuations: false,
         };
         assert_eq!(predecessor, expected_predecessor);
 

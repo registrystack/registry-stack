@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
+#[path = "../support/sealed_release.rs"]
+mod sealed_release;
+
 use super::*;
 use registry_breg::migration::{
     read_activation_status, successor_plan_is_empty_with_predecessor, ActivationPlan,
@@ -20,6 +23,7 @@ use registry_breg::postgres::{
     initialize_compiled_registry_state_for_test, RegistryStateTestIdentity,
 };
 use registry_platform_hooks::delivery_schema;
+use sealed_release::record_release;
 use tokio_postgres::{error::SqlState, Client};
 
 const HOOK_RETENTION_FUNCTION: &str =
@@ -1889,7 +1893,10 @@ impl V059PredecessorFixture {
         .unwrap();
 
         migration
-            .batch_execute("DROP TABLE registry_internal.registry_prepared_indexes;")
+            .batch_execute(
+                "DROP TABLE registry_internal.registry_prepared_indexes;
+                 DROP TABLE registry_internal.registry_action_continuations;",
+            )
             .await
             .unwrap();
         if release == "0.59.0" {
@@ -2624,9 +2631,11 @@ fn sealed_proposal_package(schema_fingerprint: String, release: &str) -> Package
     prepare_proposal_store_package(schema_fingerprint, None, |_| {})
         .publish_to_directory(archive.root.path())
         .unwrap();
-    rewrite_unsigned(archive.root.path(), |manifest| {
-        manifest.compiler.release = Some(release.to_owned());
-    });
+    let manifest_path = archive.root.path().join("package.json");
+    let mut envelope: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    record_release(archive.root.path(), &mut envelope["manifest"], release);
+    write_json(&manifest_path, &envelope);
+    refresh_shared_package_envelope(archive.root.path());
     archive
 }
 
@@ -3033,6 +3042,7 @@ async fn restore_v051_proposal_storage(migration: &impl GenericClient) {
     migration
         .batch_execute(
             "DROP TABLE registry_internal.registry_prepared_indexes;
+             DROP TABLE registry_internal.registry_action_continuations;
              DROP TABLE registry_internal.registry_proposal_review_ask_form_entries;
              DROP TABLE registry_internal.registry_proposal_form_entries;
              DROP TABLE registry_internal.registry_proposal_messages;

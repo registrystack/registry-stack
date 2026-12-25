@@ -31,6 +31,9 @@ use sha2::{Digest, Sha256};
 
 static TEMPORARY_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+#[path = "../../registry-breg/tests/support/sealed_release.rs"]
+mod sealed_release;
+
 #[path = "cli/history_erase.rs"]
 mod history_erase_tests;
 

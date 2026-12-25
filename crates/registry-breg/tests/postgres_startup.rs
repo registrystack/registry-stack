@@ -5,6 +5,8 @@
 #[path = "support/postgres_harness.rs"]
 #[allow(dead_code)]
 mod postgres_harness;
+#[path = "support/sealed_release.rs"]
+mod sealed_release;
 
 use std::fs;
 use std::net::SocketAddr;
@@ -54,6 +56,7 @@ use registry_platform_oidc::{
 use registry_platform_testing::{
     fixtures as testing_fixtures, jwks_from_private_jwk, sign_ed25519_compact_jwt, MockIdp,
 };
+use sealed_release::record_release;
 use serde_json::{json, Value};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::sync::oneshot;
@@ -4322,7 +4325,7 @@ impl PackageFixture {
         let mut envelope: Value =
             serde_json::from_slice(&fs::read(&manifest).expect("package manifest reads"))
                 .expect("package manifest parses");
-        envelope["manifest"]["compiler"]["release"] = json!(release);
+        record_release(&self.root, &mut envelope["manifest"], release);
         fs::write(
             &manifest,
             canonicalize_json(&envelope).expect("package manifest is canonical"),

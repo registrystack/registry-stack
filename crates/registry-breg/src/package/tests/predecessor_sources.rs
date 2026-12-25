@@ -7,6 +7,7 @@
 use super::*;
 use crate::diagnostics::DiagnosticSeverity;
 use crate::model::{CompiledAccessInventory, CompiledEventDeliveryInventory};
+use crate::sealed_release::{restore_openapi_before_v063, seals_openapi_before_v063};
 use serde_json::json;
 use std::fs;
 use std::path::Path;
@@ -582,10 +583,103 @@ pub(super) fn project_sealed_by(
     })
     .unwrap();
     prepared.manifest.compiler.release = Some(release.to_owned());
+    if seals_openapi_before_v063(release) {
+        restate_openapi(&mut prepared, restore_openapi_before_v063);
+    }
     edit(&mut prepared);
     let root = parent.join(format!("sealed-by-{release}"));
     prepared.publish_to_directory(&root).unwrap();
     root
+}
+
+/// Changes the generated OpenAPI document of a prepared package.
+fn restate_openapi(prepared: &mut PreparedPackage, change: impl FnOnce(&mut Value)) {
+    let entry = prepared
+        .manifest
+        .files
+        .iter_mut()
+        .find(|entry| entry.role == PackageFileRole::GeneratedOpenapi)
+        .unwrap();
+    let path = entry.path.clone();
+    let mut document = parse_canonical(&prepared.files[&path]).unwrap();
+    change(&mut document);
+    let bytes = canonicalize_json(&document).unwrap();
+    *entry = file_entry(&path, PackageFileRole::GeneratedOpenapi, &bytes).unwrap();
+    prepared.files.insert(path, bytes);
+}
+
+/// The members the OpenAPI document states for an Action in the registry
+/// metadata.
+fn action_metadata_members(document: &mut Value) -> &mut serde_json::Map<String, Value> {
+    document
+        .pointer_mut("/components/schemas/RegistryMetadata/properties/actions/items/properties")
+        .and_then(Value::as_object_mut)
+        .unwrap()
+}
+
+/// v0.63.0 added the earlier revisions of an Action to the OpenAPI document.
+/// This release serves the package a release before sealed as it is, under the
+/// revision its clients saved.
+#[test]
+fn an_untouched_package_of_the_release_before_is_read_under_its_own_revision() {
+    let context = PackageLoadContext {
+        posture: registry_platform_config::Posture::Production,
+    };
+    let parent = tempfile::tempdir().unwrap();
+    let root = package_sealed_by(parent.path(), "0.62.0", |_| {});
+    let served = load_package(&root, &context).expect("this release serves the package");
+    assert_eq!(
+        served.manifest().compiler.release.as_deref(),
+        Some("0.62.0")
+    );
+
+    let own = package_sealed_by(parent.path(), "0.63.0", |_| {});
+    let own = load_package(&own, &context).expect("the same project sealed with the member");
+    let openapi = |package: &VerifiedPackage| -> Value {
+        let artifacts = package.registry().artifacts();
+        serde_json::from_slice(&artifacts.get("generated/openapi.json").unwrap().bytes).unwrap()
+    };
+    let (mut served_openapi, mut own_openapi) = (openapi(&served), openapi(&own));
+    assert!(!action_metadata_members(&mut served_openapi).contains_key("continuesFrom"));
+    assert!(action_metadata_members(&mut own_openapi).contains_key("continuesFrom"));
+    // The revision covers the generated files, so the added member moves it.
+    assert_ne!(served.registry().revision(), own.registry().revision());
+    assert_eq!(
+        served.registry().revision(),
+        served.registry().artifacts().revision().unwrap()
+    );
+}
+
+/// The release that sealed a package decides which form its OpenAPI document
+/// has. The other form is another document.
+#[test]
+fn each_release_seals_only_its_own_form_of_the_openapi_document() {
+    type Change = fn(&mut Value);
+    let changes: [(&str, Change); 3] = [
+        ("0.62.0", |document| {
+            action_metadata_members(document).insert("continuesFrom".to_owned(), json!({}));
+        }),
+        ("0.63.0", |document| {
+            action_metadata_members(document).remove("continuesFrom");
+        }),
+        ("0.62.0", |document| {
+            document["info"]["title"] = json!("Another title");
+        }),
+    ];
+    let context = PackageLoadContext {
+        posture: registry_platform_config::Posture::Production,
+    };
+    for (release, change) in changes {
+        let parent = tempfile::tempdir().unwrap();
+        let root = package_sealed_by(parent.path(), release, |prepared| {
+            restate_openapi(prepared, change);
+        });
+        assert_eq!(
+            load_package(&root, &context).err(),
+            Some(PackageError::GeneratedArtifactsMismatch),
+            "{release}"
+        );
+    }
 }
 
 /// Whether this release refuses the v0.60.x package at `root` for its release.

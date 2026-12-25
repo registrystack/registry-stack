@@ -77,6 +77,8 @@ Additional BReg state behaviours operators must plan for:
   With `stdout`, runtime logs share the stream, so always set HTTP probe timeouts.
 - Webhook outbox payloads clear on first successful delivery or at payload expiry (after which replay is impossible), while delivery metadata rows remain.
 - Subject access logs (`registry_internal.registry_subject_access_log`) take their expiry at write time (`retentionDays`, default 90), hide expired rows on read, and erase up to 100,000 expired rows per minute in 1,000-row batches (continuing even after a later package disables `accessLog`).
+- Continued revisions (`registry_internal.registry_action_continuations`) hold revision digests, Action, access profile and field names, and no Record data.
+  Each activation replaces the rows and keeps at most 32 per Action and access profile, so they need no erasure.
 - Ingestion runs (`registry_internal.registry_ingestion_runs`) store creator issuer and principal with no expiry command (`history erase --apply` scrubs affected chunk receipts only).
 - `bregctl data import` and `export` checkpoint pairs live on the operator host and refuse mismatched files.
   Treat export outputs as sensitive extracts.
@@ -85,6 +87,7 @@ Additional BReg state behaviours operators must plan for:
     crates/registry-breg/src/correlation.rs, finish_response();
     crates/registry-breg/src/startup.rs, audit_writer;
     crates/registry-breg/src/subject_access_log.rs, run_retention() and expire_tick();
+    crates/registry-breg/src/action_continuation.rs, record_activation() and MAX_CONTINUATIONS;
     crates/registry-breg/src/ingestion_store.rs, install() and scrub_receipts_for_records();
     crates/registry-breg/src/hooks.rs; crates/registry-bregctl/src/data_lifecycle.rs;
     crates/registry-rstack-dev/src/lib.rs. */}

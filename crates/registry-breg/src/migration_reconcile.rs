@@ -120,17 +120,15 @@ pub enum ReconcileActiveCatalog<'a> {
     VerifiedPredecessor(&'a VerifiedPredecessorPackage),
 }
 
-/// The active model the caller verified from the active package archive, the
-/// only source from which activation may treat a Proposal Action as unchanged.
-fn verified_predecessor_baseline(
+/// The active package archive the caller verified, the only source from which
+/// activation may treat a Proposal Action or a prepared call as unchanged.
+fn verified_predecessor(
     catalog: ReconcileActiveCatalog<'_>,
-) -> Option<&crate::package::CompiledRegistryMigrationBaseline> {
+) -> Option<&crate::package::VerifiedPredecessorPackage> {
     match catalog {
         ReconcileActiveCatalog::Compiled(_) => None,
         #[cfg(feature = "tooling")]
-        ReconcileActiveCatalog::VerifiedPredecessor(predecessor) => {
-            Some(predecessor.migration_baseline())
-        }
+        ReconcileActiveCatalog::VerifiedPredecessor(predecessor) => Some(predecessor),
     }
 }
 
@@ -523,7 +521,7 @@ async fn reconcile_under_lock(
     }
     let target = &target_package_identity(request.target_package, database_id, activation_id);
 
-    let target_catalog = ExpectedManagedCatalog::compiled(request.target_package.registry());
+    let target_catalog = ExpectedManagedCatalog::of_package(request.target_package);
     let (catalogs, verify_v051, predecessor_history_descriptor) = match request.current_catalog {
         ReconcileActiveCatalog::Compiled(catalog) => ((catalog.clone(), None), false, None),
         #[cfg(feature = "tooling")]
@@ -628,7 +626,7 @@ async fn reconcile_under_lock(
             let transition = connection
                 .activate_verified_package(
                     request.target_package.registry(),
-                    verified_predecessor_baseline(request.current_catalog),
+                    verified_predecessor(request.current_catalog),
                     &crate::proposal_retention::open_work_statements(
                         request.target_package.reviewed_migration_plan(),
                         request.target_package.registry(),

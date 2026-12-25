@@ -296,6 +296,24 @@ pub(crate) struct ResolvedIdempotencyBinding {
     pub record_reference: String,
     pub handler_answer_digest: Option<[u8; 32]>,
     pub caller: SpentKeyCaller,
+    /// What an Action call bound beside the contract of its Action. `None` for
+    /// a write on a Record and for the application of a hook's proposal, which
+    /// match only the reference above.
+    action_call: Option<Value>,
+}
+
+impl ResolvedIdempotencyBinding {
+    /// The binding reference of the same Action call under another contract of
+    /// its Action.
+    pub(crate) fn reference_under(
+        &self,
+        action_contract: &str,
+    ) -> Result<Option<String>, IdempotencyError> {
+        self.action_call
+            .clone()
+            .map(|call| action_binding_reference(call, action_contract))
+            .transpose()
+    }
 }
 
 /// The identity a spent row is stored under, and its receipt horizon.
@@ -452,6 +470,7 @@ pub(crate) fn resolve_binding(
         record_reference: record_reference.unwrap_or_default(),
         handler_answer_digest: None,
         caller,
+        action_call: None,
     })
 }
 
@@ -490,7 +509,10 @@ pub(crate) fn resolve_hook_action_binding(
         KEY_SCOPE_HOOK_PROPOSAL,
         binding.key,
     )?;
-    resolve_action_binding_for_caller(profile, binding, caller)
+    Ok(ResolvedIdempotencyBinding {
+        action_call: None,
+        ..resolve_action_binding_for_caller(profile, binding, caller)?
+    })
 }
 
 fn resolve_action_binding_for_caller(
@@ -557,7 +579,6 @@ fn resolve_action_binding_for_caller(
         "context": binding_action_context(binding.context),
         "method": method_name(binding.method),
         "route": binding.route,
-        "actionContractFingerprint": binding.action_contract_fingerprint,
         "targetAuthority": exact_authority,
         "resultEffects": binding.result_effects,
         "canonicalRequestDigest": hex(&binding.canonical_request_digest),
@@ -569,10 +590,10 @@ fn resolve_action_binding_for_caller(
     }
     Ok(ResolvedIdempotencyBinding {
         key_reference: caller.key_reference(),
-        binding_reference: sha256_reference(
-            "breg-action-idempotency-binding-v3",
-            &[&canonical_text(&exact_binding)?],
-        ),
+        binding_reference: action_binding_reference(
+            exact_binding.clone(),
+            binding.action_contract_fingerprint,
+        )?,
         request_reference: audit_reference(
             profile,
             "breg-action-idempotency-binding-v1",
@@ -583,7 +604,20 @@ fn resolve_action_binding_for_caller(
         record_reference: String::new(),
         handler_answer_digest: binding.answer_digest.copied(),
         caller,
+        action_call: Some(exact_binding),
     })
+}
+
+/// The digest of an Action call and the contract of its Action.
+fn action_binding_reference(
+    mut call: Value,
+    action_contract: &str,
+) -> Result<String, IdempotencyError> {
+    call["actionContractFingerprint"] = json!(action_contract);
+    Ok(sha256_reference(
+        "breg-action-idempotency-binding-v3",
+        &[&canonical_text(&call)?],
+    ))
 }
 
 /// The key reference of one hook delivery's proposal application, the same
@@ -916,6 +950,16 @@ pub(crate) async fn lock_and_load(
     transaction: &Transaction<'_>,
     binding: &ResolvedIdempotencyBinding,
 ) -> Result<Option<StoredMutationResult>, IdempotencyError> {
+    lock_and_load_continued(transaction, binding, &[]).await
+}
+
+/// [`lock_and_load`], which also answers a key spent on one of the `earlier`
+/// binding references. Every other rule on a spent key stays.
+pub(crate) async fn lock_and_load_continued(
+    transaction: &Transaction<'_>,
+    binding: &ResolvedIdempotencyBinding,
+    earlier: &[String],
+) -> Result<Option<StoredMutationResult>, IdempotencyError> {
     transaction
         .execute(
             "SELECT pg_advisory_xact_lock(pg_catalog.hashtextextended($1, 0))",
@@ -941,13 +985,16 @@ pub(crate) async fn lock_and_load(
     };
     let result_kind = row.get::<_, String>(1);
     let stored_binding = row.get::<_, String>(0);
-    let thread_side = if result_kind == "proposal" {
-        matched_proposal_thread_side(&binding.binding_reference, &stored_binding)?
-    } else if stored_binding == binding.binding_reference {
-        None
-    } else {
-        return Err(IdempotencyError::Conflict);
-    };
+    let thread_side = std::iter::once(&binding.binding_reference)
+        .chain(earlier)
+        .find_map(|reference| {
+            if result_kind == "proposal" {
+                matched_proposal_thread_side(reference, &stored_binding).ok()
+            } else {
+                (*reference == stored_binding).then_some(None)
+            }
+        })
+        .ok_or(IdempotencyError::Conflict)?;
     if row.get::<_, Option<std::time::SystemTime>>(9).is_some() {
         // Erasure is permanent. Keep the consumed key reserved and refuse
         // replay without presenting a transient outage to retrying clients.
@@ -1100,6 +1147,7 @@ pub async fn lock_and_load_record_for_test(
             key: key_reference.to_owned(),
             receipt_retention_days: 7,
         },
+        action_call: None,
     };
     lock_and_load(transaction, &binding).await.map(|_| ())
 }
@@ -1741,6 +1789,51 @@ mod tests {
                 assert_ne!(references[i], others[i]);
             }
         }
+    }
+
+    #[test]
+    fn only_an_action_call_has_a_reference_under_another_contract() {
+        let profile = AuditProfile::production_from_secret_bytes(vec![0x51; 32].into()).unwrap();
+        let policy = IdempotencyPolicy::default();
+        let context = ActionClaimContext::new(
+            "edit".into(),
+            "caller".into(),
+            "editor".into(),
+            None,
+            BTreeSet::new(),
+        )
+        .unwrap();
+        let (target_authority, result_effects) = (BTreeMap::new(), BTreeSet::new());
+        let call = |contract: &'static str, request: u8| ActionIdempotencyBinding {
+            key: "key",
+            context: &context,
+            method: HttpMethod::Post,
+            route: "/v1/actions/edit",
+            package_revision: "revision",
+            action_contract_fingerprint: contract,
+            target_authority: &target_authority,
+            result_effects: &result_effects,
+            canonical_request_digest: [request; 32],
+            answer_digest: None,
+        };
+        let resolve = |contract, request| {
+            resolve_action_binding(&profile, &policy, &call(contract, request)).unwrap()
+        };
+        let sent = resolve("sha256:earlier", 1);
+        let repeated = resolve("sha256:today", 1);
+        assert_ne!(repeated.binding_reference, sent.binding_reference);
+        assert_eq!(
+            repeated.reference_under("sha256:earlier"),
+            Ok(Some(sent.binding_reference.clone()))
+        );
+        assert_ne!(
+            resolve("sha256:today", 2).reference_under("sha256:earlier"),
+            Ok(Some(sent.binding_reference))
+        );
+        let hook =
+            resolve_hook_action_binding(&profile, &policy, "delivery", &call("sha256:today", 1))
+                .unwrap();
+        assert_eq!(hook.reference_under("sha256:earlier"), Ok(None));
     }
 
     #[test]
