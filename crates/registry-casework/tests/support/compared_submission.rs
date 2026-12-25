@@ -51,7 +51,7 @@ async fn stored_submission(
 
 /// Run BReg's review worker until submission `version` of the Proposal and its
 /// result, once it has one, reach `expected`.
-async fn run_review_authority_until(
+pub(super) async fn run_review_authority_until(
     journey: &CurrentSourceJourney,
     proposal: &BRegProposal,
     version: i64,

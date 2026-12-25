@@ -6,6 +6,8 @@
 mod client_http;
 #[path = "support/compared_submission.rs"]
 mod compared_submission;
+#[path = "support/joined_document.rs"]
+mod joined_document;
 #[path = "../../registry-breg/tests/support/postgres_harness.rs"]
 #[allow(dead_code)]
 mod postgres_harness;
@@ -19,6 +21,7 @@ mod schema_backup;
 use axum::{response::IntoResponse, Router};
 use registry_breg::{
     api::{authenticated_router, VerifiedClaimValue, VerifiedRequestClaims},
+    attachment_verification::AttachmentVerification,
     auth::{AuthorityClaimConfig, RegistryAuthenticator},
     compiler::{compile_project_with_assets, CompileProfile},
     contract::{parse_project_yaml, ModuleAssetSource},
@@ -482,12 +485,13 @@ async fn seed_operator(fixture: &client_http::ClientFixture, index: u8) -> Strin
         .record_id
 }
 
-async fn start_proposal(
+/// Register a facility and start the author's address correction of it.
+async fn start_draft(
     fixture: &client_http::ClientFixture,
     breg_url: &Url,
     idp: &MockIdp,
     index: u8,
-) -> (String, registry_breg_client::BRegProposal) {
+) -> (String, BRegProposal) {
     let operator = seed_operator(fixture, index).await;
     let registrar = BaseRegistryClient::new(BaseRegistryClientConfig::new_without_peer_policy(
         breg_url.clone(),
@@ -552,6 +556,17 @@ async fn start_proposal(
         .await
         .unwrap()
         .value;
+    (facility, draft)
+}
+
+async fn start_proposal(
+    fixture: &client_http::ClientFixture,
+    breg_url: &Url,
+    idp: &MockIdp,
+    index: u8,
+) -> (String, BRegProposal) {
+    let (facility, draft) = start_draft(fixture, breg_url, idp, index).await;
+    let author = author_client(breg_url, idp);
     let submit = author
         .prepare_proposal(
             &draft,
@@ -795,11 +810,12 @@ async fn exchanged_source_token_journey(
     reviewer["permissions"]["proposals"][0]["readableContextFields"] =
         json!(["currentAddressLine"]);
     reviewer["permissions"]["records"][0]["readableFields"] = json!(["address-line"]);
-    let journey = start_current_source_with_breg_authorities(
+    let journey = start_current_source_with(
         source,
         "correct-address",
         ApprovalPattern::SingleReviewer,
         breg_authorities,
+        AttachmentVerification::Disabled,
     )
     .await;
     let (_, proposal) =
@@ -904,16 +920,24 @@ async fn start_current_source(
     action_id: &str,
     pattern: ApprovalPattern,
 ) -> CurrentSourceJourney {
-    start_current_source_with_breg_authorities(source, action_id, pattern, BTreeMap::new()).await
+    start_current_source_with(
+        source,
+        action_id,
+        pattern,
+        BTreeMap::new(),
+        AttachmentVerification::Disabled,
+    )
+    .await
 }
 
-/// Start both services with BReg's `assertionIssuers`. Casework never lists an
-/// authority of its own.
-async fn start_current_source_with_breg_authorities(
+/// Start both services with BReg's `assertionIssuers` and its content check of
+/// uploaded files. Casework never lists an authority of its own.
+async fn start_current_source_with(
     mut source: Value,
     action_id: &str,
     pattern: ApprovalPattern,
     breg_assertion_issuers: BTreeMap<String, Vec<String>>,
+    verification: AttachmentVerification,
 ) -> CurrentSourceJourney {
     let idp = MockIdp::start().await;
     let scratch = tempfile::tempdir().unwrap();
@@ -931,10 +955,12 @@ async fn start_current_source_with_breg_authorities(
         registry,
         claims("fixture:seed", "facility-administration"),
         move |service| {
-            service.with_proposal_review_substitute_for_test(
-                review_binding_for_policy("facility-registry", pattern.id()),
-                approval_for_fixture,
-            )
+            service
+                .with_proposal_review_substitute_for_test(
+                    review_binding_for_policy("facility-registry", pattern.id()),
+                    approval_for_fixture,
+                )
+                .with_attachment_verification(verification)
         },
     )
     .await;
