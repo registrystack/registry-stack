@@ -42,7 +42,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use clap::{Arg, Command};
-use futures::FutureExt as _;
+use futures::{future::BoxFuture, FutureExt as _};
 use registry_platform_audit::{AuditProfile, AuditWriter};
 use registry_platform_config::{ProtectedSecret, SecretReference, SecretResolver};
 use registry_platform_crypto::delivery_signature::{
@@ -172,6 +172,7 @@ pub struct StartupInputs {
     declared: DeclaredPosture,
     config: RuntimeConfig,
     policy: LoadedSchedulingPolicy,
+    held: bool,
 }
 
 impl StartupInputs {
@@ -192,6 +193,7 @@ impl StartupInputs {
             declared,
             config,
             policy,
+            held: false,
         })
     }
 
@@ -203,6 +205,22 @@ impl StartupInputs {
     #[must_use]
     pub fn package_digest(&self) -> &str {
         &self.policy.package_digest
+    }
+
+    /// Serve without sending reminders and hooks and without erasing expired
+    /// data, for a start after a restore: all of it waits until a start
+    /// without this. The API and hold expiry run, and deadlines keep running:
+    /// a hook past its payload retention is never delivered.
+    #[must_use]
+    pub fn without_sending(mut self) -> Self {
+        self.held = true;
+        self
+    }
+
+    /// Whether [`Self::without_sending`] applies to this start.
+    #[must_use]
+    pub fn sending_held(&self) -> bool {
+        self.held
     }
 
     /// Serve until `shutdown` resolves, then stop accepting and finish the
@@ -224,6 +242,7 @@ async fn serve_inputs(
         declared,
         config,
         policy: loaded,
+        held,
     } = inputs;
     config.posture_report().log_startup();
     let package_digest = loaded.package_digest;
@@ -407,7 +426,11 @@ async fn serve_inputs(
         .with_task_grant_status(task_grant_status),
     );
 
-    let metrics = Arc::new(Metrics::default().with_refusals(Arc::clone(authenticator.refusals())));
+    let metrics = Arc::new(
+        Metrics::default()
+            .with_refusals(Arc::clone(authenticator.refusals()))
+            .with_sending_held(held),
+    );
 
     let intent_dispatcher = intents::intent_dispatcher(store.clone())
         .await
@@ -443,14 +466,12 @@ async fn serve_inputs(
     // Every step that can refuse startup is above, so a refused start runs no
     // worker. The set aborts its workers when it drops, so a host that drops
     // this future leaves none running either.
-    let (worker_stopped, worker_stops) = mpsc::channel(WORKER_STOP_CAPACITY);
-    let mut workers = JoinSet::new();
+    let mut work: Vec<(&'static str, BoxFuture<'static, ()>)> = Vec::new();
     let expiry_store = store.clone();
     let expiry_metrics = Arc::clone(&metrics);
-    workers.spawn(supervise(
+    work.push((
         "hold expiry",
-        worker_stopped.clone(),
-        async move {
+        Box::pin(async move {
             let mut interval = worker_timer();
             loop {
                 interval.tick().await;
@@ -471,7 +492,7 @@ async fn serve_inputs(
                     ),
                 }
             }
-        },
+        }),
     ));
 
     // One lane, so each intent is leased and sent in turn, as the outbox
@@ -489,27 +510,25 @@ async fn serve_inputs(
         },
     );
     let (intent_shutdown, intent_shutdown_rx) = tokio::sync::watch::channel(false);
-    workers.spawn(supervise(
+    work.push((
         "reminder dispatch",
-        worker_stopped.clone(),
-        async move {
+        Box::pin(async move {
             // Keep the sender for the lifetime of the supervised worker. Runtime
             // shutdown aborts this future and releases the dispatch loop.
             let _keepalive = intent_shutdown;
             intent_worker.run(intent_shutdown_rx).await;
-        },
+        }),
     ));
 
     let (hook_shutdown, hook_shutdown_rx) = tokio::sync::watch::channel(false);
-    workers.spawn(supervise(
+    work.push((
         "hook delivery",
-        worker_stopped.clone(),
-        async move {
+        Box::pin(async move {
             // Keep the sender for the lifetime of the supervised worker. Runtime
             // shutdown aborts this future and releases the shared delivery loop.
             let _keepalive = hook_shutdown;
             hook_delivery.worker().run(hook_shutdown_rx).await;
-        },
+        }),
     ));
 
     // Receipt, cursor and owner retention have separate clocks. Claim rows,
@@ -519,7 +538,7 @@ async fn serve_inputs(
     let receipt_retention_days = config.retention.receipt_retention_days;
     let retention_store = store.clone();
     let retention_metrics = Arc::clone(&metrics);
-    workers.spawn(supervise("retention", worker_stopped, async move {
+    work.push(("retention", Box::pin(async move {
         let mut interval = worker_timer();
         let mut ticks = 0_u8;
         loop {
@@ -556,7 +575,28 @@ async fn serve_inputs(
                 retention_metrics.record_worker_success(Worker::Retention);
             }
         }
-    }));
+    })));
+
+    // A list of what a held start runs, so other work waits by default.
+    if held {
+        let (running, waiting): (Vec<_>, Vec<_>) = work
+            .into_iter()
+            .partition(|(name, _)| *name == "hold expiry");
+        work = running;
+        let waiting: Vec<_> = waiting.iter().map(|(name, _)| *name).collect();
+        tracing::warn!(
+            waiting = %waiting.join(", "),
+            "Scheduling started without sending after a restore; this work does not run until an ordinary start"
+        );
+    }
+    let names: Vec<_> = work.iter().map(|(name, _)| *name).collect();
+    tracing::info!(workers = %names.join(", "), "Scheduling background work");
+    let (worker_stopped, worker_stops) = mpsc::channel(WORKER_STOP_CAPACITY);
+    let mut workers = JoinSet::new();
+    for (name, worker) in work {
+        workers.spawn(supervise(name, worker_stopped.clone(), worker));
+    }
+    drop(worker_stopped);
 
     serve_until_worker_stops(
         listener,

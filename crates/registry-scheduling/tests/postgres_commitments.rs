@@ -56,7 +56,8 @@ use registry_scheduling::service::SchedulingService;
 use registry_scheduling::source_busy::{BusyImpactProjection, BusyImportProfileConfig};
 use registry_scheduling::store::{
     activation_layout, attempt_key_reference, ActivationRequest, ActivePackage, BundleSupplyLine,
-    CommitError, CommitOutcome, CommitSupply, Commitment, PostgresStore, RoleMode, StoreError,
+    ClaimState, CommitError, CommitOutcome, CommitSupply, Commitment, PostgresStore, RoleMode,
+    StoreError,
 };
 use registry_scheduling_core::{
     location_closure_intervals, location_open_intervals, AdmissionRefusal, AdmissionRequest,
@@ -6971,20 +6972,32 @@ async fn a_database_that_refuses_at_startup_names_the_step_and_the_cause() {
 /// Write a deployment under `root` that serves `fx`'s database on a free
 /// loopback port, activate its package, and return the runtime file with that
 /// address.
-#[allow(
-    clippy::disallowed_methods,
-    reason = "the helper edits the runtime document this suite just wrote; it reads no operator configuration"
-)]
 async fn activated_deployment(
     fx: &Fixture,
     root: &std::path::Path,
     reminders_url: Option<String>,
 ) -> (std::path::PathBuf, std::net::SocketAddr) {
+    activated_deployment_of(fx, root, POLICY, reminders_url, None).await
+}
+
+/// As [`activated_deployment`], of `policy`, with its `appointment-events`
+/// hook destination at `hooks_url`.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "the helper edits the runtime document this suite just wrote; it reads no operator configuration"
+)]
+async fn activated_deployment_of(
+    fx: &Fixture,
+    root: &std::path::Path,
+    policy: &str,
+    reminders_url: Option<String>,
+    hooks_url: Option<String>,
+) -> (std::path::PathBuf, std::net::SocketAddr) {
     let base = std::env::var("SCHEDULING_TEST_DATABASE_URL")
         .expect("SCHEDULING_TEST_DATABASE_URL names a disposable PostgreSQL test server");
     let separator = if base.contains('?') { '&' } else { '?' };
     let scoped = format!("{base}{separator}options=-csearch_path%3D{}", fx.schema);
-    let runtime = sealed_deployment(root, POLICY, &scoped, DATABASE_ID);
+    let runtime = sealed_deployment(root, policy, &scoped, DATABASE_ID);
     let mut config: Value =
         serde_norway::from_str(&std::fs::read_to_string(&runtime).unwrap()).unwrap();
     let bind = std::net::TcpListener::bind("127.0.0.1:0")
@@ -6998,6 +7011,7 @@ async fn activated_deployment(
     std::fs::set_permissions(&secrets, std::fs::Permissions::from_mode(0o700)).unwrap();
     for (name, bytes) in [
         ("reminder", REMINDER_TEST_KEY.as_bytes()),
+        ("hook", &[9u8; 32][..]),
         ("audit", &[7u8; 32][..]),
         // A public-only issuer key lets the fixture start without discovery.
         (
@@ -7021,6 +7035,12 @@ async fn activated_deployment(
         config["destinations"]["reminders"] = json!({
             "url": url,
             "hmacSha256KeyRef": "secret:file/reminder"
+        });
+    }
+    if let Some(url) = hooks_url {
+        config["destinations"]["hooks"]["appointment-events"] = json!({
+            "url": url,
+            "hmacSha256KeyRef": "secret:file/hook"
         });
     }
     std::fs::write(&runtime, serde_json::to_vec_pretty(&config).unwrap()).unwrap();
@@ -7358,6 +7378,290 @@ async fn a_dropped_service_releases_the_audit_lock() {
     })
     .await
     .expect("the dropped service's workers release the audit lock");
+}
+
+/// One start of a deployment, held or ordinary.
+struct Served {
+    log: registry_platform_testing::CapturedDiagnosticLogs,
+    stop: tokio::sync::oneshot::Sender<()>,
+    task: tokio::task::JoinHandle<Result<(), registry_scheduling::runtime::RuntimeError>>,
+}
+
+impl Served {
+    async fn start(runtime: &std::path::Path, bind: std::net::SocketAddr, held: bool) -> Self {
+        use tracing::instrument::WithSubscriber as _;
+
+        let mut inputs = registry_scheduling::runtime::StartupInputs::load(
+            runtime,
+            registry_scheduling::config::DEFAULT_POSTURE,
+        )
+        .unwrap();
+        if held {
+            inputs = inputs.without_sending();
+        }
+        let log = registry_platform_testing::CapturedDiagnosticLogs::default();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let task = tokio::spawn(
+            inputs
+                .serve_until(async {
+                    stopped.await.ok();
+                })
+                .with_subscriber(log.subscriber()),
+        );
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while tokio::net::TcpStream::connect(bind).await.is_err() {
+                assert!(!task.is_finished(), "the service stopped before serving");
+                tokio::time::sleep(Duration::from_millis(30)).await;
+            }
+        })
+        .await
+        .expect("the service listens");
+        Self { log, stop, task }
+    }
+
+    /// The background work the start named, in the order it named it.
+    fn workers(&self) -> String {
+        self.log
+            .text()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .find_map(|line| Some(line["fields"]["workers"].as_str()?.to_owned()))
+            .expect("the start names its background work")
+    }
+
+    /// The work the start warned it holds back, if it holds any.
+    fn waiting(&self) -> Option<String> {
+        self.log
+            .text()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter(|line| line["level"] == "WARN")
+            .find_map(|line| Some(line["fields"]["waiting"].as_str()?.to_owned()))
+    }
+
+    async fn stop(self) {
+        self.stop.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(10), self.task)
+            .await
+            .expect("the service stops")
+            .expect("the service task joins")
+            .expect("a requested stop is clean");
+    }
+}
+
+/// Every reminder and hook delivery, as stored.
+async fn stored_deliveries(fx: &Fixture) -> String {
+    fx.admin
+        .query_one(
+            "SELECT concat((SELECT jsonb_agg(to_jsonb(intent) ORDER BY outbox_id) \
+                              FROM scheduling_outbox AS intent), \
+                           (SELECT jsonb_agg(to_jsonb(state) ORDER BY event_id) \
+                              FROM registry_webhook_delivery_state AS state))",
+            &[],
+        )
+        .await
+        .expect("read the deliveries")
+        .get(0)
+}
+
+/// Let the hold expiry worker, which shares its interval with the reminder
+/// worker, retire one due hold after another, so three passes have run.
+async fn three_worker_passes(fx: &Fixture) {
+    for _ in 0..3 {
+        let hold = unallocated_hold(fx, "active", pinned_now() - TimeDelta::days(2)).await;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while fx.store.claim(hold).await.unwrap().unwrap().state != ClaimState::Expired {
+                tokio::time::sleep(Duration::from_millis(30)).await;
+            }
+        })
+        .await
+        .expect("a due hold expires");
+    }
+}
+
+/// A start without sending leaves due reminders and hooks as they are while
+/// the API books and due holds still expire. The next ordinary start sends
+/// each once.
+#[tokio::test]
+async fn a_start_without_sending_keeps_reminders_and_hooks_until_an_ordinary_start() {
+    let fx = fixture().await;
+    // One reminder is due before the start.
+    let slot = first_slot(&fx, OFFERING, 90, 200).await;
+    let (appointment, _) = booked(&fx, 90, 200, "booked-before-the-start").await;
+    let reminder = intent_of(&fx, &appointment, "confirmation").await;
+    make_intent_due(&fx, reminder).await;
+
+    let receiver = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(204))
+        .mount(&receiver)
+        .await;
+    let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let (runtime, bind) = activated_deployment_of(
+        &fx,
+        root.path(),
+        &observer_policy(),
+        Some(format!("{}/reminders", receiver.uri())),
+        Some(format!("{}/hooks", receiver.uri())),
+    )
+    .await;
+    let metrics = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap();
+    let mut config: Value = serde_json::from_slice(&std::fs::read(&runtime).unwrap()).unwrap();
+    config["metricsListener"] = json!({"bind": metrics.to_string()});
+    std::fs::write(&runtime, serde_json::to_vec_pretty(&config).unwrap()).unwrap();
+    let scrape = || async {
+        let answer = registry_platform_httputil::reqwest_client()
+            .get(format!("http://{metrics}/metrics"))
+            .send()
+            .await
+            .unwrap();
+        answer.text().await.unwrap()
+    };
+    let key = registry_platform_testing::access_token_test_key(Algorithm::ES256);
+    std::fs::write(
+        root.path().join("secrets/issuer-jwks"),
+        registry_platform_testing::jwks_from_private_jwk(&key).to_string(),
+    )
+    .unwrap();
+    let now = Utc::now().timestamp();
+    let mut claims = json!({
+        "iss": ISSUER,
+        "aud": AUDIENCE,
+        "iat": now,
+        "exp": now + 300,
+        "sub": "principal-agent",
+        "azp": CLIENT,
+        "scope": "scheduling:read",
+    });
+    let mut grant = grant_claims();
+    grant["registry_grant_exp"] = json!(now + 600);
+    claims
+        .as_object_mut()
+        .unwrap()
+        .extend(grant.as_object().unwrap().clone());
+    let agent = registry_platform_testing::sign_compact_jwt_with_key(
+        &key,
+        "at+jwt",
+        "canary-resource-key",
+        claims,
+    );
+
+    let held = Served::start(&runtime, bind, true).await;
+    // One appointment more, booked through the held service, with its hook.
+    let (_, policy_revision, _) = fx.store.scheduling_meta().await.unwrap();
+    let mut request = admission(&fx, OFFERING, slot + TimeDelta::minutes(60));
+    request["policyRevision"] = json!(policy_revision);
+    let client = registry_platform_httputil::reqwest_client();
+    let answer = client
+        .post(format!("http://{bind}/v1/appointments"))
+        .bearer_auth(&agent)
+        .header("idempotency-key", "booked-while-held")
+        .json(&json!({"hold": null, "admission": request}))
+        .send()
+        .await
+        .unwrap();
+    let status = answer.status().as_u16();
+    let created: Value = answer.json().await.unwrap();
+    assert_eq!(status, 201, "{created}");
+    let created = created["appointmentId"].as_str().unwrap().to_owned();
+    let confirmation = intent_of(&fx, &created, "confirmation").await;
+    make_intent_due(&fx, confirmation).await;
+    let read = client
+        .get(format!("http://{bind}/v1/appointments/{created}"))
+        .bearer_auth(&agent)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(read.status().as_u16(), 200);
+    let before = stored_deliveries(&fx).await;
+
+    three_worker_passes(&fx).await;
+    let requests = || async { receiver.received_requests().await.unwrap() };
+    assert_eq!(requests().await.len(), 0, "nothing is sent while held");
+    assert_eq!(stored_deliveries(&fx).await, before, "both queues stay");
+    assert_eq!(held.workers(), "hold expiry");
+    assert_eq!(
+        held.waiting().as_deref(),
+        Some("reminder dispatch, hook delivery, retention")
+    );
+    assert!(scrape().await.contains("\nscheduling_sending_held 1\n"));
+    held.stop().await;
+
+    let ordinary = Served::start(&runtime, bind, false).await;
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while requests().await.len() < 3 {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .expect("the ordinary start sends the waiting deliveries");
+    three_worker_passes(&fx).await;
+    let mut sent: Vec<_> = requests()
+        .await
+        .iter()
+        .map(|request| {
+            let id = request.headers["webhook-id"].to_str().unwrap().to_owned();
+            (request.url.path().to_owned(), id)
+        })
+        .collect();
+    sent.sort();
+    let paths: Vec<_> = sent.iter().map(|(path, _)| path.as_str()).collect();
+    assert_eq!(paths, ["/hooks", "/reminders", "/reminders"]);
+    assert_ne!(sent[1].1, sent[2].1, "each reminder leaves once");
+    for intent in [reminder, confirmation] {
+        assert_eq!(outbox_row(&fx, intent).await.0, "delivered");
+    }
+    assert_eq!(
+        ordinary.workers(),
+        "hold expiry, reminder dispatch, hook delivery, retention"
+    );
+    assert_eq!(ordinary.waiting(), None);
+    assert!(scrape().await.contains("\nscheduling_sending_held 0\n"));
+    ordinary.stop().await;
+}
+
+/// A start without sending keeps the owner of an appointment past its
+/// retention period, for longer than the first retention pass of an ordinary
+/// start takes. The pass that start runs would erase the owner.
+#[tokio::test]
+async fn a_start_without_sending_erases_no_expired_data() {
+    let fx = fixture().await;
+    let (appointment, _) = booked(&fx, 90, 200, "ended-long-ago").await;
+    let claim: Uuid = appointment.parse().unwrap();
+    let ended = pinned_now() - TimeDelta::days(10);
+    begin_current_test_writer(&fx.admin).await;
+    fx.admin
+        .execute(
+            "UPDATE scheduling_claims SET displayed_start = $1, displayed_end = $2 \
+              WHERE claim_id = $3",
+            &[&(ended - TimeDelta::minutes(30)), &ended, &claim],
+        )
+        .await
+        .unwrap();
+    commit_current_test_writer(&fx.admin).await;
+    let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let (runtime, bind) = activated_deployment(&fx, root.path(), None).await;
+
+    let held = Served::start(&runtime, bind, true).await;
+    // An ordinary start runs its first retention pass after 58 seconds.
+    tokio::time::sleep(Duration::from_secs(62)).await;
+    let owner: Option<String> = fx
+        .admin
+        .query_one(
+            "SELECT owner_subject FROM scheduling_claims WHERE claim_id = $1",
+            &[&claim],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(owner.as_deref(), Some("principal-agent"));
+    held.stop().await;
+
+    let erased = fx.store.erase_expired_claim_owners(pinned_now(), 7).await;
+    assert_eq!(erased.unwrap(), 1, "the owner was due for erasure");
 }
 
 #[tokio::test]

@@ -1208,7 +1208,7 @@ async fn fresh_claim_storage_refuses_a_partial_owner() {
 
 /// The one next step a repeated apply names. The command cannot know whether
 /// the service was restarted, so it never reports that no restart is needed.
-const UNCHANGED_NEXT_STEP: &str = "Restart the service unless you know that it was restarted after this activation finished. A restart is always safe. Then run `schedulingctl status --runtime-config FILE`.";
+const UNCHANGED_NEXT_STEP: &str = "Restart the service unless you know that it was restarted after this activation finished. Then run `schedulingctl status --runtime-config FILE`.";
 
 #[tokio::test]
 async fn repeating_the_active_package_reports_unchanged_and_writes_no_ledger_row() {

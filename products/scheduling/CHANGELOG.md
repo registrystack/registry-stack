@@ -3,7 +3,7 @@
 ## Unreleased
 
 - BREAKING: `schedulingctl apply` with the package that is already active now
-  exits `0` when the database is at the target. v0.61.0 exited `1` with
+  exits `0` when the database is at the target. Releases before v0.63.0 exited `1` with
   `schedulingctl.activation.package-already-active`. A pipeline that read that
   exit code as "nothing changed" must read `change` in the JSON report:
   `none` for an unchanged database, `activate` for a recorded activation.
@@ -15,6 +15,15 @@
   stored policy digest, and a default `TRIGGER` grant, which the refusal used
   to hide. Its audit entry says `unchanged` and does not complete the entries
   of an earlier `apply`. `schedulingctl plan` is unchanged.
+- Scheduling can start without sending, for use after a restore. No reminder and
+  no hook leaves, and no expired data is erased, until the next ordinary start.
+  Data past its retention period therefore stays until then. The API accepts and
+  answers, and holds still expire. Deadlines keep running: a hook past its
+  payload retention is never sent. The option for operators is
+  `registry-compact --restore-hold scheduling`.
+  Rust callers use `StartupInputs::without_sending`. The new gauge
+  `scheduling_sending_held` is `1` for a process started this way, and a warning
+  at the start names the work that waits. The audit journal does not record it.
 
 ## 0.61.0
 
