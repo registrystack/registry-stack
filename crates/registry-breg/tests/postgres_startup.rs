@@ -4325,7 +4325,7 @@ impl PackageFixture {
         let mut envelope: Value =
             serde_json::from_slice(&fs::read(&manifest).expect("package manifest reads"))
                 .expect("package manifest parses");
-        record_release(&self.root, &mut envelope["manifest"], release);
+        record_release(&mut envelope["manifest"], release);
         fs::write(
             &manifest,
             canonicalize_json(&envelope).expect("package manifest is canonical"),

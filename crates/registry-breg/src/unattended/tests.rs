@@ -729,11 +729,7 @@ fn a_candidate_another_release_built_needs_a_person() {
         active_and_candidate(parent.path(), MINIMAL, FINGERPRINT, Some(&previous_minor()));
     let candidate_root = parent.path().join("candidate");
     reseal(&candidate_root, |envelope| {
-        crate::sealed_release::record_release(
-            &candidate_root,
-            &mut envelope["manifest"],
-            &previous_minor(),
-        );
+        crate::sealed_release::record_release(&mut envelope["manifest"], &previous_minor());
     });
     let candidate = load_package(&candidate_root, &context()).unwrap();
     assert_eq!(

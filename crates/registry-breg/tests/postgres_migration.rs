@@ -72,7 +72,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 use uuid::Uuid;
-use v062_register::{activate_as_v062, sealed_by_v062};
+use v062_register::{activate_as_v062, CONTINUATIONS};
 
 const ENVIRONMENT: &str = "local";
 const INSTANCE: &str = "migration-instance";
@@ -4247,19 +4247,13 @@ async fn real_postgres_a_successor_over_a_changed_database_is_named_before_it_be
 /// package gives the grant back.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_postgres_the_plan_of_another_releases_successor_names_a_lost_engine_state_grant() {
-    let context = PackageLoadContext {
-        posture: registry_platform_config::Posture::Production,
-    };
-    let root = sealed_by_v062("predecessor");
-    let initial = load_package(&root, &context).expect("the active package loads");
-    let predecessor = load_predecessor_package(&root, &context).expect("it loads as a predecessor");
-    let successor =
-        load_package(&sealed_by_v062("successor"), &context).expect("the package that waits loads");
-    let database = TestDatabase::create(1).await;
-    database.provision_policy_roles(initial.registry()).await;
-    let (migration, task) = database.connect_migration().await;
-    let active = activate_as_v062(&migration, &database.runtime_role, DATABASE, &initial).await;
-    task.abort();
+    let SuccessorOfOwnRelease {
+        database,
+        initial,
+        predecessor,
+        active,
+        successor,
+    } = successor_of_v062(&counted_project(), &counted_project_with_a_note()).await;
     database.provision_policy_roles(successor.registry()).await;
     let precondition = || ApplyPrecondition::Successor { current: &active };
     let planned = || async {
@@ -4802,14 +4796,39 @@ async fn successor_of_own_release(
     from: &serde_json::Value,
     to: &serde_json::Value,
 ) -> SuccessorOfOwnRelease {
+    successor_named_by(None, from, to).await
+}
+
+/// The same with two packages that name v0.62.0, over a database without the
+/// table that this release adds.
+async fn successor_of_v062(
+    from: &serde_json::Value,
+    to: &serde_json::Value,
+) -> SuccessorOfOwnRelease {
+    successor_named_by(Some("0.62.0"), from, to).await
+}
+
+async fn successor_named_by(
+    release: Option<&str>,
+    from: &serde_json::Value,
+    to: &serde_json::Value,
+) -> SuccessorOfOwnRelease {
+    // The state that `activate_as_v062` leaves is in the production posture.
+    let context = || match release {
+        Some(_) => PackageLoadContext {
+            posture: registry_platform_config::Posture::Production,
+        },
+        None => local_context(),
+    };
     let database = TestDatabase::create(1).await;
     database
         .admin
         .batch_execute("CREATE EXTENSION btree_gist")
         .await
         .expect("administrator installs the required extension");
-    let fingerprint = initial_fingerprint(&database, &compile_standalone(from)).await;
-    let target_fingerprint = initial_fingerprint(&database, &compile_standalone(to)).await;
+    let fingerprint = fingerprint_named_by(release, &database, &compile_standalone(from)).await;
+    let target_fingerprint =
+        fingerprint_named_by(release, &database, &compile_standalone(to)).await;
     let build = |project: &serde_json::Value, prior: Option<&str>, fingerprint: &str, plan| {
         let mut request = build_request(Variant::Base, prior, fingerprint, plan);
         request.project.bytes = serde_json::to_vec(project).expect("the project encodes");
@@ -4823,16 +4842,33 @@ async fn successor_of_own_release(
             &fingerprint,
             PackageMigrationPlanInput::InitialCompiledDdl,
         ),
-        None,
+        release,
     );
     let published = published.path().join("package");
-    let package = load_package(&published, &local_context()).expect("initial package loads");
+    let package = load_package(&published, &context()).expect("initial package loads");
     let predecessor =
-        load_predecessor_package(&published, &local_context()).expect("it loads as a predecessor");
-    let active = apply(&database, &package, ApplyPrecondition::InitialActivation)
-        .await
-        .expect("the initial package activates in split mode");
-    let successor = publish_and_load(
+        load_predecessor_package(&published, &context()).expect("it loads as a predecessor");
+    let active = if release.is_none() {
+        apply(&database, &package, ApplyPrecondition::InitialActivation)
+            .await
+            .expect("the initial package activates in split mode")
+    } else {
+        database.provision_policy_roles(package.registry()).await;
+        let (migration, task) = database.connect_migration().await;
+        let active = activate_as_v062(
+            &migration,
+            &database.runtime_role,
+            DATABASE,
+            package.registry(),
+            package.package_digest(),
+            package.registry().revision(),
+        )
+        .await;
+        task.abort();
+        assert_eq!(active.schema_fingerprint, fingerprint);
+        active
+    };
+    let successor = publish_and_load_as(
         build(
             to,
             Some(&active.package_digest),
@@ -4841,7 +4877,8 @@ async fn successor_of_own_release(
                 prior_baseline: Box::new(predecessor.migration_baseline().clone()),
             },
         ),
-        local_context(),
+        context(),
+        release,
     );
     SuccessorOfOwnRelease {
         database,
@@ -9096,7 +9133,7 @@ fn publish_as(
         let mut envelope: serde_json::Value =
             serde_json::from_slice(&fs::read(&manifest).expect("package manifest reads"))
                 .expect("package manifest parses");
-        record_release(&package, &mut envelope["manifest"], release);
+        record_release(&mut envelope["manifest"], release);
         fs::write(
             &manifest,
             canonicalize_json(&envelope).expect("package manifest is canonical"),
@@ -10236,6 +10273,16 @@ async fn assert_rehearsal_database_clean(database: &TestDatabase) {
 }
 
 async fn initial_fingerprint(database: &TestDatabase, registry: &CompiledRegistry) -> String {
+    fingerprint_named_by(None, database, registry).await
+}
+
+/// The fingerprint a package of `release` seals, or of this release when none
+/// is given. One of v0.62.0 leaves out the table that this release adds.
+async fn fingerprint_named_by(
+    release: Option<&str>,
+    database: &TestDatabase,
+    registry: &CompiledRegistry,
+) -> String {
     database.provision_policy_roles(registry).await;
     let (mut migration, task) = database.connect_migration().await;
     let transaction = migration
@@ -10245,6 +10292,12 @@ async fn initial_fingerprint(database: &TestDatabase, registry: &CompiledRegistr
     install_compiled_schema(&transaction, registry, &database.runtime_role)
         .await
         .expect("initial schema rehearses");
+    if release.is_some() {
+        transaction
+            .batch_execute(&format!("DROP TABLE {CONTINUATIONS}"))
+            .await
+            .expect("the schema of v0.62.0 lacks the table");
+    }
     let fingerprint = managed_schema_fingerprint(
         &transaction,
         &database.runtime_role,

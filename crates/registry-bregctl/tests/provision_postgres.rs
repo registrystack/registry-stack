@@ -27,8 +27,9 @@ use std::process::Command;
 
 use registry_breg::migration::successor_plan_is_empty_with_predecessor;
 use registry_breg::package::{
-    load_package, load_predecessor_package, prepare_package, PackageBuildRequest,
-    PackageLoadContext, PackageMigrationPlanInput, PackageSourceFile, VerifiedPredecessorPackage,
+    load_package, load_predecessor_package, load_predecessor_rehearsal_baseline, prepare_package,
+    PackageBuildRequest, PackageLoadContext, PackageMigrationPlanInput, PackageSourceFile,
+    VerifiedPredecessorPackage,
 };
 use registry_breg::postgres::RegistryLockKey;
 use registry_platform_canonical_json::canonicalize_json;
@@ -37,10 +38,10 @@ use registry_platform_config::Posture;
 use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
 use registry_platform_provision::test_support::{connect_verified, provision_test_env};
 use registry_platform_testing::{TestActorKind, TestAuthorizationServer, TestClient};
-use sealed_release::{record_release, seals_openapi_before_v063};
+use sealed_release::record_release;
 use serde_json::{json, Value};
 use uuid::Uuid;
-use v062_register::{sealed_by_v062, CONTINUATIONS};
+use v062_register::{activate_as_v062, CONTINUATIONS};
 
 const AUDIENCE: &str = "urn:example:applications";
 
@@ -680,7 +681,7 @@ fn seal_as(package: &Path, release: &str) {
     let manifest_path = package.join("package.json");
     let mut envelope: Value =
         serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
-    record_release(package, &mut envelope["manifest"], release);
+    record_release(&mut envelope["manifest"], release);
     std::fs::write(&manifest_path, canonicalize_json(&envelope).unwrap()).unwrap();
     std::fs::remove_file(package.join("SHA256SUMS")).unwrap();
     write_sum_file(
@@ -805,9 +806,7 @@ async fn a_reproduced_active_package_from_an_earlier_release_plans_as_this_relea
     assert_eq!(unchanged["activeSchemaFingerprint"], fingerprint);
 
     // The same project rebuilt by this release against the active package is
-    // a successor with no change and no statement. It applies unattended if
-    // both releases write the same OpenAPI document. Otherwise that file is
-    // the one reason for a person.
+    // a successor with no change and no statement, and applies unattended.
     let active = load_predecessor_package(
         &package,
         &PackageLoadContext {
@@ -852,15 +851,8 @@ async fn a_reproduced_active_package_from_an_earlier_release_plans_as_this_relea
     assert_eq!(rebuild["activation"], "successor", "{rebuild:#}");
     assert_eq!(rebuild["migration"]["changeCount"], 0);
     assert_eq!(rebuild["migration"]["generatedStatementCount"], 0);
-    let restated = seals_openapi_before_v063(&release);
-    assert_eq!(rebuild["appliesUnattended"], !restated, "{rebuild:#}");
-    let reasons = rebuild["unattendedReasons"].as_array().unwrap();
-    assert_eq!(reasons.len(), usize::from(restated), "{rebuild:#}");
-    for reason in reasons {
-        assert_eq!(reason["code"], "breg.unattended.package-file-changed");
-        let message = reason["message"].as_str().unwrap();
-        assert!(message.contains("`openapi/openapi.json`"), "{message}");
-    }
+    assert_eq!(rebuild["appliesUnattended"], true, "{rebuild:#}");
+    assert_eq!(rebuild["unattendedReasons"], json!([]));
     assert_eq!(rebuild["schemaFingerprint"], fingerprint);
     assert_eq!(rebuild["activeSchemaFingerprint"], fingerprint);
 
@@ -1082,9 +1074,11 @@ async fn a_reproduced_active_package_from_an_earlier_release_plans_as_this_relea
     );
     let (code, refused) = ctl(&unattended);
     assert_eq!(code, 1, "{refused:#}");
-    let mut expected = Vec::from_iter(restated.then_some("breg.unattended.package-file-changed"));
-    expected.push("breg.unattended.package-not-servable");
-    assert_eq!(codes(&refused["diagnostics"]), expected, "{refused:#}");
+    assert_eq!(
+        codes(&refused["diagnostics"]),
+        ["breg.unattended.package-not-servable"],
+        "{refused:#}"
+    );
     assert_eq!(ctl_ok(&status_args), before);
     admin
         .batch_execute(&format!("{claim} {live} WHERE singleton"))
@@ -1111,12 +1105,8 @@ async fn a_reproduced_active_package_from_an_earlier_release_plans_as_this_relea
         .await
         .unwrap();
 
-    // The rebuild applies with no person present, unless a person had to
-    // compare the OpenAPI document. The job is named either way.
-    let options = unattended_options(rebuild_digest);
-    let mut arguments = rebuild_args("apply");
-    arguments.extend(&options[usize::from(restated)..]);
-    let applied = ctl_ok(&arguments);
+    // The rebuild applies with no person present, and names the job.
+    let applied = ctl_ok(&unattended);
     assert_eq!(applied["activation"], "successor", "{applied:#}");
     assert_eq!(applied["packageDigest"], rebuild["packageDigest"]);
 
@@ -1674,28 +1664,115 @@ async fn has_continuations(session: &tokio_postgres::Client) -> bool {
         .get(0)
 }
 
-/// Leaves `database` as the released v0.62.0 left it with `package` active.
-async fn activate_as_v062(deployment: &Deployment, database: &str, package: &Path) {
-    let package = load_package(
-        package,
-        &PackageLoadContext {
-            posture: Posture::Production,
-        },
-    )
-    .unwrap();
+/// A frozen package the released v0.62.0 sealed.
+fn sealed_by_v062(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(format!(
+            "../registry-breg/tests/fixtures/v0.62.0-action-{name}/package"
+        ))
+        .canonicalize()
+        .unwrap()
+}
+
+/// The register revision that `bregctl package` of v0.62.0 reported for the
+/// frozen predecessor, and that BReg v0.62.0 served.
+const V062_REVISION: &str =
+    "sha256:b4346930071f40c0eb1b5da6228b388f40d39190ec23553e48f120bbcec098a5";
+
+/// The database the released v0.62.0 left with the frozen predecessor active.
+async fn activate_predecessor_as_v062(deployment: &Deployment, database: &str) {
+    let context = PackageLoadContext {
+        posture: Posture::Production,
+    };
+    let package = sealed_by_v062("predecessor");
+    let (package, registry) = load_predecessor_rehearsal_baseline(&package, &context).unwrap();
     let url = deployment.url(&deployment.migration, &deployment.passwords[0], database);
     let migration = connect_verified(&url, &deployment.ca, None).await;
     let runtime = registry_breg::postgres::SqlIdentifier::parse(&deployment.runtime_role).unwrap();
-    v062_register::activate_as_v062(&migration, &runtime, "provision-proof", &package).await;
+    let identity = activate_as_v062(
+        &migration,
+        &runtime,
+        "provision-proof",
+        &registry,
+        package.package_digest(),
+        V062_REVISION,
+    )
+    .await;
+    assert_eq!(identity.schema_fingerprint, package.schema_fingerprint());
+}
+
+/// What the engine records of its activations, and the tables it has.
+async fn engine_state(session: &tokio_postgres::Client) -> Value {
+    session
+        .query_one(
+            "SELECT jsonb_build_object(
+                 'state', (SELECT jsonb_agg(to_jsonb(state) ORDER BY to_jsonb(state)::text)
+                             FROM registry_internal.registry_state AS state),
+                 'migrations', (SELECT jsonb_agg(to_jsonb(step) ORDER BY to_jsonb(step)::text)
+                                  FROM registry_internal.registry_migrations AS step),
+                 'tables', (SELECT jsonb_agg(relation.oid::regclass::text ORDER BY relation.oid)
+                              FROM pg_catalog.pg_class AS relation
+                             WHERE relation.relkind = 'r'
+                               AND relation.relnamespace::regnamespace::text
+                                   IN ('registry_internal', 'registry_data')))::text",
+            &[],
+        )
+        .await
+        .map(|row| serde_json::from_str(row.get(0)).unwrap())
+        .unwrap()
+}
+
+/// `plan` and `apply` refuse `package` over `runtime`, name the way out and
+/// change nothing.
+async fn assert_rebuild_required(session: &tokio_postgres::Client, runtime: &str, package: &Path) {
+    let before = engine_state(session).await;
+    for command in ["plan", "apply"] {
+        let (code, refused) = ctl(&[
+            command.as_ref(),
+            "--runtime-config".as_ref(),
+            runtime.as_ref(),
+            "--package".as_ref(),
+            package.as_os_str(),
+        ]);
+        assert_eq!(code, 1, "{refused:#}");
+        let diagnostic = &refused["diagnostics"][0];
+        assert_eq!(
+            diagnostic["code"], "apply.package.build-mismatch",
+            "{refused:#}"
+        );
+        let message = diagnostic["message"].as_str().unwrap();
+        for step in ["bregctl test", "bregctl package", "--baseline-package"] {
+            assert!(message.contains(step), "{step}: {message}");
+        }
+    }
+    assert_eq!(engine_state(session).await, before);
+}
+
+/// The Actions whose prepared calls go on, with the register they were
+/// prepared under.
+async fn continued(session: &tokio_postgres::Client) -> Vec<(String, String)> {
+    session
+        .query(
+            &format!("SELECT action_id, registry_revision FROM {CONTINUATIONS} ORDER BY action_id"),
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect()
+}
+
+/// Both Actions, with the register v0.62.0 served.
+fn both_actions_continue_from_v062() -> Vec<(String, String)> {
+    ["renew-permit", "request-permit"]
+        .map(|action| (action.to_owned(), V062_REVISION.to_owned()))
+        .to_vec()
 }
 
 /// Copies the project of `package` and answers it with the schema fingerprint
-/// this release measures for it. `configure` completes the runtime file.
-fn measured_by_this_release(
-    deployment: &mut Deployment,
-    package: &Path,
-    configure: impl Fn(&str),
-) -> (PathBuf, String) {
+/// this release measures for it.
+fn measured_by_this_release(deployment: &mut Deployment, package: &Path) -> (PathBuf, String) {
     let project_root = deployment.path("project");
     std::fs::create_dir_all(project_root.join("tests")).unwrap();
     std::fs::copy(
@@ -1718,7 +1795,6 @@ fn measured_by_this_release(
         &empty_package,
         "127.0.0.1:0",
     );
-    configure(&rehearsal);
     let (code, provisioned) = deployment.provision_project(&rehearsal, &project_root);
     assert_eq!(code, 0, "{provisioned:#}");
     let measured = ctl_ok(&[
@@ -1767,21 +1843,23 @@ fn publish_successor(
 }
 
 /// An operator who changes only the programs keeps the package v0.62.0 sealed.
-/// `doctor` and `plan` accept it, and it activates again with other database
-/// roles. The same project sealed by this release then adds the table, and the
-/// calls prepared under v0.62.0 continue.
+/// This release refuses it and changes nothing. The same project built again
+/// upgrades the register: the engine's table comes with it, the calls prepared
+/// under v0.62.0 continue, and the register can change its database roles.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_untouched_v062_package_is_accepted_changes_roles_and_then_upgrades() {
+async fn an_untouched_v062_package_is_refused_and_the_rebuilt_one_upgrades() {
     let mut deployment = Deployment::new().await;
     let package = sealed_by_v062("predecessor");
+    let (project_root, fingerprint) = measured_by_this_release(&mut deployment, &package);
     let database = format!("breg_v062_{}", deployment.suffix);
     deployment.databases.push(database.clone());
     let runtime = deployment.write_runtime("activation", &database, &package, "127.0.0.1:0");
-    let (code, provisioned) = deployment.provision(&runtime, Some(&package));
+    let (code, provisioned) = deployment.provision_project(&runtime, &project_root);
     assert_eq!(code, 0, "{provisioned:#}");
-    activate_as_v062(&deployment, &database, &package).await;
+    activate_predecessor_as_v062(&deployment, &database).await;
+    let session = connect_verified(&deployment.base_url, &deployment.ca, Some(&database)).await;
 
-    let run = |command: &str, package: &Path| {
+    let run = |command: &str, runtime: &str, package: &Path| {
         ctl_ok(&[
             command.as_ref(),
             "--runtime-config".as_ref(),
@@ -1790,43 +1868,22 @@ async fn an_untouched_v062_package_is_accepted_changes_roles_and_then_upgrades()
             package.as_os_str(),
         ])
     };
-    let doctor = || {
-        ctl_ok(&[
-            "doctor".as_ref(),
-            "--runtime-config".as_ref(),
-            runtime.as_ref(),
-        ])
-    };
-    doctor();
-    let unchanged = run("plan", &package);
-    assert_eq!(unchanged["activation"], "none", "{unchanged:#}");
-    assert_eq!(unchanged["pending"], false);
-    assert_eq!(unchanged["appliesUnattended"], true, "{unchanged:#}");
-
-    // The register now serves with the migration role alone.
-    let migration_role = deployment.migration.clone();
-    let use_one_role = |runtime: &str| {
-        let mut config: Value =
-            serde_norway::from_str(&std::fs::read_to_string(runtime).unwrap()).unwrap();
-        config["database"]["roles"]["runtime"] = json!(migration_role);
-        config["database"]["runtimeUrlRef"] = config["database"]["migrationUrlRef"].clone();
-        std::fs::write(runtime, serde_norway::to_string(&config).unwrap()).unwrap();
-    };
-    use_one_role(&runtime);
-    let (code, provisioned) = deployment.provision(&runtime, Some(&package));
-    assert_eq!(code, 0, "{provisioned:#}");
-    assert_eq!(run("plan", &package)["activation"], "role-change");
-    let changed = run("apply", &package);
-    assert_eq!(changed["activation"], "role-change", "{changed:#}");
-    assert_eq!(changed["packageDigest"], unchanged["packageDigest"]);
-    assert_eq!(changed["schemaFingerprint"], unchanged["schemaFingerprint"]);
-    let session = connect_verified(&deployment.base_url, &deployment.ca, Some(&database)).await;
-    assert!(!has_continuations(&session).await);
-    doctor();
+    let before = engine_state(&session).await;
+    let (code, refused) = ctl(&[
+        "doctor".as_ref(),
+        "--runtime-config".as_ref(),
+        runtime.as_ref(),
+    ]);
+    assert_eq!(code, 1, "{refused:#}");
+    let refused = refused.to_string();
+    assert!(refused.contains("startup.package.refused"), "{refused}");
+    assert!(refused.contains("--baseline-package"), "{refused}");
+    let (code, refused) = deployment.provision(&runtime, Some(&package));
+    assert_eq!(code, 1, "{refused:#}");
+    assert_eq!(engine_state(&session).await, before);
+    assert_rebuild_required(&session, &runtime, &package).await;
 
     // The same project, sealed by this release.
-    let (project_root, fingerprint) =
-        measured_by_this_release(&mut deployment, &package, use_one_role);
     let active = load_predecessor_package(
         &package,
         &PackageLoadContext {
@@ -1894,7 +1951,7 @@ async fn an_untouched_v062_package_is_accepted_changes_roles_and_then_upgrades()
 
     let rebuilt = deployment.path("rebuilt");
     publish(&source, &rebuilt);
-    let planned = run("plan", &rebuilt);
+    let planned = run("plan", &runtime, &rebuilt);
     assert_eq!(planned["activation"], "successor", "{planned:#}");
     assert_eq!(planned["migration"]["changeCount"], 0);
     // A person looks at the engine's own change first.
@@ -1914,45 +1971,66 @@ async fn an_untouched_v062_package_is_accepted_changes_roles_and_then_upgrades()
         .filter(|reason| reason["code"] == "breg.unattended.package-file-changed")
         .map(|reason| reason["message"].as_str().unwrap())
         .collect();
-    assert_eq!(files.len(), 1, "{planned:#}");
-    assert!(files[0].contains("`openapi/openapi.json`"), "{planned:#}");
+    // The API of this release differs from the one v0.62.0 described.
+    assert_eq!(files.len(), 2, "{planned:#}");
+    for changed in [
+        "/openapi.json`",
+        "/renew-permit.availability.response.schema.json`",
+    ] {
+        assert!(
+            files.iter().any(|message| message.contains(changed)),
+            "{changed}: {planned:#}"
+        );
+    }
     assert!(planned.get("newHookReceivers").is_none(), "{planned:#}");
-    run("apply", &rebuilt);
-    let continued: Vec<(String, String)> = session
-        .query(
-            &format!("SELECT action_id, registry_revision FROM {CONTINUATIONS} ORDER BY action_id"),
-            &[],
-        )
-        .await
-        .unwrap()
-        .iter()
-        .map(|row| (row.get(0), row.get(1)))
-        .collect();
-    let context = PackageLoadContext {
-        posture: Posture::Production,
+    run("apply", &runtime, &rebuilt);
+    assert_eq!(continued(&session).await, both_actions_continue_from_v062());
+
+    // The upgraded register now serves with the migration role alone.
+    let runtime = deployment.write_runtime("rebuilt", &database, &rebuilt, "127.0.0.1:0");
+    let doctor = || {
+        ctl_ok(&[
+            "doctor".as_ref(),
+            "--runtime-config".as_ref(),
+            runtime.as_ref(),
+        ])
     };
-    let sealed = load_package(&package, &context).unwrap();
-    let earlier = sealed.registry().revision();
-    assert_eq!(
-        continued,
-        ["renew-permit", "request-permit"].map(|action| (action.to_owned(), earlier.to_owned()))
-    );
+    doctor();
+    let unchanged = run("plan", &runtime, &rebuilt);
+    assert_eq!(unchanged["activation"], "none", "{unchanged:#}");
+    assert_eq!(unchanged["appliesUnattended"], true, "{unchanged:#}");
+    let mut config: Value =
+        serde_norway::from_str(&std::fs::read_to_string(&runtime).unwrap()).unwrap();
+    config["database"]["roles"]["runtime"] = json!(deployment.migration);
+    config["database"]["runtimeUrlRef"] = config["database"]["migrationUrlRef"].clone();
+    std::fs::write(&runtime, serde_norway::to_string(&config).unwrap()).unwrap();
+    let (code, provisioned) = deployment.provision(&runtime, Some(&rebuilt));
+    assert_eq!(code, 0, "{provisioned:#}");
+    let planned = run("plan", &runtime, &rebuilt);
+    assert_eq!(planned["activation"], "role-change", "{planned:#}");
+    let changed = run("apply", &runtime, &rebuilt);
+    assert_eq!(changed["activation"], "role-change", "{changed:#}");
+    assert_eq!(changed["packageDigest"], unchanged["packageDigest"]);
+    assert_eq!(changed["schemaFingerprint"], unchanged["schemaFingerprint"]);
+    assert_eq!(continued(&session).await, both_actions_continue_from_v062());
+    doctor();
 }
 
 /// A package v0.62.0 sealed waits while the operator moves to this release. It
-/// activates as it did with v0.62.0, and the engine's table comes with the
-/// first package this release seals.
+/// is refused before anything changes. Built again on top of the active
+/// package it activates and brings the engine's table.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_waiting_v062_package_activates_and_the_next_one_adds_the_table() {
+async fn a_waiting_v062_package_is_refused_and_the_rebuilt_one_adds_the_table() {
     let mut deployment = Deployment::new().await;
     let first = sealed_by_v062("predecessor");
     let waiting = sealed_by_v062("successor");
+    let (project_root, fingerprint) = measured_by_this_release(&mut deployment, &waiting);
     let database = format!("breg_v062_next_{}", deployment.suffix);
     deployment.databases.push(database.clone());
     let runtime = deployment.write_runtime("first", &database, &first, "127.0.0.1:0");
-    let (code, provisioned) = deployment.provision(&runtime, Some(&waiting));
+    let (code, provisioned) = deployment.provision_project(&runtime, &project_root);
     assert_eq!(code, 0, "{provisioned:#}");
-    activate_as_v062(&deployment, &database, &first).await;
+    activate_predecessor_as_v062(&deployment, &database).await;
     let run = |command: &str, runtime: &str, package: &Path| {
         ctl_ok(&[
             command.as_ref(),
@@ -1971,21 +2049,31 @@ async fn a_waiting_v062_package_activates_and_the_next_one_adds_the_table() {
     };
     let session = connect_verified(&deployment.base_url, &deployment.ca, Some(&database)).await;
 
-    let planned = run("plan", &runtime, &waiting);
-    assert_eq!(planned["activation"], "successor", "{planned:#}");
-    let applied = run("apply", &runtime, &waiting);
-    assert_eq!(applied["activation"], "successor", "{applied:#}");
-    assert_eq!(
-        applied["schemaFingerprint"], planned["schemaFingerprint"],
-        "the schema is the one v0.62.0 sealed"
-    );
+    assert_rebuild_required(&session, &runtime, &waiting).await;
     assert!(!has_continuations(&session).await);
-    let runtime = deployment.write_runtime("waiting", &database, &waiting, "127.0.0.1:0");
+
+    let context = PackageLoadContext {
+        posture: Posture::Production,
+    };
+    let source = std::fs::read_to_string(project_root.join("registry.yaml")).unwrap();
+    let publish = |active: &Path, name: &str| {
+        let active = load_predecessor_package(active, &context).unwrap();
+        let to = deployment.path(name);
+        publish_successor(&active, &project_root, &source, &fingerprint, &to);
+        to
+    };
+    let rebuilt = publish(&first, "rebuilt");
+    let planned = run("plan", &runtime, &rebuilt);
+    assert_eq!(planned["activation"], "successor", "{planned:#}");
+    let applied = run("apply", &runtime, &rebuilt);
+    assert_eq!(applied["activation"], "successor", "{applied:#}");
+    assert_eq!(applied["schemaFingerprint"], fingerprint);
+    let runtime = deployment.write_runtime("rebuilt", &database, &rebuilt, "127.0.0.1:0");
     let (code, healthy) = doctor(&runtime);
     assert_eq!(code, 0, "{healthy:#}");
+    assert_eq!(continued(&session).await, both_actions_continue_from_v062());
 
-    // A difference elsewhere is not blamed on the table, which no package of
-    // v0.62.0 has.
+    // A difference elsewhere is not blamed on the table.
     let extra = "ALTER TABLE registry_internal.registry_state";
     session
         .batch_execute(&format!("{extra} ADD CONSTRAINT extra CHECK (true)"))
@@ -1999,47 +2087,28 @@ async fn a_waiting_v062_package_activates_and_the_next_one_adds_the_table() {
         .await
         .unwrap();
 
-    let (project_root, fingerprint) = measured_by_this_release(&mut deployment, &waiting, |_| ());
-    let context = PackageLoadContext {
-        posture: Posture::Production,
-    };
-    let active = load_predecessor_package(&waiting, &context).unwrap();
-    let source = std::fs::read_to_string(project_root.join("registry.yaml")).unwrap();
-    let rebuilt = deployment.path("rebuilt");
-    publish_successor(&active, &project_root, &source, &fingerprint, &rebuilt);
-    run("apply", &runtime, &rebuilt);
-    let runtime = deployment.write_runtime("rebuilt", &database, &rebuilt, "127.0.0.1:0");
-    let (code, healthy) = doctor(&runtime);
-    assert_eq!(code, 0, "{healthy:#}");
-    let served = load_package(&waiting, &context).unwrap();
-    let continued = session
-        .query(
-            &format!("SELECT DISTINCT registry_revision FROM {CONTINUATIONS}"),
-            &[],
-        )
-        .await
-        .unwrap();
-    assert_eq!(continued.len(), 1);
-    assert_eq!(
-        continued[0].get::<_, String>(0),
-        served.registry().revision()
-    );
-
-    // A package of v0.62.0 that still waits now is refused, and nothing changes.
+    // The package of v0.62.0 is refused now too. So is a package that names an
+    // earlier release and holds the files of the active one, because it changes
+    // nothing.
+    assert_rebuild_required(&session, &runtime, &waiting).await;
+    let earlier = publish(&rebuilt, "earlier");
+    seal_as(&earlier, "0.62.0");
+    let before = engine_state(&session).await;
     for command in ["plan", "apply"] {
         let (code, refused) = ctl(&[
             command.as_ref(),
             "--runtime-config".as_ref(),
             runtime.as_ref(),
             "--package".as_ref(),
-            waiting.as_os_str(),
+            earlier.as_os_str(),
         ]);
         assert_eq!(code, 1, "{refused:#}");
         assert_eq!(
-            refused["diagnostics"][0]["code"], "apply.package.refused",
+            refused["diagnostics"][0]["code"], "apply.package.empty-plan",
             "{refused:#}"
         );
     }
+    assert_eq!(engine_state(&session).await, before);
     let (code, healthy) = doctor(&runtime);
     assert_eq!(code, 0, "{healthy:#}");
 

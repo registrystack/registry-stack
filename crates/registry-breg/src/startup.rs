@@ -934,6 +934,9 @@ impl StartupError {
             Self::PackageRefused(PackageError::EngineFeatureUpgradeRequired) => {
                 "the Registry package was built before this release and predates the required Record timer store; it cannot be upgraded in place. Create a fresh database, rebuild the package with this release's `bregctl test` and `bregctl package`, and run `bregctl apply --package DIR --initial`"
             }
+            Self::PackageRefused(PackageError::GeneratedArtifactsMismatch) => {
+                crate::package::REBUILD_SUCCESSOR_PATH
+            }
             Self::PackageRefused(PackageError::PredecessorAuthoredDisplay) => {
                 crate::package::PREDECESSOR_SUCCESSOR_PATH
             }
@@ -3884,6 +3887,27 @@ mod schema_preparation_error_tests {
         ] {
             assert!(message.contains(step), "{step}: {message}");
         }
+    }
+
+    #[test]
+    fn a_package_of_another_release_keeps_its_database_and_names_the_rebuild() {
+        let message = StartupError::PackageRefused(PackageError::GeneratedArtifactsMismatch)
+            .operational_message();
+        assert_eq!(
+            PackageError::GeneratedArtifactsMismatch.to_string(),
+            message
+        );
+        for step in [
+            "Keep the database",
+            "bregctl test",
+            "bregctl package",
+            "--baseline-package",
+            "bregctl plan",
+            "bregctl apply",
+        ] {
+            assert!(message.contains(step), "{step}: {message}");
+        }
+        assert!(!message.contains("--initial"), "{message}");
     }
 
     #[test]

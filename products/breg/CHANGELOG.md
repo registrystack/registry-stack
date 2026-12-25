@@ -80,8 +80,7 @@
   `startup.database.row-policies-outdated`. The check writes nothing. If another
   release built the active package, that release still serves the database. To
   serve with this release, build a successor package and activate it. If this
-  release built it, apply the active package again. An untouched database that
-  v0.62.0 activated starts as before.
+  release built it, apply the active package again.
 - `bregctl` operator commands that cannot open the active package, such as
   `proposal-retention` and `instance-claim`, now direct to `bregctl doctor`.
 - `bregctl apply` with the active package finishes an activation of that
@@ -104,14 +103,9 @@
 - Each activation records, per Action and access profile, the earlier register
   revisions under which a prepared call means the same as under the active
   one. The record is the table `registry_internal.registry_action_continuations`.
-  The first activation of a package that this release built creates it. A
-  database without the table keeps serving its active package. A role change and
-  a repair of row policies activate the same package again and keep the record.
-  - A package that v0.62.0 or earlier built still activates over a package of
-    such a release, as before and without the table. Once a package of this
-    release is active, `plan` and `apply` refuse such a package with
-    `apply.package.refused` before maintenance begins. Build it again with this
-    release, on top of the active package.
+  The first activation of a package that this release built creates it. A role
+  change and a repair of row policies activate the same package again and keep
+  the record.
   - If a nightly build of v0.63.0 from before this change built a package, build
     it again too. The package names v0.63.0 but was sealed without the table, so
     its activation stops in maintenance.
@@ -122,9 +116,8 @@
   `registryRevision` and the `revision` the Action had there. A register
   without such revisions omits the member. While BReg cannot read the record it
   answers `503 service.unavailable`. The Rust client exposes the list on the
-  selected Action. A package that an earlier release sealed keeps its OpenAPI
-  document and its register revision without the member, so upgrading BReg alone
-  changes no saved revision.
+  selected Action. The first package of this release lists the revision that
+  v0.62.0 served, for each Action whose rules stay the same.
 - The Rust client recovers a prepared command also under a register that lists
   the saved one, with the separate call `recover_continued_action`. Everything
   but the two revisions still has to match exactly. `recover_action` stays
@@ -174,6 +167,15 @@
   the activation begins. Both took the missing table for a lost runtime grant.
   With separate database roles, startup and `bregctl doctor` did so too, and now
   report a changed catalog.
+- BREAKING: BReg v0.63.0 does not start on a package that v0.62.0 or an earlier
+  release built. `plan` and `apply` refuse such a package with
+  `apply.package.build-mismatch`, also one that was built before the upgrade and
+  still waits, and change nothing.
+  - What to change: before you start the new `breg`, build the package again with
+    the `bregctl` of v0.63.0. Give `bregctl test` and `bregctl package` the
+    active package as `--baseline-package`. Then run `bregctl plan` and
+    `bregctl apply`, and only then start the new `breg`. The database, its
+    Records and its open Proposals stay.
 - BREAKING: an immediate Action and the Apply of a Proposal check the row
   boundary, the memberships and the disclosure conditions of the rows they
   write before the guards, and answer `403 write.outside-boundary`. When both

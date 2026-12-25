@@ -433,7 +433,7 @@ impl PublishedPackage {
 
     /// Restate the package as `release` would have sealed it.
     pub fn record_release(&self, release: &str) {
-        self.reseal(|manifest| sealed_release::record_release(&self.root(), manifest, release));
+        self.reseal(|manifest| sealed_release::record_release(manifest, release));
     }
 
     /// Rewrite the manifest, and close the package again.

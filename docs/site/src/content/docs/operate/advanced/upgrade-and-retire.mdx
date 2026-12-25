@@ -15,6 +15,7 @@ Upgrade one release at a time. If you [keep a Base Registry Engine (BReg) databa
 check which versions can read its sealed package before you schedule downtime.
 Check the [target release notes](https://github.com/registrystack/registry-stack/releases) before stopping a service.
 A release that needs a fresh database cannot carry your pending work across the switch.
+For v0.63.0, [build your BReg package again](#upgrade-breg-to-v0630), also if your project did not change.
 For v0.62.0, [upgrade Casework first](#upgrade-from-v0610-to-v0620) and back up its database before you do.
 For v0.61.0, [prepare the upgrade from v0.60.x](#upgrade-from-v060x-to-v0610) before the maintenance window.
 If you run Coordinator, finish its open cases first. They do not survive the upgrade [to v0.63.0](#upgrade-coordinator-to-v0630), [to v0.62.0](#upgrade-coordinator-to-v0620) or [to v0.61.0](#replace-the-coordinator-database).
@@ -329,6 +330,21 @@ Never run one version on the database of the other. Cases that started on v0.63.
     crates/registry-coordinator/src/deployment.rs UNSUPPORTED_LAYOUT;
     crates/registry-coordinator/src/runtime.rs DEFAULT_PRODUCT_CALLS, DEFAULT_OUTSIDE_CALLS;
     crates/registry-coordinator/tests/deployment_postgres.rs prior_layouts_cannot_be_planned_or_activated_over_existing_work. */}
+
+## Upgrade BReg to v0.63.0
+
+BReg v0.63.0 does not start on a package of v0.62.0 or earlier. Build it again with the new `bregctl`, plan and apply, and only then start the new `breg`.
+
+1. Start from v0.62.0. If an activation is still in maintenance, finish it with the v0.62.0 tools.
+2. With the v0.63.0 tools, [build a successor](../../breg-changes/#test-and-package-the-successor) from the same project. Name the active package as `--baseline-package`.
+   Build a package that already waits again too. `plan` and `apply` refuse one that v0.62.0 built with `apply.package.build-mismatch`, and change nothing.
+3. Stop `breg` and [activate the successor](../../breg-changes/#activate-the-successor). Your Records and open Proposals stay.
+4. Point the runtime file at the new package, and start `breg` v0.63.0.
+
+{/* Evidence: crates/registry-breg/src/package.rs rederive, REBUILD_SUCCESSOR_PATH;
+    crates/registry-bregctl/tests/provision_postgres.rs
+    an_untouched_v062_package_is_refused_and_the_rebuilt_one_upgrades,
+    a_waiting_v062_package_is_refused_and_the_rebuilt_one_adds_the_table. */}
 
 ## Upgrade the Document Store to v0.63.0
 
@@ -921,6 +937,7 @@ because its creator cannot read, resume or cancel it after the upgrade.
 Check `manifest.compiler.release` in the active `package.json`.
 Changing the running binary can leave an older seal in place.
 BReg v0.61.0 reads v0.60.x seals without WASM.
+BReg v0.63.0 reads v0.62.x seals, but only to [build the package again](#upgrade-breg-to-v0630).
 BReg v0.62.0 reads v0.61.x seals. It refuses a v0.60.x seal, except for a package that it rebuilds to the same bytes. From v0.60.x, activate a v0.61.0 successor first.
 If the active package contains WASM, [activate a replacement on the previous release](../../../configure/breg-wasm-action-handlers/) first.
 From a v0.58.x or v0.59.x seal, first activate a v0.60.0 successor with the v0.60.0 tools, following

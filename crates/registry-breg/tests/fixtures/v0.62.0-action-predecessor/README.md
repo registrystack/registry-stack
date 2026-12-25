@@ -4,16 +4,15 @@
 0.62.0. Its project has one record type, one immediate Action, one Proposal
 Action and one access profile. All names are fictitious.
 
-BReg serves an untouched package of the release before, under the register
-revision its clients saved. `src/package/tests/predecessor_sources.rs` holds
-this release to that, and `crates/registry-bregctl/tests/provision_postgres.rs`
-takes the package through `doctor`, a change of roles and the upgrade. If a
-changed generated file makes the package fail to load, the code that restores
-the form of the earlier release needs that change too.
+This release does not serve the package. It reads it as the predecessor of a
+package built again. `src/package/tests/predecessor_sources.rs` holds this
+release to both, and `crates/registry-bregctl/tests/provision_postgres.rs` takes
+a register that v0.62.0 left through the refusal, the upgrade and a change of
+roles.
 
 Both kinds of Action are here on purpose: without the Proposal Action the
-OpenAPI document would be 170 KB smaller, but no test would notice a change to
-the part that describes Proposals.
+package would be 170 KB smaller, but no test would read a predecessor that
+describes Proposals.
 
 ## Make it again
 

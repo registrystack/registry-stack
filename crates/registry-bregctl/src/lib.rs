@@ -10246,7 +10246,7 @@ fn inspection_failure(
     }
 }
 
-const PACKAGE_BUILD_MISMATCH: &str = "the package cannot be reproduced by this compiler: a different compiler build or changed packaged content can cause this mismatch. Nothing was changed. Verify the reviewed sources, then rebuild with matching bregctl and breg executables: run `bregctl test`, then `bregctl package`; keep the exact pinned package for any activation already in maintenance";
+const PACKAGE_BUILD_MISMATCH: &str = "the package cannot be reproduced by this compiler: a different compiler build or changed packaged content can cause this mismatch. Nothing was changed. Verify the reviewed sources, then rebuild with matching bregctl and breg executables: run `bregctl test`, then `bregctl package`, each with `--baseline-package` naming the active package if the registry has one; keep the exact pinned package for any activation already in maintenance";
 
 fn package_refusal_message(
     error: &PackageError,
@@ -23578,6 +23578,7 @@ fn package_derivation_refuses_with_build_guidance_and_preserves_integrity_refusa
             "reviewed sources",
             "bregctl test",
             "bregctl package",
+            "--baseline-package",
             "exact pinned package",
         ] {
             assert!(

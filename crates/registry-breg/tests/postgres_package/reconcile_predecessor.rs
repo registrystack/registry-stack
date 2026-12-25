@@ -2633,7 +2633,7 @@ fn sealed_proposal_package(schema_fingerprint: String, release: &str) -> Package
         .unwrap();
     let manifest_path = archive.root.path().join("package.json");
     let mut envelope: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
-    record_release(archive.root.path(), &mut envelope["manifest"], release);
+    record_release(&mut envelope["manifest"], release);
     write_json(&manifest_path, &envelope);
     refresh_shared_package_envelope(archive.root.path());
     archive

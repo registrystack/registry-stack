@@ -6,9 +6,8 @@ sealed by the same released `bregctl` 0.62.0. It adds the optional field
 `remark` to the record type and changes nothing else in the project.
 
 It stands for a package that waits while the operator moves to this release.
-`crates/registry-bregctl/tests/provision_postgres.rs` activates it with this
-release over its predecessor. `crates/registry-breg/tests/postgres_migration.rs`
-plans it with this release over a database that lost a grant.
+`crates/registry-bregctl/tests/provision_postgres.rs` holds this release to
+refuse it, and activates its project, built again, over the predecessor.
 
 ## Make it again
 
