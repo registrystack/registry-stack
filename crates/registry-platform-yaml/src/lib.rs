@@ -106,6 +106,7 @@
 //! without positions.
 
 mod check_acceptances;
+mod circular;
 mod de;
 mod diagnostic;
 mod document;
@@ -127,6 +128,7 @@ pub use check_acceptances::{
     CHECK_ACCEPTANCES_API_VERSION, CHECK_ACCEPTANCES_FILE, CHECK_ACCEPTANCES_FORMAT,
     CHECK_ACCEPTANCES_KIND, CHECK_ACCEPTANCES_SCHEMA_ID,
 };
+pub use circular::circular_reference;
 pub use de::{gated_site, GatedSite, Invalid, DEVELOPMENT_ONLY, SHARED_BLOCK_PREFIX};
 pub use diagnostic::{Diagnostic, Related, Report, Severity, Source};
 pub use document::{
