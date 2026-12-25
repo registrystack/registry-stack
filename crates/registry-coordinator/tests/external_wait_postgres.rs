@@ -56,7 +56,12 @@ impl Harness {
         let url = std::env::var("COORDINATOR_TEST_DATABASE_URL")
             .expect("disposable PostgreSQL is required");
         let namespace = format!("coordinator_{}", Uuid::new_v4().simple());
-        let store = Arc::new(Store::connect(&url, &namespace).await.unwrap());
+        let store = Arc::new(
+            Store::connect(&url, &namespace)
+                .await
+                .unwrap()
+                .with_connections(&runtime.connections),
+        );
         store.migrate().await.unwrap();
         Self {
             definition,

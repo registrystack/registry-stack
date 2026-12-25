@@ -438,7 +438,13 @@ fn spawn_service_with(
     )
 }
 async fn await_service_exit(child: &mut ServiceProcess) -> std::process::ExitStatus {
-    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+    await_service_exit_within(child, std::time::Duration::from_secs(10)).await
+}
+async fn await_service_exit_within(
+    child: &mut ServiceProcess,
+    limit: std::time::Duration,
+) -> std::process::ExitStatus {
+    tokio::time::timeout(limit, async {
         loop {
             if let Some(status) = child.try_wait().unwrap() {
                 return status;
@@ -6266,6 +6272,15 @@ async fn deployment_operators_act_on_every_flow_without_a_flow_list() {
     assert!(response.headers().contains_key("strict-transport-security"));
     let baseline: Value = response.json().await.unwrap();
     assert_eq!(baseline["activationReady"], true);
+    assert_eq!(
+        baseline["shutdownGraceSeconds"],
+        runtime.shutdown_grace().as_secs()
+    );
+    let limits = baseline["connections"].as_object().unwrap();
+    assert!(limits.keys().eq(runtime.connections.keys()));
+    assert!(limits
+        .values()
+        .all(|limits| limits["maximumConcurrentCalls"].as_u64() >= Some(1)));
 
     let mismatch = registry_platform_config::declared_from(Some("development"), None).unwrap();
     let mut opposite_runtime = runtime.as_ref().clone();
@@ -6983,6 +6998,135 @@ fn sample(body: &str, series: &str) -> Option<u64> {
         .find_map(|line| line.strip_prefix(series)?.strip_prefix(' ')?.parse().ok())
 }
 
+/// The stop waits for the longest call of the runtime file and not only for the
+/// time that a product needs. Three answers that come after more than 15 seconds
+/// are recorded, and the process then ends by itself.
+#[tokio::test]
+async fn a_terminated_service_records_the_answers_of_long_calls() {
+    use wiremock::{
+        matchers::{method, path},
+        Mock, MockServer, ResponseTemplate,
+    };
+    let answer_after = std::time::Duration::from_secs(17);
+    let mut f = TwoFlowFixture::start().await;
+    let outside = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/token"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(
+            json!({"access_token": "synthetic", "token_type": "Bearer", "expires_in": 300}),
+        ))
+        .mount(&outside)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/bills"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"billId": "bill-7"}))
+                .set_delay(answer_after),
+        )
+        .mount(&outside)
+        .await;
+    let mut authorization = f.doc["connections"]["applications"]["authorization"].clone();
+    authorization["tokenEndpoint"] = json!(format!("{}/token", outside.uri()));
+    f.doc["connections"]["payments"] = json!({
+        "type": "external-http",
+        "baseUrl": outside.uri(),
+        "paths": ["bills/status"],
+        "commandPath": "bills",
+        "attemptTimeoutMilliseconds": 20_000,
+        "maximumConcurrentCalls": 3,
+        "authorization": authorization,
+        "responseSchema": {"type": "object", "required": ["status", "body"]},
+    });
+    let port = next_service_port();
+    let origin = format!("http://127.0.0.1:{port}");
+    f.doc["deployment"]["listener"]["bind"] = json!(format!("127.0.0.1:{port}"));
+    let project =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/external-command");
+    let bills = f.pin(&project, "bills");
+    let audit = f.doc["deployment"]["auditFile"].clone();
+    f.doc["deployment"]["auditFile"] = json!(f.root_path.join("service-audit.jsonl"));
+    let (service_path, _, _) = f.runtime("service.yaml", json!([bills.clone()]));
+    f.doc["deployment"]["auditFile"] = audit;
+    let (_, runtime, workflows) = f.runtime("bills.yaml", json!([bills]));
+    let migration = deployment::open_ctl(&runtime, true).await.unwrap();
+    deployment::apply(&migration, &runtime, &workflows, &[], None)
+        .await
+        .unwrap();
+    let http = registry_platform_httputil::reqwest_client();
+    let mut child = spawn_service(&service_path, false);
+    let mut lines = stderr_lines(&mut child);
+    let mut seen = Vec::new();
+    await_service_start(&mut lines, &mut seen).await;
+    probe_service_readiness(&http, &origin, std::time::Duration::from_secs(10))
+        .await
+        .unwrap_or_else(|diagnostic| panic!("service was not ready: {diagnostic}"));
+    assert_service_running(&mut child, &mut lines, &mut seen).await;
+    let producer = f.token("producer-wide", "owner-wide", "coordinator:start");
+    for case in ["application-1", "application-2", "application-3"] {
+        let (status, body) = start_run(
+            &http,
+            &origin,
+            &producer,
+            case,
+            "fee-bill",
+            json!({"applicationId": case, "amount": 2500}),
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+    }
+    let sent = || async {
+        let requests = outside.received_requests().await.unwrap();
+        requests
+            .iter()
+            .filter(|request| request.url.path() == "/bills")
+            .count()
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while sent().await < 3 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("three calls are out");
+
+    let stopped = std::time::Instant::now();
+    assert!(std::process::Command::new("kill")
+        .arg("-TERM")
+        .arg(child.id().to_string())
+        .status()
+        .unwrap()
+        .success());
+    let status = await_service_exit_within(&mut child, std::time::Duration::from_secs(35)).await;
+    assert!(
+        stopped.elapsed() > std::time::Duration::from_secs(15),
+        "the service left its calls: {:?}",
+        stopped.elapsed()
+    );
+    while let Some(line) = lines.recv().await {
+        seen.push(line);
+    }
+    assert!(status.success(), "{status:?}: {seen:#?}");
+    assert_eq!(sent().await, 3, "no call goes out after the stop");
+    let steps: Vec<(String, i16, bool, bool)> = f
+        .admin
+        .query(
+            &format!(
+                "SELECT state, attempt, uncertain, lease_token IS NULL FROM {}.jobs WHERE step='create'",
+                f.namespace
+            ),
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| (row.get(0), row.get(1), row.get(2), row.get(3)))
+        .collect();
+    assert_eq!(steps, vec![("delivered".to_owned(), 1, false, true); 3]);
+    drop(migration);
+    f.stop().await;
+}
+
 /// The operator reads the closed series on the metrics socket only. Refusals
 /// and admissions move them, and a store the service cannot read leaves the
 /// dispatch gauge without samples rather than reporting an empty queue.
@@ -7030,6 +7174,16 @@ async fn the_metrics_listener_counts_closed_series_and_leaves_the_gauge_stale_in
             "{body}"
         );
     }
+    // The served store knows the connections of the runtime file, which also
+    // decide how long an attempt may last.
+    assert_eq!(
+        sample(
+            &body,
+            "coordinator_connection_running_steps{connection=\"applications\"}"
+        ),
+        Some(0),
+        "{body}"
+    );
     // The public listener serves no metrics route.
     assert_eq!(
         http.get(format!("{origin}/metrics"))

@@ -1983,9 +1983,6 @@ impl<S: DispatchStore> Dispatcher<S> {
         }
     }
 
-    /// Write one lease-ending transition under `fence`, with the consumer's
-    /// extra columns. `lapsed` additionally requires the lease to have
-    /// expired, so recovery never takes over a live lease.
     /// Whether `fence` still names the leased job. The lease may have lapsed, as
     /// long as nobody recovered it.
     ///
@@ -2024,6 +2021,9 @@ impl<S: DispatchStore> Dispatcher<S> {
         Ok(row.is_some())
     }
 
+    /// Write one lease-ending transition under `fence`, with the consumer's
+    /// extra columns. `lapsed` additionally requires the lease to have
+    /// expired, so recovery never takes over a live lease.
     async fn transition(
         &self,
         transaction: &Transaction<'_>,

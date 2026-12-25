@@ -229,6 +229,9 @@ coordinator:
   enabled: false
   # Serving remains fenced until the reviewed package is active.
   serve: false
+  # The longest attemptTimeoutMilliseconds of an outside connection in seconds,
+  # plus 21. Raise both in the same change, because a running Pod keeps its value.
+  terminationGracePeriodSeconds: 31
   image:
     repository: ""
     digest: ""

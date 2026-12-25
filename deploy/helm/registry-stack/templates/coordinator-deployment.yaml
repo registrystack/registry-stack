@@ -25,6 +25,7 @@ spec:
         registrystack.org/package-digest: {{ .Values.coordinator.package.expectedDigest | quote }}
     spec:
       automountServiceAccountToken: false
+      terminationGracePeriodSeconds: {{ .Values.coordinator.terminationGracePeriodSeconds }}
       securityContext:
         {{- include "registry-stack.podSecurityContext" . | nindent 8 }}
       {{- include "registry-stack.imagePullSecrets" . | nindent 6 }}

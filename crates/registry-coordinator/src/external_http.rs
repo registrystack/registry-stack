@@ -29,10 +29,25 @@ use registry_platform_config::SecretReference;
 // service function, and what it gets when it writes nothing. The numbers of
 // the same kind in `operations` are sealed in every pinned package and never
 // move, so these are separate.
-const DEFAULT_ATTEMPT_TIMEOUT_MILLISECONDS: u64 = 2_000;
-pub(crate) const MAXIMUM_ATTEMPT_TIMEOUT_MILLISECONDS: u64 = 2_000;
+const DEFAULT_ATTEMPT_TIMEOUT_MILLISECONDS: u64 = 10_000;
+const MAXIMUM_ATTEMPT_TIMEOUT_MILLISECONDS: u64 = 120_000;
 const DEFAULT_RESPONSE_BYTES: u64 = 65_536;
 const MAXIMUM_RESPONSE_BYTES: u64 = 65_536;
+
+/// What an attempt has beside its call: five seconds to look up the destination
+/// and sign in, and one second to mark the command as sent.
+const TIME_BESIDE_CALL: Duration = Duration::from_secs(6);
+/// The attempt of the longest call that a deployment may write.
+pub(crate) const LONGEST_ATTEMPT: Duration =
+    Duration::from_millis(MAXIMUM_ATTEMPT_TIMEOUT_MILLISECONDS).saturating_add(TIME_BESIDE_CALL);
+
+/// How long one attempt may last whose call may take `milliseconds`. The usual
+/// attempt has room for a short call.
+pub(crate) fn attempt_timeout(milliseconds: u64) -> Duration {
+    Duration::from_millis(milliseconds)
+        .saturating_add(TIME_BESIDE_CALL)
+        .max(crate::store::ATTEMPT_TIMEOUT)
+}
 
 /// The reviewed directory contract and environment-specific destination.
 #[derive(Clone, Serialize, Deserialize)]

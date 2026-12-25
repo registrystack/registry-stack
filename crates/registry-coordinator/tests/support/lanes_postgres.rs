@@ -8,7 +8,7 @@ use crate::{
     definition::{CompletionDefinition, Definition},
     protected_state::StateKeys,
     protocol::{AdapterSet, CallOutcome, CallRequest, CompletionObservation, Operation},
-    store::StoreSecurity,
+    store::{StoreSecurity, ATTEMPT_TIMEOUT},
 };
 use async_trait::async_trait;
 use registry_platform_audit::{AuditProfile, AuditWriter};
@@ -1280,12 +1280,51 @@ async fn transforms_near_their_limit_leave_time_for_other_requests() {
     );
 }
 
+/// The lease of a step follows the call of its connection. A kill therefore
+/// holds a case for no longer than its own service may take.
+#[tokio::test]
+async fn a_lease_lasts_as_long_as_the_call_of_its_connection() {
+    let services = Services::new(&[]);
+    let mut rig = Rig::new(services).await;
+    let longest = crate::external_http::LONGEST_ATTEMPT;
+    let times = [("casework", ATTEMPT_TIMEOUT), ("tax", longest)];
+    let times = times.map(|(name, time)| (name.to_owned(), time));
+    rig.store = Arc::new(
+        (*rig.store)
+            .clone()
+            .with_attempt_timeouts(times.into_iter()),
+    );
+    let dispatchers = rig.store.lane_dispatchers().unwrap();
+    for (connection, seconds) in [("casework", 15.0), ("tax", 131.0), ("gone", 15.0)] {
+        let run = rig.call(&call(connection)).await;
+        rig.lease(&dispatchers, "call").await;
+        let lease: f64 = rig
+            .client
+            .query_one(
+                &format!(
+                    "SELECT EXTRACT(EPOCH FROM lease_expires_at-attempt_started_at)::float8
+                     FROM {}.jobs WHERE run_id=$1 AND step='call'",
+                    rig.namespace
+                ),
+                &[&run],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert!((lease - seconds).abs() < 0.5, "{connection}: {lease}");
+    }
+}
+
 #[tokio::test]
 async fn the_metrics_name_the_configured_connections_alone() {
     let services = Services::new(&[("tax", Answer::Never), ("gone", Answer::Never)]);
     let mut rig = Rig::new(services.clone()).await;
     let names = ["casework", "tax"].map(str::to_owned);
-    rig.store = Arc::new((*rig.store).clone().with_connections(names.into_iter()));
+    rig.store = Arc::new(
+        (*rig.store)
+            .clone()
+            .with_attempt_timeouts(names.into_iter().map(|name| (name, ATTEMPT_TIMEOUT))),
+    );
     let (tax, gone) = (call("tax"), call("gone"));
     for _ in 0..3 {
         rig.call(&tax).await;

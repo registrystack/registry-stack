@@ -1892,12 +1892,17 @@ mod tests {
     use serde_json::{json, Value};
     use std::time::{Duration, SystemTime};
 
-    /// A sign-in that needs all of its time is still followed by a send.
+    /// A sign-in that needs all of its time is still followed by a send,
+    /// however long the call of the connection may take.
     #[test]
-    fn preparation_mark_and_the_longest_call_fit_into_one_attempt() {
-        use crate::external_http::{MAXIMUM_ATTEMPT_TIMEOUT_MILLISECONDS, PREPARATION_TIMEOUT};
-        let call = Duration::from_millis(MAXIMUM_ATTEMPT_TIMEOUT_MILLISECONDS);
-        assert!(PREPARATION_TIMEOUT + super::MARK_TIME + call <= crate::store::ATTEMPT_TIMEOUT);
+    fn preparation_mark_and_the_call_fit_into_one_attempt() {
+        use crate::external_http::{attempt_timeout, LONGEST_ATTEMPT, PREPARATION_TIMEOUT};
+        for milliseconds in [1, 2_000, 4_000, 4_001, 10_000, 120_000] {
+            let call = Duration::from_millis(milliseconds);
+            let attempt = attempt_timeout(milliseconds);
+            assert!(PREPARATION_TIMEOUT + super::MARK_TIME + call <= attempt);
+            assert!(attempt <= LONGEST_ATTEMPT);
+        }
     }
 
     /// While an earlier attempt may have sent the notice, no answer but a

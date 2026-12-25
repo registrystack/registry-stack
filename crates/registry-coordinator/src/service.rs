@@ -7,13 +7,12 @@ use crate::{
     metrics,
     protocol::AdapterSet,
     runtime::RuntimeConfig,
+    runtime::MINIMUM_SHUTDOWN_GRACE,
     stop_log::WriteAtEnd,
-    store::ATTEMPT_TIMEOUT,
     worker::Worker,
     CoordinatorError, Result,
 };
 use clap::{CommandFactory, Parser};
-use registry_platform_dispatch::postgres::LEASE_FINALIZATION_ALLOWANCE;
 use std::{
     future::Future,
     path::{Path, PathBuf},
@@ -25,10 +24,6 @@ use tokio::{sync::watch, time::Instant};
 // Full schema/role inspection is an operator health check. Each worker
 // transaction still verifies package activation and key custody before I/O.
 const DEPLOYMENT_RECHECK_INTERVAL: Duration = Duration::from_secs(30);
-/// How long a stop waits for the attempts in flight and the requests being
-/// answered: one attempt plus the finalization allowance its lease carries,
-/// so an attempt that began just before the stop can still record its outcome.
-const SHUTDOWN_GRACE: Duration = ATTEMPT_TIMEOUT.saturating_add(LEASE_FINALIZATION_ALLOWANCE);
 /// Pause between calendar sweeps. An idle check reads one cursor row and an
 /// occurrence is due at most once a month, so a second is prompt enough.
 const CALENDAR_SWEEP_INTERVAL: Duration = Duration::from_secs(1);
@@ -106,6 +101,12 @@ impl StartupInputs {
 
     pub fn deployment(&self) -> Result<&deployment::DeploymentConfig> {
         deployment::config(&self.runtime)
+    }
+
+    /// How long [`Self::serve_until`] may take after `shutdown` resolved.
+    #[must_use]
+    pub fn shutdown_grace(&self) -> Duration {
+        self.runtime.shutdown_grace()
     }
 
     #[must_use]
@@ -254,23 +255,25 @@ async fn serve(
         },
         || lanes.tick(poll_interval, stop_requested(stopped.clone())),
     );
-    let worker = finish_lanes(polls, lanes.drain());
+    let grace = runtime.shutdown_grace();
+    let worker = finish_lanes(polls, lanes.drain(), grace);
     tracing::info!(
         listener = %d.listener.bind.socket_addr(),
         metrics_listener = d.metrics_listener.is_some(),
         recovery_only,
         "serving Registry Coordinator"
     );
-    serve_until(server, alongside(worker, sweeps), shutdown, stop).await
+    serve_until(server, alongside(worker, sweeps), shutdown, stop, grace).await
 }
 
 /// Run the worker loop, and let the lanes finish whatever ends it: an attempt
 /// that was sent already must record its outcome. After a stop the caller
 /// bounds the wait. After an error, or a panic of the loop itself, nobody else
-/// does, so the lanes get [`SHUTDOWN_GRACE`].
+/// does, so the lanes get `grace`.
 async fn finish_lanes(
     polls: impl Future<Output = Result<()>>,
     drain: impl Future<Output = ()>,
+    grace: Duration,
 ) -> Result<()> {
     let ended = caught(polls).await.unwrap_or_else(|()| {
         Err(CoordinatorError::new(
@@ -282,8 +285,8 @@ async fn finish_lanes(
     match ended {
         Ok(()) => drain.await,
         Err(_) => {
-            if tokio::time::timeout(SHUTDOWN_GRACE, drain).await.is_err() {
-                warn_unfinished();
+            if tokio::time::timeout(grace, drain).await.is_err() {
+                warn_unfinished(grace);
             }
         }
     }
@@ -305,9 +308,9 @@ async fn caught<T>(future: impl Future<Output = T>) -> std::result::Result<T, ()
     .await
 }
 
-fn warn_unfinished() {
+fn warn_unfinished(grace: Duration) {
     tracing::warn!(
-        grace_seconds = SHUTDOWN_GRACE.as_secs(),
+        grace_seconds = grace.as_secs(),
         "stopped with work still in flight; an unfinished attempt is recovered once its lease expires"
     );
 }
@@ -413,8 +416,9 @@ async fn pause(delay: Duration, stopped: &watch::Receiver<bool>) -> bool {
 
 /// Run the listener and the worker until `shutdown` resolves, then stop both:
 /// the listener accepts no new connection and answers the requests it holds,
-/// and the worker leases nothing more and finishes the attempts in flight. Both
-/// get [`SHUTDOWN_GRACE`]. An attempt still unfinished after it keeps its lease
+/// and the worker leases nothing more and finishes the attempts in flight. The
+/// worker gets `grace`. The listener gets [`MINIMUM_SHUTDOWN_GRACE`], so that a
+/// slow client cannot use up the longer time. An attempt still unfinished after it keeps its lease
 /// until the lease expires, and Dispatch recovers it as it recovers the attempt
 /// of a worker that crashed. Either one stopping before `shutdown` ends the
 /// service with its result. A listener that is lost stops the worker first, with
@@ -424,13 +428,14 @@ async fn serve_until(
     worker: impl Future<Output = Result<()>>,
     shutdown: impl Future<Output = ()>,
     stop: watch::Sender<bool>,
+    grace: Duration,
 ) -> Result<()> {
     tokio::pin!(server, worker, shutdown);
     tokio::select! {
         result = &mut server => {
             stop.send_replace(true);
-            if tokio::time::timeout(SHUTDOWN_GRACE, &mut worker).await.is_err() {
-                warn_unfinished();
+            if tokio::time::timeout(grace, &mut worker).await.is_err() {
+                warn_unfinished(grace);
             }
             return result;
         }
@@ -438,21 +443,27 @@ async fn serve_until(
         () = &mut shutdown => {}
     }
     tracing::info!(
-        grace_seconds = SHUTDOWN_GRACE.as_secs(),
+        grace_seconds = grace.as_secs(),
         "stopping: no new request or attempt is accepted, the work in flight finishes"
     );
     stop.send_replace(true);
-    match tokio::time::timeout(SHUTDOWN_GRACE, async {
-        tokio::join!(&mut server, &mut worker)
-    })
-    .await
-    {
-        Ok((served, worked)) => {
-            served?;
-            worked?;
-            tracing::info!("stopped");
+    let (served, worked) = tokio::join!(
+        tokio::time::timeout(MINIMUM_SHUTDOWN_GRACE, &mut server),
+        tokio::time::timeout(grace, &mut worker),
+    );
+    let requests_finished = served.is_ok();
+    served.unwrap_or(Ok(()))?;
+    match worked {
+        Ok(worked) => worked?,
+        Err(_) => {
+            warn_unfinished(grace);
+            return Ok(());
         }
-        Err(_) => warn_unfinished(),
+    }
+    if requests_finished {
+        tracing::info!("stopped");
+    } else {
+        tracing::warn!("stopped with a request still open; the caller has to repeat it");
     }
     Ok(())
 }
@@ -1091,14 +1102,8 @@ mod tests {
         task.await.unwrap().unwrap();
     }
 
-    #[test]
-    fn the_shutdown_grace_covers_one_attempt_and_its_finalization() {
-        assert_eq!(SHUTDOWN_GRACE, Duration::from_secs(15));
-        assert_eq!(
-            SHUTDOWN_GRACE,
-            ATTEMPT_TIMEOUT + LEASE_FINALIZATION_ALLOWANCE
-        );
-    }
+    /// The time that the lanes get in these tests.
+    const GRACE: Duration = Duration::from_secs(21);
 
     #[tokio::test(start_paused = true)]
     async fn shutdown_stops_the_listener_and_waits_for_the_attempt_in_flight() {
@@ -1128,6 +1133,7 @@ mod tests {
             worker,
             tokio::time::sleep(Duration::from_secs(1)),
             stop,
+            GRACE,
         )
         .await
         .unwrap();
@@ -1148,10 +1154,35 @@ mod tests {
             std::future::pending(),
             std::future::ready(()),
             stop,
+            GRACE,
         )
         .await
         .unwrap();
-        assert_eq!(begun.elapsed(), SHUTDOWN_GRACE);
+        assert_eq!(begun.elapsed(), GRACE);
+    }
+
+    /// The longer time is for the lanes. A client that reads slowly gets the
+    /// usual time, and a stop ends as soon as the lanes are done.
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_client_does_not_use_the_time_of_the_lanes() {
+        for (call, stopped_after) in [(1, 15), (18, 18), (40, 21)] {
+            let (stop, stopped) = watch::channel(false);
+            let begun = Instant::now();
+            serve_until(
+                std::future::pending(),
+                async {
+                    stop_requested(stopped).await;
+                    tokio::time::sleep(Duration::from_secs(call)).await;
+                    Ok(())
+                },
+                std::future::ready(()),
+                stop,
+                GRACE,
+            )
+            .await
+            .unwrap();
+            assert_eq!(begun.elapsed(), Duration::from_secs(stopped_after));
+        }
     }
 
     /// A listener that is lost ends the service, but not before the attempts in
@@ -1171,6 +1202,7 @@ mod tests {
             },
             std::future::pending(),
             stop,
+            GRACE,
         )
         .await
         .unwrap_err();
@@ -1185,17 +1217,18 @@ mod tests {
             std::future::pending(),
             std::future::pending(),
             stop,
+            GRACE,
         )
         .await
         .unwrap_err();
-        assert_eq!(begun.elapsed(), SHUTDOWN_GRACE);
+        assert_eq!(begun.elapsed(), GRACE);
     }
 
     #[tokio::test(start_paused = true)]
     async fn the_lanes_finish_whatever_ends_the_loop() {
         let drain = |seconds| tokio::time::sleep(Duration::from_secs(seconds));
         let begun = Instant::now();
-        finish_lanes(std::future::ready(Ok(())), drain(40))
+        finish_lanes(std::future::ready(Ok(())), drain(40), GRACE)
             .await
             .unwrap();
         assert_eq!(
@@ -1208,6 +1241,7 @@ mod tests {
         let error = finish_lanes(
             std::future::ready(Err(refusal("activation-changed"))),
             drain(4),
+            GRACE,
         )
         .await
         .unwrap_err();
@@ -1218,10 +1252,11 @@ mod tests {
         finish_lanes(
             std::future::ready(Err(refusal("activation-changed"))),
             drain(40),
+            GRACE,
         )
         .await
         .unwrap_err();
-        assert_eq!(begun.elapsed(), SHUTDOWN_GRACE);
+        assert_eq!(begun.elapsed(), GRACE);
     }
 
     #[tokio::test(start_paused = true)]
@@ -1233,6 +1268,7 @@ mod tests {
                 panic!("synthetic crash of the worker loop");
             },
             tokio::time::sleep(Duration::from_secs(4)),
+            GRACE,
         )
         .await
         .unwrap_err();
@@ -1251,6 +1287,7 @@ mod tests {
             std::future::ready(Err(refusal("deployment.refused"))),
             std::future::pending(),
             stop,
+            GRACE,
         )
         .await
         .unwrap_err();
@@ -1275,6 +1312,7 @@ mod tests {
             },
             std::future::ready(()),
             stop,
+            GRACE,
         )
         .await
         .unwrap_err();

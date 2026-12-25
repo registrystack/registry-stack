@@ -402,7 +402,7 @@ fn directory_examples_follow_the_configured_response_contract_offline() {
         panic!("expected external HTTP connection")
     };
     assert!(external.authorization.is_none());
-    assert_eq!(external.attempt_timeout_milliseconds.get(), 2000);
+    assert_eq!(external.attempt_timeout_milliseconds.get(), 10_000);
     assert_eq!(external.maximum_response_bytes.get(), 65536);
     let schema = jsonschema::JSONSchema::options()
         .with_draft(jsonschema::Draft::Draft202012)
@@ -444,13 +444,14 @@ fn directory_examples_follow_the_configured_response_contract_offline() {
             "status {status}"
         );
     }
-    // Ten attempts of at most ten seconds and nine waits of at most the
-    // 300-second backoff cap, which a Retry-After never exceeds, fit in the
-    // run deadline, so a directory that stays busy reaches the workflow.
+    // Ten attempts and nine waits of at most the 300-second backoff cap, which
+    // a Retry-After never exceeds, fit in the run deadline, so a directory that
+    // stays busy reaches the workflow. An attempt lasts the default call of ten
+    // seconds and six more for the sign-in and the mark.
     let admitted = chrono::Utc::now();
     let deadline = definition.deadline_at(admitted).unwrap() - admitted;
     assert!(
-        deadline.num_seconds() >= 10 * 10 + 9 * 300,
+        deadline.num_seconds() >= 10 * 16 + 9 * 300,
         "the run deadline is shorter than the full retry budget"
     );
     assert_eq!(

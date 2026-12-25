@@ -40,5 +40,5 @@ pub use outcome::{
 };
 pub use retry::{
     frozen_retry_delay, remaining_attempt_budget, AttemptTimeoutBound, Backoff, Jitter, JobPolicy,
-    RetrySchedule, UncertainOutcome, MAX_ATTEMPT_TIMEOUT,
+    RetrySchedule, UncertainOutcome, MAX_ATTEMPT_TIMEOUT, MAX_LONG_ATTEMPT_TIMEOUT,
 };

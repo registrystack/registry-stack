@@ -9,6 +9,11 @@ use crate::outcome::{ConfigError, DispatchError};
 /// The longest attempt timeout any consumer may allow.
 pub const MAX_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// The longest attempt timeout of a consumer whose attempt waits for an outside
+/// service that may take two minutes. See
+/// [`AttemptTimeoutBound::for_long_calls`].
+pub const MAX_LONG_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(130);
+
 /// The attempt timeouts one consumer accepts from its captured policies.
 ///
 /// A claimed job whose captured timeout falls outside the bound is refused
@@ -28,7 +33,32 @@ impl AttemptTimeoutBound {
     /// [`ConfigError::AttemptTimeoutBound`] when `minimum` is zero, exceeds
     /// `maximum`, or `maximum` exceeds [`MAX_ATTEMPT_TIMEOUT`].
     pub fn new(minimum: Duration, maximum: Duration) -> Result<Self, ConfigError> {
-        if minimum.is_zero() || minimum > maximum || maximum > MAX_ATTEMPT_TIMEOUT {
+        Self::within(minimum, maximum, MAX_ATTEMPT_TIMEOUT)
+    }
+
+    /// Bound attempt timeouts to `minimum..=maximum` for a consumer whose
+    /// attempts call outside services that may answer after two minutes.
+    ///
+    /// A long attempt holds its lane and its lease for as long, and a stop or
+    /// a recovery waits for it. So a consumer needs lanes that a slow service
+    /// cannot fill, and a stop time that follows its longest attempt. Every
+    /// other consumer uses [`Self::new`]. `tests/long_calls.rs` names the
+    /// consumers that may call this.
+    ///
+    /// # Errors
+    ///
+    /// [`ConfigError::AttemptTimeoutBound`] when `minimum` is zero, exceeds
+    /// `maximum`, or `maximum` exceeds [`MAX_LONG_ATTEMPT_TIMEOUT`].
+    pub fn for_long_calls(minimum: Duration, maximum: Duration) -> Result<Self, ConfigError> {
+        Self::within(minimum, maximum, MAX_LONG_ATTEMPT_TIMEOUT)
+    }
+
+    fn within(
+        minimum: Duration,
+        maximum: Duration,
+        longest: Duration,
+    ) -> Result<Self, ConfigError> {
+        if minimum.is_zero() || minimum > maximum || maximum > longest {
             return Err(ConfigError::AttemptTimeoutBound);
         }
         Ok(Self { minimum, maximum })
@@ -404,6 +434,25 @@ mod tests {
         ] {
             assert_eq!(
                 AttemptTimeoutBound::new(minimum, maximum),
+                Err(ConfigError::AttemptTimeoutBound)
+            );
+        }
+    }
+
+    #[test]
+    fn long_calls_have_a_limit_of_their_own() {
+        let second = Duration::from_secs(1);
+        let bound = AttemptTimeoutBound::for_long_calls(second, MAX_LONG_ATTEMPT_TIMEOUT)
+            .expect("the longest bound is valid");
+        assert!(bound.contains(Duration::from_secs(130)));
+        assert!(!bound.contains(Duration::from_millis(130_001)));
+        for (minimum, maximum) in [
+            (Duration::ZERO, second),
+            (2 * second, second),
+            (second, Duration::from_millis(130_001)),
+        ] {
+            assert_eq!(
+                AttemptTimeoutBound::for_long_calls(minimum, maximum),
                 Err(ConfigError::AttemptTimeoutBound)
             );
         }

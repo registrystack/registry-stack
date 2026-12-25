@@ -210,6 +210,10 @@ session:
       nginx.ingress.kubernetes.io/proxy-send-timeout: "65"
 ```
 
+If Coordinator reaches functions through this proxy, set both timeouts above
+the longest `attemptTimeoutMilliseconds` of its `service-function` connections,
+or give Coordinator the internal address.
+
 ## Plain HTTP issuer hops
 
 The edge terminates issuer TLS at `127.0.0.1:9443`. Behind it, two hops carry

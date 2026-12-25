@@ -21,7 +21,10 @@ The pure half is always compiled:
   its expiry expires it instead of leasing it, and a retry that would fall at
   or after the expiry expires the job instead.
 - `AttemptTimeoutBound` is the range of attempt timeouts one consumer accepts,
-  at most `MAX_ATTEMPT_TIMEOUT` (60 seconds). A claimed job whose captured
+  at most `MAX_ATTEMPT_TIMEOUT` (60 seconds). `for_long_calls` allows
+  `MAX_LONG_ATTEMPT_TIMEOUT` (130 seconds) to the consumers that
+  `tests/long_calls.rs` names, which keep lanes free beside a slow service and
+  stop only after their longest attempt. A claimed job whose captured
   timeout falls outside it is refused before it is leased.
 - `SendOutcome` is what a transport reports: `Accepted` with an optional
   receiver reference of at most 128 bytes, `Transient` with an optional pause

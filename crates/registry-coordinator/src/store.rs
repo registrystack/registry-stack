@@ -10,6 +10,7 @@ use crate::{
     metrics::{ConnectionLoad, DispatchDepth, Metrics, RunHolds, RunOutcome},
     protected_state::StateKeys,
     protocol::{CallRequest, HoldDetail, ProposalObservation, ReceiptCheck},
+    runtime::ConnectionConfig,
     stop_log::{StopLog, StoppedRun},
     CoordinatorError, Result,
 };
@@ -194,7 +195,7 @@ pub struct Store {
     admission_key_marker: Arc<str>,
     flows_digest: Option<String>,
     /// The configured connections, the only ones that a metric may name.
-    connections: Arc<[String]>,
+    connections: Arc<BTreeMap<String, Duration>>,
     definitions: Arc<DefinitionCache>,
     metrics: Arc<Metrics>,
     stops: Arc<StopLog>,
@@ -794,6 +795,8 @@ pub struct Job {
     connection: Option<String>,
     /// Whether the store let the call of this attempt go.
     let_go: Arc<AtomicBool>,
+    /// How long one attempt for the connection may last.
+    attempt_timeout: Duration,
 }
 
 impl Job {
@@ -1398,10 +1401,38 @@ impl Store {
         &self.metrics
     }
 
-    /// Name the connections that the metrics report on.
-    pub(crate) fn with_connections(mut self, names: impl Iterator<Item = String>) -> Self {
-        self.connections = names.collect();
+    /// Take the connections of the runtime file, each with the longest attempt
+    /// for it. The metrics report on these. Without them a command with a long
+    /// call never has enough time left in its attempt to be sent.
+    #[must_use]
+    pub fn with_connections(self, connections: &BTreeMap<String, ConnectionConfig>) -> Self {
+        self.with_attempt_timeouts(
+            connections
+                .iter()
+                .map(|(name, connection)| (name.clone(), connection.attempt_timeout())),
+        )
+    }
+
+    pub(crate) fn with_attempt_timeouts(
+        mut self,
+        timeouts: impl Iterator<Item = (String, Duration)>,
+    ) -> Self {
+        self.connections = Arc::new(timeouts.collect());
         self
+    }
+
+    /// Read the job columns, and add how long an attempt for its connection may
+    /// last. A connection that this runtime does not know gets the usual time.
+    fn decode_job(&self, row: &Row, first: usize) -> std::result::Result<Job, DispatchError> {
+        let mut job = decode(row, first)?;
+        if let Some(timeout) = job
+            .connection
+            .as_ref()
+            .and_then(|name| self.connections.get(name))
+        {
+            job.attempt_timeout = *timeout;
+        }
+        Ok(job)
     }
 
     /// The due and the running steps of each configured connection, in the
@@ -1437,7 +1468,7 @@ impl Store {
                     ),
                     schema = self.namespace
                 ),
-                &[&&*self.connections],
+                &[&self.connections.keys().collect::<Vec<_>>()],
             )
             .await
             .map_err(|error| database_error_class(&error))?;
@@ -3562,7 +3593,7 @@ impl Store {
                         ..SELECT
                     },
                 },
-                attempt_timeout: AttemptTimeoutBound::new(ATTEMPT_TIMEOUT, ATTEMPT_TIMEOUT)
+                attempt_timeout: AttemptTimeoutBound::for_long_calls(ATTEMPT_TIMEOUT, crate::external_http::LONGEST_ATTEMPT)
                 .map_err(unavailable)?,
                 replayable: &[JobState::Unknown, JobState::DeadLettered],
             },
@@ -4393,7 +4424,7 @@ impl Store {
     /// Reserve one observation before network I/O. The persisted spacing and
     /// count survive worker death and lease recovery; a signal cannot bypass
     /// either. The ceiling is derived from duration and the effective interval,
-    /// which is always longer than the bounded transport attempt.
+    /// which counts from the saved answer. An attempt may last longer than it.
     pub(crate) async fn begin_observation(
         &self,
         job: &LeasedJob<Job>,
@@ -4733,13 +4764,19 @@ fn decode(row: &Row, first: usize) -> std::result::Result<Job, DispatchError> {
         failure_code: row.try_get(first + 18)?,
         connection: row.try_get(first + 19)?,
         let_go: Arc::default(),
+        attempt_timeout: ATTEMPT_TIMEOUT,
     })
 }
+/// The pause that the read of this attempt asks for, counted from the record of
+/// its answer, because a read can last long. It is NULL when this attempt read
+/// nothing. `w` is the wait and `j` its job.
+const AFTER_READ: &str =
+    "(CASE WHEN w.read_at>=j.attempt_started_at THEN w.interval_seconds*interval '1 second' END)";
 /// The least time between two reads of one review wait, whatever wakes it.
 pub(crate) const WAIT_READ_SPACING_SECONDS: u32 =
     crate::operations::MINIMUM_OBSERVATION_INTERVAL_SECONDS;
-/// How long one attempt may run; its lease lasts this long plus Dispatch's
-/// finalization allowance.
+/// How long one attempt may run, unless its connection has a longer call; its
+/// lease lasts this long plus Dispatch's finalization allowance.
 pub(crate) const ATTEMPT_TIMEOUT: Duration =
     Duration::from_secs(crate::operations::ATTEMPT_TIMEOUT_SECONDS);
 /// Attempts a call step may make, the first included, before its run fails.
@@ -4851,10 +4888,11 @@ fn no_sooner_than(
 /// so the same command can still be retried. Pure steps call no product and
 /// carry no deadline of their own.
 fn policy(job: &Job, on_uncertain: UncertainOutcome) -> JobPolicy {
-    // A task-grant read can use four sequential two-second HTTP exchanges.
-    // Dispatch owns the additional five-second lease finalization allowance.
+    // The connection decides how long an attempt lasts. For a product this is
+    // enough for the four sequential two-second HTTP exchanges of a task-grant
+    // read. Dispatch owns the additional five-second lease finalization allowance.
     JobPolicy {
-        attempt_timeout: ATTEMPT_TIMEOUT,
+        attempt_timeout: job.attempt_timeout,
         maximum_attempts: MAXIMUM_ATTEMPTS,
         retry: RetrySchedule::Backoff(Backoff {
             initial: RETRY_INITIAL_DELAY,
@@ -4932,7 +4970,9 @@ impl DispatchStore for Store {
         row: &Row,
         first: usize,
     ) -> std::result::Result<Decoded<Job>, ClaimRefusal> {
-        let job = decode(row, first).map_err(|_| ClaimRefusal::Unavailable)?;
+        let job = self
+            .decode_job(row, first)
+            .map_err(|_| ClaimRefusal::Unavailable)?;
         let run: Uuid = row.try_get(0).map_err(|_| ClaimRefusal::Unavailable)?;
         let step: String = row.try_get(1).map_err(|_| ClaimRefusal::Unavailable)?;
         // Only a reply that is not about this request is reported as maybe
@@ -4952,7 +4992,7 @@ impl DispatchStore for Store {
         row: &Row,
         first: usize,
     ) -> std::result::Result<Decoded<Job>, DispatchError> {
-        let job = decode(row, first)?;
+        let job = self.decode_job(row, first)?;
         let run: Uuid = row.try_get(0)?;
         let step: String = row.try_get(1)?;
         let snapshot: RunSnapshot = self
@@ -4994,7 +5034,7 @@ impl DispatchStore for Store {
         Ok(Decoded { policy, job })
     }
     fn decode_expired(&self, row: &Row, first: usize) -> std::result::Result<Job, DispatchError> {
-        decode(row, first)
+        self.decode_job(row, first)
     }
     fn decode_expired_on_uncertain(
         &self,
@@ -5015,7 +5055,7 @@ impl DispatchStore for Store {
         key: &JobKey,
         action: TargetAction,
     ) -> std::result::Result<Option<Job>, DispatchError> {
-        let job = decode(row, first)?;
+        let job = self.decode_job(row, first)?;
         if self.replay_actor.as_ref().is_some_and(|actor| {
             !actor.operator && self.owner(actor).ok().as_deref() != Some(job.owner_hash.as_str())
         }) {
@@ -5264,8 +5304,9 @@ impl DispatchStore for Store {
         }
         // Keep the timeout wake even when the read crossed the cutoff.
         // A mandatory final observation is then due as soon as the
-        // reservation and any transport pause allow. The usual poll
-        // interval must not restart when the response is committed.
+        // reservation and any transport pause allow. The pause between two
+        // reads counts from the commit of the answer, because a read can last
+        // two minutes and the service then still gets its whole pause.
         let (recheck, final_read) = match (&delivered, detail.recheck_seconds) {
             (Some(payload), Some(seconds)) => {
                 let definition = self
@@ -5301,13 +5342,13 @@ impl DispatchStore for Store {
                         AND w.last_observation->>'state' IS NOT DISTINCT FROM $5::jsonb->>'state'
                         AND w.last_observation->>'turn' IS NOT DISTINCT FROM $5::jsonb->>'turn'
                     THEN w.state_since ELSE transaction_timestamp() END,
-                not_before=CASE WHEN $4::integer IS NULL THEN w.not_before ELSE GREATEST(w.not_before,transaction_timestamp()+$4::integer*interval '1 second') END,
+                not_before=GREATEST(w.not_before,transaction_timestamp()+{after_read},transaction_timestamp()+$4::integer*interval '1 second'),
                 recheck_at=CASE WHEN $3::integer IS NULL THEN NULL ELSE LEAST(CASE WHEN NOT $6::boolean OR w.timeout_at>transaction_timestamp() THEN w.timeout_at END,GREATEST(w.not_before,
                     transaction_timestamp()+COALESCE($4::integer,0)*interval '1 second',
-                    CASE WHEN w.timeout_at<=transaction_timestamp() OR w.woken_at>=j.attempt_started_at THEN transaction_timestamp()
+                    CASE WHEN w.timeout_at<=transaction_timestamp() OR w.woken_at>=j.attempt_started_at THEN transaction_timestamp()+COALESCE({after_read},interval '0')
                          WHEN $7::boolean THEN w.started_at+$3::integer*interval '1 second'
                          ELSE transaction_timestamp()+$3::integer*interval '1 second' END)) END
-             FROM {0}.jobs j WHERE w.run_id=$1 AND w.step=$2 AND j.run_id=w.run_id AND j.step=w.step",self.namespace),
+             FROM {0}.jobs j WHERE w.run_id=$1 AND w.step=$2 AND j.run_id=w.run_id AND j.step=w.step",self.namespace,after_read=AFTER_READ),
             &[&id,&step,&recheck,&pause,&observation,&final_read,&detail.opening_interval.is_some()]).await?;
         if recheck.is_some() && !cancelled && changed != 1 {
             return Err(DispatchError::Unavailable);
@@ -6210,6 +6251,7 @@ mod tests {
             failure_code: None,
             connection: None,
             let_go: Arc::default(),
+            attempt_timeout: ATTEMPT_TIMEOUT,
         }
     }
 

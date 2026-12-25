@@ -579,6 +579,40 @@ impl ConnectionConfig {
         }
     }
 
+    /// The time of one call in milliseconds and the largest answer in bytes,
+    /// for an outside service.
+    pub(crate) fn call_limits(&self) -> Option<(u64, u64)> {
+        match self {
+            Self::ExternalHttp(c) => Some((
+                c.attempt_timeout_milliseconds.get(),
+                c.maximum_response_bytes.get(),
+            )),
+            Self::ServiceFunction(c) => Some((
+                c.attempt_timeout_milliseconds.get(),
+                c.maximum_response_bytes.get(),
+            )),
+            Self::Evaluation(c) => Some((
+                c.attempt_timeout_milliseconds.get(),
+                c.maximum_response_bytes.get(),
+            )),
+            _ => None,
+        }
+    }
+
+    /// How long one attempt of a step that calls this connection may last. Its
+    /// lease lasts this long plus the time to record the outcome.
+    pub(crate) fn attempt_timeout(&self) -> std::time::Duration {
+        match self {
+            Self::ExternalHttp(c) => {
+                crate::external_http::attempt_timeout(c.attempt_timeout_milliseconds.get())
+            }
+            Self::ServiceFunction(c) => {
+                crate::external_http::attempt_timeout(c.attempt_timeout_milliseconds.get())
+            }
+            _ => crate::store::ATTEMPT_TIMEOUT,
+        }
+    }
+
     /// Whether this connection reaches a service that is no Registry Stack
     /// product. Outside services share a smaller number of lanes, so that a
     /// service that hangs leaves room for the products.
@@ -738,8 +772,29 @@ fn minimum_observation_interval() -> registry_platform_yaml::BoundedU32<30, 86_4
     registry_platform_yaml::BoundedU32::new(30).expect("bounded default")
 }
 
+/// The service stops no sooner than this, so that requests in flight finish.
+pub(crate) const MINIMUM_SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(15);
+
 /// The shared reader checks the envelope before directly decoding RuntimeConfig.
 impl RuntimeConfig {
+    /// How long a stop may take: the longest lease that a worker with this
+    /// configuration takes, so that a call that is out can still record its
+    /// answer. Whatever supervises the process has to wait longer than this
+    /// before it kills it.
+    #[must_use]
+    pub fn shutdown_grace(&self) -> std::time::Duration {
+        self.connections
+            .values()
+            .map(|connection| {
+                connection.attempt_timeout().saturating_add(
+                    registry_platform_dispatch::postgres::LEASE_FINALIZATION_ALLOWANCE,
+                )
+            })
+            .max()
+            .unwrap_or_default()
+            .max(MINIMUM_SHUTDOWN_GRACE)
+    }
+
     pub const fn loader() -> RuntimeConfigLoader {
         Self::loader_with_posture(DEFAULT_POSTURE)
     }

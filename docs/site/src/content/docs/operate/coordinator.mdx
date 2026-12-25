@@ -280,18 +280,52 @@ curl -fsS http://127.0.0.1:8108/ready
 coordinatorctl doctor --url https://coordinator.example.org --token-file /run/operator-token
 ```
 
+`connections` in the answer lists the limits in use for each connection: the calls at the same time, and for an outside service the time of one call and the largest answer.
 Confirm `activationReady: true`, `state.auditReady: true`, `state.restoreHold: false`, `state.admissionsHold: false`, and `state.heldRunCount: 0`.
 Before typed remote mutations, `coordinatorctl` sends an unauthenticated `GET /v1/doctor` probe to verify `Registry-Posture` (a production CLI refuses a development-marked response).
 
 On database outage, `/ready` answers `503`, admissions answer `503 service.unavailable`, and the worker backs off (1s to 30s) until PostgreSQL returns.
 On `deployment.refused` (moved activation) or `state-key-custody`, the service exits `1`.
-Give your supervisor at least a 15-second stop timeout before `SIGKILL` so `SIGTERM` finishes in-flight attempts cleanly.
+Set the [stop timeout](#stop-the-service) of your supervisor before the first start.
 See the [Coordinator API reference](../../reference/apis/registry-coordinator/) for the full HTTP problem code list.
 
 {/* Evidence: crates/registry-coordinator/src/deployment.rs plan, check_status, apply, check_deployment;
     crates/registry-coordinator/src/store.rs SCHEMA_VERSION, schema-version;
-    crates/registry-coordinator/src/service.rs recovery_only, SHUTDOWN_GRACE, worker loop resumed, store-unavailable;
+    crates/registry-coordinator/src/service.rs recovery_only, worker loop resumed, store-unavailable;
     crates/registry-coordinator/src/http.rs /health, /ready, activationReady, auditReady, heldRunCount. */}
+
+### Stop the service
+
+On `SIGTERM`, Coordinator starts no new step. It waits for the calls that are out and records their answers, and it ends as soon as the last one is recorded.
+Give your supervisor a stop timeout of 31 seconds or more before `SIGKILL`. This is enough for the default time of a call to an outside service.
+
+If you raise `attemptTimeoutMilliseconds` of a connection above 10,000, a stop can take longer.
+Set the stop timeout of your supervisor in the same change or before, never after. Otherwise a restart can cut a long call, and its command waits for a person.
+
+1. Take the longest `attemptTimeoutMilliseconds` of the runtime file in seconds and add 21. For the longest call of 120 seconds this is 141 seconds.
+2. Set this number in your supervisor and raise `attemptTimeoutMilliseconds`. Then restart Coordinator.
+3. Run `coordinatorctl doctor`. `shutdownGraceSeconds` is how long a stop can take. It must be 10 less than the number in your supervisor, or smaller.
+
+A Pod keeps the number that it started with. A later change of the chart value does not help the Pod that runs.
+
+To lower the time, go the other way: first `attemptTimeoutMilliseconds`, then the supervisor.
+
+| Where | Setting |
+| --- | --- |
+| Helm chart | `coordinator.terminationGracePeriodSeconds`, 31 by default |
+| Docker Compose | `stop_grace_period`. Docker waits only 10 seconds without it |
+| systemd | `TimeoutStopSec` |
+| `registry-compact` | [`stopSeconds`](../one-process/) of the whole process |
+
+If the supervisor kills Coordinator earlier, a command that was out can wait for a person, although the service did the work.
+During a stop, Coordinator takes no new case, no hook and no operator command. Send them again when it runs. The Registry Stack products repeat their hooks by themselves.
+With a call of 120 seconds, each restart or update can take more than two minutes, and in that time nobody can start a case.
+Restart when `coordinator_connection_running_steps` shows 0 for this connection.
+A client that reads its answer slowly gets at most 15 seconds.
+
+{/* Evidence: crates/registry-coordinator/src/runtime.rs shutdown_grace, MINIMUM_SHUTDOWN_GRACE;
+    crates/registry-coordinator/src/service.rs serve_until, a_slow_client_does_not_use_the_time_of_the_lanes;
+    crates/registry-coordinator/tests/stop_time.rs. */}
 
 ### Steps at the same time
 
@@ -304,7 +338,7 @@ These numbers apply to one `coordinator` process:
 - Coordinator takes the step that has waited longest. It keeps no share for a workflow, so a workflow with very many cases can delay the others that use the same product.
 - A reminder to an office goes out while Coordinator looks after its review, so it counts for the Casework connection. If Messaging hangs, each reminder holds one of these places for up to 10 seconds.
 
-`apply` can run while calls are out. The old process records the answers of the calls that it sent, and starts nothing more.
+`apply` can run while calls are out. The old process records the answers of the steps that it sent, and starts nothing more. A read inside a wait is not recorded. The next process reads again.
 A step that had not sent anything is done again by the process that you start next.
 A crash inside one step is counted as `crashed` in `coordinator_step_attempts_total` and ends only that step. Its lease lapses, and [the same rules as after a kill](#recover-a-run) apply.
 
@@ -1141,7 +1175,7 @@ An operator can also cancel before the run deadline, while the withdrawal repeat
 
 ### External reads and commands
 
-- `external.get/v1` retries `429`, `502`, `503`, and `504` on attempts 1 to 9 (requiring a single whole-second `Retry-After` from `0` to `86400`, or failing with `external-unusable-retry-after`), delivering the tenth reply to the workflow.
+- `external.get/v1` retries `429`, `502`, `503`, and `504` on attempts 1 to 9 (requiring a single whole-second `Retry-After` from `0` to `86400`, or failing with `external-unusable-retry-after`). Coordinator waits at most 5 minutes, also when the service asks for more. It delivers the tenth reply to the workflow.
 - `external.command/v1` and `service.invoke-function/v1` have no read-only receipt (`reconcile` reports `reconciliation-unavailable`). `429` retries definitively, `503` retries while remaining uncertain (holding immediately if the retry window would cross the deadline), and redirects, timeouts, or server errors hold as uncertain. Confirm the provider still deduplicates the original `Idempotency-Key` before running `retry-same`.
 - If you find out that the provider did the work, Coordinator has no command to record that. Only `cancel` is left: it ends the run and does not undo the work.
 

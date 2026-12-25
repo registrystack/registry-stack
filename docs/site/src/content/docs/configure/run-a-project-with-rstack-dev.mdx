@@ -66,6 +66,7 @@ rstack dev stop
 ```
 
 Stopping or reaching the time limit keeps the managed PostgreSQL data, project keys and audit journals.
+A development run stops within seconds. If Coordinator is just calling an outside service or a function, the case can then wait for a person.
 Run `rstack dev start` in the same directory to resume. Get a fresh URL and header path for the new run.
 
 :::danger[Deleting managed project state cannot be undone]

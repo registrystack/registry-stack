@@ -38,7 +38,9 @@ pub enum ConfigError {
     Identifier,
     #[error("a dispatch value is outside its bound")]
     OutOfBounds,
-    #[error("an attempt-timeout bound must be positive, ordered, and at most sixty seconds")]
+    #[error(
+        "an attempt-timeout bound must be positive, ordered, and within the limit of its consumer"
+    )]
     AttemptTimeoutBound,
     #[error("a dispatch SQL fragment must not contain a statement terminator or be empty")]
     SqlFragment,

@@ -447,7 +447,12 @@ async fn a_lost_order_reply_recovers_one_order_and_only_its_report_completes_it(
     let definition = Definition::load(&promoted(root.path())).unwrap();
     let url = std::env::var("COORDINATOR_TEST_DATABASE_URL").unwrap();
     let open = || async {
-        let store = Arc::new(Store::connect(&url, &runtime.namespace).await.unwrap());
+        let store = Arc::new(
+            Store::connect(&url, &runtime.namespace)
+                .await
+                .unwrap()
+                .with_connections(&runtime.connections),
+        );
         let adapters = Arc::new(HttpAdapters::new(&runtime).unwrap());
         (store.clone(), Worker::new(store, adapters))
     };

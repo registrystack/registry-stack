@@ -445,9 +445,9 @@
           "description": "The reviewed directory contract and environment-specific destination.",
           "properties": {
             "attemptTimeoutMilliseconds": {
-              "default": 2000,
+              "default": 10000,
               "format": "uint64",
-              "maximum": 2000,
+              "maximum": 120000,
               "minimum": 1,
               "type": "integer"
             },
@@ -524,9 +524,9 @@
           "description": "One service function, bound by the deployment to its function host and to a\ncredential for that host alone. `rstack dev` checks the name against the\nservice's `service.yaml`; an operator recipe binds a name it has checked.\nThe workflow names the function; it never supplies the destination or the\ncredential. The function host serves the function at `functions/<id>`\nunder the base URL.",
           "properties": {
             "attemptTimeoutMilliseconds": {
-              "default": 2000,
+              "default": 10000,
               "format": "uint64",
-              "maximum": 2000,
+              "maximum": 120000,
               "minimum": 1,
               "type": "integer"
             },

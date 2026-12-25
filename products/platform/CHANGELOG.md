@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `registry-compact` lets Coordinator finish its longest call before it stops:
+  21 seconds with the default time of a call to an outside service, before 15,
+  and up to 131. `stopSeconds` in the answer of `--inspect` follows it.
+- The Helm chart sets `coordinator.terminationGracePeriodSeconds`, 31 by default
+  and at least 25. Before, Kubernetes used its own 30 seconds.
 - `registry-platform-dispatch` gives a leased job `claimed_at` and `time_left`,
   so that a consumer can count an attempt on its own clock.
 

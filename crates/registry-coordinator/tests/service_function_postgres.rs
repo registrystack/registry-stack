@@ -213,7 +213,7 @@ async fn an_accepted_function_call_records_the_step_and_its_typed_result() {
         .to_str()
         .unwrap()
         .parse::<u64>()
-        .is_ok_and(|milliseconds| (1..=2_000).contains(&milliseconds)));
+        .is_ok_and(|milliseconds| (2_001..=10_000).contains(&milliseconds)));
 }
 
 #[tokio::test]

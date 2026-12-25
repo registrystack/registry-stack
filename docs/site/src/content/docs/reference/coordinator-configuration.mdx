@@ -1543,7 +1543,7 @@ The default posture is `production` (`--posture` and `REGISTRY_STACK_POSTURE` mu
 
 ## Host operations
 
-Each `operations.*` entry in `workflow.yaml` binds a `uses` operation below to a `connection` from `runtime.yaml`. Workflows cannot invoke arbitrary HTTP, SQL, or dynamic destinations. Every call runs under the connection's current authority with at most {reference.operations[0].maximum_call_attempts} attempts of {reference.operations[0].attempt_timeout_seconds} seconds each.
+Each `operations.*` entry in `workflow.yaml` binds a `uses` operation below to a `connection` from `runtime.yaml`. Workflows cannot invoke arbitrary HTTP, SQL, or dynamic destinations. Every call runs under the connection's current authority with at most {reference.operations[0].maximum_call_attempts} attempts of {reference.operations[0].attempt_timeout_seconds} seconds each. The time is different for outside services, see [Time of one call](#time-of-one-call).
 
 <CoordinatorOperationsTable />
 
@@ -1621,6 +1621,32 @@ See the [deployment runbook](../../operate/coordinator/) for `deployment` settin
     crates/registry-coordinator/tests/runtime_config.rs the_calls_at_once_are_bounded_and_stay_outside_the_identity,
     check_warns_when_the_pool_leaves_too_few_lanes. */}
 
+### Time of one call
+
+`attemptTimeoutMilliseconds` of an `external-http` or `service-function` connection says how long Coordinator waits for the service.
+The default is 10,000 (10 seconds). You can set up to 120,000 (2 minutes).
+
+| `attemptTimeoutMilliseconds` | After a crash, the step is held for up to | A [stop](../../operate/coordinator/#stop-the-service) can take | Set the supervisor to |
+| --- | --- | --- | --- |
+| 4,000 or less | 15 seconds | 15 seconds | 25 seconds |
+| 10,000 | 21 seconds | 21 seconds | 31 seconds |
+| 60,000 | 71 seconds | 71 seconds | 81 seconds |
+| 120,000 | 131 seconds | 131 seconds | 141 seconds |
+
+The longest call of the runtime file decides how long a stop can take. The other connections keep their own time after a crash.
+
+- When you raise the time, set the [stop timeout of your supervisor](../../operate/coordinator/#stop-the-service) in the same change or before.
+- From 2,000 upwards you can change the time in both directions while cases are open. Any change that starts or ends below 2,000 is refused until the open cases have ended.
+- A step gets at most ten attempts. Ten attempts of a slow service can use up the time limit of a case, so allow for them in the workflow.
+- A slow call keeps one of the [places of its connection](#calls-at-the-same-time) for as long.
+- A proxy or an ingress between Coordinator and the service often ends a request after 60 seconds. Set its limit above the longest call, or use the internal address of the service.
+- The products, `evaluation` and `evidence` keep their own times.
+
+{/* Evidence: crates/registry-coordinator/src/external_http.rs DEFAULT_ATTEMPT_TIMEOUT_MILLISECONDS,
+    MAXIMUM_ATTEMPT_TIMEOUT_MILLISECONDS, attempt_timeout;
+    crates/registry-coordinator/tests/stop_time.rs a_stop_waits_for_the_longest_call_and_its_record;
+    crates/registry-coordinator/tests/support/lanes_postgres.rs a_lease_lasts_as_long_as_the_call_of_its_connection. */}
+
 ### Evidence connections
 
 Use `type: evidence` only for controlled tests with synthetic data.
@@ -1654,7 +1680,8 @@ A `breg` connection serves `breg.invoke-action/v1` and Proposal operations using
 
 An `external-http` connection serves `external.get/v1` (`paths`, optional `queryParameters`) and optionally `external.command/v1` (exact relative `commandPath` for POST). Omitting `authorization` makes a public read. `authorization.taskAuthority` is refused.
 
-- Defaults: 2,000 ms attempt timeout (including DNS and token acquisition for a read; for a command it starts when the command is sent, and DNS and token acquisition must end within 5 seconds from the start of the attempt), 65,536-byte response limit, and 65,536-byte command request limit. `responseSchema` validates `{status, body}`.
+- `attemptTimeoutMilliseconds` is the time of one call, 10,000 by default and at most 120,000 ([Time of one call](#time-of-one-call)). For a read it includes DNS and token acquisition. For a command it starts when the command is sent, and DNS and token acquisition must end within 5 seconds from the start of the attempt.
+- Defaults: 65,536-byte response limit, and 65,536-byte command request limit. `responseSchema` validates `{status, body}`.
 - Omit `commandPath` to keep a connection read-only, and use separate connections when commands need different credentials or scopes.
 - Providers behind `external.command/v1` must deduplicate on `Idempotency-Key` through the run deadline (Coordinator resends the same key across restarts and `retry-same`) and must never return HTTP 429 after applying a command. If a provider cannot deduplicate, never use `retry-same`.
 
@@ -1665,6 +1692,9 @@ An `external-http` connection serves `external.get/v1` (`paths`, optional `query
 ### Service function connections
 
 A `service-function` connection binds one function (`function`) on `baseUrl` for `service.invoke-function/v1`, posting to `functions/<function>` with the same timeout and body limits as `external.command/v1` and required `responseSchema`. Authenticate with either `authorization` (OAuth client, `taskAuthority` refused) or `hostKeyRef` (bearer key accepted only by the function host).
+
+A function has a time of its own, `timeoutSeconds` in `service.yaml`, 10 seconds by default. For a slow function, raise both. Set `attemptTimeoutMilliseconds` 3 seconds above `timeoutSeconds`, so that the answer of the function host arrives first. The longest useful `timeoutSeconds` is therefore 117.
+A function that a page can call too ends after at most 60 seconds. If the work takes longer, give Coordinator a function of its own.
 
 Coordinator needs a whole JSON answer. If `rstack service check` reports `rstack.service.function-stream-caller`, remove `limits.stream` to keep the workflow step or remove `callers.coordinator` to keep the stream.
 Coordinator asks for `Accept-Encoding: identity`. An answer with any other `Content-Encoding` holds the step as uncertain with `function-answer-encoded`, so return unencoded JSON.

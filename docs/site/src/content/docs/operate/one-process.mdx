@@ -319,7 +319,7 @@ Repeating the signal does not shorten this.
 | --- | --- |
 | BReg, Discovery | The shutdown grace in its `runtime.yaml` |
 | Casework | 30 seconds |
-| Coordinator | 15 seconds |
+| Coordinator | 15 seconds, or [longer with an outside service](../coordinator/#stop-the-service): 21 with the default time of a call, 131 with the longest |
 | Messaging, Adapter | 65 seconds |
 | Document Store | Its transfer deadline for the largest document it accepts |
 | Scheduling, Session | 35 seconds |
