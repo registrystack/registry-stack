@@ -1198,6 +1198,7 @@ class OwnedCleanupTests(unittest.TestCase):
 
             def docker(operation, *options, create_cidfile):
                 self.assertEqual(operation, "create")
+                self.assertEqual(options[options.index("--pull") + 1], journey.pull_policy)
                 self.assertIn(f"org.registrystack.invocation={invocation}", options)
                 self.assertIn(f"coordinator-{invocation}-mailpit", options)
                 receipt = Path(options[options.index("--cidfile") + 1])
@@ -1209,6 +1210,10 @@ class OwnedCleanupTests(unittest.TestCase):
 
             native.container_receipts(journey.root, invocation).mkdir()
             with patch.object(journey, "docker", side_effect=docker), patch.object(journey, "pin_docker"):
+                self.assertEqual(journey.create_container("mailpit", "synthetic-image"), container)
+                native.container_receipts(journey.root, invocation).rename(journey.root / "first")
+                native.container_receipts(journey.root, invocation).mkdir()
+                journey.pull_policy = "never"
                 self.assertEqual(journey.create_container("mailpit", "synthetic-image"), container)
 
     def test_refused_docker_preflight_leaves_no_container_or_rstack_launch_intent(self):
@@ -1848,6 +1853,117 @@ class OwnedCleanupTests(unittest.TestCase):
             launch.assert_not_called()
         finally:
             os.umask(previous_umask)
+
+
+class SessionImageTests(unittest.TestCase):
+    """Run the reviewed-notice start against a fake Docker command."""
+    SESSION = SCRIPTS.parent / "examples/reviewed-notice/session.py"
+    MESSAGING = "ghcr.io/registrystack/messaging@sha256:" + "a" * 64
+    IMAGES = (native.POSTGRES_IMAGE, native.MAILPIT_IMAGE, MESSAGING)
+    PULLS = [f"pull {native.POSTGRES_IMAGE}", f"pull {native.MAILPIT_IMAGE}",
+             f"pull --platform linux/amd64 {MESSAGING}"]
+    INTERRUPT = "kill -INT $PPID; kill -INT $$; exit 1"
+
+    @contextlib.contextmanager
+    def docker(self):
+        with tempfile.TemporaryDirectory() as directory, socket.socket(socket.AF_UNIX) as daemon:
+            root = Path(directory).resolve()
+            daemon.bind(str(root / "engine.sock"))
+            (root / "launchers").mkdir()
+            (root / "tools").mkdir()
+            native.durable_write(root / "launchers/docker",
+                '#!/bin/sh\n'
+                '[ "$1" = --host ] && shift 2\n'
+                'for image; do :; done\n'
+                f'cd {shlex.quote(str(root))} || exit 2\n'
+                'printf "%s\\n" "$*" >> calls\n'
+                'case "$*" in\n'
+                '  "info --format {{.ID}}") echo engine-a ;;\n'
+                '  "image inspect "*) grep -qxF "$image" held ;;\n'
+                '  "pull "*)\n'
+                '    ls -A session >> present-at-pull\n'
+                '    echo "layer progress on stdout"\n'
+                '    . ./on-pull\n'
+                '    echo "$image" >> held ;;\n'
+                '  *) exit 2 ;;\n'
+                'esac\n', mode=0o700)
+            (root / "held").touch()
+            (root / "on-pull").touch()
+            yield root
+
+    def session(self, root, command, *options):
+        environment = {**os.environ, "DOCKER_HOST": f"unix://{root / 'engine.sock'}",
+                       "PATH": str(root / "launchers") + os.pathsep + os.environ["PATH"]}
+        return subprocess.run([sys.executable, str(self.SESSION), command, "--session-dir", str(root / "session"),
+                               *options], env=environment, capture_output=True, text=True, timeout=60)
+
+    def start(self, root):
+        # The directory of tools is empty, so a start that passes the images
+        # ends at the first missing tool, before it launches anything.
+        return self.session(root, "start", "--bin-dir", str(root / "tools"), "--messaging-image", self.MESSAGING)
+
+    def calls(self, root, operation):
+        return [line for line in (root / "calls").read_text().splitlines() if line.startswith(operation)]
+
+    def assert_reached_the_supervisor(self, root, result):
+        self.assertIn("reviewed-notice session failed. Cleanup completed.", result.stderr)
+        self.assertIn("build rstack before running", (root / "session/session.json").read_text())
+        # The supervisor holds its lock until it exits. Wait before the directory goes away.
+        supervisor, = (root / "session").glob("supervisor-*.lock")
+        with supervisor.open("rb") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+
+    def test_start_pulls_only_missing_images_before_it_writes_or_launches_anything(self):
+        for held in ((), (native.POSTGRES_IMAGE,), self.IMAGES):
+            with self.subTest(held=held), self.docker() as root:
+                (root / "held").write_text("".join(image + "\n" for image in held))
+                result = self.start(root)
+                self.assert_reached_the_supervisor(root, result)
+                self.assertEqual(self.calls(root, "pull"),
+                                 [pull for pull in self.PULLS if not pull.endswith(tuple(held))])
+                self.assertEqual(result.stdout, "")
+                for image in self.IMAGES:
+                    self.assertEqual(f"Downloading the container image {image}." in result.stderr, image not in held)
+                self.assertEqual("layer progress on stdout" in result.stderr, held != self.IMAGES)
+                if held != self.IMAGES:
+                    self.assertEqual((root / "present-at-pull").read_text(), "")
+                self.assertEqual({line.split()[0] for line in self.calls(root, "")}, {"info", "image", "pull"}
+                                 if held != self.IMAGES else {"info", "image"})
+
+    def test_start_pulls_held_images_too_when_the_reader_chose_a_platform(self):
+        # Docker can hold an image for one platform only, and its inspect does not say so.
+        with self.docker() as root, patch.dict(os.environ, {"DOCKER_DEFAULT_PLATFORM": "linux/amd64"}):
+            (root / "held").write_text("".join(image + "\n" for image in self.IMAGES))
+            self.assert_reached_the_supervisor(root, self.start(root))
+            self.assertEqual(self.calls(root, "pull"), self.PULLS)
+
+    def test_failed_or_cut_off_pull_names_the_image_and_leaves_nothing_to_settle(self):
+        for reason, on_pull in (("failed", "exit 1"), ("signalled", "kill -TERM $$"),
+                                ("interrupted with Ctrl-C", self.INTERRUPT)):
+            with self.subTest(reason=reason), self.docker() as root:
+                (root / "held").write_text(native.POSTGRES_IMAGE + "\n")
+                (root / "on-pull").write_text(on_pull + "\n")
+                result = self.start(root)
+                self.assertEqual((result.returncode, result.stdout), (1, ""))
+                self.assertIn(f"cannot download the container image {native.MAILPIT_IMAGE}.", result.stderr)
+                self.assertIn("Nothing was started", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertEqual(self.calls(root, "pull"), [self.PULLS[1]])
+                self.assertEqual(list((root / "session").iterdir()), [])
+
+                stopped = self.session(root, "stop")
+                self.assertIn("no reviewed-notice session at", stopped.stderr)
+                (root / "on-pull").write_text("")
+                self.assert_reached_the_supervisor(root, self.start(root))
+                self.assertEqual(self.calls(root, "pull"), [self.PULLS[1], *self.PULLS[1:]])
+
+    def test_unavailable_docker_stops_the_start_before_it_writes_anything(self):
+        with self.docker() as root:
+            (root / "launchers/docker").write_text("#!/bin/sh\nexit 1\n")
+            result = self.start(root)
+            self.assertEqual((result.returncode, result.stdout), (1, ""))
+            self.assertIn("Docker engine identity is unavailable. Nothing was started", result.stderr)
+            self.assertEqual(list((root / "session").iterdir()), [])
 
 
 if __name__ == "__main__":
