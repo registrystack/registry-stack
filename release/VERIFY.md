@@ -41,7 +41,9 @@ established above; it does not establish the Stack signature itself.
 ## Install tools
 
 The commands require GitHub CLI, Cosign, `jq`, `crane`, GNU `sha256sum`,
-`python3`, and `base64`. Pin and record the tool versions used for an audit.
+`python3`, and `base64`. GitHub CLI must be 2.68.0 or later: the one that a Linux
+distribution packages can be older and lacks `gh attestation verify` or its
+options. Pin and record the tool versions used for an audit.
 
 ## Download one release
 

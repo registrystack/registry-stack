@@ -38,6 +38,7 @@ To verify the publisher signature first, follow [Verify a release](https://githu
 
 Place the release manifest, `SHA256SUMS`, the unified Python wheel for your platform, and the native `rstack`, `breg`, `bregctl`, `casework`, `caseworkctl`, `coordinator` and `coordinatorctl` assets in one directory.
 Extract the matching source archive into a fresh directory and work from its root.
+`SHA256SUMS` does not list the source archive, because GitHub makes it from the release tag.
 
 {/* Evidence: products/coordinator/scripts/test-real-services.py, start_dev_issuer, coordinator_service, messaging_service;
     products/coordinator/examples/reviewed-notice/session.py, serve. */}
