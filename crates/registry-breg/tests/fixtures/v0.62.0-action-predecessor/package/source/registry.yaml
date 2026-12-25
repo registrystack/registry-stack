@@ -1,0 +1,96 @@
+apiVersion: id.registrystack.org/formats/breg/project/v1
+kind: BRegProject
+project:
+  id: permit-register
+  canonicalBaseIri: https://permits.example.test
+  version: 0.1.0
+  defaultLanguage: en
+  timezone: UTC
+package:
+  sourceRevision: permit-register-0.1.0
+
+datasets:
+  registry: {}
+
+vocabularies:
+  permit-status:
+    values: [active, suspended]
+
+recordTypes:
+  permit:
+    primaryDataset: registry
+    route: permits
+    mutationMode: mutable
+    fields:
+      - {id: number, type: string, required: true, minimumLength: 1, maximumLength: 40, classification: internal}
+      - {id: holder, type: string, required: true, minimumLength: 1, maximumLength: 80, classification: restricted}
+      - {id: status, type: vocabulary-code, vocabulary: permit-status, required: true, classification: internal}
+      - {id: expires-on, type: date, required: true, classification: internal}
+    constraints:
+      - {type: unique, fields: [number]}
+
+actions:
+  renew-permit:
+    execution: {mode: immediate}
+    inputs:
+      - {id: permit, type: reference, target: permit, required: true, classification: internal}
+      - {id: expires-on, type: date, required: true, classification: internal}
+    plan:
+      type: fixed
+      effects:
+        - id: renewed
+          target: {fromInput: permit}
+          operation: patch
+          set:
+            expires-on: {fromInput: expires-on}
+  request-permit:
+    execution:
+      mode: proposal
+      proposal:
+        review: {type: none}
+        application: {mode: manual}
+        retention: {mode: operator-erase}
+    inputs:
+      - {id: number, type: string, required: true, minimumLength: 1, maximumLength: 40, classification: internal}
+      - {id: holder, type: string, required: true, minimumLength: 1, maximumLength: 80, classification: restricted}
+      - {id: expires-on, type: date, required: true, classification: internal}
+    plan:
+      type: fixed
+      effects:
+        - id: requested
+          target: {recordType: permit}
+          operation: create
+          set:
+            number: {fromInput: number}
+            holder: {fromInput: holder}
+            status: {value: active}
+            expires-on: {fromInput: expires-on}
+
+accessProfiles:
+  permit-officer:
+    default: true
+    label: Permit officer
+    principalClaim: sub
+    requiredScopes: [registry:permits:write]
+    permissions:
+      records:
+        - recordType: permit
+          rowBoundaries: unrestricted
+          operations: [create, get, list, patch]
+          readableFields: [number, holder, status, expires-on]
+          writableFields: [number, holder, status, expires-on]
+      actions:
+        - action: renew-permit
+          operations: [invoke]
+          targets:
+            - {recordType: permit, rowBoundaries: unrestricted}
+        - action: request-permit
+          operations: [start]
+          targets:
+            - {recordType: permit, rowBoundaries: unrestricted}
+      proposals:
+        - action: request-permit
+          operations: [get, list, edit, submit, cancel, apply]
+          readableInputs: [number, holder, expires-on]
+          targets:
+            - {recordType: permit, rowBoundaries: unrestricted}

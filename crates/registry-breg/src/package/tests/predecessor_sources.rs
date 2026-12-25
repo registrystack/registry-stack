@@ -650,6 +650,27 @@ fn an_untouched_package_of_the_release_before_is_read_under_its_own_revision() {
     );
 }
 
+/// The same for a package that the released v0.62.0 sealed. Every generated
+/// file counts here, not only the members this release is known to have added.
+#[test]
+fn a_package_the_released_v062_sealed_is_served_under_its_own_revision() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/v0.62.0-action-predecessor/package");
+    let context = PackageLoadContext {
+        posture: registry_platform_config::Posture::Production,
+    };
+    let served = load_package(&root, &context).expect("this release serves the package");
+    assert_eq!(
+        served.manifest().compiler.release.as_deref(),
+        Some("0.62.0")
+    );
+    // `bregctl package` of v0.62.0 reported this revision.
+    assert_eq!(
+        served.registry().revision(),
+        "sha256:b4346930071f40c0eb1b5da6228b388f40d39190ec23553e48f120bbcec098a5"
+    );
+}
+
 /// The release that sealed a package decides which form its OpenAPI document
 /// has. The other form is another document.
 #[test]
