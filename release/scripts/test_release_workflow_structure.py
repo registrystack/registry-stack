@@ -3525,6 +3525,16 @@ class SupportingWorkflowStructureTest(unittest.TestCase):
         run = next(step["run"] for step in steps if step.get("id") == "upgrade")
         self.assertIn('--report "${RUNNER_TEMP}/upgrade-rehearsal-report.json"', run)
 
+    def test_upgrade_rehearsal_runs_when_its_requests_or_their_projects_change(self) -> None:
+        _, document = workflow("release-upgrade-rehearsal.yml")
+        requests = "products/breg/contracts/rebuild-requests.yaml"
+        projects = yaml.safe_load((ROOT / requests).read_text(encoding="utf-8"))["projects"]
+        # YAML reads the key `on` as true.
+        paths = document[True]["pull_request"]["paths"]
+        for path in ("release/scripts/breg_answers.py", requests, *(f"{project['path']}/**" for project in projects)):
+            with self.subTest(path=path):
+                self.assertIn(path, paths)
+
     def test_upgrade_report_check_requires_every_verified_leg(self) -> None:
         _, document = workflow("release-upgrade-rehearsal.yml")
         check = step_run(document, "rehearse", "Check the upgrade report")

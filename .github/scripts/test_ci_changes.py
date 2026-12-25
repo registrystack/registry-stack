@@ -5374,6 +5374,7 @@ on:
     def test_the_upgrade_profile_starts_from_the_one_recorded_release(self) -> None:
         for path in (
             "release/scripts/rehearse-upgrade.py",
+            "release/scripts/breg_answers.py",
             "deploy/examples/business-registration/tests/rehearse-upgrade.sh",
             "deploy/examples/business-registration/tests/upgrade-from.txt",
             "deploy/examples/business-registration/reviewed-notice/README.md",
@@ -6403,6 +6404,14 @@ on:
             self.workspace, ("release/scripts/rehearse-upgrade.py",), pull_request=True
         )
         self.assertNotIn("registry-rstack", unrelated["rust_packages"])
+
+    def test_the_requests_of_the_upgrade_rehearsal_select_the_release_tooling_suite(self) -> None:
+        root = Path(__file__).resolve().parents[2]
+        requests = "products/breg/contracts/rebuild-requests.yaml"
+        projects = yaml.safe_load((root / requests).read_text(encoding="utf-8"))["projects"]
+        for path in (requests, *(f"{project['path']}/registry.yaml" for project in projects)):
+            with self.subTest(path=path):
+                self.assertTrue(classify(self.workspace, (path,), pull_request=True)["release_tool"])
 
     def test_third_party_notice_selects_release_packaging_checks(self) -> None:
         outputs = classify(self.workspace, ("THIRD_PARTY_NOTICES",))

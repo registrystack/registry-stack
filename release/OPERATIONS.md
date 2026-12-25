@@ -1245,6 +1245,25 @@ its version and effect digest intact. The rehearsal cancels it through the
 recovery grant. It also checks that activation preserved the rows and the
 upgraded binaries continued the audit stream.
 
+The rehearsal then compares the answers of BReg. It takes the projects and
+requests in `products/breg/contracts/rebuild-requests.yaml` and sends the same
+requests three times: to the released binaries with their own package, to the
+new binaries with that package, and to the new binaries with the rebuilt
+package. Each time it starts from the same database. It also asks every read
+route as every access profile. It compares the status, headers, body and
+refusal code of each answer. For a write it also compares the stored rows, the
+history entry and the events that BReg captured and delivered. The run fails
+on any difference that `EXPECTED` in `release/scripts/breg_answers.py` does
+not name, and on a request that has another outcome than the file states.
+
+The message names the project, the request, the access profile and the member.
+It repeats a status or a refusal code, but no other value. First decide
+whether the new answer is right. Add an entry to `EXPECTED` only for a value
+that is no change of behavior, such as a time, at the exact members where it
+stands. In the report, `breg.answers` gives the number of requests for each
+project and access profile, the expected differences by name, and what
+`bregctl provision` changed in the database roles.
+
 Evidence's normalized model starts at `v0.42.0`. Earlier releases wrote split
 question/source projects and targets containing `governance.yaml` and
 `runtime.yaml`; current tooling requires `evidence.yaml`, `target.yaml`, and

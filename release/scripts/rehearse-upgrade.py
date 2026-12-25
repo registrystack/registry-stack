@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import collections
 import contextlib
 import hashlib
 import json
@@ -67,7 +68,7 @@ import urllib.error
 import urllib.request
 import urllib.parse
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from copy import copy
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -78,6 +79,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+import breg_answers  # noqa: E402
 import release_roster  # noqa: E402
 
 
@@ -886,6 +888,22 @@ class Postgres:
                 'pg_restore -U postgres --exit-on-error --single-transaction -d "$2"')
         run(["docker", "exec", self.name, "bash", "-c", copy, "restore", source, target])
 
+    def keep_database(self, database: str) -> None:
+        """Keep a copy of a database nobody is connected to, for `rewind_database`."""
+        self.sql("postgres", f"CREATE DATABASE {database}_kept TEMPLATE {database};")
+
+    def rewind_database(self, database: str) -> None:
+        """Put a database back to its kept copy.
+
+        BReg binds its instance to the database's OID, so the copy takes the
+        OID of the database it replaces.
+        """
+        oid, owner = self.sql("postgres", (
+            "SELECT oid, pg_get_userbyid(datdba) FROM pg_database "
+            f"WHERE datname = '{database}';")).strip().split("|")
+        self.sql("postgres", f"DROP DATABASE {database};")
+        self.sql("postgres", f"CREATE DATABASE {database} TEMPLATE {database}_kept OWNER {owner} OID {oid};")
+
     def row_counts(self, database: str) -> dict[str, int]:
         output = self.sql(database, """
             SELECT format('%I.%I', table_schema, table_name) || ' ' ||
@@ -1494,6 +1512,9 @@ BREG_EXAMPLE_ROW_BOUNDARY_INDEXES = (("contact", "row-boundary:jurisdiction"),)
 # The upgrade to this BReg release blocks a submission an earlier release froze.
 BREG_EVALUATION_CONTRACT_FIRST_RELEASE = (0, 61, 0)
 BREG_KID = "upgrade-rehearsal-breg-issuer"
+# The requests each project gets before and after the upgrade.
+BREG_REQUESTS = ROOT / "products/breg/contracts/rebuild-requests.yaml"
+BREG_PURPOSE_CLAIM = "registry_purpose"
 BREG_HOOK_RETENTION_FIRST_RELEASE = (0, 60, 0)
 BREG_RUNTIME_ROLE = "breg_runtime"
 BREG_HOOK_TABLES = (
@@ -1992,46 +2013,67 @@ def check_breg_hook_privileges(output: str) -> None:
         raise RehearsalError("BReg post-apply hook privilege check failed: " + "; ".join(failures))
 
 
+class BregFiles:
+    """The secrets, database logins and runtime files of one rehearsed BReg."""
+
+    def __init__(self, work: Path, keys: Keys, postgres: Postgres) -> None:
+        self.work = private_directory(work)
+        self.postgres = postgres
+        self.secrets = private_directory(work / "secrets")
+        self.secret("audit-key", secrets.token_hex(32))
+        self.secret("cursor-key", secrets.token_hex(32))
+        self.secret("postgres-ca.pem", postgres.ca_file.read_bytes())
+        self.secret("jwks.json", json.dumps({"keys": [keys.ed25519_jwk(BREG_KID)]}))
+        self.admin_url = write_secret(work / "admin-url", postgres.admin_url())
+        self.passwords = {role: secrets.token_hex(16) for role in ("runtime", "migration")}
+        self.empty_package = private_directory(work / "empty-package")
+        self.port = free_port()
+        self.origin = f"http://127.0.0.1:{self.port}"
+
+    def secret(self, name: str, value: str | bytes) -> str:
+        write_secret(self.secrets / name, value)
+        return f"secret:file/{name}"
+
+    def runtime(self, name: str, login: str, database: str, package: Path, digest: str | None,
+                complete: Callable[[dict[str, Any]], None]) -> Path:
+        """Write one runtime file from the example's. `complete` adds what depends on the project."""
+        runtime = load_yaml(BREG_EXAMPLE / "runtime.example.yaml")
+        runtime["listener"]["bind"] = f"127.0.0.1:{self.port}" if digest else "127.0.0.1:0"
+        runtime["identity"]["databaseId"] = database
+        runtime["secretProviders"]["file"]["root"] = str(self.secrets)
+        runtime["database"]["caBundleRef"] = "secret:file/postgres-ca.pem"
+        for role, password in self.passwords.items():
+            runtime["database"]["roles"][role] = f"{login}_{role}"
+            runtime["database"][f"{role}UrlRef"] = self.secret(
+                f"{database}-{role}-url", self.postgres.url(f"{login}_{role}", password, database))
+        runtime["audit"]["path"] = str(self.work / f"{database}-audit.jsonl")
+        runtime["package"]["root"] = str(package)
+        if digest:
+            runtime["package"]["expectedDigest"] = digest
+        complete(runtime)
+        path = self.work / f"{name}.yaml"
+        dump_yaml(path, runtime)
+        return path
+
+
 def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Side,
                   report: dict[str, Any]) -> None:
-    private_directory(work)
-    secret_dir = private_directory(work / "secrets")
-    write_secret(secret_dir / "audit-key", secrets.token_hex(32))
-    write_secret(secret_dir / "cursor-key", secrets.token_hex(32))
-    write_secret(secret_dir / "postgres-ca.pem", postgres.ca_file.read_bytes())
-    write_secret(secret_dir / "jwks.json", json.dumps({"keys": [keys.ed25519_jwk(BREG_KID)]}))
-    admin_url = write_secret(work / "admin-url", postgres.admin_url())
-    passwords = {role: secrets.token_hex(16) for role in ("runtime", "migration")}
-    empty_package = private_directory(work / "empty-package")
-    port = free_port()
-    origin = f"http://127.0.0.1:{port}"
+    files = BregFiles(work, keys, postgres)
+    secret_dir, admin_url, empty_package, origin = (
+        files.secrets, files.admin_url, files.empty_package, files.origin)
     example_runtime = BREG_EXAMPLE / "runtime.example.yaml"
 
     def runtime_config(name: str, database: str, package: Path,
                        digest: str | None = None) -> Path:
-        runtime = load_yaml(example_runtime)
-        runtime["listener"]["bind"] = f"127.0.0.1:{port}" if digest else "127.0.0.1:0"
-        runtime["identity"]["databaseId"] = database
-        runtime["secretProviders"]["file"]["root"] = str(secret_dir)
-        runtime["database"]["caBundleRef"] = "secret:file/postgres-ca.pem"
+        def complete(runtime: dict[str, Any]) -> None:
+            issuer = runtime["authentication"]["oidc"]["issuers"]["primary"]
+            issuer.update(accessTokenType="at+jwt", actorKind="service",
+                          jwksSource={"type": "static", "documentRef": "secret:file/jwks.json"})
+
         # The schema-test databases have their own logins. Policy roles belong to
         # a runtime login, so testing a package does not create the live ones.
         login = "breg" if database == "breg_rehearsal" else "breg_test"
-        for role, password in passwords.items():
-            filename = f"{database}-{role}-url"
-            write_secret(secret_dir / filename, postgres.url(f"{login}_{role}", password, database))
-            runtime["database"]["roles"][role] = f"{login}_{role}"
-            runtime["database"][f"{role}UrlRef"] = f"secret:file/{filename}"
-        runtime["audit"]["path"] = str(work / f"{database}-audit.jsonl")
-        runtime["package"]["root"] = str(package)
-        if digest:
-            runtime["package"]["expectedDigest"] = digest
-        issuer = runtime["authentication"]["oidc"]["issuers"]["primary"]
-        issuer.update(accessTokenType="at+jwt", actorKind="service",
-                      jwksSource={"type": "static", "documentRef": "secret:file/jwks.json"})
-        path = work / f"{name}.yaml"
-        dump_yaml(path, runtime)
-        return path
+        return files.runtime(name, login, database, package, digest, complete)
 
     predecessor_project = work / "predecessor-project"
     shutil.copytree(BREG_EXAMPLE, predecessor_project)
@@ -2406,7 +2448,208 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
         breg_report["automaticProposalApplied"] = automatic_proposal_applied
         breg_report["carriedProposalApplied"] = carried_proposal_applied
         breg_report["blockedProposalApplyRefused"] = blocked_proposal_apply_refused
+    breg_report["answers"] = rehearse_breg_answers(work / "answers", keys, postgres, old, new)
     report["breg"] = breg_report
+
+
+class BregAnswers:
+    """One project of the request file, asked at the points A, B and C."""
+
+    def __init__(self, work: Path, keys: Keys, postgres: Postgres, project: dict[str, Any],
+                 receiver: breg_answers.HookReceiver, authority: breg_answers.ReviewAuthority) -> None:
+        self.files = BregFiles(work, keys, postgres)
+        self.keys = keys
+        self.postgres = postgres
+        self.project = project
+        self.source = ROOT / project["path"]
+        self.model = load_yaml(self.source / "registry.yaml")
+        self.profiles = self.model["accessProfiles"]
+        self.receiver = receiver
+        self.authority = authority
+        self.destinations = {
+            destination: self.files.secret(f"{destination}-key", secrets.token_hex(16))
+            for destination in sorted(set(re.findall(r'"destinationId": "([^"]+)"', json.dumps(self.model))))}
+        self.review_token = self.files.secret("review-token", secrets.token_hex(16))
+        self.login = "breg_" + project["id"].replace("-", "_")
+        self.database = self.login
+
+    def complete(self, runtime: dict[str, Any]) -> None:
+        """Bind the callers, the event destinations and the review services of the project."""
+        # The token states the kind of the caller, so a request can change nothing
+        # but that. BReg wants it declared for the client of a profile without scopes.
+        self.issuer = runtime["authentication"]["oidc"]["issuers"]["primary"]
+        self.issuer.update(
+            allowedClients=breg_answers.clients(self.profiles, self.project["requests"]),
+            accessTokenType="at+jwt", jwksSource={"type": "static", "documentRef": "secret:file/jwks.json"})
+        declared = {client: profile["actorKind"] for profile in self.profiles.values()
+                    if profile["requiredScopes"] == "unrestricted" for client in profile.get("requesterClients", [])}
+        if declared:
+            self.issuer["clientActorKinds"] = declared
+        # BReg takes a purpose claim only when an access profile asks for a purpose.
+        runtime["authentication"]["authorityClaims"] = {"principal": self.principal_claim()}
+        if any(isinstance(profile.get("requiredPurposes"), list) for profile in self.profiles.values()):
+            runtime["authentication"]["authorityClaims"]["purpose"] = BREG_PURPOSE_CLAIM
+        runtime["destinations"] = {"hooks": {destination: {
+            "origin": self.receiver.origin, "path": "/events", "networkProfile": "loopback-http",
+            "dnsFamily": "dual-stack-strict", "allowedPrivateCidrs": [], "classificationCeiling": "restricted",
+            "hmacSha256KeyRef": key, "deliveryCeilings": {"attemptTimeoutMilliseconds": 1000},
+        } for destination, key in self.destinations.items()}}
+        if "reviewAuthorities" in self.model:
+            runtime["reviewAuthorities"] = {name: {
+                "endpoint": self.authority.origin, "profile": "producer",
+                "tokenRef": self.review_token,
+                "producerId": self.authority.PRODUCER, "recoveryDays": 7,
+            } for name in self.model["reviewAuthorities"]}
+
+    def principal_claim(self) -> str:
+        claims = {profile["principalClaim"] for profile in self.profiles.values()}
+        if len(claims) != 1:
+            raise RehearsalError(f"BReg project {self.project['id']} reads its principal from {len(claims)} claims")
+        return claims.pop()
+
+    def token(self, caller: dict[str, Any]) -> str:
+        purpose = {BREG_PURPOSE_CLAIM: caller["purpose"]} if caller["purpose"] else {}
+        return self.keys.mint("EdDSA", BREG_KID, {
+            "iss": self.issuer["issuer"], "aud": self.issuer["audience"],
+            "client_id": caller["client"], "sub": caller["principal"],
+            self.principal_claim(): caller["principal"], "scope": " ".join(caller["scopes"]),
+            "registry_actor_kind": caller["actorKind"], **purpose, **caller["claims"],
+        }, lifetime=COMMAND_TIMEOUT_SECONDS)
+
+    def runtime(self, name: str, database: str, package: Path, digest: str | None = None) -> Path:
+        login = self.login if database == self.database else f"{self.login}_test"
+        return self.files.runtime(name, login, database, package, digest, self.complete)
+
+    def build(self, side: Side, name: str, baseline: Path | None = None) -> tuple[Path, str]:
+        """Test and seal the project, unchanged, with the tools of one side."""
+        runtime = self.runtime(f"test-{name}", f"{self.database}_{name}", self.files.empty_package)
+        against = ["--baseline-package", str(baseline)] if baseline else []
+        side.run("bregctl", "provision", "--runtime-config", str(runtime), str(self.source), *against,
+                 "--admin-url-file", str(self.files.admin_url))
+        bindings = []
+        for journey in load_yaml(self.source / "tests/journeys.yaml")["journeys"]:
+            for step in journey["steps"]:
+                claims = step["claims"]
+                token = self.files.secret(f"journey-{len(bindings)}", self.token({
+                    "principal": claims["principal"], "client": claims.get("requesterClient", breg_answers.CLIENT),
+                    "actorKind": claims.get("actorKind", "service"), "scopes": claims.get("scopes", []),
+                    "purpose": claims.get("purpose"), "claims": claims.get("directClaims", {})}))
+                bindings.append({"journeyId": journey["id"], "stepId": step["id"],
+                                 "credential": {"type": "bearer", "tokenRef": token}})
+        credentials = self.files.work / f"credentials-{name}.yaml"
+        dump_yaml(credentials, {
+            "apiVersion": "id.registrystack.org/formats/breg/schema-test-credentials/v1",
+            "kind": "BRegSchemaTestCredentials", "bindings": bindings})
+        receipt, output = self.files.work / f"receipt-{name}.json", self.files.work / f"package-{name}"
+        side.run("bregctl", "test", str(self.source), *against, "--runtime-config", str(runtime),
+                 "--credentials", str(credentials), "--output", str(receipt))
+        built = side.run_json("bregctl", "package", str(self.source), *against, "--test-receipt", str(receipt),
+                              "--output", str(output), "--format", "json")
+        return output / "package", built["packageDigest"]
+
+    def provision(self, side: Side, runtime: Path, package: Path) -> None:
+        side.run("bregctl", "provision", "--runtime-config", str(runtime), "--package", str(package),
+                 "--admin-url-file", str(self.files.admin_url))
+
+    @contextlib.contextmanager
+    def serving(self, side: Side, runtime: Path, point: str) -> Iterator[breg_answers.Conversation]:
+        service = Service(side, "breg", ["--runtime-config", str(runtime)],
+                          self.files.work / f"breg-{point}.log", self.files.origin + "/ready")
+        try:
+            yield breg_answers.Conversation(
+                self.files.origin, http, self.token, self.profiles,
+                breg_answers.Database(lambda statement: self.postgres.sql(self.database, statement)),
+                self.receiver, self.authority)
+        finally:
+            service.stop()
+
+    def compare(self, old: Side, new: Side) -> dict[str, Any]:
+        """Send the requests at the three points and compare B and C with A."""
+        requests = self.project["requests"]
+        package, digest = self.build(old, "from")
+        runtime = self.runtime("runtime-from", self.database, package, digest)
+        self.provision(old, runtime, package)
+        old.run("bregctl", "apply", "--runtime-config", str(runtime), "--package", str(package),
+                "--expected-digest", digest, "--initial")
+        with self.serving(old, runtime, "seed") as conversation:
+            seeded = [conversation.send(request) for request in requests if request["send"].get("seed")]
+        first_calls, kept = conversation.first_calls, conversation.kept
+        reviews = self.authority.saved()
+        self.postgres.keep_database(self.database)
+        shared = set(breg_answers.UUID.findall(json.dumps(seeded)))
+
+        effective = json.loads((package / "effective-model.json").read_text(encoding="utf-8"))
+        routes = json.loads((package / "inventories/routes.json").read_text(encoding="utf-8"))["routes"]
+        tables = json.loads((package / "inventories/physical-names.json").read_text(encoding="utf-8"))["entities"]
+        records = {name: self.postgres.sql(self.database, (
+            f'SELECT record_id FROM registry_data."{entity["table"]}" ORDER BY record_id LIMIT 3;')).split()
+            for name, entity in tables.items()}
+        proposals = self.postgres.sql(self.database, (
+            "SELECT proposal_id FROM registry_internal.registry_proposal_state ORDER BY proposal_id;")).split()
+
+        rebuilt, rebuilt_digest = self.build(new, "to", package)
+        sent, recorded, role_changes = [], {}, []
+        for point, side in (("A", old), ("B", new), ("C", new)):
+            self.postgres.rewind_database(self.database)
+            self.authority.restore(reviews)
+            self.provision(old, runtime, package)
+            if point == "C":
+                role_changes = self.activate(new, runtime, rebuilt, rebuilt_digest)
+                runtime = self.runtime("runtime-to", self.database, rebuilt, rebuilt_digest)
+            with self.serving(side, runtime, point) as conversation:
+                conversation.first_calls, conversation.kept = dict(first_calls), dict(kept)
+                if not sent:
+                    # The reads come first, while every point holds the same rows.
+                    sent = breg_answers.derived_requests(
+                        effective, routes, records, proposals, requests,
+                        lambda request, ask=conversation: ask.send(request)["answer"]["body"]) + requests
+                recorded[point] = [conversation.send(request) for request in sent]
+        write_secret(self.files.work / "recorded.json", json.dumps(recorded))
+        compared = {point: breg_answers.compare(recorded["A"], recorded[point], point, shared)
+                    for point in ("B", "C")}
+        differences = [f"point {point}: {difference}" for point, result in compared.items()
+                       for difference in result.differences]
+        return {
+            "requests": len(sent), "statedRequests": len(requests),
+            "byProfile": dict(sorted(collections.Counter(
+                request["send"]["profile"] for request in sent).items())),
+            "expectedDifferences": {point: dict(sorted(result.expected.items()))
+                                    for point, result in compared.items()},
+            "roleChanges": role_changes, "differences": differences,
+        }
+
+    def activate(self, new: Side, runtime: Path, package: Path, digest: str) -> list[str]:
+        """Activate the rebuilt package and return what its `provision` changed in the roles."""
+        def roles() -> dict[str, Any]:
+            return json.loads(self.postgres.sql(self.database, breg_answers.ROLE_SNAPSHOT))
+
+        before = roles()
+        self.provision(new, runtime, package)
+        changes = breg_answers.role_changes(before, roles())
+        target = ["--runtime-config", str(runtime), "--package", str(package), "--expected-digest", digest]
+        plan = new.run_json("bregctl", "plan", *target, "--format", "json")
+        if plan["pending"]:
+            new.run("bregctl", "apply", *target, *shlex.split(plan.get("applyCommand", ""))[-2:])
+        return changes
+
+
+def rehearse_breg_answers(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Side) -> dict[str, Any]:
+    """Compare what BReg answers, stores and sends before and after the upgrade."""
+    projects = breg_answers.check_requests(load_yaml(BREG_REQUESTS))
+    private_directory(work)
+    report: dict[str, Any] = {}
+    for project in projects:
+        started = time.monotonic()
+        with (contextlib.closing(breg_answers.HookReceiver()) as receiver,
+              contextlib.closing(breg_answers.ReviewAuthority()) as authority):
+            answers = BregAnswers(work / project["id"], keys, postgres, project, receiver, authority)
+            report[project["id"]] = answers.compare(old, new)
+        report[project["id"]]["seconds"] = round(time.monotonic() - started, 1)
+    failures = [f"{name}: {difference}" for name, compared in report.items()
+                for difference in compared["differences"]]
+    if failures:
+        raise RehearsalError("BReg gave other answers after the upgrade:\n" + "\n".join(failures))
+    return report
 
 
 # ---------------------------------------------------------------------------

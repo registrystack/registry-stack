@@ -1240,6 +1240,7 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                 patch(MODULE, "Service", side_effect=serve), patch(MODULE, "http", side_effect=http), \
                 patch(MODULE, "open_breg_proposals", side_effect=open_proposals), \
                 patch(MODULE, "audit_record_count", side_effect=audit_records), \
+                patch(MODULE, "rehearse_breg_answers", return_value={"directory": {"differences": []}}), \
                 patch(MODULE.Side, "run", autospec=True, side_effect=bregctl) as cli, \
                 patch(MODULE.Side, "run_json", autospec=True, side_effect=bregctl_json):
             root = Path(temporary).resolve()
@@ -1453,6 +1454,7 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                 self.assertTrue(breg["hookRetentionPrivilegesVerified"])
                 self.assertTrue(breg["successorVerified"])
                 self.assertTrue(breg["releaseOnly"])
+                self.assertEqual(breg["answers"], {"directory": {"differences": []}})
                 self.assertEqual(breg["recordsRetained"], 1)
                 self.assertEqual(breg["scopedSequenceAllocations"], 3)
                 self.assertEqual(breg["openProposalsRetained"], 1 if workspace_version == "0.61.0" else 2)
@@ -2042,6 +2044,7 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                 patch(MODULE, "Service", side_effect=serve), patch(MODULE, "http", side_effect=http), \
                 patch(MODULE, "open_breg_proposals", return_value=opened), \
                 patch(MODULE, "audit_record_count", side_effect=lambda *_: next(audit_counts)), \
+                patch(MODULE, "rehearse_breg_answers", return_value={}), \
                 patch(MODULE.Side, "run", autospec=True, side_effect=bregctl_with_transitions), \
                 patch(MODULE.Side, "run_json", autospec=True, side_effect=bregctl_json):
             root = Path(temporary).resolve()
@@ -2087,6 +2090,359 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
             self.assertEqual(breg["retiredProposalsRebased"], 1)
             self.assertEqual(breg["proposalsAppliedAfterUpgrade"], 1)
 
+
+
+class BregAnswersTest(unittest.TestCase):
+    """What the comparison of BReg's answers reports, and what it accepts by name."""
+
+    ANSWERS = MODULE.breg_answers
+    KNOWN = "00000000-0000-4000-8000-00000000000a"
+    TABLE = "registry_data.breg_e_contact_1"
+    REVISIONS = "registry_internal.registry_revisions"
+
+    def recorded(self, point: str) -> list[dict[str, Any]]:
+        """A list read, a refused read and an Action, as one point answers them."""
+        digit = {"A": "1", "B": "2", "C": "3"}[point]
+        made, event = (f"{digit * 8}-0000-4000-8000-{kind * 12}" for kind in ("1", "2"))
+        activation = {"A": "a", "B": "a", "C": "c"}[point]
+        package, revision = f"{activation * 8}-0000-4000-8000-000000000000", "sha256:" + activation * 64
+        written = f"2026-01-0{digit}T00:00:00.000001+00:00"
+
+        def answer(status: int, body: dict[str, Any], **headers: str) -> dict[str, Any]:
+            return {"status": status, "body": body, "headers": {
+                "traceparent": f"00-{digit * 32}-{digit * 16}-01", "cache-control": "no-store", **headers}}
+
+        return copy.deepcopy([
+            {"id": "clerk-lists", "profile": "clerk", "call": {"url": "/v1/records/contacts"}, "answer": answer(200, {
+                "items": [{"recordId": self.KNOWN, "revisionId": "1",
+                           "domainData": {"name": "Ada", "born": "1990-01-01T00:00:00Z"}},
+                          {"recordId": self.KNOWN[:-1] + "b", "revisionId": "1",
+                           "domainData": {"name": "Bo", "born": "1991-01-01T00:00:00Z"}}]})},
+            {"id": "guest-reads", "profile": "guest", "call": {"url": f"/v1/records/contacts/{self.KNOWN}"},
+             "answer": answer(403, {"status": 403, "code": "access.denied", "traceId": digit * 32})},
+            {"id": "clerk-changes", "profile": "clerk", "call": {"url": "/v1/actions/change", "body": {}},
+             "answer": answer(200, {"applicationId": made, "results": {"contact": {"recordId": made}}},
+                              etag=f'"breg-hmac-sha256:{digit * 64}"'),
+             "stored": {
+                 self.TABLE: [{"record_id": made, "breg_f_contact_code_1": f"REF-{digit * 8}",
+                               "breg_f_contact_note_1": "confidential", "updated_at": written,
+                               "active_package_revision": package}],
+                 self.REVISIONS: [{"record_id": made, "operation_id": "change", "created_at": written,
+                                   "snapshot": {"note": "confidential"}, "package_revision": package}],
+                 "registry_internal.registry_idempotency": [
+                     {"idempotency_key": "clerk-changes", "response_body": {"applicationId": made}}]},
+             "sent": [{"event_id": event, "event_type": "contact.patched", "payload": {
+                 "id": event, "time": written, "data": {
+                     "recordId": made, "packageRevision": revision, "values": {"note": "confidential"}}}}]},
+        ])
+
+    def compare(self, after: list[dict[str, Any]], point: str = "B") -> Any:
+        return self.ANSWERS.compare(
+            self.recorded("A"), after, point, {self.KNOWN, self.KNOWN[:-1] + "b"})
+
+    def assert_reported(self, change: Any, expected: str, point: str = "B") -> None:
+        after = self.recorded(point)
+        change(after)
+        self.assertEqual([str(difference) for difference in self.compare(after, point).differences], [expected])
+
+    def test_two_points_that_only_differ_by_name_are_equal(self) -> None:
+        for point in ("B", "C"):
+            with self.subTest(point):
+                compared = self.compare(self.recorded(point), point)
+                self.assertEqual(compared.differences, [])
+                self.assertEqual(compared.expected["trace of the request"], 4)
+                self.assertEqual(compared.expected["random part of a generated code"], 1)
+                self.assertEqual(compared.expected["revision of the activation"], 3 if point == "C" else 0)
+
+    def test_reports_every_change_of_an_answer(self) -> None:
+        def items(after: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            return after[0]["answer"]["body"]["items"]
+
+        def refuse(after: list[dict[str, Any]]) -> None:
+            after[0]["answer"]["status"] = 403
+
+        cases = {
+            "field value": (lambda after: items(after)[1]["domainData"].update(name="Bob"),
+                            "clerk-lists as clerk: /answer/body/items/1/domainData/name has another value"),
+            "type": (lambda after: items(after)[1].update(revisionId=1),
+                     "clerk-lists as clerk: /answer/body/items/1/revisionId has another value"),
+            "new member": (lambda after: items(after)[0].update(kind="person"),
+                           "clerk-lists as clerk: /answer/body/items/0/kind is new"),
+            "new header": (lambda after: after[0]["answer"]["headers"].update(age="1"),
+                           "clerk-lists as clerk: /answer/headers/age is new"),
+            "missing member": (lambda after: items(after)[0].pop("revisionId"),
+                               "clerk-lists as clerk: /answer/body/items/0/revisionId is missing"),
+            "status": (refuse, "clerk-lists as clerk: /answer/status was 200, is 403"),
+            "missing row": (lambda after: items(after).pop(),
+                            "clerk-lists as clerk: /answer/body/items has 1 entries, had 2"),
+            "refusal code": (lambda after: after[1]["answer"]["body"].update(code="record.not_found"),
+                             "guest-reads as guest: /answer/body/code was access.denied, is record.not_found"),
+        }
+        for name, (change, expected) in cases.items():
+            for point in ("B", "C"):
+                with self.subTest(name, point=point):
+                    self.assert_reported(change, expected, point)
+
+    def test_reports_an_action_that_stores_another_value(self) -> None:
+        self.assert_reported(
+            lambda after: after[2]["stored"][self.TABLE][0].update(breg_f_contact_note_1="other"),
+            f"clerk-changes as clerk: /stored/{self.TABLE}/0/breg_f_contact_note_1 has another value")
+
+    def test_reports_an_action_that_only_sends_another_event(self) -> None:
+        self.assert_reported(
+            lambda after: after[2]["sent"][0]["payload"]["data"]["values"].update(note="other"),
+            "clerk-changes as clerk: /sent/0/payload/data/values/note has another value")
+        self.assert_reported(lambda after: after[2]["sent"].clear(),
+                             "clerk-changes as clerk: /sent has 0 entries, had 1")
+
+    def test_reports_an_action_that_only_writes_another_history_entry(self) -> None:
+        self.assert_reported(
+            lambda after: after[2]["stored"][self.REVISIONS][0]["snapshot"].update(note="other"),
+            f"clerk-changes as clerk: /stored/{self.REVISIONS}/0/snapshot/note has another value")
+        self.assert_reported(
+            lambda after: after[2]["stored"].pop(self.REVISIONS),
+            f"clerk-changes as clerk: /stored/{self.REVISIONS} is missing")
+
+    def test_accepts_a_named_difference_only_at_its_place_form_and_point(self) -> None:
+        # A time is expected in `updated_at`, not in a field of the project.
+        self.assert_reported(
+            lambda after: after[0]["answer"]["body"]["items"][0]["domainData"].update(born="1990-01-02T00:00:00Z"),
+            "clerk-lists as clerk: /answer/body/items/0/domainData/born has another value")
+        self.assert_reported(
+            lambda after: after[2]["stored"][self.TABLE][0].update(updated_at="yesterday"),
+            f"clerk-changes as clerk: /stored/{self.TABLE}/0/updated_at has another value")
+        self.assert_reported(
+            lambda after: after[2]["stored"][self.TABLE][0].update(breg_f_contact_code_1="REF-22"),
+            f"clerk-changes as clerk: /stored/{self.TABLE}/0/breg_f_contact_code_1 has another value")
+        # Serving the untouched package gives no other activation.
+        self.assert_reported(
+            lambda after: after[2]["stored"][self.TABLE][0].update(
+                active_package_revision="cccccccc-0000-4000-8000-000000000000"),
+            f"clerk-changes as clerk: /stored/{self.TABLE}/0/active_package_revision has another value")
+        # A version may differ only where the request shows what its point wrote.
+        after = self.recorded("B")
+        before = self.recorded("A")
+        for digit, recorded in (("1", before), ("2", after)):
+            recorded[0]["answer"]["headers"]["etag"] = f'"breg-hmac-sha256:{digit * 64}"'
+        compared = self.ANSWERS.compare(before, after, "B", {self.KNOWN, self.KNOWN[:-1] + "b"})
+        self.assertEqual([difference.member for difference in compared.differences], ["/answer/headers/etag"])
+        # A request can name what its point wrote without the answer repeating it.
+        for digit, recorded in (("1", before), ("2", after)):
+            recorded[0]["call"]["body"] = {"input": {"contactId": f"{digit * 8}-0000-4000-8000-{'1' * 12}"}}
+        compared = self.ANSWERS.compare(before, after, "B", {self.KNOWN, self.KNOWN[:-1] + "b"})
+        self.assertEqual(compared.differences, [])
+
+    def test_an_identifier_stands_wherever_its_counterpart_stands(self) -> None:
+        # Another Record than the one the request changed.
+        other = "99999999-0000-4000-8000-000000000000"
+        self.assert_reported(
+            lambda after: after[2]["sent"][0]["payload"]["data"].update(recordId=other),
+            "clerk-changes as clerk: /sent/0/payload/data/recordId has another value")
+        # A Record that both points already had.
+        self.assert_reported(
+            lambda after: after[0]["answer"]["body"]["items"][0].update(recordId=other),
+            "clerk-lists as clerk: /answer/body/items/0/recordId has another value")
+
+    def test_a_reference_field_names_the_counterpart_of_the_same_record(self) -> None:
+        def referring(point: str, target: str | None = None) -> list[dict[str, Any]]:
+            recorded = self.recorded(point)
+            row = recorded[2]["stored"][self.TABLE][0]
+            row["breg_f_contact_parent_1"] = target or row["record_id"]
+            return recorded
+
+        shared = {self.KNOWN, self.KNOWN[:-1] + "b"}
+        place = f"/stored/{self.TABLE}/0/breg_f_contact_parent_1"
+        for target, reported in ((None, []), (self.KNOWN, [place])):
+            with self.subTest(target=target):
+                compared = self.ANSWERS.compare(referring("A"), referring("B", target), "B", shared)
+                self.assertEqual([difference.member for difference in compared.differences], reported)
+
+    def test_accepts_the_earlier_register_revisions_of_an_action_only_after_the_rebuild(self) -> None:
+        def actions(point: str, **members: Any) -> list[dict[str, Any]]:
+            recorded = self.recorded(point)
+            recorded[0]["answer"]["body"] = {"actions": [{"id": "change", **members}]}
+            return recorded
+
+        earlier = [{"registryRevision": "sha256:" + "a" * 64, "revision": "sha256:" + "b" * 64}]
+        shared = {self.KNOWN}
+        for point, value, reported in (
+                ("C", earlier, []), ("B", earlier, ["/answer/body/actions/0/continuesFrom"]),
+                ("C", [{**earlier[0], "actor": "x"}], ["/answer/body/actions/0/continuesFrom"])):
+            with self.subTest(point, value=value):
+                compared = self.ANSWERS.compare(actions("A"), actions(point, continuesFrom=value), point, shared)
+                self.assertEqual([difference.member for difference in compared.differences], reported)
+
+    def test_a_report_repeats_no_value(self) -> None:
+        after = self.recorded("B")
+        after[2]["stored"][self.TABLE][0]["breg_f_contact_note_1"] = "other-confidential"
+        after[2]["sent"][0]["payload"]["data"]["values"]["note"] = "other-confidential"
+        after[0]["answer"]["body"]["items"][0]["domainData"] = "other-confidential"
+        after[1]["answer"]["body"][self.KNOWN] = "other-confidential"
+        reported = "\n".join(map(str, self.compare(after).differences))
+        self.assertEqual(len(reported.splitlines()), 4)
+        self.assertNotIn("confidential", reported)
+        self.assertNotIn(self.KNOWN, reported)
+
+    def conversation(self, answers: list[tuple[int, dict[str, str], Any]]) -> tuple[Any, list[dict[str, Any]]]:
+        """A conversation with a program that gives these answers, and the calls it got."""
+        calls: list[dict[str, Any]] = []
+
+        def http(method: str, url: str, **members: Any) -> tuple[int, dict[str, str], Any]:
+            calls.append({"method": method, "url": url, **members})
+            return answers.pop(0)
+
+        database = unittest.mock.Mock(gained=unittest.mock.Mock(side_effect=lambda: ({}, [])))
+        receiver = unittest.mock.Mock(complete=unittest.mock.Mock(side_effect=lambda captured: captured))
+        return self.ANSWERS.Conversation(
+            "http://breg", http, lambda caller: "token-of-" + caller["principal"], {"clerk": {}},
+            database, receiver, unittest.mock.Mock()), calls
+
+    def test_a_wrong_outcome_fails_without_the_answer_or_the_token(self) -> None:
+        send = {"profile": "clerk", "method": "GET", "path": "/v1/records/contacts/1"}
+        for outcome, status, body, expected in (
+                ("refused", 200, {"note": "confidential"},
+                 "clerk-reads as clerk: expected refused, got status 200"),
+                ("allowed", 403, {"code": "access.denied", "detail": "confidential"},
+                 "clerk-reads as clerk: expected allowed, got status 403 access.denied"),
+                ("refused", 500, {"detail": "confidential"},
+                 "clerk-reads as clerk: the refusal with status 500 has no code")):
+            with self.subTest(outcome, status=status):
+                conversation, _ = self.conversation([(status, {}, body)])
+                with self.assertRaises(self.ANSWERS.AnswersError) as raised:
+                    conversation.send({"id": "clerk-reads", "outcome": outcome, "send": send})
+                self.assertEqual(str(raised.exception), expected)
+
+    def test_a_write_from_before_the_upgrade_is_repeated_as_it_was(self) -> None:
+        etag = '"breg-hmac-sha256:' + "1" * 64 + '"'
+        conversation, calls = self.conversation([
+            (200, {"etag": etag}, {}), (200, {}, {"id": "first"}), (200, {}, {"id": "first"})])
+        request = {"id": "clerk-submits", "outcome": "allowed", "send": {
+            "seed": True, "profile": "clerk", "method": "POST", "path": "/v1/proposals/1/submit",
+            "ifMatch": "/v1/proposals/1", "body": {}, "keep": {"proposal": "/id"}}}
+        recorded = conversation.send(request)
+        self.assertEqual(recorded["call"], {
+            "url": "http://breg/v1/proposals/1/submit?accessProfile=clerk", "body": {}})
+        conversation.send(request)
+        read, first, again = calls
+        self.assertEqual(read["method"], "GET")
+        self.assertEqual(first, again)
+        self.assertEqual(first["headers"]["Idempotency-Key"], "clerk-submits")
+        self.assertEqual(first["headers"]["If-Match"], etag)
+        self.assertEqual(conversation.kept, {"proposal": "first"})
+
+    def test_names_the_access_profile_unless_the_request_asks_for_the_default_one(self) -> None:
+        send = {"profile": "clerk", "method": "GET", "path": "/v1/records/contacts"}
+        for members, url in (
+                ({}, "/v1/records/contacts?accessProfile=clerk"),
+                ({"query": {"$top": "1"}}, "/v1/records/contacts?accessProfile=clerk&%24top=1"),
+                ({"defaultProfile": True}, "/v1/records/contacts"),
+                ({"defaultProfile": True, "query": {"$top": "1"}}, "/v1/records/contacts?%24top=1")):
+            with self.subTest(url):
+                conversation, calls = self.conversation([(200, {}, {})])
+                conversation.send({"id": "clerk-lists", "outcome": "allowed", "send": {**send, **members}})
+                self.assertEqual(calls[0]["url"], "http://breg" + url)
+                self.assertEqual(calls[0]["headers"], {"Authorization": "Bearer token-of-synthetic-clerk"})
+
+    def test_refuses_a_request_file_it_cannot_send(self) -> None:
+        send = {"profile": "clerk", "method": "GET", "path": "/v1/registry"}
+        good = {"id": "clerk-reads", "outcome": "allowed", "send": send, "exercises": []}
+        for requests, expected in (
+                ([good, good], "the id is used twice"),
+                ([{**good, "outcome": "maybe"}], "the outcome must be allowed or refused"),
+                ([{**good, "send": {**send, "path": ""}}], "send has no path"),
+                ([{**good, "send": {**send, "boddy": {}}}], "unknown members boddy"),
+                ([{**good, "outcome": "refused", "send": {**send, "seed": True}}], "a seed request must be allowed")):
+            with self.subTest(expected), self.assertRaisesRegex(self.ANSWERS.AnswersError, expected):
+                self.ANSWERS.check_requests({"projects": [{"id": "x", "path": "x", "requests": requests}]})
+        with self.assertRaisesRegex(self.ANSWERS.AnswersError, "no earlier request kept a value named ada"):
+            self.ANSWERS.resolve("/v1/records/contacts/{ada}", {})
+
+    def test_every_profile_of_a_rehearsed_project_has_an_allowed_and_a_refused_request(self) -> None:
+        projects = self.ANSWERS.check_requests(MODULE.load_yaml(MODULE.BREG_REQUESTS))
+        self.assertTrue(projects)
+        for project in projects:
+            model = MODULE.load_yaml(ROOT / project["path"] / "registry.yaml")
+            for profile in model["accessProfiles"]:
+                with self.subTest(project["id"], profile=profile):
+                    self.assertEqual({request["outcome"] for request in project["requests"]
+                                      if request["send"]["profile"] == profile}, {"allowed", "refused"})
+
+    def test_derives_every_read_route_for_every_profile(self) -> None:
+        access = {"clerk": {"operations": ["get", "list"], "readableFields": ["full-name"]},
+                  "guest": {"operations": ["get"], "readableFields": []}}
+        model = {"actionInventory": {"routes": [
+            {"id": "change", "method": "POST", "path": "/v1/actions/change"}]}, "recordTypes": {
+            "contact": {"accessProfiles": access, "storedFields": [
+                {"id": "full-name", "apiName": "fullName"}, {"id": "note", "apiName": "note"}]}}}
+        routes = [
+            {"id": "contact.get", "method": "GET", "operation": "get", "recordType": "contact",
+             "path": "/v1/records/contacts/{record_id}"},
+            {"id": "contact.list", "method": "GET", "operation": "list", "recordType": "contact",
+             "path": "/v1/records/contacts"},
+            {"id": "contact.get.many", "method": "POST", "operation": "get", "recordType": "contact",
+             "path": "/v1/records/contacts:get"}]
+        requests = [{"id": name, "outcome": "allowed", "send": {
+            "profile": name, "method": "GET", "path": "/v1/registry", "claims": {"zone": name}}} for name in access]
+        derived = self.ANSWERS.derived_requests(
+            model, routes, {"contact": [self.KNOWN]}, [], requests,
+            lambda _request: {"items": [{"domainData": {"fullName": "O'Hara"}}]})
+        for profile in access:
+            asked = {request["id"]: request["send"] for request in derived if request["send"]["profile"] == profile}
+            for name in ("registry metadata", "contact schema", "contact.get", "contact.list",
+                         "contact.get with only note", "contact.get with Actions", "contact.get.many", "change without content"):
+                with self.subTest(profile, name=name):
+                    self.assertEqual(asked[f"derived {name}"]["claims"], {"zone": profile})
+            self.assertEqual(asked["derived contact.get.many"]["body"]["ids"][0], self.KNOWN)
+        clerk = {request["id"]: request["send"].get("query") for request in derived
+                 if request["send"]["profile"] == "clerk"}
+        self.assertEqual(clerk["derived contact.list by fullName"], {"$filter": "fullName eq 'O''Hara'"})
+        self.assertEqual(clerk["derived contact.list in the order of fullName"], {"$orderby": "fullName"})
+        # A package without Actions has no inventory of them.
+        del model["actionInventory"]
+        without = self.ANSWERS.derived_requests(
+            model, routes, {"contact": [self.KNOWN]}, [], requests, lambda _request: {"items": []})
+        self.assertNotIn("derived change without content", [request["id"] for request in without])
+
+    def test_rows_of_one_shape_stand_in_the_order_of_their_writes(self) -> None:
+        def row(digit: str, second: int) -> dict[str, str]:
+            return {"event_id": f"{digit * 8}-0000-4000-8000-{digit * 12}",
+                    "created_at": f"2026-01-01T00:00:0{second}.5+00:00"}
+
+        first, second = row("9", 1), row("1", 2)
+        for order in ((first, second), (second, first)):
+            answers = iter(["registry_internal.registry_webhook_deliveries\n", "1|0\n", json.dumps({
+                "transaction": "2", "events": None,
+                "rows": [["registry_internal.registry_webhook_deliveries", written] for written in order]})])
+            stored, events = self.ANSWERS.Database(lambda _statement, given=answers: next(given)).gained()
+            self.assertEqual(stored, {"registry_internal.registry_webhook_deliveries": [first, second]})
+            self.assertEqual(events, [])
+
+    def test_reports_what_provision_changes_in_the_roles(self) -> None:
+        before = {"attributes": {"breg": {"login": True}, "gone": {}}, "memberships": {}}
+        after = {"attributes": {"breg": {"login": False}}, "memberships": {"breg in owner by postgres": {}}}
+        self.assertEqual(self.ANSWERS.role_changes(before, before), [])
+        self.assertEqual(self.ANSWERS.role_changes(before, after), [
+            'attributes: breg was {"login": true}, is {"login": false}', "attributes: gone is gone",
+            "memberships: breg in owner by postgres is new: {}"])
+
+    def test_every_point_starts_from_the_same_database(self) -> None:
+        postgres = object.__new__(MODULE.Postgres)
+        with unittest.mock.patch.object(MODULE.Postgres, "sql", side_effect=["", "4711|breg_owner\n", "", ""]) as sql:
+            postgres.keep_database("breg")
+            postgres.rewind_database("breg")
+        self.assertEqual([call.args[1] for call in sql.call_args_list if "SELECT" not in call.args[1]], [
+            "CREATE DATABASE breg_kept TEMPLATE breg;", "DROP DATABASE breg;",
+            "CREATE DATABASE breg TEMPLATE breg_kept OWNER breg_owner OID 4711;"])
+
+    def test_the_rehearsal_fails_on_any_difference(self) -> None:
+        project = {"id": "directory", "path": "x", "requests": []}
+        compared = {"differences": ["point B: clerk-lists as clerk: /answer/status was 200, is 403"]}
+        with (tempfile.TemporaryDirectory() as directory,
+              unittest.mock.patch.object(MODULE, "load_yaml", return_value={"projects": [project]}),
+              unittest.mock.patch.object(MODULE, "BregAnswers") as answers):
+            answers.return_value.compare.return_value = compared
+            with self.assertRaisesRegex(Error, "directory: point B: clerk-lists as clerk: /answer/status was 200"):
+                MODULE.rehearse_breg_answers(Path(directory) / "work", None, None, None, None)
 
 
 class CaseworkUpgradeTest(unittest.TestCase):
