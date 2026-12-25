@@ -218,6 +218,8 @@ pub struct Store {
     replay_actor: Option<Actor>,
     replay_reason: Option<crate::reason::CoordinatorReason>,
     replay_named: Option<&'static str>,
+    /// When the wait that is replayed is due.
+    replay_due: Option<DateTime<Utc>>,
     security: Arc<StoreSecurity>,
     admission_key_marker: Arc<str>,
     flows_digest: Option<String>,
@@ -1513,6 +1515,7 @@ impl Store {
             replay_actor: None,
             replay_reason: None,
             replay_named: None,
+            replay_due: None,
             security: Arc::new(security),
             admission_key_marker,
             flows_digest: None,
@@ -3698,7 +3701,7 @@ impl Store {
         let row = tx
             .query_one(
                 &format!(
-                    "SELECT j.receipt_expired,j.generation,r.snapshot,j.uncertain,j.failure_code,r.restore_review_required OR c.restore_hold FROM {0}.jobs j JOIN {0}.runs r ON r.run_id=j.run_id JOIN {0}.control c ON c.id WHERE j.run_id=$1 AND j.step=$2",
+                    "SELECT j.receipt_expired,j.generation,r.snapshot,j.uncertain,j.failure_code,r.restore_review_required OR c.restore_hold,r.input,r.outputs FROM {0}.jobs j JOIN {0}.runs r ON r.run_id=j.run_id JOIN {0}.control c ON c.id WHERE j.run_id=$1 AND j.step=$2",
                     self.namespace
                 ),
                 &[&run, &status.step],
@@ -3768,9 +3771,34 @@ impl Store {
         }
         tx.commit().await.map_err(unavailable)?;
         drop(client);
+        let not_sent_again = || {
+            refuse_retry(refused(
+                "retry-refused",
+                "only held work before its deadline can retry its original command",
+            ))
+        };
         let mut replay_store = self.clone();
         replay_store.replay_binding = Some(binding_digest.to_owned());
         replay_store.replay_named = named;
+        // The replay accepts only this generation of the step, which has the same
+        // values. A new start waits for its lock, so the evaluation comes first.
+        if let Some(Step::WaitUntil { .. }) = definition.workflow.steps.get(&status.step) {
+            let sealed = |column| {
+                row.get::<_, Option<Value>>(column)
+                    .ok_or_else(&not_sent_again)
+            };
+            let input: Value = self
+                .open_value(run, "input", "", &sealed(6)?)
+                .map_err(|_| not_sent_again())?;
+            let stored: StoredOutputs = self
+                .open_value(run, "outputs", "", &sealed(7)?)
+                .map_err(|_| not_sent_again())?;
+            let due = definition
+                .evaluate(&status.step, &input, &stored.outputs)
+                .and_then(|instant| crate::definition::parse_timestamp(&instant))
+                .map_err(|_| not_sent_again())?;
+            replay_store.replay_due = Some(due);
+        }
         replay_store
             .dispatcher()?
             .replay(
@@ -3778,12 +3806,7 @@ impl Store {
                 generation,
             )
             .await
-            .map_err(|_| {
-                refuse_retry(refused(
-                    "retry-refused",
-                    "only held work before its deadline can retry its original command",
-                ))
-            })?;
+            .map_err(|_| not_sent_again())?;
         Ok(())
     }
 
@@ -5485,14 +5508,7 @@ impl DispatchStore for Store {
             }
             _ => return Ok(()),
         }
-        let payload = self
-            .payload(audit.key.id(), audit.key.part(), &audit.record)
-            .map_err(|_| DispatchError::Unavailable)?;
-        let instant = definition
-            .evaluate(audit.key.part(), &payload.input, &payload.outputs)
-            .map_err(|_| DispatchError::Unavailable)?;
-        let due =
-            crate::definition::parse_timestamp(&instant).map_err(|_| DispatchError::Unavailable)?;
+        let due = self.replay_due.ok_or(DispatchError::Unavailable)?;
         // Replays of held waits must retain their protected authored instant.
         // This runs after Dispatch's reset under the same job/control locks;
         // a refused schedule write cannot leave an immediately runnable job.

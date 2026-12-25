@@ -2740,6 +2740,7 @@ mod tests {
             replay_actor: None,
             replay_reason: None,
             replay_named: None,
+            replay_due: None,
             security: Arc::new(StoreSecurity {
                 database_id: namespace.into(),
                 keys,

@@ -866,6 +866,67 @@ fn a_new_package_has_no_word_with_a_slow_check_in_a_start_or_an_event() {
     definition(&project.to_string());
 }
 
+/// Each of these patterns takes a while with `SLOW_TEXT`. The last branch then
+/// takes the text.
+fn slow_type(patterns: usize) -> Value {
+    let mut branches = vec![json!({"type":"string","pattern":r"^((a|aa)\2?)+$"}); patterns];
+    branches.push(json!({"type":"string"}));
+    json!({"type":"string","anyOf":branches})
+}
+const SLOW_TEXT: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!";
+/// Enough to act during the check.
+const LONG: usize = 10;
+
+/// One thread serves everything here. The check of a value in a later step
+/// leaves it to the others too.
+#[test]
+fn others_go_on_during_the_check_of_a_later_step() {
+    use crate::contracts::{CompletionContract, OperationContract};
+    let package = load_with_transforms(&transforms_during_a_start()).unwrap();
+    let slow = slow_type(LONG);
+    let transform = |part: &str, schema: Value| {
+        let package = installed(&package, &format!("functions/first-due/{part}"), schema);
+        move || {
+            let inputs = BTreeMap::from([("value".into(), json!(SLOW_TEXT))]);
+            package.evaluate("due", &json!(SLOW_TEXT), &inputs).is_ok()
+        }
+    };
+    let outcome = installed(&package, "outcomes/handled", slow.clone());
+    let command = OperationContract::new(slow.clone(), json!({}), None, None).unwrap();
+    let completion = CompletionContract::new(&slow).unwrap();
+    let text = || json!(SLOW_TEXT);
+    type Check = Box<dyn FnOnce() -> bool + Send>;
+    let checks: [(&str, Check); 4] = [
+        ("a Transform", Box::new(transform("inputs/value", slow))),
+        (
+            "an outcome",
+            Box::new(move || outcome.validate_outcome("handled", &text()).is_ok()),
+        ),
+        (
+            "a command",
+            Box::new(move || command.check_input(&text()).is_ok()),
+        ),
+        (
+            "a completion",
+            Box::new(move || completion.check(&text()).is_ok()),
+        ),
+    ];
+    for (name, check) in checks {
+        let service = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .build()
+            .unwrap();
+        let (accepted, other_ended) = service
+            .block_on(service.spawn(async move {
+                let other = tokio::spawn(async {});
+                (check(), other.is_finished())
+            }))
+            .unwrap();
+        assert!(accepted, "{name}");
+        assert!(other_ended, "the check of {name} keeps the thread");
+    }
+}
+
 #[test]
 fn a_function_used_only_by_an_event_trigger_is_hash_covered() {
     let project = tempfile::tempdir().unwrap();
@@ -935,6 +996,9 @@ mod postgres {
         collections::BTreeSet,
         sync::{Arc, Mutex},
     };
+
+    /// Enough for the others to end first.
+    const LONGER: usize = 20;
 
     fn runtime(namespace: &str) -> RuntimeConfig {
         serde_json::from_value(json!({
@@ -1510,19 +1574,6 @@ mod postgres {
         .await;
     }
 
-    /// Each of these patterns takes a while with `SLOW_TEXT`. The last branch then
-    /// takes the text.
-    fn slow_type(patterns: usize) -> Value {
-        let mut branches = vec![json!({"type":"string","pattern":r"^((a|aa)\2?)+$"}); patterns];
-        branches.push(json!({"type":"string"}));
-        json!({"type":"string","anyOf":branches})
-    }
-    const SLOW_TEXT: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!";
-    /// Enough for the others to end first.
-    const LONGER: usize = 20;
-    /// Enough to act during the check.
-    const LONG: usize = 10;
-
     fn slow_input(patterns: usize) -> Definition {
         let package = definition(&takes("slow-input").to_string());
         installed(&package, "input/properties/recordId", slow_type(patterns))
@@ -1665,6 +1716,39 @@ mod postgres {
             others_go_on_beside(store.clone(), start, binding).await;
             drop_store(&store, &namespace).await;
         }
+    }
+
+    /// A person sends a held wait on its way again. Its time comes from a
+    /// Transform whose check takes a while.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn other_starts_go_on_during_the_retry_of_a_wait() {
+        let (store, namespace) = empty_store().await;
+        let slow = Arc::new(waits_first());
+        let run = slow_start(&store, &slow, "slow").await.unwrap().unwrap();
+        store
+            .client()
+            .await
+            .unwrap()
+            .batch_execute(&format!(
+                "UPDATE {namespace}.jobs SET state='dead-lettered',attempt=1,next_attempt_at=NULL,
+                 attempt_started_at=NULL,lease_expires_at=NULL,lease_token=NULL,delivered_at=NULL,
+                 dead_lettered_at=transaction_timestamp(),expired_at=NULL WHERE run_id='{run}'"
+            ))
+            .await
+            .unwrap();
+        let retry = tokio::spawn({
+            let store = store.clone();
+            async move { store.retry_same(run, "synthetic").await }
+        });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let quick = Arc::new(definition(&takes("quick").to_string()));
+        let started = slow_start(&store, &quick, "quick").await.unwrap();
+        let overtaken = retry.is_finished();
+        retry.await.unwrap().unwrap();
+        started.expect("the other start is saved");
+        assert!(!overtaken, "the other start ends before the check");
+        assert_eq!(store.status(run).await.unwrap().state, "running");
+        drop_store(&store, &namespace).await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

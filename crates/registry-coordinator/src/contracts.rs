@@ -12,7 +12,7 @@ use jsonschema::{
 };
 use serde_json::{json, Value};
 
-use crate::protocol::Operation;
+use crate::{kept::in_lane, protocol::Operation};
 
 /// One operation's input and route-specific output schemas, as committed.
 pub struct OperationContract {
@@ -203,7 +203,7 @@ impl OperationContract {
 
     /// Checks a value the operation's adapter would decode.
     pub fn check_input(&self, value: &Value) -> Result<(), Violation> {
-        first_violation(&self.input_validator, value)
+        in_lane(|| first_violation(&self.input_validator, value))
     }
 
     /// Checks a value offered as the operation's step output.
@@ -850,7 +850,7 @@ impl CompletionContract {
 
     /// Checks a value offered as the terminal result a wait receives.
     pub fn check(&self, value: &Value) -> Result<(), Violation> {
-        first_violation(&self.validator, value)
+        in_lane(|| first_violation(&self.validator, value))
     }
 }
 

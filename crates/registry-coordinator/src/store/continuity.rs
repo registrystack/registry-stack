@@ -577,6 +577,21 @@ impl Store {
         visit: i32,
         first: impl FnOnce() -> Option<CallRequest> + Send,
     ) -> std::result::Result<Option<ReservedNotice>, DispatchError> {
+        // The message is built before the case is locked. The lease keeps a
+        // second attempt away, so a message that is not saved yet is new.
+        let unsaved = self
+            .client()
+            .await?
+            .query_opt(
+                &format!(
+                    "SELECT 1 FROM {}.run_work WHERE run_id=$1 AND step=$2 AND visit=$3",
+                    self.namespace
+                ),
+                &[&job.key.id(), &wait, &visit],
+            )
+            .await?
+            .is_none();
+        let built = unsaved.then(first);
         let mut client = self.client().await?;
         let tx = client.transaction().await?;
         self.verify_transaction(&tx).await?;
@@ -632,7 +647,7 @@ impl Store {
             .await?;
             (Some(request), state == "unknown")
         } else {
-            let request = first();
+            let request = built.ok_or(DispatchError::Unavailable)?;
             let body = self
                 .seal(f.id, "reminder", &part, &request)
                 .map_err(|_| DispatchError::Unavailable)?;
