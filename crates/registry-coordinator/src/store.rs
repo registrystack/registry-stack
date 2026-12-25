@@ -49,8 +49,11 @@ use std::{
 use tokio_postgres::{NoTls, Row, Transaction};
 use uuid::Uuid;
 
+use checked_start::CheckedStart;
+
 mod action_runs;
 mod check_now;
+mod checked_start;
 mod confirmation;
 mod continuity;
 mod find;
@@ -2352,6 +2355,17 @@ impl Store {
         expected_revision: &str,
         event: Option<(&str, &crate::event_trigger::EventTrigger)>,
     ) -> Result<(Uuid, Option<RunStatus>)> {
+        let checked = self
+            .check_unknown_start(
+                definition,
+                &input,
+                producer,
+                pair,
+                key,
+                expected_revision,
+                event.map(|(_, trigger)| trigger),
+            )
+            .await?;
         let mut client = self.client().await.map_err(unavailable)?;
         let tx = client.transaction().await.map_err(unavailable)?;
         self.lock_admission(&tx).await?;
@@ -2364,14 +2378,15 @@ impl Store {
             .admit_bound_locked(
                 &tx,
                 definition,
-                input,
+                &input,
                 producer,
                 pair,
                 key,
                 binding_digest,
                 runtime,
                 expected_revision,
-                event,
+                event.map(|(binding, _)| binding),
+                checked,
                 now,
             )
             .await?;
@@ -2398,17 +2413,17 @@ impl Store {
         &self,
         tx: &Transaction<'_>,
         definition: &Definition,
-        input: Value,
+        input: &Value,
         producer: &str,
         pair: Option<&ActingForPair>,
         key: &str,
         binding_digest: &str,
         runtime: Option<&crate::runtime::RuntimeConfig>,
         expected_revision: &str,
-        event: Option<(&str, &crate::event_trigger::EventTrigger)>,
+        event_binding: Option<&str>,
+        checked: Option<Result<CheckedStart>>,
         now: DateTime<Utc>,
     ) -> Result<(Uuid, Option<RunStatus>)> {
-        let event_binding = event.map(|(binding, _)| binding);
         if binding_digest.is_empty() || binding_digest.len() > 256 {
             return Err(refused(
                 "admission-invalid",
@@ -2422,7 +2437,7 @@ impl Store {
             &definition.workflow.id,
             producer,
             key,
-            &input,
+            input,
             pair,
         )?;
         let event_binding = event_binding.map(|binding| {
@@ -2461,21 +2476,18 @@ impl Store {
             self.check_live_bindings_with_known(tx, runtime, Some(definition))
                 .await?;
         }
-        let input = if let Some((_, trigger)) = event {
-            trigger.map(definition, &input)?
-        } else {
-            input
-        };
-        definition.validate_input(&input)?;
+        // A case is never removed, so a key that was known before the lock was
+        // found again above.
+        let checked = checked.ok_or_else(|| unavailable("the input was not checked"))??;
         self.require_unheld(tx).await?;
         let deadline = definition.deadline_at(now)?;
         let service_deadline = definition.service_deadline_at(now)?;
-        let due = match (definition.initial_due(&input, now)?, service_deadline) {
+        let sealed_input = self.seal(run, "input", "", checked.input())?;
+        let due = match (checked.initial_due(now)?, service_deadline) {
             (Some(due), Some(service_deadline)) => Some(due.min(service_deadline)),
             (due, _) => due,
         };
         let sealed_snapshot = self.seal(run, "snapshot", "", &RunSnapshot::new(snapshot, pair))?;
-        let sealed_input = self.seal(run, "input", "", &input)?;
         let sealed_outputs = self.seal(run, "outputs", "", &StoredOutputs::default())?;
         let stop_office = definition
             .workflow
@@ -2819,11 +2831,14 @@ impl Store {
                     let durable_skipped = calendar_count(catch_up.skipped)?;
                     let scheduled_at = occurrence.scheduled_at;
                     let key = scheduled_at.to_rfc3339();
+                    // The clock names this input, so its check stays here.
+                    let input = occurrence.input();
+                    let checked = CheckedStart::check(definition, &input, None);
                     let (run_id, fresh_status) = self
                         .admit_bound_locked(
                             &tx,
                             definition,
-                            occurrence.input(),
+                            &input,
                             &producer,
                             None,
                             &key,
@@ -2831,6 +2846,7 @@ impl Store {
                             Some(runtime),
                             &definition.digest,
                             None,
+                            Some(checked),
                             now,
                         )
                         .await?;

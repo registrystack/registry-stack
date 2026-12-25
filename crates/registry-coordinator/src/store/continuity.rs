@@ -1322,11 +1322,12 @@ mod tests {
         let mut client = original.client().await.unwrap();
         let tx = client.transaction().await.unwrap();
         original.create_schema(&tx).await.unwrap();
+        let input = json!({"jobId":"job-001"});
         let (run, _) = original
             .admit_bound_locked(
                 &tx,
                 &definition,
-                json!({"jobId":"job-001"}),
+                &input,
                 "producer",
                 None,
                 "first",
@@ -1334,6 +1335,7 @@ mod tests {
                 None,
                 &definition.digest,
                 None,
+                Some(CheckedStart::check(&definition, &input, None)),
                 Utc::now(),
             )
             .await
@@ -1414,7 +1416,7 @@ mod tests {
             .admit_bound_locked(
                 &tx,
                 &definition,
-                fixture["input"].clone(),
+                &fixture["input"],
                 "producer",
                 None,
                 "original-admission",
@@ -1422,6 +1424,7 @@ mod tests {
                 None,
                 &definition.digest,
                 None,
+                Some(CheckedStart::check(&definition, &fixture["input"], None)),
                 Utc::now(),
             )
             .await

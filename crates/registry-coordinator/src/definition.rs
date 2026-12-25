@@ -2170,14 +2170,16 @@ impl Definition {
         admitted_at: DateTime<Utc>,
     ) -> Result<Option<DateTime<Utc>>> {
         self.validate_input(input)?;
+        Ok(self.first_wait(input)?.map(|due| due.max(admitted_at)))
+    }
+
+    /// The time that a first step `wait-until` names for a checked input. It
+    /// can lie before the admission.
+    pub(crate) fn first_wait(&self, input: &Value) -> Result<Option<DateTime<Utc>>> {
         match self.workflow.steps.get(&self.workflow.start) {
             Some(Step::WaitUntil { .. }) => {
-                let due = parse_timestamp(&self.evaluate(
-                    &self.workflow.start,
-                    input,
-                    &BTreeMap::new(),
-                )?)?;
-                Ok(Some(due.max(admitted_at)))
+                parse_timestamp(&self.evaluate(&self.workflow.start, input, &BTreeMap::new())?)
+                    .map(Some)
             }
             _ => Ok(None),
         }
