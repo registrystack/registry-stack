@@ -311,6 +311,15 @@ fn database_commands(missing: &Path) -> Vec<(&'static str, Vec<OsString>)> {
         ),
         ("messages cancel", with_config(&["messages", "cancel", id])),
         (
+            "messages park-restored",
+            with_config(&[
+                "messages",
+                "park-restored",
+                "--accepted-before",
+                "2026-01-01T00:00:00Z",
+            ]),
+        ),
+        (
             "retention erase-expired",
             with_config(&[
                 "retention",
@@ -553,7 +562,7 @@ fn the_retired_project_flag_is_refused_and_positional_project_is_accepted() {
 fn a_usage_error_never_repeats_a_rejected_argument_value() {
     let sentinel = "sentinel-7f3a9c";
     let unknown = format!("--reason={sentinel}");
-    let refusals: [(&[&str], &str); 5] = [
+    let refusals: [(&[&str], &str); 6] = [
         (
             &[
                 "messages",
@@ -563,6 +572,17 @@ fn a_usage_error_never_repeats_a_rejected_argument_value() {
                 "runtime.yaml",
             ],
             "<MESSAGE_ID>",
+        ),
+        (
+            &[
+                "messages",
+                "park-restored",
+                "--runtime-config",
+                "runtime.yaml",
+                "--accepted-before",
+                sentinel,
+            ],
+            "--accepted-before",
         ),
         (
             &[
@@ -689,6 +709,7 @@ fn every_artifact_word_a_refusal_names_is_kebab_case() {
             "command-arguments",
         ),
         ("retention.future-cutoff", "command-arguments"),
+        ("message.future-cutoff", "command-arguments"),
         ("init.exists", "filesystem"),
         ("init.write-failed", "filesystem"),
         ("package.refused", "package-output"),
@@ -700,6 +721,7 @@ fn every_artifact_word_a_refusal_names_is_kebab_case() {
         ("package.outcome-unknown", "database"),
         ("database.unavailable", "database"),
         ("retention.outcome-unknown", "database"),
+        ("message.park-outcome-unknown", "database"),
         ("audit.unconfirmed", "audit"),
         ("audit.unavailable", "audit"),
         (
@@ -979,5 +1001,70 @@ fn retention_preview_and_apply_render_notice_only_on_human_preview_stderr() {
         assert_eq!(report["payloads"], 2);
         assert_eq!(report["records"], 1);
         assert_eq!(report["submissionReceipts"], 3);
+    }
+}
+
+#[test]
+fn park_restored_renders_its_counts_and_the_preview_notice_only_on_human_stderr() {
+    let render = |applied: bool, format: OutputFormat| {
+        let outcome = Outcome::new(
+            json!({
+                "ok": true,
+                "runtimeConfig": "/etc/messaging/runtime.yaml",
+                "acceptedBefore": "2026-09-01T00:00:00Z",
+                "applied": applied,
+                "queued": 3,
+                "sending": 1,
+                "scheduled": 2,
+                "acceptedLater": 4,
+            }),
+            View::ParkRestored,
+        );
+        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        let exit = finish_with_posture(
+            &outcome,
+            "messages park-restored",
+            format,
+            &mut stdout,
+            &mut stderr,
+            Some(registry_messaging::config::DEFAULT_POSTURE),
+        );
+        assert_eq!(exit, ExitCode::SUCCESS);
+        (
+            String::from_utf8(stdout).expect("utf-8 stdout"),
+            String::from_utf8(stderr).expect("utf-8 stderr"),
+        )
+    };
+
+    let (stdout, stderr) = render(false, OutputFormat::Human);
+    assert_eq!(
+        stdout,
+        "accepted before: 2026-09-01T00:00:00Z\nqueued messages to mark unknown: 3\n\
+         sending messages to mark unknown: 1\n\
+         messages left queued, notBefore still to come: 2\n\
+         messages left as they are, accepted at or after that time: 4\n"
+    );
+    assert_eq!(
+        stderr.lines().last(),
+        Some("Preview only. Nothing was marked. Pass --apply to mark.")
+    );
+
+    let (stdout, stderr) = render(true, OutputFormat::Human);
+    assert_eq!(
+        stdout,
+        "accepted before: 2026-09-01T00:00:00Z\nqueued messages marked unknown: 3\n\
+         sending messages marked unknown: 1\n\
+         messages left queued, notBefore still to come: 2\n\
+         messages left as they are, accepted at or after that time: 4\n"
+    );
+    assert!(stderr.is_empty(), "human apply wrote stderr: {stderr}");
+
+    for applied in [false, true] {
+        let (stdout, stderr) = render(applied, OutputFormat::Json);
+        assert!(stderr.is_empty(), "JSON report wrote stderr: {stderr}");
+        let report: Value = serde_json::from_str(&stdout).expect("valid JSON report");
+        assert_envelope(stdout.as_bytes(), &report, ExitCode::SUCCESS);
+        assert_eq!(report["command"], "messages park-restored");
+        assert_eq!(report["applied"], applied);
     }
 }

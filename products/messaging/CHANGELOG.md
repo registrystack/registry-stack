@@ -46,8 +46,19 @@
   has the same header, also from a restored database. A submission accepted
   again after a restore gets another header, so a mail system that drops known
   headers does not drop it: the recipient can get the email twice, but it is
-  not lost silently. Update a filter or a log search that matches the whole
-  header.
+  not lost silently. An email first tried by an earlier release and tried again
+  by this one has two different headers. Update a filter or a log search that
+  matches the whole header.
+- `messagingctl messages park-restored --accepted-before TIME` marks the
+  messages of a restored database that may already have left as `unknown`, so
+  that Messaging does not send them again. A person then compares each one with
+  the provider's log and settles it with `messages settle`. Run it before the
+  first start after a restore. It only reports until you pass `--apply`. A
+  message whose `notBefore` is still to come stays queued. The report also
+  counts the messages accepted at or after the time you enter, which it leaves
+  as they are. Before the first start that count must be 0.
+- `messagingctl messages list` says when there are more messages than it shows:
+  in a last line, and as `more` in the JSON report.
 
 ## 0.61.0
 

@@ -51,6 +51,7 @@ use uuid::Uuid;
 use crate::audit::MessagingAudit;
 use crate::config::RetentionConfig;
 use crate::dispatch::{acting_as, Actor, MessageDispatcher, MESSAGE_PART};
+use crate::park::{park_restored, preview_restored, ParkError, ParkReport};
 use crate::store::{PostgresStore, StoreError};
 
 /// The idempotency operation a submission is recorded under.
@@ -618,6 +619,18 @@ impl MessageReader {
             .collect()
     }
 
+    /// Report what [`MessageStore::park_restored`] would park.
+    ///
+    /// # Errors
+    ///
+    /// As [`preview_restored`].
+    pub async fn preview_restored(
+        &self,
+        accepted_before: SystemTime,
+    ) -> Result<ParkReport, ParkError> {
+        preview_restored(&self.store, accepted_before).await
+    }
+
     /// Report what `action` would do to one message without changing it.
     /// `None` when no such message exists.
     ///
@@ -794,6 +807,19 @@ impl MessageStore {
         }
         report.applied = true;
         Ok(Some(report))
+    }
+
+    /// Park the messages a restored database may hold as unsent although
+    /// they left. See [`crate::park`].
+    ///
+    /// # Errors
+    ///
+    /// As [`park_restored`].
+    pub async fn park_restored(
+        &self,
+        accepted_before: SystemTime,
+    ) -> Result<ParkReport, ParkError> {
+        park_restored(&self.store, &self.audit, accepted_before).await
     }
 
     /// Move an unknown outcome to delivered, fenced by its generation, with
