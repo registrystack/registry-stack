@@ -1102,6 +1102,26 @@ impl fmt::Debug for BRegProposalActionDescriptor {
     }
 }
 
+/// An earlier register under which a prepared call of one Action means the
+/// same as under the current one.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BRegActionContinuation {
+    registry_revision: String,
+    definition_revision: String,
+}
+
+impl BRegActionContinuation {
+    #[must_use]
+    pub fn registry_revision(&self) -> &str {
+        &self.registry_revision
+    }
+    /// The revision the Action had in that register.
+    #[must_use]
+    pub fn definition_revision(&self) -> &str {
+        &self.definition_revision
+    }
+}
+
 /// Complete descriptive metadata for one caller-visible Action.
 #[derive(Clone, PartialEq)]
 pub struct BRegActionDescriptor {
@@ -1111,6 +1131,7 @@ pub struct BRegActionDescriptor {
     application: Option<BRegActionApplication>,
     api_name: String,
     definition_revision: String,
+    continues_from: Vec<BRegActionContinuation>,
     display: Value,
     required_capabilities: Vec<String>,
     route: Option<String>,
@@ -2358,6 +2379,7 @@ pub struct BRegActionBinding {
     target_conditions_path: Option<String>,
     availability_path: Option<String>,
     definition_revision: String,
+    continues_from: Vec<BRegActionContinuation>,
     required_condition_keys: BTreeSet<String>,
     result_effects: BTreeMap<String, String>,
     inputs: Vec<BRegActionInputBinding>,
@@ -2386,6 +2408,7 @@ impl BRegActionBinding {
             target_conditions_path: action.target_conditions_path.clone(),
             availability_path: action.availability_path.clone(),
             definition_revision: action.definition_revision.clone(),
+            continues_from: action.continues_from.clone(),
             required_condition_keys: action.required_condition_keys.iter().cloned().collect(),
             result_effects: action
                 .result_effects
@@ -2443,6 +2466,12 @@ impl BRegActionBinding {
     #[must_use]
     pub fn definition_revision(&self) -> &str {
         &self.definition_revision
+    }
+    /// The earlier registers the selected profile may continue a prepared call
+    /// from, newest first. Empty for a server that does not publish them.
+    #[must_use]
+    pub fn continues_from(&self) -> &[BRegActionContinuation] {
+        &self.continues_from
     }
     #[must_use]
     pub const fn bounds(&self) -> BRegActionBounds {
@@ -3625,6 +3654,11 @@ fn parse_actions(value: Value) -> Result<Vec<BRegActionDescriptor>, BRegMetadata
         if !valid_revision(&definition_revision) {
             return Err(metadata_error(BRegMetadataErrorKind::Revision));
         }
+        let continues_from = action
+            .remove("continuesFrom")
+            .map(parse_action_continuations)
+            .transpose()?
+            .unwrap_or_default();
         let display = required(&mut action, "display")?;
         if !display.is_object() {
             return Err(metadata_error(BRegMetadataErrorKind::Shape));
@@ -3856,6 +3890,7 @@ fn parse_actions(value: Value) -> Result<Vec<BRegActionDescriptor>, BRegMetadata
             application,
             api_name,
             definition_revision,
+            continues_from,
             display,
             required_capabilities,
             route,
@@ -3879,6 +3914,33 @@ fn parse_actions(value: Value) -> Result<Vec<BRegActionDescriptor>, BRegMetadata
         });
     }
     Ok(parsed)
+}
+
+fn parse_action_continuations(
+    value: Value,
+) -> Result<Vec<BRegActionContinuation>, BRegMetadataError> {
+    let continuations = array(value)?
+        .into_iter()
+        .map(|value| {
+            let mut entry = object(value)?;
+            let registry_revision = string(required(&mut entry, "registryRevision")?)?;
+            let definition_revision = string(required(&mut entry, "revision")?)?;
+            finish(entry)?;
+            if !valid_revision(&registry_revision) || !valid_revision(&definition_revision) {
+                return Err(metadata_error(BRegMetadataErrorKind::Revision));
+            }
+            Ok(BRegActionContinuation {
+                registry_revision,
+                definition_revision,
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    ensure_unique(
+        continuations
+            .iter()
+            .map(|entry| entry.registry_revision.as_str()),
+    )?;
+    Ok(continuations)
 }
 
 fn parse_proposal_actions(

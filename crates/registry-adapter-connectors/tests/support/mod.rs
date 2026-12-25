@@ -283,9 +283,12 @@ impl Mock {
 
     /// Start an immediate-mode deployment whose metadata names another
     /// registry revision, so every binding it resolves differs in identity.
+    /// Its Action lists the usual revision as one it continues from.
     pub async fn start_at_revision(revision: &str) -> Self {
         let mut served = metadata("immediate", false);
         served["revision"] = json!(revision);
+        served["actions"][0]["continuesFrom"] =
+            json!([{"registryRevision": REVISION, "revision": ACTION_REVISION}]);
         Self::start_serving(served, "immediate", false, Vec::new()).await
     }
 

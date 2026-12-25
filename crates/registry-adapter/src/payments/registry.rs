@@ -597,6 +597,84 @@ mod credential_selection_tests {
     }
 
     #[tokio::test]
+    async fn a_prepared_payment_action_is_held_under_a_later_register_that_lists_its_own() {
+        let revision = |digit: &str| format!("sha256:{}", digit.repeat(64));
+        let metadata = |registry_revision: String, continues_from: Value| {
+            json!({
+                "id": "billing", "version": "1", "revision": registry_revision,
+                "metadataVersion": "2", "recordTypes": [], "operations": [],
+                "actions": [{
+                    "id": "bind-payment", "apiName": "bindPayment", "revision": revision("b"),
+                    "continuesFrom": continues_from, "display": {},
+                    "execution": {"mode": "immediate"}, "inputMode": "fixed",
+                    "route": "/v1/actions/bind-payment", "inputs": [], "referenceInputs": [],
+                    "requiredConditionKeys": [], "resultEffects": [],
+                    "access": {"selectedProfile": "binder"},
+                    "routes": {"invoke": {
+                        "method": "POST", "path": "/v1/actions/bind-payment",
+                        "operationId": "actions.bind-payment.invoke", "requiresIdempotencyKey": true,
+                        "inputSchema": "action-bind-payment-invoke-input",
+                        "responseSchema": "action-bind-payment-invoke-response"
+                    }},
+                    "bounds": {"maximumTargets": 4, "maximumFieldMutations": 8, "maximumSnapshotBytes": 1024}
+                }]
+            })
+        };
+        let replies = Arc::new(Mutex::new(std::collections::VecDeque::from([
+            metadata(revision("1"), json!([])),
+            metadata(
+                revision("2"),
+                json!([{"registryRevision": revision("1"), "revision": revision("b")}]),
+            ),
+        ])));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let (queue, kept) = (replies.clone(), seen.clone());
+        let app = axum::Router::new().fallback(move |method: axum::http::Method| {
+            kept.lock().unwrap().push(method);
+            let reply = queue.lock().unwrap().pop_front().unwrap_or_default();
+            async move {
+                (
+                    [
+                        ("registry-posture", "development"),
+                        (
+                            "traceparent",
+                            "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+                        ),
+                        ("cache-control", "no-store"),
+                        ("vary", "authorization, accept"),
+                    ],
+                    axum::Json(reply),
+                )
+            }
+        });
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (_root, resolver) = resolver_with(&[("shared", "shared-token")]);
+        let binding = payment_binding(&binding(&endpoint, json!({})));
+        let bridge = BregBridge::new(
+            resolver,
+            registry_platform_httputil::PeerPolicy::AcceptDevelopmentPeer,
+        );
+        let prepared = bridge
+            .prepare(&binding, RegistryOperation::Bind, "payment-key", Map::new())
+            .await
+            .unwrap();
+        assert!(matches!(
+            bridge
+                .invoke(&binding, RegistryOperation::Bind, &prepared)
+                .await,
+            Err(Error::RecoveryHeld)
+        ));
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [axum::http::Method::GET, axum::http::Method::GET],
+            "the held command sent no payment binding"
+        );
+        assert!(replies.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn an_unresolvable_operation_credential_never_falls_back_to_the_shared_one() {
         let (endpoint, seen) = recording_registry().await;
         let (_root, resolver) = resolver_with(&[("shared", "shared-token")]);

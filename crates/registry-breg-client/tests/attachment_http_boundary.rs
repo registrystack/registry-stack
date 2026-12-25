@@ -388,6 +388,79 @@ async fn selected_with_document(
         .value;
     (fixture, proposal)
 }
+/// The first answer to a Start is lost, and the register changes twice. The
+/// held receipt names the revision the first send met: that of the command or
+/// any later one, never an older one.
+#[tokio::test]
+async fn a_recovered_start_accepts_the_receipt_of_every_register_since_its_command() {
+    let revision = |digit: &str| format!("sha256:{}", digit.repeat(64));
+    let earlier = |register: &str, action: &str| json!({"registryRevision": revision(register), "revision": revision(action)});
+    let metadata = |register: &str, action: &str, continues_from: Value| {
+        let mut metadata = action_metadata();
+        metadata["revision"] = json!(revision(register));
+        metadata["actions"][0]["revision"] = json!(revision(action));
+        metadata["actions"][0]["continuesFrom"] = continues_from;
+        MockResponse::json(StatusCode::OK, metadata)
+            .with_header("cache-control", "no-store")
+            .with_header("vary", "authorization, accept")
+    };
+    let receipt = |action: &str| {
+        let mut document = proposal_document();
+        document["actionRevision"] = json!(revision(action));
+        MockResponse::json(StatusCode::CREATED, document)
+            .with_header("cache-control", "no-store")
+            .with_header("vary", "authorization, accept")
+    };
+    let cases = [("a", true), ("b", true), ("c", true), ("d", false)];
+    let fixture = test_client(
+        [
+            metadata("1", "a", json!([])),
+            metadata("2", "b", json!([earlier("1", "a")])),
+            metadata("3", "c", json!([earlier("2", "b"), earlier("1", "a")])),
+        ]
+        .into_iter()
+        .chain(cases.iter().map(|(action, _)| receipt(action)))
+        .chain([receipt("a")])
+        .collect(),
+    )
+    .await;
+    let client = &fixture.client;
+    let mut actions = Vec::new();
+    for _ in 0..3 {
+        let metadata = client.registry_contract(Some("writer")).await.unwrap();
+        actions.push(metadata.value.select_action("correct", "writer").unwrap());
+    }
+    let inputs = serde_json::Map::new();
+    let recovered = |register: usize| {
+        let request =
+            BRegActionInvocationRequest::new(&actions[register], inputs.clone(), None).unwrap();
+        let prepared = client
+            .prepare_action(&actions[register], &request, &key("start"))
+            .unwrap();
+        client
+            .recover_continued_action(&actions[2], &prepared, &inputs, &key("start"))
+            .unwrap()
+    };
+    let from_the_first = recovered(0);
+    for (action, known) in cases {
+        let answer = client
+            .start_proposal(&actions[2], &from_the_first, &key("start"))
+            .await;
+        match answer {
+            Ok(proposal) if known => {
+                assert_eq!(proposal.value.action_revision(), revision(action));
+            }
+            Err(error) if !known => assert!(error.is_outcome_unknown(), "{action}"),
+            _ => panic!("unexpected answer to the receipt of {action}"),
+        }
+    }
+    let error = client
+        .start_proposal(&actions[2], &recovered(1), &key("start"))
+        .await
+        .expect_err("the command did not exist under the first register");
+    assert!(error.is_outcome_unknown());
+}
+
 #[tokio::test]
 async fn proposal_mutation_receipt_failures_preserve_unknown_outcome_and_exact_recovery() {
     let response = |status, value| {

@@ -3,7 +3,9 @@
 //! A prepared action is bound to the Registry revision it was prepared under.
 //! A registry that serves a different revision with an unchanged action
 //! revision still refuses the saved command, so a stale command is never
-//! replayed against changed registry configuration.
+//! replayed against changed registry configuration. A caller that lets the
+//! current register decide may recover it when that register lists the saved
+//! one.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -263,6 +265,141 @@ async fn saved_command_refuses_after_registry_revision_change() {
         2,
         "prepare and recover perform no exchange"
     );
+}
+
+#[tokio::test]
+async fn recover_action_refuses_a_listed_older_revision() {
+    let other_revision = ACTION_REVISION.replace("bb", "bc");
+    let under_b = |continues_from: Value| {
+        let mut metadata = action_metadata(REVISION_B);
+        metadata["actions"][0]["revision"] = json!(other_revision);
+        metadata["actions"][0]["continuesFrom"] = continues_from;
+        metadata
+    };
+    let listed = under_b(json!([{"registryRevision": REVISION_A, "revision": ACTION_REVISION}]));
+    let mut moved = listed.clone();
+    let action = &mut moved["actions"][0];
+    action["id"] = json!("register-company");
+    action["route"] = json!("/v1/actions/register-company");
+    action["routes"]["invoke"] = json!({
+        "method": "POST", "path": "/v1/actions/register-company",
+        "operationId": "actions.register-company.invoke", "requiresIdempotencyKey": true,
+        "inputSchema": "action-register-company-invoke-input",
+        "responseSchema": "action-register-company-invoke-response"
+    });
+    let receipt = json!({
+        "action": "incorporate-company",
+        "applicationId": "00000000-0000-4000-8000-000000000010",
+        "results": {"record-incorporation": {"recordType": "incorporation",
+            "recordId": "00000000-0000-4000-8000-000000000001", "revision": 4}}
+    });
+    let replies = [
+        action_metadata(REVISION_A),
+        listed,
+        under_b(json!([])),
+        under_b(json!([{"registryRevision": REVISION_A, "revision": other_revision}])),
+        moved,
+        receipt.clone(),
+        receipt,
+    ];
+    let state = MockState {
+        responses: Arc::new(Mutex::new(
+            replies.iter().map(|reply| reply.to_string()).collect(),
+        )),
+        served: Arc::new(AtomicUsize::new(0)),
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let router = Router::new()
+        .fallback(any(handler))
+        .with_state(state.clone());
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let client_at = |path: &str| {
+        BaseRegistryClient::new(
+            BaseRegistryClientConfig::new_without_peer_policy(
+                Url::parse(&format!("http://{address}/{path}")).unwrap(),
+            )
+            .with_token_provider(Arc::new(StaticToken(AtomicUsize::new(0)))),
+        )
+        .unwrap()
+    };
+    let client = client_at("tenant/base");
+    let mut actions = Vec::new();
+    for id in [
+        "incorporate-company",
+        "incorporate-company",
+        "incorporate-company",
+        "incorporate-company",
+        "register-company",
+    ] {
+        let metadata = client.registry_contract(Some("preparer")).await.unwrap();
+        actions.push(metadata.value.select_action(id, "preparer").unwrap());
+    }
+    let [prepared_under, listed, unlisted, another_revision, another_action] = &actions[..] else {
+        panic!("one action per metadata reply");
+    };
+
+    let inputs = Map::from_iter([("reference".to_owned(), json!("APP-2026-0042"))]);
+    let key = BRegIdempotencyKey::parse("incorporate-1").unwrap();
+    let request = BRegActionInvocationRequest::new(prepared_under, inputs.clone(), None).unwrap();
+    let prepared = client
+        .prepare_action(prepared_under, &request, &key)
+        .unwrap();
+
+    assert!(client
+        .recover_action(listed, &prepared, &inputs, &key)
+        .is_err());
+    let recovered = client
+        .recover_continued_action(listed, &prepared, &inputs, &key)
+        .expect("the current register continues from the saved one");
+    assert_eq!(recovered.body_len(), request.body_len());
+    assert_eq!(
+        recovered.prepared_under(),
+        listed.continues_from().first(),
+        "the command names the register it comes from"
+    );
+    let current = client
+        .recover_continued_action(prepared_under, &prepared, &inputs, &key)
+        .expect("the register of the saved command is still current");
+    assert_eq!(current.prepared_under(), None);
+    for (name, action) in [
+        ("no list", unlisted),
+        ("another Action revision", another_revision),
+        ("another Action", another_action),
+    ] {
+        assert!(
+            client
+                .recover_continued_action(action, &prepared, &inputs, &key)
+                .is_err(),
+            "{name}"
+        );
+    }
+    assert!(client_at("other/base")
+        .recover_continued_action(listed, &prepared, &inputs, &key)
+        .is_err());
+    let other_key = BRegIdempotencyKey::parse("incorporate-2").unwrap();
+    assert!(client
+        .recover_continued_action(listed, &prepared, &inputs, &other_key)
+        .is_err());
+    let other_inputs = Map::from_iter([("reference".to_owned(), json!("APP-2026-0043"))]);
+    assert!(client
+        .recover_continued_action(listed, &prepared, &other_inputs, &key)
+        .is_err());
+
+    client
+        .invoke_action(listed, &recovered, &key)
+        .await
+        .expect("the recovered command is sent under the current register");
+    client
+        .lookup_action_receipt(listed, &prepared, &inputs, &key)
+        .await
+        .expect("a lookup writes nothing and reads the held receipt");
+    assert!(client
+        .lookup_action_receipt(unlisted, &prepared, &inputs, &key)
+        .await
+        .is_err());
+    assert_eq!(state.served.load(Ordering::SeqCst), 7);
+    server.abort();
 }
 
 #[tokio::test]
