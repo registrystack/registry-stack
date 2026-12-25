@@ -338,6 +338,8 @@ BReg v0.63.0 does not start on a package of v0.62.0 or earlier. Build it again w
 1. Start from v0.62.0. If an activation is still in maintenance, finish it with the v0.62.0 tools.
 2. With the v0.63.0 tools, [build a successor](../../breg-changes/#test-and-package-the-successor) from the same project. Name the active package as `--baseline-package`.
    Build a package that already waits again too. `plan` and `apply` refuse one that v0.62.0 built with `apply.package.build-mismatch`, and change nothing.
+   `plan` says that a person decides, for every project, because v0.63.0 writes other files and adds a table. `apply --unattended` refuses. Read the reasons and run `apply` without that option.
+   While v0.62.0 still serves, let the open events end that `plan` counts under `openHookAnswers`. BReg refuses their answers after the activation.
 3. Stop `breg` and [activate the successor](../../breg-changes/#activate-the-successor). Your Records and open Proposals stay.
 4. Point the runtime file at the new package, and start `breg` v0.63.0.
 
@@ -976,6 +978,49 @@ BReg refuses the package if the current compiler cannot reproduce its generated 
 Even if all checks pass, this fresh installation falls outside the upgrade floor.
 Use the release you plan to run to [test and package the project](../../breg/#check-test-package),
 then [activate that package](../../breg/#activate-and-serve) with `--initial`.
+
+### Activate a rebuilt package without a person
+
+After a change of release, you build the BReg package again from the same project.
+A deploy job can activate that package with `bregctl apply --unattended`, but only when `bregctl plan` answers yes to `applies unattended`.
+
+From v0.62.0 to v0.63.0, a person always decides.
+The first yes across releases is possible from v0.63.0 to the next release. It is not certain: a release that writes other files or changes BReg's own tables needs a person again.
+
+The answer is yes when the project, the packaged files and the schema are the same, a trial installation in your database changed nothing else, and [no other reason](../../breg-changes/#decide-whether-a-plan-applies-unattended) needs a person.
+Then nobody needs to compare the packages. A yes has three limits:
+
+- **It says nothing about how the new release behaves.** That changes when its programs start.
+  If your deploy job changes the programs after this step, a yes here is not a decision about the new release. Read its release notes and decide before the job runs.
+- **The tests of the release do not cover everything.** `plan` names the features of your project that the upgrade rehearsal has no request for. It tries each feature alone, not combinations.
+- **Some things are not compared:** your runtime file, a Casework policy, time zone data and Unicode data.
+
+This step is optional while the new release serves your old package.
+To find out, run `bregctl verify --runtime-config FILE` with the new `bregctl` and the runtime file you use now. It refuses a package that the new release does not serve.
+If the new release serves it, you can start the new programs first and choose a quiet time for this step.
+
+Prepare the database before the job runs `plan`:
+
+1. Take a backup, and wait until it has ended. A running backup or a long report holds locks that the trial installation needs.
+   `plan` then answers no with `breg.unattended.trial-not-finished`, or `apply` refuses with `apply.trial.not-finished`. No activation has started. Run the same command again when the backup has ended.
+2. Let the open events of `url` hooks end if the hook can answer with a change. While BReg serves, wait until `bregctl hook list` shows no pending or leased event of these hooks, and replay the dead letters that matter.
+   BReg refuses an answer that arrives after the activation, and somebody then has to make that change again.
+3. Change nothing in the database by hand while `apply` runs.
+
+The activation stops some work, also after a yes:
+
+- **List cursors and Record ETags** that BReg gave out before it end. Clients start the list again, and read a Record again before they change it.
+- **BReg answers `503`** until you restart it with the new package. So the job must also set `package.root` and `package.expectedDigest` in the runtime file, run `bregctl verify`, restart `breg` and wait until `/ready` answers `200`.
+- **A command that a client prepared** before the activation and has not sent yet can be refused. [The guide says which clients go on](../../breg-changes/#decide-whether-a-plan-applies-unattended).
+
+If the job fails, a person reads its report. When an activation stopped part way, `--unattended` does not finish it.
+
+{/* Evidence: crates/registry-breg/src/unattended.rs, unattended_reasons, SuccessorChecks, open_hook_answer_reason, INTERRUPTED_ACTIVATION;
+    crates/registry-breg/src/release_steps.rs, RELEASE_STEPS;
+    crates/registry-breg/src/package.rs, rederive, REBUILD_SUCCESSOR_PATH and inspect_package_integrity_with_verified_envelope;
+    crates/registry-bregctl/src/lib.rs, apply.trial.not-finished and RUNTIME_FILE_NEXT_STEP;
+    crates/registry-breg/src/postgres/interlock.rs, TRIAL_LOCK_TIMEOUT;
+    release/scripts/rehearse-upgrade.py, BREG_UNTOUCHED_PACKAGE_FIRST_PREDECESSOR. */}
 
 {/* Evidence: products/breg/CHANGELOG.md, ingestion runs that name a party;
     crates/registry-bregctl/src/apply_lifecycle.rs, StartupInputs::load_for_activation;
