@@ -4439,13 +4439,6 @@ pub(crate) struct CatalogDifference {
 
 impl CatalogSnapshot {
     /// Names everything that was added, removed, or changed between the two.
-    #[cfg_attr(
-        not(all(test, feature = "postgres-test")),
-        expect(
-            dead_code,
-            reason = "only the PostgreSQL tests call it until a plan does"
-        )
-    )]
     pub(crate) fn difference(&self, other: &Self) -> BTreeSet<CatalogDifference> {
         let mut differences: BTreeSet<_> = self
             .entries
@@ -4467,13 +4460,6 @@ impl CatalogSnapshot {
 
 /// Reads the installed catalog inside the caller's transaction. Two snapshots
 /// compare only when both were taken with the same arguments.
-#[cfg_attr(
-    not(all(test, feature = "postgres-test")),
-    expect(
-        dead_code,
-        reason = "only the PostgreSQL tests call it until a plan does"
-    )
-)]
 pub(crate) async fn snapshot(
     client: &impl GenericClient,
     runtime_role: &SqlIdentifier,
@@ -4493,13 +4479,6 @@ pub(crate) async fn snapshot(
 /// and the runtime role as the runtime, so the digest is the same in every
 /// database of one PostgreSQL major version. Any other owner or grantee is
 /// refused. `None` means the table does not exist.
-#[cfg_attr(
-    not(all(test, feature = "postgres-test")),
-    expect(
-        dead_code,
-        reason = "only the PostgreSQL tests call it until a plan does"
-    )
-)]
 pub(crate) async fn table_definition(
     client: &impl GenericClient,
     table: &str,

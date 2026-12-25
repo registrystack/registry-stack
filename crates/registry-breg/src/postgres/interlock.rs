@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use registry_platform_audit::AuditEntry;
 use registry_platform_hooks::{delivery::blocked_deliveries_in_transaction, HookHandlerKind};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::task::JoinHandle;
+use tokio_postgres::error::SqlState;
 use tokio_postgres::NoTls;
 use tokio_postgres::{Client, GenericClient, Transaction};
 use uuid::Uuid;
@@ -45,8 +46,9 @@ use super::{
     catalog::{
         fingerprint_catalog, install_registry_state_schema, managed_schema_fingerprint,
         pre_1_0_attachment_verification_present, refuse_missing_engine_state_tables,
-        registry_state_shape, reissue_engine_state_grants, verify_active_catalog,
-        verify_managed_catalog, ExpectedManagedCatalog, RegistryStateShape,
+        registry_state_shape, reissue_engine_state_grants, snapshot, table_definition,
+        verify_active_catalog, verify_managed_catalog, CatalogDifference, CatalogSnapshot,
+        ExpectedManagedCatalog, RegistryStateShape,
     },
     config::ConnectionTls,
     migration_ledger::{
@@ -107,6 +109,105 @@ pub(crate) enum SuccessorCatalogCheck<'a> {
     },
     V051ProposalStore(MaintenanceTransition<'a>),
 }
+
+/// How long a trial installation waits for one lock.
+const TRIAL_LOCK_TIMEOUT: Duration = Duration::from_secs(3);
+/// How long a trial installation may take, and so how long it may hold a lock.
+const TRIAL_DEADLINE: Duration = Duration::from_secs(15);
+/// How much longer the client waits for the answer to the rollback.
+const TRIAL_ANSWER_MARGIN: Duration = Duration::from_secs(3);
+
+/// One engine table a successor adds, and the digest
+/// [`table_definition`] gives it when only this version installs it.
+pub(crate) struct EngineTable<'a> {
+    pub name: &'a str,
+    pub definition: &'a str,
+}
+
+/// What a trial installation says about the change an activation would make.
+/// Only `Passed` means every check ran and found nothing.
+#[derive(Debug)]
+#[cfg_attr(
+    not(all(test, feature = "postgres-test")),
+    expect(
+        dead_code,
+        reason = "only the PostgreSQL tests read an outcome until a plan does"
+    )
+)]
+pub(crate) enum TrialInstallation {
+    Passed,
+    /// Everything the trial found.
+    Failed(Vec<TrialFailure>),
+    NotRun(TrialNotRun),
+}
+
+#[derive(Debug)]
+#[cfg_attr(
+    not(all(test, feature = "postgres-test")),
+    expect(
+        dead_code,
+        reason = "only the PostgreSQL tests read a failure until a plan does"
+    )
+)]
+pub(crate) enum TrialFailure {
+    /// The begin, the installation, or the check of the catalog refused.
+    Refused(PostgresKernelError),
+    /// These engine tables are there before the installation.
+    TablesExist { tables: Vec<String> },
+    /// The installation leaves the engine table with another definition, or
+    /// without one when it does not create the table.
+    TableDefinition {
+        table: String,
+        measured: Option<String>,
+    },
+    /// The rows written to this table are not the ones a begin records.
+    RowsWritten { table: String },
+    /// An object that is not part of the engine table depends on it.
+    TableInUse { table: String },
+    /// Without the engine tables the installation still changes this.
+    Changed(CatalogDifference),
+}
+
+/// Why a trial installation says nothing about the change.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum TrialNotRun {
+    /// Another session held a lock the installation needs.
+    LockWait,
+    /// The trial took longer than it may.
+    Deadline,
+    /// The database session ended.
+    SessionLost,
+    /// PostgreSQL does not count written rows while `track_counts` is off.
+    RowsNotCounted,
+}
+
+/// Why a trial ends before its last check.
+enum TrialStop {
+    Failed(TrialFailure),
+    NotRun(TrialNotRun),
+}
+
+impl From<PostgresKernelError> for TrialStop {
+    fn from(error: PostgresKernelError) -> Self {
+        Self::Failed(TrialFailure::Refused(error))
+    }
+}
+
+impl From<tokio_postgres::Error> for TrialStop {
+    fn from(error: tokio_postgres::Error) -> Self {
+        PostgresKernelError::from_statement_error(&error).into()
+    }
+}
+
+/// What a trial reads before it installs anything.
+struct TrialStart {
+    accepted_prepared: BTreeSet<String>,
+    catalog: CatalogSnapshot,
+    rows: BTreeMap<String, WrittenRows>,
+}
+
+/// The rows a transaction inserted, updated, and deleted in one table.
+type WrittenRows = [i64; 3];
 
 /// The durable maintenance state of the singleton Registry state row, read
 /// under the exclusive apply lock.
@@ -516,14 +617,13 @@ impl DedicatedApplyConnection {
             }
         }
         let verified = async {
-            reconcile_package_runtime_acl_in(
+            install_engine_objects_in(
                 &transaction,
                 registry,
                 runtime_role,
                 transition.expected_catalog,
             )
             .await?;
-            prepare_delivery_tables(&transaction).await?;
             verify_managed_catalog(
                 &transaction,
                 target,
@@ -563,14 +663,13 @@ impl DedicatedApplyConnection {
         set_local_statement_timeout(&transaction, statement_timeout).await?;
         let runtime_role = transition.runtime_role;
         let verified = async {
-            reconcile_package_runtime_acl_in(
+            install_engine_objects_in(
                 &transaction,
                 registry,
                 runtime_role,
                 transition.expected_catalog,
             )
             .await?;
-            prepare_delivery_tables(&transaction).await?;
             verify_managed_catalog(
                 &transaction,
                 target,
@@ -2288,19 +2387,7 @@ impl DedicatedApplyConnection {
         target_catalog: &ExpectedManagedCatalog,
     ) -> Result<()> {
         ensure_verified_package_session(self.locked, self.verified_migration_role)?;
-        current.validate()?;
-        target.validate()?;
-        ledger.validate()?;
-        if ledger.plan_kind != ActivationPlanKind::Successor
-            || ledger.predecessor_package_digest.as_deref() != Some(current.package_digest.as_str())
-            || ledger.package_digest != target.package_digest
-            || ledger.activation_id != target.activation_uuid()?
-            || target.activation_id == current.activation_id
-        {
-            return Err(PostgresKernelError::Configuration(
-                "successor package and migration ledger differ",
-            ));
-        }
+        validate_successor_ledger(current, target, ledger)?;
         let transaction = self.client.transaction().await?;
         let began = async {
             let fresh = begin_successor_in(
@@ -2350,19 +2437,7 @@ impl DedicatedApplyConnection {
         catalog_check: Option<SuccessorCatalogCheck<'_>>,
     ) -> Result<()> {
         ensure_verified_package_session(self.locked, self.verified_migration_role)?;
-        current.validate()?;
-        target.validate()?;
-        ledger.validate()?;
-        if ledger.plan_kind != ActivationPlanKind::Successor
-            || ledger.predecessor_package_digest.as_deref() != Some(current.package_digest.as_str())
-            || ledger.package_digest != target.package_digest
-            || ledger.activation_id != target.activation_uuid()?
-            || target.activation_id == current.activation_id
-        {
-            return Err(PostgresKernelError::Configuration(
-                "successor package and migration ledger differ",
-            ));
-        }
+        validate_successor_ledger(current, target, ledger)?;
         let transaction = self.client.transaction().await?;
         let rehearsed = async {
             begin_successor_in(
@@ -2381,6 +2456,112 @@ impl DedicatedApplyConnection {
         .await;
         transaction.rollback().await?;
         rehearsed
+    }
+
+    /// Installs a successor's engine objects in a transaction it always rolls
+    /// back, and reports whether the installation adds the named engine tables
+    /// and changes nothing else. An error means the arguments do not belong
+    /// together. Whatever the database answers is part of the outcome.
+    ///
+    /// The transaction locks the tables the installation touches, so it has
+    /// limits of its own. PostgreSQL ends a session that reaches the deadline,
+    /// which undoes the trial and frees the registry lock even if this process
+    /// is gone. After that the connection only accepts [`Self::release`].
+    #[cfg_attr(
+        not(all(test, feature = "postgres-test")),
+        expect(
+            dead_code,
+            reason = "only the PostgreSQL tests call it until a plan does"
+        )
+    )]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the begin it tries takes the same arguments"
+    )]
+    pub(crate) async fn try_successor_installation(
+        &mut self,
+        registry: &CompiledRegistry,
+        predecessor: Option<&CompiledRegistryMigrationBaseline>,
+        current: &ExpectedRegistryIdentity,
+        target: &ExpectedRegistryIdentity,
+        transition: MaintenanceTransition<'_>,
+        event_destination_compatibility_inventory: Option<&EventDestinationCompatibilityInventory>,
+        catalog_check: Option<SuccessorCatalogCheck<'_>>,
+        engine_tables: &[EngineTable<'_>],
+    ) -> Result<TrialInstallation> {
+        ensure_verified_package_session(self.locked, self.verified_migration_role)?;
+        validate_successor_ledger(current, target, transition.ledger)?;
+        let started = Instant::now();
+        let mut failures = Vec::new();
+        let trial = async {
+            let transaction = self.client.transaction().await?;
+            let tried = async {
+                let before = start_trial_in(&transaction, &transition, engine_tables).await?;
+                begin_successor_in(
+                    &transaction,
+                    registry,
+                    predecessor,
+                    current,
+                    target,
+                    transition.ledger,
+                    event_destination_compatibility_inventory,
+                    catalog_check,
+                )
+                .await?;
+                install_engine_objects_in(
+                    &transaction,
+                    registry,
+                    transition.runtime_role,
+                    transition.expected_catalog,
+                )
+                .await?;
+                finish_trial_in(
+                    &transaction,
+                    target,
+                    &transition,
+                    engine_tables,
+                    &before,
+                    &mut failures,
+                )
+                .await
+            }
+            .await;
+            transaction.rollback().await?;
+            Ok::<_, PostgresKernelError>(tried)
+        };
+        let answered = tokio::time::timeout(TRIAL_DEADLINE + TRIAL_ANSWER_MARGIN, trial)
+            .await
+            .unwrap_or(Err(PostgresKernelError::Connection));
+        let elapsed = started.elapsed();
+        let not_run = match answered {
+            Ok(Ok(())) => None,
+            Ok(Err(TrialStop::NotRun(reason))) => Some(reason),
+            Ok(Err(TrialStop::Failed(TrialFailure::Refused(error))))
+                if trial_lock_wait_ended(&error, elapsed) =>
+            {
+                Some(TrialNotRun::LockWait)
+            }
+            Ok(Err(TrialStop::Failed(failure))) => {
+                failures.push(failure);
+                None
+            }
+            // Without an answer to the rollback the session is over or out of
+            // reach, and PostgreSQL frees the registry lock with it.
+            Err(_) => {
+                self.connection_task.abort();
+                self.locked = false;
+                Some(if elapsed >= TRIAL_DEADLINE {
+                    TrialNotRun::Deadline
+                } else {
+                    TrialNotRun::SessionLost
+                })
+            }
+        };
+        Ok(match not_run {
+            _ if !failures.is_empty() => TrialInstallation::Failed(failures),
+            Some(reason) => TrialInstallation::NotRun(reason),
+            None => TrialInstallation::Passed,
+        })
     }
 
     /// Records maintenance in its own committed transaction while retaining
@@ -2982,7 +3163,12 @@ impl DedicatedApplyConnection {
         Ok(())
     }
 
+    /// Frees the registry lock and closes the connection. A session that ended
+    /// already freed it.
     pub async fn release(mut self) -> Result<()> {
+        if !self.locked {
+            return Ok(());
+        }
         let unlocked: bool = self
             .client
             .query_one("SELECT pg_advisory_unlock($1)", &[&self.lock_key.get()])
@@ -3332,6 +3518,20 @@ pub(super) async fn reconcile_runtime_acl_in(
     reconcile_compiled_runtime_acl(transaction, registry, runtime_role).await
 }
 
+/// Brings the engine's own objects and the compiled runtime grants to the ones
+/// this version installs for the package `expected_catalog` describes, inside
+/// the caller's transaction. An activation and its trial both call this, so the
+/// trial installs what the activation does.
+async fn install_engine_objects_in(
+    transaction: &Transaction<'_>,
+    registry: &CompiledRegistry,
+    runtime_role: &SqlIdentifier,
+    expected_catalog: &ExpectedManagedCatalog,
+) -> Result<()> {
+    reconcile_package_runtime_acl_in(transaction, registry, runtime_role, expected_catalog).await?;
+    prepare_delivery_tables(transaction).await
+}
+
 /// Retires the runtime role an activation stops serving with, so the role
 /// a registry stops serving with keeps no access it held as the runtime.
 /// A separate runtime role loses every privilege on the managed schemas
@@ -3583,6 +3783,29 @@ async fn execute_initial_package_ddl_in(
     Ok(())
 }
 
+/// The ledger entry of a successor names exactly the active package it starts
+/// from and the package and activation it leads to.
+fn validate_successor_ledger(
+    current: &ExpectedRegistryIdentity,
+    target: &ExpectedRegistryIdentity,
+    ledger: &MigrationLedgerEntry,
+) -> Result<()> {
+    current.validate()?;
+    target.validate()?;
+    ledger.validate()?;
+    if ledger.plan_kind != ActivationPlanKind::Successor
+        || ledger.predecessor_package_digest.as_deref() != Some(current.package_digest.as_str())
+        || ledger.package_digest != target.package_digest
+        || ledger.activation_id != target.activation_uuid()?
+        || target.activation_id == current.activation_id
+    {
+        return Err(PostgresKernelError::Configuration(
+            "successor package and migration ledger differ",
+        ));
+    }
+    Ok(())
+}
+
 /// The begin of a successor activation, inside the caller's transaction.
 /// Records maintenance for a successor, or verifies that the recorded
 /// maintenance is this successor's. Returns whether maintenance began here.
@@ -3740,6 +3963,215 @@ async fn begin_successor_in(
         .await?;
     }
     Ok(changed == 1)
+}
+
+/// Sets the limits of a trial installation and reads the catalog. The begin
+/// already adds columns to an older state table, so this comes before it.
+async fn start_trial_in(
+    transaction: &Transaction<'_>,
+    transition: &MaintenanceTransition<'_>,
+    engine_tables: &[EngineTable<'_>],
+) -> std::result::Result<TrialStart, TrialStop> {
+    set_local_duration_timeouts(transaction, TRIAL_LOCK_TIMEOUT, TRIAL_DEADLINE).await?;
+    transaction
+        .execute(
+            "SELECT pg_catalog.set_config('transaction_timeout', $1, true)",
+            &[&format!("{}ms", TRIAL_DEADLINE.as_millis())],
+        )
+        .await?;
+    let accepted_prepared = super::prepared_indexes::verified_prepared_index_names(
+        transaction,
+        super::prepared_indexes::UnfinishedIndexes::AcceptRecorded,
+    )
+    .await?;
+    let catalog = snapshot(
+        transaction,
+        transition.runtime_role,
+        transition.expected_catalog,
+        &accepted_prepared,
+    )
+    .await?;
+    let tables = installed_tables(transaction, engine_tables).await?;
+    if !tables.is_empty() {
+        return Err(TrialStop::Failed(TrialFailure::TablesExist { tables }));
+    }
+    Ok(TrialStart {
+        accepted_prepared,
+        catalog,
+        rows: written_rows(transaction).await?,
+    })
+}
+
+/// Checks what a trial installed against the sealed target, then drops the
+/// engine tables and compares what is left with the start.
+async fn finish_trial_in(
+    transaction: &Transaction<'_>,
+    target: &ExpectedRegistryIdentity,
+    transition: &MaintenanceTransition<'_>,
+    engine_tables: &[EngineTable<'_>],
+    before: &TrialStart,
+    failures: &mut Vec<TrialFailure>,
+) -> std::result::Result<(), TrialStop> {
+    let verified = verify_managed_catalog(
+        transaction,
+        target,
+        transition.expected_catalog,
+        transition.migration_role,
+        transition.runtime_role,
+    )
+    .await;
+    keep_refusal(verified, failures)?;
+    for table in engine_tables {
+        let measured = table_definition(transaction, table.name, transition.runtime_role).await;
+        let Some(measured) = keep_refusal(measured, failures)? else {
+            continue;
+        };
+        if measured.as_deref() != Some(table.definition) {
+            failures.push(TrialFailure::TableDefinition {
+                table: table.name.to_owned(),
+                measured,
+            });
+        }
+    }
+    let created = installed_tables(transaction, engine_tables).await?;
+    failures.extend(unexpected_rows(
+        &before.rows,
+        &written_rows(transaction).await?,
+        &created,
+    ));
+    // Without CASCADE, so PostgreSQL refuses when anything else uses a table.
+    for table in created {
+        let dropped = transaction
+            .batch_execute(&format!("DROP TABLE {table}"))
+            .await;
+        match dropped {
+            Err(error) if error.code() == Some(&SqlState::DEPENDENT_OBJECTS_STILL_EXIST) => {
+                return Err(TrialStop::Failed(TrialFailure::TableInUse { table }));
+            }
+            other => other?,
+        }
+    }
+    let after = snapshot(
+        transaction,
+        transition.runtime_role,
+        transition.expected_catalog,
+        &before.accepted_prepared,
+    )
+    .await?;
+    let changed = before.catalog.difference(&after);
+    failures.extend(changed.into_iter().map(TrialFailure::Changed));
+    Ok(())
+}
+
+/// Keeps the refusal of a check and lets the trial go on. After a database
+/// error the transaction accepts no further statement, so that ends it.
+fn keep_refusal<T>(
+    checked: Result<T>,
+    failures: &mut Vec<TrialFailure>,
+) -> std::result::Result<Option<T>, TrialStop> {
+    match checked {
+        Ok(value) => Ok(Some(value)),
+        Err(error @ (PostgresKernelError::Connection | PostgresKernelError::Statement(_))) => {
+            Err(error.into())
+        }
+        Err(refusal) => {
+            failures.push(TrialFailure::Refused(refusal));
+            Ok(None)
+        }
+    }
+}
+
+/// The engine tables that exist, as quoted names in the order given.
+async fn installed_tables(
+    transaction: &Transaction<'_>,
+    engine_tables: &[EngineTable<'_>],
+) -> std::result::Result<Vec<String>, TrialStop> {
+    let names: Vec<&str> = engine_tables.iter().map(|table| table.name).collect();
+    let rows = transaction
+        .query(
+            "SELECT pg_catalog.format('%I.%I', n.nspname, c.relname)
+               FROM pg_catalog.unnest($1::text[]) WITH ORDINALITY AS named(name, position)
+               JOIN pg_catalog.pg_class c ON c.oid = pg_catalog.to_regclass(named.name)
+               JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+              ORDER BY named.position",
+            &[&names],
+        )
+        .await?;
+    Ok(rows.into_iter().map(|row| row.get(0)).collect())
+}
+
+/// The rows this transaction wrote so far, by table. The counts can still
+/// hold rows of the transaction before it, so only a difference says anything.
+async fn written_rows(
+    transaction: &Transaction<'_>,
+) -> std::result::Result<BTreeMap<String, WrittenRows>, TrialStop> {
+    let counted: bool = transaction
+        .query_one(
+            "SELECT pg_catalog.current_setting('track_counts')::boolean",
+            &[],
+        )
+        .await?
+        .get(0);
+    if !counted {
+        return Err(TrialStop::NotRun(TrialNotRun::RowsNotCounted));
+    }
+    let rows = transaction
+        .query(
+            "SELECT pg_catalog.format('%I.%I', schemaname, relname),
+                    n_tup_ins, n_tup_upd, n_tup_del
+               FROM pg_catalog.pg_stat_xact_user_tables
+              WHERE n_tup_ins + n_tup_upd + n_tup_del > 0",
+            &[],
+        )
+        .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| (row.get(0), [row.get(1), row.get(2), row.get(3)]))
+        .collect())
+}
+
+/// Names each table whose written rows are not the ones a begin records: one
+/// update of the state row and one new ledger row. The rows of a table the
+/// installation created go when it is dropped.
+fn unexpected_rows(
+    before: &BTreeMap<String, WrittenRows>,
+    after: &BTreeMap<String, WrittenRows>,
+    created: &[String],
+) -> Vec<TrialFailure> {
+    let recorded = BTreeMap::from([
+        ("registry_internal.registry_state".to_owned(), [0, 1, 0]),
+        (
+            "registry_internal.registry_migrations".to_owned(),
+            [1, 0, 0],
+        ),
+    ]);
+    let none = [0; 3];
+    let tables: BTreeSet<&String> = recorded.keys().chain(after.keys()).collect();
+    tables
+        .into_iter()
+        .filter(|table| {
+            let earlier = before.get(*table).unwrap_or(&none);
+            let later = after.get(*table).unwrap_or(&none);
+            let written: WrittenRows = std::array::from_fn(|kind| later[kind] - earlier[kind]);
+            !created.contains(table) && written != *recorded.get(*table).unwrap_or(&none)
+        })
+        .map(|table| TrialFailure::RowsWritten {
+            table: table.clone(),
+        })
+        .collect()
+}
+
+/// Whether a trial ended because another session kept a lock. Several engine
+/// steps report any database error as a lost connection. The session answered
+/// the rollback, so there the time tells a lock wait from another error.
+fn trial_lock_wait_ended(error: &PostgresKernelError, elapsed: Duration) -> bool {
+    match error {
+        PostgresKernelError::Statement(failure) => {
+            failure.sqlstate.as_deref() == Some(SqlState::LOCK_NOT_AVAILABLE.code())
+        }
+        PostgresKernelError::Connection => elapsed >= TRIAL_LOCK_TIMEOUT,
+        _ => false,
+    }
 }
 
 /// Refuse a fresh successor before maintenance when legacy data predates the
@@ -6419,5 +6851,703 @@ mod tests {
             let _ = connection.await;
         });
         (client, task)
+    }
+
+    #[cfg(feature = "postgres-test")]
+    mod trial_installations {
+        use std::sync::Arc;
+
+        use tokio::{
+            io::{AsyncRead, AsyncWrite},
+            net::{TcpListener, TcpStream},
+            sync::Notify,
+        };
+        use tokio_postgres::config::Host;
+
+        use super::*;
+        use crate::postgres::{
+            initialize_compiled_registry_state_for_test, install_compiled_schema,
+            migration_ledger::RoleMode, posture_test_support::TestDatabase,
+            RegistryStateTestIdentity,
+        };
+
+        /// An engine table that nothing else in the catalog depends on. A
+        /// registry without it stands for one an older version installed.
+        const ENGINE_TABLE: &str = "registry_internal.registry_subject_access_log";
+
+        struct Installed {
+            database: TestDatabase,
+            registry: CompiledRegistry,
+            catalog: ExpectedManagedCatalog,
+            current: ExpectedRegistryIdentity,
+            target: ExpectedRegistryIdentity,
+            ledger: MigrationLedgerEntry,
+            /// The digest of the engine table as this version installs it.
+            definition: String,
+            /// The table of the first Record type, which holds one row.
+            records: String,
+        }
+
+        impl Installed {
+            async fn create() -> Self {
+                Self::create_from(&json!({
+                    "apiVersion": crate::compiler::AUTHORING_API_VERSION,
+                    "kind": "BRegProject",
+                    "project": {"id": "trial", "version": "1", "defaultLanguage": "en",
+                        "canonicalBaseIri": "https://authoring.example.test"},
+                    "datasets": {"entries": {}},
+                    "recordTypes": {"entry": {"primaryDataset": "entries", "route": "entries",
+                        "mutationMode": "mutable", "fields": [{"id": "label", "type": "string",
+                            "maximumLength": 64, "classification": "internal"}]}},
+                    "accessProfiles": {"operator": {"default": true, "principalClaim": "principal",
+                        "requiredScopes": "unrestricted", "permissions": {"records": [
+                            {"recordType": "entry", "operations": ["get"],
+                             "readableFields": ["label"], "rowBoundaries": "unrestricted"}]}}},
+                }))
+                .await
+            }
+
+            async fn create_from(project: &Value) -> Self {
+                let project = parse_project_json(&serde_json::to_vec(project).unwrap())
+                    .expect("the project parses");
+                let registry = compile_project(&project, &[], CompileProfile::Authoring)
+                    .expect("the project compiles");
+                let database = TestDatabase::create(1).await;
+                let (mut migration, migration_task) = database.connect_migration().await;
+                database.provision_policy_roles(&registry).await;
+                install_compiled_schema(&migration, &registry, &database.runtime_role)
+                    .await
+                    .expect("the migration role installs the compiled schema");
+                let current = initialize_compiled_registry_state_for_test(
+                    &migration,
+                    &database.runtime_role,
+                    &registry,
+                    RegistryStateTestIdentity {
+                        package_id: "trial",
+                        database_id: "trial-database",
+                        label: "active",
+                    },
+                )
+                .await
+                .expect("the registry becomes ready");
+                let transaction = migration.transaction().await.unwrap();
+                let definition =
+                    table_definition(&transaction, ENGINE_TABLE, &database.runtime_role)
+                        .await
+                        .unwrap()
+                        .expect("this version installs the engine table");
+                transaction.rollback().await.unwrap();
+                migration_task.abort();
+
+                let entity = registry.entities().values().next().unwrap();
+                let records = format!("registry_data.{}", entity.physical_table);
+                database
+                    .admin
+                    .batch_execute(&format!(
+                        "DROP TABLE {ENGINE_TABLE};
+                         INSERT INTO {records} (record_id, active_package_revision{columns})
+                         SELECT pg_catalog.gen_random_uuid(), '{revision}'{values}",
+                        columns = entity
+                            .fields
+                            .values()
+                            .map(|field| format!(", {}", field.physical_name))
+                            .collect::<String>(),
+                        revision = current.activation_id,
+                        values = ", 'value'".repeat(entity.fields.len()),
+                    ))
+                    .await
+                    .expect("the administrator prepares the older registry");
+
+                // The full catalog was measured before the table was dropped,
+                // so its fingerprint is the one a successor package seals.
+                let target = ExpectedRegistryIdentity {
+                    package_digest: statement_checksum("target"),
+                    activation_id: Uuid::from_u128(7).to_string(),
+                    ..current.clone()
+                };
+                let ledger = MigrationLedgerEntry {
+                    posture: registry_platform_config::Posture::Production,
+                    activation_id: Uuid::from_u128(7),
+                    package_digest: target.package_digest.clone(),
+                    predecessor_package_digest: Some(current.package_digest.clone()),
+                    registry_revision: "1".to_owned(),
+                    plan_kind: ActivationPlanKind::Successor,
+                    migration_kind: MigrationKind::MetadataOnly,
+                    role_mode: RoleMode::Split,
+                    runtime_role: database.runtime_role.as_str().to_owned(),
+                    operator_reference_hash: None,
+                    statement_checksums: Vec::new(),
+                    artifact_bindings: Vec::new(),
+                    backup_references: Vec::new(),
+                    steps: Vec::new(),
+                };
+                Self {
+                    catalog: ExpectedManagedCatalog::compiled(&registry),
+                    database,
+                    registry,
+                    current,
+                    target,
+                    ledger,
+                    definition,
+                    records,
+                }
+            }
+
+            fn engine_table(&self) -> EngineTable<'_> {
+                EngineTable {
+                    name: ENGINE_TABLE,
+                    definition: &self.definition,
+                }
+            }
+
+            fn transition(&self) -> MaintenanceTransition<'_> {
+                MaintenanceTransition {
+                    ledger: &self.ledger,
+                    expected_catalog: &self.catalog,
+                    migration_role: &self.database.migration_role,
+                    runtime_role: &self.database.runtime_role,
+                }
+            }
+
+            /// The apply connection. It fails when another session holds the
+            /// registry lock.
+            async fn acquire(&self, config: &ConnectionConfig) -> DedicatedApplyConnection {
+                DedicatedApplyConnection::acquire_for_verified_package(
+                    config,
+                    RegistryLockKey::derive("trial").unwrap(),
+                    &self.database.migration_role,
+                    Duration::from_secs(1),
+                    Duration::from_secs(60),
+                )
+                .await
+                .expect("the registry lock is free")
+            }
+
+            async fn administer(&self, statements: &str) {
+                self.database
+                    .admin
+                    .batch_execute(statements)
+                    .await
+                    .unwrap_or_else(|error| panic!("{statements}: {error:?}"));
+            }
+
+            /// Makes `statement` a part of the engine installation, right after
+            /// it granted the engine table.
+            async fn also_install(&self, statement: &str) {
+                self.administer(&format!(
+                    "DROP EVENT TRIGGER IF EXISTS also_install;
+                     CREATE OR REPLACE FUNCTION public.also_install() RETURNS event_trigger
+                         LANGUAGE plpgsql SECURITY DEFINER AS $also$
+                     BEGIN
+                         IF EXISTS (
+                             SELECT 1 FROM pg_catalog.pg_event_trigger_ddl_commands()
+                              WHERE command_tag = 'CREATE FUNCTION'
+                                AND object_identity =
+                                    'registry_internal.expire_subject_access_log()'
+                         ) THEN
+                             {statement};
+                         END IF;
+                     END $also$;
+                     CREATE EVENT TRIGGER also_install ON ddl_command_end
+                         EXECUTE FUNCTION public.also_install();"
+                ))
+                .await;
+            }
+
+            /// What a trial has to leave as it was: the catalog with every
+            /// storage file, and the state, ledger, and Record rows.
+            async fn state(&self) -> (CatalogSnapshot, Vec<String>) {
+                let admin = &self.database.admin;
+                admin.batch_execute("BEGIN").await.unwrap();
+                let catalog = snapshot(
+                    admin,
+                    &self.database.runtime_role,
+                    &self.catalog,
+                    &BTreeSet::new(),
+                )
+                .await
+                .unwrap();
+                let rows = admin
+                    .query(
+                        &format!(
+                            "SELECT to_jsonb(s)::text FROM registry_internal.registry_state s
+                             UNION ALL
+                             SELECT to_jsonb(m)::text FROM registry_internal.registry_migrations m
+                             UNION ALL
+                             SELECT to_jsonb(r)::text FROM {} r
+                             ORDER BY 1",
+                            self.records
+                        ),
+                        &[],
+                    )
+                    .await
+                    .unwrap();
+                admin.batch_execute("ROLLBACK").await.unwrap();
+                (catalog, rows.iter().map(|row| row.get(0)).collect())
+            }
+
+            async fn trial(&self) -> (TrialInstallation, Duration) {
+                self.trial_of(&self.target, &[self.engine_table()]).await
+            }
+
+            async fn trial_of(
+                &self,
+                target: &ExpectedRegistryIdentity,
+                engine_tables: &[EngineTable<'_>],
+            ) -> (TrialInstallation, Duration) {
+                self.trial_over(&self.database.migration_config, target, engine_tables)
+                    .await
+            }
+
+            /// Runs one trial. Whatever its outcome is, the registry is as it
+            /// was and its lock is free again.
+            async fn trial_over(
+                &self,
+                config: &ConnectionConfig,
+                target: &ExpectedRegistryIdentity,
+                engine_tables: &[EngineTable<'_>],
+            ) -> (TrialInstallation, Duration) {
+                let (catalog, rows) = self.state().await;
+                let mut apply = self.acquire(config).await;
+                let started = Instant::now();
+                let outcome = apply
+                    .try_successor_installation(
+                        &self.registry,
+                        None,
+                        &self.current,
+                        target,
+                        self.transition(),
+                        None,
+                        None,
+                        engine_tables,
+                    )
+                    .await
+                    .expect("the arguments belong together");
+                let elapsed = started.elapsed();
+                if matches!(outcome, TrialInstallation::NotRun(TrialNotRun::Deadline)) {
+                    // Nobody has released it yet.
+                    self.acquire(&self.database.migration_config)
+                        .await
+                        .release()
+                        .await
+                        .unwrap();
+                }
+                apply.release().await.expect("the registry lock is freed");
+                self.acquire(&self.database.migration_config)
+                    .await
+                    .release()
+                    .await
+                    .unwrap();
+                let (catalog_after, rows_after) = self.state().await;
+                assert_eq!(catalog.difference(&catalog_after), BTreeSet::new());
+                assert_eq!(rows, rows_after);
+                (outcome, elapsed)
+            }
+        }
+
+        /// Each failure as one line, in the order the trial reports them.
+        fn failures(outcome: &TrialInstallation) -> Vec<String> {
+            let TrialInstallation::Failed(failures) = outcome else {
+                panic!("the trial failed: {outcome:?}");
+            };
+            failures
+                .iter()
+                .map(|failure| match failure {
+                    TrialFailure::Refused(_) => "refused".to_owned(),
+                    TrialFailure::TablesExist { tables } => format!("exist {}", tables.join(" ")),
+                    TrialFailure::TableDefinition { table, measured } => match measured {
+                        Some(_) => format!("definition {table}"),
+                        None => format!("missing {table}"),
+                    },
+                    TrialFailure::RowsWritten { table } => format!("rows {table}"),
+                    TrialFailure::TableInUse { table } => format!("in use {table}"),
+                    TrialFailure::Changed(changed) => {
+                        format!("changed {}: {}", changed.part, changed.object)
+                    }
+                })
+                .collect()
+        }
+
+        fn assert_not_run(outcome: &TrialInstallation, expected: TrialNotRun) {
+            assert!(
+                matches!(outcome, TrialInstallation::NotRun(reason) if *reason == expected),
+                "{outcome:?}"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_trial_passes_when_the_installation_adds_only_the_engine_table() {
+            for installed in [
+                Installed::create().await,
+                // External Records and a projection index of their own.
+                Installed::create_from(&crate::postgres::external_view_query::tests::project())
+                    .await,
+            ] {
+                let (outcome, _) = installed.trial().await;
+                assert!(matches!(outcome, TrialInstallation::Passed), "{outcome:?}");
+
+                // The activation accepts the same target.
+                let mut apply = installed
+                    .acquire(&installed.database.migration_config)
+                    .await;
+                apply
+                    .begin_successor_package(
+                        &installed.registry,
+                        None,
+                        &installed.current,
+                        &installed.target,
+                        &installed.ledger,
+                        None,
+                        None,
+                        &installed.catalog,
+                    )
+                    .await
+                    .expect("the successor begins");
+                apply
+                    .reconcile_exact_target_catalog(
+                        &installed.registry,
+                        &installed.target,
+                        installed.transition(),
+                        Duration::from_secs(60),
+                    )
+                    .await
+                    .expect("the successor installs the engine objects");
+                apply.release().await.unwrap();
+                installed.database.cleanup().await;
+            }
+        }
+
+        #[tokio::test]
+        async fn a_trial_names_everything_else_the_installation_changes() {
+            let installed = Installed::create().await;
+            let runtime = installed.database.runtime_role.as_str().to_owned();
+            let intruder = installed.database.intruder_role.as_str().to_owned();
+            let records = installed.records.clone();
+            installed
+                .administer(
+                    "CREATE FUNCTION public.keep() RETURNS trigger LANGUAGE plpgsql
+                         AS 'BEGIN RETURN NEW; END'",
+                )
+                .await;
+            let definition = format!("definition {ENGINE_TABLE}");
+            let own_table = vec!["refused".to_owned(), definition];
+            for (statement, expected) in [
+                (
+                    format!("ALTER TABLE {ENGINE_TABLE} ADD COLUMN extra text"),
+                    own_table.clone(),
+                ),
+                (
+                    format!(
+                        "CREATE TRIGGER keep BEFORE UPDATE ON {ENGINE_TABLE}
+                             FOR EACH ROW EXECUTE FUNCTION public.keep()"
+                    ),
+                    own_table.clone(),
+                ),
+                (
+                    format!("CREATE POLICY keep ON {ENGINE_TABLE} USING (true)"),
+                    own_table.clone(),
+                ),
+                (
+                    format!(
+                        "ALTER TABLE {ENGINE_TABLE} ADD CONSTRAINT keep
+                             FOREIGN KEY (event_id) REFERENCES {ENGINE_TABLE}"
+                    ),
+                    own_table.clone(),
+                ),
+                (
+                    format!("GRANT DELETE ON {ENGINE_TABLE} TO \"{runtime}\""),
+                    own_table.clone(),
+                ),
+                // Once by the check of the catalog, once by the definition.
+                (
+                    format!("GRANT SELECT ON {ENGINE_TABLE} TO \"{intruder}\""),
+                    vec!["refused".to_owned(); 2],
+                ),
+                (
+                    format!(
+                        "CREATE VIEW public.reader AS SELECT event_id FROM {ENGINE_TABLE}"
+                    ),
+                    vec![format!("in use {ENGINE_TABLE}")],
+                ),
+                (
+                    format!("UPDATE {records} SET updated_at = updated_at"),
+                    vec![format!("rows {records}")],
+                ),
+                // The database did not name that role before.
+                (
+                    format!("GRANT CREATE ON SCHEMA public TO \"{intruder}\""),
+                    vec![
+                        "changed grant: schema public".to_owned(),
+                        format!("changed role: role {intruder}"),
+                    ],
+                ),
+                (
+                    format!("GRANT \"{intruder}\" TO \"{runtime}\""),
+                    vec![
+                        format!(
+                            "changed membership: role membership membership of role {runtime} in role {intruder}"
+                        ),
+                        format!("changed role: role {intruder}"),
+                    ],
+                ),
+                (
+                    "CREATE TABLE public.extra (id integer)".to_owned(),
+                    vec![
+                        "changed column: table column public.extra.id".to_owned(),
+                        "changed grant: table public.extra".to_owned(),
+                        "changed object: table public.extra".to_owned(),
+                        "changed owner: table public.extra".to_owned(),
+                        "changed relation: table public.extra".to_owned(),
+                        "changed storage file: table public.extra".to_owned(),
+                    ],
+                ),
+            ] {
+                installed.also_install(&statement).await;
+                let (outcome, _) = installed.trial().await;
+                assert_eq!(failures(&outcome), expected, "{statement}: {outcome:?}");
+            }
+            installed
+                .administer("DROP EVENT TRIGGER also_install")
+                .await;
+
+            // The sealed target names another catalog.
+            let target = ExpectedRegistryIdentity {
+                schema_fingerprint: statement_checksum("another catalog"),
+                ..installed.target.clone()
+            };
+            let (outcome, _) = installed
+                .trial_of(&target, &[installed.engine_table()])
+                .await;
+            assert!(
+                matches!(
+                    &outcome,
+                    TrialInstallation::Failed(failures) if matches!(
+                        failures[..],
+                        [TrialFailure::Refused(
+                            PostgresKernelError::SchemaFingerprintMismatch { .. }
+                        )]
+                    )
+                ),
+                "{outcome:?}"
+            );
+            // A named table the installation does not create, and one that it
+            // creates without being named.
+            let absent = EngineTable {
+                name: "registry_internal.absent",
+                definition: &installed.definition,
+            };
+            let (outcome, _) = installed
+                .trial_of(&installed.target, &[installed.engine_table(), absent])
+                .await;
+            assert_eq!(failures(&outcome), ["missing registry_internal.absent"]);
+            let (outcome, _) = installed.trial_of(&installed.target, &[]).await;
+            let unnamed = failures(&outcome);
+            assert!(
+                unnamed.contains(&format!("changed relation: table {ENGINE_TABLE}")),
+                "{unnamed:?}"
+            );
+            installed.database.cleanup().await;
+        }
+
+        #[tokio::test]
+        async fn a_trial_names_what_the_registry_had_before_the_installation() {
+            let installed = Installed::create().await;
+            let runtime = installed.database.runtime_role.as_str().to_owned();
+            // A runtime privilege granted by hand, which the installation
+            // takes away again.
+            installed
+                .administer(&format!(
+                    "GRANT DELETE ON registry_internal.registry_revisions TO \"{runtime}\""
+                ))
+                .await;
+            let (outcome, _) = installed.trial().await;
+            assert_eq!(
+                failures(&outcome),
+                ["changed grant: table registry_internal.registry_revisions"]
+            );
+            installed
+                .administer(&format!(
+                    "REVOKE DELETE ON registry_internal.registry_revisions FROM \"{runtime}\""
+                ))
+                .await;
+
+            installed
+                .administer(&format!("CREATE TABLE {ENGINE_TABLE} (id integer)"))
+                .await;
+            let (outcome, _) = installed.trial().await;
+            assert_eq!(failures(&outcome), [format!("exist {ENGINE_TABLE}")]);
+            installed
+                .administer(&format!("DROP TABLE {ENGINE_TABLE}"))
+                .await;
+
+            // The begin itself adds these columns to an older database.
+            installed
+                .administer(
+                    "ALTER TABLE registry_internal.registry_state DROP COLUMN policy_layout;
+                     ALTER TABLE registry_internal.registry_migrations DROP COLUMN policy_layout;",
+                )
+                .await;
+            let (outcome, _) = installed.trial().await;
+            let added = failures(&outcome);
+            assert!(
+                added.contains(
+                    &"changed column: table column registry_internal.registry_state.policy_layout"
+                        .to_owned()
+                ),
+                "{added:?}"
+            );
+            installed.database.cleanup().await;
+        }
+
+        #[tokio::test]
+        async fn a_trial_without_counted_rows_or_without_its_session_does_not_pass() {
+            let installed = Installed::create().await;
+            installed
+                .also_install("PERFORM pg_catalog.pg_terminate_backend(pg_backend_pid())")
+                .await;
+            let (outcome, _) = installed.trial().await;
+            assert_not_run(&outcome, TrialNotRun::SessionLost);
+            installed
+                .also_install("PERFORM pg_catalog.set_config('track_counts', 'off', false)")
+                .await;
+            let (outcome, _) = installed.trial().await;
+            assert_not_run(&outcome, TrialNotRun::RowsNotCounted);
+            installed
+                .administer(&format!(
+                    "DROP EVENT TRIGGER also_install;
+                     ALTER ROLE \"{}\" SET track_counts = off;",
+                    installed.database.migration_role.as_str()
+                ))
+                .await;
+            let (outcome, _) = installed.trial().await;
+            assert_not_run(&outcome, TrialNotRun::RowsNotCounted);
+            installed.database.cleanup().await;
+        }
+
+        #[tokio::test]
+        async fn a_trial_gives_up_soon_when_another_session_holds_a_table() {
+            let installed = Installed::create().await;
+            let (reader, reader_task) = installed.database.connect_admin().await;
+            let tables: String = reader
+                .query_one(
+                    "SELECT string_agg(format('%I.%I', schemaname, tablename), ', ')
+                       FROM pg_catalog.pg_tables WHERE schemaname LIKE 'registry\\_%'",
+                    &[],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            // The locks a running `pg_dump` holds.
+            reader
+                .batch_execute(&format!("BEGIN; LOCK TABLE {tables} IN ACCESS SHARE MODE"))
+                .await
+                .unwrap();
+            let (outcome, elapsed) = installed.trial().await;
+            assert_not_run(&outcome, TrialNotRun::LockWait);
+            assert!(elapsed >= TRIAL_LOCK_TIMEOUT, "{elapsed:?}");
+            assert!(elapsed < TRIAL_DEADLINE, "{elapsed:?}");
+            reader.batch_execute("ROLLBACK").await.unwrap();
+            reader_task.abort();
+            let (outcome, _) = installed.trial().await;
+            assert!(matches!(outcome, TrialInstallation::Passed), "{outcome:?}");
+            installed.database.cleanup().await;
+        }
+
+        #[tokio::test]
+        async fn a_trial_ends_at_its_deadline() {
+            let installed = Installed::create().await;
+            installed
+                .also_install("PERFORM pg_catalog.pg_sleep(60)")
+                .await;
+            let (outcome, elapsed) = installed.trial().await;
+            assert_not_run(&outcome, TrialNotRun::Deadline);
+            assert!(elapsed >= TRIAL_DEADLINE, "{elapsed:?}");
+            assert!(
+                elapsed < TRIAL_DEADLINE + TRIAL_ANSWER_MARGIN,
+                "PostgreSQL ends the session, not the client: {elapsed:?}"
+            );
+            installed.database.cleanup().await;
+        }
+
+        #[tokio::test]
+        async fn a_trial_ends_when_the_connection_stops_answering() {
+            let installed = Installed::create().await;
+            installed
+                .also_install("PERFORM pg_catalog.pg_sleep(2)")
+                .await;
+            let direct = installed.database.migration_config.postgres();
+            let Host::Tcp(host) = &direct.get_hosts()[0] else {
+                panic!("the test server is reached over TCP");
+            };
+            let server = (host.clone(), direct.get_ports()[0]);
+            let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+            let mut config = Config::new();
+            config
+                .host("127.0.0.1")
+                .port(listener.local_addr().unwrap().port())
+                .user(direct.get_user().unwrap())
+                .password(direct.get_password().unwrap())
+                .dbname(direct.get_dbname().unwrap());
+            let second = Duration::from_secs(1);
+            let config = ConnectionConfig::from_test_config(
+                config,
+                PoolBounds::new(1, second, second, second).unwrap(),
+            )
+            .unwrap();
+            let stall = Arc::new(Notify::new());
+            let stalled = Arc::clone(&stall);
+            let proxy = tokio::spawn(async move {
+                let (client, _) = listener.accept().await.unwrap();
+                let server = TcpStream::connect(server).await.unwrap();
+                let (from_client, to_client) = client.into_split();
+                let (from_server, to_server) = server.into_split();
+                tokio::join!(
+                    forward(from_client, to_server, &stalled),
+                    forward(from_server, to_client, &stalled),
+                );
+            });
+            let stall_during_the_installation = async {
+                while installed
+                    .database
+                    .admin
+                    .query_opt(
+                        "SELECT 1 FROM pg_catalog.pg_stat_activity
+                          WHERE datname = current_database() AND wait_event = 'PgSleep'",
+                        &[],
+                    )
+                    .await
+                    .unwrap()
+                    .is_none()
+                {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                stall.notify_waiters();
+            };
+            let engine_tables = [installed.engine_table()];
+            let ((outcome, elapsed), ()) = tokio::join!(
+                installed.trial_over(&config, &installed.target, &engine_tables),
+                stall_during_the_installation,
+            );
+            assert_not_run(&outcome, TrialNotRun::Deadline);
+            assert!(
+                (TRIAL_DEADLINE + TRIAL_ANSWER_MARGIN..TRIAL_DEADLINE * 2).contains(&elapsed),
+                "{elapsed:?}"
+            );
+            proxy.abort();
+            installed.database.cleanup().await;
+        }
+
+        /// Copies one direction until the connection stalls. Then it keeps both
+        /// ends open and moves nothing more.
+        async fn forward(
+            mut from: impl AsyncRead + Unpin,
+            mut to: impl AsyncWrite + Unpin,
+            stalled: &Notify,
+        ) {
+            tokio::select! {
+                _ = tokio::io::copy(&mut from, &mut to) => {}
+                () = stalled.notified() => std::future::pending().await,
+            }
+        }
     }
 }
