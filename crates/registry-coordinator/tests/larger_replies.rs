@@ -183,6 +183,14 @@ fn a_schema_whose_check_can_be_slow_stays_at_65_536_bytes() {
             json!({"patternProperties": {"^(?!secret)": {}}}),
             "patternProperties",
         ),
+        (
+            json!({"allOf": [{"patternProperties": {"^x-": {}}}], "unevaluatedProperties": false}),
+            "unevaluatedProperties",
+        ),
+        (
+            json!({"items": {"unevaluatedProperties": {"type": "string"}}}),
+            "unevaluatedProperties",
+        ),
     ];
     for pattern in [
         "^(?=.*[0-9]).+$",
@@ -214,6 +222,7 @@ fn a_schema_whose_check_can_be_slow_stays_at_65_536_bytes() {
         json!({"type": "string", "format": "date"}),
         json!({"properties": {"pattern": {"type": "string"}, "format": {"type": "string"}}}),
         json!({"patternProperties": {"^x-": {}}}),
+        json!({"properties": {"total": {}}, "unevaluatedProperties": true}),
         json!({"type": "string", "pattern": r"^\+?[0-9]{2,4}(?:-\d+)*\+\+$"}),
         json!({"type": "string", "pattern": r"^(?i:[a-z]+?)(?P<year>\d{4})(?<rest>.*)\\1$"}),
     ] {
