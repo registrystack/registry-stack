@@ -31121,6 +31121,77 @@
               ],
               "constraints": [],
               "subcommands": []
+            },
+            {
+              "name": "park-restored",
+              "invocation": "messagingctl messages park-restored",
+              "about": "After a database restore, mark messages that may already have left as unknown, with --apply",
+              "long_about": null,
+              "usage": "messagingctl messages park-restored [OPTIONS] --runtime-config <ABSOLUTE_FILE> --accepted-before <RFC3339>",
+              "arguments": [],
+              "options": [
+                {
+                  "display": "--posture <POSTURE>",
+                  "description": "Declared posture: development or production. Unset means production.",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--runtime-config <ABSOLUTE_FILE>",
+                  "description": "Runtime configuration file",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--accepted-before <RFC3339>",
+                  "description": "Only messages accepted before this RFC 3339 instant. Before the first start on the restored database, enter the current time. If Messaging already started on it, stop it and enter the time of that first start. It must not be in the future",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--apply",
+                  "description": "Mark the messages. Without it, only report what would be marked",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--format <FORMAT>",
+                  "description": "Emit the selected command's report in this format",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [
+                    "human"
+                  ],
+                  "possible_values": [
+                    "human",
+                    "json"
+                  ],
+                  "environment": null
+                },
+                {
+                  "display": "-h, --help",
+                  "description": "Print help",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                }
+              ],
+              "constraints": [],
+              "subcommands": []
             }
           ]
         },

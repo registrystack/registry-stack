@@ -523,6 +523,7 @@ mod tests {
             "messagingctl messages retry",
             "messagingctl messages settle",
             "messagingctl messages cancel",
+            "messagingctl messages park-restored",
         ] {
             assert!(!find_command(&catalog.binaries, invocation).usage.is_empty());
         }

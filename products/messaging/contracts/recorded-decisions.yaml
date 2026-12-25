@@ -492,3 +492,24 @@ decisions:
       - {path: crates/registry-messaging/src/smtp/tests.rs, name: the_message_id_header_names_the_stored_acceptance_and_nothing_of_the_content}
       - {path: crates/registry-messaging/tests/postgres_dispatch.rs, name: every_attempt_carries_the_stored_acceptance_time_and_a_new_acceptance_another}
       - {path: crates/registry-messaging/tests/postgres_messages.rs, name: a_predicted_message_id_does_not_tell_another_caller_whether_it_exists}
+  - id: MESSAGING-DEC-31
+    subject: After a restore, every message that may have left is parked as unknown
+    decision: >-
+      messagingctl messages park-restored moves each queued or sending message
+      accepted before the operator's cutoff to unknown, with an interrupted
+      attempt whose code is restore-parked. That includes a message waiting for
+      a later retry and one past its expiry, because either may have been sent
+      after the backup. It previews unless --apply is given, runs in one
+      transaction, journals counts only, and refuses a cutoff in the future.
+    alsoTrue: >-
+      A message whose notBefore is still to come, and that was never attempted
+      or queued again, stays queued, because it cannot have left. The report
+      counts it as scheduled. A message settled as not sent is queued again,
+      so a further run parks it again until it is sent. A message accepted at
+      or after the cutoff is left as it is and counted, because before the
+      first start any such message shows that the cutoff is too early.
+    evidence:
+      - {path: crates/registry-messagingctl/tests/postgres_messages_cli.rs, name: park_restored_marks_what_may_have_left_and_leaves_the_rest}
+      - {path: crates/registry-messagingctl/src/lib.rs, name: a_missing_malformed_or_future_acceptance_cutoff_is_refused_before_any_file}
+      - {path: crates/registry-messagingctl/tests/postgres_messages_cli.rs, name: a_parked_message_is_cancelled_after_it_is_settled_not_sent}
+      - {path: crates/registry-messagingctl/tests/postgres_messages_cli.rs, name: a_park_run_that_is_rolled_back_is_journaled_as_refused}

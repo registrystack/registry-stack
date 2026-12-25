@@ -23,6 +23,7 @@ use std::sync::Arc;
 
 use registry_messaging::dispatch::{dispatcher, MessageSender, Transports};
 use registry_platform_dispatch::postgres::DispatchOutcome;
+use registry_platform_dispatch::{SendOutcome, Sent};
 use serde_json::Value;
 use support::{assert_absent, email_submission, sms_submission, Harness};
 use uuid::Uuid;
@@ -258,6 +259,17 @@ async fn list_and_show_report_messages_with_the_contact_masked() {
     assert_eq!(code, 0);
     assert_eq!(report["messages"][0]["id"], queued.to_string());
     assert_eq!(report["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(report["more"], true);
+    // Exactly as many as the limit is all of them.
+    let (code, report) = json(&runtime, &["messages", "list", "--limit", "3"]);
+    assert_eq!(code, 0);
+    assert_eq!(report["messages"].as_array().unwrap().len(), 3);
+    assert_eq!(report["more"], false);
+    let notice = "there are more messages, only the newest 2 are shown (--limit)";
+    let (_, stdout, _) = messagingctl(&runtime, &["messages", "list", "--limit", "2"]);
+    assert_eq!(stdout.lines().last(), Some(notice), "{stdout}");
+    let (_, stdout, _) = messagingctl(&runtime, &["messages", "list"]);
+    assert!(!stdout.contains("there are more messages"), "{stdout}");
 
     let (code, report) = json(&runtime, &["messages", "show", &unknown.to_string()]);
     assert_eq!(code, 0, "{report}");
@@ -605,4 +617,346 @@ async fn retention_previews_by_default_and_erases_only_expired_terminal_messages
     );
     assert_eq!(code, 1, "{refused}");
     assert_eq!(refused["diagnostics"][0]["code"], "retention.future-cutoff");
+}
+
+/// The whole dispatch state, as text: every job and every attempt.
+async fn dispatch_state(harness: &Harness) -> String {
+    harness
+        .isolated
+        .admin
+        .query_one(
+            "SELECT concat( \
+                 (SELECT string_agg(job::text, E'\\n' ORDER BY job.message_id) \
+                    FROM messaging_dispatch_jobs AS job), E'\\n', \
+                 (SELECT string_agg(tried::text, E'\\n' \
+                                    ORDER BY tried.message_id, tried.generation, \
+                                             tried.attempt) \
+                    FROM messaging_attempts AS tried))",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0)
+}
+
+/// Run one `messages` command and return its report, which must succeed.
+fn succeeded(runtime: &Path, arguments: &[&str]) -> Value {
+    let (code, report) = json(runtime, arguments);
+    assert_eq!(code, 0, "{report}");
+    report
+}
+
+/// After a restore, whatever may have left since the backup becomes unknown
+/// and a person settles it. The rest stays as it is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn park_restored_marks_what_may_have_left_and_leaves_the_rest() {
+    let harness = Harness::start().await;
+    let runtime = harness.runtime_path();
+    let transports = Arc::new(Transports::new());
+    let dispatcher = dispatcher(
+        harness.store.clone(),
+        &harness.isolated.schema,
+        Arc::clone(&transports),
+        Arc::clone(&harness.audit),
+    )
+    .unwrap();
+    let sender = MessageSender::new(dispatcher.clone(), transports, Arc::clone(&harness.metrics));
+
+    let leased = harness.accepted(&email_submission()).await;
+    let lease = dispatcher.claim().await.unwrap().leased().unwrap();
+    assert_eq!(lease.key.id(), leased);
+    let due = harness.accepted(&email_submission()).await;
+    // It failed once before the backup and waits for its next attempt.
+    let retried = harness.accepted(&email_submission()).await;
+    harness
+        .execute(
+            "INSERT INTO messaging_attempts \
+                 (message_id, generation, attempt, started_at, outcome, finished_at) \
+             VALUES ($1, 1, 1, now(), 'transient', now())",
+            &[&retried],
+        )
+        .await;
+    harness
+        .execute(
+            "UPDATE messaging_dispatch_jobs \
+                SET attempt = 1, next_attempt_at = now() + interval '1 hour' \
+              WHERE message_id = $1",
+            &[&retried],
+        )
+        .await;
+    let expired = harness.accepted(&email_submission()).await;
+    let scheduled = harness.accepted(&email_submission()).await;
+    harness
+        .execute(
+            "UPDATE messaging_messages SET accepted_at = now() - interval '2 hours'",
+            &[],
+        )
+        .await;
+    harness
+        .execute(
+            "UPDATE messaging_messages SET expires_at = now() - interval '1 minute' \
+              WHERE message_id = $1",
+            &[&expired],
+        )
+        .await;
+    harness
+        .execute(
+            "UPDATE messaging_messages SET not_before = now() + interval '10 minutes' \
+              WHERE message_id = $1",
+            &[&scheduled],
+        )
+        .await;
+    harness
+        .execute(
+            "UPDATE messaging_dispatch_jobs SET next_attempt_at = now() + interval '10 minutes' \
+              WHERE message_id = $1",
+            &[&scheduled],
+        )
+        .await;
+    // Accepted after the restore.
+    let accepted = harness.accepted(&email_submission()).await;
+
+    let cutoff = (chrono::Utc::now() - chrono::Duration::hours(1)).to_rfc3339();
+    let command = ["messages", "park-restored", "--accepted-before", &cutoff];
+    let apply = [&command[..], &["--apply"]].concat();
+    let counts = |report: &Value| {
+        assert_eq!(report["command"], "messages park-restored", "{report}");
+        (
+            report["applied"].as_bool().unwrap(),
+            report["queued"].as_i64().unwrap(),
+            report["sending"].as_i64().unwrap(),
+            report["scheduled"].as_i64().unwrap(),
+            report["acceptedLater"].as_i64().unwrap(),
+        )
+    };
+
+    // The preview writes nothing, neither to the database nor to the journal.
+    let restored = dispatch_state(&harness).await;
+    let journaled = harness.journal().len();
+    assert_eq!(counts(&succeeded(&runtime, &command)), (false, 3, 1, 1, 1));
+    assert_eq!(dispatch_state(&harness).await, restored);
+    assert_eq!(harness.journal().len(), journaled);
+
+    assert_eq!(counts(&succeeded(&runtime, &apply)), (true, 3, 1, 1, 1));
+    for parked in [leased, due, retried, expired] {
+        assert_eq!(harness.state(parked).await, "unknown");
+    }
+    assert_eq!(harness.state(scheduled).await, "pending");
+    assert_eq!(harness.state(accepted).await, "pending");
+    for (message, attempt) in [(leased, 1), (due, 1), (retried, 2), (expired, 1)] {
+        assert_eq!(
+            harness
+                .count(&format!(
+                    "SELECT count(*) \
+                       FROM messaging_attempts \
+                       JOIN messaging_dispatch_jobs AS job USING (message_id, generation, attempt) \
+                      WHERE message_id = '{message}' AND attempt = {attempt} \
+                        AND outcome = 'interrupted' AND failure_code = 'restore-parked'"
+                ))
+                .await,
+            1,
+            "attempt {attempt} of {message}"
+        );
+    }
+    assert_eq!(
+        harness
+            .count("SELECT count(*) FROM messaging_attempts")
+            .await,
+        5,
+        "the four parked attempts and the one that failed before the backup"
+    );
+
+    // A second run finds nothing to change.
+    let parked = dispatch_state(&harness).await;
+    assert_eq!(counts(&succeeded(&runtime, &apply)), (true, 0, 0, 1, 1));
+    assert_eq!(dispatch_state(&harness).await, parked);
+
+    let records: Vec<Value> = harness
+        .audit_responses()
+        .await
+        .into_iter()
+        .filter(|record| record["event"] == "messaging.messages.parked")
+        .collect();
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0]["queued"], 3);
+    assert_eq!(records[0]["sending"], 1);
+    assert_eq!(records[0]["scheduled"], 1);
+    assert_eq!(records[0]["acceptedLater"], 1);
+    assert_eq!(records[0]["actor"]["kind"], "operator-tool");
+    assert_eq!(records[1]["queued"], 0);
+    for record in &records {
+        assert_absent("a parked record", record);
+    }
+
+    // The attempt that held the lease ends late, before and after a person
+    // settled the message. Neither end changes anything.
+    let late = |outcome: SendOutcome| Sent {
+        outcome,
+        detail: (),
+    };
+    let accepted_late = SendOutcome::Accepted {
+        receiver_reference: None,
+    };
+    for outcome in [accepted_late.clone(), SendOutcome::MaybeSent] {
+        assert!(dispatcher.finish(&lease, late(outcome)).await.is_err());
+        assert_eq!(dispatch_state(&harness).await, parked);
+    }
+    let leased_id = leased.to_string();
+    succeeded(
+        &runtime,
+        &[
+            "messages",
+            "settle",
+            &leased_id,
+            "--outcome",
+            "sent",
+            "--apply",
+        ],
+    );
+    assert_eq!(harness.state(leased).await, "delivered");
+    let settled = dispatch_state(&harness).await;
+    for outcome in [
+        accepted_late,
+        SendOutcome::Transient { retry_after: None },
+        SendOutcome::MaybeSent,
+    ] {
+        assert!(dispatcher.finish(&lease, late(outcome)).await.is_err());
+        assert_eq!(dispatch_state(&harness).await, settled);
+    }
+
+    // Settled not-sent, a message is sent again, and an expired one expires.
+    for id in [due, expired] {
+        succeeded(
+            &runtime,
+            &[
+                "messages",
+                "settle",
+                &id.to_string(),
+                "--outcome",
+                "not-sent",
+                "--apply",
+            ],
+        );
+        assert_eq!(harness.state(id).await, "pending");
+    }
+    while dispatcher.dispatch_once(&sender).await.unwrap() != DispatchOutcome::Idle {}
+    // No provider has a transport here, so the send itself fails.
+    assert_eq!(harness.state(due).await, "dead-lettered");
+    assert_eq!(harness.state(expired).await, "expired");
+    assert_eq!(harness.state(retried).await, "unknown");
+    assert_eq!(harness.state(scheduled).await, "pending");
+
+    // An ordinary retry works on it afterwards.
+    succeeded(
+        &runtime,
+        &["messages", "retry", &due.to_string(), "--apply"],
+    );
+    assert_eq!(harness.state(due).await, "pending");
+}
+
+/// The current time, as the page tells an operator to enter it.
+fn now() -> String {
+    chrono::Utc::now().to_rfc3339()
+}
+
+/// A message that its caller cancelled after the backup is queued again in
+/// the restored database. Marked, it cannot be cancelled. Settled not-sent,
+/// it can, and then it is never sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_parked_message_is_cancelled_after_it_is_settled_not_sent() {
+    let harness = Harness::start().await;
+    let runtime = harness.runtime_path();
+    let transports = Arc::new(Transports::new());
+    let dispatcher = dispatcher(
+        harness.store.clone(),
+        &harness.isolated.schema,
+        Arc::clone(&transports),
+        Arc::clone(&harness.audit),
+    )
+    .unwrap();
+    let sender = MessageSender::new(dispatcher.clone(), transports, Arc::clone(&harness.metrics));
+    let message = harness.accepted(&email_submission()).await;
+    let id = message.to_string();
+
+    let report = succeeded(
+        &runtime,
+        &[
+            "messages",
+            "park-restored",
+            "--accepted-before",
+            &now(),
+            "--apply",
+        ],
+    );
+    assert_eq!(report["queued"], 1, "{report}");
+    assert_eq!(report["acceptedLater"], 0, "{report}");
+    let cancel = ["messages", "cancel", &id, "--apply"];
+    let (code, report) = json(&runtime, &cancel);
+    assert_eq!(code, 1, "{report}");
+    assert_eq!(harness.state(message).await, "unknown");
+
+    succeeded(
+        &runtime,
+        &[
+            "messages",
+            "settle",
+            &id,
+            "--outcome",
+            "not-sent",
+            "--apply",
+        ],
+    );
+    succeeded(&runtime, &cancel);
+    assert_eq!(harness.state(message).await, "cancelled");
+    assert_eq!(
+        dispatcher.dispatch_once(&sender).await.unwrap(),
+        DispatchOutcome::Idle
+    );
+    assert_eq!(harness.state(message).await, "cancelled");
+}
+
+/// A run that fails after its audit request is rolled back whole, so its
+/// outcome is known, and the journal says refused.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_park_run_that_is_rolled_back_is_journaled_as_refused() {
+    let harness = Harness::start().await;
+    let runtime = harness.runtime_path();
+    let message = harness.accepted(&email_submission()).await;
+    harness
+        .isolated
+        .admin
+        .batch_execute(
+            "CREATE FUNCTION refuse_unknown() RETURNS trigger LANGUAGE plpgsql AS \
+                 $$ BEGIN RAISE EXCEPTION 'refused by the test'; END $$; \
+             CREATE TRIGGER refuse_unknown BEFORE UPDATE ON messaging_dispatch_jobs \
+                 FOR EACH ROW WHEN (NEW.state = 'unknown') EXECUTE FUNCTION refuse_unknown()",
+        )
+        .await
+        .unwrap();
+    let before = dispatch_state(&harness).await;
+
+    let (code, report) = json(
+        &runtime,
+        &[
+            "messages",
+            "park-restored",
+            "--accepted-before",
+            &now(),
+            "--apply",
+        ],
+    );
+    assert_eq!(code, 3, "{report}");
+    assert_eq!(report["diagnostics"][0]["code"], "database.unavailable");
+    assert_eq!(harness.state(message).await, "pending");
+    assert_eq!(dispatch_state(&harness).await, before);
+
+    let answers: Vec<Value> = harness
+        .journal()
+        .into_iter()
+        .filter(|entry| entry["record"]["event"] == "messaging.messages.park.requested")
+        .filter(|entry| entry["phase"] != "request")
+        .collect();
+    assert_eq!(answers.len(), 1, "{answers:?}");
+    assert_eq!(answers[0]["phase"], "response", "{answers:?}");
+    assert_eq!(answers[0]["record"]["outcome"], "refused", "{answers:?}");
 }

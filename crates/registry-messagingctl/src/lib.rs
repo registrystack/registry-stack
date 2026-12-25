@@ -24,6 +24,9 @@
 //!   applied action writes its audit request and outcome directly to the
 //!   `messagingctl` companion stream beside the runtime's audit
 //!   destination.
+//! - `messages park-restored` runs after a database restore and before the
+//!   first start: it reports the messages the backup holds as unsent
+//!   although they may have left, and with `--apply` marks them unknown.
 //! - `retention erase-expired` reports what the configured retention
 //!   periods say had expired by `--before`, and with `--apply` erases it,
 //!   with the migration credential. A cutoff in the future is refused.
@@ -31,7 +34,7 @@
 //! Use `rstack dev` to run a local Messaging project.
 //!
 //! Exit codes: 0 when the command succeeds, 1 when the configuration,
-//! package, preview, message action, or retention cutoff is refused, 2 for a usage error, and
+//! package, preview, message action, or cutoff is refused, 2 for a usage error, and
 //! 3 when a file, secret, database, or audit destination could not be
 //! reached, a change's commit or audit outcome could not be confirmed, or
 //! the report could not be written.
@@ -66,6 +69,7 @@ use registry_messaging::package::{
     load_package, load_project, package_inputs, plan_package_inputs, write_package_inputs,
     LoadedPackage, PackageLoadError,
 };
+use registry_messaging::park::ParkError;
 use registry_messaging::retention::RetentionError;
 use registry_messaging::runtime::{
     activation_plan, activation_status, apply_activation, erase_expired_as_operator,
@@ -249,6 +253,30 @@ enum MessagesCommand {
     Settle(SettleArgs),
     /// Cancel a queued message, with --apply.
     Cancel(ActionArgs),
+    /// After a database restore, mark messages that may already have left as unknown, with --apply.
+    ParkRestored(ParkRestoredArgs),
+}
+
+#[derive(Debug, Args)]
+struct ParkRestoredArgs {
+    #[arg(
+        long = "posture",
+        value_name = "POSTURE",
+        help = "Declared posture: development or production. Unset means production."
+    )]
+    posture: Option<String>,
+    /// Runtime configuration file.
+    #[arg(long, value_name = "ABSOLUTE_FILE")]
+    runtime_config: PathBuf,
+    /// Only messages accepted before this RFC 3339 instant. Before the first
+    /// start on the restored database, enter the current time. If Messaging
+    /// already started on it, stop it and enter the time of that first start.
+    /// It must not be in the future.
+    #[arg(long, value_name = "RFC3339", value_parser = parse_cutoff)]
+    accepted_before: chrono::DateTime<chrono::Utc>,
+    /// Mark the messages. Without it, only report what would be marked.
+    #[arg(long)]
+    apply: bool,
 }
 
 #[derive(Debug, Args)]
@@ -538,6 +566,7 @@ enum View {
     MessageList,
     MessageShow,
     MessageAction,
+    ParkRestored,
     Retention,
 }
 
@@ -695,6 +724,14 @@ fn guidance(code: &str, exit: u8) -> (&'static str, &'static str) {
             "database",
             "Run the same command without --apply to preview what is still due.",
         ),
+        "message.future-cutoff" => (
+            "command-arguments",
+            "Pass an --accepted-before instant that is not in the future.",
+        ),
+        "message.park-outcome-unknown" => (
+            "database",
+            "Run the same command without --apply to see what is still to be marked.",
+        ),
         "message.not-found" => (
             "message",
             "Find the message id with messagingctl messages list.",
@@ -802,6 +839,7 @@ where
                     &args.target.posture
                 }
                 MessagesCommand::Settle(args) => &args.action.target.posture,
+                MessagesCommand::ParkRestored(args) => &args.posture,
             }),
             false,
         ),
@@ -877,6 +915,7 @@ fn command_path(command: &Command) -> &'static str {
         Command::Messages(MessagesCommand::Retry(_)) => "messages retry",
         Command::Messages(MessagesCommand::Settle(_)) => "messages settle",
         Command::Messages(MessagesCommand::Cancel(_)) => "messages cancel",
+        Command::Messages(MessagesCommand::ParkRestored(_)) => "messages park-restored",
         Command::Retention(RetentionCommand::EraseExpired(_)) => "retention erase-expired",
         Command::Api(_) => "api",
         Command::Connection { .. } => "connection",
@@ -1943,6 +1982,10 @@ fn messages(command: &MessagesCommand, declared: DeclaredPosture) -> Outcome {
         MessagesCommand::Show(args) => &args.runtime_config,
         MessagesCommand::Retry(args) | MessagesCommand::Cancel(args) => &args.target.runtime_config,
         MessagesCommand::Settle(args) => &args.action.target.runtime_config,
+        MessagesCommand::ParkRestored(args) if args.accepted_before > chrono::Utc::now() => {
+            return future_acceptance_cutoff();
+        }
+        MessagesCommand::ParkRestored(args) => &args.runtime_config,
     };
     let config = match load_runtime(path, declared) {
         Ok(config) => config,
@@ -1981,6 +2024,7 @@ fn messages(command: &MessagesCommand, declared: DeclaredPosture) -> Outcome {
                 )
                 .await
             }
+            MessagesCommand::ParkRestored(args) => park_restored(&config, args).await,
         }
     })
 }
@@ -1991,6 +2035,64 @@ async fn open_message_reader(config: &RuntimeConfig) -> Result<MessageReader, Ou
         Err(RuntimeError::Config(error)) => Err(config_refusal(&error)),
         Err(error) => Err(database_unavailable(&error)),
     }
+}
+
+fn future_acceptance_cutoff() -> Outcome {
+    Outcome::refused(
+        DOMAIN_REFUSAL_EXIT,
+        "message.future-cutoff",
+        "--accepted-before",
+        "the cutoff is in the future; name the current time or, if Messaging already started \
+         on the restored database, the time of that first start"
+            .to_owned(),
+    )
+}
+
+/// Report, and with `--apply` mark unknown, the messages a restored
+/// database may hold as unsent although they left. A future cutoff is
+/// refused before the configuration is read, and again against the
+/// database's clock.
+async fn park_restored(config: &RuntimeConfig, args: &ParkRestoredArgs) -> Outcome {
+    let accepted_before = args.accepted_before.into();
+    let result = if args.apply {
+        match message_store(config).await {
+            Ok(store) => store.park_restored(accepted_before).await,
+            Err(RuntimeError::Config(error)) => return config_refusal(&error),
+            Err(error) => return database_unavailable(&error),
+        }
+    } else {
+        match open_message_reader(config).await {
+            Ok(reader) => reader.preview_restored(accepted_before).await,
+            Err(outcome) => return outcome,
+        }
+    };
+    match result {
+        Ok(report) => Outcome::new(
+            json!({
+                "ok": true,
+                "runtimeConfig": args.runtime_config,
+                "acceptedBefore": report.accepted_before,
+                "applied": report.applied,
+                "queued": report.queued,
+                "sending": report.sending,
+                "scheduled": report.scheduled,
+                "acceptedLater": report.accepted_later,
+            }),
+            View::ParkRestored,
+        ),
+        Err(error) => park_failure(&error),
+    }
+}
+
+fn park_failure(error: &ParkError) -> Outcome {
+    let (code, path) = match error {
+        ParkError::FutureCutoff => return future_acceptance_cutoff(),
+        ParkError::Store(_) => return database_unavailable(error),
+        ParkError::AuditUnavailable => ("audit.unavailable", "audit"),
+        ParkError::AuditUnconfirmed => ("audit.unconfirmed", "audit"),
+        ParkError::OutcomeUnknown(_) => ("message.park-outcome-unknown", "database"),
+    };
+    Outcome::refused(OPERATIONAL_FAILURE_EXIT, code, path, error.to_string())
 }
 
 fn future_cutoff() -> Outcome {
@@ -2084,9 +2186,22 @@ fn message_not_found(message: Uuid) -> Outcome {
     )
 }
 
+/// List at most `--limit` messages, and say whether there are more: one row
+/// past the limit is read and not shown.
 async fn list(reader: &MessageReader, args: &ListArgs) -> Outcome {
-    match reader.list(args.status.map(Into::into), args.limit).await {
-        Ok(messages) => Outcome::new(json!({"ok": true, "messages": messages}), View::MessageList),
+    match reader
+        .list(args.status.map(Into::into), args.limit + 1)
+        .await
+    {
+        Ok(mut messages) => {
+            let limit = usize::try_from(args.limit).unwrap_or(usize::MAX);
+            let more = messages.len() > limit;
+            messages.truncate(limit);
+            Outcome::new(
+                json!({"ok": true, "messages": messages, "more": more}),
+                View::MessageList,
+            )
+        }
         Err(error) => database_unavailable(&error),
     }
 }
@@ -2392,6 +2507,7 @@ fn render_human(
         View::MessageList => render_message_list(report, stdout),
         View::MessageShow => render_message_show(report, stdout),
         View::MessageAction => render_message_action(report, stdout),
+        View::ParkRestored => render_park_restored(report, stdout, stderr),
         View::Retention => render_retention(report, stdout, stderr),
     }
 }
@@ -2628,6 +2744,43 @@ fn render_retention(
     Ok(())
 }
 
+fn render_park_restored(
+    report: &Value,
+    stdout: &mut dyn io::Write,
+    stderr: &mut dyn io::Write,
+) -> io::Result<()> {
+    let applied = report["applied"] == json!(true);
+    writeln!(
+        stdout,
+        "accepted before: {}",
+        text(&report["acceptedBefore"])
+    )?;
+    let verb = if applied {
+        "marked unknown"
+    } else {
+        "to mark unknown"
+    };
+    writeln!(stdout, "queued messages {verb}: {}", report["queued"])?;
+    writeln!(stdout, "sending messages {verb}: {}", report["sending"])?;
+    writeln!(
+        stdout,
+        "messages left queued, notBefore still to come: {}",
+        report["scheduled"]
+    )?;
+    writeln!(
+        stdout,
+        "messages left as they are, accepted at or after that time: {}",
+        report["acceptedLater"]
+    )?;
+    if !applied {
+        writeln!(
+            stderr,
+            "Preview only. Nothing was marked. Pass --apply to mark."
+        )?;
+    }
+    Ok(())
+}
+
 fn render_message_list(report: &Value, stdout: &mut dyn io::Write) -> io::Result<()> {
     let messages = report["messages"].as_array().map_or(&[][..], Vec::as_slice);
     if messages.is_empty() {
@@ -2646,6 +2799,13 @@ fn render_message_list(report: &Value, stdout: &mut dyn io::Write) -> io::Result
             message["attempt"],
             text(&message["acceptedAt"]),
             text(&message["updatedAt"])
+        )?;
+    }
+    if report["more"] == json!(true) {
+        writeln!(
+            stdout,
+            "there are more messages, only the newest {} are shown (--limit)",
+            messages.len()
         )?;
     }
     Ok(())
@@ -4257,6 +4417,48 @@ audit:
             OsStr::new("2026-01-01T00:00:00Z"),
         ]);
         assert_eq!(exit, ExitCode::from(OPERATIONAL_FAILURE_EXIT), "{report}");
+    }
+
+    #[test]
+    fn a_missing_malformed_or_future_acceptance_cutoff_is_refused_before_any_file() {
+        let run = |cutoff: &[&str]| {
+            let mut args: Vec<&OsStr> = [
+                "messages",
+                "park-restored",
+                "--runtime-config",
+                "/nonexistent/messaging/runtime.yaml",
+            ]
+            .iter()
+            .map(OsStr::new)
+            .collect();
+            args.extend(cutoff.iter().map(OsStr::new));
+            let (exit, report) = json_run(&args);
+            (exit, report["diagnostics"][0]["code"].clone())
+        };
+        for cutoff in [
+            &[][..],
+            &["--accepted-before", "last-tuesday"],
+            // Without an offset the instant is ambiguous.
+            &["--accepted-before", "2026-01-01T00:00:00"],
+        ] {
+            assert_eq!(
+                run(cutoff),
+                (ExitCode::from(USAGE_EXIT), json!("usage.invalid")),
+                "{cutoff:?}"
+            );
+        }
+        assert_eq!(
+            run(&["--accepted-before", "9999-01-01T00:00:00Z", "--apply"]),
+            (
+                ExitCode::from(DOMAIN_REFUSAL_EXIT),
+                json!("message.future-cutoff")
+            )
+        );
+        // A past cutoff reaches the configuration, which is missing here.
+        assert_eq!(
+            run(&["--accepted-before", "2026-01-01T00:00:00+02:00"]).0,
+            ExitCode::from(OPERATIONAL_FAILURE_EXIT)
+        );
     }
 
     #[test]
