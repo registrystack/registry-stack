@@ -8627,6 +8627,56 @@ async fn run_status_carries_the_current_step_label_from_the_package_it_was_admit
     let labelled = serde_json::to_value(h.store.status(old_large).await.unwrap()).unwrap();
     assert_eq!(labelled["stepLabel"], "Large holding");
 
+    // The history names the step that a run went on to beside its identifier.
+    let reader = actor("operator", true);
+    let route = |history: registry_coordinator::store::RunHistory| {
+        let history = serde_json::to_value(history).unwrap();
+        let entries = history["items"].as_array().unwrap().clone();
+        let mut chosen = entries
+            .iter()
+            .filter(|entry| entry["kind"] == "route-chosen");
+        let route = chosen.next().expect("one route").clone();
+        assert!(chosen.next().is_none());
+        let others = entries
+            .iter()
+            .filter(|entry| entry["kind"] != "route-chosen");
+        assert!(others.clone().count() > 0);
+        for entry in others {
+            assert!(entry.get("resultLabel").is_none(), "{entry}");
+        }
+        route
+    };
+    let labelled = route(
+        h.store
+            .history_owned(old_large, 20, None, &reader)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(labelled["result"], "large");
+    assert_eq!(labelled["resultLabel"], "Large holding");
+    let unlabelled = route(
+        h.store
+            .history_owned(new_large, 20, None, &reader)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(unlabelled["result"], "large");
+    assert!(unlabelled.get("resultLabel").is_none(), "{unlabelled}");
+
+    // A definition that cannot be opened has no names, and the rest stays.
+    h.sql(&format!(
+        "UPDATE {{schema}}.runs SET snapshot=(SELECT snapshot FROM {{schema}}.runs WHERE run_id='{new_large}') WHERE run_id='{old_large}'"
+    ))
+    .await;
+    let nameless = route(
+        h.store
+            .history_owned(old_large, 20, None, &reader)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(nameless["result"], "large");
+    assert!(nameless.get("resultLabel").is_none(), "{nameless}");
+
     // Retention erases the frozen definition with the payload; the label goes
     // with it while the rest of the status remains readable.
     h.sql(&format!(

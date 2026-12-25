@@ -996,6 +996,21 @@ async fn each_number_of_runs_out_of_time_opens_its_exact_runs() {
             })
             .collect();
         assert_eq!(counted, numbers, "{query:?} over {allowed:?}");
+        // The names come from the active revision, and otherwise from a run
+        // that keeps the revision, also when that run has ended.
+        for step in &counts.ran_out.steps {
+            let active = world.active.as_ref().unwrap();
+            let label = if step.workflow_revision == active.digest {
+                "Alpha today".to_owned()
+            } else {
+                format!("The {} procedure", step.workflow)
+            };
+            assert_eq!(step.workflow_label, Some(label));
+            assert_eq!(
+                step.step_label.as_deref(),
+                (step.step == WAIT).then_some("Wait for the office")
+            );
+        }
         for (workflow, revision, step, case, wait) in &expected {
             for (which, runs) in [(RanOut::Case, case), (RanOut::Wait, wait)] {
                 let filter = RunListFilter {

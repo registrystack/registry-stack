@@ -121,8 +121,10 @@ impl RunCounts {
                 to: at,
                 steps: vec![RanOutStep {
                     workflow: "permit".into(),
+                    workflow_label: None,
                     workflow_revision: "sha256:revision".into(),
                     step: "review".into(),
+                    step_label: None,
                     by_case_limit: 0,
                     by_wait_limit: 1,
                 }],
@@ -202,8 +204,10 @@ pub struct RanOutCounts {
 #[serde(rename_all = "camelCase")]
 pub struct RanOutStep {
     pub workflow: String,
+    pub workflow_label: Option<String>,
     pub workflow_revision: String,
     pub step: String,
+    pub step_label: Option<String>,
     /// Includes a run that reached its limit with an unknown result and stands
     /// in `attention` for it.
     pub by_case_limit: i64,
@@ -686,15 +690,40 @@ impl Store {
             .get(0);
 
         // Names are not part of a revision. Without an active package of the
-        // revision they come from its newest current run.
-        let is_active = |group: &RunGroup| {
-            active(&group.workflow).filter(|active| active.digest == group.workflow_revision)
+        // revision they come from its newest run in this answer.
+        let is_active = |workflow: &str, revision: &str| {
+            active(workflow).filter(|active| active.digest == revision)
         };
+        let ran_out: Vec<(RanOutStep, (DateTime<Utc>, Uuid))> = ran_out
+            .iter()
+            .take(COUNTS_LISTED)
+            .map(|row| {
+                let step = RanOutStep {
+                    workflow: row.get(0),
+                    workflow_label: None,
+                    workflow_revision: row.get(1),
+                    step: row.get(2),
+                    step_label: None,
+                    by_case_limit: row.get(3),
+                    by_wait_limit: row.get(4),
+                };
+                (step, (row.get(5), row.get(6)))
+            })
+            .collect();
         let mut newest = BTreeMap::<&str, (DateTime<Utc>, Uuid)>::new();
-        for group in groups.iter().filter(|group| is_active(group).is_none()) {
+        let grouped = groups.iter().map(|group| {
             let run = (group.latest_admitted_at, group.newest_run);
+            (&group.workflow, &group.workflow_revision, run)
+        });
+        let past = ran_out
+            .iter()
+            .map(|(step, run)| (&step.workflow, &step.workflow_revision, *run));
+        for (_, revision, run) in grouped
+            .chain(past)
+            .filter(|(workflow, revision, _)| is_active(workflow, revision).is_none())
+        {
             newest
-                .entry(&group.workflow_revision)
+                .entry(revision)
                 .and_modify(|known| *known = run.max(*known))
                 .or_insert(run);
         }
@@ -736,29 +765,50 @@ impl Store {
                 (row.get(0), self.snapshot_names(row.get(1), sealed.as_ref()))
             })
             .collect();
-        for group in &mut groups {
-            let (label, steps, connection) = if let Some(active) = is_active(group) {
+        // The labels of a workflow and of its step, and the connection it calls.
+        let names_of = |workflow: &str, revision: &str, step: &str| {
+            let (label, steps, connection) = if let Some(active) = is_active(workflow, revision) {
                 let names = &active.workflow.presentation;
                 (
                     names.label.as_ref(),
                     &names.steps,
-                    active.workflow.connection_of(&group.step),
+                    active.workflow.connection_of(step),
                 )
-            } else if let Some(names) = retained.get(&group.workflow_revision) {
+            } else {
+                let names = retained.get(revision)?;
                 (
                     names.workflow_label.as_ref(),
                     &names.steps,
-                    names.connections.get(&group.step).map(String::as_str),
+                    names.connections.get(step).map(String::as_str),
                 )
-            } else {
-                continue;
             };
-            let step_label = crate::definition::step_label(steps, &group.step);
-            let connection = connection.map(str::to_owned);
-            group.workflow_label = label.cloned();
-            group.step_label = step_label;
-            group.connection = connection;
+            Some((
+                label.cloned(),
+                crate::definition::step_label(steps, step),
+                connection.map(str::to_owned),
+            ))
+        };
+        for group in &mut groups {
+            if let Some((workflow, step, connection)) =
+                names_of(&group.workflow, &group.workflow_revision, &group.step)
+            {
+                group.workflow_label = workflow;
+                group.step_label = step;
+                group.connection = connection;
+            }
         }
+        let ran_out = ran_out
+            .into_iter()
+            .map(|(mut ran_out, _)| {
+                if let Some((workflow, step, _)) =
+                    names_of(&ran_out.workflow, &ran_out.workflow_revision, &ran_out.step)
+                {
+                    ran_out.workflow_label = workflow;
+                    ran_out.step_label = step;
+                }
+                ran_out
+            })
+            .collect();
 
         let handovers: BTreeMap<Uuid, &Row> =
             handovers.iter().map(|row| (row.get(0), row)).collect();
@@ -814,17 +864,7 @@ impl Store {
             ran_out: RanOutCounts {
                 from: ran_out_from,
                 to: ran_out_to,
-                steps: ran_out
-                    .iter()
-                    .take(COUNTS_LISTED)
-                    .map(|row| RanOutStep {
-                        workflow: row.get(0),
-                        workflow_revision: row.get(1),
-                        step: row.get(2),
-                        by_case_limit: row.get(3),
-                        by_wait_limit: row.get(4),
-                    })
-                    .collect(),
+                steps: ran_out,
             },
         })
     }

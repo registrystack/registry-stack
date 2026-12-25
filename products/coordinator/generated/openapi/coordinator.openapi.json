@@ -659,6 +659,10 @@
               "null"
             ]
           },
+          "resultLabel": {
+            "description": "The label of the step in result, for route-chosen and timer-passed. Absent when that step has no label, and when the stored definition cannot be opened.",
+            "type": "string"
+          },
           "step": {
             "type": "string"
           },
@@ -1220,8 +1224,21 @@
             "description": "The step where the runs were then. They can be at another step now.",
             "type": "string"
           },
+          "stepLabel": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "workflow": {
             "type": "string"
+          },
+          "workflowLabel": {
+            "description": "From the active package if it has this revision, and otherwise from the newest run of this revision in the answer.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "workflowRevision": {
             "type": "string"
@@ -1229,8 +1246,10 @@
         },
         "required": [
           "workflow",
+          "workflowLabel",
           "workflowRevision",
           "step",
+          "stepLabel",
           "byCaseLimit",
           "byWaitLimit"
         ],
@@ -1770,7 +1789,7 @@
             "type": "string"
           },
           "workflowLabel": {
-            "description": "From the active package if it has this revision, and otherwise from the newest run of the group's revision.",
+            "description": "From the active package if it has this revision, and otherwise from the newest run of this revision in the answer.",
             "type": [
               "string",
               "null"

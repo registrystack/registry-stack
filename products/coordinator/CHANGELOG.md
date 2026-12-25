@@ -54,6 +54,11 @@
   record of `apply`. No value of a setting is shown. A plan with a changed setting
   never applies unattended (`coordinator.unattended.settings-changed`). `install`
   of a reviewed bundle refuses such a plan before it stops a service.
+- The history names the next step: an entry `route-chosen` or `timer-passed` has
+  `resultLabel` beside `result`. It is absent when the step has no label or the
+  stored definition cannot be opened. The steps in `ranOut` of the run counts
+  have `workflowLabel` and `stepLabel`, as the groups have. Rust callers that
+  build `RanOutStep` or `HistoryEntry` themselves must set the new members.
 - A case whose decision names another version of the office's policy than Casework
   has now waits in `attention` with `review-policy-differs`. `retry-same` goes on
   when the policy is back. Before, the case ended as `failed` with

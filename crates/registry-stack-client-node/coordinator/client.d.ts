@@ -406,8 +406,10 @@ export interface OfficeWorkCount {
 /** Runs, not visits, by the step where they were when they ran out of time. `list` with `ranOutStep`, `ranOut`, `ranOutAfter: from` and `ranOutBefore: to` returns them. */
 export interface RanOutStep {
   workflow: string
+  workflowLabel: string | null
   workflowRevision: string
   step: string
+  stepLabel: string | null
   /** Includes runs that reached their limit with an unknown result. */
   byCaseLimit: SafeInteger
   byWaitLimit: SafeInteger
@@ -441,6 +443,8 @@ export interface HistoryEntry {
   attempts: SafeInteger | null
   /** The next step, the action, the state, or what a check found. */
   result: string | null
+  /** The label of the step in `result`, for `route-chosen` and `timer-passed`. */
+  resultLabel?: string
   cause: string | null
   reasonCode: string | null
   operatorReference: string | null

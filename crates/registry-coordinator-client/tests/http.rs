@@ -2117,8 +2117,10 @@ fn counts() -> Value {
             "to": "2026-10-10T12:00:00Z",
             "steps": [{
                 "workflow": "permit",
+                "workflowLabel": "Permit application",
                 "workflowRevision": format!("sha256:{}", "0a".repeat(32)),
                 "step": "await-review",
+                "stepLabel": null,
                 "byCaseLimit": 0,
                 "byWaitLimit": 4
             }]
@@ -2205,6 +2207,7 @@ fn history() -> Value {
             "visit": 2,
             "attempts": 3,
             "result": "correct",
+            "resultLabel": "Correct the application",
             "cause": null,
             "reasonCode": "dependency-recovered",
             "operatorReference": "INC-1"
@@ -2237,6 +2240,14 @@ async fn a_history_page_belongs_to_its_run_and_its_limit() {
         ));
     }
     assert_eq!(server.count(), sent);
+
+    // A service that gives no label of the next step leaves the member out.
+    let mut unlabelled = history();
+    let entry = unlabelled["items"][0].as_object_mut().unwrap();
+    entry.remove("resultLabel").unwrap();
+    server.answer(200, "application/json", &unlabelled.to_string());
+    let read = client.history(&token(), run, 1, None).await.unwrap().value;
+    assert_eq!(serde_json::to_value(&read).unwrap(), unlabelled);
 
     // Another run, a page that is too long, a short page that goes on, and a
     // cursor that leads back to the same page.

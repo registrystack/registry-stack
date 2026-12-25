@@ -942,7 +942,8 @@ const COUNTS = {
   ranOut: {
     from: '2026-10-03T12:00:00Z', to: '2026-10-10T12:00:00Z',
     steps: [{
-      workflow: 'permit', workflowRevision: `sha256:${'0a'.repeat(32)}`, step: 'await-review', byCaseLimit: 0, byWaitLimit: 4,
+      workflow: 'permit', workflowLabel: 'Permit application', workflowRevision: `sha256:${'0a'.repeat(32)}`,
+      step: 'await-review', stepLabel: null, byCaseLimit: 0, byWaitLimit: 4,
     }],
   },
 };
@@ -972,7 +973,7 @@ test('counts reads one snapshot and forwards its query', async (context) => {
 test('history reads one page of its run', async (context) => {
   const entry = {
     recordedAt: '2026-10-10T12:00:00Z', kind: 'a-later-kind', step: 'await-review', stepLabel: null,
-    visit: 2, attempts: 3, result: 'correct', cause: null, reasonCode: 'dependency-recovered', operatorReference: 'INC-1',
+    visit: 2, attempts: 3, result: 'correct', resultLabel: 'Correct the application', cause: null, reasonCode: 'dependency-recovered', operatorReference: 'INC-1',
   };
   const page = {
     runId: RUN_ID, workflow: 'permit', workflowRevision: `sha256:${'0a'.repeat(32)}`, complete: true, items: [entry], nextCursor: 'next',

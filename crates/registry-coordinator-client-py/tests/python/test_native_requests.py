@@ -691,7 +691,8 @@ class NativeRequestTests(unittest.TestCase):
             "ranOut": {
                 "from": "2026-10-03T12:00:00Z", "to": "2026-10-10T12:00:00Z",
                 "steps": [{
-                    "workflow": "permit", "workflowRevision": "sha256:" + "0a" * 32, "step": "await-review",
+                    "workflow": "permit", "workflowLabel": "Permit application",
+                    "workflowRevision": "sha256:" + "0a" * 32, "step": "await-review", "stepLabel": None,
                     "byCaseLimit": 0, "byWaitLimit": 4,
                 }],
             },
@@ -720,7 +721,7 @@ class NativeRequestTests(unittest.TestCase):
     def test_history_reads_one_page_of_its_run(self) -> None:
         entry = {
             "recordedAt": "2026-10-10T12:00:00Z", "kind": "a-later-kind", "step": "await-review", "stepLabel": None,
-            "visit": 2, "attempts": 3, "result": "correct", "cause": None,
+            "visit": 2, "attempts": 3, "result": "correct", "resultLabel": "Correct the application", "cause": None,
             "reasonCode": "dependency-recovered", "operatorReference": "INC-1",
         }
         page = {

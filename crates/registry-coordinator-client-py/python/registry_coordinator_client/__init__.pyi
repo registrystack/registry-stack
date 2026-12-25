@@ -359,8 +359,10 @@ class RanOutStep(TypedDict):
     """Runs, not visits, by the step where they were when they ran out of time."""
 
     workflow: str
+    workflowLabel: str | None
     workflowRevision: str
     step: str
+    stepLabel: str | None
     # Includes runs that reached their limit with an unknown result.
     byCaseLimit: int
     byWaitLimit: int
@@ -399,6 +401,8 @@ class HistoryEntry(TypedDict):
     attempts: int | None
     # The next step, the action, the state, or what a check found.
     result: str | None
+    # The label of the step in result, for route-chosen and timer-passed.
+    resultLabel: NotRequired[str]
     cause: str | None
     reasonCode: str | None
     operatorReference: str | None

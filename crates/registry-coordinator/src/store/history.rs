@@ -227,6 +227,10 @@ pub struct HistoryEntry {
     /// The attempts of a call, or how often a wait read its product.
     pub attempts: Option<i32>,
     pub result: Option<String>,
+    /// The label of the step in `result`, for an entry that says where the run
+    /// went on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result_label: Option<String>,
     pub cause: Option<String>,
     pub reason_code: Option<String>,
     pub operator_reference: Option<String>,
@@ -243,13 +247,14 @@ impl RunHistory {
             complete: true,
             items: vec![HistoryEntry {
                 recorded_at: DateTime::<Utc>::UNIX_EPOCH,
-                kind: kind::STARTED.into(),
+                kind: kind::ROUTE_CHOSEN.into(),
                 step: "review".into(),
                 step_label: None,
-                visit: None,
+                visit: Some(1),
                 attempts: None,
-                result: None,
-                cause: Some(cause::REQUEST.into()),
+                result: Some("send".into()),
+                result_label: Some("Send the letter".into()),
+                cause: None,
                 reason_code: None,
                 operator_reference: None,
             }],
@@ -299,7 +304,8 @@ pub(super) fn ran_out_runs(
 pub(super) fn ran_out_counts(ns: &str) -> String {
     format!(
         "SELECT h.workflow_id,r.definition_digest,h.step,
-           count(DISTINCT h.run_id) FILTER (WHERE {case}),count(DISTINCT h.run_id) FILTER (WHERE {wait})
+           count(DISTINCT h.run_id) FILTER (WHERE {case}),count(DISTINCT h.run_id) FILTER (WHERE {wait}),
+           max(r.admitted_at),(array_agg(h.run_id ORDER BY r.admitted_at DESC,h.run_id DESC))[1]
          FROM {ns}.run_history h JOIN {ns}.runs r ON r.run_id=h.run_id
          WHERE h.workflow_id=ANY($1) AND h.recorded_at>=$2 AND h.recorded_at<$3 AND ({either})
          GROUP BY h.workflow_id,r.definition_digest,h.step
@@ -744,18 +750,25 @@ impl Store {
         row: &Row,
     ) -> Result<HistoryEntry> {
         let step: String = row.get(3);
+        let kind: String = row.get(2);
+        let result: Option<String> = row.get(6);
+        let result_label = result
+            .as_deref()
+            .filter(|_| [kind::ROUTE_CHOSEN, kind::TIMER_PASSED].contains(&kind.as_str()))
+            .and_then(|next| step_label(steps, next));
         let reason: Option<CoordinatorReason> = row
             .get::<_, Option<Value>>(8)
             .map(|sealed| self.open_value(run, "history", &step, &sealed))
             .transpose()?;
         Ok(HistoryEntry {
             recorded_at: row.get(1),
-            kind: row.get(2),
+            kind,
             step_label: step_label(steps, &step),
             step,
             visit: row.get(4),
             attempts: row.get(5),
-            result: row.get(6),
+            result,
+            result_label,
             cause: row.get(7),
             reason_code: reason
                 .as_ref()
