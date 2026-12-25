@@ -474,6 +474,11 @@ jobs:
           tar -xzf "${RUNNER_TEMP}/gitleaks.tar.gz" -C "${RUNNER_TEMP}/bin" gitleaks
           chmod +x "${RUNNER_TEMP}/bin/gitleaks"
 
+      - name: Test that no secret-scan exception hides a whole file
+        run: >-
+          python3 .github/scripts/test_gitleaks_allowlists.py
+          --gitleaks "${RUNNER_TEMP}/bin/gitleaks"
+
       - name: Scan tracked source for secrets
         run: >-
           "${RUNNER_TEMP}/bin/gitleaks" dir
