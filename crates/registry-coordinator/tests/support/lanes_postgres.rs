@@ -1917,7 +1917,7 @@ async fn a_command_in_doubt_is_held_only_when_it_waits_near_its_limit() {
 async fn a_withdrawal_in_doubt_is_not_held_before_its_limit() {
     let services = Services::new(&[]);
     let rig = Rig::new(services.clone()).await;
-    waiting(&rig).await;
+    let run = waiting(&rig).await;
     services.answer("review", Answer::Lost);
     rig.sql(
         "UPDATE {schema}.completion_waits SET timeout_at=clock_timestamp()-interval '1 second',
@@ -1925,17 +1925,23 @@ async fn a_withdrawal_in_doubt_is_not_held_before_its_limit() {
          UPDATE {schema}.jobs SET next_attempt_at=clock_timestamp() WHERE step='await-review'",
     )
     .await;
-    let running = Loop::start(&rig.lanes_with(&[("review", 2, false)]));
+    // The test claims by itself. After `drain` nothing is claimed or sent, so
+    // only the sweep can still change the step.
+    let lanes = rig.lanes_with(&[("review", 2, false)]);
     let lost = "step='withdraw' AND state='pending' AND uncertain AND attempt>0";
     until("the answer to the withdrawal is lost", || async {
+        let claimed = lanes.tick(Duration::from_millis(10), std::future::pending());
+        claimed.await.unwrap();
         rig.jobs(lost).await == 1
     })
     .await;
-    drop(running);
+    lanes.drain().await;
+    let before = rig.job(run, "withdraw").await;
+    assert_eq!((before.0.as_str(), before.2), ("pending", true));
     rig.store.metrics().set_connection_paused("review", true);
     rig.sql(NEAR_LIMIT).await;
     assert!(!rig.store.hold_doubts_near_limit().await);
-    assert_eq!(rig.jobs(lost).await, 1);
+    assert_eq!(rig.job(run, "withdraw").await, before);
 }
 
 /// While the service is down, one case at a time tries it. The first clear
