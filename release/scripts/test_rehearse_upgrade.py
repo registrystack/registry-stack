@@ -2132,6 +2132,7 @@ class BregAnswersTest(unittest.TestCase):
                                    "snapshot": {"note": "confidential"}, "package_revision": package}],
                  "registry_internal.registry_idempotency": [
                      {"idempotency_key": "clerk-changes", "response_body": {"applicationId": made}}]},
+             "lost": {},
              "sent": [{"event_id": event, "event_type": "contact.patched", "payload": {
                  "id": event, "time": written, "data": {
                      "recordId": made, "packageRevision": revision, "values": {"note": "confidential"}}}}]},
@@ -2203,6 +2204,20 @@ class BregAnswersTest(unittest.TestCase):
         self.assert_reported(
             lambda after: after[2]["stored"].pop(self.REVISIONS),
             f"clerk-changes as clerk: /stored/{self.REVISIONS} is missing")
+
+    def test_reports_a_row_that_is_gone_at_one_point_only(self) -> None:
+        gone = {self.TABLE: [f'["{self.KNOWN}"]']}
+        self.assert_reported(lambda after: after[2].update(lost=gone),
+                             f"clerk-changes as clerk: /lost/{self.TABLE} is new")
+        # A request that removes a row at both points, and one that removes one more.
+        before, after = self.recorded("A"), self.recorded("B")
+        for recorded in (before, after):
+            recorded[2]["lost"] = copy.deepcopy(gone)
+        shared = {self.KNOWN, self.KNOWN[:-1] + "b"}
+        self.assertEqual(self.ANSWERS.compare(before, after, "B", shared).differences, [])
+        after[2]["lost"][self.TABLE].append(f'["{self.KNOWN[:-1]}b"]')
+        self.assertEqual([str(difference) for difference in self.ANSWERS.compare(before, after, "B", shared).differences],
+                         [f"clerk-changes as clerk: /lost/{self.TABLE} has 2 entries, had 1"])
 
     def test_accepts_a_named_difference_only_at_its_place_form_and_point(self) -> None:
         # A time is expected in `updated_at`, not in a field of the project.
@@ -2292,7 +2307,7 @@ class BregAnswersTest(unittest.TestCase):
             calls.append({"method": method, "url": url, **members})
             return answers.pop(0)
 
-        database = unittest.mock.Mock(gained=unittest.mock.Mock(side_effect=lambda: ({}, [])))
+        database = unittest.mock.Mock(changed=unittest.mock.Mock(side_effect=lambda: ({}, {}, [])))
         receiver = unittest.mock.Mock(complete=unittest.mock.Mock(side_effect=lambda captured: captured))
         return self.ANSWERS.Conversation(
             "http://breg", http, lambda caller: "token-of-" + caller["principal"], {"clerk": {}},
@@ -2480,12 +2495,33 @@ class BregAnswersTest(unittest.TestCase):
 
         first, second = row("9", 1), row("1", 2)
         for order in ((first, second), (second, first)):
-            answers = iter(["registry_internal.registry_webhook_deliveries\n", "1|0\n", json.dumps({
-                "transaction": "2", "events": None,
+            answers = iter(["registry_internal.registry_webhook_deliveries|event_id\n", "1|0\n", "{}", json.dumps({
+                "transaction": "2", "events": None, "held": {},
                 "rows": [["registry_internal.registry_webhook_deliveries", written] for written in order]})])
-            stored, events = self.ANSWERS.Database(lambda _statement, given=answers: next(given)).gained()
+            stored, _lost, events = self.ANSWERS.Database(lambda _statement, given=answers: next(given)).changed()
             self.assertEqual(stored, {"registry_internal.registry_webhook_deliveries": [first, second]})
             self.assertEqual(events, [])
+
+    def test_names_the_rows_that_are_gone_since_the_last_look(self) -> None:
+        contacts, names, steps = "registry_data.contact", "registry_data.name", "registry_internal.steps"
+        held = [{contacts: ['["a"]', '["b"]'], names: ['["a", 1]']}, {contacts: ['["b"]', '["c"]'], names: ['["a", 1]']},
+                {contacts: ['["b"]', '["c"]']}]
+        answers = iter([f"{contacts}|record_id\n{names}|record_id, position\n{steps}|\n", "1|0\n", json.dumps(held[0]),
+                        *(json.dumps({"transaction": "2", "events": None, "rows": None, "held": now}) for now in held[1:])])
+        asked = []
+
+        def sql(statement: str) -> str:
+            asked.append(statement)
+            return next(answers)
+
+        database = self.ANSWERS.Database(sql)
+        self.assertEqual(database.changed(), ({}, {contacts: ['["a"]']}, []))
+        # A table that is gone lost every row.
+        self.assertEqual(database.changed(), ({}, {names: ['["a", 1]']}, []))
+        for statement in asked[2:]:
+            self.assertIn(f"json_agg(json_build_array(record_id, position)::text), '[]') FROM {names} t)", statement)
+            # Without a primary key, the whole row is its name.
+            self.assertIn(f"json_agg(json_build_array(t)::text), '[]') FROM {steps} t)", statement)
 
     def test_reports_what_provision_changes_in_the_roles(self) -> None:
         before = {"attributes": {"breg": {"login": True}, "gone": {}}, "memberships": {}}

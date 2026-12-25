@@ -1252,11 +1252,12 @@ new binaries with that package, and to the new binaries with the rebuilt
 package. Each time it starts from the same database. It also asks every read
 route as every access profile. It compares the status, headers, body and
 refusal code of each answer. For a write it also compares the stored rows, the
-history entry and the events that BReg captured and delivered. The run fails
-on any difference that `EXPECTED` in `release/scripts/breg_answers.py` does
-not name, and on a request that has another outcome than the file states. It
-also fails when an answer or an event contains what the request names under
-`withholds`.
+history entry, the rows that are gone, and the events that BReg captured and
+delivered. Rows that are gone before the first request stand under
+`start of the program`. The run fails on any difference that `EXPECTED` in
+`release/scripts/breg_answers.py` does not name, and on a request that has
+another outcome than the file states. It also fails when an answer or an event
+contains what the request names under `withholds`.
 
 The message names the project, the request, the access profile and the member.
 It repeats a status or a refusal code, but no other value. First decide

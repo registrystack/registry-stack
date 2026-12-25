@@ -2575,6 +2575,7 @@ class BregAnswers:
             seeded = [conversation.send(request) for request in requests if request["send"].get("seed")]
         first_calls, kept = conversation.first_calls, conversation.kept
         reviews = self.authority.saved()
+        held = breg_answers.Database(lambda statement: self.postgres.sql(self.database, statement)).held
         self.postgres.keep_database(self.database)
         shared = set(breg_answers.UUID.findall(json.dumps(seeded)))
 
@@ -2599,6 +2600,9 @@ class BregAnswers:
                     role_changes = self.activate(new, runtime, rebuilt, rebuilt_digest)
                     served = self.runtime("runtime-to", self.database, rebuilt, rebuilt_digest)
                 with self.serving(side, served, point) as conversation:
+                    # What the way to this point removed, before any request.
+                    start = {"id": "start of the program", "profile": "operator",
+                             "lost": breg_answers.gone(held, conversation.database.held)}
                     conversation.first_calls, conversation.kept = dict(first_calls), {**kept, **day.kept()}
                     if not sent:
                         # The reads come first, while every point holds the same rows.
@@ -2609,6 +2613,7 @@ class BregAnswers:
                 problems = breg_answers.withheld_problems(sent, recorded[point])
                 if problems:
                     raise breg_answers.AnswersError(f"point {point}: " + "; ".join(problems))
+                recorded[point].insert(0, start)
             return sent, recorded, role_changes
 
         zone = self.model["project"].get("timezone", "UTC")
@@ -2643,7 +2648,7 @@ class BregAnswers:
 
 
 def rehearse_breg_answers(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Side) -> dict[str, Any]:
-    """Compare what BReg answers, stores and sends before and after the upgrade."""
+    """Compare what BReg answers, stores, removes and sends before and after the upgrade."""
     projects = breg_answers.check_requests(load_yaml(BREG_REQUESTS))
     private_directory(work)
     report: dict[str, Any] = {}

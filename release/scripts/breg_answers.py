@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""What BReg answers, stores and sends for one set of requests, and where two
+"""What BReg answers, stores, removes and sends for one set of requests, and where two
 releases differ.
 
 `rehearse-upgrade.py` sends the same requests three times to each project of
@@ -395,7 +395,7 @@ class Conversation:
         return {"Authorization": f"Bearer {self.token(caller(self.profiles, send))}"}
 
     def send(self, request: dict[str, Any]) -> dict[str, Any]:
-        """Send one request and record what BReg answered, stored and sent."""
+        """Send one request and record what BReg answered, stored, removed and sent."""
         send = request["send"]
         label = f"{request['id']} as {send['profile']}"
         try:
@@ -427,7 +427,7 @@ class Conversation:
                 "status": status, "body": body,
                 "headers": {name: value for name, value in headers.items() if name not in OMITTED_HEADERS}}}
             if not reads or "settled" in send:
-                recorded["stored"], captured = self.database.gained()
+                recorded["stored"], recorded["lost"], captured = self.database.changed()
                 recorded["sent"] = self.receiver.complete(captured)
             return recorded
         except AnswersError as exc:
@@ -467,20 +467,27 @@ WORKER_TABLES = {
 
 
 class Database:
-    """What one database gained since the last call: rows and captured events."""
+    """What one database gained and lost since the last call: rows and captured events."""
 
     def __init__(self, sql: Callable[[str], str]) -> None:
         self.sql = sql
-        self.tables = [
-            table for table in sql(
-                "SELECT format('%I.%I', table_schema, table_name) FROM information_schema.tables "
-                "WHERE table_type = 'BASE TABLE' AND table_schema LIKE 'registry\\_%' ORDER BY 1;").split()
-            if table not in WORKER_TABLES | {OUTBOX}]
+        keys = dict(line.split("|") for line in sql(
+            "SELECT format('%I.%I', nspname, relname), (SELECT string_agg(quote_ident(attname), ', ' ORDER BY attnum) "
+            "FROM pg_index JOIN pg_attribute ON attrelid = indrelid AND attnum = ANY (indkey) "
+            "WHERE indrelid = c.oid AND indisprimary) FROM pg_class c JOIN pg_namespace n ON n.oid = relnamespace "
+            "WHERE relkind IN ('r', 'p') AND nspname LIKE 'registry\\_%' ORDER BY 1;").splitlines())
+        # Without a primary key, the whole row is its name.
+        self.tables = {table: key or "t" for table, key in keys.items() if table not in WORKER_TABLES | {OUTBOX}}
         self.transaction, self.event = sql(
             f"SELECT pg_current_xact_id(), coalesce(max(outbox_id), 0) FROM {OUTBOX};").strip().split("|")
+        # The name of every row, by table: its primary key.
+        self.names = "SELECT json_object_agg(place, names) FROM (" + " UNION ALL ".join(
+            f"SELECT '{table}' AS place, (SELECT coalesce(json_agg(json_build_array({key})::text), '[]') FROM {table} t) "
+            "AS names" for table, key in self.tables.items()) + ") n"
+        self.held = json.loads(sql(f"{self.names};"))
 
-    def gained(self) -> tuple[dict[str, list[Any]], list[dict[str, Any]]]:
-        """The rows written since the last call by table, and the events captured since then."""
+    def changed(self) -> tuple[dict[str, list[Any]], dict[str, list[str]], list[dict[str, Any]]]:
+        """The rows written and the rows gone since the last call by table, and the events captured since then."""
         rows = " UNION ALL ".join(
             f"SELECT '{table}' AS place, to_jsonb(t) AS content FROM {table} t "
             f"WHERE t.xmin::text::bigint >= {self.transaction}" for table in self.tables)
@@ -492,7 +499,7 @@ class Database:
             "ORDER BY o.outbox_id")
         found = json.loads(self.sql(
             "SELECT json_build_object('transaction', pg_current_xact_id()::text, "
-            f"'rows', (SELECT json_agg(json_build_array(place, content)) FROM ({rows}) r), "
+            f"'rows', (SELECT json_agg(json_build_array(place, content)) FROM ({rows}) r), 'held', ({self.names}), "
             f"'events', (SELECT json_agg(event) FROM ({events}) e));"))
         self.transaction = found["transaction"]
         stored: dict[str, list[Any]] = {}
@@ -503,7 +510,14 @@ class Database:
         captured = found["events"] or []
         if captured:
             self.event = captured[-1]["outbox_id"]
-        return stored, captured
+        lost, self.held = gone(self.held, found["held"]), found["held"]
+        return stored, lost, captured
+
+
+def gone(held: dict[str, list[str]], now: dict[str, list[str]]) -> dict[str, list[str]]:
+    """The names of the rows that are in `held` and not in `now`, by table."""
+    missing = {table: sorted(set(names) - set(now.get(table, []))) for table, names in held.items()}
+    return {table: names for table, names in missing.items() if names}
 
 
 TIME = re.compile(r"\d{4}-\d\d-\d\dT[0-9:.+]+")
@@ -882,6 +896,6 @@ def compare(before: list[dict[str, Any]], after: list[dict[str, Any]], point: st
                 fixed = place in ("/answer/status", "/answer/body/code")
                 report(place, was, now, f"was {was}, is {now}" if fixed else "has another value")
 
-        for part in ("answer", "stored", "sent"):
+        for part in ("answer", "stored", "lost", "sent"):
             visit(f"/{part}", old.get(part), new.get(part))
     return result
