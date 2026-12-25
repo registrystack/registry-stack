@@ -5,7 +5,9 @@
 
 use std::collections::BTreeSet;
 
-use registry_breg::artifacts::{action_submission_schema, inspect_action, inspect_registry};
+use registry_breg::artifacts::{
+    action_submission_schema, inspect_action, inspect_registered_action, inspect_registry,
+};
 use registry_breg::compiler::{compile_project, CompileProfile};
 use registry_breg::contract::parse_project_json;
 use registry_breg::diagnostics::CompileFailure;
@@ -168,6 +170,10 @@ fn document_types_are_bounded_unique_and_labelled() {
             json!([{"id":"passport","label":"Pass\u{202e}port"}]),
             "breg.display-text.invalid",
         ),
+        (
+            json!([{"id":"passport","label":""}]),
+            "breg.display-text.invalid",
+        ),
     ] {
         let mut project = licence_project();
         slot(&mut project, "residence-permit")["documentTypes"] = types.clone();
@@ -248,7 +254,8 @@ fn the_revision_follows_rules_and_type_ids_but_not_wording_or_type_order() {
 #[test]
 fn the_submission_schema_accepts_only_complete_submissions() {
     let registry = compile(&licence_project()).unwrap();
-    let schema = action_submission_schema(&registry.actions().actions[0]).unwrap();
+    let schema =
+        action_submission_schema(&registry.actions().actions[0], registry.entities()).unwrap();
     assert!(
         schema.get("x-registry-serverChecked").is_none(),
         "every rule of the example is portable: {schema}"
@@ -354,7 +361,8 @@ fn a_rule_a_client_cannot_evaluate_is_listed_and_not_guessed() {
     slot(&mut project, "residence-permit")["requiredWhen"] =
         json!({"field":"permit-expiry","atMost":{"today":{}}});
     let registry = compile(&project).unwrap();
-    let schema = action_submission_schema(&registry.actions().actions[0]).unwrap();
+    let schema =
+        action_submission_schema(&registry.actions().actions[0], registry.entities()).unwrap();
     assert_eq!(
         schema["x-registry-serverChecked"],
         json!(["residence-permit.required-when"])
@@ -379,10 +387,10 @@ fn a_rule_a_client_cannot_evaluate_is_listed_and_not_guessed() {
 fn metadata_and_inspection_describe_slots_and_rules() {
     let registry = compile(&licence_project()).unwrap();
     let action = &registry.actions().actions[0];
-    let inspected = inspect_action(action);
+    let inspected = inspect_registered_action(&registry, action);
     assert_eq!(
         inspected["submissionSchema"],
-        action_submission_schema(action).unwrap()
+        action_submission_schema(action, registry.entities()).unwrap()
     );
     assert!(inspected.get("inputSchema").is_none());
     let input = inspected["inputs"]
@@ -497,4 +505,114 @@ fn an_upload_describes_the_document_type_header_only_where_a_slot_declares_types
     assert_eq!(typed["required"], true);
     assert_eq!(typed["schema"]["enum"], json!(["passport", "national-id"]));
     assert_eq!(header("birth-certificate"), None);
+}
+
+#[test]
+fn a_slot_takes_no_empty_label_or_description() {
+    for member in ["label", "description"] {
+        let mut project = licence_project();
+        slot(&mut project, "residence-permit")[member] = json!("");
+        assert_eq!(
+            codes(&project),
+            BTreeSet::from([(
+                "breg.display-text.invalid".to_owned(),
+                format!(
+                    "actions[id=apply-licence].execution.proposal.attachments[id=residence-permit].{member}"
+                )
+            )])
+        );
+    }
+}
+
+/// Two Actions share the upload of one slot name. Its header accepts what
+/// either Action accepts, whichever comes first.
+#[test]
+fn a_shared_slot_name_accepts_the_document_types_of_each_action() {
+    for ids in [
+        ["apply-licence", "renew-licence"],
+        ["apply-licence", "a-renewal"],
+    ] {
+        for (types, accepted, required) in [
+            (
+                json!([{"id":"driving-licence","label":"Driving licence"}]),
+                BTreeSet::from(["passport", "national-id", "driving-licence"]),
+                true,
+            ),
+            (
+                Value::Null,
+                BTreeSet::from(["passport", "national-id"]),
+                false,
+            ),
+        ] {
+            let mut project = licence_project();
+            let mut second = project["actions"][ids[0]].clone();
+            let slots = second["execution"]["proposal"]["attachments"]
+                .as_array_mut()
+                .unwrap();
+            let identity = slots
+                .iter_mut()
+                .find(|slot| slot["id"] == "proof-of-identity")
+                .unwrap();
+            if types.is_null() {
+                identity.as_object_mut().unwrap().remove("documentTypes");
+            } else {
+                identity["documentTypes"] = types.clone();
+            }
+            // The birth certificate depends on a type the second Action does not have.
+            slots.retain(|slot| slot["id"] != "birth-certificate");
+            project["actions"][ids[1]] = second;
+            let grants = project["accessProfiles"]["clerk"]["permissions"]["proposals"]
+                .as_array_mut()
+                .unwrap();
+            let mut grant = grants[0].clone();
+            grant["action"] = json!(ids[1]);
+            for member in ["readableAttachments", "writableAttachments"] {
+                if let Some(granted) = grant[member].as_array_mut() {
+                    granted.retain(|slot| slot != "birth-certificate");
+                }
+            }
+            grants.push(grant);
+            if let Some(actions) =
+                project["accessProfiles"]["clerk"]["permissions"]["actions"].as_array_mut()
+            {
+                let mut action = actions[0].clone();
+                action["action"] = json!(ids[1]);
+                actions.push(action);
+            }
+            let registry = compile(&project)
+                .unwrap_or_else(|failure| panic!("{ids:?}: {:?}", failure.diagnostics()));
+            let openapi: Value = serde_json::from_slice(
+                &registry
+                    .artifacts()
+                    .get("generated/openapi.json")
+                    .unwrap()
+                    .bytes,
+            )
+            .unwrap();
+            let path =
+                &openapi["paths"]["/v1/proposals/{proposal_id}/attachments/proof-of-identity"];
+            let headers = path["patch"]["parameters"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|parameter| parameter["name"] == "Registry-Document-Type")
+                .collect::<Vec<_>>();
+            assert_eq!(headers.len(), 1, "{ids:?} {types}");
+            assert_eq!(headers[0]["required"], required, "{ids:?} {types}");
+            let stated = headers[0]["schema"]["enum"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|id| id.as_str().unwrap())
+                .collect::<BTreeSet<_>>();
+            assert_eq!(stated, accepted, "{ids:?} {types}");
+            assert!(
+                path["delete"]["responses"]["422"]["content"]["application/problem+json"]
+                    ["examples"]
+                    .get("attachment.document-type")
+                    .is_some(),
+                "a removal that states a type is refused with the same code"
+            );
+        }
+    }
 }

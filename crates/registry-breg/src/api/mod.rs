@@ -1144,8 +1144,11 @@ async fn registry_metadata(
         }) else {
             continue;
         };
-        let mut description =
-            crate::artifacts::public_action_metadata_entry(action, Some(profile_id));
+        let mut description = crate::artifacts::public_action_metadata_entry(
+            action,
+            service.registry.entities(),
+            Some(profile_id),
+        );
         description["routes"] = json!({});
         description
             .as_object_mut()

@@ -25,7 +25,8 @@ use crate::model::{
 pub(crate) enum UncarriedReason {
     /// A script decides what the Action writes.
     ScriptedPlan,
-    /// The rule reads a field no input sets: a fixed value, or the stored one.
+    /// The rule reads a field no input sets: a fixed value, the stored one, or
+    /// one a create leaves empty.
     ControllingFieldNotAnInput,
     /// The rule governs a field no input sets.
     GovernedFieldNotAnInput,
@@ -52,9 +53,9 @@ pub(crate) struct UncarriedRule<'a> {
     reason: UncarriedReason,
 }
 
-/// What a fixed effect writes to each field.
+/// What an effect writes to each field.
 struct Writes<'a> {
-    effect: &'a CompiledPlanEffect,
+    operation: Operation,
     values: BTreeMap<&'a str, Option<&'a CompiledPlanValue>>,
 }
 
@@ -68,7 +69,18 @@ impl<'a> Writes<'a> {
                 CompiledPlanMutation::Clear { field } => (field.as_str(), None),
             })
             .collect();
-        Self { effect, values }
+        Self {
+            operation: effect.operation,
+            values,
+        }
+    }
+
+    /// A scripted effect that writes none of the fields of the rule in question.
+    fn nothing(operation: Operation) -> Self {
+        Self {
+            operation,
+            values: BTreeMap::new(),
+        }
     }
 
     fn input(&self, field: &str) -> Option<&'a str> {
@@ -85,6 +97,16 @@ impl<'a> Writes<'a> {
         )
     }
 
+    /// Whether this is a create that gives the field no value.
+    fn leaves_empty(&self, entity: &CompiledEntity, field: &str) -> bool {
+        self.operation == Operation::Create
+            && !self.values.contains_key(field)
+            && entity
+                .fields
+                .get(field)
+                .is_some_and(|field| field.generate.is_none())
+    }
+
     /// Whether the rule's condition holds, when the effect fixes every field
     /// it reads. `None` when an input, a stored value or the date decides it.
     fn settled(&self, entity: &CompiledEntity, expr: &PredicateExpr) -> Option<bool> {
@@ -94,12 +116,16 @@ impl<'a> Writes<'a> {
         let mut row = Map::new();
         let mut types = BTreeMap::new();
         for subject in expr.subjects() {
+            let field = entity.fields.get(&subject)?;
             let value = match self.values.get(subject.as_str()) {
                 Some(None) => Value::Null,
                 Some(Some(CompiledPlanValue::Literal { value })) => value.clone(),
+                // A create leaves the field empty unless BReg generates it.
+                None if self.operation == Operation::Create && field.generate.is_none() => {
+                    Value::Null
+                }
                 _ => return None,
             };
-            let field = entity.fields.get(&subject)?;
             types.insert(
                 subject.clone(),
                 crate::predicate::breg_neutral_type(&field.field_type),
@@ -120,7 +146,9 @@ impl<'a> Writes<'a> {
     ) -> bool {
         let settled = self.settled(entity, expr);
         if kind == "allowed-when" {
-            return settled == Some(true) || self.empties(field);
+            return settled == Some(true)
+                || self.empties(field)
+                || self.leaves_empty(entity, field);
         }
         let always_filled = match self.values.get(field) {
             Some(Some(CompiledPlanValue::Literal { value })) => !value.is_null(),
@@ -129,6 +157,13 @@ impl<'a> Writes<'a> {
                 .inputs
                 .iter()
                 .any(|candidate| candidate.id == *input && candidate.required),
+            None => {
+                self.operation == Operation::Create
+                    && entity
+                        .fields
+                        .get(field)
+                        .is_some_and(|field| field.generate.is_some())
+            }
             _ => false,
         };
         settled == Some(false) || always_filled
@@ -141,7 +176,7 @@ impl<'a> Writes<'a> {
         let Some(governed) = self.input(field) else {
             return Some(UncarriedReason::GovernedFieldNotAnInput);
         };
-        if self.effect.operation != Operation::Create {
+        if self.operation != Operation::Create {
             return Some(UncarriedReason::StoredValueKept);
         }
         let fills_several = |input: &str| {
@@ -176,7 +211,12 @@ pub(crate) fn uncarried_rules<'a>(
         };
         for (field, kind, expr) in record_rules(entity) {
             let reads = expr.subjects();
-            if ceiling.fields.contains(field) || !reads.is_disjoint(&ceiling.fields) {
+            let touched = ceiling.fields.contains(field) || !reads.is_disjoint(&ceiling.fields);
+            if touched
+                || ceiling.operation == Operation::Create
+                    && !Writes::nothing(ceiling.operation)
+                        .satisfies(action, entity, field, kind, expr)
+            {
                 found.push(UncarriedRule {
                     id: crate::predicate::field_rule_id(field, kind),
                     record_type: &entity.id,
@@ -201,7 +241,9 @@ pub(crate) fn uncarried_rules<'a>(
         let writes = Writes::of(effect);
         for (field, kind, expr) in record_rules(entity) {
             let reads = expr.subjects();
-            let touched = writes.values.contains_key(field)
+            // A create decides every field, also the ones it leaves empty.
+            let touched = effect.operation == Operation::Create
+                || writes.values.contains_key(field)
                 || reads
                     .iter()
                     .any(|subject| writes.values.contains_key(subject.as_str()));

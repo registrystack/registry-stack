@@ -533,7 +533,8 @@ fn immediate_action_metadata_and_operation_filter_selected_profile() {
         .find(|route| route.id == "actions.register-household-contact.invoke")
         .expect("compiled invoke route exists");
 
-    let metadata = super::public_action_metadata_entry(action, Some("contact-auditor"));
+    let metadata =
+        super::public_action_metadata_entry(action, registry.entities(), Some("contact-auditor"));
     assert_eq!(
         metadata["access"],
         json!({"selectedProfile": "contact-auditor"})
@@ -603,7 +604,8 @@ fn action_metadata_execution_names_review_and_application_only_for_proposals() {
             .expect("compiled action exists");
         let profiles = super::action_profile_ids(action);
         for selected_profile in [None, profiles.first().map(String::as_str)] {
-            let metadata = super::public_action_metadata_entry(action, selected_profile);
+            let metadata =
+                super::public_action_metadata_entry(action, registry.entities(), selected_profile);
             assert_eq!(metadata["execution"], execution, "{action_id}");
         }
     }

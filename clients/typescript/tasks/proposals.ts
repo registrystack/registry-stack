@@ -634,8 +634,9 @@ export function proposalCommands(client: ProposalClient, options: { accessProfil
       const fresh = view.served
       const expected = p.served.submissionVersion + 1
       const entries = Object.entries(files)
-      for (const [slot, file] of entries) checkFile(fresh, slot, file, documentTypes[slot])
-      const prepared = await Promise.all(entries.map(async ([slot, file]) => [slot, await prepare(file, documentTypes[slot])] as const))
+      const statedType = (slot: string) => Object.hasOwn(documentTypes, slot) ? documentTypes[slot] : undefined
+      for (const [slot, file] of entries) checkFile(fresh, slot, file, statedType(slot))
+      const prepared = await Promise.all(entries.map(async ([slot, file]) => [slot, await prepare(file, statedType(slot))] as const))
       const holdsChanges = (input: JsonObject | undefined) =>
         changes === undefined || input !== undefined && Object.entries(changes).every(([key, value]) => sameValue(input, key, value))
       let resuming = false

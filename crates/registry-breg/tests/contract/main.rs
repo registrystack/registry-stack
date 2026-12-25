@@ -106,6 +106,8 @@ mod proposal_generated_identifier_policies;
 mod proposal_messages_compiler;
 #[path = "../proposal_party_compiler.rs"]
 mod proposal_party_compiler;
+#[path = "../proposal_slot_rules.rs"]
+mod proposal_slot_rules;
 #[path = "../proposal_status_contract.rs"]
 mod proposal_status_contract;
 #[path = "../record_types_map.rs"]

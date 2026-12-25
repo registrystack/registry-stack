@@ -175,6 +175,7 @@ impl Applicant {
         };
         assert_eq!(problem["code"], code, "{problem}");
         assert_eq!(problem["fieldPath"], format!("/attachments/{slot}"));
+        assert_eq!(availability["available"], false, "{availability}");
         assert_eq!(
             (status, &availability["reason"], &availability["recovery"]),
             (expected.0, &json!(expected.1), &json!(expected.2)),
@@ -209,6 +210,16 @@ impl Applicant {
             .await
             .unwrap();
         assert!(changed > 0, "{statement}");
+    }
+
+    async fn count(&self, table: &str) -> i64 {
+        self.fixture
+            .database
+            .admin
+            .query_one(&format!("SELECT count(*) FROM {table}"), &[])
+            .await
+            .unwrap()
+            .get(0)
     }
 }
 
@@ -266,6 +277,15 @@ async fn apply_refuses_a_file_whose_stored_type_is_not_the_submitted_one() {
     assert_eq!(status, 412, "{problem}");
     assert_eq!(problem["code"], "precondition.failed");
     assert_ne!(applicant.read().await["state"], "applied");
+    let licences = applicant.fixture.registry.entities()["licence"]
+        .physical_table
+        .clone();
+    assert_eq!(
+        applicant
+            .count(&format!("registry_data.\"{licences}\""))
+            .await,
+        0
+    );
     applicant.fixture.finish().await;
 }
 
@@ -279,9 +299,12 @@ async fn submit_refuses_a_document_the_answers_no_longer_call_for_and_keeps_it()
     applicant
         .refused("attachment.not-allowed", "residence-permit")
         .await;
-    assert!(applicant.read().await["attachments"]["residence-permit"]
+    let kept = applicant.read().await;
+    assert_eq!(kept["state"], "draft");
+    assert!(kept["attachments"]["residence-permit"]
         .get("value")
         .is_some());
+    assert!(kept["effectDigest"].is_null(), "{kept}");
     applicant.remove("residence-permit").await;
     applicant.submitted().await;
     applicant.fixture.finish().await;
@@ -382,6 +405,13 @@ async fn an_upload_states_exactly_one_type_its_slot_declares() {
     let current = applicant.read().await;
     for slot in current["attachments"].as_object().unwrap().values() {
         assert!(slot.get("value").is_none(), "{slot}");
+    }
+    for table in ["registry_proposal_attachments", "registry_attachment_blobs"] {
+        assert_eq!(
+            applicant.count(&format!("registry_internal.{table}")).await,
+            0,
+            "{table}"
+        );
     }
 
     // The statement is part of the request a key names.

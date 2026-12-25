@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! One bounded dependency validator for authored and evaluated action plans.
 #[cfg(feature = "runtime")]
-use crate::model::{
-    CompiledAction, CompiledEntity, CompiledPlanMutation, CompiledPlanValue, CompiledRegistry,
-};
+use crate::model::CompiledRegistry;
+use crate::model::{CompiledAction, CompiledEntity, CompiledPlanMutation, CompiledPlanValue};
 use crate::{diagnostics::Diagnostic, model::CompiledPlanEffect};
 #[cfg(feature = "runtime")]
 use serde_json::{Map, Value};
@@ -21,14 +20,12 @@ pub fn condition_inputs(action: &crate::model::CompiledAction) -> BTreeSet<&str>
         .collect()
 }
 
-/// A fixed effect leaves an optional field absent on create or unchanged on
-/// patch when its optional input is missing. A handler's result stands as written.
-/// Return the declaration position so a refusal follows input order, not set order.
-#[cfg(feature = "runtime")]
-pub(crate) fn omitted_optional_input_index(
+/// The declaration position of the optional input this mutation needs, for a
+/// fixed effect that writes nothing to the field when the input is missing. A
+/// handler's result stands as written.
+fn optional_input_index(
     action: &CompiledAction,
     entity: &CompiledEntity,
-    inputs: &Map<String, Value>,
     mutation: &CompiledPlanMutation,
 ) -> Option<usize> {
     let CompiledPlanMutation::Set {
@@ -38,14 +35,52 @@ pub(crate) fn omitted_optional_input_index(
     else {
         return None;
     };
-    if action.handler.is_some() || inputs.contains_key(input) || entity.fields.get(field)?.required
-    {
+    if action.handler.is_some() || entity.fields.get(field)?.required {
         return None;
     }
     action
         .inputs
         .iter()
         .position(|source| source.id == *input && !source.required)
+}
+
+/// A fixed effect leaves an optional field absent on create or unchanged on
+/// patch when its optional input is missing.
+/// Return the declaration position so a refusal follows input order, not set order.
+#[cfg(feature = "runtime")]
+pub(crate) fn omitted_optional_input_index(
+    action: &CompiledAction,
+    entity: &CompiledEntity,
+    inputs: &Map<String, Value>,
+    mutation: &CompiledPlanMutation,
+) -> Option<usize> {
+    optional_input_index(action, entity, mutation)
+        .filter(|index| !inputs.contains_key(&action.inputs[*index].id))
+}
+
+/// The inputs of which this effect needs at least one to write anything, in
+/// declaration order. `None` for an effect that always writes.
+pub(crate) fn inputs_an_effect_needs_one_of<'a>(
+    action: &'a CompiledAction,
+    entity: &CompiledEntity,
+    effect: &CompiledPlanEffect,
+) -> Option<Vec<&'a crate::model::CompiledActionInput>> {
+    if effect.operation == crate::contract::Operation::Create
+        && entity.generated_fields().next().is_some()
+    {
+        return None;
+    }
+    let positions = effect
+        .mutations
+        .iter()
+        .map(|mutation| optional_input_index(action, entity, mutation))
+        .collect::<Option<BTreeSet<_>>>()?;
+    (!positions.is_empty()).then(|| {
+        positions
+            .into_iter()
+            .map(|position| &action.inputs[position])
+            .collect()
+    })
 }
 
 #[cfg(feature = "runtime")]
@@ -56,20 +91,9 @@ pub(crate) fn input_for_empty_effect<'a>(
 ) -> Option<&'a str> {
     action.effects.iter().find_map(|effect| {
         let entity = registry.entities().get(&effect.target.entity_id)?;
-        if effect.operation == crate::contract::Operation::Create
-            && entity.generated_fields().next().is_some()
-        {
-            return None;
-        }
-        let mut first = action.inputs.len();
-        for mutation in &effect.mutations {
-            let index = omitted_optional_input_index(action, entity, inputs, mutation)?;
-            first = first.min(index);
-        }
-        action
-            .inputs
-            .get(first)
-            .map(|input| input.api_name.as_str())
+        let needed = inputs_an_effect_needs_one_of(action, entity, effect)?;
+        (!needed.iter().any(|input| inputs.contains_key(&input.id)))
+            .then(|| needed[0].api_name.as_str())
     })
 }
 
