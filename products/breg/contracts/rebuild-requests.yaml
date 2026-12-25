@@ -2872,6 +2872,303 @@ projects:
           body: {input: {office: "{overdue-office}", visit: "0e0f5a52-6a53-4d0b-9f1b-3c1f4b6f0a11", visitOn: "2026-07-01"}, preconditions: "{visit-overdue-office}"}
         exercises: []
 
+  - id: release-rebuild-mandates
+    path: products/breg/acceptance/release-rebuild-mandates
+    requests:
+      # State from before the upgrade: Dora holds one mandate for each organization.
+      - id: registrar-registers-alder
+        outcome: allowed
+        send:
+          seed: true
+          profile: registrar
+          method: POST
+          path: /v1/records/organizations
+          body: {data: {name: Alder}}
+          keep: {alder: /data/recordId}
+        exercises: []
+      - id: registrar-registers-birch
+        outcome: allowed
+        send:
+          seed: true
+          profile: registrar
+          method: POST
+          path: /v1/records/organizations
+          body: {data: {name: Birch}}
+          keep: {birch: /data/recordId}
+        exercises: []
+      - id: registrar-registers-cedar
+        outcome: allowed
+        send:
+          seed: true
+          profile: registrar
+          method: POST
+          path: /v1/records/organizations
+          body: {data: {name: Cedar}}
+          keep: {cedar: /data/recordId}
+        exercises: []
+      - id: registrar-registers-dogwood
+        outcome: allowed
+        send:
+          seed: true
+          profile: registrar
+          method: POST
+          path: /v1/records/organizations
+          body: {data: {name: Dogwood}}
+          keep: {dogwood: /data/recordId}
+        exercises: []
+      - id: registrar-gives-dora-a-mandate-without-dates
+        outcome: allowed
+        send:
+          seed: true
+          profile: registrar
+          method: POST
+          path: /v1/records/mandates
+          body: {data: {organization: "{alder}", delegate: synthetic-dora, active: true}}
+          keep: {mandate-for-alder: /data/recordId}
+        exercises: []
+      - id: registrar-gives-dora-a-mandate-of-today
+        outcome: allowed
+        send:
+          seed: true
+          profile: registrar
+          method: POST
+          path: /v1/records/mandates
+          body: {data: {organization: "{birch}", delegate: synthetic-dora, active: true, validFrom: "2020-01-01T00:00:00Z", validUntil: "2999-01-01T00:00:00Z"}}
+          keep: {mandate-for-birch: /data/recordId}
+        exercises: []
+      - id: registrar-gives-dora-a-mandate-that-has-not-started
+        outcome: allowed
+        send:
+          seed: true
+          profile: registrar
+          method: POST
+          path: /v1/records/mandates
+          body: {data: {organization: "{cedar}", delegate: synthetic-dora, active: true, validFrom: "2999-01-01T00:00:00Z"}}
+          keep: {mandate-for-cedar: /data/recordId}
+        exercises: []
+      - id: registrar-gives-dora-a-mandate-that-ended
+        outcome: allowed
+        send:
+          seed: true
+          profile: registrar
+          method: POST
+          path: /v1/records/mandates
+          body: {data: {organization: "{dogwood}", delegate: synthetic-dora, active: true, validFrom: "2020-01-01T00:00:00Z", validUntil: "2021-01-01T00:00:00Z"}}
+          keep: {mandate-for-dogwood: /data/recordId}
+        exercises: []
+      - id: dora-gives-herself-a-mandate
+        outcome: refused
+        send:
+          profile: registrar
+          principal: synthetic-dora
+          method: POST
+          path: /v1/records/mandates
+          scopes: ["registry:mandates:act"]
+          body: {data: {organization: "{cedar}", delegate: synthetic-dora, active: true}}
+        exercises: []
+
+      # A mandate counts between its two moments. Without them it counts until it is made inactive.
+      - id: dora-reads-alder
+        outcome: allowed
+        send:
+          profile: delegate
+          principal: synthetic-dora
+          method: GET
+          path: /v1/records/organizations/{alder}
+        exercises: []
+      - id: dora-reads-birch
+        outcome: allowed
+        send:
+          profile: delegate
+          principal: synthetic-dora
+          method: GET
+          path: /v1/records/organizations/{birch}
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/membershipBoundaries/[]/validFromField"
+          - "/recordTypes/*/accessProfiles/*/membershipBoundaries/[]/validUntilField"
+          - "/recordTypes/*/membership/validity/from"
+          - "/recordTypes/*/membership/validity/until"
+          - "/recordTypes/*/accessProfiles/*/membershipBoundaries: one"
+          - "/recordTypes/*/membershipBoundaries/*: one"
+      - id: dora-reads-cedar
+        outcome: refused
+        send:
+          profile: delegate
+          principal: synthetic-dora
+          method: GET
+          path: /v1/records/organizations/{cedar}
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/membershipBoundaries/[]/validFromField"
+          - "/recordTypes/*/accessProfiles/*/membershipBoundaries/[]/validUntilField"
+          - "/recordTypes/*/membership/validity/from"
+          - "/recordTypes/*/membership/validity/until"
+          - "/recordTypes/*/accessProfiles/*/membershipBoundaries: one"
+          - "/recordTypes/*/membershipBoundaries/*: one"
+      - id: dora-reads-dogwood
+        outcome: refused
+        send:
+          profile: delegate
+          principal: synthetic-dora
+          method: GET
+          path: /v1/records/organizations/{dogwood}
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/membershipBoundaries/[]/validFromField"
+          - "/recordTypes/*/accessProfiles/*/membershipBoundaries/[]/validUntilField"
+          - "/recordTypes/*/membership/validity/from"
+          - "/recordTypes/*/membership/validity/until"
+          - "/recordTypes/*/accessProfiles/*/membershipBoundaries: one"
+          - "/recordTypes/*/membershipBoundaries/*: one"
+
+      # A caller with two mandates can name the organization that a request is for. An
+      # organization has one open filing at a time.
+      - id: dora-files-for-alder
+        outcome: allowed
+        send:
+          profile: delegate
+          principal: synthetic-dora
+          method: POST
+          path: /v1/records/filings
+          body: {data: {organization: "{alder}", subject: Report of Alder, open: true}}
+          keep: {filing-of-alder: /data/recordId}
+        exercises: []
+      - id: dora-files-for-alder-again
+        outcome: refused
+        send:
+          profile: delegate
+          principal: synthetic-dora
+          method: POST
+          path: /v1/records/filings
+          body: {data: {organization: "{alder}", subject: Second report, open: true}}
+        exercises:
+          - "/recordTypes/*/constraints/*/activeOnly: true"
+          - "/recordTypes/*/constraints/*/when/equals: (boolean)"
+          - "/recordTypes/*/constraints/*/when/in: absent"
+          - "/recordTypes/*/constraints/*/when/isNull: absent"
+      - id: dora-files-for-birch
+        outcome: allowed
+        send:
+          profile: delegate
+          principal: synthetic-dora
+          method: POST
+          path: /v1/records/filings
+          headers: {Registry-Acting-For: "{birch}"}
+          body: {data: {organization: "{birch}", subject: Report of Birch, open: true}}
+          keep: {filing-of-birch: /data/recordId}
+        exercises: []
+      - id: dora-reads-the-filing-of-birch-for-birch
+        outcome: allowed
+        send:
+          profile: delegate
+          principal: synthetic-dora
+          method: GET
+          path: /v1/records/filings/{filing-of-birch}
+          headers: {Registry-Acting-For: "{birch}"}
+        exercises:
+          - '/recordTypes/*/accessProfiles/*/membershipBoundaries/[]/field: "id"'
+          - '/recordTypes/*/membershipBoundaries/*/[]/field: "id"'
+      - id: dora-reads-the-filing-of-birch-for-alder
+        outcome: refused
+        send:
+          profile: delegate
+          principal: synthetic-dora
+          method: GET
+          path: /v1/records/filings/{filing-of-birch}
+          headers: {Registry-Acting-For: "{alder}"}
+        exercises:
+          - '/recordTypes/*/accessProfiles/*/membershipBoundaries/[]/field: "id"'
+          - '/recordTypes/*/membershipBoundaries/*/[]/field: "id"'
+      - id: dora-reads-the-filing-of-birch-for-dogwood
+        outcome: refused
+        send:
+          profile: delegate
+          principal: synthetic-dora
+          method: GET
+          path: /v1/records/filings/{filing-of-birch}
+          headers: {Registry-Acting-For: "{dogwood}"}
+        exercises: []
+      - id: dora-reads-who-filed-for-birch
+        outcome: allowed
+        send:
+          profile: delegate
+          principal: synthetic-dora
+          method: GET
+          path: /v1/records/filings/{filing-of-birch}/revisions
+        exercises: []
+
+      # An Action reaches only the filings of these organizations.
+      - id: dora-asks-for-the-conditions-to-close-the-filing-of-alder
+        outcome: allowed
+        send:
+          profile: delegate
+          principal: synthetic-dora
+          method: POST
+          path: /v1/actions/close-filing/target-conditions
+          body: {input: {filing: "{filing-of-alder}"}}
+          keep: {close-filing: /preconditions}
+        exercises: []
+      - id: another-person-closes-the-filing-of-alder
+        outcome: refused
+        send:
+          profile: delegate
+          principal: synthetic-eve
+          method: POST
+          path: /v1/actions/close-filing
+          body: {input: {filing: "{filing-of-alder}"}, preconditions: "{close-filing}"}
+        exercises:
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/membershipBoundaries: one"
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/membershipBoundaries/[]/withinHierarchy: absent"
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/membershipBoundaries/[]/closureTable: absent"
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/membershipBoundaries/[]/hierarchyParent: absent"
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/membershipBoundaries/[]/fields: absent"
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/membershipBoundaries/[]/membershipRecordType"
+      - id: dora-closes-the-filing-of-alder
+        outcome: allowed
+        send:
+          profile: delegate
+          principal: synthetic-dora
+          method: POST
+          path: /v1/actions/close-filing
+          body: {input: {filing: "{filing-of-alder}"}, preconditions: "{close-filing}"}
+        exercises:
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/membershipBoundaries: one"
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/membershipBoundaries/[]/withinHierarchy: absent"
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/membershipBoundaries/[]/closureTable: absent"
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/membershipBoundaries/[]/hierarchyParent: absent"
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/membershipBoundaries/[]/fields: absent"
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/membershipBoundaries/[]/membershipRecordType"
+      - id: dora-files-for-alder-after-closing
+        outcome: allowed
+        send:
+          profile: delegate
+          principal: synthetic-dora
+          method: POST
+          path: /v1/records/filings
+          body: {data: {organization: "{alder}", subject: Second report, open: true}}
+        exercises:
+          - "/recordTypes/*/constraints/*/activeOnly: true"
+          - "/recordTypes/*/constraints/*/when/equals: (boolean)"
+          - "/recordTypes/*/constraints/*/when/in: absent"
+          - "/recordTypes/*/constraints/*/when/isNull: absent"
+
+      # A mandate that the registrar makes inactive no longer counts.
+      - id: registrar-ends-the-mandate-for-alder
+        outcome: allowed
+        send:
+          profile: registrar
+          method: PATCH
+          path: /v1/records/mandates/{mandate-for-alder}
+          ifMatch: /v1/records/mandates/{mandate-for-alder}
+          body: [{op: replace, path: /data/active, value: false}]
+        exercises: []
+      - id: dora-reads-alder-without-a-mandate
+        outcome: refused
+        send:
+          profile: delegate
+          principal: synthetic-dora
+          method: GET
+          path: /v1/records/organizations/{alder}
+        exercises: []
+
   - id: reviewed-notice
     path: products/coordinator/examples/reviewed-notice-service/breg
     requests:

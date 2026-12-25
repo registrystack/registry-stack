@@ -549,6 +549,7 @@ RELEASE_TOOL_ROSTER_INPUTS = (
 UPGRADE_REQUEST_INPUTS = frozenset({
     "products/breg/contracts/rebuild-requests.yaml",
     "products/breg/acceptance/release-rebuild/registry.yaml",
+    "products/breg/acceptance/release-rebuild-mandates/registry.yaml",
     "products/coordinator/examples/reviewed-notice-service/breg/registry.yaml",
     "products/platform/examples/service-previews/business-registration/project/registry.yaml",
 })

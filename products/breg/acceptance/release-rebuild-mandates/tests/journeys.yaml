@@ -1,0 +1,22 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/breg/journeys/journeys.v1.schema.json
+apiVersion: id.registrystack.org/formats/breg/journeys/v1
+kind: BRegJourneys
+journeys:
+  - id: register-organization
+    steps:
+      - id: create-organization
+        actor: registrar
+        recordType: organization
+        accessProfile: registrar
+        claims:
+          principal: synthetic-registrar
+          scopes: ["registry:mandates:register"]
+        request:
+          type: create
+          data:
+            name: Example organization
+        expect:
+          outcome: success
+          status: 201
+          fields:
+            name: Example organization
