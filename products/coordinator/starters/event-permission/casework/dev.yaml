@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/rstack/dev/dev.v1alpha1.schema.json
+# Invented people for a trial on one computer. `rstack dev issuer` signs their
+# tokens. It replaces the issuer below with its own local address.
+apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1
+kind: RStackDev
+issuer: https://identity.example.test
+audiences:
+  casework: "urn:example:casework"
+people:
+  administrator:
+    subject: administrator
+    client: administration-desk
+    roles: [administrator]
+  permits-officer:
+    subject: permits-officer
+    client: permits-desk
+    roles: [staff]
+  places-officer:
+    subject: places-officer
+    client: public-places-desk
+    roles: [staff]
+  safety-officer:
+    subject: safety-officer
+    client: fire-safety-desk
+    roles: [staff]
+  # Coordinator, as the producer that casework.yaml trusts.
+  procedures:
+    subject: procedures.example.test
+    client: procedures
+    roles: [procedures]
+journeyFile: dev-journeys.yaml

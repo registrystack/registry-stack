@@ -19,10 +19,69 @@ The service that issues the permit is not part of this directory. An operator
 has to connect one as `permit-office` before such a procedure can run live. The
 [laboratory order starter](../laboratory-order/README.md) says what it must return.
 
-## Look at the offices
+Follow the page from the top to the bottom. It ends with a decision in a running
+Casework on your own computer.
 
-Use a writable copy of this directory, `jq` and a build of `coordinatorctl`
-with the experimental `author` command. Run the commands in the copy.
+Use a writable copy of this directory. Run all commands in it, in one Bash
+terminal. You need `jq`, `perl`, `curl`, `openssl` and Docker, and from one
+release `rstack`, `casework`, `caseworkctl`, `coordinator` and `coordinatorctl`
+on your `PATH`. The ports 8100, 8108 and 55432 have to be free.
+
+## For the person who runs the installation: prepare Casework
+
+The [Casework project](casework/casework.yaml) of this starter has the policies
+of the three offices. Do this part before an owner starts a draft, because a
+saved procedure names the service that it was made with.
+
+For the trial, start a local sign-in service. It gives tokens to the invented
+people in `casework/dev.yaml` for 8 hours. Its address goes into the policies and
+into the two files in `local`:
+
+```sh
+. local/commands.sh
+export REGISTRY_STACK_POSTURE=development
+export RSTACK_CASEWORKCTL_BIN="$(command -v caseworkctl)"
+rstack --format json dev issuer casework --ttl 8h > issuer.json
+replace https://identity.example.test "$(jq -er .issuer issuer.json)" \
+  casework/casework.yaml local/*.yaml
+replace /srv/event-permission "$PWD" local/*.yaml
+```
+
+For an installation of your own, put your issuer, subject, queues and teams into
+`casework/casework.yaml` by hand.
+
+`event-decision` is the policy of the decision, and `service.yaml` pins its
+digest. The digest also covers its queue, the teams of that queue and the issuer
+and subject of the producer. So it is another one now. Write it into the service.
+`project lock` then renews `pack.yaml` and `dependencies.yaml`:
+
+```sh
+replace "$(pinned_digest)" "$(policy_digest)" packs/events/service.yaml
+coordinatorctl project lock .
+```
+
+If a policy is already in use, raise its version too, in both files.
+
+Each of the other two offices has one general policy, whatever its owners ask.
+Its display schema knows every fact of the office. After a change to the facts in
+`dependencies.yaml`, write the schemas to a new directory:
+
+```sh
+coordinatorctl author . --office-policies --output schemas
+```
+
+Copy the files to `casework/schemas` and raise the version of the policy that
+changed. Then compare the policies with this installation. Each difference names
+the policy, the member and what to write. The comparison also computes the digest:
+
+```sh
+coordinatorctl author . --office-policies --casework casework
+```
+
+These checks are offline. They do not contact an office or confirm which
+policies a running Casework holds.
+
+## Look at the offices
 
 ```sh
 coordinatorctl --format json author . --draft > installed.json
@@ -165,42 +224,103 @@ The ending **Permitted** then belongs to the exit `next` of this step, and the
 exit `refused` needs an ending too.
 
 An owner can also ask the fire safety office before the decision. The permits
-office then reads that question with its answer, for example "Are the exits wide
-enough? Yes, they are". It also reads when that office could not do the check.
+office then reads that question with its answer, for example
+`"Are the exits wide enough?" Yes, they are`. It also reads when that office
+could not do the check, or that it was not asked, as in the procedure above.
 `resultsOf` in `service.yaml` says so. The answer only informs the office.
 
-## For the person who runs the installation: prepare Casework
+## Decide in a running Casework
 
-The [Casework project](casework/casework.yaml) of this starter has the policies
-of the three offices. Replace the queues, teams, issuer and subject with your own.
+This part uses the version in `checked`, without the permit. All keys, packages
+and logs go to the new directory `run`. Nobody else can read these
+files. While `apply_for` signs an event, other users of this computer can see the
+trial key for events for a moment.
 
-`event-decision` is the policy of the decision, and `service.yaml` pins its
-digest. After a change to this policy, raise its version and read the digest:
-
-```sh
-caseworkctl --format json check casework |
-  jq '.policyBindings[] | select(.id == "event-decision")'
-```
-
-Write the version and the digest in `packs/events/service.yaml`. Then run
-`coordinatorctl project lock .`, which renews `pack.yaml` and `dependencies.yaml`.
-Do this before an owner starts a draft.
-
-Each of the other two offices has one general policy, whatever its owners ask.
-Its display schema knows every fact of the office. After a change to the facts in
-`dependencies.yaml`, write the schemas to a new directory:
+Make the packages and the keys. The runtime file of Coordinator names the digest
+of its package:
 
 ```sh
-coordinatorctl author . --office-policies --output schemas
+make_secrets
+caseworkctl package casework --output run/casework-package
+coordinatorctl --format json package checked --output run/coordinator-package \
+  > run/package.json
+replace "sha256:$(printf '0%.0s' {1..64})" \
+  "$(jq -er .packageDigest run/package.json)" local/coordinator.yaml
 ```
 
-Copy the files to `casework/schemas` and raise the version of the policy that
-changed. Then compare the policies with this installation. Each difference names
-the policy, the member and what to write:
+Start PostgreSQL and make the two databases:
 
 ```sh
-coordinatorctl author . --office-policies --casework casework
+docker run --detach --rm --name event-permission-db \
+  --publish 127.0.0.1:55432:5432 --env POSTGRES_PASSWORD_FILE=/run/password \
+  --volume "$PWD/run/secrets/postgres-password:/run/password:ro" postgres:18 &&
+wait_for_database &&
+for product in casework coordinator; do
+  "${product}ctl" provision --runtime-config "$PWD/local/$product.yaml" \
+    --admin-url-file "$PWD/run/secrets/admin-url"
+done &&
+caseworkctl apply --runtime-config "$PWD/local/casework.yaml" &&
+coordinatorctl --runtime-config "$PWD/local/coordinator.yaml" apply
 ```
 
-These checks are offline. They do not contact an office or confirm which
-policies a running Casework holds.
+Start both services. Each says `ready` when it is up. `curl` can report a failed
+connection before that, and tries again:
+
+```sh
+casework --runtime-config "$PWD/local/casework.yaml" serve > run/casework.log 2>&1 &
+coordinator --runtime-config "$PWD/local/coordinator.yaml" > run/coordinator.log 2>&1 &
+for url in "$casework_url" "$coordinator_url"; do
+  curl -sS --retry 20 --retry-delay 1 --retry-all-errors --fail "$url/ready" | jq .status
+done
+```
+
+Put one person into each team. All three offices use the profile `staff`, so only
+the membership of a team keeps the work of one office from another:
+
+```sh
+seat 0 permits-office permits permits-officer
+seat 1 public-places-office public-places places-officer
+seat 2 fire-safety-office fire-safety safety-officer
+```
+
+Send an application, as the system that receives applications would. The case
+starts, and the public places office gets the question with its three facts:
+
+```sh
+apply_for application-1 "Harbour concert"
+wait_for_task places-officer public-places
+decide places-officer '{"decision":{"type":"answer","outcome":"done","result":{"result":"free"}}}'
+```
+
+Coordinator looks for an answer once a minute. Then the permits office gets its
+task and decides:
+
+```sh
+wait_for_task permits-officer permits
+decide permits-officer '{"decision":{"type":"approve","outcome":"approved"}}'
+decision_result
+```
+
+Expect `approved` twice. That is the decision of the permits office as Casework
+gives it to Coordinator. The case then ends at **Permitted**. To see that in
+Coordinator, a person of the profile `operations` needs a token, and this local
+sign-in gives none.
+
+Stop everything:
+
+```sh
+kill %1 %2
+docker stop event-permission-db
+rstack dev stop "$(jq -er .run_id issuer.json)"
+```
+
+Then delete your copy. To try again, start with another one, because its files
+name this sign-in service.
+
+## Before the first real application
+
+Real people need your own sign-in service, databases, addresses and keys.
+[Deploy Registry Casework](https://docs.registrystack.org/dev/operate/casework/)
+and [Deploy Registry Coordinator](https://docs.registrystack.org/dev/operate/coordinator/)
+say how. Connect the permit service as `permit-office` if the procedure uses
+`events.issue`.

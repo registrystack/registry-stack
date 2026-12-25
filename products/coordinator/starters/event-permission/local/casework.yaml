@@ -1,0 +1,33 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/casework/runtime/runtime.v1.schema.json
+# Casework for a trial on one computer. The README replaces the path and the issuer.
+apiVersion: id.registrystack.org/formats/casework/runtime/v1
+kind: CaseworkRuntimeConfig
+identity:
+  databaseId: event-permission-casework
+package:
+  root: /srv/event-permission/run/casework-package
+listener:
+  bind: 127.0.0.1:8100
+  tlsTermination: loopback-plaintext
+  networkExposure: private-address
+secretProviders:
+  file:
+    root: /srv/event-permission/run/secrets
+database:
+  runtimeUrlRef: secret:file/casework-runtime-url
+  migrationUrlRef: secret:file/casework-migration-url
+  transport: loopback-plaintext
+authentication:
+  oidc:
+    issuers:
+      main:
+        issuer: https://identity.example.test
+        audience: urn:example:casework
+        allowedClients: [administration-desk, permits-desk, public-places-desk, fire-safety-desk, procedures]
+        jwksSource:
+          type: static
+          documentRef: secret:file/jwks
+audit:
+  path: /srv/event-permission/run/audit/casework.ndjson
+  retentionDays: 90
+  hashKeyRef: secret:file/casework-audit-key
