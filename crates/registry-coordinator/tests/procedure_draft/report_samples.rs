@@ -3,8 +3,8 @@
 //! shows a procedure. Set REGISTRY_COORDINATOR_WRITE_GOLDEN=1 to write the
 //! observed reports, then review the diff.
 use super::{
-    calendar, late_steps, observations, officer_decision as permits, order_approval,
-    owner_question, repeated_checks as copies, service_function, *,
+    calendar, decision_answers, late_steps, observations, officer_decision as permits,
+    order_approval, owner_question, repeated_checks as copies, service_function, *,
 };
 use registry_platform_config::sha256_uri;
 use std::collections::BTreeSet;
@@ -372,10 +372,18 @@ fn a_draft_with_every_warning() {
     let temp = order_approval::permits(None);
     let unsaid = plan(temp.path(), &order_approval::without_a_decision(), true);
     let unsaid = sample("order-warning", temp.path(), unsaid);
+    let temp = decision_answers::showing("fire-safety");
+    let hides = plan(temp.path(), &decision_answers::asked_on_one_way(), true);
+    let hides = sample("answer-warning", temp.path(), hides);
     let temp = order_approval::permits(Some(order_approval::needed()));
     let twice = plan(temp.path(), &order_approval::ordered_twice(), true);
     let twice = sample("order-twice-warning", temp.path(), twice);
-    let codes = [&report, &own, &hidden, &open, &unsaid, &twice];
+    let (temp, choices) = decision_answers::about_another_record(false);
+    let elsewhere = plan(temp.path(), &choices, true);
+    let elsewhere = sample("other-information-warning", temp.path(), elsewhere);
+    let codes = [
+        &report, &own, &hidden, &open, &unsaid, &hides, &twice, &elsewhere,
+    ];
     let codes = codes.map(|report| list(report, "diagnostics"));
     let codes = codes.into_iter().flatten();
     let codes = codes.map(|finding| finding["code"].as_str().unwrap());

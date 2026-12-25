@@ -2,18 +2,22 @@
 
 A town gives a free permission for a small event in a public place. This
 installation supplies the event that starts a case, one decision for the
-permits office, and two offices that answer questions. Its three YAML files
-contain no route, diagram or example. The owner chooses those. All values are
-synthetic.
+permits office, an activity that issues the permit, and two offices that answer
+questions. It contains no route, diagram or example. The owner chooses those.
+All values are synthetic.
 
 | Office | What it does here | What it may be shown |
 | --- | --- | --- |
-| Permits office | Decides on the event | The fields that `service.yaml` lists |
+| Permits office | Decides on the event | The fields that `service.yaml` lists, and the answer of the fire safety office |
 | Public places office | Answers questions that the owner writes | Name of the event, place, day |
 | Fire safety office | Answers questions that the owner writes | Place, day, and the answer and the public reason of the public places office |
 
 `dependencies.yaml` says which offices take questions and which facts each one
 may see. An owner chooses from those facts and cannot add one.
+
+The service that issues the permit is not part of this directory. An operator
+has to connect one as `permit-office` before such a procedure can run live. The
+[laboratory order starter](../laboratory-order/README.md) says what it must return.
 
 ## Look at the offices
 
@@ -141,23 +145,61 @@ Expect eight passing examples. The plan and the new version each bring one
 warning, `procedure.late.nobody-told`, because no office is told when the public
 places office is late.
 
+## Issue the permit after the decision
+
+The activity `events.issue` sends the application to the service that issues
+permits. `service.yaml` says that it needs the approval of the permits office:
+
+```yaml
+approval: {decision: decision, onDecision: approved}
+```
+
+So an owner can place it only where every way has passed `events.decision` with
+`approved`. In the procedure above, put it on that exit:
+
+```json
+{"id":"work-3","offer":"events.issue","from":"work-2","exit":"approved"}
+```
+
+The ending **Permitted** then belongs to the exit `next` of this step, and the
+exit `refused` needs an ending too.
+
+An owner can also ask the fire safety office before the decision. The permits
+office then reads that question with its answer, for example "Are the exits wide
+enough? Yes, they are". It also reads when that office could not do the check.
+`resultsOf` in `service.yaml` says so. The answer only informs the office.
+
 ## For the person who runs the installation: prepare Casework
 
-Each office needs one general policy in Casework, whatever its owners ask. The
-[office question project](../../../casework/examples/office-question/casework.yaml)
-is a model, also for `resultSchema` and the two outcomes. The policy needs a
-display schema that knows every fact of the office. This command writes one for each office to a new directory:
+The [Casework project](casework/casework.yaml) of this starter has the policies
+of the three offices. Replace the queues, teams, issuer and subject with your own.
+
+`event-decision` is the policy of the decision, and `service.yaml` pins its
+digest. After a change to this policy, raise its version and read the digest:
+
+```sh
+caseworkctl --format json check casework |
+  jq '.policyBindings[] | select(.id == "event-decision")'
+```
+
+Write the version and the digest in `packs/events/service.yaml`. Then run
+`coordinatorctl project lock .`, which renews `pack.yaml` and `dependencies.yaml`.
+Do this before an owner starts a draft.
+
+Each of the other two offices has one general policy, whatever its owners ask.
+Its display schema knows every fact of the office. After a change to the facts in
+`dependencies.yaml`, write the schemas to a new directory:
 
 ```sh
 coordinatorctl author . --office-policies --output schemas
 ```
 
-Refer to each file from the `displaySchema` of its policy. Then compare the
-policies with this installation, giving the directory of your Casework project.
-Each difference names the policy, the member and what to write:
+Copy the files to `casework/schemas` and raise the version of the policy that
+changed. Then compare the policies with this installation. Each difference names
+the policy, the member and what to write:
 
 ```sh
-coordinatorctl author . --office-policies --casework ../casework
+coordinatorctl author . --office-policies --casework casework
 ```
 
 These checks are offline. They do not contact an office or confirm which

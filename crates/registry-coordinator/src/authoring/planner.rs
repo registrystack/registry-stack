@@ -853,6 +853,24 @@ fn check_offices(installation: &packs::Installation) -> Result<()> {
             }
         }
     }
+    for (alias, service) in &installation.services {
+        for (id, offer) in &service.offers {
+            for (name, result) in offer.ask().iter().flat_map(|ask| ask.results_of()) {
+                let office = installation.work_lists.get(&result.office);
+                if office.is_none_or(|office| office.questions.is_none()) {
+                    return Err(CoordinatorError::new(
+                        "pack.contract",
+                        format!("The decision shows an answer of the office {}, which answers no questions in this installation.", result.office),
+                    )
+                    .at(
+                        format!("packs/{alias}/{}", service.entry_file),
+                        format!("/offers/{id}/review/resultsOf/{}/office", name.0),
+                    )
+                    .suggest("Add questions to this office in dependencies.yaml, or name an office that has them."));
+                }
+            }
+        }
+    }
     for (office, entry) in &installation.work_lists {
         let refused = |path: String, reason: String, action: &str| {
             CoordinatorError::new("coordinator.dependencies.office-fact", reason)

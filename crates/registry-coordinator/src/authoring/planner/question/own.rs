@@ -10,7 +10,9 @@ use crate::{
             lines::{self, WorkLeft},
             valid_line, CoordinatorService, Fact, Offer, Read, Supply, Uses, Work, PENDING_EXIT,
         },
-        procedure::packs::{Part, QuestionOutcome, Questions, INSTRUCTIONS, MAXIMUM_INSTRUCTIONS},
+        procedure::packs::{
+            Part, QuestionOutcome, Questions, ResultOf, INSTRUCTIONS, MAXIMUM_INSTRUCTIONS,
+        },
         FieldName, Schema,
     },
     definition::TimeLimit,
@@ -118,6 +120,17 @@ pub(in crate::authoring::planner) fn part(part: Part) -> LocalId {
         Part::Reason => "reason",
     };
     LocalId::new(name).expect("a fixed local identifier")
+}
+
+/// The pack, the type and the field that hold this part of an office's answer.
+pub(in crate::authoring::planner) fn supplied(
+    result: &ResultOf,
+) -> (String, LocalId, &'static str) {
+    let field = match result.part {
+        Part::Answer => RESULT_FIELD,
+        Part::Reason => REASON_FIELD,
+    };
+    (supplier(&result.office), part(result.part), field)
 }
 
 /// Refuse one member of the question. The caller adds the place of the step.
@@ -381,6 +394,7 @@ impl Own {
                 .chain([(COULD_NOT_DO, &self.could_not_do.label)])
                 .collect(),
             offices: &self.offices,
+            results_of: None,
             own: Some(self),
         }
     }
@@ -430,6 +444,18 @@ impl Own {
         let mut answers = self.answers.iter();
         let (_, answer) = answers.find(|(id, _)| id.as_str() == answer)?;
         Some(answer.label.as_str())
+    }
+
+    /// The question with this result, as another office reads it. The answer
+    /// alone could mean anything to somebody who did not see the question. The
+    /// marks show where the question ends, also when it is several sentences.
+    pub(in crate::authoring::planner) fn said(&self, result: &str) -> Option<String> {
+        let words = match result {
+            COULD_NOT_DO => lines::NOT_CHECKED,
+            CLOSED_EXIT => lines::CLOSED,
+            answer => self.words(answer)?,
+        };
+        Some(format!("\"{}\" {words}", self.text.trim_end()))
     }
 
     /// The pack that supplies this slot.

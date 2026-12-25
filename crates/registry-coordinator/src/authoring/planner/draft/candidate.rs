@@ -593,7 +593,8 @@ const WORDS: &str = "words";
 //
 // A step that passes on an earlier answer needs the same function. It sends the
 // owner's words in place of the identifier, and leaves out a public reason that
-// the office did not give.
+// the office did not give. An office that `decides` also reads the question, and
+// that nobody answered it.
 pub(super) fn check_facts(
     project: &mut Value,
     functions: &mut String,
@@ -601,6 +602,7 @@ pub(super) fn check_facts(
     records: &BTreeMap<&str, &InstalledOffer>,
     answers: &BTreeMap<&str, &Own>,
     distinct_from: &[(String, String)],
+    decides: bool,
 ) -> Result<()> {
     let name = format!("request-{step}");
     let entrypoint = name.replace('-', "_");
@@ -656,6 +658,20 @@ pub(super) fn check_facts(
                 writeln!(
                     code,
                     r#"    if "{REASON_FIELD}" in args.{key} {{ {FIXED}{place} = args.{key}["{REASON_FIELD}"]; }}"#
+                )
+                .unwrap();
+                return Ok(());
+            }
+            if decides {
+                for result in own.answers().chain([COULD_NOT_DO, CLOSED_EXIT]) {
+                    words[*visit][result] = json!(own.said(result));
+                }
+                writeln!(
+                    code,
+                    r#"    let said = "{CLOSED_EXIT}";
+    if args.{key}.status == "answered" {{ said = args.{key}.outcome; }}
+    if said == "{DONE}" {{ said = args.{key}["{RESULT_FIELD}"]["{RESULT_FIELD}"]; }}
+    {FIXED}{place} = args.{WORDS}["{visit}"][said];"#
                 )
                 .unwrap();
                 return Ok(());

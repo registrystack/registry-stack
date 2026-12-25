@@ -220,6 +220,18 @@ fn a_hand_edit_is_refused_while_the_installation_is_the_same() {
     assert_eq!(warned(&run(root, "author", &["--draft"], true)), 0);
 }
 
+/// The office goes, and with it its answer in the decision of the service.
+fn remove_fire_safety(root: &Path) {
+    vary(root, |service| {
+        let review = service["offers"]["decision"]["review"].as_object_mut();
+        review.unwrap().remove("resultsOf").unwrap();
+    });
+    prepare(root, |all| {
+        let offices = all["workLists"].as_object_mut().unwrap();
+        offices.remove("fire-safety").unwrap();
+    });
+}
+
 #[test]
 fn a_choice_that_no_longer_fits_is_refused_at_its_own_place() {
     type Change = fn(&Path);
@@ -235,12 +247,7 @@ fn a_choice_that_no_longer_fits_is_refused_at_its_own_place() {
         (
             installation(),
             two_offices(),
-            |root| {
-                prepare(root, |all| {
-                    let offices = all["workLists"].as_object_mut().unwrap();
-                    offices.remove("fire-safety").unwrap();
-                });
-            },
+            remove_fire_safety,
             "/placements/1/office",
         ),
         (
@@ -250,6 +257,8 @@ fn a_choice_that_no_longer_fits_is_refused_at_its_own_place() {
                 vary(root, |service| {
                     let offers = service["offers"].as_object_mut().unwrap();
                     let decision = offers.remove("decision").unwrap();
+                    // The permit names the decision that it needs.
+                    offers.remove("issue").unwrap();
                     offers.insert("other-decision".into(), decision);
                 });
             },
@@ -269,12 +278,7 @@ fn a_choice_that_no_longer_fits_is_refused_at_its_own_place() {
         (
             installation(),
             handed_over,
-            |root| {
-                prepare(root, |all| {
-                    let offices = all["workLists"].as_object_mut().unwrap();
-                    offices.remove("fire-safety").unwrap();
-                });
-            },
+            remove_fire_safety,
             "/deadlineFollowUp/office",
         ),
     ];

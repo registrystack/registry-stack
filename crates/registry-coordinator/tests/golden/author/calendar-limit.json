@@ -123,7 +123,7 @@
           },
           {
             "field": "contentDigest",
-            "label": "Content fingerprint",
+            "label": "Version seal",
             "name": "subject.digest",
             "role": "event-application"
           }
@@ -150,7 +150,7 @@
           {
             "office": "permits",
             "policy": {
-              "digest": "sha256:6f69cd555304acb8c59a59c21e9f17d930dc8f5436b19e49b393afb6437e9178",
+              "digest": "sha256:3662f4589260026f2adbee2870455031eff8f2d9ba7db5fba44ff32644d6a0cb",
               "id": "event-decision",
               "version": "1"
             }
@@ -176,6 +176,13 @@
             "label": "Place",
             "name": "place",
             "role": "event-application"
+          },
+          {
+            "field": "result",
+            "label": "Answer of the office fire-safety",
+            "name": "fireSafety",
+            "pack": "@fire-safety",
+            "role": "answer"
           }
         ],
         "text": "Should this event be permitted?"
@@ -191,6 +198,61 @@
         "text": "The case closes. No notice is sent. Only an office that the ending names has work after that. The task of the office that was asked stays open, but an answer no longer changes anything.",
         "type": "close-case"
       }
+    },
+    {
+      "connection": "permit-office",
+      "exitLabels": {
+        "next": "Done",
+        "refused": "Refused"
+      },
+      "exits": [
+        "next",
+        "refused"
+      ],
+      "function": {
+        "decision": "events.decision",
+        "onDecision": "approved",
+        "receipt": "event-permit",
+        "receiptProves": "order-accepted-only",
+        "refusals": [
+          "permit-refused"
+        ],
+        "request": [
+          {
+            "field": "application",
+            "parameter": "application",
+            "role": "event-application"
+          },
+          {
+            "field": "version",
+            "parameter": "version",
+            "role": "event-application"
+          }
+        ],
+        "serviceFunction": "issue-permit"
+      },
+      "id": "events.issue",
+      "inputs": [
+        {
+          "fields": [
+            "application",
+            "contentDigest",
+            "date",
+            "event",
+            "place",
+            "record",
+            "version"
+          ],
+          "role": "event-application"
+        }
+      ],
+      "kind": "action",
+      "label": "Issue the permit",
+      "needs": {
+        "decision.approved": "The result \"Event permitted\" of \"Decide on the event\"",
+        "event-application": "Event application"
+      },
+      "wait": null
     },
     {
       "connection": "register",
@@ -316,7 +378,7 @@
         }
       },
       "contentDigest": {
-        "label": "Content fingerprint",
+        "label": "Version seal",
         "limits": {
           "pattern": "^sha256:[0-9a-f]{64}$"
         }
@@ -413,7 +475,7 @@
   },
   "files": {
     "procedure.bpmn": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<definitions xmlns=\"http://www.omg.org/spec/BPMN/20100524/MODEL\" xmlns:bpmndi=\"http://www.omg.org/spec/BPMN/20100524/DI\" xmlns:dc=\"http://www.omg.org/spec/DD/20100524/DC\" xmlns:di=\"http://www.omg.org/spec/DD/20100524/DI\" targetNamespace=\"https://id.registrystack.org/formats/coordinator/procedure/v1\">\n  <process id=\"procedure\" isExecutable=\"false\">\n    <startEvent id=\"start\"/>\n    <serviceTask id=\"work-1\" name=\"Read the record\"/>\n    <sequenceFlow id=\"to-work-1\" sourceRef=\"start\" targetRef=\"work-1\"/>\n  </process>\n  <bpmndi:BPMNDiagram id=\"diagram\">\n    <bpmndi:BPMNPlane id=\"plane\" bpmnElement=\"procedure\">\n      <bpmndi:BPMNShape id=\"start_di\" bpmnElement=\"start\"><dc:Bounds x=\"40\" y=\"72\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"work-1_di\" bpmnElement=\"work-1\"><dc:Bounds x=\"140\" y=\"50\" width=\"160\" height=\"80\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNEdge id=\"to-work-1_di\" bpmnElement=\"to-work-1\"><di:waypoint x=\"76\" y=\"90\"/><di:waypoint x=\"140\" y=\"90\"/></bpmndi:BPMNEdge>\n    </bpmndi:BPMNPlane>\n  </bpmndi:BPMNDiagram>\n</definitions>\n",
-    "workflow.yaml": "apiVersion: id.registrystack.org/formats/coordinator/draft/v1\ndraft:\n  base: empty\n  dependencies: sha256:221e4de6708ced04990838c85e688326c1d98934058a7d348c3bb869efd70232\nkind: CoordinatorDraft\nworkflow:\n  bindings:\n    work-1:\n      input:\n        fields:\n          collection:\n            type: literal\n            value: records\n          recordId:\n            path: /record\n            type: input\n        type: fields\n      offer: events.read\n      type: call\n  deadlineFollowUp:\n    office: permits\n    work: Review the unfinished application.\n  limit:\n    after:\n      months: 2\n    anchor:\n      type: case-started\n  procedure: procedure.bpmn\n  processId: procedure\n  start: events.submitted\n  timezone: Africa/Dakar\n  workLists:\n    permits:\n      label: Permits office\n"
+    "workflow.yaml": "apiVersion: id.registrystack.org/formats/coordinator/draft/v1\ndraft:\n  base: empty\n  dependencies: sha256:953ddd4a2a5eabe96a09563ac82e5b2ff04c6b4ebd65095b2c22cdd23ff53a8b\nkind: CoordinatorDraft\nworkflow:\n  bindings:\n    work-1:\n      input:\n        fields:\n          collection:\n            type: literal\n            value: records\n          recordId:\n            path: /record\n            type: input\n        type: fields\n      offer: events.read\n      type: call\n  deadlineFollowUp:\n    office: permits\n    work: Review the unfinished application.\n  limit:\n    after:\n      months: 2\n    anchor:\n      type: case-started\n  procedure: procedure.bpmn\n  processId: procedure\n  start: events.submitted\n  timezone: Africa/Dakar\n  workLists:\n    permits:\n      label: Permits office\n"
   },
   "kind": "CoordinatorCtlReport",
   "limitExamples": [
@@ -426,7 +488,7 @@
       "startsOn": "2027-01-31"
     }
   ],
-  "maxPoints": 3767,
+  "maxPoints": 3430,
   "offices": [
     {
       "facts": [
@@ -539,6 +601,12 @@
           "missing": []
         },
         {
+          "id": "events.issue",
+          "missing": [
+            "decision.approved"
+          ]
+        },
+        {
           "id": "events.read",
           "missing": []
         }
@@ -558,6 +626,12 @@
         {
           "id": "events.decision",
           "missing": []
+        },
+        {
+          "id": "events.issue",
+          "missing": [
+            "decision.approved"
+          ]
         },
         {
           "id": "events.read",

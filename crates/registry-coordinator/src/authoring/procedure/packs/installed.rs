@@ -9,7 +9,7 @@ use crate::authoring::planner::{CoordinatorService, SERVICE_VERSION};
 pub(crate) use lock::lock;
 use offices::OfficeFact;
 pub(in crate::authoring) use offices::{
-    Part, QuestionOutcome, Questions, INSTRUCTIONS, MAXIMUM_INSTRUCTIONS,
+    Part, QuestionOutcome, Questions, ResultOf, INSTRUCTIONS, MAXIMUM_INSTRUCTIONS,
 };
 pub(in crate::authoring) use policies::describe as describe_policies;
 use registry_platform_yaml::{

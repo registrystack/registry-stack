@@ -1,0 +1,1459 @@
+{
+  "activities": [
+    {
+      "connection": "casework",
+      "exitLabels": {
+        "approved": "Event permitted",
+        "cancelled": "Cancelled",
+        "pending-at-limit": "No answer in time",
+        "rejected": "Event refused",
+        "superseded": "Replaced by a newer request"
+      },
+      "exits": [
+        "approved",
+        "rejected",
+        "cancelled",
+        "superseded",
+        "pending-at-limit"
+      ],
+      "id": "events.decision",
+      "inputs": [
+        {
+          "fields": [
+            "application",
+            "contentDigest",
+            "date",
+            "event",
+            "place",
+            "version"
+          ],
+          "role": "event-application"
+        }
+      ],
+      "kind": "ask-for-decision",
+      "label": "Decide on the event",
+      "needs": {
+        "event-application": "Event application"
+      },
+      "review": {
+        "alsoSent": [
+          {
+            "field": "application",
+            "label": "Application reference",
+            "name": "requesterReference",
+            "role": "event-application"
+          },
+          {
+            "name": "subject.source",
+            "value": "events"
+          },
+          {
+            "name": "subject.type",
+            "value": "event-application"
+          },
+          {
+            "field": "application",
+            "label": "Application reference",
+            "name": "subject.id",
+            "role": "event-application"
+          },
+          {
+            "field": "version",
+            "label": "Submitted version",
+            "name": "subject.version",
+            "role": "event-application"
+          },
+          {
+            "field": "contentDigest",
+            "label": "Version seal",
+            "name": "subject.digest",
+            "role": "event-application"
+          }
+        ],
+        "closedExits": [
+          "cancelled",
+          "superseded"
+        ],
+        "decisions": [
+          {
+            "exit": "approved",
+            "label": "Event permitted"
+          },
+          {
+            "exit": "rejected",
+            "label": "Event refused"
+          }
+        ],
+        "noDecision": {
+          "followUpRequired": true,
+          "taskStaysOpen": true
+        },
+        "offices": [
+          {
+            "office": "permits",
+            "policy": {
+              "digest": "sha256:3662f4589260026f2adbee2870455031eff8f2d9ba7db5fba44ff32644d6a0cb",
+              "id": "event-decision",
+              "version": "1"
+            }
+          }
+        ],
+        "policiesVerified": false,
+        "purpose": "approval",
+        "show": [
+          {
+            "field": "date",
+            "label": "Date",
+            "name": "date",
+            "role": "event-application"
+          },
+          {
+            "field": "event",
+            "label": "Event",
+            "name": "event",
+            "role": "event-application"
+          },
+          {
+            "field": "place",
+            "label": "Place",
+            "name": "place",
+            "role": "event-application"
+          },
+          {
+            "field": "result",
+            "label": "Answer of the office fire-safety",
+            "name": "otherAnswer",
+            "pack": "@fire-safety",
+            "role": "answer"
+          },
+          {
+            "field": "publicReason",
+            "label": "Public reason of the office fire-safety",
+            "name": "otherReason",
+            "pack": "@fire-safety",
+            "role": "reason"
+          }
+        ],
+        "text": "Should this event be permitted?"
+      },
+      "wait": {
+        "minimumSeconds": 1,
+        "pendingExit": "pending-at-limit"
+      },
+      "whenLate": {
+        "text": "The case closes. No notice is sent. Permits office has this work left: Tell the applicant. The task of the office that was asked stays open, but an answer no longer changes anything.",
+        "type": "close-case"
+      }
+    },
+    {
+      "connection": "permit-office",
+      "exitLabels": {
+        "next": "Done",
+        "refused": "Refused"
+      },
+      "exits": [
+        "next",
+        "refused"
+      ],
+      "function": {
+        "decision": "events.decision",
+        "onDecision": "approved",
+        "receipt": "event-permit",
+        "receiptProves": "order-accepted-only",
+        "refusals": [
+          "permit-refused"
+        ],
+        "request": [
+          {
+            "field": "application",
+            "parameter": "application",
+            "role": "event-application"
+          },
+          {
+            "field": "version",
+            "parameter": "version",
+            "role": "event-application"
+          }
+        ],
+        "serviceFunction": "issue-permit"
+      },
+      "id": "events.issue",
+      "inputs": [
+        {
+          "fields": [
+            "application",
+            "contentDigest",
+            "date",
+            "event",
+            "place",
+            "version"
+          ],
+          "role": "event-application"
+        }
+      ],
+      "kind": "action",
+      "label": "Issue the permit",
+      "needs": {
+        "decision.approved": "The result \"Event permitted\" of \"Decide on the event\"",
+        "event-application": "Event application"
+      },
+      "wait": null
+    },
+    {
+      "connection": "casework",
+      "exitLabels": {
+        "closed-without-answer": "Closed without an answer",
+        "could-not-do": "Could not do it",
+        "free": "Yes, it is free",
+        "pending-at-limit": "No answer in time",
+        "taken": "No, it is taken"
+      },
+      "exits": [
+        "free",
+        "taken",
+        "could-not-do",
+        "closed-without-answer",
+        "pending-at-limit"
+      ],
+      "id": "work-1",
+      "inputs": [
+        {
+          "fields": [
+            "application",
+            "contentDigest",
+            "date",
+            "event",
+            "place",
+            "version"
+          ],
+          "pack": "events",
+          "role": "event-application"
+        }
+      ],
+      "kind": "ask-for-answer",
+      "label": "Check the place",
+      "needs": {
+        "events.event-application": "Event application"
+      },
+      "question": {
+        "alsoSent": [
+          {
+            "field": "application",
+            "label": "Application reference",
+            "name": "requesterReference",
+            "pack": "events",
+            "role": "event-application"
+          },
+          {
+            "name": "subject.source",
+            "value": "events"
+          },
+          {
+            "name": "subject.type",
+            "value": "event-application"
+          },
+          {
+            "field": "application",
+            "label": "Application reference",
+            "name": "subject.id",
+            "pack": "events",
+            "role": "event-application"
+          },
+          {
+            "field": "version",
+            "label": "Submitted version",
+            "name": "subject.version",
+            "pack": "events",
+            "role": "event-application"
+          }
+        ],
+        "answers": [
+          {
+            "exit": "free",
+            "label": "Yes, it is free"
+          },
+          {
+            "exit": "taken",
+            "label": "No, it is taken"
+          }
+        ],
+        "closedExit": "closed-without-answer",
+        "couldNotDo": {
+          "exit": "could-not-do",
+          "label": "Could not do it"
+        },
+        "instructions": "If nobody answers, call the caretaker.",
+        "limitLine": "Please answer within 10 days of the date of this request.",
+        "noAnswer": {
+          "followUpRequired": true,
+          "taskStaysOpen": true
+        },
+        "offices": [
+          {
+            "office": "public-places",
+            "policy": {
+              "id": "office-question"
+            }
+          }
+        ],
+        "policiesVerified": false,
+        "purpose": "answer",
+        "show": [
+          {
+            "field": "date",
+            "label": "Day of the event",
+            "name": "day",
+            "pack": "events",
+            "role": "event-application"
+          },
+          {
+            "field": "event",
+            "label": "Name of the event",
+            "name": "event-name",
+            "pack": "events",
+            "role": "event-application"
+          },
+          {
+            "field": "place",
+            "label": "Place",
+            "name": "place",
+            "pack": "events",
+            "role": "event-application"
+          }
+        ],
+        "supplies": [
+          {
+            "exits": [
+              "free",
+              "taken"
+            ],
+            "role": "answer"
+          },
+          {
+            "exits": [
+              "free",
+              "taken",
+              "could-not-do"
+            ],
+            "role": "reason"
+          }
+        ],
+        "text": "Is the place free on this day?"
+      },
+      "wait": {
+        "minimumSeconds": 1,
+        "pendingExit": "pending-at-limit"
+      },
+      "whenLate": {
+        "text": "The case closes. No notice is sent. Permits office has this work left: Tell the applicant. The task of the office that was asked stays open, but an answer no longer changes anything.",
+        "type": "close-case"
+      }
+    },
+    {
+      "connection": "casework",
+      "exitLabels": {
+        "closed-without-answer": "Closed without an answer",
+        "could-not-do": "Could not do it",
+        "pending-at-limit": "No answer in time",
+        "wide": "Yes, they are"
+      },
+      "exits": [
+        "wide",
+        "could-not-do",
+        "closed-without-answer",
+        "pending-at-limit"
+      ],
+      "id": "work-2",
+      "inputs": [
+        {
+          "fields": [
+            "result"
+          ],
+          "pack": "@public-places",
+          "role": "answer"
+        },
+        {
+          "fields": [
+            "publicReason"
+          ],
+          "pack": "@public-places",
+          "role": "reason"
+        },
+        {
+          "fields": [
+            "application",
+            "contentDigest",
+            "date",
+            "event",
+            "place",
+            "version"
+          ],
+          "pack": "events",
+          "role": "event-application"
+        }
+      ],
+      "kind": "ask-for-answer",
+      "label": "Check the exits",
+      "needs": {
+        "@public-places.answer": "Answer of the office Public places office",
+        "@public-places.reason": "Public reason of the office Public places office",
+        "events.event-application": "Event application"
+      },
+      "question": {
+        "alsoSent": [
+          {
+            "field": "application",
+            "label": "Application reference",
+            "name": "requesterReference",
+            "pack": "events",
+            "role": "event-application"
+          },
+          {
+            "name": "subject.source",
+            "value": "events"
+          },
+          {
+            "name": "subject.type",
+            "value": "event-application"
+          },
+          {
+            "field": "application",
+            "label": "Application reference",
+            "name": "subject.id",
+            "pack": "events",
+            "role": "event-application"
+          },
+          {
+            "field": "version",
+            "label": "Submitted version",
+            "name": "subject.version",
+            "pack": "events",
+            "role": "event-application"
+          }
+        ],
+        "answers": [
+          {
+            "exit": "wide",
+            "label": "Yes, they are"
+          }
+        ],
+        "closedExit": "closed-without-answer",
+        "couldNotDo": {
+          "exit": "could-not-do",
+          "label": "Could not do it"
+        },
+        "limitLine": "Please answer within 10 days of the date of this request.",
+        "noAnswer": {
+          "followUpRequired": true,
+          "taskStaysOpen": true
+        },
+        "offices": [
+          {
+            "office": "fire-safety",
+            "policy": {
+              "id": "fire-safety-question"
+            }
+          }
+        ],
+        "policiesVerified": false,
+        "purpose": "answer",
+        "show": [
+          {
+            "field": "place",
+            "label": "Place",
+            "name": "place",
+            "pack": "events",
+            "role": "event-application"
+          },
+          {
+            "field": "result",
+            "label": "Answer about the place",
+            "name": "place-answer",
+            "pack": "@public-places",
+            "role": "answer"
+          },
+          {
+            "field": "publicReason",
+            "label": "Reason about the place",
+            "name": "place-reason",
+            "pack": "@public-places",
+            "role": "reason"
+          }
+        ],
+        "supplies": [
+          {
+            "exits": [
+              "wide"
+            ],
+            "role": "answer"
+          },
+          {
+            "exits": [
+              "wide",
+              "could-not-do"
+            ],
+            "role": "reason"
+          }
+        ],
+        "text": "Are the exits wide enough?"
+      },
+      "wait": {
+        "minimumSeconds": 1,
+        "pendingExit": "pending-at-limit"
+      },
+      "whenLate": {
+        "text": "The case closes. No notice is sent. Permits office has this work left: Tell the applicant. The task of the office that was asked stays open, but an answer no longer changes anything.",
+        "type": "close-case"
+      }
+    }
+  ],
+  "apiVersion": "id.registrystack.org/formats/coordinator/ctl-report/v1alpha1",
+  "capability": "procedure-draft/v1",
+  "caseLimit": {
+    "seconds": 7776000,
+    "text": "The case closes when it reaches this limit, also while a step keeps waiting for an office."
+  },
+  "choices": {
+    "deadlineFollowUp": {
+      "office": "permits",
+      "work": "Review the unfinished application."
+    },
+    "endings": [
+      {
+        "exit": "could-not-do",
+        "followUp": {
+          "office": "permits",
+          "work": "Tell the applicant."
+        },
+        "from": "work-2",
+        "id": "end-2",
+        "label": "Exits not checked",
+        "meaning": "other"
+      },
+      {
+        "exit": "could-not-do",
+        "followUp": {
+          "office": "permits",
+          "work": "Tell the applicant."
+        },
+        "from": "work-1",
+        "id": "end-4",
+        "label": "Place not checked",
+        "meaning": "other"
+      },
+      {
+        "exit": "closed-without-answer",
+        "followUp": {
+          "office": "permits",
+          "work": "Tell the applicant."
+        },
+        "from": "work-1",
+        "id": "end-5",
+        "label": "Question closed",
+        "meaning": "closed-without-decision"
+      },
+      {
+        "exit": "pending-at-limit",
+        "followUp": {
+          "office": "permits",
+          "work": "Tell the applicant."
+        },
+        "from": "work-1",
+        "id": "end-6",
+        "label": "No answer in time",
+        "meaning": "closed-without-decision"
+      },
+      {
+        "exit": "closed-without-answer",
+        "followUp": {
+          "office": "permits",
+          "work": "Tell the applicant."
+        },
+        "from": "work-2",
+        "id": "end-7",
+        "label": "Second question closed",
+        "meaning": "closed-without-decision"
+      },
+      {
+        "exit": "pending-at-limit",
+        "followUp": {
+          "office": "permits",
+          "work": "Tell the applicant."
+        },
+        "from": "work-2",
+        "id": "end-9",
+        "label": "No second answer",
+        "meaning": "closed-without-decision"
+      },
+      {
+        "exit": "approved",
+        "followUp": {
+          "office": "permits",
+          "work": "Tell the applicant."
+        },
+        "from": "work-3",
+        "id": "end-10",
+        "label": "Decision 10",
+        "meaning": "granted"
+      },
+      {
+        "exit": "rejected",
+        "followUp": {
+          "office": "permits",
+          "work": "Tell the applicant."
+        },
+        "from": "work-3",
+        "id": "end-11",
+        "label": "Decision 11",
+        "meaning": "refused"
+      },
+      {
+        "exit": "cancelled",
+        "followUp": {
+          "office": "permits",
+          "work": "Tell the applicant."
+        },
+        "from": "work-3",
+        "id": "end-12",
+        "label": "Decision 12",
+        "meaning": "closed-without-decision"
+      },
+      {
+        "exit": "superseded",
+        "followUp": {
+          "office": "permits",
+          "work": "Tell the applicant."
+        },
+        "from": "work-3",
+        "id": "end-13",
+        "label": "Decision 13",
+        "meaning": "closed-without-decision"
+      },
+      {
+        "exit": "pending-at-limit",
+        "followUp": {
+          "office": "permits",
+          "work": "Tell the applicant."
+        },
+        "from": "work-3",
+        "id": "end-14",
+        "label": "Decision 14",
+        "meaning": "closed-without-decision"
+      }
+    ],
+    "joins": [
+      {
+        "exit": "taken",
+        "from": "work-1",
+        "to": "work-3"
+      }
+    ],
+    "limitSeconds": 7776000,
+    "placements": [
+      {
+        "ask": {
+          "answers": [
+            {
+              "id": "free",
+              "label": "Yes, it is free"
+            },
+            {
+              "id": "taken",
+              "label": "No, it is taken"
+            }
+          ],
+          "facts": [
+            "event-name",
+            "place",
+            "day"
+          ],
+          "instructions": "If nobody answers, call the caretaker.",
+          "question": "Is the place free on this day?"
+        },
+        "exit": "next",
+        "from": "start",
+        "id": "work-1",
+        "label": "Check the place",
+        "office": "public-places",
+        "waitSeconds": 864000,
+        "whenLate": {
+          "type": "close-case"
+        }
+      },
+      {
+        "ask": {
+          "answers": [
+            {
+              "id": "wide",
+              "label": "Yes, they are"
+            }
+          ],
+          "facts": [
+            "place",
+            "place-answer",
+            "place-reason"
+          ],
+          "question": "Are the exits wide enough?"
+        },
+        "exit": "free",
+        "from": "work-1",
+        "id": "work-2",
+        "label": "Check the exits",
+        "office": "fire-safety",
+        "sources": [
+          {
+            "from": "start",
+            "pack": "events",
+            "role": "event-application"
+          },
+          {
+            "from": "work-1",
+            "pack": "@public-places",
+            "role": "answer"
+          },
+          {
+            "from": "work-1",
+            "pack": "@public-places",
+            "role": "reason"
+          }
+        ],
+        "waitSeconds": 864000,
+        "whenLate": {
+          "type": "close-case"
+        }
+      },
+      {
+        "exit": "wide",
+        "from": "work-2",
+        "id": "work-3",
+        "offer": "events.decision",
+        "office": "permits",
+        "waitSeconds": 864000
+      }
+    ],
+    "start": "events.submitted"
+  },
+  "command": "author",
+  "diagnostics": [
+    {
+      "code": "procedure.late.closes-case",
+      "message": "If \"Check the place\" gets no answer within 10 days, the case ends with \"No answer in time\". The case closes. No notice is sent. Permits office has this work left: Tell the applicant. The task of the office that was asked stays open, but an answer no longer changes anything.",
+      "path": "/placements/0/waitSeconds",
+      "related": [
+        {
+          "file": "choices.json",
+          "message": "work-1",
+          "path": ""
+        },
+        {
+          "file": "choices.json",
+          "message": "end-6",
+          "path": ""
+        },
+        {
+          "file": "choices.json",
+          "message": "keep-waiting",
+          "path": ""
+        },
+        {
+          "file": "choices.json",
+          "message": "whenLate",
+          "path": ""
+        }
+      ],
+      "severity": "warning",
+      "source": {
+        "file": "choices.json"
+      },
+      "suggestedAction": "Allow more time, or choose \"keep the case open\" in what happens when this step is late. Keep it if it is intended."
+    },
+    {
+      "code": "procedure.late.closes-case",
+      "message": "If \"Check the exits\" gets no answer within 10 days, the case ends with \"No second answer\". The case closes. No notice is sent. Permits office has this work left: Tell the applicant. The task of the office that was asked stays open, but an answer no longer changes anything.",
+      "path": "/placements/1/waitSeconds",
+      "related": [
+        {
+          "file": "choices.json",
+          "message": "work-2",
+          "path": ""
+        },
+        {
+          "file": "choices.json",
+          "message": "end-9",
+          "path": ""
+        },
+        {
+          "file": "choices.json",
+          "message": "keep-waiting",
+          "path": ""
+        },
+        {
+          "file": "choices.json",
+          "message": "whenLate",
+          "path": ""
+        }
+      ],
+      "severity": "warning",
+      "source": {
+        "file": "choices.json"
+      },
+      "suggestedAction": "Allow more time, or choose \"keep the case open\" in what happens when this step is late. Keep it if it is intended."
+    },
+    {
+      "code": "procedure.decision.answer-not-shown",
+      "message": "\"Decide on the event\" does not show the answer of the office \"Fire safety office\" to \"Check the exits\". Only some of the ways to it ask that office.",
+      "path": "/placements/2",
+      "related": [
+        {
+          "file": "choices.json",
+          "message": "work-3",
+          "path": ""
+        },
+        {
+          "file": "choices.json",
+          "message": "fire-safety",
+          "path": ""
+        },
+        {
+          "file": "choices.json",
+          "message": "work-2",
+          "path": ""
+        }
+      ],
+      "severity": "warning",
+      "source": {
+        "file": "choices.json"
+      },
+      "suggestedAction": "Place this decision once on each way, so that the way with the question shows the answer. Or ask that office on every way."
+    }
+  ],
+  "exampleFields": {
+    "about": {
+      "application": {
+        "label": "Application reference",
+        "limits": {
+          "maxLength": 64,
+          "minLength": 1
+        }
+      },
+      "contentDigest": {
+        "label": "Version seal",
+        "limits": {
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        }
+      },
+      "date": {
+        "label": "Date",
+        "limits": {
+          "maxLength": 64,
+          "minLength": 1
+        }
+      },
+      "event": {
+        "label": "Event",
+        "limits": {
+          "maxLength": 128,
+          "minLength": 1
+        }
+      },
+      "place": {
+        "label": "Place",
+        "limits": {
+          "maxLength": 128,
+          "minLength": 1
+        }
+      },
+      "version": {
+        "label": "Submitted version",
+        "limits": {
+          "maxLength": 64,
+          "minLength": 1
+        }
+      }
+    },
+    "activities": [
+      {
+        "echo": false,
+        "id": "events.decision",
+        "lostReply": true
+      },
+      {
+        "echo": false,
+        "id": "work-1",
+        "lostReply": true,
+        "reason": {
+          "field": "publicReason",
+          "optional": [
+            "free",
+            "taken"
+          ],
+          "required": [
+            "could-not-do"
+          ]
+        }
+      },
+      {
+        "echo": false,
+        "id": "work-2",
+        "lostReply": true,
+        "reason": {
+          "field": "publicReason",
+          "optional": [
+            "wide"
+          ],
+          "required": [
+            "could-not-do"
+          ]
+        }
+      }
+    ],
+    "event": {
+      "application": "/subject/recordReference",
+      "contentDigest": "/data/contentDigest",
+      "date": "/data/date",
+      "event": "/data/event",
+      "place": "/data/place",
+      "version": "/data/version"
+    },
+    "start": [
+      "application",
+      "contentDigest",
+      "date",
+      "event",
+      "place",
+      "version"
+    ]
+  },
+  "files": {
+    "procedure.bpmn": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<definitions xmlns=\"http://www.omg.org/spec/BPMN/20100524/MODEL\" xmlns:bpmndi=\"http://www.omg.org/spec/BPMN/20100524/DI\" xmlns:dc=\"http://www.omg.org/spec/DD/20100524/DC\" xmlns:di=\"http://www.omg.org/spec/DD/20100524/DI\" targetNamespace=\"https://id.registrystack.org/formats/coordinator/procedure/v1\">\n  <message id=\"work-1.result\"/>\n  <message id=\"work-2.result\"/>\n  <message id=\"work-3.result\"/>\n  <process id=\"procedure\" isExecutable=\"false\">\n    <startEvent id=\"start\"/>\n    <serviceTask id=\"work-1\" name=\"Check the place\"/>\n    <exclusiveGateway id=\"result-work-1\"/>\n    <subProcess id=\"wait-work-1\" name=\"Wait for the answer\">\n      <startEvent id=\"listen-work-1\"/>\n      <intermediateCatchEvent id=\"observe-work-1\"><messageEventDefinition messageRef=\"work-1.result\"/></intermediateCatchEvent>\n      <endEvent id=\"received-work-1\"/>\n      <sequenceFlow id=\"catch-work-1\" sourceRef=\"listen-work-1\" targetRef=\"observe-work-1\"/>\n      <sequenceFlow id=\"resume-work-1\" sourceRef=\"observe-work-1\" targetRef=\"received-work-1\"/>\n    </subProcess>\n    <boundaryEvent id=\"limit-work-1\" attachedToRef=\"wait-work-1\" cancelActivity=\"true\">\n      <timerEventDefinition><timeDuration>P10D</timeDuration></timerEventDefinition>\n    </boundaryEvent>\n    <sequenceFlow id=\"to-wait-work-1\" sourceRef=\"work-1\" targetRef=\"wait-work-1\"/>\n    <sequenceFlow id=\"to-result-work-1\" sourceRef=\"wait-work-1\" targetRef=\"result-work-1\"/>\n    <serviceTask id=\"work-2\" name=\"Check the exits\"/>\n    <exclusiveGateway id=\"result-work-2\"/>\n    <subProcess id=\"wait-work-2\" name=\"Wait for the answer · 2\">\n      <startEvent id=\"listen-work-2\"/>\n      <intermediateCatchEvent id=\"observe-work-2\"><messageEventDefinition messageRef=\"work-2.result\"/></intermediateCatchEvent>\n      <endEvent id=\"received-work-2\"/>\n      <sequenceFlow id=\"catch-work-2\" sourceRef=\"listen-work-2\" targetRef=\"observe-work-2\"/>\n      <sequenceFlow id=\"resume-work-2\" sourceRef=\"observe-work-2\" targetRef=\"received-work-2\"/>\n    </subProcess>\n    <boundaryEvent id=\"limit-work-2\" attachedToRef=\"wait-work-2\" cancelActivity=\"true\">\n      <timerEventDefinition><timeDuration>P10D</timeDuration></timerEventDefinition>\n    </boundaryEvent>\n    <sequenceFlow id=\"to-wait-work-2\" sourceRef=\"work-2\" targetRef=\"wait-work-2\"/>\n    <sequenceFlow id=\"to-result-work-2\" sourceRef=\"wait-work-2\" targetRef=\"result-work-2\"/>\n    <serviceTask id=\"work-3\" name=\"Decide on the event\"/>\n    <exclusiveGateway id=\"result-work-3\"/>\n    <subProcess id=\"wait-work-3\" name=\"Wait for the decision\">\n      <startEvent id=\"listen-work-3\"/>\n      <intermediateCatchEvent id=\"observe-work-3\"><messageEventDefinition messageRef=\"work-3.result\"/></intermediateCatchEvent>\n      <endEvent id=\"received-work-3\"/>\n      <sequenceFlow id=\"catch-work-3\" sourceRef=\"listen-work-3\" targetRef=\"observe-work-3\"/>\n      <sequenceFlow id=\"resume-work-3\" sourceRef=\"observe-work-3\" targetRef=\"received-work-3\"/>\n    </subProcess>\n    <boundaryEvent id=\"limit-work-3\" attachedToRef=\"wait-work-3\" cancelActivity=\"true\">\n      <timerEventDefinition><timeDuration>P10D</timeDuration></timerEventDefinition>\n    </boundaryEvent>\n    <sequenceFlow id=\"to-wait-work-3\" sourceRef=\"work-3\" targetRef=\"wait-work-3\"/>\n    <sequenceFlow id=\"to-result-work-3\" sourceRef=\"wait-work-3\" targetRef=\"result-work-3\"/>\n    <endEvent id=\"end-2\" name=\"Exits not checked\"/>\n    <endEvent id=\"end-4\" name=\"Place not checked\"/>\n    <endEvent id=\"end-5\" name=\"Question closed\"/>\n    <endEvent id=\"end-6\" name=\"No answer in time\"/>\n    <endEvent id=\"end-7\" name=\"Second question closed\"/>\n    <endEvent id=\"end-9\" name=\"No second answer\"/>\n    <endEvent id=\"end-10\" name=\"Decision 10\"/>\n    <endEvent id=\"end-11\" name=\"Decision 11\"/>\n    <endEvent id=\"end-12\" name=\"Decision 12\"/>\n    <endEvent id=\"end-13\" name=\"Decision 13\"/>\n    <endEvent id=\"end-14\" name=\"Decision 14\"/>\n    <sequenceFlow id=\"to-work-1\" sourceRef=\"start\" targetRef=\"work-1\"/>\n    <sequenceFlow id=\"to-work-2\" sourceRef=\"result-work-1\" targetRef=\"work-2\" name=\"free\"><conditionExpression>free</conditionExpression></sequenceFlow>\n    <sequenceFlow id=\"to-work-3\" sourceRef=\"result-work-2\" targetRef=\"work-3\" name=\"wide\"><conditionExpression>wide</conditionExpression></sequenceFlow>\n    <sequenceFlow id=\"to-end-2\" sourceRef=\"result-work-2\" targetRef=\"end-2\" name=\"could-not-do\"><conditionExpression>could-not-do</conditionExpression></sequenceFlow>\n    <sequenceFlow id=\"to-end-4\" sourceRef=\"result-work-1\" targetRef=\"end-4\" name=\"could-not-do\"><conditionExpression>could-not-do</conditionExpression></sequenceFlow>\n    <sequenceFlow id=\"to-end-5\" sourceRef=\"result-work-1\" targetRef=\"end-5\" name=\"closed-without-answer\"><conditionExpression>closed-without-answer</conditionExpression></sequenceFlow>\n    <sequenceFlow id=\"to-end-6\" sourceRef=\"limit-work-1\" targetRef=\"end-6\"/>\n    <sequenceFlow id=\"to-end-7\" sourceRef=\"result-work-2\" targetRef=\"end-7\" name=\"closed-without-answer\"><conditionExpression>closed-without-answer</conditionExpression></sequenceFlow>\n    <sequenceFlow id=\"to-end-9\" sourceRef=\"limit-work-2\" targetRef=\"end-9\"/>\n    <sequenceFlow id=\"to-end-10\" sourceRef=\"result-work-3\" targetRef=\"end-10\" name=\"approved\"><conditionExpression>approved</conditionExpression></sequenceFlow>\n    <sequenceFlow id=\"to-end-11\" sourceRef=\"result-work-3\" targetRef=\"end-11\" name=\"rejected\"><conditionExpression>rejected</conditionExpression></sequenceFlow>\n    <sequenceFlow id=\"to-end-12\" sourceRef=\"result-work-3\" targetRef=\"end-12\" name=\"cancelled\"><conditionExpression>cancelled</conditionExpression></sequenceFlow>\n    <sequenceFlow id=\"to-end-13\" sourceRef=\"result-work-3\" targetRef=\"end-13\" name=\"superseded\"><conditionExpression>superseded</conditionExpression></sequenceFlow>\n    <sequenceFlow id=\"to-end-14\" sourceRef=\"limit-work-3\" targetRef=\"end-14\"/>\n    <sequenceFlow id=\"to-work-3-from-work-1-taken\" sourceRef=\"result-work-1\" targetRef=\"work-3\" name=\"taken\"><conditionExpression>taken</conditionExpression></sequenceFlow>\n  </process>\n  <bpmndi:BPMNDiagram id=\"diagram\">\n    <bpmndi:BPMNPlane id=\"plane\" bpmnElement=\"procedure\">\n      <bpmndi:BPMNShape id=\"start_di\" bpmnElement=\"start\"><dc:Bounds x=\"40\" y=\"72\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"work-1_di\" bpmnElement=\"work-1\"><dc:Bounds x=\"140\" y=\"50\" width=\"160\" height=\"80\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"wait-work-1_di\" bpmnElement=\"wait-work-1\"><dc:Bounds x=\"350\" y=\"50\" width=\"140\" height=\"80\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"limit-work-1_di\" bpmnElement=\"limit-work-1\"><dc:Bounds x=\"402\" y=\"112\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"result-work-1_di\" bpmnElement=\"result-work-1\"><dc:Bounds x=\"540\" y=\"65\" width=\"50\" height=\"50\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"work-2_di\" bpmnElement=\"work-2\"><dc:Bounds x=\"690\" y=\"50\" width=\"160\" height=\"80\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"wait-work-2_di\" bpmnElement=\"wait-work-2\"><dc:Bounds x=\"900\" y=\"50\" width=\"140\" height=\"80\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"limit-work-2_di\" bpmnElement=\"limit-work-2\"><dc:Bounds x=\"952\" y=\"112\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"result-work-2_di\" bpmnElement=\"result-work-2\"><dc:Bounds x=\"1090\" y=\"65\" width=\"50\" height=\"50\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"work-3_di\" bpmnElement=\"work-3\"><dc:Bounds x=\"1240\" y=\"50\" width=\"160\" height=\"80\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"wait-work-3_di\" bpmnElement=\"wait-work-3\"><dc:Bounds x=\"1450\" y=\"50\" width=\"140\" height=\"80\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"limit-work-3_di\" bpmnElement=\"limit-work-3\"><dc:Bounds x=\"1502\" y=\"112\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"result-work-3_di\" bpmnElement=\"result-work-3\"><dc:Bounds x=\"1640\" y=\"65\" width=\"50\" height=\"50\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"end-2_di\" bpmnElement=\"end-2\"><dc:Bounds x=\"1240\" y=\"872\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"end-4_di\" bpmnElement=\"end-4\"><dc:Bounds x=\"690\" y=\"1352\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"end-5_di\" bpmnElement=\"end-5\"><dc:Bounds x=\"690\" y=\"1512\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"end-6_di\" bpmnElement=\"end-6\"><dc:Bounds x=\"690\" y=\"1672\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"end-7_di\" bpmnElement=\"end-7\"><dc:Bounds x=\"1240\" y=\"1032\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"end-9_di\" bpmnElement=\"end-9\"><dc:Bounds x=\"1240\" y=\"1192\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"end-10_di\" bpmnElement=\"end-10\"><dc:Bounds x=\"1790\" y=\"72\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"end-11_di\" bpmnElement=\"end-11\"><dc:Bounds x=\"1790\" y=\"232\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"end-12_di\" bpmnElement=\"end-12\"><dc:Bounds x=\"1790\" y=\"392\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"end-13_di\" bpmnElement=\"end-13\"><dc:Bounds x=\"1790\" y=\"552\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"end-14_di\" bpmnElement=\"end-14\"><dc:Bounds x=\"1790\" y=\"712\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNEdge id=\"to-wait-work-1_di\" bpmnElement=\"to-wait-work-1\"><di:waypoint x=\"300\" y=\"90\"/><di:waypoint x=\"350\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-result-work-1_di\" bpmnElement=\"to-result-work-1\"><di:waypoint x=\"490\" y=\"90\"/><di:waypoint x=\"540\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-wait-work-2_di\" bpmnElement=\"to-wait-work-2\"><di:waypoint x=\"850\" y=\"90\"/><di:waypoint x=\"900\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-result-work-2_di\" bpmnElement=\"to-result-work-2\"><di:waypoint x=\"1040\" y=\"90\"/><di:waypoint x=\"1090\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-wait-work-3_di\" bpmnElement=\"to-wait-work-3\"><di:waypoint x=\"1400\" y=\"90\"/><di:waypoint x=\"1450\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-result-work-3_di\" bpmnElement=\"to-result-work-3\"><di:waypoint x=\"1590\" y=\"90\"/><di:waypoint x=\"1640\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-work-1_di\" bpmnElement=\"to-work-1\"><di:waypoint x=\"76\" y=\"90\"/><di:waypoint x=\"140\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-work-2_di\" bpmnElement=\"to-work-2\"><di:waypoint x=\"590\" y=\"90\"/><di:waypoint x=\"690\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-work-3_di\" bpmnElement=\"to-work-3\"><di:waypoint x=\"1140\" y=\"90\"/><di:waypoint x=\"1240\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-end-2_di\" bpmnElement=\"to-end-2\"><di:waypoint x=\"1115\" y=\"115\"/><di:waypoint x=\"1115\" y=\"890\"/><di:waypoint x=\"1240\" y=\"890\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-end-4_di\" bpmnElement=\"to-end-4\"><di:waypoint x=\"565\" y=\"115\"/><di:waypoint x=\"565\" y=\"1370\"/><di:waypoint x=\"690\" y=\"1370\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-end-5_di\" bpmnElement=\"to-end-5\"><di:waypoint x=\"565\" y=\"115\"/><di:waypoint x=\"565\" y=\"1530\"/><di:waypoint x=\"690\" y=\"1530\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-end-6_di\" bpmnElement=\"to-end-6\"><di:waypoint x=\"420\" y=\"148\"/><di:waypoint x=\"420\" y=\"164\"/><di:waypoint x=\"648\" y=\"164\"/><di:waypoint x=\"648\" y=\"1690\"/><di:waypoint x=\"690\" y=\"1690\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-end-7_di\" bpmnElement=\"to-end-7\"><di:waypoint x=\"1115\" y=\"115\"/><di:waypoint x=\"1115\" y=\"1050\"/><di:waypoint x=\"1240\" y=\"1050\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-end-9_di\" bpmnElement=\"to-end-9\"><di:waypoint x=\"970\" y=\"148\"/><di:waypoint x=\"970\" y=\"164\"/><di:waypoint x=\"1198\" y=\"164\"/><di:waypoint x=\"1198\" y=\"1210\"/><di:waypoint x=\"1240\" y=\"1210\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-end-10_di\" bpmnElement=\"to-end-10\"><di:waypoint x=\"1690\" y=\"90\"/><di:waypoint x=\"1790\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-end-11_di\" bpmnElement=\"to-end-11\"><di:waypoint x=\"1665\" y=\"115\"/><di:waypoint x=\"1665\" y=\"250\"/><di:waypoint x=\"1790\" y=\"250\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-end-12_di\" bpmnElement=\"to-end-12\"><di:waypoint x=\"1665\" y=\"115\"/><di:waypoint x=\"1665\" y=\"410\"/><di:waypoint x=\"1790\" y=\"410\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-end-13_di\" bpmnElement=\"to-end-13\"><di:waypoint x=\"1665\" y=\"115\"/><di:waypoint x=\"1665\" y=\"570\"/><di:waypoint x=\"1790\" y=\"570\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-end-14_di\" bpmnElement=\"to-end-14\"><di:waypoint x=\"1520\" y=\"148\"/><di:waypoint x=\"1520\" y=\"164\"/><di:waypoint x=\"1748\" y=\"164\"/><di:waypoint x=\"1748\" y=\"730\"/><di:waypoint x=\"1790\" y=\"730\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-work-3-from-work-1-taken_di\" bpmnElement=\"to-work-3-from-work-1-taken\"><di:waypoint x=\"565\" y=\"65\"/><di:waypoint x=\"565\" y=\"30\"/><di:waypoint x=\"1220\" y=\"30\"/><di:waypoint x=\"1220\" y=\"90\"/><di:waypoint x=\"1240\" y=\"90\"/></bpmndi:BPMNEdge>\n    </bpmndi:BPMNPlane>\n  </bpmndi:BPMNDiagram>\n</definitions>\n",
+    "workflow.yaml": "apiVersion: id.registrystack.org/formats/coordinator/draft/v1\ndraft:\n  base: empty\n  dependencies: sha256:9242a1689f5bbcaba827ae9ac9d8ac554d6a5e1eeb3859c5dc5dc1a95cd35684\nkind: CoordinatorDraft\nworkflow:\n  bindings:\n    end-10:\n      followUp:\n        office: permits\n        work: Tell the applicant.\n      meaning: granted\n      outcome: end-10\n      type: finish\n    end-11:\n      followUp:\n        office: permits\n        work: Tell the applicant.\n      meaning: refused\n      outcome: end-11\n      type: finish\n    end-12:\n      followUp:\n        office: permits\n        work: Tell the applicant.\n      meaning: closed-without-decision\n      outcome: end-12\n      type: finish\n    end-13:\n      followUp:\n        office: permits\n        work: Tell the applicant.\n      meaning: closed-without-decision\n      outcome: end-13\n      type: finish\n    end-14:\n      followUp:\n        office: permits\n        work: Tell the applicant.\n      meaning: closed-without-decision\n      outcome: end-14\n      type: finish\n    end-2:\n      followUp:\n        office: permits\n        work: Tell the applicant.\n      meaning: other\n      outcome: end-2\n      type: finish\n    end-4:\n      followUp:\n        office: permits\n        work: Tell the applicant.\n      meaning: other\n      outcome: end-4\n      type: finish\n    end-5:\n      followUp:\n        office: permits\n        work: Tell the applicant.\n      meaning: closed-without-decision\n      outcome: end-5\n      type: finish\n    end-6:\n      followUp:\n        office: permits\n        work: Tell the applicant.\n      meaning: closed-without-decision\n      outcome: end-6\n      type: finish\n    end-7:\n      followUp:\n        office: permits\n        work: Tell the applicant.\n      meaning: closed-without-decision\n      outcome: end-7\n      type: finish\n    end-9:\n      followUp:\n        office: permits\n        work: Tell the applicant.\n      meaning: closed-without-decision\n      outcome: end-9\n      type: finish\n    work-1:\n      ask:\n        answers:\n        - id: free\n          label: Yes, it is free\n        - id: taken\n          label: No, it is taken\n        facts:\n        - event-name\n        - place\n        - day\n        instructions: If nobody answers, call the caretaker.\n        question: Is the place free on this day?\n      input:\n        fields:\n          context:\n            fields:\n              mode:\n                type: literal\n                value: submitted\n              snapshot:\n                fields:\n                  day:\n                    path: /date\n                    type: input\n                  event-name:\n                    path: /event\n                    type: input\n                  instructions:\n                    type: literal\n                    value: If nobody answers, call the caretaker. Please answer within 10 days of the date of this request.\n                  place:\n                    path: /place\n                    type: input\n                type: fields\n            type: fields\n          policy:\n            type: literal\n            value:\n              id: office-question\n          requesterReference:\n            path: /application\n            type: input\n          resultConstraints:\n            type: literal\n            value:\n              result:\n                oneOf:\n                - const: free\n                  title: Yes, it is free\n                - const: taken\n                  title: No, it is taken\n          subject:\n            fields:\n              id:\n                path: /application\n                type: input\n              source:\n                type: literal\n                value: events\n              type:\n                type: literal\n                value: event-application\n              version:\n                path: /version\n                type: input\n            type: fields\n          title:\n            type: literal\n            value: Is the place free on this day?\n        type: fields\n      office: public-places\n      type: call\n      whenLate:\n        type: close-case\n    work-2:\n      ask:\n        answers:\n        - id: wide\n          label: Yes, they are\n        facts:\n        - place\n        - place-answer\n        - place-reason\n        question: Are the exits wide enough?\n      input:\n        fields:\n          context:\n            fields:\n              mode:\n                type: literal\n                value: submitted\n              snapshot:\n                fields:\n                  instructions:\n                    type: literal\n                    value: Please answer within 10 days of the date of this request.\n                  place:\n                    path: /place\n                    type: input\n                  place-answer:\n                    path: /result/result\n                    step: wait-work-1\n                    type: step\n                  place-reason:\n                    path: /publicReason\n                    step: wait-work-1\n                    type: step\n                type: fields\n            type: fields\n          policy:\n            type: literal\n            value:\n              id: fire-safety-question\n          requesterReference:\n            path: /application\n            type: input\n          resultConstraints:\n            type: literal\n            value:\n              result:\n                oneOf:\n                - const: wide\n                  title: Yes, they are\n          subject:\n            fields:\n              id:\n                path: /application\n                type: input\n              source:\n                type: literal\n                value: events\n              type:\n                type: literal\n                value: event-application\n              version:\n                path: /version\n                type: input\n            type: fields\n          title:\n            type: literal\n            value: Are the exits wide enough?\n        type: fields\n      office: fire-safety\n      sources:\n      - from: start\n        pack: events\n        role: event-application\n      - from: work-1\n        pack: '@public-places'\n        role: answer\n      - from: work-1\n        pack: '@public-places'\n        role: reason\n      type: call\n      whenLate:\n        type: close-case\n    work-3:\n      input:\n        fields:\n          context:\n            fields:\n              mode:\n                type: literal\n                value: submitted\n              snapshot:\n                fields:\n                  date:\n                    path: /date\n                    type: input\n                  event:\n                    path: /event\n                    type: input\n                  otherAnswer:\n                    type: literal\n                    value: Not every case asks this office, so its answer is not shown here.\n                  otherReason:\n                    type: literal\n                    value: Not every case asks this office, so its answer is not shown here.\n                  place:\n                    path: /place\n                    type: input\n                type: fields\n            type: fields\n          policy:\n            type: literal\n            value:\n              digest: sha256:3662f4589260026f2adbee2870455031eff8f2d9ba7db5fba44ff32644d6a0cb\n              id: event-decision\n              version: '1'\n          requesterReference:\n            path: /application\n            type: input\n          subject:\n            fields:\n              digest:\n                path: /contentDigest\n                type: input\n              id:\n                path: /application\n                type: input\n              source:\n                type: literal\n                value: events\n              type:\n                type: literal\n                value: event-application\n              version:\n                path: /version\n                type: input\n            type: fields\n          title:\n            type: literal\n            value: Should this event be permitted?\n        type: fields\n      offer: events.decision\n      office: permits\n      type: call\n  deadlineFollowUp:\n    office: permits\n    work: Review the unfinished application.\n  deadlineSeconds: 7776000\n  outcomes:\n    end-10:\n      type: 'null'\n    end-11:\n      type: 'null'\n    end-12:\n      type: 'null'\n    end-13:\n      type: 'null'\n    end-14:\n      type: 'null'\n    end-2:\n      type: 'null'\n    end-4:\n      type: 'null'\n    end-5:\n      type: 'null'\n    end-6:\n      type: 'null'\n    end-7:\n      type: 'null'\n    end-9:\n      type: 'null'\n  procedure: procedure.bpmn\n  processId: procedure\n  start: events.submitted\n  workLists:\n    permits:\n      label: Permits office\n"
+  },
+  "kind": "CoordinatorCtlReport",
+  "maxPoints": 3997,
+  "meanings": [
+    {
+      "id": "granted",
+      "label": "Granted"
+    },
+    {
+      "id": "refused",
+      "label": "Refused"
+    },
+    {
+      "id": "closed-without-decision",
+      "label": "Closed without a decision"
+    },
+    {
+      "id": "other",
+      "label": "Something else"
+    }
+  ],
+  "offices": [
+    {
+      "facts": [
+        {
+          "from": {
+            "field": "place",
+            "pack": "events",
+            "type": "event-application"
+          },
+          "id": "place",
+          "label": "Place"
+        },
+        {
+          "from": {
+            "field": "date",
+            "pack": "events",
+            "type": "event-application"
+          },
+          "id": "day",
+          "label": "Day of the event"
+        },
+        {
+          "id": "place-answer",
+          "label": "Answer about the place",
+          "resultOf": {
+            "office": "public-places",
+            "part": "answer"
+          }
+        },
+        {
+          "id": "place-reason",
+          "label": "Reason about the place",
+          "resultOf": {
+            "office": "public-places",
+            "part": "reason"
+          }
+        }
+      ],
+      "id": "fire-safety",
+      "label": "Fire safety office",
+      "questions": {
+        "outcomes": [
+          "done",
+          "could-not-do"
+        ],
+        "policy": "fire-safety-question"
+      }
+    },
+    {
+      "id": "permits",
+      "label": "Permits office"
+    },
+    {
+      "facts": [
+        {
+          "from": {
+            "field": "event",
+            "pack": "events",
+            "type": "event-application"
+          },
+          "id": "event-name",
+          "label": "Name of the event"
+        },
+        {
+          "from": {
+            "field": "place",
+            "pack": "events",
+            "type": "event-application"
+          },
+          "id": "place",
+          "label": "Place"
+        },
+        {
+          "from": {
+            "field": "date",
+            "pack": "events",
+            "type": "event-application"
+          },
+          "id": "day",
+          "label": "Day of the event"
+        }
+      ],
+      "id": "public-places",
+      "label": "Public places office",
+      "questions": {
+        "outcomes": [
+          "done",
+          "could-not-do"
+        ],
+        "policy": "office-question"
+      }
+    }
+  ],
+  "ok": true,
+  "points": [
+    {
+      "ask": {
+        "possible": true
+      },
+      "available": [
+        {
+          "id": "events.decision",
+          "missing": []
+        },
+        {
+          "id": "events.issue",
+          "missing": [
+            "decision.approved"
+          ]
+        }
+      ],
+      "exit": "next",
+      "from": "start"
+    },
+    {
+      "ask": {
+        "possible": true
+      },
+      "available": [
+        {
+          "id": "events.decision",
+          "missing": []
+        },
+        {
+          "id": "events.issue",
+          "missing": [
+            "decision.approved"
+          ]
+        }
+      ],
+      "exit": "closed-without-answer",
+      "from": "work-1"
+    },
+    {
+      "ask": {
+        "possible": true
+      },
+      "available": [
+        {
+          "id": "events.decision",
+          "missing": []
+        },
+        {
+          "id": "events.issue",
+          "missing": [
+            "decision.approved"
+          ]
+        }
+      ],
+      "exit": "could-not-do",
+      "from": "work-1"
+    },
+    {
+      "ask": {
+        "possible": true
+      },
+      "available": [
+        {
+          "id": "events.decision",
+          "missing": []
+        },
+        {
+          "id": "events.issue",
+          "missing": [
+            "decision.approved"
+          ]
+        }
+      ],
+      "exit": "free",
+      "from": "work-1"
+    },
+    {
+      "ask": {
+        "possible": false,
+        "why": "open-request"
+      },
+      "available": [],
+      "endingOnly": true,
+      "exit": "pending-at-limit",
+      "from": "work-1"
+    },
+    {
+      "ask": {
+        "possible": true
+      },
+      "available": [
+        {
+          "id": "events.decision",
+          "missing": []
+        },
+        {
+          "id": "events.issue",
+          "missing": [
+            "decision.approved"
+          ]
+        }
+      ],
+      "exit": "taken",
+      "from": "work-1"
+    },
+    {
+      "ask": {
+        "possible": true
+      },
+      "available": [
+        {
+          "id": "events.decision",
+          "missing": []
+        },
+        {
+          "id": "events.issue",
+          "missing": [
+            "decision.approved"
+          ]
+        }
+      ],
+      "exit": "closed-without-answer",
+      "from": "work-2"
+    },
+    {
+      "ask": {
+        "possible": true
+      },
+      "available": [
+        {
+          "id": "events.decision",
+          "missing": []
+        },
+        {
+          "id": "events.issue",
+          "missing": [
+            "decision.approved"
+          ]
+        }
+      ],
+      "exit": "could-not-do",
+      "from": "work-2"
+    },
+    {
+      "ask": {
+        "possible": false,
+        "why": "open-request"
+      },
+      "available": [],
+      "endingOnly": true,
+      "exit": "pending-at-limit",
+      "from": "work-2"
+    },
+    {
+      "ask": {
+        "possible": true
+      },
+      "available": [
+        {
+          "id": "events.decision",
+          "missing": []
+        },
+        {
+          "id": "events.issue",
+          "missing": [
+            "decision.approved"
+          ]
+        }
+      ],
+      "exit": "wide",
+      "from": "work-2"
+    },
+    {
+      "ask": {
+        "possible": true
+      },
+      "available": [
+        {
+          "id": "events.decision",
+          "missing": []
+        },
+        {
+          "id": "events.issue",
+          "missing": []
+        }
+      ],
+      "exit": "approved",
+      "from": "work-3"
+    },
+    {
+      "ask": {
+        "possible": true
+      },
+      "available": [
+        {
+          "id": "events.decision",
+          "missing": []
+        },
+        {
+          "id": "events.issue",
+          "missing": [
+            "decision.approved"
+          ]
+        }
+      ],
+      "exit": "cancelled",
+      "from": "work-3"
+    },
+    {
+      "ask": {
+        "possible": false,
+        "why": "open-request"
+      },
+      "available": [],
+      "endingOnly": true,
+      "exit": "pending-at-limit",
+      "from": "work-3"
+    },
+    {
+      "ask": {
+        "possible": true
+      },
+      "available": [
+        {
+          "id": "events.decision",
+          "missing": []
+        },
+        {
+          "id": "events.issue",
+          "missing": [
+            "decision.approved"
+          ]
+        }
+      ],
+      "exit": "rejected",
+      "from": "work-3"
+    },
+    {
+      "ask": {
+        "possible": true
+      },
+      "available": [
+        {
+          "id": "events.decision",
+          "missing": []
+        },
+        {
+          "id": "events.issue",
+          "missing": [
+            "decision.approved"
+          ]
+        }
+      ],
+      "exit": "superseded",
+      "from": "work-3"
+    }
+  ],
+  "posture": {
+    "source": "default",
+    "value": "production"
+  },
+  "problems": [],
+  "proposedMeanings": {
+    "end-10": "granted",
+    "end-11": "refused",
+    "end-12": "closed-without-decision",
+    "end-13": "closed-without-decision",
+    "end-14": "closed-without-decision",
+    "end-5": "closed-without-decision",
+    "end-6": "closed-without-decision",
+    "end-7": "closed-without-decision",
+    "end-9": "closed-without-decision"
+  },
+  "requiredCases": [
+    {
+      "coveredBy": [],
+      "kind": "result",
+      "result": "approved",
+      "step": "work-3"
+    },
+    {
+      "coveredBy": [],
+      "kind": "result",
+      "result": "rejected",
+      "step": "work-3"
+    },
+    {
+      "coveredBy": [],
+      "kind": "result",
+      "result": "cancelled",
+      "step": "work-3"
+    },
+    {
+      "coveredBy": [],
+      "kind": "result",
+      "result": "superseded",
+      "step": "work-3"
+    },
+    {
+      "coveredBy": [],
+      "kind": "result",
+      "result": "pending-at-limit",
+      "step": "work-3"
+    },
+    {
+      "coveredBy": [],
+      "kind": "ending",
+      "step": "end-2"
+    },
+    {
+      "coveredBy": [],
+      "kind": "ending",
+      "step": "end-4"
+    },
+    {
+      "coveredBy": [],
+      "kind": "ending",
+      "step": "end-5"
+    },
+    {
+      "coveredBy": [],
+      "kind": "ending",
+      "step": "end-6"
+    },
+    {
+      "coveredBy": [],
+      "kind": "ending",
+      "step": "end-7"
+    },
+    {
+      "coveredBy": [],
+      "kind": "ending",
+      "step": "end-9"
+    },
+    {
+      "coveredBy": [],
+      "kind": "ending",
+      "step": "end-10"
+    },
+    {
+      "coveredBy": [],
+      "kind": "ending",
+      "step": "end-11"
+    },
+    {
+      "coveredBy": [],
+      "kind": "ending",
+      "step": "end-12"
+    },
+    {
+      "coveredBy": [],
+      "kind": "ending",
+      "step": "end-13"
+    },
+    {
+      "coveredBy": [],
+      "kind": "ending",
+      "step": "end-14"
+    }
+  ],
+  "starts": [
+    {
+      "id": "events.submitted",
+      "label": "Application submitted",
+      "produces": "event-application"
+    }
+  ],
+  "status": "complete",
+  "suppliers": [
+    {
+      "from": [
+        "start"
+      ],
+      "id": "work-1",
+      "pack": "events",
+      "role": "event-application"
+    },
+    {
+      "from": [
+        "work-1"
+      ],
+      "id": "work-2",
+      "pack": "@public-places",
+      "role": "answer"
+    },
+    {
+      "from": [
+        "work-1"
+      ],
+      "id": "work-2",
+      "pack": "@public-places",
+      "role": "reason"
+    },
+    {
+      "from": [
+        "start"
+      ],
+      "id": "work-2",
+      "pack": "events",
+      "role": "event-application"
+    },
+    {
+      "from": [
+        "start"
+      ],
+      "id": "work-3",
+      "role": "event-application"
+    }
+  ],
+  "unavailableReasons": {
+    "open-request": "The request is still open with the office, so only an ending can follow."
+  },
+  "version": "0.0.0"
+}

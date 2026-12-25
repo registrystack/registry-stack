@@ -2,6 +2,7 @@
 //! The officer starters pin Casework policies that this repository holds as
 //! sample projects. Coordinator sends the pin with each request, and Casework
 //! refuses a digest that it does not compute itself.
+use super::run;
 use registry_casework_client::ReviewPolicy;
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, fs, path::Path};
@@ -51,5 +52,67 @@ fn the_officer_starters_pin_the_digests_that_casework_computes() {
             computed(&read(&format!("tests/support/office_answer/{project}"))),
             "{starter} pins another policy digest (left) than Casework computes (right). Copy the digest into the starter and run `coordinatorctl project lock` on it."
         );
+    }
+}
+
+/// The event starter brings one Casework project for all its offices. The
+/// decision of the service names a policy in it, and each question has its own.
+#[test]
+fn the_event_starter_and_its_casework_project_agree() {
+    let starter = "../../products/coordinator/starters/event-permission";
+    let mut project = read(&format!("{starter}/casework/casework.yaml"));
+    for policy in project["reviewPolicies"]
+        .as_object_mut()
+        .unwrap()
+        .values_mut()
+    {
+        if let Some(file) = policy["displaySchema"]["$ref"].as_str() {
+            policy["displaySchema"] = read(&format!("{starter}/casework/{file}"));
+        }
+    }
+    let computed = computed(&project);
+    let policies = computed.keys().map(String::as_str).collect::<Vec<_>>();
+    let expected = ["event-decision", "fire-safety-question", "office-question"];
+    assert_eq!(policies, expected);
+    let service = read(&format!("{starter}/packs/events/service.yaml"));
+    let review = &service["offers"]["decision"]["review"];
+    assert_eq!(
+        review["offices"]["permits"]["policy"], computed["event-decision"],
+        "the service pins another policy digest (left) than Casework computes (right). Copy the digest into service.yaml and run `coordinatorctl project lock` on the starter."
+    );
+
+    // The office can read every field that the service sends. Only the answer
+    // of another office can be missing.
+    let display = &project["reviewPolicies"]["event-decision"]["displaySchema"];
+    let names = |value: &Value| {
+        value
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let mut sent = names(&review["show"]);
+    let mut required = serde_json::from_value::<Vec<String>>(display["required"].clone()).unwrap();
+    sent.sort();
+    required.sort();
+    assert_eq!(required, sent);
+    sent.extend(names(&review["resultsOf"]));
+    sent.sort();
+    let mut known = names(&display["properties"]);
+    known.sort();
+    assert_eq!(known, sent);
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(starter);
+    let casework = root.join("casework");
+    let args = [
+        "--office-policies",
+        "--casework",
+        casework.to_str().unwrap(),
+    ];
+    let report = run(&root, "author", &args, true);
+    assert_eq!(report["diagnostics"], json!([]), "{report}");
+    for policy in report["policies"].as_array().unwrap() {
+        assert_eq!(policy["state"], "fits", "{report}");
     }
 }

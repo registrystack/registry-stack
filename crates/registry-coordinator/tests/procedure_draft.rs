@@ -12,6 +12,8 @@ mod cautions;
 mod changed_installation;
 #[path = "procedure_draft/correction.rs"]
 mod correction;
+#[path = "procedure_draft/decision_answers.rs"]
+mod decision_answers;
 #[path = "procedure_draft/disposition.rs"]
 mod disposition;
 #[path = "procedure_draft/editor_facts.rs"]

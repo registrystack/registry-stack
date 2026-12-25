@@ -8,7 +8,9 @@ mod disposed;
 mod recorded;
 mod restore;
 use super::super::super::procedure::Timeout;
-use super::super::question::{Purpose, CHANGES_REQUESTED_EXIT, COULD_NOT_DO, REASON_FIELD};
+use super::super::question::{
+    Purpose, CHANGES_REQUESTED_EXIT, CLOSED_EXIT, COULD_NOT_DO, REASON_FIELD,
+};
 use super::super::record_read::{RECORD_ID, REQUESTED};
 use super::super::{AuthoredMapping, Member};
 use super::{
@@ -1243,13 +1245,14 @@ mod shared;
 pub(super) use shared::check_shared_samples;
 
 /// The value that an earlier visit supplies at a native path, or nothing when
-/// the request leaves it out.
+/// the request leaves it out. An office that `decides` reads each result of an
+/// owner's question with the question.
 fn supplied(
     choices: &Choices,
     offers: &Offers,
     earlier: &[Prediction],
-    visit: &str,
-    path: &str,
+    (visit, path): (&str, &str),
+    decides: bool,
 ) -> Result<Option<Value>> {
     let none = || {
         wrong(
@@ -1269,11 +1272,18 @@ fn supplied(
     if let Some(own) = &installed.work.own {
         let result = read.result.as_str();
         if field != REASON_FIELD {
+            if decides {
+                let said = own.said(result);
+                return said.map(|text| Some(json!(text))).ok_or_else(none);
+            }
             // The next office reads the owner's words, never the identifier.
             return own
                 .words(result)
                 .map(|words| Some(json!(words)))
                 .ok_or_else(none);
+        }
+        if decides && result == CLOSED_EXIT {
+            return Ok(None);
         }
         if own.words(result).is_none() && result != COULD_NOT_DO {
             return Err(none());
@@ -1470,7 +1480,11 @@ impl Example {
     ) -> Result<Value> {
         let input = &bindings[self.reads[index].id.as_str()]["input"];
         let earlier = &self.reads[..index];
-        let supplied = |visit: &str, path: &str| supplied(choices, offers, earlier, visit, path);
+        let installed = located::offered(self.reads[index].id.as_str(), choices, offers);
+        let ask = installed.and_then(|installed| installed.ask());
+        let decides = ask.is_some_and(|ask| ask.purpose == Purpose::Approval);
+        let supplied =
+            |visit: &str, path: &str| supplied(choices, offers, earlier, (visit, path), decides);
         asked::request(input, &self.start, &supplied)
     }
 

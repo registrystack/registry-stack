@@ -4,7 +4,8 @@
 use super::{
     super::lines::{self, WorkLeft},
     super::question::{Purpose, CLOSED_EXIT, COULD_NOT_DO},
-    corrections::{asked, between, Repeated},
+    answers::shown,
+    corrections::{asked, between, subject_from, Repeated},
     joins::ReadTarget,
     located::{self, named, offered, result_of},
     Choices, Ending, Offers, Placement, SourceChoice, CORRECTION_OVERDUE_EXIT, NEXT_EXIT,
@@ -23,6 +24,9 @@ pub(super) const APPROVAL_NOT_SAID: &str = "procedure.order.approval-not-said";
 
 /// One approval stands for the same order twice.
 const APPROVAL_USED_AGAIN: &str = "procedure.order.approval-used-again";
+
+/// A decision leaves out an answer that only some ways to it bring.
+pub(super) const ANSWER_NOT_SHOWN: &str = "procedure.decision.answer-not-shown";
 
 /// Some cases ask one office twice about one version of a record.
 pub(super) const ASKED_AGAIN: &str = "procedure.decision.same-office-again";
@@ -280,6 +284,49 @@ fn approval_used_again(
             ),
             "Remove one of the two orders, or ask for the decision again before the second one. Keep both if one approval is meant for both.",
         ));
+    }
+    found
+}
+
+/// Decisions that some ways reach with an answer that the service wants to show
+/// and some without it. The office that decides would never see it.
+fn answers_not_shown(
+    choices: &Choices,
+    offers: &Offers,
+    offices: &BTreeMap<LocalId, Office>,
+) -> Vec<Diagnostic> {
+    let mut found = Vec::new();
+    for (index, placement) in choices.placements.iter().enumerate() {
+        let id = placement.id.as_str();
+        // Both parts of an answer come from the same questions.
+        let answers = shown(id, choices, offers).into_iter();
+        let answers = answers.map(|answer| (answer.office, answer));
+        let answers = answers.collect::<BTreeMap<_, _>>().into_values();
+        for answer in answers.filter(|answer| !answer.left_out.is_empty()) {
+            let who = named(id, choices, offers);
+            let office = located::office(answer.office, offices);
+            let left_out = answer.left_out.iter();
+            let left_out = located::listed(left_out.map(|id| named(id, choices, offers)));
+            let shows = answer.from.iter().map(|id| named(id, choices, offers));
+            let shows = shows.collect::<Vec<_>>().join(" or ");
+            let (message, action) = if shows.is_empty() {
+                (
+                    format!("{who} does not show the answer of the office {office} to {left_out}. Only some of the ways to it ask that office."),
+                    "Place this decision once on each way, so that the way with the question shows the answer. Or ask that office on every way.",
+                )
+            } else {
+                (
+                    format!("{who} shows the answer of the office {office} to {shows}. The answer to {left_out} is left out, because only some of the ways to the decision ask for it."),
+                    "Put both into one question on every way. Or place this decision once on each way, and choose there which answer it shows.",
+                )
+            };
+            found.push(warning(
+                ANSWER_NOT_SHOWN,
+                &format!("/placements/{index}"),
+                message,
+                action,
+            ));
+        }
     }
     found
 }
@@ -815,6 +862,7 @@ pub(super) fn check(
     found.extend(late(choices, offers, offices));
     found.extend(approval_not_said(choices, offers));
     found.extend(approval_used_again(choices, offers, approvals));
+    found.extend(answers_not_shown(choices, offers, offices));
     found
 }
 
@@ -967,6 +1015,54 @@ fn asked_again(
     ))
 }
 
+/// Answers that a decision shows although their question was about other
+/// information: another record, or the same one as another step supplied it.
+/// Two readings of one record have a finding of their own.
+fn answers_elsewhere(
+    index: usize,
+    choices: &Choices,
+    offers: &Offers,
+    sources: &BTreeMap<String, Vec<SourceChoice>>,
+    reads: &BTreeMap<&str, ReadTarget<'_>>,
+) -> Vec<Diagnostic> {
+    let placement = &choices.placements[index];
+    let Some(decided) = subject_from(placement, offers, sources) else {
+        return Vec::new();
+    };
+    let shown = shown(&placement.id, choices, offers);
+    let chosen = sources.get(&placement.id).into_iter().flatten();
+    let chosen = chosen.map(|source| source.from.as_str());
+    let answered = chosen.filter(|id| shown.iter().any(|answer| answer.from.contains(id)));
+    let place = |id: &str| match id {
+        "start" => "the start".to_owned(),
+        id => named(id, choices, offers),
+    };
+    let mut found = Vec::new();
+    for visit in answered.collect::<BTreeSet<_>>() {
+        let question = choices.placements.iter().find(|p| p.id == visit);
+        let about = question.and_then(|question| subject_from(question, offers, sources));
+        let Some(about) = about.filter(|about| *about != decided) else {
+            continue;
+        };
+        if reads.contains_key(about) && reads.get(about) == reads.get(decided) {
+            continue;
+        }
+        found.push(warning(
+            "procedure.decision.answer-about-other-information",
+            &format!("/placements/{index}"),
+            format!(
+                "{} decides on the information from {}, but shows the answer to {}, which is about the information from {}.",
+                named(&placement.id, choices, offers),
+                place(decided),
+                named(visit, choices, offers),
+                place(about),
+            ),
+            "Let the question and the decision use the same information, or keep this if the answer also holds for what the office decides on.",
+        ));
+    }
+    found
+}
+
 /// The planner cannot tell whether two places name one record. A real case
 /// compares the readings before it asks, and stops when they are the same.
 pub(super) fn same_record(
@@ -1014,6 +1110,7 @@ pub(super) fn readings(
         if repeated.iter().all(|problem| problem.placement != index) {
             found.extend(asked_again(index, choices, offers, sources, reads, offices));
         }
+        found.extend(answers_elsewhere(index, choices, offers, sources, reads));
         let Some((_, target, decided)) = decisions.get(placement.id.as_str()) else {
             continue;
         };

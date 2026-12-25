@@ -11,7 +11,11 @@ use super::{
     valid_line, CoordinatorService, InstalledOffer, Offer, Outputs, Uses, Work, PENDING_EXIT,
 };
 use crate::{
-    authoring::{activities::CLOSED_STATUSES, FieldName},
+    authoring::{
+        activities::CLOSED_STATUSES,
+        procedure::packs::{Part, ResultOf},
+        FieldName,
+    },
     definition::{Fields, Member, Reference},
     CoordinatorError, Result,
 };
@@ -25,7 +29,7 @@ mod late;
 mod own;
 pub(super) use late::WhenLate;
 pub(super) use own::{
-    part, supplier, About, Own, OwnQuestion, COULD_NOT_DO, DONE, REASON_FIELD, RESULT_FIELD,
+    supplied, supplier, About, Own, OwnQuestion, COULD_NOT_DO, DONE, REASON_FIELD, RESULT_FIELD,
 };
 
 /// Casework can close a request that nobody answered.
@@ -71,6 +75,12 @@ pub(super) struct Review {
         schemars(schema_with = "super::request::query_schema")
     )]
     show: BTreeMap<FieldName, Source>,
+    /// What other offices answered earlier in the case, to questions of the
+    /// procedure's owner. Keys are further names in the policy's display, which
+    /// must not require them. An answer is shown with its question. A public
+    /// reason is free text and can name a person. Omit it to show no answers.
+    #[serde(default, rename = "resultsOf")]
+    results_of: BTreeMap<FieldName, ResultOf>,
     /// Reference that lets the requester recognize this request. The officer receives it.
     reference: Source,
     /// The exact version to decide on. The officer receives it.
@@ -242,6 +252,8 @@ pub(super) struct Ask<'a> {
     /// Declared answers or decision statuses, with their labels.
     results: Vec<(&'a str, &'a DisplayText)>,
     pub offices: &'a BTreeMap<LocalId, Office>,
+    /// Earlier answers that a decision shows too.
+    results_of: Option<&'a BTreeMap<FieldName, ResultOf>>,
     /// Present for a question that the owner of the procedure wrote.
     pub own: Option<&'a Own>,
 }
@@ -264,6 +276,7 @@ impl Offer {
                     .map(|(status, decided)| (status.as_str(), &decided.label))
                     .collect(),
                 offices: &review.offices,
+                results_of: Some(&review.results_of),
                 own: None,
             });
         }
@@ -280,6 +293,7 @@ impl Offer {
                 .map(|(id, answer)| (id.as_str(), &answer.label))
                 .collect(),
             offices: &question.offices,
+            results_of: None,
             own: None,
         })
     }
@@ -299,6 +313,17 @@ impl<'a> Ask<'a> {
     pub(super) fn label(&self, exit: &str) -> Option<&'a str> {
         let declared = self.results.iter().find(|(id, _)| *id == exit);
         declared.map(|(_, label)| label.as_str())
+    }
+
+    /// The earlier answers of other offices that this request shows, by name.
+    pub(super) fn results_of(&self) -> impl Iterator<Item = (&'a FieldName, &'a ResultOf)> {
+        self.results_of.into_iter().flatten()
+    }
+
+    /// Whether the request can leave out this displayed name.
+    pub(super) fn optional(&self, name: &str) -> bool {
+        self.own.is_some_and(|own| own.optional(name))
+            || self.results_of().any(|(other, _)| other.0 == name)
     }
 
     /// Whether an example can say when the office answers. The sample answer
@@ -375,6 +400,17 @@ impl<'a> Ask<'a> {
         for source in self.sources() {
             service.check_field(offer, source)?;
         }
+        let mut parts = BTreeSet::new();
+        for (name, result) in self.results_of() {
+            if self.show.contains_key(name) || !parts.insert((&result.office, result.part)) {
+                return Err(invalid(
+                    "Give each entry of resultsOf a name that show does not use, and list each part of an office's answer once.",
+                ));
+            }
+        }
+        if self.show.len() + parts.len() > 16 {
+            return Err(invalid("Show at most 16 names with a decision."));
+        }
         let digest = self.subject.digest_from.as_ref();
         let digest = digest.ok_or_else(|| invalid("Name the source of the subject's digest."))?;
         if service.check_field(offer, digest)?["pattern"] != DIGEST {
@@ -439,6 +475,15 @@ impl<'a> Ask<'a> {
     }
 }
 
+/// The words for an earlier answer that a decision shows.
+pub(super) fn result_label(result: &ResultOf) -> String {
+    let part = match result.part {
+        Part::Answer => "Answer",
+        Part::Reason => "Public reason",
+    };
+    format!("{part} of the office {}", result.office)
+}
+
 impl CoordinatorService {
     /// The possible results of a request to an office.
     pub(super) fn office_exits(&self, offer: &Offer) -> Result<Vec<String>> {
@@ -498,6 +543,18 @@ impl<'a> InstalledOffer<'a> {
         self.work.ask()
     }
 
+    /// The words for an earlier answer that this decision shows, by the name of
+    /// its fact.
+    pub(super) fn shown_label(&self, fact: &str) -> Option<String> {
+        let ask = self.ask()?;
+        let mut answers = ask.results_of().map(|(_, result)| result);
+        let result = answers.find(|result| {
+            let (pack, role, _) = supplied(result);
+            self.fact_name((pack.as_str(), &role)) == fact
+        })?;
+        Some(result_label(result))
+    }
+
     fn describe_field(&self, source: &Source) -> Value {
         let fact = self.inputs[&source.slot];
         self.in_pack(fact, json!({"role":fact.1,"field":source.field.0}))
@@ -517,11 +574,15 @@ impl<'a> InstalledOffer<'a> {
     // Everything that leaves for the office is listed. The displayed fields
     // are separate from the reference and subject the officer also receives.
     pub(super) fn describe_ask(&self, ask: &Ask) -> Result<Value> {
-        let show = ask
+        let mut show = ask
             .show
             .iter()
             .map(|(name, source)| self.row(&name.0, source))
             .collect::<Result<Vec<_>>>()?;
+        show.extend(ask.results_of().map(|(name, result)| {
+            let (pack, role, field) = supplied(result);
+            json!({"name":name.0,"label":result_label(result),"pack":pack,"role":role,"field":field})
+        }));
         let mut also = vec![self.row("requesterReference", ask.reference)?];
         also.push(json!({"name":"subject.source","value":ask.subject.source}));
         also.push(json!({"name":"subject.type","value":ask.subject.kind}));
@@ -629,12 +690,14 @@ impl<'a> InstalledOffer<'a> {
     }
 
     /// Values an officer request carries, by the name in its disclosure.
+    /// `answers` holds those that an earlier question of the owner supplies.
     pub(super) fn ask_mapping(
         &self,
         ask: &Ask,
         office: &LocalId,
         inputs: &BTreeMap<&str, &str>,
         outputs: &Outputs<'_>,
+        answers: Vec<(&FieldName, Reference)>,
     ) -> Result<Fields> {
         self.check_subject(ask, inputs, outputs)?;
         let literal = |value| Member::Reference(Reference::Literal { value });
@@ -656,6 +719,9 @@ impl<'a> InstalledOffer<'a> {
         let mut snapshot = BTreeMap::new();
         for (name, source) in ask.show {
             snapshot.insert(name.0.clone(), read(source)?);
+        }
+        for (name, answer) in answers {
+            snapshot.insert(name.0.clone(), Member::Reference(answer));
         }
         if let Some((name, text)) = ask.own.and_then(Own::instructions) {
             snapshot.insert(name.to_owned(), literal(json!(text)));

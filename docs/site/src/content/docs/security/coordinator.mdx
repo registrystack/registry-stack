@@ -634,6 +634,12 @@ In `dependencies.yaml`, `facts` limits which facts a procedure's owner can show 
 It doesn't limit the owner's text. A question that stands after an earlier answer can repeat what that answer was, also when `resultOf` doesn't pass it on. Coordinator can't check this.
 The office also gets the reference and the ID and version of the record, which the service declares. Don't declare a field as `reference` that not every office may see, such as a national ID number.
 
+A second office can read the public reason of the first one, when `resultOf` of an office or `resultsOf` of a decision lists it.
+The reason is free text and can name a person. It is copied into the request to the second office, and Casework keeps it there for the time that the second policy sets.
+Coordinator can't check what the staff write, so tell them that another office reads it. No setting passes on a private reason.
+With `resultsOf`, the office that decides reads an answer without its record. The question can be about another record or an earlier version than the decision, and `author` warns about that.
+If only a read names the record of the question, every case about that version shares the answer. An officer can then read an answer, and with it a public reason, that was given in another case. Name a record that belongs to one case on the start if this must not happen.
+
 If a service says that an order needs an approval, Coordinator checks this when a version is saved and loaded. A withdrawal after the approval doesn't stop the order, and neither does a refusal by a different decision.
 The approval covers only the input that the decision is about. If the order also sends an amount from another reading, nobody has decided on that amount.
 One approval can stand for several orders. `author` warns only when the same order can run twice after it.
@@ -662,6 +668,7 @@ If the check fails, the handover stays open. The check never repeats the origina
     crates/registry-coordinator/src/http.rs office, run_recovery_caller;
     crates/registry-coordinator/src/authoring/planner/question.rs alsoSent; crates/registry-coordinator/src/authoring/planner/draft/own.rs;
     crates/registry-coordinator/src/authoring/procedure/packs/installed/offices.rs check_facts;
+    crates/registry-coordinator/src/authoring/planner/draft/answers.rs shown;
     crates/registry-coordinator/tests/review_wait_postgres.rs unknown_reminders_are_scoped_to_the_operator_workflows_and_cursor;
     crates/registry-coordinator/tests/deployment_postgres.rs two_flows_upgrade_roll_back_and_remove_without_touching_each_other;
     crates/registry-coordinator/src/store/continuity.rs resolve_follow_up_owned, reserve_reminder;

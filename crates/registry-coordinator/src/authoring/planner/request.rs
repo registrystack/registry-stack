@@ -223,6 +223,9 @@ impl InstalledOffer<'_> {
                 labels.insert(name.to_owned(), title.to_owned());
             }
         }
+        for (name, result) in ask.iter().flat_map(|ask| ask.results_of()) {
+            labels.insert(name.0.clone(), super::question::result_label(result));
+        }
         Ok(labels)
     }
 

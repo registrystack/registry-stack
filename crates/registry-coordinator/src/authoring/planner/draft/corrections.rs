@@ -87,10 +87,21 @@ pub(super) fn asked<'a>(
     sources: &'a BTreeMap<String, Vec<SourceChoice>>,
 ) -> Option<Asked<'a>> {
     let offer = offers.get(&placement.offer)?;
+    let read = subject_from(placement, offers, sources)?;
+    question(offer, placement.office.as_ref()?, read)
+}
+
+/// The start or the reading that names the record this request is about.
+pub(super) fn subject_from<'a>(
+    placement: &Placement,
+    offers: &Offers,
+    sources: &'a BTreeMap<String, Vec<SourceChoice>>,
+) -> Option<&'a str> {
+    let offer = offers.get(&placement.offer)?;
     let subject = offer.inputs[offer.ask()?.subject_slot()?];
     let mut chosen = sources.get(&placement.id)?.iter();
     let source = chosen.find(|source| source.fact(offer.alias) == subject)?;
-    question(offer, placement.office.as_ref()?, source.from.as_str())
+    Some(source.from.as_str())
 }
 
 /// Whether every route to this activity passes the earlier one.

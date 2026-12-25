@@ -9,6 +9,7 @@ use super::{
 use crate::{
     authoring::planner::draft::located::listed,
     authoring::planner::{
+        lines,
         question::{
             Ask, Own, Purpose, CLOSED_EXIT, COULD_NOT_DO, DONE, REASON_FIELD, RESULT_FIELD,
         },
@@ -65,12 +66,22 @@ fn member(
     }
 }
 
-/// The displayed facts of one evaluated request. An owner's instructions are
-/// fixed text, so nobody has to confirm them in each example.
+/// The displayed facts of one evaluated request. An owner's instructions and
+/// the text in place of an answer that this step cannot have are fixed, so
+/// nobody has to confirm them in each example.
 pub(super) fn shown(request: &Value, ask: &Ask) -> Result<Values> {
     let mut shown = super::restore::values(&request["context"]["snapshot"])?;
     if let Some((name, _)) = ask.own.and_then(Own::instructions) {
         shown.remove(name);
+    }
+    for (name, _) in ask.results_of() {
+        let fixed = [lines::NOT_ASKED, lines::NOT_ALWAYS_ASKED];
+        if shown
+            .get(&name.0)
+            .is_some_and(|text| fixed.contains(&text.as_str()))
+        {
+            shown.remove(&name.0);
+        }
     }
     Ok(shown)
 }
@@ -135,20 +146,16 @@ impl Prediction {
         } else {
             &["response", "lostReply"]
         })?;
-        let names = ask
-            .show
-            .keys()
-            .map(|name| name.0.as_str())
-            .collect::<Vec<_>>();
-        // A public reason that an earlier office left out is not shown.
+        let answers = ask.results_of().map(|(name, _)| name);
+        let names = ask.show.keys().chain(answers);
+        let names = names.map(|name| name.0.as_str());
+        // A public reason that an earlier office left out is not shown, and no
+        // answer of an office that this procedure does not ask.
         let query = self.query()?;
-        let given = names.iter().copied();
-        let given = given.filter(|name| {
-            ask.own.is_none_or(|own| !own.optional(name)) || query.contains_key(*name)
-        });
+        let given = names.filter(|name| !ask.optional(name) || query.contains_key(*name));
         // An office reads the whole public reason of an earlier one.
         verify_within(query, &given.collect::<Vec<_>>(), "/query", |name| {
-            if ask.own.is_some_and(|own| own.optional(name)) {
+            if ask.optional(name) {
                 MAXIMUM_PUBLIC_REASON_BYTES
             } else {
                 MAXIMUM_VALUE

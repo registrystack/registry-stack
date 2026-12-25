@@ -9,7 +9,7 @@ pub(crate) use installed::lock;
 pub use installed::{dependencies_schema, pack_schema};
 pub(in crate::authoring) use installed::{
     describe_policies, installed_services, Installation, Office, Part, QuestionOutcome, Questions,
-    ReleasePin, INSTRUCTIONS, MAXIMUM_INSTRUCTIONS,
+    ReleasePin, ResultOf, INSTRUCTIONS, MAXIMUM_INSTRUCTIONS,
 };
 use serde::{Deserialize, Serialize};
 use std::{

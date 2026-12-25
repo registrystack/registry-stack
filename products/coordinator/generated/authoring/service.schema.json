@@ -746,6 +746,21 @@
       ],
       "type": "object"
     },
+    "Part": {
+      "description": "What an office passes on. There is no part for a private reason.",
+      "oneOf": [
+        {
+          "const": "answer",
+          "description": "The chosen answer, in the owner's words.",
+          "type": "string"
+        },
+        {
+          "const": "reason",
+          "description": "The public reason, as the office wrote it.",
+          "type": "string"
+        }
+      ]
+    },
     "Policy": {
       "additionalProperties": false,
       "properties": {
@@ -1030,6 +1045,25 @@
         }
       ]
     },
+    "ResultOf": {
+      "additionalProperties": false,
+      "description": "Part of an earlier answer that this office may see.",
+      "properties": {
+        "office": {
+          "$ref": "#/$defs/LocalId",
+          "description": "The office that gave the answer."
+        },
+        "part": {
+          "$ref": "#/$defs/Part",
+          "description": "The part of its answer. The private reason never leaves its office."
+        }
+      },
+      "required": [
+        "office",
+        "part"
+      ],
+      "type": "object"
+    },
     "Review": {
       "additionalProperties": false,
       "description": "A decision an office makes under a reviewed approval policy.",
@@ -1065,6 +1099,17 @@
         "reference": {
           "$ref": "#/$defs/Source",
           "description": "Reference that lets the requester recognize this request. The officer receives it."
+        },
+        "resultsOf": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ResultOf"
+          },
+          "default": {},
+          "description": "What other offices answered earlier in the case, to questions of the\nprocedure's owner. Keys are further names in the policy's display, which\nmust not require them. An answer is shown with its question. A public\nreason is free text and can name a person. Omit it to show no answers.",
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
         },
         "show": {
           "additionalProperties": {

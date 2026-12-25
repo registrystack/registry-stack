@@ -1361,6 +1361,37 @@ workLists:
   The owner's own text can say what the route already tells, such as an earlier answer.
 - To pass on what another office said, use `resultOf` in place of `from`, for example `resultOf: {office: public-places, part: reason}`. `part: answer` is the chosen answer in the owner's words. `part: reason` is the public reason. A private reason never leaves its office. The next office sees the answer without its question, so choose a `label` that fits any question to the first office.
 
+The office that decides can read these answers too. In `service.yaml`, list them under `review.resultsOf` of the decision:
+
+```yaml
+review:
+  resultsOf:
+    fireSafety:
+      office: fire-safety
+      part: answer
+    fireSafetyReason:
+      office: fire-safety
+      part: reason
+```
+
+- Each key is a further name in the display of the approval policy, beside those in `show`. Together they are at most 16.
+- `part: answer` shows the question with the answer in the owner's words, for example `"Are the exits wide enough?" Yes, they are`. It also says "Could not do this check" and "Closed without an answer".
+- `part: reason` shows the public reason, if the office gave one. It is free text and can name a person, so list it only if the office that decides needs it.
+- The office must have `questions` in `dependencies.yaml`.
+- The answer only informs. No route and no field of a register depends on it.
+
+If no way to the decision asks that office, each of its names holds the text "This office was not asked." If only some ways do, it holds "Not every case asks this office, so its answer is not shown here." An example doesn't repeat these fixed texts.
+The display schema of the approval policy must list each name. It must not require the name of a reason, because the office can leave a reason out.
+Allow 640 characters for an answer with its question and 2,000 for a reason. A change to the schema needs a new version of the policy, and its new digest in `service.yaml`.
+Casework takes at most 16 KiB for everything that one task shows. The answers and reasons of six or more offices can pass that if they are long. Casework then refuses the request in the running case, and no check says so before. Show the reason only of the offices where it is needed.
+If every way to the decision asks the office twice, the owner chooses the question in `sources`, the same one for the answer and the reason.
+The warning `procedure.decision.answer-not-shown` names a decision that only some ways reach with an answer, and the question that is left out. If another question to that office is on every way, the decision shows that answer only. Place the decision once on each way, or ask the office on every way.
+
+The text doesn't say what the answer was about:
+
+- The question can be about an earlier version, or about another record such as the place, while the decision is about the application. `author` warns with `procedure.decision.answer-about-other-information`, or with `procedure.decision.check-of-other-reading` for two readings of one record.
+- If only a read names the record of the question, all cases about this version of it share one answer. The office that decides can then read an answer that was given in another case. `sharedAnswer` in the report says that a question is shared.
+
 The office answers about one version of one record, so the service must name that record.
 In `service.yaml`, set `subject` on the start, with `source`, `type`, `idField` and `versionField`. The last two name the fields that hold the identifier and the version.
 A BReg record read supplies the last two itself. Add `referenceField` for the field that staff know the work by.
@@ -1471,6 +1502,11 @@ The [event permission starter](https://github.com/registrystack/registry-stack/t
 {/* Evidence: products/coordinator/starters/event-permission/dependencies.yaml;
     crates/registry-coordinator/src/authoring/procedure/packs/installed/offices.rs check, check_facts, Part;
     crates/registry-coordinator/src/authoring/planner/identity.rs Identity;
+    crates/registry-coordinator/src/authoring/planner/question.rs Review, result_label;
+    crates/registry-coordinator/src/authoring/planner/draft/answers.rs shown;
+    crates/registry-coordinator/src/authoring/planner/draft/cautions.rs answers_not_shown, answers_elsewhere;
+    crates/registry-coordinator/src/authoring/planner/lines.rs NOT_CHECKED, CLOSED, NOT_ASKED, NOT_ALWAYS_ASKED;
+    crates/registry-coordinator/tests/procedure_draft/decision_answers.rs;
     crates/registry-coordinator/src/authoring/planner/draft/own.rs about;
     crates/registry-coordinator/src/authoring/planner/question/own.rs MAXIMUM_ANSWERS, sharedAnswer;
     crates/registry-coordinator/src/authoring/planner/question/late.rs WhenLate;

@@ -1,0 +1,180 @@
+# The policies of the three offices in this starter. The permits office decides
+# under event-decision. The other two answer whatever a procedure asks them, so
+# a new question needs no change here.
+apiVersion: id.registrystack.org/formats/casework/project/v1
+kind: CaseworkProject
+project:
+  id: event-permission
+  version: "1"
+accessProfiles:
+  staff:
+    principalClaim: sub
+    requiredScopes: [casework:staff]
+    actsAs: staff
+  supervisor:
+    principalClaim: sub
+    requiredScopes: [casework:supervise]
+    actsAs: supervisor
+  administrator:
+    principalClaim: sub
+    requiredScopes: [casework:admin]
+    actsAs: administrator
+  procedures:
+    principalClaim: sub
+    requiredScopes: [casework:request]
+    actsAs: requester
+queues:
+  permits:
+    label: Decisions on events
+  public-places:
+    label: Questions about public places
+  fire-safety:
+    label: Questions about fire safety
+teams:
+  permits-office:
+    label: Permits office
+    serves: [permits]
+    memberProfiles: [staff]
+    supervisorProfiles: [supervisor]
+  public-places-office:
+    label: Public places office
+    serves: [public-places]
+    memberProfiles: [staff]
+    supervisorProfiles: [supervisor]
+  fire-safety-office:
+    label: Fire safety office
+    serves: [fire-safety]
+    memberProfiles: [staff]
+    supervisorProfiles: [supervisor]
+reviewPolicies:
+  # packs/events/service.yaml pins the digest of this policy.
+  event-decision:
+    version: "1"
+    label: Decision on an event
+    purpose: approval
+    context:
+      mode: submitted
+    stages:
+      - id: decide
+        label: Decide
+        queue: permits
+        decidingProfiles: [staff]
+        # The producer names no initiator, so Casework has nobody to exclude.
+        excludeInitiator: false
+        requiredApprovals: 1
+    retention:
+      terminalRetentionDays: 90
+      accountabilityRetentionDays: 365
+    displaySchema:
+      type: object
+      additionalProperties: false
+      required: [event, place, date]
+      properties:
+        event: {type: string, title: Event, maxLength: 128}
+        place: {type: string, title: Place, maxLength: 128}
+        date: {type: string, title: Date, maxLength: 64}
+        # The question to the fire safety office with its answer, or a text that
+        # says that the office was not asked.
+        fireSafety: {type: string, title: Fire safety, maxLength: 640}
+    outcomes:
+      approved:
+        label: Permit the event
+        settlement: approved
+        reasonRequired: false
+        publicReason: optional
+      rejected:
+        label: Refuse the event
+        settlement: rejected
+        reasonRequired: false
+        publicReason: optional
+  office-question:
+    version: "1"
+    label: Question for the public places office
+    purpose: answer
+    context:
+      mode: submitted
+    stages:
+      - id: answer
+        label: Answer the question
+        queue: public-places
+        decidingProfiles: [staff]
+        excludeInitiator: false
+        requiredApprovals: 1
+    retention:
+      terminalRetentionDays: 90
+      accountabilityRetentionDays: 365
+    displaySchema:
+      $ref: schemas/public-places.schema.json
+    # A request narrows this field to its own answers with resultConstraints.
+    resultSchema:
+      type: object
+      additionalProperties: false
+      required: [result]
+      properties:
+        result:
+          type: string
+          title: Answer
+          minLength: 1
+          maxLength: 128
+    # A public reason leaves Casework, so the labels warn about it.
+    outcomes:
+      done:
+        label: Done (a reason you give can be read outside this office)
+        settlement: answered
+        reasonRequired: false
+        publicReason: optional
+        resultRequired: true
+      could-not-do:
+        label: Could not do it (your reason can be read outside this office)
+        settlement: answered
+        reasonRequired: false
+        publicReason: required
+  fire-safety-question:
+    version: "1"
+    label: Question for the fire safety office
+    purpose: answer
+    context:
+      mode: submitted
+    stages:
+      - id: answer
+        label: Answer the question
+        queue: fire-safety
+        decidingProfiles: [staff]
+        excludeInitiator: false
+        requiredApprovals: 1
+    retention:
+      terminalRetentionDays: 90
+      accountabilityRetentionDays: 365
+    displaySchema:
+      $ref: schemas/fire-safety.schema.json
+    resultSchema:
+      type: object
+      additionalProperties: false
+      required: [result]
+      properties:
+        result:
+          type: string
+          title: Answer
+          minLength: 1
+          maxLength: 128
+    outcomes:
+      done:
+        label: Done (a reason you give can be read outside this office)
+        settlement: answered
+        reasonRequired: false
+        publicReason: optional
+        resultRequired: true
+      could-not-do:
+        label: Could not do it (your reason can be read outside this office)
+        settlement: answered
+        reasonRequired: false
+        publicReason: required
+trustedProducers:
+  procedures:
+    profile: procedures
+    issuer: https://identity.example.test
+    subject: procedures.example.test
+    sourceNamespaces: [events]
+    reviewPolicies: [event-decision, office-question, fire-safety-question]
+    retention:
+      receiptRetentionDays: 30

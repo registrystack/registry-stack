@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! A non-executable working copy. The temporary edit list is never stored.
 //! Edges live only in BPMN. Reopen joins them to the typed YAML bindings.
+mod answers;
 mod approvals;
 mod candidate;
 mod cautions;
@@ -21,15 +22,15 @@ use super::super::procedure::{seconds, Timeout};
 use super::{
     lines,
     packs::{Installation, Release},
-    question::{OwnQuestion, Purpose, WhenLate, CHANGES_REQUESTED_EXIT},
+    question::{Own, OwnQuestion, Purpose, WhenLate, CHANGES_REQUESTED_EXIT},
     record_read::NEXT_EXIT,
     suppliers::Facts,
     valid_line, Fact, InstalledOffer, Mode, Start, PENDING_EXIT,
 };
 use crate::{
     definition::{
-        CalendarAmount, Confirmation, Meaning, RunAnchorType, RunLimit, TimeLimit, WaitAnchorType,
-        WaitLimit, WorkResolution,
+        CalendarAmount, Confirmation, Meaning, Reference, RunAnchorType, RunLimit, TimeLimit,
+        WaitAnchorType, WaitLimit, WorkResolution,
     },
     CoordinatorError, Result,
 };
@@ -1378,6 +1379,7 @@ fn calculate(
             producers.insert(id.as_str(), (alias, *work));
         }
         let roles = installed.facts();
+        let shown = answers::shown(id, choices, offers);
         let mut chosen = BTreeMap::new();
         workflow["bindings"][id] = match question {
             Some(question) => json!({"type":"call", "ask":question}),
@@ -1457,9 +1459,11 @@ fn calculate(
         if let Some(sources) = sources {
             let names = roles
                 .iter()
-                .map(|&fact| installed.fact_name(fact))
+                .copied()
+                .chain(shown.iter().map(answers::Shown::fact))
+                .map(|fact| installed.fact_name(fact))
                 .collect::<Vec<_>>();
-            if sources.is_empty() || sources.len() > roles.len() {
+            if sources.is_empty() || sources.len() > names.len() {
                 return Err(misplaced(
                     format!("{place}/sources"),
                     format!("{who} needs one source for each input."),
@@ -1479,7 +1483,10 @@ fn calculate(
                         "Remove pack. Name it only for information from another pack.",
                     ));
                 }
-                let capable = if source.from == "start" {
+                let answer = shown.iter().find(|answer| answer.fact() == fact);
+                let capable = if let Some(answer) = answer {
+                    answer.from.contains(&source.from.as_str())
+                } else if source.from == "start" {
                     starts
                         .values()
                         .any(|(owner, start)| (owner.as_str(), &start.produces) == fact)
@@ -1498,7 +1505,7 @@ fn calculate(
                         outputs.any(|output| prior.get(from).is_some_and(|exit| output.on(exit)))
                     })
                 };
-                if !roles.contains(&fact)
+                if !(roles.contains(&fact) || answer.is_some())
                     || !capable
                     || chosen.insert(fact, source.from.as_str()).is_some()
                 {
@@ -1509,6 +1516,19 @@ fn calculate(
                             "Choose an earlier activity that supplies it. The inputs are {}, each named once.",
                             listed(names.iter().map(String::as_str))
                         ),
+                    ));
+                }
+            }
+            let mut asked = BTreeMap::new();
+            for answer in &shown {
+                let Some(&visit) = chosen.get(&answer.fact()) else {
+                    continue;
+                };
+                if *asked.entry(answer.office).or_insert(visit) != visit {
+                    return Err(misplaced(
+                        format!("{place}/sources"),
+                        format!("{who} would show the answer to one question and the public reason of another one."),
+                        "Choose the same question for both parts of an office's answer.",
                     ));
                 }
             }
@@ -1538,6 +1558,34 @@ fn calculate(
                 found.insert(fact, producer);
             }
         }
+        // An answer that a decision only shows is no input of it. It has a
+        // source where every way asked the office, and a fixed text elsewhere.
+        let mut shows = Vec::new();
+        for answer in &shown {
+            if let Some(text) = answer.absent() {
+                shows.push((answer.name, Reference::Literal { value: json!(text) }));
+                continue;
+            }
+            let (pack, role) = answer.fact();
+            suppliers.push(json!({"id":id,"pack":pack,"role":role,"from":answer.from}));
+            let only = (answer.from.len() == 1).then(|| answer.from[0]);
+            let Some(visit) = chosen.get(&answer.fact()).copied().or(only) else {
+                continue;
+            };
+            resolved
+                .entry(id.clone())
+                .or_insert_with(Vec::new)
+                .push(SourceChoice {
+                    pack: Some(pack.to_owned()),
+                    role: role.clone(),
+                    from: visit.to_owned(),
+                });
+            let step = Reference::Step {
+                step: format!("wait-{visit}"),
+                path: Some(Own::supplied_path(answer.field)),
+            };
+            shows.push((answer.name, step));
+        }
         let complete = found.len() == roles.len();
         let open = roles.iter().find(|fact| !found.contains_key(*fact));
         let open = open.map_or("", |(_, role)| role.as_str());
@@ -1551,6 +1599,10 @@ fn calculate(
             suppliers.iter().find_map(|row| {
                 let visit = row["id"].as_str()?;
                 let role = row["role"].as_str()?;
+                // An open choice between shown answers does not undo a decision.
+                if row["pack"].is_string() {
+                    return None;
+                }
                 let mut chosen = resolved.get(visit).into_iter().flatten();
                 let mut placed = choices.placements.iter();
                 let number = placed.position(|p| p.id == visit && p.offer == decision)?;
@@ -1707,7 +1759,7 @@ fn calculate(
                 }
                 (Some(ask), _, _, Some(office)) => {
                     workflow["bindings"][id]["input"] =
-                        json!(installed.ask_mapping(&ask, office, &inputs, &outputs)?);
+                        json!(installed.ask_mapping(&ask, office, &inputs, &outputs, shows)?);
                     if ask.purpose == Purpose::Approval {
                         if let Some(slot) = ask.subject_slot() {
                             if let Some(&producer) = inputs.get(slot.as_str()) {

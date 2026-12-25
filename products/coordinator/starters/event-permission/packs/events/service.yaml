@@ -10,12 +10,19 @@ types:
       application: {title: Application reference, type: string, minLength: 1, maxLength: 64}
       version: {title: Submitted version, type: string, minLength: 1, maxLength: 64}
       contentDigest:
-        title: Content fingerprint
+        title: Version seal
         type: string
         pattern: '^sha256:[0-9a-f]{64}$'
       event: {title: Event, type: string, minLength: 1, maxLength: 128}
       place: {title: Place, type: string, minLength: 1, maxLength: 128}
       date: {title: Date, type: string, minLength: 1, maxLength: 64}
+  event-permit:
+    title: Issued permit
+    type: object
+    additionalProperties: false
+    required: [receiptId]
+    properties:
+      receiptId: {title: Permit receipt, type: string, format: uuid}
 starts:
   submitted:
     label: Application submitted
@@ -37,7 +44,7 @@ starts:
           properties:
             version: {title: Submitted version, type: string, minLength: 1, maxLength: 64}
             contentDigest:
-              title: Content fingerprint
+              title: Version seal
               type: string
               pattern: '^sha256:[0-9a-f]{64}$'
             event: {title: Event, type: string, minLength: 1, maxLength: 128}
@@ -63,6 +70,10 @@ operations:
   request-decision:
     uses: casework.submit-review-request/v1
     connection: casework
+  issue-permit:
+    uses: service.invoke-function/v1
+    connection: permit-office
+    serviceFunction: issue-permit
 offers:
   decision:
     label: Decide on the event
@@ -75,6 +86,9 @@ offers:
         event: {slot: application, field: event}
         place: {slot: application, field: place}
         date: {slot: application, field: date}
+      # What the fire safety office answered. Where no way asks it, a text says so.
+      resultsOf:
+        fireSafety: {office: fire-safety, part: answer}
       reference: {slot: application, field: application}
       subject:
         source: events
@@ -87,4 +101,19 @@ offers:
         rejected: {label: Event refused}
       offices:
         permits:
-          policy: {id: event-decision, version: "1", digest: sha256:6f69cd555304acb8c59a59c21e9f17d930dc8f5436b19e49b393afb6437e9178}
+          # casework/casework.yaml holds this policy.
+          policy: {id: event-decision, version: "1", digest: sha256:3662f4589260026f2adbee2870455031eff8f2d9ba7db5fba44ff32644d6a0cb}
+  issue:
+    label: Issue the permit
+    kind: action
+    operation: issue-permit
+    inputs: {application: event-application}
+    function:
+      type: order
+      request:
+        application: {slot: application, field: application}
+        version: {slot: application, field: version}
+      receipt: event-permit
+      refusals: [permit-refused]
+      # A permit is issued only after the permits office approved the event.
+      approval: {decision: decision, onDecision: approved}
