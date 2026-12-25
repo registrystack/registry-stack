@@ -468,6 +468,15 @@ Two catalogue rules apply on upgrades:
   compiled policies edited in place while keeping their definition comment. To repair a tampered
   policy without editing managed tables, clear its comment (`COMMENT ON POLICY name ON table IS
   NULL,`) and re-apply the exact target package.
+  At every start, `breg` compares the installed policies that the compiler generates for Record
+  tables with the ones this release computes for the active package, and does not serve over a
+  difference (`startup.database.row-policies-outdated` in [Monitor BReg](../breg-monitor/)). The
+  comparison includes the names of the PostgreSQL roles, so act before you start `breg` after you
+  rename one:
+  - Runtime role: run `bregctl provision` for the active package, then apply the active package
+    again.
+  - Migration role: apply the active package again. If another release built it, activate a
+    successor package instead.
 - Reference-lifecycle constraints: active Records can reference only active targets, and
   tombstoning a referenced target fails with `409 mutation.conflict` (no automatic cascade,
   self-references are allowed). Upgrading a pre-v0.47.0 package requires a fresh database. For
@@ -541,9 +550,9 @@ Replace a value such as `"change 1234"` with the ticket ID and keep the descript
 
 How you supply the ID depends on the BReg command.
 
-- `bregctl apply` takes `--operator-reference` as an optional flag, records `null` when omitted,
-  requires a keyed audit profile when supplied, and refuses non-conforming values with
-  `apply.operator-reference.refused`.
+- `bregctl apply` takes `--operator-reference` as an optional flag, which `--unattended` needs, records
+  `null` when omitted, requires a keyed audit profile when supplied, and refuses non-conforming
+  values with `apply.operator-reference.refused`.
 - `bregctl migration reconcile` requires `--operator-reference` and refuses non-conforming values
   with `migration.reconcile.operator-reference.refused`.
 - `bregctl timer retry`, `bregctl timer pause`, and `bregctl timer resume` require

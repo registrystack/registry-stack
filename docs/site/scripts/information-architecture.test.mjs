@@ -1,6 +1,7 @@
 // Guards the Registry Stack 1.0 product outcomes and their stable entry points.
 
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { test } from 'node:test';
@@ -983,14 +984,39 @@ test('the shared installer guide authenticates assets and previews exact updates
   const managedSetup = devGuide.split('## Install or update rstack\n')[1]?.split('\n## ')[0];
   assert.ok(managedSetup);
   assertOrdered(managedSetup, [
-    '/release/VERIFY.md',
-    'SHA256SUMS',
-    '--asset-dir "$PWD" breg',
+    '/operate/advanced/check-a-release/',
+    'bash rstack-install.sh breg',
     'rstack components list',
-    'rstack update --release <tag> --preview',
+    'rstack update --release <tag> --dry-run',
     'rstack update --release <tag>`',
     'rstack install breg',
   ], 'managed installation');
+});
+
+test('the release check leads from the signature to an installation of exactly the checked files', () => {
+  const page = readFileSync(resolve(siteRoot, 'src/content/docs/operate/advanced/check-a-release.mdx'), 'utf8');
+  const signer = readFileSync(resolve(siteRoot, '../../crates/registry-rstack/src/publisher.rs'), 'utf8');
+  const [, identity] = signer.match(/SIGNER_IDENTITY: &str =\s*"([^"]+)"/);
+  const [, issuer] = signer.match(/SIGNER_ISSUER: &str = "([^"]+)"/);
+  assertOrdered(page, [
+    '\n## 1. ', 'cosign',
+    '\n## 2. ', 'SHA256SUMS', '-SHA256SUMS.sigstore.json', '-release-manifest.json', '-install.sh',
+    '\n## 3. ', 'cosign verify-blob SHA256SUMS', '--bundle', identity, issuer,
+    '\n## 4. ', 'sha256sum --check --strict --ignore-missing SHA256SUMS',
+    '\n## 5. ', '--asset-dir "$PWD" breg', 'rstack --asset-dir "$PWD" update --release',
+  ], 'release check');
+
+  const products = JSON.parse(execFileSync('python3', ['-B', '-c', [
+    'import json, rstack_components',
+    'print(json.dumps({name: [*product["baseline"], *product["optional"]]',
+    '  for name, product in rstack_components.PRODUCTS.items()}))',
+  ].join('\n')], { cwd: resolve(siteRoot, '../../release/scripts'), encoding: 'utf8' }));
+  for (const [name, programs] of Object.entries(products)) {
+    const row = page.split('\n').find((line) => line.startsWith('| `' + name + '` |'));
+    assert.ok(row, name);
+    assert.deepEqual([...row.split('|')[2].matchAll(/`([^`]+)`/g)].map(([, program]) => program).sort(),
+      programs.sort(), name);
+  }
 });
 
 for (const [slug, product] of [
@@ -1012,7 +1038,7 @@ for (const [slug, product] of [
       assert.match(before, /version (?:picker|selector)/i);
     }
     assertOrdered(setup, [
-      '/configure/run-a-project-with-rstack-dev/#install-or-update-rstack',
+      '/operate/advanced/check-a-release/',
       'curl -fsSLO https://github.com/registrystack/registry-stack/releases/latest/download/rstack-install.sh &&',
       `bash rstack-install.sh ${product}`,
       `rstack install ${product}`,

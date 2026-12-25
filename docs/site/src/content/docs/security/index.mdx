@@ -145,6 +145,10 @@ Accept these risks before you use it:
   Slow lookups in one product can delay the others.
 - **One log.** All products write to the same log stream. Their audit journals stay separate.
 
+After a restore, [`--restore-hold`](../operate/one-process/#start-after-a-restore) serves a product without letting it send, retry or erase on its own.
+Coordinator also places the hold in its database, and only a person releases it.
+It limits work the product starts itself, not what callers may do.
+
 Supporting services started with `--process` have their own memory but run under the same account.
 They can read the same files as the shared process.
 
@@ -153,8 +157,8 @@ A system crash collector can ignore that setting, so turn off collection on the 
 
 Use separate containers when products need separate administrators or trust levels, or when no other product may reach Evidence's signing access.
 
-{/* Evidence: crates/registry-compact/src/main.rs, take_posture, refuse_core_dumps, Resources, log_targets;
-    crates/registry-compact/src/packages.rs, verify;
+{/* Evidence: crates/registry-compact/src/main.rs, take_posture, refuse_core_dumps, Resources, log_targets, SENDING, inspect;
+    crates/registry-compact/src/packages.rs, verify, Member::without_sending;
     crates/registry-compact/src/process.rs, command;
     crates/registry-evidence/src/config.rs, RuntimeSignerConfig;
     crates/registry-evidence/src/bundle.rs, AssuranceProfile;

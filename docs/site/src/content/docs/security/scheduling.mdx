@@ -101,14 +101,18 @@ Secret files follow [Secret files](../hardening-checklist/#secret-files) (use `m
 6. **Gate `schedulingctl apply` externally** because activations are unsigned.
 7. **Set `taskGrantStatus` explicitly**, listing at least one authority whenever deferred grants are accepted (`SCHEDULING-RES-02`).
 8. **Scope `appointment.read` and `appointmentReadProfiles` narrowly** (`SCHEDULING-RES-01`, `03`).
-9. **Ship both runtime and `schedulingctl` audit streams** to append-only storage. If `apply` exits `3` (`schedulingctl.activation.applied-unaudited`), the package is active: restore audit and confirm via `schedulingctl status`.
+9. **Ship both runtime and `schedulingctl` audit streams** to append-only storage. If `apply` exits `3` (`schedulingctl.activation.applied-unaudited`), the package is active: restore audit and confirm via `schedulingctl status`. Running `apply` again with the active package writes an `unchanged` entry of its own. It does not complete the entries of the earlier `apply`.
 10. **Set retention windows from policy** (the 7-day owner and receipt defaults are placeholders, `SCHEDULING-DEF-06`). When audit writes to a file, set `audit.retentionDays` (1 to 36500). It has no default, and Scheduling does not start without it.
 11. **Enforce ingress request rate limits** (`SCHEDULING-RES-06`).
-12. **Deduplicate hooks and reminders by `webhook-id`** (`SCHEDULING-RES-07`).
+12. **Deduplicate hooks and reminders by `webhook-id`** (`SCHEDULING-RES-07`). After a restore, those sent after the backup go out again with the same id. To look first, start without sending: reminders, hooks and the erasure of expired data wait (`SCHEDULING-RES-12`), while the API answers and holds still expire. Deadlines keep running: a hook past `hookPayloadRetentionDays` is never sent, and its payload is erased. Keep public traffic closed until lost revocations, cancellations and access changes are repeated: a start without sending does not undo restored access. `scheduling_sending_held` is `1` and the log warns what waits, but the audit journal does not record it. To start this way, use [`registry-compact --restore-hold scheduling`](../../operate/one-process/#start-after-a-restore). The product's own server has no such option, so without `registry-compact` keep the service stopped.
 13. **Deploy pre-1.0 schema upgrades onto a fresh database**.
 14. **Use HTTPS issuers without `allowInsecureHttp`** and declare only intended issuer/JWKS addresses (`SCHEDULING-RES-10`).
 
 {/* Evidence: crates/registry-scheduling/src/store.rs refuse_pre_1_0_schema, UnsupportedPostgres;
+    crates/registry-scheduling/src/runtime.rs without_sending;
+    crates/registry-scheduling/tests/postgres_commitments.rs
+    a_start_without_sending_keeps_reminders_and_hooks_until_an_ordinary_start,
+    a_start_without_sending_erases_no_expired_data;
     crates/registry-scheduling/src/config.rs runtime_refuses_the_retired_plaintext_key,
     listener_requires_a_private_address_or_explicit_container_network, task_grant_status_refused,
     retention_days, default_claim_owner_retention_days, DEFAULT_RECEIPT_RETENTION_DAYS,
@@ -119,7 +123,8 @@ Secret files follow [Secret files](../hardening-checklist/#secret-files) (use `m
     crates/registry-platform-audit/src/writer.rs MissingRetainDays;
     crates/registry-schedulingctl/src/lib.rs schedulingctl.activation.applied-unaudited;
     crates/registry-schedulingctl/tests/activation_postgres.rs
-    an_apply_whose_response_audit_entry_is_refused_reports_it_applied_unaudited;
+    an_apply_whose_response_audit_entry_is_refused_reports_it_applied_unaudited,
+    repeating_the_active_package_reports_unchanged_and_writes_no_ledger_row;
     crates/registry-platform-config/src/blocks.rs, COMPOSE_NATIVE_SECRET_MOUNT. */}
 
 ## Accepted residuals
@@ -136,10 +141,12 @@ A caller can read any self-booked appointment there by ID. Source-managed bookin
 - **`SCHEDULING-RES-04` (unkeyed spent-key digest)**: kept indefinitely so audit-key rotation cannot allow double booking (raw caller/key clear after receipt expiry). Use unguessable keys and restrict DB reads. Related: `SCHEDULING-SEC-09`, `33`.
 - **`SCHEDULING-RES-05` (pseudonymous erased owner digest)**: clearing raw issuer/subject after `claimOwnerRetentionDays` leaves a guessable digest and returns `receipt.unresolved` on later lookups (history/audit retention is separate). Related: `SCHEDULING-SEC-34`, `SCHEDULING-DEF-06`.
 - **`SCHEDULING-RES-06` (no request throttling)**: apply rate limits at ingress (obligation 11). Related: `SCHEDULING-SEC-14`.
-- **`SCHEDULING-RES-07` (at-least-once hooks and reminders)**: lost replies retry, stale reminders can race cancel/reschedule, and unsigned 2xx/terminal statuses settle delivery. Deduplicate on `webhook-id`, use HTTPS, and configure distinct signing keys per destination and reminder purpose ([Receive signed deliveries](../../reference/delivery-signing/)). Related: `SCHEDULING-SEC-24`, `38`.
+- **`SCHEDULING-RES-07` (at-least-once hooks and reminders)**: lost replies retry, stale reminders can race cancel/reschedule, and unsigned 2xx/terminal statuses settle delivery. A restore sends what left after the backup again, with the same id (obligation 12). Deduplicate on `webhook-id`, use HTTPS, and configure distinct signing keys per destination and reminder purpose ([Receive signed deliveries](../../reference/delivery-signing/)). Related: `SCHEDULING-SEC-24`, `38`.
 - **`SCHEDULING-RES-08` (open activation binding race)**: `apply` reads retained deliveries before it takes its locks, so its `blockedHookDeliveries` can miss one an old worker captures meanwhile. That delivery is still blocked and never sent to the new recipient, and startup logs it. Drain deliveries before rebinding. Related: `SCHEDULING-SEC-29`, `32`.
 - **`SCHEDULING-RES-09` (pre-1.0 schema refusals)**: schemas below v200 require a fresh database. Related: `SCHEDULING-SEC-29`.
 - **`SCHEDULING-RES-10` (trusted declared OIDC)**: declared issuer/JWKS URIs are trusted, and development `allowInsecureHttp: true` allows key substitution ([Token issuer and key endpoints](../#token-issuer-and-key-endpoints)). Related: `SCHEDULING-SEC-04`, `16`.
+- **`SCHEDULING-RES-11` (what an unchanged `apply` proves)**: `change: none` says that the ledger, recorded schema version, identity, policy digest, runtime role and grants match the target. It does not inspect the tables, recognise a copied or restored database, or show that the running service loaded the package. Related: `SCHEDULING-SEC-31`.
+- **`SCHEDULING-RES-12` (late erasure after a restore)**: retention waits while Scheduling runs without sending, so personal data can stay past its period. The next ordinary start erases what is overdue. This is deliberate: a restored appointment can carry an end date from before it was moved, and an erased owner cannot be put back. Keep that time short. Related: `SCHEDULING-SEC-34`.
 
 ### SCHEDULING-DEF-04: The channel is not bound to the verified caller
 
@@ -169,7 +176,8 @@ Committed claims, history and pending or uncertain deliveries have no automatic 
     a_signed_reminder_uses_the_standard_webhooks_delivery_contract,
     the_duplicate_guard_is_indexed_on_the_whole_predicate_it_filters;
     crates/registry-scheduling/src/runtime/intents.rs IntentTransport;
-    crates/registry-schedulingctl/tests/activation_postgres.rs startup_refuses_a_database_the_ledger_does_not_name_for_this_package;
+    crates/registry-schedulingctl/tests/activation_postgres.rs startup_refuses_a_database_the_ledger_does_not_name_for_this_package,
+    repeating_the_active_package_refuses_a_database_that_is_not_at_the_target;
     crates/registry-platform-oidc/src/lib.rs a_cross_origin_jwks_must_use_https_even_under_the_http_opt_in,
     cloud_metadata_is_refused_for_declared_and_discovered_key_endpoints;
     crates/registry-scheduling/src/store.rs include_active_duplicates_for_offerings. */}

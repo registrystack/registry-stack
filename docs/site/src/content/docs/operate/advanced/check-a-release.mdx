@@ -1,0 +1,160 @@
+---
+title: Check a release before you install it
+description: Confirm in five steps that the Registry Stack release workflow published the files you downloaded, then install or update rstack from exactly these files.
+status: current
+owner: registry-docs
+source_repos:
+  - registry-stack
+last_reviewed: unreviewed
+doc_type: how-to
+persona:
+  - operator
+locale: en
+standards_referenced: []
+---
+
+From v0.63.0, `rstack` checks who published a release before it adds or updates a program.
+It cannot check an `rstack` that the installer downloads, because the installer starts it at once.
+Follow these five steps yourself in three cases:
+
+- **First installation.** You install `rstack` on a computer or server that does not have it.
+- **First update to v0.63.0 or later.** Your earlier `rstack` does this update, and it compares checksums only.
+- **Installer over an installation.** Use `rstack update` instead where you can. It checks the new `rstack` before it starts it.
+
+You need one extra tool, `cosign`.
+You can do steps 1 to 4 on any computer with internet access, then copy the directory to your server.
+Stop if a step fails, and do not install the files.
+
+## 1. Install cosign
+
+`cosign` checks who signed a file.
+Install version 3 or later from the [Sigstore installation guide](https://docs.sigstore.dev/cosign/system_config/installation/).
+Confirm the version with `cosign version`.
+
+## 2. Download the files
+
+Choose a [release](https://github.com/registrystack/registry-stack/releases) and your platform: `linux-amd64`, `linux-arm64` or `macos-arm64`.
+Then find the programs of each component you want.
+For an update, take every component that `rstack components list` shows as installed.
+
+| Component | Programs |
+| --- | --- |
+| `adapter` | `adapterctl`, `adapter` |
+| `breg` | `bregctl`, `breg`, `breg-mcp`, `breg-review` |
+| `casework` | `caseworkctl`, `casework` |
+| `compact` | `registry-compact` (Linux amd64 only) |
+| `coordinator` | `coordinatorctl`, `coordinator` |
+| `discovery` | `discoveryctl`, `discovery` |
+| `documents` | `documentsctl`, `documents` |
+| `evidence` | `evidencectl`, `evidence`, `evidence-oid4vci`, `evidence-oid4vp` |
+| `manifest` | `registry-manifest` |
+| `messaging` | `messagingctl`, `messaging` |
+| `render` | `registry-render` |
+| `scheduling` | `schedulingctl`, `scheduling` |
+| `session` | `registry-session` |
+
+This example downloads the `breg` component for `linux-amd64`.
+Replace `<tag>` with the exact release tag, including the leading `v`.
+List your own programs after `rstack` in the last command, and use your platform.
+On macOS, add `.tar.gz` to the end of that address. Only `registry-manifest` has no such ending.
+
+```sh wrap test-skip="downloads a published release"
+tag="<tag>"
+mkdir "registry-stack-$tag"
+cd "registry-stack-$tag"
+base="https://github.com/registrystack/registry-stack/releases/download/$tag"
+curl -fsSLO "$base/SHA256SUMS"
+curl -fsSLO "$base/registry-stack-$tag-SHA256SUMS.sigstore.json"
+curl -fsSLO "$base/registry-stack-$tag-release-manifest.json"
+curl -fsSLO "$base/rstack-$tag-install.sh"
+curl -fsSLO "$base/{rstack,bregctl,breg,breg-mcp,breg-review}-$tag-linux-amd64"
+```
+
+`SHA256SUMS` lists the checksum of every file in the release.
+The file ending in `.sigstore.json` is the signature of that list.
+
+{/* Evidence: release/scripts/rstack_components.py, PRODUCTS and PLATFORMS;
+    release/scripts/release_candidate.py;
+    release/VERIFY.md, "Verify macOS native bundles". */}
+
+## 3. Check the signature
+
+```sh wrap test-skip="needs a downloaded release and cosign"
+cosign verify-blob SHA256SUMS \
+  --bundle "registry-stack-$tag-SHA256SUMS.sigstore.json" \
+  --certificate-identity "https://github.com/registrystack/registry-stack/.github/workflows/release.yml@refs/heads/main" \
+  --certificate-oidc-issuer "https://token.actions.githubusercontent.com"
+```
+
+`Verified OK` means that the Registry Stack release workflow signed this list.
+If you see an error, [report it privately](../../../security/report-a-vulnerability/).
+
+{/* Evidence: crates/registry-rstack/src/publisher.rs, SIGNER_IDENTITY and SIGNER_ISSUER;
+    .github/workflows/release.yml. */}
+
+## 4. Check the files
+
+```sh wrap test-skip="needs a downloaded release"
+sha256sum --check --strict --ignore-missing SHA256SUMS
+ls
+```
+
+If your Mac has no `sha256sum`, use `shasum -a 256` in its place.
+
+Compare the two lists.
+Every file you downloaded needs a line that ends in `OK`, except `SHA256SUMS` and its signature.
+A file without a line was not checked, so do not use it.
+The names must also carry the release tag you chose.
+
+## 5. Install exactly these files
+
+If you checked the files on another computer, copy the whole directory to your server.
+Run the command from that directory. Do not download the files again.
+
+For a first installation, name your components after `"$PWD"`:
+
+```sh wrap test-skip="installs a downloaded release"
+bash "rstack-$tag-install.sh" --asset-dir "$PWD" breg
+```
+
+For an update, look at the plan first, then run it:
+
+```sh wrap test-skip="updates an installation"
+rstack --asset-dir "$PWD" update --release "$tag" --dry-run
+rstack --asset-dir "$PWD" update --release "$tag"
+```
+
+The update switches all installed components. It does not migrate your databases, so [plan the upgrade](../upgrade-and-retire/) first.
+
+After the update to v0.63.0 or later, let the updated `rstack` check the same files and keep the signature.
+Name one component you have installed:
+
+```sh wrap test-skip="needs an installed release"
+rstack --asset-dir "$PWD" install breg
+rstack doctor
+```
+
+`rstack doctor` then shows `Publisher: checked` and the date of the signature.
+
+{/* Evidence: crates/registry-rstack/install.sh;
+    crates/registry-rstack/src/cli.rs, report_publisher and doctor;
+    crates/registry-rstack/src/install.rs, publisher_steps, save_bundle and check_saved_publisher. */}
+
+## What rstack checks from now on
+
+Before `rstack` adds or updates a program, it checks that the Registry Stack release workflow signed the release.
+It stops without any change if it cannot confirm this.
+On a server without internet, copy the file ending in `.sigstore.json` with the others and use `--asset-dir`. The check itself needs no network.
+
+If `rstack` refuses a release, read its message before you do anything else:
+
+- **`rstack cannot confirm who published` the release.** Do steps 1 to 4 on another computer. If they succeed, this `rstack` is too old for the release. Run the installer command from the message.
+- **The release is signed, `but not by the job that signs our releases`.** Do not install the files, also not by hand. [Report it privately](../../../security/report-a-vulnerability/).
+- **`This server's clock` differs from the date of the signature.** Correct the clock if it is wrong. If it is right, do not use the files.
+- **`The saved signature` of the release `cannot be confirmed`.** Run the command from the message of `rstack doctor`. It replaces the saved signature with the published one, if that one is good.
+
+A signature does not prove that a release is the newest one.
+See [what the check cannot do](../../../security/openssf-evidence/#what-rstack-checks), and the [full release verification](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md) for an audit with provenance and images.
+
+{/* Evidence: crates/registry-rstack/src/publisher.rs, refusal_text, missing_text and old_release_text;
+    crates/registry-rstack/src/install.rs, PublisherCheck. */}

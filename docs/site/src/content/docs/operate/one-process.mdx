@@ -168,6 +168,7 @@ In containers, this means sharing a network namespace, as the Compose example do
 | A `runtime.yaml` or Adapter project that changed since the start | It is refused when that product next restarts. Restart `registry-compact` to use it. |
 | An Adapter `database` block that no declared write uses | It indicates a payment host, which this program does not serve. |
 | Adapter `--payments-config`, `--profile` or `--pack` | Place `profile.yaml` and `pack.yaml` beside the project. Payments need their own host. |
+| `--restore-hold` for a product that is not served or sends nothing on its own, or beside an Evidence with `credentialStatus` | There is nothing to hold, or the hold would not be enough. See [Start after a restore](#start-after-a-restore). |
 | Several projects of one product, except Coordinator workflows with one `--runtime` | One process runs one instance of each product. |
 
 Services started with `--process` have [further limits](#add-a-supporting-service).
@@ -189,6 +190,8 @@ registry-compact --inspect /etc/registry/service.yaml \
 ```
 
 The JSON report lists each product with its package digest and listeners, the posture and `stopSeconds`.
+`restoreHold` lists the products that a [start after a restore](#start-after-a-restore) holds, and is empty otherwise.
+`sendingBesideHold` lists the products beside them that still send on their own.
 If a product is refused, the error names it and gives the reason.
 
 Set the stop timeout of your container or service manager to more than `stopSeconds`.
@@ -206,6 +209,9 @@ The log has a `serving` line for each product once it answers HTTP.
 This does not show that its database or other dependencies are ready, so check each product's `/ready` route too.
 Keep checking `/ready` while the products run, because a product can lose a dependency without failing.
 
+After a restore, Coordinator answers `503` on `/ready` while it is held, and while a hold stands in its database. The other products answer `200` there also while they are held.
+Do not let a check of Coordinator's `/ready` restart `registry-compact`. A restart ends no hold and stops the other products, and after an incomplete restore the `503` can stay for good.
+
 Neither `--inspect` nor a successful start of the others proves that every setting works.
 Some mistakes appear only when a product connects, such as a database URL that disagrees with the `transport` setting.
 That product is tried again while the others serve, so look for `is not serving` in the log.
@@ -220,6 +226,57 @@ It also covers upgrades and the return to separate containers.
     crates/registry-compact/src/supervisor.rs, drain_bound, DRAIN_MARGIN;
     crates/registry-compact/src/packages.rs, TransferDeadline;
     crates/registry-compact/src/instance.rs, answers. */}
+
+## Start after a restore
+
+A restored database can hold messages, results and hooks that already left after the backup.
+On an ordinary start they go out again, and passed deadlines take effect at once.
+From v0.63.0, `--restore-hold` starts a restored product without that.
+[Start again in stages](../advanced/back-up-and-restore/#start-again-in-stages) has the commands and the work for each stage. This section describes the option.
+
+A held product answers requests, but does not send, retry or erase on its own.
+It stays held when `registry-compact` restarts it after a failure.
+`--restore-hold all` holds every served product that sends on its own.
+
+| Product | With `--restore-hold` |
+| --- | --- |
+| BReg, Casework, Messaging, Scheduling, Document Store | Held for as long as you give the option. The security page of each product says what waits and what still runs. |
+| Coordinator | Held, and it stays held without the option. It answers status and recovery requests, and starts or continues no case. See [Coordinator keeps its hold](#coordinator-keeps-its-hold). |
+| Evidence with `credentialStatus` | Refused beside any hold, because it signs and publishes status from its database. An old database can show a revoked credential as valid. Keep it stopped until that database is recovered through its last change. |
+| Evidence without `credentialStatus`, Discovery, Adapter | Not held, and refused by name, because they send nothing on their own. An Adapter with declared writes still erases the stored answers that have expired. |
+
+A product that you do not name starts as usual, so name every product whose database you restored.
+`registry-compact` cannot see that a database is old.
+Beside a hold, the log also warns `NOT HELD` with the names of the served products that still send on their own.
+`--inspect` lists them in `sendingBesideHold` before you start.
+
+A hold does not close the API, and it does not undo restored access.
+Deadlines keep running, so work can expire at the next ordinary start.
+
+The log repeats `HELD AFTER A RESTORE` with the names of the held products at the start and every five minutes.
+The gauge `<product>_sending_held` is `1`.
+To end the hold, stop `registry-compact` and start it without `--restore-hold`. For Coordinator, a person also has to release the hold in its database.
+
+### Coordinator keeps its hold
+
+The other products are held by the option alone. Coordinator also has a restore hold in its database, which stops every process that uses it.
+`--restore-hold` places that hold before Coordinator listens. If it cannot, Coordinator does not start.
+A hold that stands already stays as it is.
+
+A start without `--restore-hold` does not release the hold. Coordinator then runs and its log warns "The restore hold stands in the database", but no case goes on. A case whose time limit has passed ends as expired.
+A person releases it with `coordinatorctl`, after [the restore steps of Coordinator](../coordinator/#back-up-and-restore).
+Start without the option for Coordinator first, and release the hold then. Every start with the option places a released hold again, also an automatic restart after a failure, and every open case then needs its review again.
+
+Read what waits in the security pages of [BReg](../../security/breg/), [Casework](../../security/casework/), [Coordinator](../../security/coordinator/), [Messaging](../../security/messaging/), [Scheduling](../../security/scheduling/) and the [Document Store](../../security/documents/).
+
+{/* Evidence: crates/registry-compact/src/main.rs, SENDING, inspect, next_start, remind_of_hold,
+    a_hold_reaches_only_products_that_are_served_and_send;
+    crates/registry-compact/src/packages.rs, Member::without_sending, a_held_product_stays_held_when_it_is_started_again,
+    an_inspection_reports_a_coordinator_that_starts_held;
+    crates/registry-coordinator/src/store/recovery.rs, place_restore_hold_at_start;
+    crates/registry-compact/src/packages.rs,
+    a_hold_is_refused_beside_an_evidence_that_publishes_credential_status;
+    crates/registry-compact/tests/processes.rs, a_hold_is_refused_or_reported_and_never_dropped. */}
 
 ## Add a supporting service
 
@@ -298,15 +355,14 @@ An upgrade stops every product in the shared process.
 Take the new `registry-compact` and the tools you migrate with from the same release.
 Follow the order for [upgrading a deployment](../advanced/upgrade-and-retire/#upgrade-in-this-order), with these differences:
 
-- Do the work that the old release can serve through first, such as creating the BReg policy roles and [finishing the open Coordinator cases](../advanced/upgrade-and-retire/#upgrade-coordinator-to-v0620).
+- Do the work that the old release can serve through first, such as creating the BReg policy roles and [finishing the open Coordinator cases](../advanced/upgrade-and-retire/#upgrade-coordinator-to-v0630).
 - Stop `registry-compact` before you apply a change that needs one product to stop. This stops all of them.
-- Take a backup of every product's database while the process is stopped.
+- Stop `registry-compact`, then take a backup of every product's database before you apply a change. PostgreSQL keeps running for it. The Compose recipe has [tested commands](https://github.com/registrystack/registry-stack/blob/main/deploy/examples/business-registration/reviewed-notice/README.md#back-up-without-a-stop).
 - Apply all changes, then start the new `registry-compact`.
 
 To go back before the first start of the new `registry-compact`, restore the backups and start the previous one.
-After that first start, commands and messages may have left that the backups do not know.
-Coordinator and Messaging resume their work as soon as `registry-compact` starts, so on restored databases they can send them a second time.
-Then keep `registry-compact` stopped, follow [Roll back](../advanced/upgrade-and-retire/#roll-back), and [recover Coordinator](../coordinator/#back-up-and-restore) before you start it again.
+After that first start, work may have left that the backups do not know.
+Then follow [Roll back](../advanced/upgrade-and-retire/#roll-back) and [start again in stages](../advanced/back-up-and-restore/#start-again-in-stages).
 Never start an older one against a database that a newer release has changed.
 
 ## Stop
@@ -345,7 +401,7 @@ Each answered a health or readiness check and stopped cleanly.
 Those tests used test data, a test issuer with its keys read from a file, and a test signing service on Linux amd64.
 The following was not tested in production posture:
 
-- an upgrade from one release of `registry-compact` to the next, or the way back
+- an upgrade from one release of `registry-compact` to the next, or the way back, with other products than BReg, Casework, Coordinator and Messaging. The Compose recipe [rehearses both](https://github.com/registrystack/registry-stack/blob/main/deploy/examples/business-registration/reviewed-notice/README.md#rehearse-the-upgrade) with these four
 - requests to the services started with `--process`
 - heavy or long-lasting load, and large amounts of data
 - the longest stop time of each product.
@@ -354,4 +410,5 @@ It was not tested on Linux arm64 or macOS in any posture.
 Try your own combination of products on a copy of your service first.
 
 {/* Evidence: prototypes/compact/production_compact.py; prototypes/compact/README.md, Check the products in production posture;
+    deploy/examples/business-registration/tests/rehearse-upgrade.sh;
     crates/registry-compact/tests/processes.rs, SERVICE. */}

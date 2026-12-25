@@ -27,8 +27,19 @@ Refusals use the [shared RFC 9457 problem envelope](../../errors/#problem-envelo
 ### Idempotency and receipt recovery
 
 `POST /v1/messages` requires an `Idempotency-Key` (1 to 256 visible ASCII chars), scoped per verified issuer and principal (`principalClaim`, default `sub`).
-Choose a random key (such as a UUID): after `retention.receiptRetentionDays`, Messaging clears raw caller fields and stores an unsalted SHA-256 digest of issuer, principal, and key so the key stays spent (`410 idempotency.expired` on exact repeat, `409 idempotency.key-reused` on a different request, and after `retention.recordRetentionDays`, any reuse returns `410 idempotency.expired`).
+Choose a random key (such as a UUID), and never put personal data or a case number in it: after `retention.receiptRetentionDays`, Messaging clears raw caller fields and stores an unsalted SHA-256 digest of issuer, principal, and key so the key stays spent (`410 idempotency.expired` on exact repeat, `409 idempotency.key-reused` on a different request, and after `retention.recordRetentionDays`, any reuse returns `410 idempotency.expired`).
 Rotating the audit reference key frees no spent key.
+
+The same issuer, principal and key always give the same message `id`, also when the database was restored to a time before the submission. Treat the `id` as a name, not a secret: with a guessable key, others can compute it.
+After such a restore, do not repeat submissions to recover the missing ones. The stable id is a safety net for a caller that repeats anyway. The message is not sent twice only when all of these are true:
+
+- The provider has `idempotentSubmit: true`.
+- The provider still remembers the key. Many forget it after hours or days.
+- The repeat has the same content.
+
+Email over SMTP has no such key. A repeated email is sent again under another `Message-ID`, so the recipient can get it twice, but no mail system drops it as known.
+
+The status `submitted` after such a repeat does not prove delivery. The provider can drop the repeat as known and send no new callback, also when it could not deliver the first message. [Restore Registry Messaging](../../../operate/advanced/back-up-and-restore/#restore-registry-messaging) says what to compare. A message that was still queued in the backup is sent when Messaging starts, whether or not it was sent before.
 
 An exact retry on `POST /v1/messages` re-checks current authority and re-renders under the active package before checking the key:
 
@@ -38,10 +49,13 @@ An exact retry on `POST /v1/messages` re-checks current authority and re-renders
 {/* Evidence: crates/registry-messaging/src/config.rs, AccessTokenType;
     crates/registry-messaging/src/auth.rs, authenticate();
     crates/registry-messaging-core/src/wire.rs, idempotency key bounds;
-    crates/registry-messaging/src/messages.rs, SUBMIT_OPERATION, idempotency_key_reference(), lookup_key(), prepare_submission(), replay(), message_receipt();
+    crates/registry-messaging/src/messages.rs, SUBMIT_OPERATION, idempotency_key_reference(), message_id_for(), lookup_key(), prepare_submission(), replay(), message_receipt();
     crates/registry-messaging/src/retention.rs, expire_submission_receipts(), delete_records();
     crates/registry-messaging/src/http.rs, message_receipt(), router();
     crates/registry-messaging/src/metrics.rs;
+    crates/registry-messaging/src/dispatch.rs, provider_idempotency_key();
+    crates/registry-messaging/tests/postgres_dispatch.rs,
+    a_submission_repeated_after_a_restore_keeps_its_message_id_and_provider_key;
     crates/registry-messaging/tests/postgres_messages.rs,
     an_exact_retry_the_caller_may_no_longer_send_is_refused_while_the_first_attempt_stands,
     original_receipt_reads_neither_spend_nor_require_submission_budget. */}

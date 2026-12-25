@@ -11,7 +11,7 @@ locale: en
 standards_referenced: []
 ---
 
-This page states Registry Casework's trust boundaries, operator obligations (1 to 13), and accepted residuals (`CASEWORK-RES-01` to `CASEWORK-RES-13`). Machine-checked invariant rows (`CASEWORK-SEC-NN`) live in `products/casework/contracts/security-invariant-matrix.yaml`. See [Deploy Registry Casework](../../operate/casework/), [configuration reference](../../reference/casework-configuration/), and [task grants](../../reference/casework-task-grants/).
+This page states Registry Casework's trust boundaries, operator obligations (1 to 14), and accepted residuals (`CASEWORK-RES-01` to `CASEWORK-RES-14`). Machine-checked invariant rows (`CASEWORK-SEC-NN`) live in `products/casework/contracts/security-invariant-matrix.yaml`. See [Deploy Registry Casework](../../operate/casework/), [configuration reference](../../reference/casework-configuration/), and [task grants](../../reference/casework-task-grants/).
 
 {/* Evidence: products/casework/contracts/security-invariant-matrix.yaml, invariants. */}
 
@@ -161,7 +161,7 @@ Secret files follow [Secret files](../hardening-checklist/#secret-files) (use `m
 
 1. **Deploy on a fresh PostgreSQL 17+ database** (retired schemas and older servers are refused).
 2. **Run split migration and runtime database roles** in production (`CASEWORK-RES-02`).
-3. **Protect the migration credential, pin `package.expectedDigest`, and record operator references** on apply.
+3. **Protect the migration credential, pin `package.expectedDigest`, and record operator references** on apply. Running `apply` again with the active package writes an `unchanged` entry of its own. It does not complete the entries of the earlier `apply`.
 4. **Treat the runtime credential as write access to Casework state** (`CASEWORK-RES-02`, `CASEWORK-RES-03`).
 5. **Revoke live task grants or Casework eligibility when an officer loses source access**, and keep deferred lifetimes short (`CASEWORK-RES-04`).
 6. **Assign distinct Standard Webhooks keys per completion destination**, verify 300-second timestamps, persist `webhook-id` before acknowledging, and fall back to `GET /v1/review-results` ([Receive completion wakes](../../configure/casework-completion-receivers/)).
@@ -172,8 +172,12 @@ Secret files follow [Secret files](../hardening-checklist/#secret-files) (use `m
 11. **Verify the migration credential owns the activation ledger** before unattended `caseworkctl apply` (`plan` reads only the runtime role).
 12. **Set `audit.retentionDays` (1 to 36500) when audit writes to a file.** Casework does not start without it. Ship sealed files off-host before that period ends.
 13. **Run a content verifier for files of results, and give Casework's Document Store client to nothing else** (`CASEWORK-RES-12`).
+14. **After a restore, start without sending and check what already left.** On an ordinary start, results delivered after the backup go out again with the same `webhook-id`, waiting file deletions run, and passed deadlines take effect. A start without sending does none of these, and people can still work on tasks, except on decisions that need a newly uploaded file while the Document Store is started this way too. Deadlines keep running: the next ordinary start moves tasks whose clock passed and expires open questions, and never delivers a result past its retention. Keep public traffic closed until lost revocations, cancellations and access changes are repeated: a start without sending does not undo restored access. `casework_sending_held` is `1` and the log warns what waits, but the audit journal does not record it. To start this way, use [`registry-compact --restore-hold casework`](../../operate/one-process/#start-after-a-restore). The product's own server has no such option, so without `registry-compact` keep the service stopped.
 
-{/* Evidence: crates/registry-casework/src/store.rs, UnsupportedPostgres, RetiredSchema;
+{/* Evidence: crates/registry-casework/src/runtime.rs, without_sending;
+    crates/registry-casework/tests/review_files_postgres.rs,
+    a_start_without_sending_keeps_results_files_and_clocks_until_an_ordinary_start;
+    crates/registry-casework/src/store.rs, UnsupportedPostgres, RetiredSchema;
     crates/registry-casework/src/activation.rs, SINGLE_ROLE_STATEMENT, RoleMode, MAX_OPERATOR_REFERENCE_BYTES, unattended_reasons();
     crates/registry-casework/src/config.rs, expected_digest, allow_insecure_http, unrestricted_clients_settings,
     revoked_key_ids, sealed_v052_context_preserves_contract_and_v1_requires_a_current_export;
@@ -214,9 +218,12 @@ Secret files follow [Secret files](../hardening-checklist/#secret-files) (use `m
   - The time, or a `503 source.unavailable`, when filtering by one exact subject. This works only for someone who already holds the full binding: source, type, identifier, version, and content digest. It can confirm that a case with that binding is open in their queues, and adds nothing else.
 
   Accept this, or give a queue only to reviewers who may know that its cases exist. Related: `CASEWORK-SEC-03`.
+- **`CASEWORK-RES-14` (what an unchanged `apply` proves)**: `change: none` says that the active package, posture, database identity, recorded schema version, task templates, runtime role mode and grants match the target. It does not inspect the tables, recognise a copied or restored database, or show that the running service loaded the package. A single-role runtime's grants are not checked. Related: `CASEWORK-SEC-23`, `24`.
 
 {/* Evidence: crates/registry-casework/src/task_grants.rs, casework_task_templates;
-    crates/registry-casework/src/activation.rs, activation_layout, casework_activations, casework_schema_migrations;
+    crates/registry-casework/src/activation.rs, activation_layout, casework_activations, casework_schema_migrations, unchanged_in();
+    crates/registry-casework/tests/review_migration_postgres.rs,
+    reapplying_the_active_package_still_meets_every_other_refusal;
     crates/registry-casework-breg/tests/context_provider.rs, task_context_uses_only_its_distinct_profile_and_echoes_the_exact_request;
     crates/registry-casework/src/runtime/completion.rs, quarantine;
     crates/registry-casework/src/runtime.rs, idle_poll;

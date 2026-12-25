@@ -1742,9 +1742,12 @@ Restoring a database cannot undo a message sent or an appointment confirmed afte
 If you cannot account for every effect, keep traffic stopped and repair the upgraded deployment.
 :::
 
-- For Messaging, compare `messagingctl messages show` with provider records while the worker is stopped.
-  Retry only eligible failed sends. Settle unknown outcomes from provider evidence and cancel queued duplicates.
-  A restored queue can send again on startup. Prevent callers from replaying keys missing from the restored database.
+- For Messaging, a restored queue sends again on an ordinary start. While Messaging is stopped,
+  [mark the messages that may have left](../back-up-and-restore/#mark-messages-that-may-have-left), and settle each from provider records.
+  Do not cancel a message that may have left: `cancelled` says that it was never sent.
+  Compare the id, the acceptance time and the attempt time, never the id alone. Retry only eligible failed sends.
+  Prevent callers from repeating submissions that are missing from the restored database.
+  The stable message id is [a safety net, not a recovery step](../../../reference/apis/registry-messaging/#idempotency-and-receipt-recovery), and releases before v0.63.0 do not have it.
 - For Scheduling, rebook missing appointments through their owning product or reduce the affected supply.
   Check which bookings already exist before rebooking. Tell affected people about any change.
 - For Scheduling and Document Store, restore the pre-upgrade database, because v0.60.0 refuses to start on one that retains

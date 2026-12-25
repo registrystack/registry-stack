@@ -11,6 +11,108 @@
   so that a consumer can count an attempt on its own clock.
 - `registry-platform-httputil`: `BearerToken::caller_digest` tells whether two
   credentials name the same issuer and subject, without showing either.
+- Added: `rstack` checks offline that the release workflow of this repository
+  signed a release before it installs or updates a program. This covers
+  `rstack install`, `rstack update`, `rstack update --dry-run` and the installer
+  over an existing installation. If it cannot confirm the signature, it changes
+  nothing and names the next step. No option turns the check off.
+  - The update into this version is still done by your present `rstack`, which
+    does not check. Do the steps in
+    [Check a release](../../docs/site/src/content/docs/operate/advanced/check-a-release.mdx)
+    once before it.
+  - An installation of an earlier `rstack` has no saved signature. `rstack
+    doctor` names the command that adds it. The same command replaces a saved
+    signature that does not fit.
+  - `crates/registry-rstack/install.sh` from a checkout installs v0.63.0 and
+    later. For an earlier release it stops before any download and names the
+    installer of that release.
+  - The JSON reports of install, update and doctor state `publisher` and
+    `signed_at`. Install and update also state `warnings`, for example for a
+    release that is more than 60 days old. Doctor also states `notes`.
+- BREAKING: `rstack update` and `rstack install` with `--asset-dir`, and the
+  installer with `--asset-dir` over an existing installation, need the release
+  file `registry-stack-vX.Y.Z-SHA256SUMS.sigstore.json` in that directory.
+  Without it they change nothing and exit `3`. `rstack install` does not need it
+  again once the installation has saved it. A first installation from
+  `--asset-dir` goes on without the file, prints `Publisher: NOT CHECKED` and
+  names the command that checks it.
+  Migration: download the file from the release page and put it beside
+  `SHA256SUMS`. Check: run
+  `rstack --asset-dir DIR update --release vX.Y.Z --dry-run` (confirm exit `0`
+  and `Publisher: checked`).
+- Added: `registry-compact --restore-hold PRODUCT` serves a restored product
+  without letting it send, retry or erase on its own, also when it is restarted
+  after a failure. It holds BReg, Casework, Coordinator, Messaging, Scheduling
+  and the Document Store. `all` holds every served product that sends on its own.
+  Coordinator also places the restore hold in its database, and a start without
+  the option does not release it: a person does, with `coordinatorctl`. While it
+  is held or a hold stands in its database, Coordinator answers `503` on
+  `/ready`. The other held products answer `200`. Do not let a probe on that
+  route restart the shared process: after an incomplete restore, `503` can stay
+  for good. Any hold
+  beside an Evidence with `credentialStatus` is refused. `--inspect` reports
+  `restoreHold`, and the log repeats a warning every five minutes. Beside a
+  hold, the warning `NOT HELD` and `sendingBesideHold` in `--inspect` name the
+  served products that still send on their own.
+- The reviewed-notice Compose recipe for `registry-compact` has a backup that
+  stops nothing and a restore drill. Both reference recipes now let the local
+  PostgreSQL superuser copy the cluster, keep 1 GB of write-ahead log
+  (`wal_keep_size`) and create new instances with data checksums. The first
+  start with the new Compose file recreates the PostgreSQL container once.
+  Before the restored copy starts, the drill marks each notice that waited in the
+  backup with `messagingctl messages park-restored` and settles it, so a notice
+  that already left does not leave again. Coordinator and the hooks of BReg and
+  Casework still go on from the time of the backup.
+- The reviewed-notice recipe for `registry-compact` has the steps to serve its
+  four products again after a lost server, first without sending. The line
+  `REFERENCE_RESTORE_HOLD` in `REFERENCE_ENV` holds back every start, in each
+  shell and script, until a step removes it. Coordinator stays held in its
+  database until a person releases it. The restore drill of the recipe runs
+  these steps.
+- The reviewed-notice recipe for `registry-compact` has `operate`. It runs
+  `coordinatorctl` on the running instance as the client `coordinator-operations`.
+- The upgrade section of the reviewed-notice recipe for `registry-compact` has a
+  command block for every step. It builds the new packages outside the running
+  instance, switches the shell and the Session digest too, and says how to go
+  back from the backup of a stopped instance.
+  It builds them from the projects of the running instance, with your own
+  changes, and writes new test tokens for the BReg schema test, because those of
+  the installation end after 30 minutes.
+- The reviewed-notice recipe for `registry-compact` keeps every value of the
+  instance in `REFERENCE_ENV`, and a block sets a new shell from it. Both backups
+  refuse to run when the shell names another project or release than that file.
+  The upgrade changes the file, keeps the old one for the way back, and adds the
+  four lines that an instance from v0.62.0 or earlier lacks.
+- The reviewed-notice recipe for `registry-compact` has a tested block that renews
+  its certificates on the running instance, also after they have ended, and a
+  daily check of their end. The block works for the business-registration recipe
+  too, and with OpenSSL 3.0.
+- The upgrade section of the reviewed-notice recipe says at the start that open
+  Coordinator cases have to end first, counts them with `operate`, and has the
+  commands that close the work of ended cases and erase their contents.
+- The upgrade section of the business-registration recipe builds the BReg package
+  with a tested block that writes new test tokens. The tokens of the installation
+  end after 30 minutes, so the schema test refused them in every later upgrade.
+- The reviewed-notice recipe has a check of the end of the issuer's two signing
+  certificates, and says what happens after it.
+- The Stack Kubernetes operator (`deploy/stack_operator.py`) adopts a physical
+  copy: a base backup, a point-in-time recovery, a storage snapshot or a
+  promoted standby. `adopt-restored --physical-copy` replaces
+  `--backup-receipt`, because such a copy has no receipt. The operator checks
+  the database ID, the active package and the activation, says what it cannot
+  check, and always runs `claim-adopt` before BReg serves (#2760). Not run on a
+  Kubernetes cluster yet, and not with a real physical restore: rehearse it
+  before you depend on it. The same holds for the next two changes of
+  `adopt-restored`.
+- Every adoption runs `claim-adopt`, before BReg serves. If an adoption stops
+  after Helm started BReg, run `stop`, then the same command.
+  With `--backup-receipt` it refuses a database that its instance claim already
+  names, unless the claim is newer than the backup.
+- BREAKING: `adopt-restored` refuses values that serve Messaging, for every
+  kind of restore, unless `--confirm-messages-settled` states that the messages
+  that waited in the backup are settled. Messaging sends the ones that still
+  wait. Set `messaging.serve: false`, adopt the copy, mark the messages with
+  `messagingctl messages park-restored` and settle them. Then turn Messaging on.
 
 ## 0.62.0
 

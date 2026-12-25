@@ -6181,6 +6181,15 @@
               "environment": null
             },
             {
+              "display": "--unattended",
+              "description": "Apply only a package that needs no person. For a pipeline: apply computes the answer `plan` reports as `appliesUnattended` again, and refuses with every reason, changing nothing, when it is no. Needs `--operator-reference`, which names the job, and `--expected-digest`, which names the package",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
               "display": "--format <FORMAT>",
               "description": "Emit the selected command's report in this format. Only test writes JUnit XML",
               "always_required": false,
@@ -6205,7 +6214,40 @@
               "environment": null
             }
           ],
-          "constraints": [],
+          "constraints": [
+            {
+              "kind": "requires-all",
+              "when": "--unattended",
+              "arguments": [
+                "--operator-reference <REFERENCE>",
+                "--expected-digest <SHA256_DIGEST>"
+              ]
+            },
+            {
+              "kind": "mutually-exclusive",
+              "when": null,
+              "arguments": [
+                "--accept-blocked <COUNT>",
+                "--unattended"
+              ]
+            },
+            {
+              "kind": "mutually-exclusive",
+              "when": null,
+              "arguments": [
+                "--backup <BINDING_PATH=BINDING_FILE>",
+                "--unattended"
+              ]
+            },
+            {
+              "kind": "mutually-exclusive",
+              "when": null,
+              "arguments": [
+                "--initial",
+                "--unattended"
+              ]
+            }
+          ],
           "subcommands": []
         },
         {

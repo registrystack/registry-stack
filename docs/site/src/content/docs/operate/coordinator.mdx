@@ -287,6 +287,7 @@ coordinatorctl doctor --url https://coordinator.example.org --token-file /run/op
 Confirm `activationReady: true`, `state.auditReady: true`, `state.restoreHold: false`, `state.admissionsHold: false`, and `state.heldRunCount: 0`.
 Before typed remote mutations, `coordinatorctl` sends an unauthenticated `GET /v1/doctor` probe to verify `Registry-Posture` (a production CLI refuses a development-marked response).
 
+While `state.restoreHold` or `state.admissionsHold` is `true`, `/ready` answers `503`. After an incomplete restore this can stay so for good, so do not let a check of `/ready` restart the service.
 On database outage, `/ready` answers `503`, admissions answer `503 service.unavailable`, and the worker backs off (1s to 30s) until PostgreSQL returns.
 On `deployment.refused` (moved activation), `settings-not-applied` or `state-key-custody`, the service exits `1`.
 Set the [stop timeout](#stop-the-service) of your supervisor before the first start.
@@ -309,7 +310,7 @@ If they differ, it serves nothing and exits `1` with `settings-not-applied`. No 
 
 The service compares what the runtime file says. It does not notice when another machine answers at the same address, or when a secret of the same name belongs to another account.
 
-`--recovery-only` starts with other settings too, and warns in the log. Such a process never does ordinary work, also after you release the hold. Stop it and start the service without `--recovery-only`, so that the settings are compared. `deployment-status` reports them as `coordinator.deployment.settings-not-applied` and with `settingsChanged: true`. The audit record of `apply` has `settingsChanged` too.
+`--recovery-only` starts with other settings too, and warns in the log. Such a process never does ordinary work, also after you release the hold. A start with `registry-compact --restore-hold coordinator` is the same. Stop it and start the service without that option, so that the settings are compared. `deployment-status` reports them as `coordinator.deployment.settings-not-applied` and with `settingsChanged: true`. The audit record of `apply` has `settingsChanged` too.
 
 Run one Coordinator process for each database.
 A second one with other settings is refused.
@@ -629,6 +630,7 @@ No label carries a workflow, run, or caller identifier. Every label is closed, e
 | `coordinator_runs_attention` | gauge | `reason`: `definition-refused`, `other` |
 | `coordinator_runs_restore_review_required` | gauge | none |
 | `coordinator_hold_active` | gauge | `hold`: `restore`, `admissions` |
+| `coordinator_sending_held` | gauge | none (`1` when this process was started with `--recovery-only` or `registry-compact --restore-hold`, else `0`) |
 | `coordinator_oldest_due_age_seconds` | gauge | none |
 | `coordinator_withdrawals_unconfirmed` | gauge | none |
 | `coordinator_connection_oldest_due_age_seconds` | gauge | `connection` |
@@ -646,7 +648,7 @@ When a database query fails or times out, those gauges are omitted rather than z
 {/* Evidence: crates/registry-coordinator/src/metrics.rs coordinator_runs_admitted_total, coordinator_runs_finished_total,
     coordinator_step_attempts_total, coordinator_authentication_refusals_total, coordinator_request_refusals_total,
     coordinator_metrics_sample_failures_total, coordinator_dispatch_jobs, coordinator_runs_attention,
-    coordinator_runs_restore_review_required, coordinator_hold_active, coordinator_oldest_due_age_seconds,
+    coordinator_runs_restore_review_required, coordinator_hold_active, coordinator_sending_held, coordinator_oldest_due_age_seconds,
     coordinator_withdrawals_unconfirmed, coordinator_connection_oldest_due_age_seconds, coordinator_connection_running_steps;
     crates/registry-coordinator/src/store.rs run_holds. */}
 
@@ -1547,36 +1549,43 @@ Run every key command as the service user.
 Back up PostgreSQL, every retained state key version, the admission key, the audit key and durable audit stream, and every pinned workflow package together.
 Never manufacture replacement keys for a restored database.
 
-:::danger[Never start an ordinary worker on a restored database]
+:::danger[Never start an ordinary worker on a restored database without the restore hold]
 An ordinary `coordinator` resumes dispatch immediately and can resend commands to products whose state has advanced past the backup.
-Fence or stop the old deployment and all replicas externally first, and run only `coordinator --recovery-only` until you release the restore hold.
+Fence or stop the old deployment and all replicas externally first, and run only `coordinator --recovery-only` or `registry-compact --restore-hold coordinator` until the restore hold stands in the database (step 3).
 :::
 
 A switch to a standby that may lack the last commits is a restore too. A running service continues by itself after a switch, so stop Coordinator before you switch, and place the holds before an ordinary worker starts. With automatic switching, only a standby that confirms each commit protects you.
 
-Coordinator holds a command in doubt with `database-changed` when another database marked it. An ordinary start also writes a warning that begins with "The last command was sent from another database", and `coordinatorctl doctor` shows `state.lastSendFromAnotherDatabase`. After a planned switch without a loss, `true` is expected until the next command goes out, and again when an older run changes. `null` means that Coordinator could not tell. `false` proves nothing: a snapshot or a copy of the files, also one from `pg_basebackup`, looks like the same database when it is started as it is. A loaded backup can also lack the last sends. So these signs never replace the holds. [The table of copies](../../security/coordinator/#which-copies-coordinator-notices) says what is noticed. See [`COORDINATOR-RES-36`](../../security/coordinator/#coordinator-res-36-a-database-that-lost-commits-can-repeat-a-command).
+Coordinator holds a command in doubt with `database-changed` when another database marked it. An ordinary start also writes a warning that begins with "The last command was sent from another database". While the restore hold stands, the warning is about the hold, and the other database is only noted as expected. `coordinatorctl doctor` shows `state.lastSendFromAnotherDatabase`. After a planned switch without a loss, `true` is expected until the next command goes out, and again when an older run changes. `null` means that Coordinator could not tell. `false` proves nothing: a snapshot or a copy of the files, also one from `pg_basebackup`, looks like the same database when it is started as it is. A loaded backup can also lack the last sends. So these signs never replace the holds. [The table of copies](../../security/coordinator/#which-copies-coordinator-notices) says what is noticed. See [`COORDINATOR-RES-36`](../../security/coordinator/#coordinator-res-36-a-database-that-lost-commits-can-repeat-a-command).
 
 1. Restore PostgreSQL, all key files, the audit stream, and exact workflow packages. Restore the same identity, with the issuer and the subject that every connection signed in with. If that is impossible, expect steps in doubt to be held with `caller-changed`, and look at each receiver.
    For a copy of the files you can make the change of the database visible. Before any Coordinator starts on it, start PostgreSQL once with an empty file `recovery.signal` in the data folder and a `restore_command` (`'/bin/false'` if there is no archive). Coordinator then holds commands in doubt with `database-changed`. This does not bring back a send that the copy does not know, so you still need the holds. With a lower `max_connections` than on the original, PostgreSQL stops with "recovery aborted because of insufficient parameter settings".
 2. Start a maintenance instance with `coordinator --runtime-config <file> --recovery-only` (serves recovery endpoints, admits nothing, dispatches nothing).
+   First make sure that `deployment.recoveryProfiles` in this file names a profile. With an empty list a start can still place the hold, and nobody can release it until you change the file.
+   With `registry-compact`, use [`--restore-hold coordinator`](../one-process/#start-after-a-restore) instead. It does the same and places the holds of step 3 before it listens, so go on with step 4. If the backup was taken while a restore hold stood, do step 3 as well: the start leaves that hold as it is, and cases whose review had ended would get no new one.
 3. Place both execution and admission holds: `coordinatorctl restore-hold --reason-code database-restore --operator-reference <ref> ...`.
 4. Inspect every held run and `reconcile` commands that may have executed after the backup using receiver receipt APIs (never infer absence from an expired receipt, and never cancel a run to erase unresolved history). If a command stays in doubt because nothing can settle it, look at its receiver, write down what you found, and [end the run](#end-a-run-that-stays-in-doubt). This works under the hold and sends nothing.
+   Then [erase the ended payloads](#erase-ended-payloads) again that you had erased after the backup, with the same `--before`. The hold does not stop this.
 5. When complete PITR/WAL or separately retained authoritative evidence establishes execution history and prior fencing, run `coordinatorctl complete-execution-recovery --reason-code database-restore --operator-reference <ref> --execution-history-complete --prior-deployment-fenced ...`. This clears resolved review marks and converts safe pre-dispatch, local, or wait work into held failed work without starting anything automatically. Active leases, unknown mutations, and expired receipts stay protected. Cancelled uncertain `hold-after-dispatch` evaluations whose lease has lapsed may clear review while remaining permanently cancelled. Repeat if an active lease later lapses or returns a definite retryable answer.
+   A case that was repeating a read, or that waits for a correction and was checked at least once, is not held as failed work. It goes on by itself after step 6, and its next step can be a command. `coordinatorctl list --state running` shows these cases now. A message with an unknown result about a correction can then also be sent again: look at `coordinatorctl list --unknown-reminders`.
 6. Release execution hold with `coordinatorctl release-restore-hold --reason-code database-restore --operator-reference <ref> ...` (refused with `restore.unresolved` while any review mark remains).
-7. Stop `--recovery-only`, start ordinary `coordinator`, and explicitly `retry-same` or `cancel` remaining safe held work.
-8. Only once complete admission history establishes every spent idempotency key and external fencing is confirmed, reopen ingress with `coordinatorctl release-admission-hold --reason-code database-restore --operator-reference <ref> --admission-history-complete --prior-deployment-fenced ...`. Keep an incomplete backup closed to new admissions permanently.
+   The end of `--recovery-only` or `--restore-hold` never releases it.
+   With `registry-compact`, first start without the option for Coordinator, as in step 7. The hold in the database still stops every case. Every start with the option places a released hold again, also an automatic restart after a failure. Then every case that has not ended needs its review again, also one that you had finished.
+7. Start ordinary `coordinator` without `--recovery-only` (or `registry-compact` without the option for Coordinator), and explicitly `retry-same` or `cancel` the work that step 5 held.
+8. Only once complete admission history establishes every spent idempotency key and external fencing is confirmed, reopen ingress with `coordinatorctl release-admission-hold --reason-code database-restore --operator-reference <ref> --admission-history-complete --prior-deployment-fenced ...`. Keep an incomplete backup closed to new admissions permanently. While this hold stands, each start warns about it, and `/ready` answers `503`.
 
 The attestation flags are audited operator statements, not automated proof.
 Retain supporting fencing and history evidence under institutional custody.
 To rehearse older-backup fencing on disposable local databases, run `products/coordinator/scripts/test-restore.sh` (for a full-stack local rehearsal behind Envoy and Session, see `deploy/examples/business-registration/reviewed-notice`).
 
 {/* Evidence: crates/registry-coordinator/src/cli.rs RestoreHold, CompleteExecutionRecovery, ReleaseRestoreHold, ReleaseAdmissionHold, admission_history_complete;
-    crates/registry-coordinator/src/service.rs recovery_only;
-    crates/registry-coordinator/src/store/recovery.rs restore_hold, admissions_hold, complete_execution_recovery, restore_review_required, hold-after-dispatch;
+    crates/registry-coordinator/src/service.rs recovery_only, without_sending;
+    crates/registry-coordinator/src/store/recovery.rs restore_hold, place_restore_hold_at_start, admissions_hold, complete_execution_recovery, restore_review_required, hold-after-dispatch;
     products/coordinator/scripts/test-restore.sh COORDINATOR_TEST_DATABASE_URL;
     crates/registry-coordinator/src/store/sent.rs sent_from_another_database, warn_of_another_database;
     crates/registry-coordinator/tests/support/first_send.rs doctor_and_the_start_say_that_the_last_command_came_from_another_database, a_command_whose_mark_the_backup_lacks_goes_out_again, a_plain_copy_of_the_files_looks_like_the_same_database;
-    crates/registry-coordinator/tests/deployment_postgres.rs a_start_warns_when_the_last_command_came_from_another_database. */}
+    crates/registry-coordinator/tests/deployment_postgres.rs a_start_warns_when_the_last_command_came_from_another_database;
+    crates/registry-coordinator/tests/support/held_start.rs a_held_start_places_the_restore_hold_and_nothing_due_goes_out, a_held_start_also_stops_an_ordinary_process_that_works, a_held_start_leaves_a_hold_that_stands_as_it_is, each_thing_goes_out_once_after_a_person_released_the_hold, a_case_that_was_repeating_a_read_goes_on_by_itself_after_the_release, a_start_says_that_new_cases_are_still_held, a_held_start_lets_a_person_end_a_case_in_doubt_and_repeat_none, the_hold_is_the_main_message_after_a_restore. */}
 
 ## Next
 

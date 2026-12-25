@@ -286,6 +286,7 @@ State transitions preview by default, require `--apply`, and refuse ineligible s
 | `messages settle --outcome sent` | `unknown` | Marks `submitted` |
 | `messages settle --outcome not-sent` | `unknown` | Re-queues under a new generation |
 | `messages cancel` | `queued` | Cancels before dispatch |
+| `messages park-restored` | `queued`, `sending` | After a restore only: marks every message that may have left as `unknown` ([procedure](../advanced/back-up-and-restore/#mark-messages-that-may-have-left)) |
 
 Incomplete operator outcomes (`apply`, message actions, `retention erase-expired`):
 
@@ -295,13 +296,16 @@ Incomplete operator outcomes (`apply`, message actions, `retention erase-expired
 | `audit.unavailable` | 3 | Pre-write audit failed (unchanged). Repair audit destination and retry |
 | `audit.unconfirmed` | 3 | Change committed, outcome audit failed. Do not retry. Repair audit destination |
 | `message.outcome-unknown` / `package.outcome-unknown` / `retention.outcome-unknown` | 3 | May have committed. Check `messages show`, `status`, or preview with same `--before` first |
+| `message.park-outcome-unknown` | 3 | May have committed. Run `messages park-restored` without `--apply` first |
 | `database.unavailable` | 3 | Database unreachable or write refused |
 
 ### Settle an unknown outcome
 
 Under default `onUncertain: hold`, a timed-out or broken send waits as `unknown`. Check the
 provider's console or logs at the attempt timestamp from `messages show`, then settle `sent` or
-`not-sent`.
+`not-sent`. After a restore one message id can name two messages, so never match on the id alone.
+A message marked by `messages park-restored` shows the time of the marking as its attempt, so search
+the provider's log from the acceptance time on.
 
 :::caution[Settling not-sent can send the message twice]
 `--outcome not-sent` queues another send. If the provider did take the first one, the recipient
@@ -357,11 +361,12 @@ stays unhealthy (`503` on `/ready`) until restart. If an outcome entry fails aft
 DB write stands. Audited operations write a `*.requested` entry first (an operation that stops
 early leaves `unfinished` under its request event or `messaging.operation`), covering
 `messaging.runtime.started`, `package.activation.finished`,
-`message.{accepted,refused,replayed,quarantined,settled,receipt-read}`,
+`message.{accepted,refused,replayed,quarantined,settled,receipt-read}`, `messages.parked`,
 `attempt.{started,finished}`, `dispatch.transition`, `receipt.recorded`, `retention.erased`, and
 `template.previewed`. `messaging.receipt.recorded` means Messaging stored a provider receipt or
 advanced the delivery report: a distinct receipt can enter history with `applied: false` and an
-unchanged `disposition`. `messaging.message.receipt-read` means a submission receipt lookup ended
+unchanged `disposition`. `messaging.runtime.started` carries `sendingHeld`, `true` for a start
+without sending. `messaging.message.receipt-read` means a submission receipt lookup ended
 with `observed` or `unresolved`.
 
 To find an audited HTTP request, match the trace ID in the response `traceparent` to
@@ -408,6 +413,7 @@ serves:
 | `messaging_request_refusals_total` | `check` (45 closed checks, initialised at zero) | Refused requests (also logged up to 5/min per check without caller values) |
 | `messaging_retention_runs_total` | `outcome` (`erased`, `idle`, `failed`) | In-process retention sweeps |
 | `messaging_metrics_sample_failures_total` | `sample: dispatch-queue` | Failed DB scrapes |
+| `messaging_sending_held` | none | `1` when this process was started without sending, else `0` |
 | `messaging_dispatch_jobs` | `state` (`pending`, `leased`, `unknown`) | DB gauge (5s scrape timeout, omitted on read failure, never zero) |
 
 {/* Evidence: crates/registry-messaging/src/audit.rs; crates/registry-messaging/src/metrics.rs;

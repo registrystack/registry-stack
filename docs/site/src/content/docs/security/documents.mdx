@@ -171,7 +171,7 @@ For representatives, the request entry records the bearer's keyed `actor` separa
 
 Secret files follow [Secret files](../hardening-checklist/#secret-files) (use `mountPolicy: compose-native` only in dedicated single-identity containers).
 
-1. **Treat database restores as security events**: stop serving, set `cleanup.erasure: paused`, restore post-backup audit, and re-apply recorded revocations and erasures (`DOCUMENTS-RES-01`, `DOCUMENTS-RES-02`).
+1. **Treat database restores as security events**: stop serving, set `cleanup.erasure: paused`, restore post-backup audit, and re-apply recorded revocations and erasures (`DOCUMENTS-RES-01`, `DOCUMENTS-RES-02`). A start without sending also holds erasure, and in addition content verification and hooks, so new uploads stay unverified. The records of finished hook deliveries stay past their retention, so that you can compare them with a receiver. If the content verifier changed since the backup, the start suspends every version the earlier one verified, and they stay unavailable until an ordinary start. Lapsed uploads still expire, which erases no bytes. Deadlines keep running: the next ordinary start erases everything due by then, with the objects of unfinished uploads, and never sends a hook past `hookPayloadRetentionDays`. Keep public traffic closed until lost revocations, cancellations and access changes are repeated: a start without sending does not undo restored access. `documents_sending_held` is `1` and the log warns what waits, but the audit journal does not record it. To start this way, use [`registry-compact --restore-hold documents`](../../operate/one-process/#start-after-a-restore). The product's own server has no such option, so without `registry-compact` keep the service stopped.
 2. **Use split database roles** and keep the migration credential off serving hosts.
 3. **Ship both journals** (runtime and `documentsctl` companion) to append-only off-host storage. When audit writes to a file, set `audit.retentionDays` (1 to 36500). The Document Store does not start without it.
 4. **Restart every instance after changing content verifiers** (`DOCUMENTS-RES-05`).
@@ -188,7 +188,12 @@ Secret files follow [Secret files](../hardening-checklist/#secret-files) (use `m
 15. **Pass only ticket/change IDs in `operatorReference`**, never personal data (`DOCUMENTS-RES-23`).
 16. **Notify owning systems out of band after discarding a verification job** (`DOCUMENTS-RES-22`).
 
-{/* Evidence: crates/registry-documents/tests/postgres_operator.rs apply_requires_the_migration_credential,
+{/* Evidence: crates/registry-documents/src/runtime.rs without_sending;
+    crates/registry-documents/tests/postgres_startup.rs
+    a_start_without_sending_keeps_hooks_and_bytes_until_an_ordinary_start;
+    crates/registry-documents/tests/postgres_s3.rs
+    a_start_without_sending_keeps_orphaned_objects_and_suspended_versions;
+    crates/registry-documents/tests/postgres_operator.rs apply_requires_the_migration_credential,
     replay_refuses_an_unknown_version_and_an_unactivated_database;
     crates/registry-documents/src/runtime.rs OPERATOR_PROCESS;
     crates/registry-documents/src/activation.rs migration_lock_timeout_sql;
@@ -203,7 +208,7 @@ Secret files follow [Secret files](../hardening-checklist/#secret-files) (use `m
 ## Accepted residuals
 
 - **`DOCUMENTS-RES-01` (restore resurrects revoked grants)**: restoring older backups reactivates revoked grants until re-applied from post-backup audit (obligation 1). Related: `DOCUMENTS-SEC-24` to `26`.
-- **`DOCUMENTS-RES-02` (restore restores erased bytes)**: restoring older backups restores removed versions until re-erased from audit (obligation 1). Related: `DOCUMENTS-SEC-37` to `46`.
+- **`DOCUMENTS-RES-02` (restore restores erased bytes)**: restoring older backups restores removed versions until re-erased from audit (obligation 1). An ordinary start also erases what was due in the backup and delivers its waiting hooks again. A start without sending holds both. Related: `DOCUMENTS-SEC-37` to `46`.
 - **`DOCUMENTS-RES-03` (bytes persist in pages, WAL, backups, S3 versions)**: erasure stops serving only. Align backup/WAL/bucket-version retention with erasure schedules and run `VACUUM FULL` when on-disk removal is required. Related: `DOCUMENTS-SEC-37` to `46`.
 - **`DOCUMENTS-RES-04` (in-flight download finishes after revocation/removal)**: admitted downloads finish within their transfer deadline (`transfers.minimumDeadlineSeconds` + `mebibyteAllowanceSeconds`). After the commit, the revoked grant cannot authorise another download, and requests made after removal commits cannot download the version. Related: `DOCUMENTS-SEC-28`, `37` to `46`.
 - **`DOCUMENTS-RES-05` (mixed verifier rollout)**: old instances can finalise and release versions until restarted (obligation 4). Related: `DOCUMENTS-SEC-14` to `20`.

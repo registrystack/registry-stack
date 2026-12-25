@@ -27,6 +27,27 @@ procedure to authenticate a current release.
 | Is release provenance published? | Yes. GitHub artifact attestations authenticate the candidate manifest and bundle, the signed checksum chain authenticates the public payloads, and releases from `v0.27.1` publish SLSA build provenance for `SHA256SUMS`. | [Release verification](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md) |
 | Are published builds repeatable? | A weekly clean proof covers canonical Linux amd64 binaries plus image configuration and ordered layers. The OpenSSF justification is current only while an applicable successful proof is no older than 30 days. | [Repeatable build evidence](https://github.com/registrystack/registry-stack/blob/main/release/REPEATABLE-BUILDS.md) |
 
+## What rstack checks
+
+From v0.63.0, `rstack` checks before it adds or updates a program that the Registry Stack release workflow signed the release.
+It stops without any change if it cannot confirm this.
+The check itself needs no network.
+
+It cannot do three things:
+
+- protect a downloaded `rstack`, also when you run the installer again (use `rstack update`)
+- prove that a release is the newest
+- detect a harmful change that went through the release process itself
+
+So [check the release yourself](../../operate/advanced/check-a-release/) once, and follow the [security notices](https://github.com/registrystack/registry-stack/security/advisories).
+
+If you install from local files without the signature, `rstack` cannot check them.
+The first installation then continues and reports `Publisher: NOT CHECKED`. An update or a later installation stops.
+
+{/* Evidence: crates/registry-rstack/src/publisher.rs, check();
+    crates/registry-rstack/src/install.rs, PublisherCheck and fetch_bundle;
+    crates/registry-rstack/src/cli.rs, report_publisher. */}
+
 ## Current release evidence chain
 
 The candidate workflow builds each shipped artifact once, publishes candidate

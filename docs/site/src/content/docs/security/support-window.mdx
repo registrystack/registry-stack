@@ -30,7 +30,7 @@ For independently released Discovery (`discovery/vX.Y.Z`), support covers the Di
   [Upgrade one release at a time](../../reference/api-stability/#upgrades-and-state) unless the product documents a direct upgrade.
   Manifest has no database to migrate.
   Evidence migrates its PostgreSQL ledger at startup when [credential status](../../reference/evidence-configuration/#credential-status) is enabled.
-- **Release verification**: security fixes ship with keyless-signed `SHA256SUMS` ([SECURITY.md](https://github.com/registrystack/registry-stack/blob/main/SECURITY.md)). Release notes flag security-relevant changes and any shortened deprecation window ([Deprecation and removal](../../reference/api-stability/#deprecation-and-removal)).
+- **Release verification**: security fixes ship with keyless-signed `SHA256SUMS` ([SECURITY.md](https://github.com/registrystack/registry-stack/blob/main/SECURITY.md)). From v0.63.0, `rstack` checks this signature before an update. It warns when a release is more than 60 days old, but it cannot know whether a newer one exists. [Check a release](../../operate/advanced/check-a-release/) yourself before the first installation. Release notes flag security-relevant changes and any shortened deprecation window ([Deprecation and removal](../../reference/api-stability/#deprecation-and-removal)).
 - **Dependency advisories**: CI runs `cargo deny check` on Rust changes. Advisories without upstream fixes require a scoped ignore in `deny.toml` with a review trigger, and unsound/memory-safety advisories on direct Registry Manifest dependencies block release.
 - **Reporting**: submit suspected vulnerabilities privately via [Report a vulnerability](../report-a-vulnerability/) (target acknowledgement within 5 business days).
 
