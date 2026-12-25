@@ -5269,16 +5269,16 @@ async fn interrupted_mutation(kind: &str, prepared: bool) -> (Harness, Uuid, Arc
 #[tokio::test]
 async fn attested_unprepared_mutations_remain_held_until_explicit_retry_or_cancel() {
     for kind in ["message", "appointment"] {
-        for reaped in [false, true] {
+        for before in ["leased", "pending", "unknown"] {
             for deadline_passed in [false, true] {
                 let (h, run, fake) = interrupted_mutation(kind, false).await;
                 let worker = Worker::new(h.store.clone(), fake.clone());
-                if reaped {
+                if before == "pending" {
                     assert!(
                         !worker.tick().await.unwrap(),
                         "Dispatch lapse must not claim new work"
                     );
-                    assert_eq!(restored_current_job(&h, run).await["state"], "unknown");
+                    assert_eq!(restored_current_job(&h, run).await["state"], "pending");
                 }
                 if deadline_passed {
                     h.sql("UPDATE {schema}.runs SET deadline_at=clock_timestamp()-interval '1 second'").await;
@@ -5294,6 +5294,9 @@ async fn attested_unprepared_mutations_remain_held_until_explicit_retry_or_cance
                     )
                     .await
                     .unwrap();
+                if before == "unknown" {
+                    assert!(!worker.tick().await.unwrap(), "a lapse under the hold");
+                }
                 let identity = restored_lease_identity(&h, run).await;
                 for (history, fenced) in [(false, true), (true, false)] {
                     assert_eq!(
@@ -5313,10 +5316,7 @@ async fn attested_unprepared_mutations_remain_held_until_explicit_retry_or_cance
                         "restore-review-required"
                     );
                     assert_eq!(restored_lease_identity(&h, run).await, identity);
-                    assert_eq!(
-                        restored_current_job(&h, run).await["state"],
-                        if reaped { "unknown" } else { "leased" }
-                    );
+                    assert_eq!(restored_current_job(&h, run).await["state"], before);
                 }
                 h.store
                     .complete_execution_recovery(

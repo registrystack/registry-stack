@@ -31,7 +31,7 @@ export COORDINATOR_SCHEDULING_BIN="$coordinator_test_target/debug/scheduling"
 export COORDINATOR_SCHEDULINGCTL_BIN="$coordinator_test_target/debug/schedulingctl"
 cargo test --locked -p registry-coordinator --features postgres-test \
 	--test postgres_state --test sealed_definitions --test calendar_limits --test service_deadline --test recovery_audit --test read_lease_recovery \
-	--test messaging_integration --test process_restart \
+	--test messaging_integration --test process_restart --test worker_kill \
 	--test deployment_postgres --test refusal_golden --test review_wait_postgres \
 	--test external_wait_postgres --test external_command_postgres --test service_function_postgres \
 	--test follow_up_confirmation_postgres \

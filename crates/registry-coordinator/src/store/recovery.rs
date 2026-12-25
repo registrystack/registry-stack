@@ -997,8 +997,9 @@ impl Store {
             // cancellation must never replace its terminal state or reason.
             let live=!settled_failure && !matches!(run_state.as_str(),"finished"|"cancelled"|"cancelled-after-effect"|"expired");
             if !live {
-                // A lapse that read the run just before it was cancelled leaves
-                // its step held, so a repeated cancel settles it.
+                // A run can have ended by a cancel with its step still held: up
+                // to v0.62.0 a lapse did not see a cancel that committed while
+                // it was decided. A repeated cancel settles such a step.
                 if !row.get::<_,bool>(4) {
                     self.settle_unsent(&tx,run).await.map_err(unavailable)?;
                 }

@@ -16,10 +16,14 @@ use registry_coordinator::{
         ReconciliationOutcome,
     },
     reason::{CoordinatorReason, CoordinatorReasonCode, OperatorReference},
-    store::{Actor, ExpectedCancel, RunListFilter, Store},
+    store::{Actor, ExpectedCancel, Job, RunListFilter, Store, JOB_COLUMNS},
     worker::Worker,
 };
 use registry_platform_crypto::delivery_signature::{sign, DeliveryKey, DeliveryKeys};
+use registry_platform_dispatch::postgres::{
+    DispatchStore, Disposition, JobKey, Transition, TransitionAudit,
+};
+use registry_platform_testing::CapturedDiagnosticLogs;
 use serde_json::{json, Value};
 use std::{
     collections::VecDeque,
@@ -423,6 +427,16 @@ async fn conditional_wait() -> Harness {
     flow["deadlineFollowUp"] = json!({"office":"permits","work":"Confirm any earlier effects"});
     h.definition = Definition::from_snapshot(&frozen.to_string()).unwrap();
     h
+}
+
+/// The lines of the service log that ask for a person.
+fn needs_a_person(logs: &CapturedDiagnosticLogs) -> Vec<Value> {
+    logs.text()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).expect("a JSON log line"))
+        .filter(|line| line["fields"]["message"] == "a run needs a person")
+        .map(|line| line["fields"].clone())
+        .collect()
 }
 
 fn unknown_reminders() -> RunListFilter {
@@ -831,9 +845,17 @@ async fn unknown_reminder_reserved_before_a_worker_crash_is_listed_without_redis
     let restarted = Arc::new(Store::connect(&h.url, &h.namespace).await.unwrap());
     let recovered = Fake::new(vec![]);
     let worker = Worker::new(restarted.clone(), recovered.clone());
+    let logs = CapturedDiagnosticLogs::default();
+    let captured = tracing::dispatcher::set_default(&logs.subscriber());
     h.drain(&worker).await;
-    assert_eq!(restarted.status(run).await.unwrap().state, "attention");
-    restarted.retry_same(run, "binding-a").await.unwrap();
+    drop(captured);
+    // The wait goes on, and the log says that this reminder needs a person.
+    assert_eq!(restarted.status(run).await.unwrap().state, "running");
+    let lines = needs_a_person(&logs);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0]["step"], "await-review");
+    assert_eq!(lines[0]["state"], "running");
+    assert_eq!(lines[0]["code"], "reminder-unconfirmed");
     // Read again once the recovered wait is running and the reminder is still due.
     for _ in 0..2 {
         h.make_due(run).await;
@@ -870,6 +892,36 @@ async fn unknown_reminder_reserved_before_a_worker_crash_is_listed_without_redis
         .unwrap();
     assert_eq!(page.runs[0].run_id, run);
     assert_eq!(page.runs[0].state, "running");
+}
+
+#[tokio::test]
+async fn a_reminder_in_doubt_is_named_when_its_wait_stops_too() {
+    let h = conditional_wait().await;
+    let run = h.admit().await;
+    let fake = Arc::new(Fake {
+        pause_before_message: true,
+        ..Fake::with(vec![], vec![], false, None)
+    });
+    let worker = Worker::new(h.store.clone(), fake.clone());
+    assert!(worker.tick().await.unwrap());
+    h.sql("UPDATE {schema}.completion_waits SET started_at=clock_timestamp()-interval '7 days'")
+        .await;
+    tokio::select! {
+        () = fake.call_entered.notified() => {}
+        _ = worker.tick() => panic!("worker finished before reaching the reminder"),
+    }
+    h.sql("UPDATE {schema}.jobs SET attempt=10,attempt_started_at=clock_timestamp()-interval '31 seconds',
+           lease_expires_at=clock_timestamp()-interval '1 second' WHERE state='leased'")
+        .await;
+    let logs = CapturedDiagnosticLogs::default();
+    let _captured = tracing::dispatcher::set_default(&logs.subscriber());
+    h.drain(&Worker::new(h.store.clone(), Fake::new(vec![])))
+        .await;
+    assert_eq!(status(&h, run).await.0, "attention");
+    let lines = needs_a_person(&logs);
+    let codes: Vec<_> = lines.iter().map(|line| &line["code"]).collect();
+    assert_eq!(codes, ["lease-lapsed", "reminder-unconfirmed"]);
+    assert!(lines.iter().all(|line| line["state"] == "attention"));
 }
 
 #[tokio::test]
@@ -3221,13 +3273,12 @@ async fn a_saved_answer_is_used_after_the_worker_stopped_at_the_choice() {
     h.drain(&worker).await;
     assert_eq!(
         status(&h, run).await,
-        ("attention".into(), None, Some("lease-lapsed".into()))
+        ("running".into(), None, Some("lease-lapsed".into()))
     );
-    let held = h.store.inspect(run, "binding-a").await.unwrap();
-    assert_eq!(held.run.step, "decide");
-    assert!(held.recovery.retry_allowed);
+    assert_eq!(h.store.status(run).await.unwrap().step, "decide");
 
-    h.store.retry_same(run, "binding-a").await.unwrap();
+    h.sql("UPDATE {schema}.jobs SET next_attempt_at=clock_timestamp() WHERE state='pending'")
+        .await;
     h.drain(&worker).await;
     assert_eq!(
         status(&h, run).await,
@@ -3708,7 +3759,7 @@ async fn a_step_that_sent_nothing_settles_with_the_cancelled_case() {
         if lapse_first {
             h.lapse().await;
             h.drain(&other).await;
-            assert_eq!(status(&h, run).await.0, "attention");
+            assert_eq!(status(&h, run).await.0, "running");
             cancel_open_review(&h, run).await.unwrap();
         } else {
             cancel_open_review(&h, run).await.unwrap();
@@ -3764,7 +3815,7 @@ async fn a_wait_that_a_cancel_route_leaves_settles_when_its_worker_stopped() {
         if lapse_first {
             h.lapse().await;
             h.drain(&other).await;
-            assert_eq!(status(&h, run).await.0, "attention");
+            assert_eq!(status(&h, run).await.0, "running");
             cancel_open_review(&h, run).await.unwrap();
         } else {
             cancel_open_review(&h, run).await.unwrap();
@@ -3790,8 +3841,8 @@ async fn a_wait_that_a_cancel_route_leaves_settles_when_its_worker_stopped() {
 
 #[tokio::test]
 async fn a_repeated_cancel_settles_a_step_that_met_the_first_one() {
-    // A lapse that read the case just before the cancel committed leaves its
-    // step unknown on a case that has ended.
+    // Up to v0.62.0 a lapse that read the case just before the cancel committed
+    // left its step unknown on a case that has ended. Such rows can still exist.
     for on_cancel in [false, true] {
         let h = if on_cancel {
             harness_with_cancel(true, true).await
@@ -4413,8 +4464,7 @@ async fn a_receipt_from_a_late_worker_wins_over_the_person() {
     h.lapse().await;
     let other = Worker::new(h.store.clone(), Fake::new(vec![]));
     h.drain(&other).await;
-    assert_eq!(status(&h, run).await.0, "attention");
-    h.store.retry_same(run, "binding-a").await.unwrap();
+    assert_eq!(status(&h, run).await.0, "running");
     h.time_out(run).await;
     h.drain(&other).await;
     assert_eq!(status(&h, run).await.0, "finished");
@@ -6567,4 +6617,338 @@ async fn a_service_deadline_never_interrupts_a_withdrawal() {
     h.drain(&worker).await;
     assert_eq!(status(&h, run).await.1.as_deref(), Some("notice-sent"));
     assert_eq!(fake.operations().len(), 4);
+}
+
+impl Harness {
+    /// Let time pass until the waiting step is due: move everything that the
+    /// wait and its step remember into the past, together.
+    async fn pass_the_pause(&self, run: Uuid) {
+        let pause = self.due_in(run).await.expect("the wait has a next attempt");
+        let seconds = pause.max(0.0) + 0.001;
+        self.sql(&format!(
+            "UPDATE {{schema}}.completion_waits SET not_before=not_before-interval '{seconds} seconds',
+               read_at=read_at-interval '{seconds} seconds',started_at=started_at-interval '{seconds} seconds',
+               timeout_at=timeout_at-interval '{seconds} seconds' WHERE run_id='{run}';
+             UPDATE {{schema}}.jobs SET next_attempt_at=next_attempt_at-interval '{seconds} seconds'
+               WHERE run_id='{run}' AND step='await-review' AND state='pending'"
+        ))
+        .await;
+    }
+
+    /// Read the result until the read is in flight, and kill the worker there.
+    async fn stop_during_the_read(&self, run: Uuid) {
+        let fake = Arc::new(Fake::with(vec![], vec![], false, Some(Semaphore::new(0))));
+        let worker = Worker::new(self.store.clone(), fake.clone());
+        tokio::select! {
+            () = fake.entered.notified() => {}
+            finished = worker.tick() => panic!("no read was due for {run}: {finished:?}"),
+        }
+        self.lapse().await;
+    }
+
+    async fn attempt(&self, run: Uuid) -> i16 {
+        self.client()
+            .await
+            .query_one(
+                &format!(
+                    "SELECT attempt FROM {}.jobs WHERE run_id=$1 AND step='await-review'",
+                    self.namespace
+                ),
+                &[&run],
+            )
+            .await
+            .unwrap()
+            .get(0)
+    }
+}
+
+/// Each read of a wait is reserved before it goes out. A lapse waits at least
+/// until the next read is allowed. An earlier claim would only pause, and that
+/// pause would give the attempts back.
+#[tokio::test]
+async fn a_wait_whose_worker_dies_at_every_read_needs_a_person_after_ten() {
+    for final_read in [false, true] {
+        let h = if final_read {
+            conditional_wait().await
+        } else {
+            harness_with_cancel(true, true).await
+        };
+        let run = h.admit().await;
+        let quiet = Fake::new(vec![]);
+        let worker = Worker::new(h.store.clone(), quiet.clone());
+        assert!(worker.tick().await.unwrap(), "submit the review request");
+        let logs = CapturedDiagnosticLogs::default();
+        let captured = tracing::dispatcher::set_default(&logs.subscriber());
+        for lapse in 1..=10_i16 {
+            h.stop_during_the_read(run).await;
+            assert!(!worker.tick().await.unwrap(), "only settle the lapse");
+            assert_eq!(h.attempt(run).await, lapse);
+            if lapse < 10 {
+                assert_eq!(status(&h, run).await.0, "running");
+                let pause = h.due_in(run).await.expect("a next attempt");
+                assert!(pause > 25.0, "the pause covers the read spacing: {pause}");
+                h.pass_the_pause(run).await;
+            }
+        }
+        drop(captured);
+        assert_eq!(
+            status(&h, run).await,
+            ("attention".into(), None, Some("lease-lapsed".into()))
+        );
+        assert_eq!(h.job_state(run).await, "unknown");
+        assert_eq!(needs_a_person(&logs).len(), 1, "{}", logs.text());
+        assert_eq!(quiet.reads(), 0);
+    }
+}
+
+/// The attempts are for one read. A read that answers gives them all back.
+#[tokio::test]
+async fn a_read_that_answers_gives_a_wait_its_attempts_back() {
+    let h = harness_with_cancel(true, true).await;
+    let run = h.admit().await;
+    let fake = Fake::new(vec![
+        CompletionObservation::Pending { retry_after: None },
+        CompletionObservation::Settled(result("rejected")),
+    ]);
+    let worker = Worker::new(h.store.clone(), fake.clone());
+    assert!(worker.tick().await.unwrap(), "submit the review request");
+    h.stop_during_the_read(run).await;
+    assert!(!worker.tick().await.unwrap(), "only settle the lapse");
+    assert_eq!(h.attempt(run).await, 1);
+    h.pass_the_pause(run).await;
+    assert!(worker.tick().await.unwrap());
+    assert_eq!(fake.reads(), 1);
+    assert_eq!(h.attempt(run).await, 0);
+    h.pass_the_pause(run).await;
+    h.drain(&worker).await;
+    let ended = h.store.status(run).await.unwrap();
+    assert_eq!(ended.outcome.as_deref(), Some("rejected"));
+}
+
+/// After ten lapses a person decides, and each way out still works on a wait.
+#[tokio::test]
+async fn a_wait_held_after_its_tenth_lapse_is_read_again_or_cancelled() {
+    for (choice, routed) in [("retry", true), ("cancel", true), ("cancel", false)] {
+        let h = harness_with_cancel(true, routed).await;
+        let run = h.admit().await;
+        let fake = Fake::new(vec![CompletionObservation::Settled(result("approved"))]);
+        let worker = Worker::new(h.store.clone(), fake.clone());
+        assert!(worker.tick().await.unwrap(), "submit the review request");
+        h.stop_during_the_read(run).await;
+        h.sql("UPDATE {schema}.jobs SET attempt=10 WHERE state='leased'")
+            .await;
+        assert!(!worker.tick().await.unwrap(), "only settle the lapse");
+        let held = h.store.status(run).await.unwrap();
+        assert_eq!(held.state, "attention");
+        assert_eq!(held.failure_code.as_deref(), Some("lease-lapsed"));
+        assert!(
+            !held.uncertain,
+            "nothing was sent that can change something"
+        );
+
+        if choice == "retry" {
+            h.store.retry_same(run, "binding-a").await.unwrap();
+        } else if routed {
+            cancel_request(&h, run, "synthetic-cancel").await;
+        } else {
+            cancel_open_review(&h, run).await.unwrap();
+            h.drain(&worker).await;
+            assert_eq!(status(&h, run).await.0, "cancelled");
+            assert_eq!(fake.operations(), [Operation::SubmitReviewRequest]);
+            continue;
+        }
+        h.drain(&worker).await;
+        if choice == "retry" {
+            h.pass_the_pause(run).await;
+            h.drain(&worker).await;
+        }
+        let ended = h.store.status(run).await.unwrap();
+        let (outcome, reads) = if choice == "retry" {
+            ("notice-sent", 1)
+        } else {
+            ("withdrawn", 0)
+        };
+        assert_eq!(ended.outcome.as_deref(), Some(outcome));
+        assert_eq!(fake.reads(), reads);
+    }
+}
+
+/// A read is lost shortly before the end of its wait. The answer can be there
+/// already, so one last read comes before the route for a wait without an
+/// answer, also when Casework reports the answer meanwhile.
+#[tokio::test]
+async fn a_lapsed_wait_reads_once_more_before_its_timeout_route() {
+    for (woken, answer, outcome) in [
+        (false, Some("approved"), "notice-sent"),
+        (true, Some("approved"), "notice-sent"),
+        (false, None, "withdrawn"),
+        (true, None, "withdrawn"),
+    ] {
+        let h = harness_with_cancel(true, true).await;
+        let run = h.admit().await;
+        let fake = Fake::new(vec![answer.map_or(
+            CompletionObservation::Pending { retry_after: None },
+            |status| CompletionObservation::Settled(result(status)),
+        )]);
+        let worker = Worker::new(h.store.clone(), fake.clone());
+        assert!(worker.tick().await.unwrap(), "submit the review request");
+        h.stop_during_the_read(run).await;
+        h.sql("UPDATE {schema}.completion_waits SET timeout_at=clock_timestamp()+interval '20 seconds'")
+            .await;
+        assert!(!worker.tick().await.unwrap(), "only settle the lapse");
+        if woken {
+            h.store
+                .wake("review", Uuid::parse_str(REQUEST).unwrap())
+                .await
+                .unwrap();
+        }
+        let pause = h.due_in(run).await.expect("a next attempt");
+        assert!(
+            pause > 25.0,
+            "woken: {woken}, the next read is allowed: {pause}"
+        );
+        h.pass_the_pause(run).await;
+        h.drain(&worker).await;
+        let ended = h.store.status(run).await.unwrap();
+        assert_eq!(ended.outcome.as_deref(), Some(outcome), "woken: {woken}");
+        assert_eq!(fake.reads(), 1, "woken: {woken}, {outcome}");
+    }
+}
+
+/// The limit of the case passed while the service was down. The office gets
+/// its work, and nobody has to act on the lapse first.
+#[tokio::test]
+async fn a_wait_that_lapsed_past_the_limit_of_the_case_hands_over_to_the_office() {
+    let h = conditional_wait().await;
+    let run = h.admit().await;
+    let fake = Fake::new(vec![]);
+    let worker = Worker::new(h.store.clone(), fake.clone());
+    assert!(worker.tick().await.unwrap(), "submit the review request");
+    h.stop_during_the_read(run).await;
+    h.sql(
+        "UPDATE {schema}.runs SET admitted_at=admitted_at-interval '1 hour',
+             deadline_at=clock_timestamp()-interval '1 second'",
+    )
+    .await;
+    h.drain(&worker).await;
+    assert_eq!(
+        status(&h, run).await,
+        ("expired".into(), None, Some("deadline-reached".into()))
+    );
+    assert_eq!(h.handovers(run).await, 1);
+    assert!(h.wait_row(run).await.is_none());
+    story::assert_tells_the_state(&h.store, run).await;
+    h.close(run, "OFFICE-1").await.unwrap();
+    assert_eq!(h.erase().await, 1);
+    assert_eq!(fake.reads(), 0);
+}
+
+impl Harness {
+    /// What a lapse of the wait decides from the run as it is now.
+    async fn lapse_decision(&self, run: Uuid) -> TransitionAudit<Job> {
+        let row = self
+            .client()
+            .await
+            .query_one(
+                &format!(
+                    "SELECT state.generation, {JOB_COLUMNS}
+                     FROM {0}.jobs state JOIN {0}.runs run USING (run_id) JOIN {0}.control control ON control.id
+                     WHERE run.run_id=$1 AND state.state='leased'",
+                    self.namespace
+                ),
+                &[&run],
+            )
+            .await
+            .unwrap();
+        TransitionAudit {
+            key: JobKey::new(run, "await-review").unwrap(),
+            generation: row.get(0),
+            attempt: 1,
+            record: self.store.decode_expired(&row, 1).unwrap(),
+            transition: Transition::LeaseLapsed(Disposition::RetryPending),
+        }
+    }
+
+    /// Whether the store accepts this decision now. Nothing of it is kept.
+    async fn accepts(&self, audit: &TransitionAudit<Job>) -> bool {
+        let mut client = self.client().await;
+        let transaction = client.transaction().await.unwrap();
+        let accepted = self.store.write_transition(&transaction, audit).await;
+        transaction.rollback().await.unwrap();
+        accepted.is_ok()
+    }
+}
+
+/// A lapse reads the run without a lock, so a cancel can commit between that
+/// read and the write. The next pass decides anew and takes the cancel route.
+#[tokio::test]
+async fn a_lapse_that_did_not_see_the_cancel_of_a_wait_is_decided_again() {
+    let h = harness_with_cancel(true, true).await;
+    let run = h.admit().await;
+    let fake = Fake::new(vec![]);
+    let worker = Worker::new(h.store.clone(), fake.clone());
+    assert!(worker.tick().await.unwrap(), "submit the review request");
+    h.stop_during_the_read(run).await;
+    let decision = h.lapse_decision(run).await;
+    assert!(h.accepts(&decision).await, "without a cancel it holds");
+    let asked = cancel_request(&h, run, "synthetic-cancel").await;
+    assert!(asked.authored_cancel_requested);
+    assert!(!asked.cancel_requested);
+    assert!(
+        !h.accepts(&decision).await,
+        "the decision is older than the cancel"
+    );
+
+    h.drain(&worker).await;
+    let ended = h.store.status(run).await.unwrap();
+    assert_eq!(ended.outcome.as_deref(), Some("withdrawn"));
+    assert_eq!(
+        fake.operations(),
+        [
+            Operation::SubmitReviewRequest,
+            Operation::CancelReviewRequest
+        ]
+    );
+    assert_eq!(fake.reads(), 0);
+    assert!(!["pending", "leased"].contains(&h.job_state(run).await.as_str()));
+    assert!(h.wait_row(run).await.is_none());
+    let told = story::assert_tells_the_state(&h.store, run).await;
+    let ends = told.iter().filter(|line| line.starts_with("ended "));
+    assert_eq!(ends.count(), 1, "{told:?}");
+    assert_eq!(h.erase().await, 1);
+}
+
+/// After the cancel route has begun, the run is no longer waiting for a cancel.
+/// A worker that dies on that route does not stop it, and a second cancel
+/// changes nothing.
+#[tokio::test]
+async fn a_lapse_on_the_cancel_route_goes_on() {
+    let h = harness_with_cancel(true, true).await;
+    let run = h.admit().await;
+    let fake = Fake::new(vec![]);
+    let worker = Worker::new(h.store.clone(), fake.clone());
+    assert!(worker.tick().await.unwrap(), "submit the review request");
+    cancel_request(&h, run, "synthetic-cancel").await;
+    assert!(worker.tick().await.unwrap(), "withdraw the review request");
+    let ending = h.store.status(run).await.unwrap().step;
+    assert_ne!(ending, "await-review");
+    h.sql("UPDATE {schema}.jobs SET state='leased',attempt=1,lease_token=gen_random_uuid(),next_attempt_at=NULL,
+             attempt_started_at=clock_timestamp()-interval '60 seconds',lease_expires_at=clock_timestamp()-interval '1 second'
+           WHERE state='pending'").await;
+    cancel_request(&h, run, "synthetic-second-cancel").await;
+    assert!(!worker.tick().await.unwrap(), "only settle the lapse");
+    assert_eq!(status(&h, run).await.0, "running");
+    h.sql("UPDATE {schema}.jobs SET next_attempt_at=clock_timestamp() WHERE state='pending'")
+        .await;
+    h.drain(&worker).await;
+    let ended = h.store.status(run).await.unwrap();
+    assert_eq!(ended.outcome.as_deref(), Some("withdrawn"));
+    assert_eq!(
+        fake.operations(),
+        [
+            Operation::SubmitReviewRequest,
+            Operation::CancelReviewRequest
+        ]
+    );
+    story::assert_tells_the_state(&h.store, run).await;
 }

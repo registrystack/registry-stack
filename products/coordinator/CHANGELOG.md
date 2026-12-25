@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- After a crash or restart, a step whose worker stopped goes on by itself when no
+  command of it is in doubt. Before, only reads did, and every wait, timer,
+  choice, ending and unsent command stopped the run in `attention` with
+  `lease-lapsed`. The run stays `running` with that code until the next attempt.
+  A wait that ends meanwhile reads its result once more before its timeout route,
+  except a poll of an outside service. A lapse in the tenth attempt still ends in
+  `attention`: look for the cause of the restarts first, then use `retry-same`.
+  When the limit of the case passed meanwhile, a call or a wait ends `expired`
+  and the office gets its work, also after a lapsed read. A choice or an ending
+  still goes on. A mutation or evaluation that may have been sent still holds for
+  a person. Runs that are already in `attention` stay there and need `retry-same`.
+- A switch to a database copy that may lack the last commits counts as a restore:
+  stop Coordinator before the switch, and place the restore hold before an
+  ordinary worker starts on the copy. A running service continues by itself, so
+  with automatic switching only a copy that confirms each commit protects you.
+- The service log has a line with `reminder-unconfirmed` when a worker stopped
+  while it sent a reminder. The reminder is not sent again.
 - A saved draft can be opened after any change to `dependencies.yaml`, also after
   a new comment. `author --draft` and `--plan` work it out again from the choices
   of the owner and warn with `procedure.draft.installation-changed` until the

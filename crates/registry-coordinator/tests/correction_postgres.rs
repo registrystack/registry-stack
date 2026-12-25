@@ -1138,6 +1138,45 @@ async fn correction_timeout_survives_a_failed_final_read_and_worker_restart() {
     h.products.verify().await;
 }
 
+/// The read of a correction has its own spacing. A lapse waits at least that
+/// long, so that ten reads that each stop the worker end with a person.
+#[tokio::test]
+async fn a_correction_read_that_stops_every_worker_needs_a_person_after_ten() {
+    let h = Journey::start().await;
+    h.first_correction().await;
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let arrived = entered.clone();
+    Mock::given(method("GET"))
+        .respond_with(move |_: &Request| {
+            arrived.notify_one();
+            response(200, json!({})).set_delay(std::time::Duration::from_secs(60))
+        })
+        .mount(&h.products)
+        .await;
+    for lapse in 1..=10 {
+        // Let the time pass until the read is due, for the wait and its step.
+        h.sql(
+            "UPDATE {schema}.completion_waits w SET not_before=w.not_before-j.pause,read_at=w.read_at-j.pause,
+               started_at=w.started_at-j.pause,timeout_at=w.timeout_at-j.pause
+             FROM (SELECT run_id,step,GREATEST(next_attempt_at-clock_timestamp(),interval '0') AS pause
+                   FROM {schema}.jobs WHERE state='pending') j WHERE j.run_id=w.run_id AND j.step=w.step;
+             UPDATE {schema}.jobs SET next_attempt_at=LEAST(next_attempt_at,clock_timestamp()) WHERE state='pending'",
+        )
+        .await;
+        tokio::select! {
+            () = entered.notified() => {}
+            worked = h.tick() => panic!("no read was due at lapse {lapse}: {worked}"),
+        }
+        h.sql("UPDATE {schema}.jobs SET attempt_started_at=clock_timestamp()-interval '60 seconds',lease_expires_at=clock_timestamp()-interval '1 second' WHERE state='leased'").await;
+        assert!(!h.tick().await, "only settle the lapse");
+        let status = h.store.status(h.run).await.unwrap();
+        assert_eq!(status.step, "read-application");
+        let expected = if lapse == 10 { "attention" } else { "running" };
+        assert_eq!(status.state, expected, "lapse {lapse}");
+        assert_eq!(status.failure_code.as_deref(), Some("lease-lapsed"));
+    }
+}
+
 /// A corrected case with a lost reply, an operator who helps, a restart and a
 /// second correction that never comes.
 #[tokio::test]

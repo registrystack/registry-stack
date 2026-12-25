@@ -2550,6 +2550,7 @@ class CiChangesTest(unittest.TestCase):
         self.assertRegex(script, r"cargo test --locked -p registry-coordinator[^\n]*--lib")
         self.assertIn("--test messaging_integration", script)
         self.assertIn("--test process_restart", script)
+        self.assertIn("--test worker_kill", script)
         self.assertIn("--test deployment_postgres", script)
         self.assertIn("cargo build --locked -p registry-messaging -p registry-messagingctl", script)
 

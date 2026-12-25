@@ -487,7 +487,7 @@ When a database query fails or times out, those gauges are omitted rather than z
 
 ### Find stopped runs in the service log
 
-The service writes one `WARN` line with the message `a run needs a person` when a run enters `attention` or `failed`.
+The service writes one `WARN` line with the message `a run needs a person` when a run enters `attention` or `failed`. It also writes one when a message or a reminder needs a person while the run goes on.
 Its fields are `run`, `workflow`, `step`, `state` and `code`.
 
 Use the `run` value with `coordinatorctl inspect`. The `code` is the run's `failureCode`.
@@ -495,7 +495,8 @@ A cancel that arrives while a step is still running writes `cancel-requested`, b
 A run that you retry and that stops again gets a new line.
 The line never names the applicant, the caller or the office, and it carries no input or answer.
 Three codes stand for a run that goes on with the state `running`, because its [message about a correction](#messages-about-a-correction) needs a person: `notice-refused`, `notice-not-allowed` and `notice-unconfirmed`.
-A fourth code, `notice-not-sent`, says that such a message never went out. Its `state` is the state of the run at that moment, so the run can have ended.
+Another code is `reminder-unconfirmed`: the worker stopped while it sent a [reminder to an office](#check-an-offices-work-list), so nobody knows whether it arrived. Coordinator does not send it again. The run usually goes on. If this was its tenth attempt, the run stops too, and another line has the code `lease-lapsed`.
+A further code, `notice-not-sent`, says that such a message never went out. Its `state` is the state of the run at that moment, so the run can have ended.
 
 Each code writes at most five of these lines in a minute. The service then writes one line with the code and, in `runs`, how many more there were.
 One line with the message `runs need a person` and the number in `runs` stands for all runs that one command stopped. A restore hold writes it with the code `restore-review-required`. `complete-execution-recovery` writes it with `restore-pre-command-held`, `restore-prepared-retry-held` or `restore-safe-lease-expired`.
@@ -869,7 +870,15 @@ Use `reconcile` where the receiver supports it. Before using `retry-same`, check
 Never infer success or absence from an ordinary record read.
 :::
 
-- Worker lease lapse: a lapsed `read-again` call reschedules automatically within its attempt and deadline bounds (holding `unknown` if spent). A lapsed review withdrawal is sent again. Any other lapsed mutation, evaluation, same-command call, wait, or local step holds `unknown` in `attention`, and late worker completions are fenced out.
+- Worker lease lapse, for example after a crash: a step goes on by itself when no command of it is in doubt. This holds for reads, waits, timers, choices and endings, and for a command whose worker stopped before sending it. Until the next attempt the run is `running` with the code `lease-lapsed`, and `nextDueAt` says when.
+  - A wait first pauses until its next read is allowed. If the wait ends during this pause, Coordinator reads the result once more before it takes the timeout route. A poll of an outside service takes that route at the end of the wait without another read.
+  - If the limit of the case passed meanwhile, a call or a wait ends `expired` and the office gets its work. A choice or an ending still goes on.
+  - A step has ten attempts, and a lapse uses one, like an answer to try again later. If the worker stops during the tenth attempt, the run is in `attention` with the code `lease-lapsed`, also after the limit of the case.
+  - `inspect` tells two stops with this code apart. With `uncertain: true` a command may have been sent, so check the receiver first. Do not cancel the run while the result is unknown, unless the step is an evaluation: its result cannot be checked. With `uncertain: false` no command is in doubt, but this step may be what stops the service. Look for the cause of the restarts first, then use `retry-same`, which gives the step ten more attempts. After the limit of the case only `cancel` is left.
+  - A mutation or evaluation that may have been sent holds `unknown` in `attention`. Only a review withdrawal is sent again.
+  - After a crash, look for lines with `reminder-unconfirmed` in the service log and run `coordinatorctl list --unknown-reminders`. A wait goes on even when nobody knows whether its reminder went out.
+  - Under a restore hold or restore review only a lapsed read stays due. Every other lapsed step holds.
+  - A late answer to the step from the stopped worker is refused. A late receipt for a reminder still counts.
 - Unkeyed or non-replayable steps: Scheduling hold release is unkeyed and never replayed after ambiguity. Evaluations (`hold-after-dispatch`) stay held and cannot be replayed.
 - Workflow faults: `mapping-invalid` (a call succeeded but post-call mapping failed) holds the run `failed` without allowing `retry-same` on the accepted call. It also stops a case before a second office is asked about a record that is already approved. That request was not sent. `invalid-command` fails before dispatch and reports `failurePath`. `review-record-mismatch` also fails before dispatch: a question that a correction repeats is not about the corrected record. So does `review-already-requested`: an earlier step asked under the same policy about the same version. Fix the workflow or input and check existing effects before starting a new run.
 - Office questions: a question that the procedure's owner wrote (`ownWork: true` on its operation) holds the run in `attention` when a person can put the cause right. After a hold, `retry-same` sends the same request again. A held case doesn't end at its limit. After the limit, `retry-same` is refused, and `cancel` hands the work to the office in `deadlineFollowUp`.
@@ -891,6 +900,9 @@ Never infer success or absence from an ordinary record read.
     crates/registry-coordinator/tests/owner_question_native.rs casework_erases_only_questions_that_ended;
     crates/registry-coordinator/src/authoring/planner/draft/candidate.rs check_facts;
     crates/registry-coordinator/tests/read_lease_recovery.rs;
+    crates/registry-coordinator/tests/review_wait_postgres.rs a_lapsed_wait_reads_once_more_before_its_timeout_route, a_wait_held_after_its_tenth_lapse_is_read_again_or_cancelled;
+    crates/registry-coordinator/tests/external_wait_postgres.rs a_lapsed_poll_ends_with_its_wait_and_reads_nothing_more;
+    crates/registry-coordinator/tests/worker_kill.rs a_wait_whose_worker_is_killed_in_a_read_ends_right_without_a_command, an_action_whose_worker_is_killed_before_it_is_sent_goes_out_once, an_action_whose_worker_is_killed_after_it_was_sent_waits_for_a_person, a_case_that_ends_its_worker_ten_times_needs_a_person_and_stops_no_other;
     crates/registry-coordinator/tests/deployment_postgres.rs reconcile. */}
 
 ### Free a stopped worker
@@ -1296,6 +1308,8 @@ Never manufacture replacement keys for a restored database.
 An ordinary `coordinator` resumes dispatch immediately and can resend commands to products whose state has advanced past the backup.
 Fence or stop the old deployment and all replicas externally first, and run only `coordinator --recovery-only` until you release the restore hold.
 :::
+
+A switch to a standby that may lack the last commits is a restore too. A running service continues by itself after a switch, so stop Coordinator before you switch, and place the holds before an ordinary worker starts. With automatic switching, only a standby that confirms each commit protects you. See [`COORDINATOR-RES-36`](../../security/coordinator/#coordinator-res-36-a-database-that-lost-commits-can-repeat-a-command).
 
 1. Restore PostgreSQL, all key files, the audit stream, and exact workflow packages.
 2. Start a maintenance instance with `coordinator --runtime-config <file> --recovery-only` (serves recovery endpoints, admits nothing, dispatches nothing).
