@@ -5371,7 +5371,10 @@ async fn a_refused_retry_after_an_unknown_submit_preserves_uncertainty_and_clean
     assert_eq!(still_held.step, "submit-review");
     assert_eq!(still_held.state, "attention");
     assert!(still_held.uncertain);
-    assert_eq!(still_held.failure_code.as_deref(), Some("product-refused"));
+    assert_eq!(
+        still_held.failure_code.as_deref(),
+        Some("refused-after-doubt")
+    );
     assert!(still_held.authored_cancel_requested);
     assert!(!still_held.cancel_requested);
     assert!(

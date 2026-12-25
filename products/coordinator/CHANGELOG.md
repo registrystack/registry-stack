@@ -54,6 +54,12 @@
   record of `apply`. No value of a setting is shown. A plan with a changed setting
   never applies unattended (`coordinator.unattended.settings-changed`). `install`
   of a reviewed bundle refuses such a plan before it stops a service.
+- A command that the service refuses after an earlier attempt got no clear answer
+  now waits with `refused-after-doubt`. Before, the code was `product-refused`, so
+  alarms on that code need the new one too. The run still waits in `attention`
+  with `uncertain: true` and does not take its refusal route. The operator page
+  says how to look at the receiver and end the run. `coordinatorctl reconcile`
+  no longer advises a retry for this code.
 - The history names the next step: an entry `route-chosen` or `timer-passed` has
   `resultLabel` beside `result`. It is absent when the step has no label or the
   stored definition cannot be opened. The steps in `ranOut` of the run counts

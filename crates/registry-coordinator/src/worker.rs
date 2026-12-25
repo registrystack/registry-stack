@@ -137,6 +137,12 @@ fn deadline_route(target: &str) -> Detail {
     }
 }
 
+/// The receiver refused the command, and an earlier attempt got no clear answer.
+/// The refusal does not say what the earlier attempt did, and as long as nothing
+/// changed there, the same command gets the same answer. A person looks at the
+/// receiver and ends the run.
+const REFUSED_AFTER_DOUBT: &str = "refused-after-doubt";
+
 /// The reasons that hold a review request or a BReg command until a person puts
 /// them right.
 fn person_hold(code: &str) -> Option<&'static str> {
@@ -266,13 +272,19 @@ fn call_result_with_failure(
             sent
         }
         CallOutcome::Refused { code }
+        | CallOutcome::SubmitFailed(SubmitFailure::Refused { code })
+            if uncertain && code == "product-refused" =>
+        {
+            failed(REFUSED_AFTER_DOUBT, true)
+        }
+        CallOutcome::Refused { code }
         | CallOutcome::SubmitFailed(SubmitFailure::Refused { code }) => {
             failed(safe_code(&code, "remote-refused"), uncertain)
         }
         CallOutcome::DeclaredRefusal(refusal)
         | CallOutcome::SubmitFailed(SubmitFailure::DeclaredRefusal(refusal)) => {
             if uncertain {
-                failed("product-refused", true)
+                failed(REFUSED_AFTER_DOUBT, true)
             } else if let Some(step) = on_declared_refusal {
                 match serde_json::to_value(refusal) {
                     Ok(output) => {
@@ -2961,7 +2973,14 @@ mod tests {
 
         for prior_uncertainty in [false, true] {
             let refused = call_result(refusal(), "success", None, prior_uncertainty);
-            assert_eq!(refused.detail.failure_code, Some("product-refused"));
+            assert_eq!(
+                refused.detail.failure_code,
+                Some(if prior_uncertainty {
+                    "refused-after-doubt"
+                } else {
+                    "product-refused"
+                })
+            );
             assert_eq!(refused.detail.next, None);
             assert_eq!(refused.detail.output, None);
             assert_eq!(
@@ -2979,8 +2998,27 @@ mod tests {
         let held = call_result(refusal(), "success", Some("not-eligible"), true);
         assert_eq!(held.outcome, SendOutcome::MaybeSent);
         assert_eq!(held.detail.next, None);
-        assert_eq!(held.detail.failure_code, Some("product-refused"));
+        assert_eq!(held.detail.failure_code, Some("refused-after-doubt"));
         assert!(!held.detail.completed_without_effect);
+    }
+
+    #[test]
+    fn a_refusal_without_a_name_has_the_same_code_after_an_unclear_attempt() {
+        let refused = || CallOutcome::Refused {
+            code: "product-refused".into(),
+        };
+        let first = call_result(refused(), "success", None, false);
+        assert_eq!(permanent(&first), Some("product-refused"));
+        let later = call_result(refused(), "success", None, true);
+        assert_eq!(later.outcome, SendOutcome::MaybeSent);
+        assert_eq!(later.detail.failure_code, Some("refused-after-doubt"));
+        assert!(later.detail.uncertain);
+        // The service can take the same command once its access is back.
+        let forbidden = CallOutcome::Refused {
+            code: "product-forbidden".into(),
+        };
+        let forbidden = call_result(forbidden, "success", None, true);
+        assert_eq!(forbidden.detail.failure_code, Some("product-forbidden"));
     }
 
     #[test]

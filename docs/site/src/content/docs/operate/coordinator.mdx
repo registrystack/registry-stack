@@ -549,7 +549,7 @@ A step that submits a Proposal can also still stop after an added field, if the 
 
 A run waits in `attention` when the register, as it is now, does not take the saved command of a BReg Action or Proposal. This attempt changed no record. [Inspect the run](#recover-a-run) and look at `uncertain` first:
 
-- **`uncertain: true`: do not cancel the run.** An earlier attempt may have written, so look in the register. Only `retry-same` with the earlier register package, or with one that continues from it, before the limit of the case, can settle the result. BReg then gives the result of the first attempt, or does the write now. One harmless change is different: if the register got a new hook that only informs after the first attempt, BReg refuses the repeat with `409`. The run stays in doubt with `product-refused`, and the repeat writes nothing. This does not say whether the first attempt wrote, so look in the register. After a cancel or after the limit, Coordinator cannot settle it any more. If that way is closed, look in the register and [end the run](#end-a-run-that-stays-in-doubt).
+- **`uncertain: true`: do not cancel the run.** An earlier attempt may have written, so look in the register. Only `retry-same` with the earlier register package, or with one that continues from it, before the limit of the case, can settle the result. BReg then gives the result of the first attempt, or does the write now. One harmless change is different: if the register got a new hook that only informs after the first attempt, BReg refuses the repeat with `409`. The run stays in doubt with [`refused-after-doubt`](#refused-after-an-unclear-attempt), and the repeat writes nothing. This does not say whether the first attempt wrote, so look in the register. After a cancel or after the limit, Coordinator cannot settle it any more. If that way is closed, look in the register and [end the run](#end-a-run-that-stays-in-doubt).
   Two steps differ. In a [linked late decision](#handle-a-late-permit-decision), use `reconcile` and never `retry-same`. For the cancellation of a Proposal, see its row in the table.
 - **`uncertain: false`:** this step changed no record. If the step submits a Proposal, a draft can exist all the same. `effects` then shows the step as `accepted`, and a cancel ends the run as `cancelled-after-effect`. [Find the draft](#recover-a-draft-after-a-refused-submit) before you start the case again.
 
@@ -571,7 +571,7 @@ The table and the steps below are for `uncertain: false`, unless they say otherw
 
 `coordinatorctl check-actions` counts these runs for each Action, except those held at the cancellation of a Proposal. It can say `equal` and still show `stoppedRuns`, because another part of the register changed or the Action is back. The run counts of the service show all of them, grouped by `failureCode`, with `earliestStoppedAt`.
 
-A refusal that BReg gives by name but that the saved contract does not know ends the run as `failed` with `product-refused`. BReg changed no record in that attempt, and the run takes no refusal route. If an earlier attempt was unclear, the run stays in `attention` as uncertain.
+A refusal that BReg gives by name but that the saved contract does not know ends the run as `failed` with `product-refused`. BReg changed no record in that attempt, and the run takes no refusal route. If an earlier attempt was unclear, the run waits in `attention` with [`refused-after-doubt`](#refused-after-an-unclear-attempt).
 
 {/* Evidence: crates/registry-coordinator/src/breg_action.rs REGISTER_HOLDS, binding, ready;
     crates/registry-coordinator/src/breg_proposal.rs cancel;
@@ -829,7 +829,7 @@ Each entry has a time, a `kind` and a `step`. The other values depend on the kin
 | `call-sent` | Coordinator marked a call that changes something as sent. The call follows at once |
 | `call-not-sent` | The call of the `call-sent` before it never left Coordinator, because its mark took too long. Nothing happened at the service. `cause` says why. The next attempt writes its own `call-sent` |
 | `call-accepted`, `call-refused` | The service answered. `result` is the next step |
-| `call-uncertain` | Nobody knows whether the call took effect |
+| `call-uncertain` | Nobody knows whether the call took effect. With the cause `refused-after-doubt`, the service refused this attempt, and an earlier one is unclear |
 | `call-failed` | The call gave no result that the workflow can use. It is also written when Coordinator could not make the call |
 | `route-chosen`, `timer-passed` | The run went on to the step in `result`. `resultLabel` is the label of that step |
 | `wait-started`, `wait-ended` | A wait for an answer. `cause` says why it ended: `answer`, `time-limit`, `service-deadline`, `case-limit`, `cancelled` or `read-failed`. `attempts` is how often the wait read its service |
@@ -1166,6 +1166,24 @@ In the API the code is `expected.code`. It has to be the `failureCode` that the 
 {/* Evidence: crates/registry-coordinator/src/store/sent.rs named_refusal, name_refusal, covers;
     crates/registry-coordinator/tests/support/first_send.rs a_held_command_goes_again_once_when_a_person_names_its_code, a_named_code_ends_with_the_retry_that_it_was_named_for, the_journal_and_the_history_keep_the_code_that_a_person_named, no_name_sends_a_command_with_an_unreadable_record, a_restore_refuses_the_named_retry_and_says_so;
     crates/registry-coordinator/tests/cli_remote.rs retry_same_can_name_what_was_inspected. */}
+
+### Refused after an unclear attempt
+
+A run waits in `attention` with `refused-after-doubt` and `uncertain: true` when two things happened. An earlier attempt got no clear answer, and the service then refused the same command, for example because a place is taken.
+The refusal does not say what the earlier attempt did. The place can be taken by the first attempt of this case or by somebody else. So the run does not take its refusal route.
+
+Do not use `retry-same` as long as nothing changed at the receiver, because the answer is the same. If the cause of the refusal is gone, for example a mandate is back or the earlier register package is active again, `retry-same` can bring the result of the first attempt, or do the work now. Look at the receiver first. Do not put back a rule that was withdrawn for safety.
+
+1. If `recovery.operation.readReceipt` is `true`, use `reconcile`. If it finds the original result, the run goes on, and you are done.
+2. Inspect the run. Then look at the receiver for a result of this case, but only when the service has surely finished with the first attempt.
+3. In both cases, [end the run](#end-a-run-that-stays-in-doubt) with `--checked receiver`, or for a payout with `--checked payment-provider`. Write in your ticket what you found.
+   - **There is no result:** tell the applicant that the request was refused, and why.
+   - **There is a result:** pass it on to the applicant. Ending the run does not undo it.
+
+The refusal route of the procedure does not run, so nobody is told by itself. The office in `deadlineFollowUp` gets the work that the procedure describes there. It does not see what you found, so give it your ticket. A procedure without `deadlineFollowUp` opens no work for an office.
+
+{/* Evidence: crates/registry-coordinator/src/worker.rs REFUSED_AFTER_DOUBT, declared_refusal_routes_only_with_opt_in_and_no_prior_uncertainty, a_refusal_without_a_name_has_the_same_code_after_an_unclear_attempt;
+    crates/registry-coordinator/tests/service_function_postgres.rs a_refusal_after_a_lost_reply_ends_with_a_look_at_the_receiver, a_function_conflict_cannot_settle_a_lost_reply. */}
 
 ### End a run that stays in doubt
 
