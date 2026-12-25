@@ -159,6 +159,36 @@ async fn immediate_action_unknown_outcome_recovers_with_no_duplicate_effect() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_prepared_action_is_not_sent_under_a_later_register_that_lists_its_own() {
+    let mock = Mock::start_at_revision(&format!("sha256:{}", "e".repeat(64))).await;
+    let current = mock
+        .connector
+        .action_invoke()
+        .prepare(
+            &json!({"input": {"legalName": "Action Ltd"}}),
+            key("invoke"),
+        )
+        .expect("prepares");
+    // Only the register revision differs from the command prepared now.
+    let mut earlier: Value = serde_json::from_slice(current.as_bytes()).expect("envelope");
+    earlier["evidence"]["binding"]["registry_revision"] = json!(support::REVISION);
+    let earlier = registry_adapter_connectors::breg::action::PreparedInvoke::from_bytes(
+        &serde_json::to_vec(&earlier).expect("envelope bytes"),
+    )
+    .expect("restores");
+    for answer in [
+        mock.connector.action_invoke().send(&earlier),
+        mock.connector.action_invoke().recover(&earlier),
+    ] {
+        assert_eq!(answer.unwrap_err(), ConnectorFault::BindingChanged);
+    }
+    assert!(mock.exchanges().is_empty(), "nothing is sent");
+    mock.push(support::mutation_json(StatusCode::OK, action_receipt()));
+    let sent = mock.connector.action_invoke().send(&current);
+    assert_eq!(sent.expect("sent").category, OutcomeCategory::Completed);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn immediate_action_observes_the_result_record() {
     let mock = Mock::start("immediate", false).await;
     mock.push({

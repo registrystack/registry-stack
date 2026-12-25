@@ -423,10 +423,16 @@ network exchange and never acquires replacement conditions. `invoke_action` or
 `start_proposal` remains the explicit send, including after recovery. The saved
 bytes contain input values and must be treated as private application state.
 
+`recover_action` refuses a command that was prepared under another registry
+revision, also when the Action is unchanged. `recover_continued_action` accepts
+it when the current metadata lists the saved register and Action revision in
+`continues_from()`. The current register then decides the call. Use it only
+where that is acceptable, and keep `recover_action` everywhere else.
+
 If a first write would now be too late, use
 `lookup_action_receipt(&binding, &prepared, &inputs, &key)` for an immediate
 Action without attachments. This checks the original inputs and key and makes
-one receipt request. It never invokes the Action. A missing receipt leaves
+one receipt request, also for a command from a listed register. It never invokes the Action. A missing receipt leaves
 the outcome unresolved. Keep the attempt for reconciliation.
 
 These APIs do not authenticate saved evidence or bind a token provider to a

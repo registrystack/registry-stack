@@ -124,6 +124,11 @@
   selected Action. A package that an earlier release sealed keeps its OpenAPI
   document and its register revision without the member, so upgrading BReg alone
   changes no saved revision.
+- The Rust client recovers a prepared command also under a register that lists
+  the saved one, with the separate call `recover_continued_action`. Everything
+  but the two revisions still has to match exactly. `recover_action` stays
+  strict, and so do the Node and Python clients and the Adapter hosts.
+  `lookup_action_receipt` sends no write and accepts a listed register too.
 - A repeated Action call or Proposal Start with the same `Idempotency-Key` gets
   its first answer also after an activation that only added an optional field
   nothing reads. The same holds for `lookupReceipt`. BReg answered

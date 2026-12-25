@@ -450,6 +450,7 @@
       "rust": [
         "prepare_action",
         "recover_action",
+        "recover_continued_action",
         "lookup_action_receipt"
       ],
       "node": [

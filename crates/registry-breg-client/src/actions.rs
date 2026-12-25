@@ -13,8 +13,8 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::{
-    BRegActionBinding, BRegComplete, BRegIdempotencyKey, BaseRegistryClient,
-    BaseRegistryClientError,
+    BRegActionBinding, BRegActionContinuation, BRegComplete, BRegIdempotencyKey,
+    BaseRegistryClient, BaseRegistryClientError,
 };
 
 const MAXIMUM_CONDITION_BYTES: usize = 256;
@@ -273,6 +273,9 @@ struct BRegActionPrecondition {
 pub struct BRegActionInvocationRequest {
     body: Zeroizing<Vec<u8>>,
     binding: ActionRequestBinding,
+    /// The registers back to the one a recovered command was prepared under,
+    /// newest first. An earlier send may have reached any of them.
+    continues_from: Vec<BRegActionContinuation>,
 }
 
 impl BRegActionInvocationRequest {
@@ -329,12 +332,20 @@ impl BRegActionInvocationRequest {
         Ok(Self {
             body: Zeroizing::new(body),
             binding: ActionRequestBinding::from_action(action),
+            continues_from: Vec::new(),
         })
     }
 
     #[must_use]
     pub fn body_len(&self) -> usize {
         self.body.len()
+    }
+
+    /// The earlier register that this recovered command was prepared under, or
+    /// `None` when that register is still the current one.
+    #[must_use]
+    pub fn prepared_under(&self) -> Option<&BRegActionContinuation> {
+        self.continues_from.last()
     }
 }
 
@@ -416,6 +427,25 @@ impl ActionRequestBinding {
             mode: action.mode(),
             path: action.invoke_path().to_owned(),
         }
+    }
+
+    /// The registers `action` lists back to the one of this request. `None`
+    /// when it lists no such register, or when anything but the two revisions
+    /// differs.
+    fn continued_registers<'a>(
+        &self,
+        action: &'a BRegActionBinding,
+    ) -> Option<&'a [BRegActionContinuation]> {
+        let continues_from = action.continues_from();
+        let position = continues_from.iter().position(|earlier| {
+            *self
+                == Self {
+                    registry_revision: earlier.registry_revision().to_owned(),
+                    action_revision: earlier.definition_revision().to_owned(),
+                    ..Self::from_action(action)
+                }
+        })?;
+        Some(&continues_from[..=position])
     }
 }
 
@@ -568,56 +598,29 @@ impl BaseRegistryClient {
         original_inputs: &Map<String, Value>,
         original_key: &BRegIdempotencyKey,
     ) -> Result<BRegActionInvocationRequest, BaseRegistryClientError> {
-        let saved: ActionRecoveryEvidence =
-            serde_json::from_slice(prepared.as_bytes()).map_err(|_| action_recovery_refusal())?;
+        let saved = saved_evidence(prepared)?;
         self.validate_action_request(action, &saved.binding)?;
-        if saved.idempotency_key != original_key.as_str() {
-            return Err(action_recovery_refusal());
-        }
-        let value = crate::strict_json::from_slice(saved.body.as_bytes())
-            .map_err(|_| action_recovery_refusal())?;
-        let object = value.as_object().ok_or_else(action_recovery_refusal)?;
-        if object.get("input") != Some(&Value::Object(original_inputs.clone()))
-            || object
-                .keys()
-                .any(|key| !matches!(key.as_str(), "input" | "preconditions"))
-        {
-            return Err(action_recovery_refusal());
-        }
-        let conditions = if action.required_condition_keys().is_empty()
-            && !object.contains_key("preconditions")
-        {
-            None
-        } else {
-            let inputs = action
-                .required_condition_keys()
-                .iter()
-                .map(|key| {
-                    original_inputs
-                        .get(key)
-                        .cloned()
-                        .map(|value| (key.clone(), value))
-                })
-                .collect::<Option<Map<String, Value>>>()
-                .ok_or_else(action_recovery_refusal)?;
-            let request = BRegActionTargetConditionsRequest::new(action, inputs)
-                .map_err(|_| action_recovery_refusal())?;
-            let bytes = serde_json::to_vec(
-                &serde_json::json!({"preconditions": object.get("preconditions")}),
-            )
-            .map_err(|_| action_recovery_refusal())?;
-            Some(
-                decode_conditions(&bytes, action, &request)
-                    .map_err(|_| action_recovery_refusal())?,
-            )
+        restore_action(action, &saved, original_inputs, original_key)
+    }
+
+    /// [`Self::recover_action`], also for a command prepared under an earlier
+    /// register that `action` continues from. Source, Action, profile, mode and
+    /// path still have to match exactly, and so do inputs, conditions and key.
+    /// The caller has to accept that the current register decides the call.
+    pub fn recover_continued_action(
+        &self,
+        action: &BRegActionBinding,
+        prepared: &BRegPreparedAction,
+        original_inputs: &Map<String, Value>,
+        original_key: &BRegIdempotencyKey,
+    ) -> Result<BRegActionInvocationRequest, BaseRegistryClientError> {
+        let saved = saved_evidence(prepared)?;
+        let Some(registers) = saved.binding.continued_registers(action) else {
+            return self.recover_action(action, prepared, original_inputs, original_key);
         };
-        let restored =
-            BRegActionInvocationRequest::new(action, original_inputs.clone(), conditions.as_ref())
-                .map_err(|_| action_recovery_refusal())?;
-        // Recovery requires the exact canonical body, including closed condition objects.
-        if restored.body.as_slice() != saved.body.as_bytes() {
-            return Err(action_recovery_refusal());
-        }
+        self.validate_action_source(action)?;
+        let mut restored = restore_action(action, &saved, original_inputs, original_key)?;
+        restored.continues_from = registers.to_vec();
         Ok(restored)
     }
 
@@ -670,7 +673,8 @@ impl BaseRegistryClient {
     }
 
     /// Read the held result of a prepared immediate Action in one exchange.
-    /// This never sends an invocation or refreshes a target condition. A
+    /// This never sends an invocation or refreshes a target condition, so the
+    /// command may come from a register that `action` continues from. A
     /// missing receipt does not establish whether the original write took effect.
     pub async fn lookup_action_receipt(
         &self,
@@ -682,7 +686,8 @@ impl BaseRegistryClient {
         if action.mode() != crate::BRegActionMode::Immediate {
             return Err(action_recovery_refusal());
         }
-        let request = self.recover_action(action, prepared, original_inputs, original_key)?;
+        let request =
+            self.recover_continued_action(action, prepared, original_inputs, original_key)?;
         // An older server requires top-level input, so it cannot mistake
         // a lookup for an invocation. Keep the original bytes intact.
         let body = [
@@ -751,8 +756,14 @@ impl BaseRegistryClient {
         };
         let proposal = crate::BRegProposal::from_response(raw.value.as_bytes())
             .map_err(|_| invalid_receipt())?;
+        // The receipt of an earlier send names the revision it was sent under.
+        let known_revision = proposal.action_revision() == action.definition_revision()
+            || request
+                .continues_from
+                .iter()
+                .any(|earlier| earlier.definition_revision() == proposal.action_revision());
         if proposal.action_id() != action.action_identifier()
-            || proposal.action_revision() != action.definition_revision()
+            || !known_revision
             || proposal.state() != crate::BRegProposalState::Draft
         {
             return Err(invalid_receipt());
@@ -770,15 +781,88 @@ impl BaseRegistryClient {
         action: &BRegActionBinding,
         request: &ActionRequestBinding,
     ) -> Result<(), BaseRegistryClientError> {
-        if !action.matches_source(&self.source_binding())
-            || request != &ActionRequestBinding::from_action(action)
-        {
-            return Err(BaseRegistryClientError::invalid_request(
-                "the Base Registry Engine action request belongs to another selected action",
-            ));
+        self.validate_action_source(action)?;
+        if request != &ActionRequestBinding::from_action(action) {
+            return Err(another_action());
         }
         Ok(())
     }
+
+    fn validate_action_source(
+        &self,
+        action: &BRegActionBinding,
+    ) -> Result<(), BaseRegistryClientError> {
+        if !action.matches_source(&self.source_binding()) {
+            return Err(another_action());
+        }
+        Ok(())
+    }
+}
+
+fn another_action() -> BaseRegistryClientError {
+    BaseRegistryClientError::invalid_request(
+        "the Base Registry Engine action request belongs to another selected action",
+    )
+}
+
+fn saved_evidence(
+    prepared: &BRegPreparedAction,
+) -> Result<ActionRecoveryEvidence, BaseRegistryClientError> {
+    serde_json::from_slice(prepared.as_bytes()).map_err(|_| action_recovery_refusal())
+}
+
+/// Rebuilds the request of `saved` for `action` from the original inputs and
+/// the saved target conditions. The result is byte for byte the saved body.
+fn restore_action(
+    action: &BRegActionBinding,
+    saved: &ActionRecoveryEvidence,
+    original_inputs: &Map<String, Value>,
+    original_key: &BRegIdempotencyKey,
+) -> Result<BRegActionInvocationRequest, BaseRegistryClientError> {
+    if saved.idempotency_key != original_key.as_str() {
+        return Err(action_recovery_refusal());
+    }
+    let value = crate::strict_json::from_slice(saved.body.as_bytes())
+        .map_err(|_| action_recovery_refusal())?;
+    let object = value.as_object().ok_or_else(action_recovery_refusal)?;
+    if object.get("input") != Some(&Value::Object(original_inputs.clone()))
+        || object
+            .keys()
+            .any(|key| !matches!(key.as_str(), "input" | "preconditions"))
+    {
+        return Err(action_recovery_refusal());
+    }
+    let conditions = if action.required_condition_keys().is_empty()
+        && !object.contains_key("preconditions")
+    {
+        None
+    } else {
+        let inputs = action
+            .required_condition_keys()
+            .iter()
+            .map(|key| {
+                original_inputs
+                    .get(key)
+                    .cloned()
+                    .map(|value| (key.clone(), value))
+            })
+            .collect::<Option<Map<String, Value>>>()
+            .ok_or_else(action_recovery_refusal)?;
+        let request = BRegActionTargetConditionsRequest::new(action, inputs)
+            .map_err(|_| action_recovery_refusal())?;
+        let bytes =
+            serde_json::to_vec(&serde_json::json!({"preconditions": object.get("preconditions")}))
+                .map_err(|_| action_recovery_refusal())?;
+        Some(decode_conditions(&bytes, action, &request).map_err(|_| action_recovery_refusal())?)
+    };
+    let restored =
+        BRegActionInvocationRequest::new(action, original_inputs.clone(), conditions.as_ref())
+            .map_err(|_| action_recovery_refusal())?;
+    // Recovery requires the exact canonical body, including closed condition objects.
+    if restored.body.as_slice() != saved.body.as_bytes() {
+        return Err(action_recovery_refusal());
+    }
+    Ok(restored)
 }
 
 #[derive(Clone, Copy)]

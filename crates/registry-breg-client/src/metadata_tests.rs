@@ -1877,6 +1877,55 @@ fn exact_tombstone_batch_and_immediate_action_contracts_promote() {
     assert!(!action.is_handler());
     assert!(!action.inputs()[0].nullable());
 
+    assert!(action.continues_from().is_empty());
+
+    let revision = |digit: &str| format!("sha256:{}", digit.repeat(64));
+    let mut continued = value.clone();
+    continued["actions"][0]["continuesFrom"] = json!([
+        {"registryRevision": revision("2"), "revision": revision("b")},
+        {"registryRevision": revision("1"), "revision": revision("a")},
+    ]);
+    let action = parse(&continued)
+        .select_action("register-company", "company-writer")
+        .unwrap();
+    assert_eq!(
+        action
+            .continues_from()
+            .iter()
+            .map(|earlier| (earlier.registry_revision(), earlier.definition_revision()))
+            .collect::<Vec<_>>(),
+        [
+            (revision("2").as_str(), revision("b").as_str()),
+            (revision("1").as_str(), revision("a").as_str()),
+        ]
+    );
+    for (malformed, kind) in [
+        (json!({}), BRegMetadataErrorKind::Shape),
+        (
+            json!([{"registryRevision": revision("1")}]),
+            BRegMetadataErrorKind::Shape,
+        ),
+        (
+            json!([{"registryRevision": "1", "revision": revision("a")}]),
+            BRegMetadataErrorKind::Revision,
+        ),
+        (
+            json!([
+                {"registryRevision": revision("1"), "revision": revision("a")},
+                {"registryRevision": revision("1"), "revision": revision("b")},
+            ]),
+            BRegMetadataErrorKind::DuplicateIdentifier,
+        ),
+    ] {
+        continued["actions"][0]["continuesFrom"] = malformed;
+        assert_eq!(
+            BRegMetadata::from_slice(&serde_json::to_vec(&continued).unwrap())
+                .unwrap_err()
+                .kind(),
+            kind
+        );
+    }
+
     let mut unsupported_input_mode = value.clone();
     unsupported_input_mode["actions"][0]["inputMode"] = json!("future-input-mode");
     let metadata = parse(&unsupported_input_mode);
