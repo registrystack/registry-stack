@@ -1687,7 +1687,7 @@ async fn serving_findings(
         crate::instance_claim::ClaimCheck::Unrecorded if activation_follows => None,
         crate::instance_claim::ClaimCheck::Mismatch
         | crate::instance_claim::ClaimCheck::Unrecorded => Some(
-            "the instance claim does not name this database, as in a restored copy. If this database takes the place of its original, run `bregctl instance-claim adopt`",
+            "the instance claim does not name this database, as in a restored copy. If this database takes the place of its original, run `bregctl instance-claim adopt` with the release that built the active package",
         ),
         crate::instance_claim::ClaimCheck::Unavailable => {
             Some("the instance claim could not be read. Run `bregctl doctor`")
@@ -1797,10 +1797,10 @@ fn changed_catalog_step(finding: &str, grants_missing: bool) -> &'static str {
             "Run `bregctl doctor` to name the objects, and find out who changed the database"
         }
         (true, false) => {
-            "A restore from pg_dump can cause this, and so can a person. Run `bregctl instance-claim adopt`, which writes again the definitions whose text a restore changes, and names them. If it refuses, find out who changed the database, or restore a backup taken under the active package"
+            "A restore from pg_dump can cause this, and so can a person. Run `bregctl instance-claim adopt` with the release that built the active package: it writes again the definitions whose text a restore changes, and names them. If it refuses, find out who changed the database, or restore a backup taken under the active package"
         }
         (true, true) => {
-            "If the dump was restored with `--no-acl`, restore it again without that option, and then run `bregctl instance-claim adopt`. Otherwise find out who changed the database, or restore a backup taken under the active package"
+            "If the dump was restored with `--no-acl`, restore it again without that option, and then run `bregctl instance-claim adopt` with the release that built the active package. Otherwise find out who changed the database, or restore a backup taken under the active package"
         }
     }
 }
@@ -4582,6 +4582,20 @@ pub(crate) mod tests {
     use crate::physical_names::PhysicalNameInventory;
 
     use super::*;
+
+    #[test]
+    fn a_changed_catalog_is_adopted_with_the_release_that_built_the_active_package() {
+        let finding = crate::postgres::SCHEMA_FINGERPRINT_FINDING;
+        for grants_missing in [false, true] {
+            let step = changed_catalog_step(finding, grants_missing);
+            assert!(
+                step.contains(
+                    "un `bregctl instance-claim adopt` with the release that built the active package"
+                ),
+                "{step}"
+            );
+        }
+    }
 
     fn person_registry(extra_fields: &str) -> crate::CompiledRegistry {
         let project = crate::contract::parse_project_json(

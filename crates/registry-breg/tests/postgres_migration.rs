@@ -85,6 +85,11 @@ const SOURCE_REVISION: &str = "migration-source-revision";
 /// small catalog query past five seconds.
 const APPLY_STATEMENT_TIMEOUT: Duration = Duration::from_secs(30);
 const RECONCILE_OPERATOR_CANARY: &str = "RECONCILE-OP-CANARY.2026_12:inc/1#1";
+/// The next step for a database that its instance claim does not name. The
+/// release that built the active package can read that package, a later one may
+/// not.
+const ADOPT_A_COPY: &str =
+    "run `bregctl instance-claim adopt` with the release that built the active package";
 const FIXTURE_JOURNEYS: &[u8] = br#"apiVersion: id.registrystack.org/formats/breg/journeys/v1
 kind: BRegJourneys
 journeys:
@@ -3823,7 +3828,7 @@ async fn real_postgres_a_repeated_apply_is_unchanged_only_over_a_database_this_r
             "UPDATE registry_internal.registry_state SET database_oid = 1 WHERE singleton"
                 .to_owned(),
             claim,
-            "`bregctl instance-claim adopt`".to_owned(),
+            ADOPT_A_COPY.to_owned(),
         ),
         (
             "ALTER TABLE registry_internal.registry_state ALTER COLUMN system_identifier TYPE text"
@@ -4165,7 +4170,7 @@ async fn real_postgres_a_successor_over_a_changed_database_is_named_before_it_be
         (
             format!("{claim} 1 WHERE singleton"),
             format!("{claim} {live} WHERE singleton"),
-            "`bregctl instance-claim adopt`",
+            ADOPT_A_COPY,
         ),
         (
             format!("ALTER ROLE {runtime} BYPASSRLS"),
@@ -5006,7 +5011,7 @@ async fn real_postgres_an_apply_that_gives_back_a_grant_names_what_it_does_not_c
     let foreign_claim =
         "UPDATE registry_internal.registry_state SET database_oid = 1 WHERE singleton";
     let role = format!("`ALTER ROLE {runtime} NOBYPASSRLS`");
-    let adopt = "`bregctl instance-claim adopt`".to_owned();
+    let adopt = ADOPT_A_COPY.to_owned();
     for (change, restore, expected) in [
         (
             format!("ALTER ROLE {runtime} BYPASSRLS"),
@@ -5085,10 +5090,7 @@ async fn real_postgres_an_apply_that_gives_back_a_grant_names_what_it_does_not_c
         panic!("giving a grant back is an activation");
     };
     let finding = applied.finding.expect("the report names the claim");
-    assert!(
-        finding.contains("`bregctl instance-claim adopt`"),
-        "{finding}"
-    );
+    assert!(finding.contains(ADOPT_A_COPY), "{finding}");
     assert_eq!(
         apply(
             &database,
