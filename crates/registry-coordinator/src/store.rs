@@ -66,6 +66,9 @@ pub use history::{HistoryEntry, RunHistory};
 mod late;
 pub(crate) use continuity::NOTICE_UNCONFIRMED;
 pub use continuity::{FollowUpStatus, ReminderStatus, ResolvedBy, RevisionStatus};
+mod processes;
+pub use processes::ServingProcess;
+pub(crate) use processes::{session_name, SessionMode};
 mod readiness;
 mod recovery;
 mod sent;
@@ -198,6 +201,11 @@ pub struct Store {
     security: Arc<StoreSecurity>,
     admission_key_marker: Arc<str>,
     flows_digest: Option<String>,
+    /// The mark of the connection settings that this process serves with. A
+    /// store that serves nothing has none, and compares none.
+    settings: Option<String>,
+    /// What this process does with its database sessions, and their name.
+    session: Option<(SessionMode, String)>,
     /// The configured connections, the only ones that a metric may name.
     connections: Arc<BTreeMap<String, Duration>>,
     definitions: Arc<DefinitionCache>,
@@ -252,6 +260,9 @@ impl LaneDispatchers {
         maintenance: ClaimMaintenance,
         full: Vec<String>,
     ) -> std::result::Result<Claim<Job>, DispatchError> {
+        self.store
+            .may_claim()
+            .map_err(|_| DispatchError::Unavailable)?;
         self.claiming.claim_with_values(maintenance, full).await
     }
 
@@ -1094,7 +1105,7 @@ pub(crate) fn schema_statements(namespace: &str) -> Result<Vec<String>> {
         format!("CREATE TABLE {0}.control (
             id boolean PRIMARY KEY CHECK(id), database_id text NOT NULL, schema_version integer NOT NULL CHECK(schema_version={1}),
             restore_hold boolean NOT NULL DEFAULT false, admissions_hold boolean NOT NULL DEFAULT false,
-            active_flows_digest text, active_flows jsonb NOT NULL DEFAULT '{{}}', activation_digest text,
+            active_flows_digest text, active_flows jsonb NOT NULL DEFAULT '{{}}', activation_digest text, active_settings text,
             admission_key_commitment text NOT NULL, state_key_commitments jsonb NOT NULL);
             CREATE TABLE {0}.runs (
             run_id uuid PRIMARY KEY, start_identity text UNIQUE NOT NULL, input_digest text NOT NULL, owner_hash text NOT NULL,
@@ -1253,6 +1264,17 @@ fn unknown_retry_refusal(operation: crate::protocol::Operation) -> Option<Coordi
     })
 }
 
+/// A process with other connection settings than the applied ones serves
+/// nothing. One value stands for all of them, so the refusal cannot say which
+/// connection differs, and it shows no value.
+pub(crate) fn settings_not_applied() -> CoordinatorError {
+    refused(
+        "settings-not-applied",
+        "Coordinator is not serving. The connections in its runtime.yaml (address, client, scopes or limits) are not the ones that were last applied to this database. No case was ended because of this.",
+    )
+    .suggest("If you changed runtime.yaml on purpose, run \"coordinatorctl plan\" and then \"coordinatorctl apply\" with this same file, and start Coordinator again. With the Helm chart, these are the Jobs \"plan\" and \"apply\" of coordinator.operation. If you did not change it, this is the wrong file or a second Coordinator: stop it and do not run apply.")
+}
+
 fn restore_held() -> CoordinatorError {
     refused("restore-hold", "execution is held until the prior deployment is externally fenced and recovery is reviewed")
 }
@@ -1405,6 +1427,8 @@ impl Store {
             security: Arc::new(security),
             admission_key_marker,
             flows_digest: None,
+            settings: None,
+            session: None,
             connections: Arc::default(),
             definitions: Arc::new(DefinitionCache::new(DEFINITION_CACHE_LIMIT)),
             metrics: Arc::default(),
@@ -1431,6 +1455,43 @@ impl Store {
     pub fn with_workflows_digest(mut self, digest: String) -> Self {
         self.flows_digest = Some(digest);
         self
+    }
+
+    /// Fence every state transaction on the connection settings this process
+    /// serves with.
+    #[must_use]
+    pub(crate) fn with_settings(mut self, mark: String) -> Self {
+        self.settings = Some(mark);
+        self
+    }
+
+    /// A copy that compares no settings, to look at the open runs before the
+    /// other settings of this process are refused.
+    pub(crate) fn without_settings(&self) -> Self {
+        Self {
+            settings: None,
+            ..self.clone()
+        }
+    }
+
+    /// Whether `apply` recorded the settings that this process serves with. A
+    /// database without a record has no applied settings.
+    pub(crate) fn settings_applied(&self, recorded: Option<&str>) -> bool {
+        self.settings
+            .as_deref()
+            .is_none_or(|expected| recorded == Some(expected))
+    }
+
+    /// Refuses a claim of a process that was started for recovery. It serves
+    /// with settings that nobody compared, so it has to restart first.
+    pub(crate) fn may_claim(&self) -> Result<()> {
+        match self.session {
+            Some((SessionMode::RecoveryOnly, _)) => Err(refused(
+                "recovery-only",
+                "start the service again without --recovery-only",
+            )),
+            _ => Ok(()),
+        }
     }
 
     /// The compiled definition for a run snapshot, shared by every flow.
@@ -1951,6 +2012,9 @@ impl Store {
     }
     fn admission_key_marker(&self) -> &str {
         &self.admission_key_marker
+    }
+    pub(crate) fn security(&self) -> &StoreSecurity {
+        &self.security
     }
     pub(crate) fn command_key(&self, start_identity: &str, step: &str) -> String {
         self.security.keys.commitment(
@@ -2734,7 +2798,7 @@ impl Store {
         let row = tx
             .query_one(
                 &format!(
-                    "SELECT restore_hold,active_flows_digest FROM {}.control WHERE id FOR SHARE",
+                    "SELECT restore_hold,active_flows_digest,active_settings FROM {}.control WHERE id FOR SHARE",
                     self.namespace
                 ),
                 &[],
@@ -2751,6 +2815,9 @@ impl Store {
                 "activation-changed",
                 "restart the service with the currently activated packages",
             ));
+        }
+        if !self.settings_applied(row.get(2)) {
+            return Err(settings_not_applied());
         }
         if held {
             return Err(restore_held());
@@ -3606,8 +3673,9 @@ impl Store {
 
     /// A copy that only records what a call did that the store let go. The
     /// activation may have moved since then, so this copy does not compare the
-    /// digest of the active packages. Every other check stays: the database,
-    /// its version, the custody of the keys, the lease and the cancel.
+    /// digest of the active packages or the applied settings. Every other check
+    /// stays: the database, its version, the custody of the keys, the lease and
+    /// the cancel.
     ///
     /// The answer is checked and routed with the definition sealed in the run,
     /// and an activation refuses to remove a workflow with open runs. This copy
@@ -4990,7 +5058,7 @@ impl DispatchStore for Store {
         let row = tx
             .query_one(
                 &format!(
-                    "SELECT current_database(),database_id,schema_version,active_flows_digest,admission_key_commitment,state_key_commitments FROM {}.control WHERE id",
+                    "SELECT current_database(),database_id,schema_version,active_flows_digest,admission_key_commitment,state_key_commitments,active_settings FROM {}.control WHERE id",
                     self.namespace
                 ),
                 &[],
@@ -5005,6 +5073,7 @@ impl DispatchStore for Store {
                 .as_ref()
                 .filter(|_| !self.recording)
                 .is_some_and(|expected| row.get::<_, Option<&str>>(3) != Some(expected.as_str()))
+            || !(self.recording || self.settings_applied(row.get(6)))
         {
             return Err(DispatchError::Unavailable);
         }
@@ -6244,7 +6313,7 @@ mod tests {
             (SCHEMA_VERSION, digest.as_str()),
             (
                 12,
-                "633a6ade7b156487a66a9d9ffa52cdee2f05b5829d65b8cdae179e1bb33f4833"
+                "9a375e9ebb154c49bb61566cbeef2474e40b3d7c62383476f11955e8a340415b"
             ),
             "{MIGRATION_PIN_RULE}"
         );

@@ -130,6 +130,15 @@ impl CoordinatorError {
         self
     }
 
+    /// Report a further finding after this refusal.
+    #[must_use]
+    pub(crate) fn with_finding(mut self, finding: Diagnostic) -> Self {
+        let mut diagnostics = self.report().diagnostics().to_vec();
+        diagnostics.push(finding);
+        self.diagnostics = diagnostics.into();
+        self
+    }
+
     pub(crate) fn members(&self) -> Option<&serde_json::Value> {
         match self.refusal_detail.as_deref() {
             Some(RefusalDetail::Members(members)) => Some(members),

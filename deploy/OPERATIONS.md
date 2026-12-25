@@ -124,7 +124,9 @@ Include these inputs for every enabled component. Copy the retained audit
 claims and keep the shipped audit archives with the recovery set. Record
 the Coordinator, Messaging and Document Store runtime ConfigMap names and
 keys, runtime and migration Secret names, package claims and digests, and
-audit claims. Keep the migration Secrets for the apply Jobs. [Coordinator and Messaging chart inputs](helm/registry-stack/README.md#coordinator-and-messaging-input-contract) · [Document Store chart inputs](helm/registry-stack/README.md#document-store-input-contract)
+audit claims. Keep the migration Secrets for the apply Jobs. Coordinator serves only
+the connections that were last applied. Another address in its runtime file needs its
+`apply` Job, which refuses while open cases use the old one. [Coordinator and Messaging chart inputs](helm/registry-stack/README.md#coordinator-and-messaging-input-contract) · [Document Store chart inputs](helm/registry-stack/README.md#document-store-input-contract)
 
 | Component | State and inputs to retain |
 | --- | --- |
@@ -332,6 +334,8 @@ but the receipt is missing, the operator can recover it from the matching
 retained Job's successful apply report. Keep that Job and its Pod logs until
 the receipt exists. If the evidence is unavailable or the active ID differs,
 leave the front closed and use the Coordinator recovery procedure.
+A bundle reopens only the connections that were last applied. If the Coordinator
+runtime file has others, `install` refuses at the plan, before it stops a service.
 
 The initial apply Job has a fixed name and does not expire, so a failed one
 blocks the next `install`. Inspect its outcome. Confirm that

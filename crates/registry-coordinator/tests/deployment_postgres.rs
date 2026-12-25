@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The ordinary package/apply/service path against real PostgreSQL and OIDC.
 #![cfg(feature = "postgres-test")]
+#[path = "support/applied_settings.rs"]
+mod applied_settings;
 #[path = "support/failed_fixture.rs"]
 mod failed_fixture;
 #[path = "support/permit_continuity.rs"]
@@ -10138,7 +10140,7 @@ async fn readiness_status_and_admission_fail_fast_under_held_admission_lock() {
     let status_store = deployment::open_ctl(&runtime, false).await.unwrap();
     tokio::time::timeout(
         std::time::Duration::from_secs(5),
-        deployment::check_status(&status_store, &runtime, workflows.digest()),
+        deployment::check_status(&status_store, &runtime, &workflows),
     )
     .await
     .expect("deployment-status must not hang under held admission_lock")
@@ -10170,7 +10172,7 @@ async fn readiness_status_and_admission_fail_fast_under_held_admission_lock() {
     locker_task.await.unwrap();
 
     // After releasing `admission_lock`, `deployment-status` and admission recover.
-    deployment::check_status(&status_store, &runtime, workflows.digest())
+    deployment::check_status(&status_store, &runtime, &workflows)
         .await
         .unwrap();
     drop(status_store);

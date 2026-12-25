@@ -10,6 +10,32 @@
     namespace and database identity.
 - BREAKING: in the Rust client, `ExpectedRetry` has the new public member `code`.
   - Migration: code that builds it with a literal has to add `code: None`.
+- BREAKING: a changed address, client, audience, scope, issuer or limit of a
+  connection that a workflow uses needs `apply` before the restart. `apply`
+  records these settings, and a process with other ones serves nothing and exits
+  1 with `settings-not-applied`. Before, a restart was enough while no case was
+  open.
+  - Migration: after such a change run `plan` and `apply` with the changed
+    runtime file, then start the service with it. A new signing key or an unused
+    connection needs no `apply`.
+- A process that runs with settings that are no longer the applied ones stops
+  before its next step and ends no case. Before, a second process with a wrong
+  address could start while no case was open, and then ended the cases of the
+  good one as `failed` with `binding-conflict`. A case that meets another
+  binding all the same now waits in `attention`, and `retry-same` goes on.
+- `plan` and `deployment-status` report `settingsChanged`, and so does the audit
+  record of `apply`. No value of a setting is shown. A plan with a changed setting
+  never applies unattended (`coordinator.unattended.settings-changed`). `install`
+  of a reviewed bundle refuses such a plan before it stops a service.
+- `--recovery-only` and `deployment-status` warn when the connections are not the
+  ones that were last applied, also beside `live-binding-conflict`.
+- `doctor` (`state.processes`) and `deployment-status` (`processes`) list the
+  processes that have a database session: version, mode, whether they have the
+  applied settings, since when they are connected and when they were last seen.
+  The sessions carry an `application_name` for it, which replaces one from the
+  database address.
+- Documentation: run one Coordinator process for each database. A second one with
+  the same settings is not refused, but it is not supported yet.
 - Coordinator works on up to 8 steps at the same time, so one service that hangs
   holds up only the cases that need it. By default up to 4 steps call the same
   product and up to 2 the same outside service, all outside services together get

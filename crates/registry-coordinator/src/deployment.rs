@@ -6,7 +6,10 @@ use crate::{
     protected_state::StateKeys,
     reason::OperatorReference,
     runtime::RuntimeConfig,
-    store::{HeldRun, Store, StoreSecurity, AUDIT_SCHEMA},
+    store::{
+        session_name, settings_not_applied, HeldRun, SessionMode, Store, StoreSecurity,
+        AUDIT_SCHEMA,
+    },
     CoordinatorError, Result,
 };
 use registry_platform_activation::{self as activation, Layout, NewActivation, RoleMode};
@@ -970,14 +973,43 @@ pub fn config(runtime: &RuntimeConfig) -> Result<&DeploymentConfig> {
         fail("add the deployment block; local authoring needs no deployment credentials")
     })
 }
+/// Open a store that compares no connection settings, for a test. A process
+/// that serves uses [`open_serving`], and a command uses [`open_ctl`].
 pub async fn open(runtime: &RuntimeConfig, migration: bool) -> Result<Arc<Store>> {
-    open_named(runtime, migration, None, runtime.database.pool.as_ref()).await
+    open_named(
+        runtime,
+        migration,
+        None,
+        runtime.database.pool.as_ref(),
+        None,
+    )
+    .await
+}
+/// Open the store of a process that serves `workflows`. Every transaction of
+/// it is refused once other connection settings than its own are applied. A
+/// recovery-only process claims and admits nothing, so its store compares none
+/// and refuses every claim: the process has to restart before it serves.
+/// Its database sessions say which process they belong to.
+pub async fn open_serving(
+    runtime: &RuntimeConfig,
+    workflows: &Workflows,
+    recovery_only: bool,
+) -> Result<Arc<Store>> {
+    open_named(
+        runtime,
+        false,
+        None,
+        runtime.database.pool.as_ref(),
+        Some((workflows, recovery_only)),
+    )
+    .await
 }
 pub async fn open_ctl(runtime: &RuntimeConfig, migration: bool) -> Result<Arc<Store>> {
     open_named(
         runtime,
         migration,
         Some(if migration { "apply" } else { "ctl" }),
+        None,
         None,
     )
     .await
@@ -989,11 +1021,14 @@ const MIGRATION_POOL_MAX_SIZE: usize = 2;
 /// Open the store. Only the serving runtime's request pool (no companion,
 /// runtime credential) carries bounded PostgreSQL session timeouts and is
 /// sized by `pool`; `apply` and operator commands keep socket bounds only.
+/// With `serving`, the store compares the settings of those workflows, unless
+/// the process is recovery-only.
 async fn open_named(
     runtime: &RuntimeConfig,
     migration: bool,
     companion: Option<&str>,
     pool: Option<&DatabasePoolConfig>,
+    serving: Option<(&Workflows, bool)>,
 ) -> Result<Arc<Store>> {
     let d = config(runtime)?;
     d.validate(&runtime.secret_providers)?;
@@ -1082,6 +1117,22 @@ async fn open_named(
         None
     };
     let pool_size = store_pool_size(&mut postgres, migration, companion, pool);
+    let settings = serving
+        .map(|(workflows, _)| settings_mark(&security, runtime, workflows))
+        .transpose()?;
+    let mode = match serving {
+        Some((_, true)) => Some(SessionMode::RecoveryOnly),
+        Some((_, false)) => Some(SessionMode::Serve),
+        None if companion.is_some() && !migration => Some(SessionMode::Command),
+        None => None,
+    };
+    let session = mode.map(|mode| {
+        let name = session_name(&security, &runtime.namespace, mode, settings.as_deref());
+        (mode, name)
+    });
+    if let Some((_, name)) = &session {
+        postgres.application_name(name);
+    }
     let store = Store::open_config(postgres, &runtime.namespace, security, tls, pool_size).await?;
     let store = if migration {
         store
@@ -1090,7 +1141,72 @@ async fn open_named(
             .with_workflows_digest(workflows_digest(d)?)
             .with_connections(&runtime.connections)
     };
+    let store = match session {
+        Some(session) => store.with_session(session),
+        None => store,
+    };
+    let store = match settings {
+        Some(mark) if mode == Some(SessionMode::Serve) => store.with_settings(mark),
+        _ => store,
+    };
     Ok(Arc::new(store))
+}
+/// One keyed value over the connection settings that the listed workflows use:
+/// what each new run is bound to. A connection that no workflow uses does not
+/// count, and no secret does. The runtime role can read the value, so the
+/// admission key keeps anybody from testing guesses of an address against it.
+fn settings_mark(
+    security: &StoreSecurity,
+    runtime: &RuntimeConfig,
+    workflows: &Workflows,
+) -> Result<String> {
+    let bindings = workflows
+        .iter()
+        .map(|(workflow, package)| {
+            let binding = runtime.binding_digest_for(&package.definition.workflow)?;
+            Ok((workflow, binding))
+        })
+        .collect::<Result<BTreeMap<_, _>>>()?;
+    let bindings = serde_json::to_vec(&bindings).expect("a map of strings encodes as JSON");
+    Ok(security.keys.commitment(
+        "connection-settings",
+        &[security.database_id.as_bytes(), &bindings],
+    ))
+}
+/// Whether the last apply recorded the connection settings of this runtime
+/// file, for a process or a command that is not refused over them.
+async fn settings_are_applied(
+    store: &Store,
+    runtime: &RuntimeConfig,
+    workflows: &Workflows,
+) -> Result<bool> {
+    let mark = settings_mark(store.security(), runtime, workflows)?;
+    let client = store.client().await.map_err(|_| store_unavailable())?;
+    let applied: Option<String> = client
+        .query_one(
+            &format!(
+                "SELECT active_settings FROM {}.control WHERE id",
+                runtime.namespace
+            ),
+            &[],
+        )
+        .await
+        .map_err(|error| pg_or_fail(error, "restore the protected control row"))?
+        .get(0);
+    Ok(applied == Some(mark))
+}
+const SETTINGS_WARNING: &str = "The connections are not the ones that were last applied. Coordinator will not start without the hold until `apply` ran.";
+/// A recovery-only process serves whatever its settings are, so it says at
+/// once when an ordinary start would refuse them.
+pub(crate) async fn warn_of_unapplied_settings(
+    store: &Store,
+    runtime: &RuntimeConfig,
+    workflows: &Workflows,
+) -> Result<()> {
+    if !settings_are_applied(store, runtime, workflows).await? {
+        tracing::warn!("{SETTINGS_WARNING}");
+    }
+    Ok(())
 }
 /// The pool size for one store, applying bounded session timeouts to the
 /// serving runtime's request pool only.
@@ -1411,7 +1527,7 @@ async fn check_deployment(
     let custody = client
         .query_one(
             &format!(
-                "SELECT database_id,admission_key_commitment,state_key_commitments FROM {}.control WHERE id",
+                "SELECT database_id,admission_key_commitment,state_key_commitments,active_settings FROM {}.control WHERE id",
                 runtime.namespace
             ),
             &[],
@@ -1425,6 +1541,18 @@ async fn check_deployment(
         false,
     )?;
     client.commit().await.map_err(|_| store_unavailable())?;
+    drop(connection);
+    if !store.settings_applied(custody.get(3)) {
+        if check == Check::Startup {
+            // With a run open on the applied connections, apply refuses the
+            // other ones too. That refusal names the way out, so it goes first.
+            store
+                .without_settings()
+                .observe_runtime_bindings(runtime)
+                .await?;
+        }
+        return Err(settings_not_applied());
+    }
     Ok(active)
 }
 /// Check retained runnable/recoverable bindings before normal serving, and
@@ -1440,15 +1568,40 @@ pub async fn check_serving(
     store.check_runtime_bindings(runtime).await?;
     Ok(active)
 }
+/// What `deployment-status` reports beside the runtime file.
+pub struct Status {
+    pub active: activation::Activation,
+    pub held_runs: Vec<HeldRun>,
+    pub settings_changed: bool,
+    pub findings: Vec<Diagnostic>,
+}
 /// The serving check for an explicit operator status observation. It changes
-/// nothing: it reports the live runs this version holds or would hold.
+/// nothing: it reports the live runs this version holds or would hold. Settings
+/// that were not applied are a finding, also beside the refusal of a live run
+/// that is bound to other connections.
 pub async fn check_status(
     store: &Store,
     runtime: &RuntimeConfig,
-    digest: &str,
-) -> Result<(activation::Activation, Vec<HeldRun>, Vec<Diagnostic>)> {
-    let active = check_deployment(store, runtime, digest, Check::Status).await?;
-    let held = store.observe_runtime_bindings(runtime).await?;
+    workflows: &Workflows,
+) -> Result<Status> {
+    let active = check_deployment(store, runtime, workflows.digest(), Check::Status).await?;
+    let settings_changed = !settings_are_applied(store, runtime, workflows).await?;
+    let unapplied = settings_changed.then(|| {
+        Diagnostic::warning(
+            "coordinator.deployment.settings-not-applied",
+            "/connections",
+            SETTINGS_WARNING,
+            "Run `coordinatorctl plan` and then `coordinatorctl apply` with this runtime file, or restore the runtime file that was applied.",
+        )
+    });
+    let held_runs =
+        store
+            .observe_runtime_bindings(runtime)
+            .await
+            .map_err(|error| match &unapplied {
+                Some(finding) => error.with_finding(finding.clone()),
+                None => error,
+            })?;
     let findings = posture_mismatch(active.posture, runtime.posture())
         .map(|error| {
             Diagnostic::warning(
@@ -1459,8 +1612,14 @@ pub async fn check_status(
             )
         })
         .into_iter()
+        .chain(unapplied)
         .collect();
-    Ok((active, held, findings))
+    Ok(Status {
+        active,
+        held_runs,
+        settings_changed,
+        findings,
+    })
 }
 /// What one plan or apply does to one workflow's active package.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -1821,27 +1980,33 @@ pub async fn plan(
     // Apply registers every configured state key version in the control row
     // permanently, so the plan compares the configured versions with the ones
     // registered there. A read that fails or holds no commitment map leaves
-    // the registration unverified, never registered.
+    // the registration unverified, never registered. The same row holds the
+    // connection settings of the last apply.
+    let settings = settings_mark(store.security(), runtime, workflows)?;
+    let mut settings_changed = None;
     let state_keys = if active.is_some() {
         match client
             .query_one(
                 &format!(
-                    "SELECT state_key_commitments FROM {}.control WHERE id",
+                    "SELECT state_key_commitments,active_settings FROM {}.control WHERE id",
                     runtime.namespace
                 ),
                 &[],
             )
             .await
         {
-            Ok(row) => match row
-                .try_get::<_, serde_json::Value>(0)
-                .ok()
-                .and_then(|registered| store.unregistered_state_key_versions(&registered))
-            {
-                Some(versions) if versions.is_empty() => StateKeyRegistration::Registered,
-                Some(versions) => StateKeyRegistration::Unregistered(versions),
-                None => StateKeyRegistration::Unverified,
-            },
+            Ok(row) => {
+                settings_changed = Some(row.get::<_, Option<&str>>(1) != Some(settings.as_str()));
+                match row
+                    .try_get::<_, serde_json::Value>(0)
+                    .ok()
+                    .and_then(|registered| store.unregistered_state_key_versions(&registered))
+                {
+                    Some(versions) if versions.is_empty() => StateKeyRegistration::Registered,
+                    Some(versions) => StateKeyRegistration::Unregistered(versions),
+                    None => StateKeyRegistration::Unverified,
+                }
+            }
             Err(_) => StateKeyRegistration::Unverified,
         }
     } else {
@@ -1866,7 +2031,14 @@ pub async fn plan(
             ),
         });
     }
-    let mut plan = serde_json::json!({"databaseId":d.database_id,"workflowsDigest":workflows.digest(),"workflows":changes,"active":active,"minimumObservationIntervalSeconds":runtime.minimum_observation_interval_seconds,"schema":{"applied":schema.applied,"pending":schema.pending},"runtimeRole":d.runtime_role,"appliesUnattended":reasons.is_empty(),"unattendedReasons":reasons});
+    if settings_changed == Some(true) {
+        reasons.push(UnattendedReason {
+            code: "coordinator.unattended.settings-changed",
+            path: "settingsChanged",
+            message: "apply would record other settings (address, client, scopes or limits) for the connections that the workflows use; a running process that has the old ones then stops".into(),
+        });
+    }
+    let mut plan = serde_json::json!({"databaseId":d.database_id,"settingsChanged":settings_changed,"workflowsDigest":workflows.digest(),"workflows":changes,"active":active,"minimumObservationIntervalSeconds":runtime.minimum_observation_interval_seconds,"schema":{"applied":schema.applied,"pending":schema.pending},"runtimeRole":d.runtime_role,"appliesUnattended":reasons.is_empty(),"unattendedReasons":reasons});
     if let Some(conflicting) = conflicting_runs {
         plan["conflictingRuns"] = conflicting;
     }
@@ -2132,6 +2304,18 @@ async fn apply_with_initial_guard(
         return Err(fail("remove default TRIGGER grants to the runtime role"));
     }
     let changes = workflow_changes(workflows, &installed.workflows, remove)?;
+    let settings = settings_mark(store.security(), runtime, workflows)?;
+    // The first activation has nothing to compare with, as in the plan.
+    let settings_changed = if installed.active.is_some() {
+        let applied: Option<String> = tx
+            .query_one("SELECT active_settings FROM control WHERE id", &[])
+            .await
+            .map_err(|_| fail("restore the protected control row"))?
+            .get(0);
+        Some(applied.as_deref() != Some(settings.as_str()))
+    } else {
+        None
+    };
     store.check_live_bindings(&tx, runtime).await?;
     check_removals(store, &tx, &changes).await?;
     activation::grant_runtime_role(&tx, &l, &d.runtime_role, &extras(&runtime.namespace))
@@ -2167,15 +2351,20 @@ async fn apply_with_initial_guard(
     let active_workflows =
         serde_json::to_value(pins).map_err(|_| fail("encode the active workflow record"))?;
     tx.execute(
-        "UPDATE control SET active_flows_digest=$1, active_flows=$2, activation_digest=$3 WHERE id",
-        &[&workflows.digest(), &active_workflows, &recorded],
+        "UPDATE control SET active_flows_digest=$1, active_flows=$2, activation_digest=$3, active_settings=$4 WHERE id",
+        &[
+            &workflows.digest(),
+            &active_workflows,
+            &recorded,
+            &settings,
+        ],
     )
     .await
     .map_err(|_| fail("restore active workflow control identity"))?;
     tx.commit().await.map_err(|_| {
         fail("activation commit is unknown; inspect deployment status before repeating apply")
     })?;
-    audit.finish(serde_json::json!({"outcome":"applied","activationId":active.activation_id,"workflowsDigest":active.package_digest,"workflows":changes})).await.map_err(|_|fail("activation committed but audit outcome is unavailable; inspect deployment status before continuing"))?;
+    audit.finish(serde_json::json!({"outcome":"applied","activationId":active.activation_id,"workflowsDigest":active.package_digest,"workflows":changes,"settingsChanged":settings_changed})).await.map_err(|_|fail("activation committed but audit outcome is unavailable; inspect deployment status before continuing"))?;
     Ok(Applied {
         activation: active,
         workflows_digest: workflows.digest().to_owned(),

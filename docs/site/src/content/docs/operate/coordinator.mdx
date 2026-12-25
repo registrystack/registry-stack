@@ -221,6 +221,7 @@ coordinatorctl --runtime-config /etc/registry-coordinator/runtime.yaml plan
 
 Review `workflows`, `schema.pending` and the proposed `runtimeRole`.
 If `appliesUnattended` is `false`, read `unattendedReasons` for each blocker, including any state keys that need registration.
+`settingsChanged` says whether `apply` would record other [connection settings](#change-a-connection-setting). It is `null` before the first activation. A changed setting always requires human review. One value stands for all workflows, so `true` also appears when you add or remove a workflow.
 Installing, replacing or removing a workflow always requires human review.
 
 Only an active deployment with a current schema and unchanged workflows gets a check for runs this version would hold.
@@ -230,7 +231,7 @@ It reads the live definitions without taking the lock.
 
 :::caution[Check the namespace before the first activation]
 For a new installation, choose an unused namespace.
-Expect `schema.pending` to contain only `11`.
+Expect `schema.pending` to contain only `12`.
 If you expected to see existing runs, stop and [check the installation](#reopen-an-existing-installation) before applying.
 :::
 
@@ -270,6 +271,7 @@ To avoid the refusal:
 - For another client, profile or set of scopes, add a second connection. Let the next workflow version use it, and remove the first one when its last run has ended.
 
 Restore the original binding or inspect with `coordinator --runtime-config FILE --recovery-only`, which admits and dispatches nothing.
+An ordinary start also needs the [connection settings that were last applied](#change-a-connection-setting).
 
 From a second terminal, probe health and run `doctor`.
 Keep `/health` and `/ready` on the private listener, and pass operator tokens by file path:
@@ -285,7 +287,7 @@ Confirm `activationReady: true`, `state.auditReady: true`, `state.restoreHold: f
 Before typed remote mutations, `coordinatorctl` sends an unauthenticated `GET /v1/doctor` probe to verify `Registry-Posture` (a production CLI refuses a development-marked response).
 
 On database outage, `/ready` answers `503`, admissions answer `503 service.unavailable`, and the worker backs off (1s to 30s) until PostgreSQL returns.
-On `deployment.refused` (moved activation) or `state-key-custody`, the service exits `1`.
+On `deployment.refused` (moved activation), `settings-not-applied` or `state-key-custody`, the service exits `1`.
 Set the [stop timeout](#stop-the-service) of your supervisor before the first start.
 See the [Coordinator API reference](../../reference/apis/registry-coordinator/) for the full HTTP problem code list.
 
@@ -293,6 +295,36 @@ See the [Coordinator API reference](../../reference/apis/registry-coordinator/) 
     crates/registry-coordinator/src/store.rs SCHEMA_VERSION, schema-version;
     crates/registry-coordinator/src/service.rs recovery_only, worker loop resumed, store-unavailable;
     crates/registry-coordinator/src/http.rs /health, /ready, activationReady, auditReady, heldRunCount. */}
+
+### Change a connection setting
+
+`apply` records the address, client, audience, scopes, issuer and limits of every connection that a workflow uses.
+The service compares them at its start and before each step, also when no case is open.
+If they differ, it serves nothing and exits `1` with `settings-not-applied`. No case ends because of this.
+
+- To change such a setting, edit the runtime file, run `plan` with it and read `settingsChanged`. Then run `apply`, and start the service again with the same file.
+- If you did not change anything, this is the wrong runtime file or a second Coordinator. Stop it and do not run `apply`.
+- A new signing key, a connection that no workflow uses, another listener or another pool size needs only a restart.
+
+The service compares what the runtime file says. It does not notice when another machine answers at the same address, or when a secret of the same name belongs to another account.
+
+`--recovery-only` starts with other settings too, and warns in the log. Such a process never does ordinary work, also after you release the hold. Stop it and start the service without `--recovery-only`, so that the settings are compared. `deployment-status` reports them as `coordinator.deployment.settings-not-applied` and with `settingsChanged: true`. The audit record of `apply` has `settingsChanged` too.
+
+Run one Coordinator process for each database.
+A second one with other settings is refused.
+A second one with the same settings is not refused, but it is not supported yet.
+
+`coordinatorctl doctor` lists under `state.processes` which processes have a session in the database: version, `mode`, `sameSettings`, `connectedSince` and `lastSeenSecondsAgo`. `thisProcess` marks the one that answers. `deployment-status` shows the same list under `processes`, also when nothing serves.
+The list only informs you. Coordinator decides nothing from it.
+
+- A healthy process is seen many times a second, and with `--recovery-only` at least every 30 seconds. If `lastSeenSecondsAgo` is above 60, the process hangs or is gone. A killed process can stay in the list for up to 30 seconds, and longer after a lost network.
+- `null` means that the processes are not known. This can happen behind a connection pooler such as PgBouncer, or when the list could not be read. The log then says so.
+- Coordinator sets the PostgreSQL `application_name` of its sessions, for example `coordinator/3f9a01c2/serve/…`, and replaces a name from the database address. Every login of the same PostgreSQL server can read it. It shows the mode and the version in plain text, and keyed marks for the deployment and its settings. It holds no address and no database identity. Another login of the same database can add an entry to the list, so do not take it as proof.
+
+{/* Evidence: crates/registry-coordinator/src/deployment.rs settings_mark, warn_of_unapplied_settings, plan, check_status;
+    crates/registry-coordinator/src/store.rs settings_not_applied;
+    crates/registry-coordinator/tests/support/applied_settings.rs;
+    crates/registry-coordinator/src/store/processes.rs. */}
 
 ### Stop the service
 
@@ -511,8 +543,8 @@ A refusal that BReg gives by name but that the saved contract does not know ends
 
 ### Calendar checks
 
-Each replica checks calendar triggers once per second using PostgreSQL transaction time (see [Start runs on a calendar](../../configure/coordinator/#start-runs-on-a-calendar)).
-Replicas lock individual cursor rows without blocking each other.
+Coordinator checks calendar triggers once per second using PostgreSQL transaction time (see [Start runs on a calendar](../../configure/coordinator/#start-runs-on-a-calendar)).
+A check locks only the cursor row of its trigger.
 A due check admits only the latest due occurrence, adds older missed occurrences to the skipped count, and audits before advancing.
 Changing cron or timezone resets the cursor to current database time without admitting an occurrence and audits `calendar-reschedule`.
 Recovery-only mode and active holds run no calendar checks.
@@ -523,7 +555,7 @@ Recovery-only mode and active holds run no calendar checks.
 
 ## Change the workflows
 
-To add, upgrade, or roll back a workflow, update its entry under `deployment.workflows.<workflowId>`, then run `plan`, `apply`, and restart every replica.
+To add, upgrade, or roll back a workflow, update its entry under `deployment.workflows.<workflowId>`, then run `plan`, `apply`, and restart the service.
 In-flight runs keep their admitted definition while new runs use the replacement.
 
 Before retiring old bindings, use `coordinatorctl --format json doctor` with deployment operator access.
@@ -556,7 +588,7 @@ Open [handovers and unknown reminder receipts](#check-an-offices-work-list) also
 
 Keep the database identity, namespace, state keys, and connections used by admitted runs.
 [Back up the database and keys](#back-up-and-restore) together.
-Use `plan` to check that `schema.applied` is `[11]` and `schema.pending` is empty.
+Use `plan` to check that `schema.applied` is `[12]` and `schema.pending` is empty.
 
 If Coordinator refuses the layout or cannot verify the activation history, stop.
 Check that the configuration points to the intended database and namespace.
@@ -920,6 +952,7 @@ Coordinator cannot make that decision.
 ## Recover a run
 
 Coordinator retries eligible calls automatically (up to 10 attempts with jittered 1s to 256s backoff, respecting `Retry-After` up to 5 minutes and the run deadline).
+A step that was claimed at the moment of an `apply` can lose one of these attempts without being sent.
 While [a service is down](#a-service-that-is-down), its steps wait without using their attempts.
 A withdrawal of a review request is the exception: see [Unconfirmed withdrawals](#unconfirmed-withdrawals).
 For [external commands and Functions](#external-reads-and-commands), a 503 can trigger another attempt even when the first call may have written data.
@@ -1455,8 +1488,8 @@ Include `--apply` in scheduled erasure jobs.
 
 Run every key command as the service user.
 
-- Payload state key: generate a new 32-byte key file, add the next version to `deployment.stateKeys` while keeping every previously registered version, set `activeStateKey` to the new version, roll out the runtime file, run `apply` and `deployment-status`, and restart every replica immediately. Older running replicas fail with `state-key-custody` once `apply` registers the new version. Removing or altering any registered version is refused permanently.
-- Audit key: generate a new 32-byte key file, update `deployment.auditKeyRef`, run `check`, and restart every replica (no `apply` needed). Keep the old key with the journal it wrote because references do not join across keys.
+- Payload state key: generate a new 32-byte key file, add the next version to `deployment.stateKeys` while keeping every previously registered version, set `activeStateKey` to the new version, roll out the runtime file, run `apply` and `deployment-status`, and restart the service immediately. A service that still runs with the old file stops with `state-key-custody` once `apply` registers the new version. Removing or altering any registered version is refused permanently.
+- Audit key: generate a new 32-byte key file, update `deployment.auditKeyRef`, run `check`, and restart the service (no `apply` needed). Keep the old key with the journal it wrote because references do not join across keys.
 - Service identity of a connection: receivers know a repeated command by its key and by who sent it. Keep the same issuer and the same subject when you replace a client or move to another issuer. If one of them has to change, first settle every step with an unknown result (`coordinatorctl list --current` shows them). A step that is still in doubt after the change is held with `caller-changed`. If the tokens are not JWTs with `iss` and `sub`, Coordinator can't see the change. It also doesn't compare the [message about a correction](#messages-about-a-correction): a message in `unknown` goes out again under the new identity, and the applicant can get it twice. Look for such messages with `coordinatorctl list --unknown-reminders` before the change.
 - Compromised admission key: the admission key is permanent for a deployment (`apply` refuses a changed key). Stop admissions by setting `startingProfiles: []` and restarting (do not use `restore-hold`), drain or cancel all runs until `doctor` shows no live or uncertain work, stop the service, and deploy a fresh `namespace` and `deployment.databaseId` with a new admission key. Warn producers that the new deployment has no record of previously spent idempotency keys.
 

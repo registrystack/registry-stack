@@ -38,6 +38,7 @@ impl Worker {
         Self { store, adapters }
     }
     pub async fn tick(&self) -> Result<bool> {
+        self.store.may_claim()?;
         let result = self
             .store
             .dispatcher()?
@@ -681,7 +682,11 @@ impl Worker {
             }
         };
         if job.job.binding_digest != self.adapters.binding_digest_for(&definition.workflow) {
-            return Ok(failed("binding-conflict", job.job.uncertain));
+            // Other settings say nothing about the case, so it waits for a
+            // person, and an earlier attempt in doubt stays in doubt.
+            let mut sent = failed("binding-conflict", job.job.uncertain);
+            sent.detail.recovery_hold = true;
+            return Ok(sent);
         }
         let Some(step) = definition.workflow.steps.get(job.key.part()) else {
             return Ok(failed("step-invalid", job.job.uncertain));

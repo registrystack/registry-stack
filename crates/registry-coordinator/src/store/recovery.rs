@@ -35,6 +35,8 @@ pub struct DoctorStatus {
     pub held_run_count: i64,
     /// The first of those runs by run id, at most [`HELD_RUNS_LISTED`].
     pub held_runs: Vec<HeldRun>,
+    /// The processes that serve this deployment, or `None` when not known.
+    pub processes: Option<Vec<ServingProcess>>,
 }
 
 /// The audit action for a hold that a start lifts.
@@ -1844,8 +1846,10 @@ impl Store {
             .map_err(unavailable)?
             .get(0);
         tx.commit().await.map_err(unavailable)?;
+        drop(client);
         Ok(DoctorStatus {
             revisions,
+            processes: self.processes().await,
             database_id: row.get(0),
             schema_version: row.get(1),
             restore_hold: row.get(2),
@@ -2627,6 +2631,8 @@ mod tests {
             }),
             admission_key_marker,
             flows_digest: None,
+            settings: None,
+            session: None,
             connections: Arc::default(),
             definitions: Arc::new(DefinitionCache::new(DEFINITION_CACHE_LIMIT)),
             metrics: Arc::default(),

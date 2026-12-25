@@ -1796,11 +1796,10 @@ async fn execute(
             let workflows = deployment::load_workflows(deployment::config(&r)?)?;
             workflows.validate(&r)?;
             let store = deployment::open_ctl(&r, false).await?;
-            let (active, held_runs, findings) =
-                deployment::check_status(&store, &r, workflows.digest()).await?;
+            let status = deployment::check_status(&store, &r, &workflows).await?;
             let d = deployment::config(&r)?;
             Ok(
-                json!({"status":"checked","databaseId":d.database_id,"workflowsDigest":workflows.digest(),"workflows":workflows.package_digests(),"schemaVersion":crate::store::SCHEMA_VERSION,"runtimeRole":d.runtime_role,"active":active,"heldRuns":held_runs,"diagnostics":findings}),
+                json!({"status":"checked","databaseId":d.database_id,"workflowsDigest":workflows.digest(),"workflows":workflows.package_digests(),"schemaVersion":crate::store::SCHEMA_VERSION,"runtimeRole":d.runtime_role,"active":status.active,"settingsChanged":status.settings_changed,"heldRuns":status.held_runs,"processes":store.processes().await,"diagnostics":status.findings}),
             )
         }
         Command::Openapi => Ok(http::openapi()),

@@ -790,6 +790,15 @@ Set `coordinator.operation.operatorReference` to the change or ticket
 identifier for a Coordinator `apply` or `apply-initial`. The activation
 ledger records it as a keyed hash.
 
+**Change an address, client, scope or limit of a connection.** Coordinator
+serves only the connections that were last applied. Create the changed runtime
+file as a ConfigMap with a new name and set
+`coordinator.runtimeConfig.configMapName` to it. Set `coordinator.serve: false`,
+run the `plan` Job and read `settingsChanged`, then run the `apply` Job. Then turn
+the operation off and set `serve: true`. Without `apply` the Pod does not start,
+and its log says `settings-not-applied`. `apply` refuses while open cases use the
+old connection.
+
 The network policies follow the workflow. When Coordinator is served, BReg,
 Casework and Messaging admit it, Casework may reach Coordinator's completion
 endpoint, and Coordinator reaches each served product at its Pod port.

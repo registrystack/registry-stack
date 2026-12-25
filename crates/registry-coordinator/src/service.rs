@@ -152,7 +152,7 @@ async fn serve(
             .await?
             .with_peer_policy(crate::adapters::peer_policy(runtime.posture())),
     );
-    let store = deployment::open(&runtime, false).await?;
+    let store = deployment::open_serving(&runtime, &workflows, recovery_only).await?;
     // The checks below can stop many runs before anything is served.
     let _held_back = WriteAtEnd(store.stops().clone());
     // One worker serves every workflow: start it with each pinned definition
@@ -161,7 +161,9 @@ async fn serve(
         store.definitions().seed(package.definition.clone())?;
     }
     deployment::check_startup(&store, &runtime, workflows.digest()).await?;
-    if !recovery_only {
+    if recovery_only {
+        deployment::warn_of_unapplied_settings(&store, &runtime, &workflows).await?;
+    } else {
         store.check_runtime_bindings(&runtime).await?;
     }
     let adapters: Arc<dyn AdapterSet> =

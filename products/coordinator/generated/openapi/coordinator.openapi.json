@@ -298,6 +298,59 @@
                   "null"
                 ]
               },
+              "processes": {
+                "description": "The processes that have a database session of this deployment, read from PostgreSQL, or null when they are not known, for example behind a connection pooler or when the read failed. A process that was killed can stay in the list for a while.",
+                "items": {
+                  "properties": {
+                    "connectedSince": {
+                      "description": "When its oldest open session began.",
+                      "format": "date-time",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "lastSeenSecondsAgo": {
+                      "description": "A healthy process is seen many times a second, and one for recovery at least every 30 seconds. More than 60 seconds means that it hangs or is gone.",
+                      "minimum": 0,
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "mode": {
+                      "enum": [
+                        "serve",
+                        "recovery-only"
+                      ]
+                    },
+                    "sameSettings": {
+                      "description": "Whether it has the connection settings that were last applied.",
+                      "type": "boolean"
+                    },
+                    "thisProcess": {
+                      "description": "Whether it is the process that answers.",
+                      "type": "boolean"
+                    },
+                    "version": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "version",
+                    "mode",
+                    "sameSettings",
+                    "thisProcess",
+                    "connectedSince",
+                    "lastSeenSecondsAgo"
+                  ],
+                  "type": "object"
+                },
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
               "proposalWaitsByTurn": {
                 "$ref": "#/components/schemas/ProposalWaitsByTurn"
               },
@@ -385,7 +438,8 @@
               "oldestTerminalPayloadAt",
               "proposalWaitsByTurn",
               "heldRunCount",
-              "heldRuns"
+              "heldRuns",
+              "processes"
             ],
             "type": "object"
           }

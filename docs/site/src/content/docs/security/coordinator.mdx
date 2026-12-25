@@ -124,7 +124,7 @@ The step keeps its budget of 10 attempts, and `lease-lapsed` is in the audit jou
 
 Four things keep a lapsed step from going on by itself: a cancel, a restore hold or restore review (only reads stay due), a retained definition that this version does not restore, and a cancel that commits while the lapse is being decided. In the last case the lapse is decided again with the cancel.
 
-`apply` can move the activation while a call is out. The process that sent the call still records its answer, and routes it with the definition that the run was admitted on. That needs the check just before the send to have passed under the old activation. The database identity, the schema version, the custody of the keys and the lease fence are checked as always. Everything else, such as a claim, a timer, a choice, an ending or a new call, is refused after the move.
+`apply` can move the activation, which is the active packages and the applied connection settings, while a call is out. The process that sent the call still records its answer, and routes it with the definition that the run was admitted on. That needs the check just before the send to have passed under the old activation. The database identity, the schema version, the custody of the keys and the lease fence are checked as always. Everything else, such as a claim, a timer, a choice, an ending or a new call, is refused after the move.
 
 When a changed activation, a restore hold or a restore review comes between the claim and the send, nothing is sent and nothing is recorded, and the lease lapses. A withdrawal of a review request under a hold or a restore review names the cause instead. This holds for a step that sends something. A timer, a choice or an ending that was claimed before the hold is still recorded, and sends nothing.
 
@@ -235,6 +235,15 @@ Calendar triggers accept only the monthly first-or-last-day subset with IANA tim
 ### `COORDINATOR-INV-15`: a connection credential names one assertion audience, and a live Run keeps it
 
 Every connection `authorization` and `observationAuthorization` requires explicit bounded-URI `clientAssertionAudience` (sent as sole audience with `typ: client-authentication+jwt`), matched across Scheduling primary and observation auth and pinned into connection binding identity (`live-binding-conflict` blocks serving or apply while live runs hold another binding, so use `coordinator --recovery-only`).
+
+`apply` records one keyed value over the address, client, audience, scopes, issuer and limits of every connection that an active workflow uses. A process with other settings opens no listener, and one that already runs is refused in its next transaction, so it claims, sends and ends nothing (`settings-not-applied`). An empty record refuses too. The runtime login can read the value but not change it, so a change of where Coordinator sends data needs the migration login. The admission key protects the value against guesses of an address. The name in an address counts, not the machine that it leads to, and a new signing key does not count. A `--recovery-only` process does not compare and warns, because it claims and admits nothing. Its store refuses every claim, so it has to restart before it serves.
+
+{/* Evidence: crates/registry-coordinator/src/deployment.rs settings_mark, open_serving, check_deployment, check_control_role;
+    crates/registry-coordinator/src/store.rs settings_applied, verify_transaction, require_unheld;
+    crates/registry-coordinator/tests/support/applied_settings.rs
+    a_process_with_other_settings_never_claims_and_ends_no_case,
+    a_running_process_stops_before_its_next_claim_when_apply_records_other_settings,
+    the_runtime_login_cannot_change_the_recorded_settings, an_empty_record_refuses_and_names_apply. */}
 
 ### `COORDINATOR-INV-16`: payment completion requires exact authoritative evidence
 

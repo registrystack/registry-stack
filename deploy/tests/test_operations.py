@@ -611,6 +611,34 @@ class CoordinatorLifecycleTest(unittest.TestCase):
             installation.apply()
         self.assertEqual(attempts, [])
 
+    def test_reopen_refuses_settings_that_were_not_applied_before_it_stops_the_service(self):
+        # The BReg package needs an activation, so this install stops the service.
+        for changed in (False, True):
+            with self.subTest(changed=changed):
+                installation, attempts = self.coordinator_installation(deployed=self.target)
+                original = installation.job.side_effect
+                active = original("deployment-status", OTHER_DIGEST, product="coordinator")[0]["active"]
+
+                def job(kind, digest, overrides=None, *, product="breg"):
+                    report, observed = original(kind, digest, overrides, product=product)
+                    if kind == "plan" and product == "breg":
+                        report = dict(report, pending=True, activation="initial", activePackageDigest=None)
+                    elif kind == "plan":
+                        report = dict(report, active=active, settingsChanged=changed, workflows=[
+                            {"change": "unchanged", "packageDigest": DIGEST, "activePackageDigest": DIGEST},
+                        ])
+                    return report, observed
+
+                installation.job.side_effect = job
+                if changed:
+                    with self.assertRaisesRegex(OperationError, "connections.*not the ones that were last applied"):
+                        installation.apply()
+                    installation.stop.assert_not_called()
+                    self.assertEqual(attempts, [])
+                else:
+                    installation.apply()
+                    installation.stop.assert_called_once()
+
     def test_lost_apply_receipt_recovers_only_from_completed_exact_job(self):
         installation, _ = self.coordinator_installation()
         installation.args.bundle_manifest_sha256 = "d" * 64
