@@ -824,12 +824,24 @@ fn erasure_references(
 }
 
 /// Build a standalone erasure's `request` entry, correlated by its keyed
-/// target reference as its `response` entry is. It names only the references
-/// that response entry already records.
+/// target reference as its `response` entry is. It says what to erase again
+/// after a restore: the Record type, the Record as other entries of this
+/// activation reference it, the last revision and the file slots, all without
+/// a value.
 fn history_erasure_request_entry(
     request: &HistoryErasureRequest<'_>,
 ) -> Result<AuditEntry, HistoryErasureError> {
     let references = erasure_references(request)?;
+    let record = request
+        .audit
+        .profile()
+        .key_hasher()
+        .audit_reference_hash(
+            "breg-record-v1",
+            &request.expected.activation_id,
+            &request.target.record_id.to_string(),
+        )
+        .map_err(|_| HistoryErasureError::InvalidInput)?;
     Ok(AuditEntry::request(
         HISTORY_ERASURE_AUDIT_SCHEMA,
         references.target.clone(),
@@ -841,6 +853,10 @@ fn history_erasure_request_entry(
             "operatorReference": references.operator,
             "targetReference": references.target,
             "reasonReference": references.reason,
+            "recordType": request.target.entity_id,
+            "recordReference": record,
+            "eraseThroughRevision": request.target.erase_through_revision,
+            "eraseFiles": request.target.erase_files,
             "eraseFileCount": request.target.erase_files.len(),
         }),
     ))

@@ -112,6 +112,14 @@ async fn native_row_policy_repair_leaves_a_pending_timer_as_it_is() {
     finish_result(harness, result).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_start_without_sending_leaves_due_work_until_an_ordinary_start() {
+    let mut harness = NativeTimerHarness::start().await;
+    let result = held_start_leaves_due_work(&mut harness).await;
+    report_identity(&harness.run_identity());
+    finish_result(harness, result).await;
+}
+
 #[cfg(feature = "tooling")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn native_removed_timer_fences_a_predecessor_process_after_claim() {
@@ -907,6 +915,164 @@ async fn terminal_cancelled_restart(harness: &mut NativeTimerHarness) -> Result<
         ));
     }
     assert_restart_processes(&harness.run_identity().processes, 2, 1)
+}
+
+/// Serve in this process from the runtime file of a stopped replica, without
+/// sending. The API accepts a Record whose timer is already due and a change
+/// that captures a hook. Both stay as the requests stored them, and leave once
+/// after an ordinary start.
+async fn held_start_leaves_due_work(harness: &mut NativeTimerHarness) -> Result<(), String> {
+    use registry_breg::startup::{serve_until_shutdown, StartupInputs};
+    use tracing::instrument::WithSubscriber as _;
+    harness.enable_metrics_for_new_replicas()?;
+    harness.start_replicas(1).await?;
+    harness.crash_all_replicas()?;
+
+    let inputs = StartupInputs::load(
+        &harness.operator_runtime_config_path(0)?,
+        registry_platform_config::declared_from(Some("production"), None)
+            .map_err(|error| format!("the posture was refused: {error}"))?,
+    )
+    .map_err(|error| format!("the held start did not load: {error}"))?;
+    if inputs.sending_held() {
+        return Err("an ordinary start is not held".to_owned());
+    }
+    let prepared = inputs
+        .without_sending()
+        .prepare()
+        .await
+        .map_err(|error| format!("the held start did not prepare: {error}"))?;
+    if !prepared.sending_held() {
+        return Err("the prepared server lost the hold".to_owned());
+    }
+    let log = CapturedLog::default();
+    let writer = log.clone();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let served = tokio::spawn(
+        serve_until_shutdown(prepared, async move {
+            let _ = stopped.await;
+            Ok(())
+        })
+        .with_subscriber(
+            tracing_subscriber::fmt()
+                .json()
+                .with_writer(move || writer.clone())
+                .finish(),
+        ),
+    );
+    let client = harness.client(0)?;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while harness.scrape_metrics(0).await.is_err() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .map_err(|_| "the held start does not serve".to_owned())?;
+
+    let create = harness.create_binding(&client).await?;
+    let patch = harness.patch_binding(&client).await?;
+    let now = harness.database_now().await?;
+    let due = harness
+        .create_timer_record(
+            &client,
+            &create,
+            now - chrono::Duration::seconds(1),
+            now + chrono::Duration::hours(1),
+            false,
+        )
+        .await?
+        .value
+        .data
+        .record_id
+        .clone();
+    let changed = harness
+        .create_scheduled_service(&client, &create, now + chrono::Duration::hours(1))
+        .await?;
+    harness
+        .replace_field(&client, &patch, &changed, "status", "cancelled")
+        .await?;
+    let armed = harness.timer_evidence(&due).await?;
+    let before = harness.stored_background_work().await?;
+    // Every worker of an ordinary start looks for work at least once a second.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    if harness.stored_background_work().await? != before
+        || harness.hook_attempts().await? != [0]
+        || armed.state != "pending"
+    {
+        return Err(format!("a held start touched due work: {before}"));
+    }
+    let metrics = harness.scrape_metrics(0).await?;
+    if !metrics.contains("\nbreg_sending_held 1\n") {
+        return Err(format!("the gauge does not show the hold: {metrics}"));
+    }
+    let _ = stop.send(());
+    served
+        .await
+        .map_err(|error| format!("the held start failed: {error}"))?
+        .map_err(|error| format!("the held start did not stop cleanly: {error}"))?;
+    let warnings = log.warnings();
+    let expected = "Base Registry Engine started without sending after a restore; this work does not run until an ordinary start";
+    let [warning] = warnings.as_slice() else {
+        return Err(format!("one warning names what waits: {warnings:?}"));
+    };
+    if warning["message"] != expected
+        || warning["waiting"] != "Record timers, reviews, Evidence retention, subject access log retention, hook delivery"
+    {
+        return Err(format!("the warning is not the expected one: {warning}"));
+    }
+
+    harness.start_replicas(1).await?;
+    let completed = harness
+        .wait_for_completion(&due, Duration::from_secs(10))
+        .await?;
+    if completed.action_receipts != armed.action_receipts + 1
+        || completed.revision != armed.revision + 1
+    {
+        return Err(format!("the due timer did not run once: {completed:?}"));
+    }
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while harness.hook_attempts().await?.first() == Some(&0) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        Ok::<_, String>(())
+    })
+    .await
+    .map_err(|_| "the waiting hook was never attempted".to_owned())??;
+    let metrics = harness.scrape_metrics(1).await?;
+    if !metrics.contains("\nbreg_sending_held 0\n") {
+        return Err(format!("an ordinary start shows a hold: {metrics}"));
+    }
+    Ok(())
+}
+
+/// The log of a server that a test serves in its own process.
+#[derive(Clone, Default)]
+struct CapturedLog(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl CapturedLog {
+    /// The fields of every line above `INFO`.
+    fn warnings(&self) -> Vec<serde_json::Value> {
+        String::from_utf8_lossy(&self.0.lock().expect("the log is not poisoned"))
+            .lines()
+            .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("a JSON line"))
+            .filter(|line| line["level"] != "INFO")
+            .map(|line| line["fields"].clone())
+            .collect()
+    }
+}
+
+impl std::io::Write for CapturedLog {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0
+            .lock()
+            .expect("the log is not poisoned")
+            .extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 #[cfg(feature = "tooling")]

@@ -112,6 +112,9 @@ breg_metrics_sample_failures_total{sample="ingestion-run"} 0
 # HELP breg_active_package_info The package this process verified at startup, by digest.
 # TYPE breg_active_package_info gauge
 breg_active_package_info{package_digest="sha256:abababababababababababababababababababababababababababababababab"} 1
+# HELP breg_sending_held Whether this process was started without sending, 1 or 0.
+# TYPE breg_sending_held gauge
+breg_sending_held 0
 # HELP breg_request_refusals_total Requests refused, by the check that failed.
 # TYPE breg_request_refusals_total counter
 breg_request_refusals_total{check="credential-missing"} 0

@@ -6,6 +6,8 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::net::SocketAddr;
 use std::path::Path;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -367,6 +369,21 @@ impl BackgroundTask {
         Self::ExternalRefresh,
         Self::MetricsListener,
     ];
+
+    /// The name an operator reads in the log.
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::HookWorker => "hook delivery",
+            Self::RecordTimerWorker => "Record timers",
+            Self::AttachmentVerificationWorker => "attachment verification",
+            Self::ReviewWorker => "reviews",
+            Self::SubjectAccessLogRetention => "subject access log retention",
+            Self::EvidenceRetention => "Evidence retention",
+            Self::ExternalProjectionRetention => "external projection retention",
+            Self::ExternalRefresh => "external refresh",
+            Self::MetricsListener => "metrics listener",
+        }
+    }
 }
 
 /// The external views startup stages that can refuse `serve` or a check.
@@ -1082,6 +1099,8 @@ pub struct PreparedServer {
     external_projection_status: Vec<ExternalProjectionStatus>,
     external_refresh_status: Vec<ExternalRefreshPlanStatus>,
     role_mode: RoleMode,
+    /// Whether sending is held, shared with the metrics registry.
+    held: Arc<AtomicBool>,
     #[cfg(all(feature = "postgres-test", feature = "tooling"))]
     fixture_pool: Option<RuntimePool>,
 }
@@ -1134,6 +1153,26 @@ impl PreparedServer {
     #[must_use]
     pub fn role_mode(&self) -> RoleMode {
         self.role_mode
+    }
+
+    /// Serve without the work this process does on its own, for a start after
+    /// a restore: until a start without this, no hook is delivered, no Record
+    /// timer runs, no review is sent, read or applied, no automatic Proposal
+    /// is applied, no attachment is checked, no external source is refreshed,
+    /// and nothing is erased except expired audit files.
+    /// Requests run, with the calls that answer them. Deadlines keep running:
+    /// the next ordinary start runs the timers and erases the data due by
+    /// then.
+    #[must_use]
+    pub fn without_sending(self) -> Self {
+        self.held.store(true, Ordering::Relaxed);
+        self
+    }
+
+    /// Whether [`Self::without_sending`] applies to this server.
+    #[must_use]
+    pub fn sending_held(&self) -> bool {
+        self.held.load(Ordering::Relaxed)
     }
 
     /// The runtime pool the verified startup path built, so a test can check
@@ -1192,6 +1231,7 @@ impl PreparedServer {
             external_projection_status: Vec::new(),
             external_refresh_status: Vec::new(),
             role_mode: RoleMode::Split,
+            held: Arc::default(),
             #[cfg(feature = "tooling")]
             fixture_pool: None,
         }
@@ -1238,6 +1278,7 @@ impl PreparedServer {
             external_projection_status: Vec::new(),
             external_refresh_status: Vec::new(),
             role_mode: RoleMode::Split,
+            held: Arc::default(),
             #[cfg(feature = "tooling")]
             fixture_pool: None,
         }
@@ -1248,12 +1289,17 @@ impl PreparedServer {
 pub struct StartupInputs {
     config: RuntimeConfig,
     package: VerifiedPackage,
+    held: bool,
 }
 
 impl StartupInputs {
     pub fn load(path: &Path, declared: registry_platform_config::DeclaredPosture) -> Result<Self> {
         let (config, package) = load_verified_startup_config(path, declared, None)?;
-        Ok(Self { config, package })
+        Ok(Self {
+            config,
+            package,
+            held: false,
+        })
     }
 
     fn load_mapped(
@@ -1279,7 +1325,11 @@ impl StartupInputs {
     ) -> Result<Self> {
         let (config, package) =
             load_verified_startup_config(path, declared, Some(selected_package))?;
-        Ok(Self { config, package })
+        Ok(Self {
+            config,
+            package,
+            held: false,
+        })
     }
 
     pub fn package(&self) -> &VerifiedPackage {
@@ -1298,15 +1348,33 @@ impl StartupInputs {
         check_inputs(self, AuditOpening::ObservePosture, Some(recorded_posture)).await
     }
 
+    /// Prepare a server that [`PreparedServer::without_sending`] applies to.
+    #[must_use]
+    pub fn without_sending(mut self) -> Self {
+        self.held = true;
+        self
+    }
+
+    /// Whether [`Self::without_sending`] applies to this start.
+    #[must_use]
+    pub fn sending_held(&self) -> bool {
+        self.held
+    }
+
     pub async fn prepare(self) -> Result<PreparedServer> {
-        prepare_verified_package_with_connection(
+        let prepared = prepare_verified_package_with_connection(
             self.config,
             self.package,
             None,
             AuditOpening::Serve,
             None,
         )
-        .await
+        .await?;
+        Ok(if self.held {
+            prepared.without_sending()
+        } else {
+            prepared
+        })
     }
 
     fn from_loaded(mut config: RuntimeConfig) -> Result<Self> {
@@ -1322,7 +1390,11 @@ impl StartupInputs {
         config
             .decide_package_posture(&package)
             .map_err(map_runtime_config_error)?;
-        Ok(Self { config, package })
+        Ok(Self {
+            config,
+            package,
+            held: false,
+        })
     }
 }
 
@@ -1389,7 +1461,9 @@ async fn check_inputs(
     opening: AuditOpening,
     recorded_posture: Option<&mut Option<registry_platform_config::Posture>>,
 ) -> Result<CheckedStartup> {
-    let StartupInputs { config, package } = inputs;
+    let StartupInputs {
+        config, package, ..
+    } = inputs;
     let unbound_review_authorities = config.unbound_review_authorities(package.registry());
     prepare_verified_package_with_connection(config, package, None, opening, recorded_posture)
         .await
@@ -1656,7 +1730,9 @@ pub async fn prepare_with_connection_config_for_test(
     connection: crate::postgres::ConnectionConfig,
     declared: registry_platform_config::DeclaredPosture,
 ) -> Result<PreparedServer> {
-    let StartupInputs { config, package } = StartupInputs::load_mapped(config_path, declared)?;
+    let StartupInputs {
+        config, package, ..
+    } = StartupInputs::load_mapped(config_path, declared)?;
     prepare_verified_package_with_connection(
         config,
         package,
@@ -1674,7 +1750,9 @@ pub async fn check_with_connection_config_for_test(
     connection: crate::postgres::ConnectionConfig,
     declared: registry_platform_config::DeclaredPosture,
 ) -> Result<()> {
-    let StartupInputs { config, package } = StartupInputs::load_mapped(config_path, declared)?;
+    let StartupInputs {
+        config, package, ..
+    } = StartupInputs::load_mapped(config_path, declared)?;
     prepare_verified_package_with_connection(
         config,
         package,
@@ -1694,7 +1772,9 @@ pub async fn prepare_with_connection_and_key_source_for_test(
     key_source: Arc<JwksFetcher>,
     declared: registry_platform_config::DeclaredPosture,
 ) -> Result<PreparedServer> {
-    let StartupInputs { config, package } = StartupInputs::load_mapped(config_path, declared)?;
+    let StartupInputs {
+        config, package, ..
+    } = StartupInputs::load_mapped(config_path, declared)?;
     let issuers = config
         .authentication()
         .oidc()
@@ -2385,6 +2465,7 @@ async fn finish_prepared_server(
     let service = Arc::new(service);
     let external_refresh =
         external_refresh_progress.map(|last_success| (Arc::clone(&service), last_success));
+    let held = Arc::new(AtomicBool::new(false));
     // The metrics registry exists only when the operator configured the
     // separate metrics listener; when absent, no series are recorded and no
     // metrics surface is served at all.
@@ -2392,6 +2473,7 @@ async fn finish_prepared_server(
         let mut registry = Metrics::new(telemetry_pool)
             .with_active_package(startup.package().package_digest())
             .with_proposal_actions(startup.package().registry())
+            .with_sending_held(Arc::clone(&held))
             .with_worker_progress(ProgressWorker::Hook, hook_progress);
         if let Some(worker) = &record_timer_worker {
             registry =
@@ -2468,6 +2550,7 @@ async fn finish_prepared_server(
             config.database().roles().migration(),
             config.database().roles().runtime(),
         ),
+        held,
         #[cfg(all(feature = "postgres-test", feature = "tooling"))]
         fixture_pool: Some(fixture_pool),
     })
@@ -2711,6 +2794,9 @@ fn timeout_problem() -> Response {
     response
 }
 
+/// One background worker, not started yet.
+type BackgroundWork = Pin<Box<dyn Future<Output = ()> + Send>>;
+
 /// Bind and serve a previously prepared server. Binding consumes the
 /// preparation gate, which prevents production from accepting an externally
 /// opened database connection before package verification.
@@ -2742,6 +2828,7 @@ pub async fn serve_until_shutdown(
         external_projection_retention,
         external_refresh,
         metrics,
+        held,
         ..
     } = prepared;
     let listener = TcpListener::bind(bind)
@@ -2761,79 +2848,83 @@ pub async fn serve_until_shutdown(
     OperationalEvent::Listening.emit();
     let (worker_shutdown_tx, worker_shutdown_rx) = watch::channel(false);
     let (task_stopped_tx, mut task_stopped_rx) = mpsc::unbounded_channel();
-    let mut verification_worker = attachment_verification_worker.map(|worker| {
-        SupervisedTask::spawn(
+    let mut work: Vec<(BackgroundTask, BackgroundWork)> = Vec::new();
+    if let Some(worker) = attachment_verification_worker {
+        work.push((
             BackgroundTask::AttachmentVerificationWorker,
-            worker.run(worker_shutdown_rx.clone()),
-            worker_shutdown_rx.clone(),
-            Some(task_stopped_tx.clone()),
-        )
-    });
-    let mut record_timer_worker = record_timer_worker.map(|worker| {
-        SupervisedTask::spawn(
+            Box::pin(worker.run(worker_shutdown_rx.clone())),
+        ));
+    }
+    if let Some(worker) = record_timer_worker {
+        work.push((
             BackgroundTask::RecordTimerWorker,
-            worker.run(worker_shutdown_rx.clone()),
-            worker_shutdown_rx.clone(),
-            Some(task_stopped_tx.clone()),
-        )
-    });
-    let mut review_worker = review_worker.map(|worker| {
-        SupervisedTask::spawn(
+            Box::pin(worker.run(worker_shutdown_rx.clone())),
+        ));
+    }
+    if let Some(worker) = review_worker {
+        work.push((
             BackgroundTask::ReviewWorker,
-            worker.run(worker_shutdown_rx.clone()),
-            worker_shutdown_rx.clone(),
-            Some(task_stopped_tx.clone()),
-        )
-    });
-    let mut evidence_worker = evidence_retention.map(|worker| {
-        SupervisedTask::spawn(
+            Box::pin(worker.run(worker_shutdown_rx.clone())),
+        ));
+    }
+    if let Some(worker) = evidence_retention {
+        work.push((
             BackgroundTask::EvidenceRetention,
-            worker.run(worker_shutdown_rx.clone()),
-            worker_shutdown_rx.clone(),
-            Some(task_stopped_tx.clone()),
-        )
-    });
-    let mut external_projection_worker =
-        external_projection_retention.map(|(backend, last_success)| {
-            SupervisedTask::spawn(
-                BackgroundTask::ExternalProjectionRetention,
-                backend.run_retention(last_success, worker_shutdown_rx.clone()),
-                worker_shutdown_rx.clone(),
-                Some(task_stopped_tx.clone()),
-            )
-        });
-    let mut external_refresh_worker = external_refresh.map(|(service, last_success)| {
-        SupervisedTask::spawn(
+            Box::pin(worker.run(worker_shutdown_rx.clone())),
+        ));
+    }
+    if let Some((backend, last_success)) = external_projection_retention {
+        work.push((
+            BackgroundTask::ExternalProjectionRetention,
+            Box::pin(backend.run_retention(last_success, worker_shutdown_rx.clone())),
+        ));
+    }
+    if let Some((service, last_success)) = external_refresh {
+        work.push((
             BackgroundTask::ExternalRefresh,
-            crate::api::external_views::run_managed_refresh(
+            Box::pin(crate::api::external_views::run_managed_refresh(
                 service,
                 last_success,
                 worker_shutdown_rx.clone(),
-            ),
-            worker_shutdown_rx.clone(),
-            Some(task_stopped_tx.clone()),
-        )
-    });
-    let mut access_log_worker = access_log_retention.map(|(pool, last_success)| {
-        SupervisedTask::spawn(
+            )),
+        ));
+    }
+    if let Some((pool, last_success)) = access_log_retention {
+        work.push((
             BackgroundTask::SubjectAccessLogRetention,
-            crate::subject_access_log::run_retention(
+            Box::pin(crate::subject_access_log::run_retention(
                 pool,
                 last_success,
                 worker_shutdown_rx.clone(),
-            ),
-            worker_shutdown_rx.clone(),
-            Some(task_stopped_tx.clone()),
-        )
-    });
-    let mut worker = hook_worker.map(|worker| {
-        SupervisedTask::spawn(
+            )),
+        ));
+    }
+    if let Some(worker) = hook_worker {
+        work.push((
             BackgroundTask::HookWorker,
-            worker.run(worker_shutdown_rx.clone()),
-            worker_shutdown_rx.clone(),
-            Some(task_stopped_tx.clone()),
-        )
-    });
+            Box::pin(worker.run(worker_shutdown_rx.clone())),
+        ));
+    }
+    // A held start runs none of it, so other work waits by default.
+    if held.load(Ordering::Relaxed) {
+        let waiting: Vec<_> = work.drain(..).map(|(task, _)| task.as_str()).collect();
+        tracing::warn!(
+            target: "registry_breg::startup",
+            waiting = %waiting.join(", "),
+            "Base Registry Engine started without sending after a restore; this work does not run until an ordinary start"
+        );
+    }
+    let mut workers: Vec<_> = work
+        .into_iter()
+        .map(|(task, worker)| {
+            SupervisedTask::spawn(
+                task,
+                worker,
+                worker_shutdown_rx.clone(),
+                Some(task_stopped_tx.clone()),
+            )
+        })
+        .collect();
     let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
     let (metrics_shutdown_tx, metrics_shutdown_rx) = oneshot::channel::<()>();
     let mut metrics_server = metrics.map(|(metrics_app, metrics_listener)| {
@@ -2884,28 +2975,7 @@ pub async fn serve_until_shutdown(
                 server_result.and(Err(StartupError::BackgroundTaskStopped))
             }
         };
-        if let Some(worker) = worker.as_mut() {
-            worker.join().await;
-        }
-        if let Some(worker) = record_timer_worker.as_mut() {
-            worker.join().await;
-        }
-        if let Some(worker) = verification_worker.as_mut() {
-            worker.join().await;
-        }
-        if let Some(worker) = review_worker.as_mut() {
-            worker.join().await;
-        }
-        if let Some(worker) = evidence_worker.as_mut() {
-            worker.join().await;
-        }
-        if let Some(worker) = access_log_worker.as_mut() {
-            worker.join().await;
-        }
-        if let Some(worker) = external_projection_worker.as_mut() {
-            worker.join().await;
-        }
-        if let Some(worker) = external_refresh_worker.as_mut() {
+        for worker in &mut workers {
             worker.join().await;
         }
         if let Some(metrics_server) = metrics_server.as_mut() {
@@ -2923,28 +2993,7 @@ pub async fn serve_until_shutdown(
             if let Some(metrics_server) = metrics_server.as_mut() {
                 metrics_server.abort_and_join().await;
             }
-            if let Some(worker) = worker.as_mut() {
-                worker.abort_and_join().await;
-            }
-            if let Some(worker) = record_timer_worker.as_mut() {
-                worker.abort_and_join().await;
-            }
-            if let Some(worker) = verification_worker.as_mut() {
-                worker.abort_and_join().await;
-            }
-            if let Some(worker) = review_worker.as_mut() {
-                worker.abort_and_join().await;
-            }
-            if let Some(worker) = evidence_worker.as_mut() {
-                worker.abort_and_join().await;
-            }
-            if let Some(worker) = access_log_worker.as_mut() {
-                worker.abort_and_join().await;
-            }
-            if let Some(worker) = external_projection_worker.as_mut() {
-                worker.abort_and_join().await;
-            }
-            if let Some(worker) = external_refresh_worker.as_mut() {
+            for worker in &mut workers {
                 worker.abort_and_join().await;
             }
             Err(StartupError::Shutdown)

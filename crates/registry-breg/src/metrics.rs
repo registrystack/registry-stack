@@ -41,7 +41,7 @@
 use std::{
     collections::BTreeMap,
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex, OnceLock,
     },
     time::{Duration, Instant},
@@ -195,6 +195,9 @@ pub struct Metrics {
     /// serves. The ids are authored configuration, so the `action` label is
     /// bounded by the package.
     proposal_actions: Vec<(String, String)>,
+    /// Whether this process was started without sending, published as
+    /// `breg_sending_held`.
+    sending_held: Arc<AtomicBool>,
     /// Failed samples since this process started, indexed by [`SampleKind`].
     sample_failures: [AtomicU64; SampleKind::ALL.len()],
 }
@@ -226,6 +229,7 @@ impl Default for Metrics {
             queue_sample: tokio::sync::Mutex::new(()),
             active_package_digest: None,
             proposal_actions: Vec::new(),
+            sending_held: Arc::default(),
             sample_failures: Default::default(),
         }
     }
@@ -375,6 +379,14 @@ impl Metrics {
         last_success: Arc<LastSuccess>,
     ) -> Self {
         self.workers.push((worker, last_success));
+        self
+    }
+
+    /// Report whether this process was started without sending, as the
+    /// prepared server decides until it serves.
+    #[must_use]
+    pub(crate) fn with_sending_held(mut self, held: Arc<AtomicBool>) -> Self {
+        self.sending_held = held;
         self
     }
 
@@ -736,6 +748,18 @@ impl Metrics {
                 1_u8,
             );
         }
+        declare(
+            &mut out,
+            "breg_sending_held",
+            "Whether this process was started without sending, 1 or 0.",
+            MetricKind::Gauge,
+        );
+        sample(
+            &mut out,
+            "breg_sending_held",
+            &[],
+            u8::from(self.sending_held.load(Ordering::Relaxed)),
+        );
         self.refusals.counter().write(&mut out).expect(DECLARATION);
         out.finish()
     }

@@ -801,6 +801,7 @@ impl VerifiedPredecessorPackage {
     }
 
     /// Every packaged file, as the sealed manifest lists it.
+    #[cfg(feature = "tooling")]
     pub(crate) fn files(&self) -> &[PackageFile] {
         &self.manifest.files
     }
