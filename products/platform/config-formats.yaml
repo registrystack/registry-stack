@@ -1871,6 +1871,22 @@ formats:
       # Omission selects pair mode.
       - pointer: /contextProviders/*/humanSourceReads
         whenOmitted: closed
+      - pointer: /documentStore
+        whenOmitted: closed
+      - pointer: /documentStore/baseUrl
+        whenOmitted: refused
+      - pointer: /documentStore/policyId
+        whenOmitted: refused
+      - pointer: /documentStore/custodianSubject
+        whenOmitted: refused
+      - pointer: /documentStore/tokenEndpoint
+        whenOmitted: refused
+      - pointer: /documentStore/clientIdRef
+        whenOmitted: refused
+      - pointer: /documentStore/clientAssertionKeyRef
+        whenOmitted: refused
+      - pointer: /documentStore/clientAssertionAudience
+        whenOmitted: refused
       - pointer: /package/expectedDigest
         whenOmitted: open
     restrictingMembers: [/authentication/oidc/issuers/*/allowedClients, /authentication/oidc/issuers/*/assertionIssuers, /authentication/oidc/delegatedStaffReaders/*/representedHuman, /contextProviders/*/humanSourceAuthentication]
@@ -4362,6 +4378,14 @@ formats:
         whenOmitted: refused
       - pointer: /deployment/workflows/*/recoveryProfiles
         whenOmitted: refused
+      - pointer: /deployment/workflows/*/lateDecisionPolicies
+        whenOmitted: closed
+      - pointer: /deployment/workflows/*/lateDecisionPolicies/*/profile
+        whenOmitted: refused
+      - pointer: /deployment/workflows/*/lateDecisionPolicies/*/workflowRevision
+        whenOmitted: refused
+      - pointer: /deployment/workflows/*/lateDecisionPolicies/*/notice
+        whenOmitted: refused
       - pointer: /deployment/authentication/accessProfiles
         whenOmitted: refused
       - pointer: /deployment/authentication/issuers
@@ -5307,6 +5331,11 @@ formats:
       - {pointer: /connections/*/binding/registry/receiptProfile, whenOmitted: refused}
       - {pointer: /connections/*/binding/registry/bindAction, whenOmitted: refused}
       - {pointer: /connections/*/binding/registry/receiptAction, whenOmitted: refused}
+      - {pointer: /connections/*/binding/registry/failureReport, whenOmitted: closed}
+      - {pointer: /connections/*/binding/registry/failureReport/action, whenOmitted: refused}
+      - {pointer: /connections/*/binding/registry/failureReport/profile, whenOmitted: refused}
+      - {pointer: /connections/*/binding/registry/failureReport/credentialRef, whenOmitted: refused}
+      - {pointer: /connections/*/binding/registry/failureReport/credentialIdentity, whenOmitted: refused}
       - {pointer: /disbursements, whenOmitted: closed}
       - {pointer: /disbursements/*/allowedClients, whenOmitted: refused}
       - {pointer: /disbursements/*/requiredScope, whenOmitted: refused}

@@ -1,0 +1,43 @@
+# Existing deviations from products/platform/API-CONVENTIONS.md.
+# check-api-conventions.py fails on both unrecorded deviations and stale entries.
+exceptions:
+  - rule: API-PAGE-1
+    spec: products/breg/generated/facility/generated/openapi.json
+    location: GET /v1/acting-for/parties
+    reason: Legacy party listing returns parties beside pageInfo; rename deferred to avoid breaking existing acting-for callers.
+  - rule: API-INT-1
+    spec: products/breg/generated/facility/generated/openapi.json
+    location: "#/components/schemas/action-correct-address-invoke-response.revision"
+    reason: Generated action invoke response revision omits format int64.
+  - rule: API-INT-1
+    spec: products/breg/generated/facility/generated/openapi.json
+    location: "#/components/schemas/action-deactivate-facility-invoke-response.revision"
+    reason: Generated action invoke response revision omits format int64.
+  - rule: API-PAGE-1
+    spec: products/breg/generated/minimal/generated/openapi.json
+    location: GET /v1/acting-for/parties
+    reason: Legacy party listing returns parties beside pageInfo; rename deferred to avoid breaking existing acting-for callers.
+  - rule: API-INT-1
+    spec: products/breg/generated/minimal/generated/openapi.json
+    location: "#/components/schemas/action-register-contact-invoke-response.revision"
+    reason: Generated action invoke response revision omits format int64.
+  - rule: API-PAGE-1
+    spec: products/coordinator/generated/openapi/coordinator.openapi.json
+    location: GET /v1/runs
+    reason: Legacy run listing returns runs beside nextCursor; rename deferred separately from RunHistory.items.
+  - rule: API-FILE-1
+    spec: products/documents/generated/registry-documents.openapi.json
+    location: "#/components/schemas/DocumentVersionView"
+    reason: Documents API wire contract retains length for stored content size.
+  - rule: API-FILE-1
+    spec: products/documents/generated/registry-documents.openapi.json
+    location: "#/components/schemas/ReserveDocumentRequest"
+    reason: Documents API wire contract retains length for reserved content size.
+  - rule: API-PROB-1
+    spec: products/evidence/generated/registry-evidence-oid4vci.openapi.json
+    location: "#/components/schemas/Problem"
+    reason: OID4VCI protocol error object uses OAuth error fields rather than Registry Problem fields.
+  - rule: API-PROB-1
+    spec: products/evidence/generated/registry-evidence-oid4vp.openapi.json
+    location: "#/components/schemas/Problem"
+    reason: OID4VP Problem schema omits traceId.

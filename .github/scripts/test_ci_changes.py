@@ -1551,6 +1551,10 @@ class CiChangesTest(unittest.TestCase):
             "products/platform/CONFIG-CONVENTIONS.md",
             "products/platform/scripts/check-config-conventions.py",
             "products/platform/scripts/test_check_config_conventions.py",
+            "products/platform/API-CONVENTIONS.md",
+            "products/platform/api-conventions-allowlist.yaml",
+            "products/platform/scripts/check-api-conventions.py",
+            "products/platform/scripts/test_check_api_conventions.py",
             # A schema nobody registered yet must reach the lint, which
             # refuses it until it is registered or declared out of scope.
             "products/render/generated/bundle/bundle.schema.json",

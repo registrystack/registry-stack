@@ -3148,6 +3148,12 @@ jobs:
           # row, and the gates that row names exist.
           "${lint[@]}" --rule-coverage
 
+      - name: Test API conventions lint
+        run: uv run --no-project --with PyYAML==6.0.2 python -m unittest products/platform/scripts/test_check_api_conventions.py
+
+      - name: Check API conventions
+        run: uv run --no-project --with PyYAML==6.0.2 python products/platform/scripts/check-api-conventions.py
+
       - name: Test configuration conformance corpus runner
         run: uv run --no-project --with PyYAML==6.0.2 python -m unittest products/platform/scripts/test_run_config_conformance.py
 
