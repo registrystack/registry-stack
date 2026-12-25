@@ -17,6 +17,9 @@ use crate::{
 use registry_platform_yaml::{Diagnostic, LocalId, Related, Source};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Some cases ask one office twice about one version of a record.
+pub(super) const ASKED_AGAIN: &str = "procedure.decision.same-office-again";
+
 /// One result that leads to an ending, and where the author wrote it.
 struct Arrival<'a> {
     path: String,
@@ -835,7 +838,7 @@ fn asked_again(
     let office = located::office(placement.office.as_ref()?, offices);
     if same_read {
         return Some(warning(
-            "procedure.decision.same-office-again",
+            ASKED_AGAIN,
             &format!("/placements/{index}/office"),
             format!(
                 "{} asks the office {office} about the same version as {}, under the same policy. In a case that passes both, the request is refused and the case stops.",
@@ -846,7 +849,7 @@ fn asked_again(
         ));
     }
     Some(warning(
-        "procedure.decision.same-office-again",
+        ASKED_AGAIN,
         &format!("/placements/{index}/office"),
         format!(
             "{} asks the office {office} again under the same policy as {}. Without a newer version of the record by then, the request is refused and the case stops.",

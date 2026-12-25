@@ -804,18 +804,25 @@ If the later request got a policy of its own since then, the choices already fit
 The warning `procedure.decision.same-office-again` names both requests in two other cases:
 
 - Only some routes pass both requests. A case on such a route stops before the second request is sent.
-  A version that v0.61.0 saved with an example on such a route does not open in v0.62.0. `author` answers `coordinator.scenario.call-input` and changes no file.
-  Open the version with `coordinatorctl` v0.61.0, choose another office or another route for the second request, and save it. v0.62.0 can then open it.
-  Do this before the policy or anything else in the installation changes, because v0.61.0 doesn't open the version after that. If it has changed already, put the earlier `dependencies.yaml` and packs back first.
 - The same office decides or answers again on a later reading. The case stops if the record has no newer version by then.
 
 Choose another office, or read a newer version first.
+If no example of a saved version takes both requests about one version of the record, `check` gives the same warning and succeeds, and only `check --deny-warnings` refuses the version. This needs the installed services beside the version.
+
+An example that takes both requests about one version is refused when you try or save it.
+v0.61.0 and earlier saved such examples. `check`, `test` and `package` refuse a version that has one, and name the example, both requests and the office. `check` does so with or without `--deny-warnings`. `test --fixtures` plays only the examples that you name.
+`author --draft` and `--plan` still open the version, so that you can choose another office and save the next version.
+They leave out such an example and run every other one. If every route passes both requests, no example of the version can run.
+The warning `procedure.version.examples-not-played` names each example that was left out, until you save the next version. Nobody checked where these examples end, so compare them with your last copy.
+With `--deny-warnings`, `author` stops on this warning. `--export-activity` always refuses such a version.
+
 You can also write your own question for an office that takes one. Casework keeps each of these questions apart, but its answer is no approval, so no register change can follow it.
 To give the office more time, raise `waitSeconds` of the first request instead.
 A new case about the same version still gets the first decision at once.
 
 {/* Evidence: crates/registry-coordinator/src/authoring/planner/draft/corrections.rs asked_before;
     crates/registry-coordinator/src/authoring/planner/draft/cautions.rs asked_again;
+    crates/registry-coordinator/src/scenarios.rs check_saved, in_owner_words;
     crates/registry-coordinator/tests/procedure_draft/same_office.rs;
     crates/registry-coordinator/tests/procedure_draft/overdue_work.rs. */}
 
@@ -1162,7 +1169,7 @@ The warning names each example that cannot be read with the present services. Th
 The tool doesn't know whether a service or an office changed, or whether somebody changed the version by hand. Ask IT first.
 The warning names the first other place that the tool would write differently today, or says that there is none.
 These changes by hand are still refused: a comment, another layout, an example that no longer passes, and a question, answers or instructions with other words than the request to the office.
-A version from v0.61.0 that [asks the same question twice](#ask-one-office-twice) under one policy is an exception: its examples cannot run, so a changed example isn't refused. The warning says that they were not played.
+An example from v0.61.0 or earlier that [asks the same question twice](#ask-one-office-twice) under one policy is an exception. It cannot run, so not every change in it is refused. The warning `procedure.version.examples-not-played` names each of these examples.
 Instructions that somebody removed or cut off at the end are not refused. The warning can name that place.
 The tool can't find every change by hand in this state, in any file of the version, so compare the files with your last copy.
 

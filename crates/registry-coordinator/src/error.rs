@@ -36,6 +36,11 @@ pub(crate) enum RefusalDetail {
     Remedy(&'static str),
     /// Members that a JSON report carries beside its diagnostics.
     Members(serde_json::Value),
+    /// The question that an example asks again, and the step that asked first.
+    AskedAgain {
+        step: String,
+        first: String,
+    },
 }
 
 impl CoordinatorError {

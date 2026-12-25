@@ -179,10 +179,17 @@
   is saved, and name the examples that cannot be read any more. `--promote` warns
   too. `check`, `test`, `package`, and the other steps of `author` without a
   saved draft still refuse such a version. The tool cannot find every change by
-  hand in such a version, and says so. This also opens a version of v0.61.0 that
-  asks twice under one policy, for example after the later question got a policy
-  of its own. If only some routes pass both questions, open and save the version
-  with v0.61.0 before you change the policy.
+  hand in such a version, and says so.
+- `author --draft` and `--plan` open a version from v0.61.0 or earlier that asks
+  the same question twice under one policy. v0.62.0 refused one with an example
+  that takes both questions, if other routes do not, so its owner could not
+  repair it. They leave out only the examples that ask twice, run all others,
+  and name the ones left out in the warning
+  `procedure.version.examples-not-played`. `--promote` repeats it. This also
+  works after the installation changed, for example after the later question got
+  a policy of its own. `check`, `test`, `package` and `author --export-activity`
+  still refuse a version with such an example. `check`, `test` and `package` now
+  name both requests and the office, and `check` says it once.
 - `author --draft` and `--plan` now succeed with a warning in these cases, where
   they failed before. A script that used the failure as a check needs
   `--deny-warnings`.
@@ -235,6 +242,16 @@
   counts in `coordinator_runs_finished_total{state="failed"}` and is no longer in
   `coordinator_runs_attention{reason="other"}`. After an unclear attempt the run
   stays uncertain and in `attention`.
+- `check --deny-warnings` refuses some saved versions that passed before, so a
+  pipeline with it can stop after the upgrade. A version with an example that asks
+  one office twice about the same version of a record is refused by `check` with
+  or without the option, as in v0.62.0. A version in which this can happen but no
+  example shows it still passes `check`, but now with the warning
+  `procedure.decision.same-office-again`, and `check --deny-warnings` refuses it.
+  Choose another office for the later request and save the next version.
+  The warning also comes when the same office decides again on a later reading. If
+  that reading always has a newer version, nothing is wrong: accept the warning in
+  `check-acceptances.yaml`.
 
 ## 0.62.0
 

@@ -82,7 +82,7 @@ pub(crate) fn verify(
             })?;
     }
     if authored {
-        super::draft::verify_checked(root, &installation, &starts, &offers)?;
+        super::draft::verify_checked(root, &installation, &starts, &offers, diagnostics)?;
         return Ok(installation
             .work_lists
             .into_iter()

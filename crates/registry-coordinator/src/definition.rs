@@ -2965,14 +2965,7 @@ impl Workflow {
         if !self.asks_review(step) {
             return None;
         }
-        let same = |accepted: &Value| {
-            let mut parts = REVIEW_BINDING.iter();
-            parts.all(|[object, member]| accepted[object][member] == request[object][member])
-        };
-        if outputs
-            .iter()
-            .any(|(other, accepted)| self.may_repeat(step, other) && same(accepted))
-        {
+        if self.asked_before(step, request, outputs).is_some() {
             return Some(&ALREADY_REQUESTED);
         }
         let [read, submit, ..] = self.correction_of(step)?;
@@ -2991,6 +2984,23 @@ impl Workflow {
                         && record_revision(&previous["subject"]["version"]) < current
                 }));
         (!matches).then_some(&RECORD_MISMATCH)
+    }
+
+    /// The step whose request Casework would return for this one.
+    pub(crate) fn asked_before<'a>(
+        &self,
+        step: &str,
+        request: &Value,
+        outputs: &'a BTreeMap<String, Value>,
+    ) -> Option<&'a str> {
+        let same = |accepted: &Value| {
+            let mut parts = REVIEW_BINDING.iter();
+            parts.all(|[object, member]| accepted[object][member] == request[object][member])
+        };
+        let mut asked = outputs.iter();
+        asked
+            .find(|(other, accepted)| self.may_repeat(step, other) && same(accepted))
+            .map(|(first, _)| first.as_str())
     }
 
     /// Whether Casework could take the request of `step` for the one that
