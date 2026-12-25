@@ -763,6 +763,7 @@ invariants:
       decide on that pair; the pseudonym decides nothing. The owner is never
       serialized. A separate bounded claimOwnerRetentionDays window atomically
       clears the raw pair after the terminal instant, keeping an inert digest.
+      A start without sending leaves the pair (SCHEDULING-RES-12).
       Receipt observation and successful replay check current ownership;
       mutation reads lock the claim before deciding ownership.
     refusal: >-

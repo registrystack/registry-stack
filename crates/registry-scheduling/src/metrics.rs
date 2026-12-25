@@ -28,6 +28,9 @@
 //! Worker series report the age of the last pass that completed. A worker
 //! that has not yet completed a pass reports the age of the process, so a
 //! worker that never succeeds still grows an age.
+//!
+//! `scheduling_sending_held` is 1 for a process started without sending and 0
+//! for every other. Retention does not run in a held process, so its age grows.
 
 use std::fmt;
 use std::future::Future;
@@ -132,6 +135,8 @@ pub struct Metrics {
     /// The recorder the HTTP edge reports each refusal to. Its counter is
     /// written into the exposition when one is attached.
     refusals: Option<Arc<RefusalRecorder>>,
+    /// This process sends no reminder or hook and erases nothing.
+    sending_held: bool,
     started: Instant,
     /// Seconds after `started` at which each worker last completed a pass.
     last_success: [AtomicU64; 2],
@@ -165,6 +170,7 @@ impl Default for Metrics {
             )
             .expect(DECLARATION),
             refusals: None,
+            sending_held: false,
             started: Instant::now(),
             last_success: [AtomicU64::new(0), AtomicU64::new(0)],
         }
@@ -185,6 +191,13 @@ impl Metrics {
     #[must_use]
     pub fn with_refusals(mut self, refusals: Arc<RefusalRecorder>) -> Self {
         self.refusals = Some(refusals);
+        self
+    }
+
+    /// These metrics for a process that sends nothing while `held`.
+    #[must_use]
+    pub fn with_sending_held(mut self, held: bool) -> Self {
+        self.sending_held = held;
         self
     }
 
@@ -224,6 +237,14 @@ impl Metrics {
         if let Some(refusals) = &self.refusals {
             refusals.counter().write(&mut out).expect(DECLARATION);
         }
+        out.header(
+            "scheduling_sending_held",
+            Some("Whether this process was started without sending, 1 or 0."),
+            MetricKind::Gauge,
+        )
+        .expect(DECLARATION);
+        out.sample("scheduling_sending_held", &[], u8::from(self.sending_held))
+            .expect(DECLARATION);
         write_queue(
             &mut out,
             "scheduling_outbox_items",

@@ -455,7 +455,7 @@ pub fn apply_with_audit_sink(
 }
 
 /// What an operator does after an apply that found the database at the target.
-const UNCHANGED_NEXT_STEP: &str = "Restart the service unless you know that it was restarted after this activation finished. A restart is always safe. Then run `schedulingctl status --runtime-config FILE`.";
+const UNCHANGED_NEXT_STEP: &str = "Restart the service unless you know that it was restarted after this activation finished. Then run `schedulingctl status --runtime-config FILE`.";
 
 fn apply_audited(
     config_path: &Path,
