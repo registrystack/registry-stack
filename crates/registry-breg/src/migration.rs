@@ -1705,17 +1705,17 @@ async fn serving_findings(
 /// this database.
 ///
 /// Threat: a successor activation starts over a database that is not the active
-/// package's, and no person learns of it. It reissues most grants, but not
-/// those on the engine's state tables, and stops in maintenance when one of
-/// these is missing. Enforcement: the plan names the difference as a reason for
-/// a person, and an apply that expects a plan compares it under its lock. An
-/// activation of the active package gives every lost grant back, and this
-/// release built that package wherever the grants are compared here. Across
-/// compiler releases the begin refuses another catalog itself, grants included,
-/// and a candidate of another release than this one needs a person anyway, so
-/// for these only what startup refuses is read here: the instance claim and the
-/// role attributes. The same holds without a verified predecessor, whose
-/// catalog cannot be computed.
+/// package's, and no person learns of it. It gives a lost grant back without
+/// naming it, and stops in maintenance when the rest of the catalog differs.
+/// Enforcement: the plan names the difference as a reason for a person, and an
+/// apply that expects a plan compares it under its lock. An activation of the
+/// active package gives every lost grant back too, and this release built that
+/// package wherever the grants are compared here. Across compiler releases the
+/// begin refuses another catalog itself, grants included, and a candidate of
+/// another release than this one needs a person anyway, so for these only what
+/// startup refuses is read here: the instance claim and the role attributes.
+/// The same holds without a verified predecessor, whose catalog cannot be
+/// computed.
 async fn predecessor_state_finding(
     connection: &mut VerifiedPackageApplyConnection,
     current: &ExpectedRegistryIdentity,

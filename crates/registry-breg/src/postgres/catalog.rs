@@ -2194,6 +2194,45 @@ pub(crate) async fn install_registry_state_schema(
     Ok(())
 }
 
+/// What the runtime role holds on each engine table that only the begin or the
+/// initial DDL creates. A table installed there with a grant to the runtime role
+/// belongs in this list. One that `install_mutation_schema` creates does not: it
+/// gets its grants there, and may not exist yet when these are reissued.
+const ENGINE_STATE_GRANTS: &[(&str, &str)] = &[
+    ("registry_internal.registry_state", "SELECT"),
+    ("registry_internal.registry_field_encryption_keys", "SELECT"),
+    (
+        "registry_internal.registry_field_encryption_flips",
+        "SELECT",
+    ),
+    ("registry_internal.registry_history_schemas", "SELECT"),
+];
+
+/// Reissues the runtime role's access to `registry_internal` and its
+/// [`ENGINE_STATE_GRANTS`]. It creates no table: a missing one fails the
+/// activation instead of coming back empty.
+pub(super) async fn reissue_engine_state_grants(
+    migration: &impl GenericClient,
+    runtime_role: &SqlIdentifier,
+) -> Result<()> {
+    let role = runtime_role.quoted();
+    let revoke = RuntimeRevoke::detect(migration, runtime_role).await?;
+    let mut statements = format!(
+        "REVOKE ALL ON SCHEMA registry_internal FROM {};\n\
+         GRANT USAGE ON SCHEMA registry_internal TO {role};\n",
+        revoke.with_public(),
+    );
+    for (table, privileges) in ENGINE_STATE_GRANTS {
+        statements.push_str(&format!(
+            "REVOKE ALL ON TABLE {table} FROM {};\n\
+             GRANT {privileges} ON TABLE {table} TO {role};\n",
+            revoke.with_public(),
+        ));
+    }
+    migration.batch_execute(&statements).await?;
+    Ok(())
+}
+
 /// Read only the two posture values the activation tables permit.
 pub(crate) fn recorded_posture(value: &str) -> Result<registry_platform_config::Posture> {
     registry_platform_config::Posture::parse(value).ok_or(PostgresKernelError::CatalogInvariant(
