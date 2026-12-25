@@ -1571,7 +1571,10 @@ first. Prepare the successor as the [Helm upgrade](../../OPERATIONS.md#upgrade-a
 describes: rebuild the BReg package with `--baseline-package` set to the
 active package, keep `project.version`, and follow the
 [BReg reviewed migration procedure](https://docs.registrystack.org/operate/breg-changes/)
-for anything other than a compatible addition.
+for anything other than a compatible addition. If the recipe names another
+`postgres` image digest,
+[check the text sorting](#check-the-text-sorting-after-a-new-postgresql-image)
+before BReg starts.
 
 1. Before upgrading, move any existing `rw_` login that needs a database
    outside the `db_` prefix to a different role. The recipe's
@@ -1656,19 +1659,57 @@ for anything other than a compatible addition.
    starts. Keep the staged files afterwards, and keep them in every backup: a
    regenerated sealing key signs everyone out. Sign-ins held in the old
    release's memory end with this upgrade.
-5. Put the successor package in
-   `breg/admin/package` and set `NEW_DIGEST` from the successor's
-   `packageDigest`, as for the first package:
+5. Leave `breg/admin/package` as it is, because `bregctl` compares it with the
+   active package. Copy the successor package to `breg/admin/successor`, as the
+   operator and not as root. That folder must not exist yet. Set `NEW_DIGEST`
+   from the successor's `packageDigest`, as for the first package:
    `NEW_DIGEST=$(jq -er '.packageDigest | select(test("^sha256:[a-f0-9]{64}$"))' "$rehearsal/package.json")`,
    where `package.json` holds the successor's `package --format json` output.
    Activate it, without `--initial`:
-   `"${compose[@]}" run -T --rm breg-admin apply --posture production --runtime-config /run/breg/runtime.yaml --package /run/breg/package --expected-digest "$NEW_DIGEST"`.
+   `"${compose[@]}" run -T --rm breg-admin apply --posture production --runtime-config /run/breg/runtime.yaml --package /run/breg/successor --expected-digest "$NEW_DIGEST"`.
+   Then move the old `breg/admin/package` aside and rename
+   `breg/admin/successor` to `breg/admin/package`.
 6. Move the old serving copy aside, stage the new one with
    `bash "$RECIPE/stage-runtime.sh" "$REFERENCE_CONFIG" breg cursor-key`, and
    start with `"${compose[@]}" up --detach --wait --build`.
 7. Sign in, read a Record written before the upgrade, and register one. If the
    upgrade fails, use the previous recipe and restore the whole backup,
    including the original bundle, executables, environment and overlay.
+
+### Check the text sorting after a new PostgreSQL image
+
+If the new recipe names another digest for the `postgres` image, run this before
+a product uses the database. A new image can sort text differently, and indexes
+built with the old rules then miss rows. The image digest decides, not the
+version: the same version can have two digests.
+
+<!-- online-backup: sorting -->
+```bash
+"${compose[@]}" up --detach --wait postgres
+for database in $("${compose[@]}" exec -T --user postgres postgres psql --username postgres --tuples-only --no-align \
+  --command 'SELECT datname FROM pg_database WHERE datallowconn ORDER BY datname'); do
+  "${compose[@]}" exec -T --user postgres postgres psql --username postgres --dbname "$database" --tuples-only --no-align \
+    --set ON_ERROR_STOP=1 <<'SQL'
+SELECT current_database(), 'database default', datcollversion, pg_database_collation_actual_version(oid)
+FROM pg_database WHERE datname = current_database()
+  AND datcollversion IS DISTINCT FROM pg_database_collation_actual_version(oid)
+UNION ALL
+SELECT current_database(), collname, collversion, pg_collation_actual_version(oid)
+FROM pg_collation WHERE collversion IS NOT NULL
+  AND collversion IS DISTINCT FROM pg_collation_actual_version(oid);
+SQL
+done
+```
+
+No rows: go on. If there are rows, the simple answer is the old image
+digest. To keep the new image instead, connect to each listed database and
+run `REINDEX DATABASE`, which rebuilds every index on text. If it fails
+because a unique index finds doubles, stop and go back to the old digest.
+Only after the rebuild, run
+[`ALTER DATABASE ... REFRESH COLLATION VERSION`](https://www.postgresql.org/docs/17/sql-alterdatabase.html)
+for a `database default` row and
+[`ALTER COLLATION ... REFRESH VERSION`](https://www.postgresql.org/docs/17/sql-altercollation.html)
+for each other row. Both only remove the row. They do not check the indexes.
 
 ## Remove the instance
 

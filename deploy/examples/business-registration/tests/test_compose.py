@@ -72,11 +72,17 @@ class PostgresAuthentication(unittest.TestCase):
         rules = [line.partition("#")[0].split() for line in lines]
         self.assertEqual([rule for rule in rules if rule], [
             ["local", "all", "all", "peer"],
+            ["local", "replication", "postgres", "peer"],
             ["hostssl", "/^db_", "/^rw_", "all", "scram-sha-256"],
             ["hostssl", "all", "/^rw_", "all", "reject"],
             ["hostssl", "all", "all", "0.0.0.0/0", "scram-sha-256"],
             ["hostssl", "all", "all", "::/0", "scram-sha-256"],
         ])
+
+    def test_only_the_local_superuser_may_copy_the_cluster(self):
+        lines = (EXAMPLE / "pg_hba.conf").read_text(encoding="utf-8").splitlines()
+        rules = [line.partition("#")[0].split() for line in lines]
+        self.assertEqual([rule for rule in rules if "replication" in rule], [["local", "replication", "postgres", "peer"]])
 
 
 class PostgresInitialization(unittest.TestCase):

@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -451,8 +452,10 @@ bash() { printf '%s\n' "$REFERENCE_SERVICE_RUNTIME_IMAGE" "$@" >"$RUNNER_TEMP/pr
 started=0
 proof="$scratch/proof"
 breg_digest=b coordinator_digest=c journey_seconds=3
+recipe="$scratch/recipe" project=proof REFERENCE_CONFIG=config REFERENCE_APP_PORT=1 REFERENCE_ISSUER_PORT=2
 compose=(fake_compose)
 fake_compose() { printf '%s\n' "${!#}"; }
+phase() { :; }
 docker() {
   printf '%s\n' "${!#}" >>"$scratch/inspected"
   if [[ "${!#}" == "$wrong" ]]; then printf 'mismatch\n'; else printf '%s\n' "$runtime_id"; fi
@@ -462,6 +465,10 @@ refuse() { printf '%s\n' "$1" >&2; exit 1; }
         with tempfile.TemporaryDirectory() as scratch:
             root = Path(scratch)
             (root / "journey.json").write_text('{"runId":"one"}')
+            # The restore drill has its own test. Here it only leaves a mark.
+            (root / "recipe/tests").mkdir(parents=True)
+            (root / "recipe/tests/online-backup-restore.sh").write_text(
+                'touch "$3/drill"\nprintf "Online backup and restore drill passed.\\n"\n')
             for wrong in (*containers, ""):
                 (root / "inspected").write_text("")
                 result = subprocess.run([BASH, "-c", prelude + tail], capture_output=True, text=True,
@@ -471,6 +478,7 @@ refuse() { printf '%s\n' "$1" >&2; exit 1; }
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn(wrong, result.stderr)
                     self.assertFalse((root / "proof").exists())
+                    self.assertFalse((root / "drill").exists())
                     continue
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual((root / "inspected").read_text().splitlines(), list(containers) * 2)
@@ -478,6 +486,7 @@ refuse() { printf '%s\n' "$1" >&2; exit 1; }
                 self.assertEqual(receipt[key], {"image_id": IMAGE_ID, "products": list(NOTICE_PRODUCTS)})
                 self.assertEqual({"service_runtime", "compact"} & set(receipt), {key})
                 self.assertEqual(receipt["journey"], {"runId": "one"})
+                self.assertEqual((root / "drill").exists(), key == "compact" and sys.platform == "linux")
             # The native runner still produces the original receipt without inspecting runtime images.
             (root / "inspected").write_text("")
             native = subprocess.run([BASH, "-c", prelude + tail], capture_output=True, text=True,
@@ -879,6 +888,17 @@ class FunctionHostNetwork(unittest.TestCase):
         for name, composition in COMPOSITIONS.items():
             with self.subTest(composition=name):
                 self.assert_namespace(self.rendered[name], composition)
+
+    def test_every_memory_folder_stays_writable_after_a_stop(self):
+        # Docker creates a missing mount folder at the first start. A later start
+        # copies the mode of that folder, which a user other than root cannot
+        # write. The images ship /tmp, so only other folders need a mode.
+        for name, services in self.rendered.items():
+            for service, spec in services.items():
+                for folder in spec.get("tmpfs", []):
+                    if folder != "/tmp":
+                        with self.subTest(composition=name, service=service, folder=folder):
+                            self.assertIn("mode=1777", folder.partition(":")[2].split(","))
 
     def test_only_the_edge_and_postgres_join_the_session_database_network(self):
         for name, services in self.rendered.items():
