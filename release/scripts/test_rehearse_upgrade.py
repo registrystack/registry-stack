@@ -4270,6 +4270,19 @@ def raw_to_der(raw: bytes) -> bytes:
     return bytes([0x30, len(body)]) + body
 
 
+class PostgresContainerTest(unittest.TestCase):
+    def test_a_container_goes_together_with_its_anonymous_volume(self) -> None:
+        def answer(command: list[str], **_options: Any) -> Any:
+            return MODULE.subprocess.CompletedProcess(command, 0, "127.0.0.1:5433\n", "")
+
+        with (unittest.mock.patch.object(MODULE.Postgres, "_make_certificates"),
+              unittest.mock.patch.object(MODULE, "run", side_effect=answer) as run):
+            MODULE.Postgres("rehearsal", Path("/tls")).remove()
+        removals = [call.args[0] for call in run.call_args_list if call.args[0][1] == "rm"]
+        # One before the start, for a container an earlier run left, and one at the end.
+        self.assertEqual(removals, [["docker", "rm", "--force", "--volumes", "rehearsal"]] * 2)
+
+
 class StateComparisonTest(unittest.TestCase):
     def test_a_table_that_lost_rows_or_vanished_is_a_loss(self) -> None:
         before = {"public.a": 3, "public.b": 2, "public.c": 0}
