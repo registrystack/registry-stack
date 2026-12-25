@@ -2970,6 +2970,13 @@ jobs:
           cargo test --locked -p registry-breg --features postgres-test,tooling \
             --test schema_fingerprint_rehearsal --no-fail-fast -- --test-threads=1
 
+      - name: Verify catalog snapshots and successor trials
+        env:
+          BREG_TEST_DATABASE_URL: postgresql://breg:breg_test@localhost:${{ steps.postgres.outputs.port }}/breg
+        run: |
+          cargo test --locked -p registry-breg --features postgres-test,tooling --lib \
+            --no-fail-fast -- --test-threads=1 tests::snapshots:: tests::trial_installations::
+
       - name: Stop PostgreSQL 18
         if: always() && steps.postgres.outputs.container_id != ''
         env:
