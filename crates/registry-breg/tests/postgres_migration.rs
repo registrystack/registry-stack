@@ -4401,29 +4401,47 @@ async fn revoke_runtime_grants(database: &TestDatabase) -> BTreeSet<String> {
 /// A person's apply of a successor gives back every grant the runtime role
 /// lost, `USAGE` on `registry_internal` and `SELECT` on the four tables of
 /// [`ENGINE_STATE_TABLES`] included, so a lost one does not stop it in
-/// maintenance.
+/// maintenance. That holds for a successor of this release and for one that
+/// another release sealed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_postgres_a_successor_gives_back_every_lost_runtime_grant() {
-    let SuccessorOfOwnRelease {
-        database,
-        active,
-        successor,
-        ..
-    } = successor_of_own_release(&counted_project(), &counted_project_with_a_note()).await;
-    let held = revoke_runtime_grants(&database).await;
+    for sealed_by in [None, Some("999.0.0")] {
+        let SuccessorOfOwnRelease {
+            database,
+            active,
+            successor,
+            ..
+        } = successor_sealed_by(
+            &counted_project(),
+            &counted_project_with_a_note(),
+            sealed_by,
+        )
+        .await;
+        let held = revoke_runtime_grants(&database).await;
 
-    let applied = apply(
-        &database,
-        &successor,
-        ApplyPrecondition::Successor { current: &active },
-    )
-    .await
-    .expect("the successor activates over the lost grants");
+        let applied = apply(
+            &database,
+            &successor,
+            ApplyPrecondition::Successor { current: &active },
+        )
+        .await
+        .unwrap_or_else(|error| panic!("sealed by {sealed_by:?}: {error}"));
 
-    assert_eq!(applied.package_digest, successor.package_digest());
-    let missing = &held - &runtime_grants(&database).await;
-    assert_eq!(missing, BTreeSet::new());
-    database.cleanup().await;
+        assert_eq!(applied.package_digest, successor.package_digest());
+        let missing = &held - &runtime_grants(&database).await;
+        assert_eq!(missing, BTreeSet::new(), "sealed by {sealed_by:?}");
+        assert_eq!(
+            apply(
+                &database,
+                &successor,
+                ApplyPrecondition::RoleChange { current: &applied },
+            )
+            .await
+            .expect("this release serves the database"),
+            applied
+        );
+        database.cleanup().await;
+    }
 }
 
 /// A successor that stopped in maintenance finishes over lost runtime grants
@@ -4782,7 +4800,7 @@ fn compile_standalone(project: &serde_json::Value) -> CompiledRegistry {
     compile_project(&project, &[], CompileProfile::Production).expect("the project compiles")
 }
 
-/// An active package and a successor of it, both built by this release.
+/// An active package that this release built, and a successor of it.
 struct SuccessorOfOwnRelease {
     database: TestDatabase,
     initial: VerifiedPackage,
@@ -4796,7 +4814,17 @@ async fn successor_of_own_release(
     from: &serde_json::Value,
     to: &serde_json::Value,
 ) -> SuccessorOfOwnRelease {
-    successor_named_by(None, from, to).await
+    successor_named_by(None, None, from, to).await
+}
+
+/// [`successor_of_own_release`] with a successor that `release` sealed, if not
+/// this release.
+async fn successor_sealed_by(
+    from: &serde_json::Value,
+    to: &serde_json::Value,
+    release: Option<&str>,
+) -> SuccessorOfOwnRelease {
+    successor_named_by(None, release, from, to).await
 }
 
 /// The same with two packages that name v0.62.0, over a database without the
@@ -4805,16 +4833,19 @@ async fn successor_of_v062(
     from: &serde_json::Value,
     to: &serde_json::Value,
 ) -> SuccessorOfOwnRelease {
-    successor_named_by(Some("0.62.0"), from, to).await
+    successor_named_by(Some("0.62.0"), Some("0.62.0"), from, to).await
 }
 
+/// `active_release` sealed the active package and left the database, and
+/// `successor_release` sealed the successor. `None` is this release.
 async fn successor_named_by(
-    release: Option<&str>,
+    active_release: Option<&str>,
+    successor_release: Option<&str>,
     from: &serde_json::Value,
     to: &serde_json::Value,
 ) -> SuccessorOfOwnRelease {
     // The state that `activate_as_v062` leaves is in the production posture.
-    let context = || match release {
+    let context = || match active_release {
         Some(_) => PackageLoadContext {
             posture: registry_platform_config::Posture::Production,
         },
@@ -4826,9 +4857,10 @@ async fn successor_named_by(
         .batch_execute("CREATE EXTENSION btree_gist")
         .await
         .expect("administrator installs the required extension");
-    let fingerprint = fingerprint_named_by(release, &database, &compile_standalone(from)).await;
+    let fingerprint =
+        fingerprint_named_by(active_release, &database, &compile_standalone(from)).await;
     let target_fingerprint =
-        fingerprint_named_by(release, &database, &compile_standalone(to)).await;
+        fingerprint_named_by(active_release, &database, &compile_standalone(to)).await;
     let build = |project: &serde_json::Value, prior: Option<&str>, fingerprint: &str, plan| {
         let mut request = build_request(Variant::Base, prior, fingerprint, plan);
         request.project.bytes = serde_json::to_vec(project).expect("the project encodes");
@@ -4842,13 +4874,13 @@ async fn successor_named_by(
             &fingerprint,
             PackageMigrationPlanInput::InitialCompiledDdl,
         ),
-        release,
+        active_release,
     );
     let published = published.path().join("package");
     let package = load_package(&published, &context()).expect("initial package loads");
     let predecessor =
         load_predecessor_package(&published, &context()).expect("it loads as a predecessor");
-    let active = if release.is_none() {
+    let active = if active_release.is_none() {
         apply(&database, &package, ApplyPrecondition::InitialActivation)
             .await
             .expect("the initial package activates in split mode")
@@ -4878,7 +4910,7 @@ async fn successor_named_by(
             },
         ),
         context(),
-        release,
+        successor_release,
     );
     SuccessorOfOwnRelease {
         database,
