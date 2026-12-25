@@ -11,7 +11,7 @@ use offices::OfficeFact;
 pub(in crate::authoring) use offices::{
     Part, QuestionOutcome, Questions, ResultOf, INSTRUCTIONS, MAXIMUM_INSTRUCTIONS,
 };
-pub(in crate::authoring) use policies::describe as describe_policies;
+pub(in crate::authoring) use policies::{describe as describe_policies, DecisionRequest};
 use registry_platform_yaml::{
     local_id_collision_diagnostics, AuthoredId, Decoded, Document, ExternalId, Report, Severity,
 };

@@ -14277,7 +14277,7 @@
             },
             {
               "display": "--casework <DIR>",
-              "description": "Compare the general policies with the Casework project in DIR. Only their purposes, outcomes and display schemas are read",
+              "description": "Compare the general policies, and the approval policies of the installed decisions, with the Casework project in DIR. The digest of an approval policy is computed from this project. Nothing connects to Casework",
               "always_required": false,
               "repeatable": false,
               "default_values": [],

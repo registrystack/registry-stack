@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! What the installation says about an office has a counterpart in Casework.
 //! The tool writes the display schema for it and compares the rest.
-use super::{owner_question::installation, run, words};
+use super::{officer_decision::read_yaml, owner_question::installation, run, words};
 use serde_json::{json, Value};
 use std::{fs, path::Path, process::Command};
 
@@ -14,7 +14,8 @@ fn schema(report: &Value, office: &str) -> Value {
     serde_json::from_str(text).unwrap()
 }
 
-/// A Casework project whose two policies refer to the written schemas.
+/// A Casework project whose policies refer to the written schemas. The policy of
+/// the decision holds its own, and the service pins its digest.
 fn casework(root: &Path) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     let schemas = dir.path().join("schemas");
@@ -28,23 +29,25 @@ fn casework(root: &Path) -> tempfile::TempDir {
     dir
 }
 
+/// The Casework project of the starter, with this change.
 fn change(root: &Path, edit: impl FnOnce(&mut Value)) {
-    let policy = |office: &str| {
-        json!({"version":"1","purpose":"answer","outcomes":{
-            "done":{"label":"Done","settlement":"answered","reasonRequired":false,
-                "publicReason":"optional","resultRequired":true},
-            "could-not-do":{"label":"Could not do it","settlement":"answered",
-                "reasonRequired":false,"publicReason":"required"}},
-            "resultSchema":{"type":"object","additionalProperties":false,"required":["result"],
-                "properties":{"result":{"type":"string","minLength":1,"maxLength":64}}},
-            "displaySchema":{"$ref":format!("schemas/{office}.schema.json")}})
-    };
-    let mut project = json!({"apiVersion":"id.registrystack.org/formats/casework/project/v1",
-        "kind":"CaseworkProject","project":{"id":"permits","version":"1"},
-        "reviewPolicies":{"office-question":policy("public-places"),
-            "fire-safety-question":policy("fire-safety")}});
+    let starter = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../products/coordinator/starters/event-permission/casework/casework.yaml");
+    let mut project = read_yaml(&starter);
     edit(&mut project);
     fs::write(root.join("casework.yaml"), project.to_string()).unwrap();
+}
+
+/// What the terminal says about the comparison.
+fn printed(root: &Path, args: &[&str]) -> String {
+    let out = Command::new(env!("CARGO_BIN_EXE_coordinatorctl"))
+        .arg("author")
+        .arg(root)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    String::from_utf8(out.stdout).unwrap()
 }
 
 fn compare(root: &Path, casework: &Path, success: bool) -> Value {
@@ -109,19 +112,75 @@ fn a_casework_project_that_matches_is_compared() {
         assert_eq!(policy["compared"], true, "{report}");
         assert_eq!(policy["state"], "fits", "{report}");
     }
-    let shown = |args: &[&str]| {
-        let out = Command::new(env!("CARGO_BIN_EXE_coordinatorctl"))
-            .arg("author")
-            .arg(temp.path())
-            .args(args)
-            .output()
-            .unwrap();
-        assert!(out.status.success());
-        String::from_utf8(out.stdout).unwrap()
-    };
-    assert!(shown(&[STEP]).contains("not compared with Casework"));
+    assert_eq!(
+        report["decisions"],
+        json!([{"activity":"events.decision","office":"permits","policy":"event-decision",
+            "version":"1","state":"fits"}])
+    );
+    // Without a Casework project there is nothing to say about a decision.
+    let alone = run(temp.path(), "author", &[STEP], true);
+    assert!(alone.get("decisions").is_none(), "{alone}");
+    assert!(printed(temp.path(), &[STEP]).contains("not compared with Casework"));
     let casework = casework.path().to_str().unwrap();
-    assert!(!shown(&[STEP, "--casework", casework]).contains("not compared"));
+    let said = printed(temp.path(), &[STEP, "--casework", casework]);
+    assert!(!said.contains("not compared"), "{said}");
+    assert!(said.contains("version, digest, outcomes"), "{said}");
+}
+
+/// The digest covers the whole policy, also what a request does not show, and
+/// not the labels that staff read.
+#[test]
+fn a_policy_that_changed_under_the_same_version_is_reported() {
+    let temp = installation();
+    let casework = casework(temp.path());
+    let cases: [fn(&mut Value); 2] = [
+        |project| {
+            let stage = &mut project["reviewPolicies"]["event-decision"]["stages"][0];
+            stage["requiredApprovals"] = json!(2);
+        },
+        |project| {
+            let producer = &mut project["trustedProducers"]["procedures"];
+            producer["subject"] = json!("another.example.test");
+        },
+    ];
+    for edit in cases {
+        change(casework.path(), edit);
+        let report = compare(temp.path(), casework.path(), false);
+        let findings = report["diagnostics"].as_array().unwrap();
+        assert_eq!(findings.len(), 1, "{report}");
+        assert_eq!(findings[0]["path"], "/reviewPolicies/event-decision");
+        assert!(words(&findings[0]).contains("another digest"), "{report}");
+        assert_eq!(report["decisions"][0]["state"], "differs", "{report}");
+    }
+    change(casework.path(), |project| {
+        let stage = &mut project["reviewPolicies"]["event-decision"]["stages"][0];
+        stage["label"] = json!("Look at the event and decide");
+    });
+    let report = compare(temp.path(), casework.path(), true);
+    assert_eq!(report["decisions"][0]["state"], "fits", "{report}");
+}
+
+/// Casework refuses a project with a stage that names no queue of it, so there
+/// is no digest to compare. Nothing may say that it fits.
+#[test]
+fn a_digest_that_cannot_be_computed_is_not_said_to_match() {
+    let temp = installation();
+    let casework = casework(temp.path());
+    change(casework.path(), |project| {
+        let stage = &mut project["reviewPolicies"]["event-decision"]["stages"][0];
+        stage["queue"] = json!("unknown");
+    });
+    let report = compare(temp.path(), casework.path(), true);
+    let found = &report["decisions"][0]["state"];
+    assert_eq!(*found, "digest-not-compared", "{report}");
+    let findings = report["diagnostics"].as_array().unwrap();
+    assert_eq!(findings.len(), 1, "{report}");
+    assert_eq!(findings[0]["severity"], "warning", "{report}");
+    let casework = casework.path().to_str().unwrap();
+    let said = printed(temp.path(), &[STEP, "--casework", casework]);
+    assert!(said.contains("digest not compared"), "{said}");
+    let strict = [STEP, "--casework", casework, "--deny-warnings"];
+    run(temp.path(), "author", &strict, false);
 }
 
 // Test 16, the part that needs no running product.
@@ -285,7 +344,11 @@ fn a_result_that_could_refuse_a_later_answer_is_reported_at_its_keyword() {
             schema.pointer_mut(at).unwrap()[keyword] = value;
         });
         let report = compare(temp.path(), casework.path(), false);
-        let findings = report["diagnostics"].as_array().unwrap();
+        // Casework itself refuses some of these schemas. Then the digest of the
+        // decision has a warning of its own.
+        let findings = report["diagnostics"].as_array().unwrap().iter();
+        let findings = findings.filter(|finding| finding["severity"] == "error");
+        let findings = findings.collect::<Vec<_>>();
         assert_eq!(findings.len(), 1, "{report}");
         let member = keyword.replace('/', "~1");
         assert_eq!(
@@ -293,7 +356,7 @@ fn a_result_that_could_refuse_a_later_answer_is_reported_at_its_keyword() {
             format!("/reviewPolicies/office-question/resultSchema{at}/{member}"),
             "{report}"
         );
-        assert!(words(&findings[0]).contains(keyword), "{report}");
+        assert!(words(findings[0]).contains(keyword), "{report}");
     }
 }
 
@@ -374,4 +437,105 @@ fn the_example_policy_of_casework_has_the_expected_outcomes() {
         .map(|finding| finding["path"].as_str().unwrap())
         .collect::<Vec<_>>();
     assert_eq!(errors, ["/reviewPolicies/office-question/displaySchema"]);
+}
+
+/// Casework would refuse the request, or record a decision without a route.
+/// Without this comparison only a running case would show it.
+#[test]
+fn an_approval_policy_that_does_not_fit_the_decision_is_reported() {
+    type Edit = fn(&mut Value);
+    let cases: &[(&str, Edit, &str)] = &[
+        (
+            "/purpose",
+            |policy| policy["purpose"] = json!("answer"),
+            "purpose approval",
+        ),
+        (
+            "/version",
+            |policy| policy["version"] = json!("2"),
+            "another version",
+        ),
+        (
+            "/outcomes",
+            |policy| {
+                policy["outcomes"]["amend"] =
+                    json!({"label":"Ask for a change","settlement":"changes-requested"});
+            },
+            "no route",
+        ),
+        (
+            "/outcomes",
+            |policy| {
+                let outcomes = policy["outcomes"].as_object_mut().unwrap();
+                outcomes.remove("rejected").unwrap();
+            },
+            "review.decisions",
+        ),
+        (
+            "/displaySchema",
+            |policy| {
+                let schema = &mut policy["displaySchema"]["properties"];
+                schema
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("fireSafety")
+                    .unwrap();
+            },
+            "has no fireSafety",
+        ),
+        (
+            "/displaySchema",
+            |policy| {
+                let schema = &mut policy["displaySchema"];
+                schema["properties"]["note"] = json!({"type":"string"});
+                schema["required"] = json!(["event", "place", "date", "fireSafety", "note"]);
+            },
+            "requires note",
+        ),
+        (
+            "/displaySchema",
+            |policy| {
+                policy["displaySchema"]["properties"]["fireSafety"]["maxLength"] = json!(128);
+            },
+            "maxLength: 640",
+        ),
+        (
+            "/displaySchema/$ref",
+            |policy| policy["displaySchema"] = json!({"$ref":"schemas/missing.json"}),
+            "could not be read",
+        ),
+        (
+            "/displaySchema/$ref",
+            |policy| policy["displaySchema"] = json!({"$ref":"../other.json"}),
+            "outside the Casework project",
+        ),
+    ];
+    let temp = installation();
+    let casework = casework(temp.path());
+    for (path, edit, says) in cases {
+        change(casework.path(), |project| {
+            edit(&mut project["reviewPolicies"]["event-decision"]);
+        });
+        let report = compare(temp.path(), casework.path(), false);
+        let findings = report["diagnostics"].as_array().unwrap();
+        assert_eq!(findings.len(), 1, "{report}");
+        let at = format!("/reviewPolicies/event-decision{path}");
+        assert_eq!(findings[0]["path"], at, "{report}");
+        assert!(words(&findings[0]).contains(says), "{report}");
+        assert_eq!(report["decisions"][0]["state"], "differs", "{report}");
+        // The offices still hear that their policies fit.
+        assert_eq!(
+            states(&report),
+            [("fire-safety", "fits"), ("public-places", "fits")]
+        );
+    }
+
+    // The office can have another Casework project.
+    change(casework.path(), |project| {
+        let policies = project["reviewPolicies"].as_object_mut().unwrap();
+        policies.remove("event-decision").unwrap();
+    });
+    let report = compare(temp.path(), casework.path(), true);
+    assert_eq!(report["decisions"][0]["state"], "missing", "{report}");
+    assert_eq!(report["diagnostics"][0]["severity"], "warning", "{report}");
 }

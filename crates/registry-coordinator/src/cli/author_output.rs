@@ -149,9 +149,24 @@ pub(super) fn policies(report: &Value) -> String {
             text(&policy["policy"]),
             text(&policy["file"]),
             if policy["compared"] == true {
-                "matches the Casework project"
+                "purpose, outcomes and fields match the Casework project"
             } else {
                 "not compared with Casework"
+            }
+        ));
+    }
+    for decision in report["decisions"].as_array().into_iter().flatten() {
+        out.push_str(&format!(
+            "  {}: {}, decision {}, {}\n",
+            text(&decision["office"]),
+            text(&decision["policy"]),
+            text(&decision["activity"]),
+            match decision["state"].as_str() {
+                Some("fits") =>
+                    "purpose, version, digest, outcomes and field names match the Casework project",
+                Some("digest-not-compared") =>
+                    "purpose, version, outcomes and field names match the Casework project, digest not compared",
+                _ => "not compared with Casework",
             }
         ));
     }
