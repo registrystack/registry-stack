@@ -61,9 +61,10 @@
 //! by `coordinatorctl` is a separate process and is recorded in the journal,
 //! not here.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use axum::extract::State;
@@ -93,6 +94,8 @@ pub struct Metrics {
     refusals: CounterVec,
     sample_failures: CounterVec,
     refusals_by_check: Arc<RefusalRecorder>,
+    /// Whether this process holds back the steps of each configured connection.
+    paused: Mutex<BTreeMap<String, bool>>,
 }
 
 impl fmt::Debug for Metrics {
@@ -135,6 +138,7 @@ impl Default for Metrics {
                 SampleKind::ALL.map(SampleKind::as_str),
             ),
             refusals_by_check: Arc::new(RefusalRecorder::new("coordinator").expect(DECLARATION)),
+            paused: Mutex::default(),
         }
     }
 }
@@ -355,6 +359,23 @@ impl Metrics {
         &self.refusals_by_check
     }
 
+    /// Say whether this process holds back the steps of a connection.
+    pub(crate) fn set_connection_paused(&self, connection: &str, paused: bool) {
+        self.paused
+            .lock()
+            .expect("the paused connections are never held across a panic")
+            .insert(connection.to_owned(), paused);
+    }
+
+    pub(crate) fn connection_paused(&self, connection: &str) -> bool {
+        self.paused
+            .lock()
+            .expect("the paused connections are never held across a panic")
+            .get(connection)
+            .copied()
+            .unwrap_or_default()
+    }
+
     /// Count one scrape-time read that failed.
     pub fn record_sample_failure(&self, sample: SampleKind) {
         count(&self.sample_failures, &[sample.as_str()]);
@@ -500,6 +521,25 @@ impl Metrics {
                 "coordinator_connection_running_steps",
                 &[("connection", &load.connection)],
                 load.running_steps,
+            )
+            .expect(DECLARATION);
+        }
+        out.header(
+            "coordinator_connection_paused",
+            Some("1 while this process holds back the steps of a configured connection, because its service failed three times in a row."),
+            MetricKind::Gauge,
+        )
+        .expect(DECLARATION);
+        for (connection, paused) in self
+            .paused
+            .lock()
+            .expect("the paused connections are never held across a panic")
+            .iter()
+        {
+            out.sample(
+                "coordinator_connection_paused",
+                &[("connection", connection)],
+                u8::from(*paused),
             )
             .expect(DECLARATION);
         }
@@ -649,6 +689,9 @@ mod tests {
     #[test]
     fn the_label_set_is_closed_and_every_value_is_exposed_from_zero() {
         let metrics = Metrics::default();
+        for connection in ["casework", "office"] {
+            metrics.set_connection_paused(connection, false);
+        }
         let text = metrics.render(
             Some(DispatchDepth::default()),
             Some(RunHolds::default()),
@@ -702,6 +745,8 @@ mod tests {
                 "coordinator_connection_oldest_due_age_seconds{connection=\"office\"}",
                 "coordinator_connection_running_steps{connection=\"casework\"}",
                 "coordinator_connection_running_steps{connection=\"office\"}",
+                "coordinator_connection_paused{connection=\"casework\"}",
+                "coordinator_connection_paused{connection=\"office\"}",
             ]
             .map(str::to_owned),
         );
@@ -743,6 +788,8 @@ mod tests {
     #[test]
     fn the_scrape_is_byte_stable() {
         let metrics = Metrics::default();
+        metrics.set_connection_paused("casework", false);
+        metrics.set_connection_paused("office", true);
         metrics.record_run_admitted();
         metrics.record_run_admitted();
         metrics.record_run_finished(RunOutcome::CancelledAfterEffect);
@@ -841,6 +888,10 @@ coordinator_connection_oldest_due_age_seconds{connection=\"office\"} 90
 # TYPE coordinator_connection_running_steps gauge
 coordinator_connection_running_steps{connection=\"casework\"} 1
 coordinator_connection_running_steps{connection=\"office\"} 2
+# HELP coordinator_connection_paused 1 while this process holds back the steps of a configured connection, because its service failed three times in a row.
+# TYPE coordinator_connection_paused gauge
+coordinator_connection_paused{connection=\"casework\"} 0
+coordinator_connection_paused{connection=\"office\"} 1
 ";
         assert_eq!(text, format!("{head}{refusals_by_check}{tail}"));
     }

@@ -3,8 +3,9 @@
 ## Unreleased
 
 - BREAKING: protected state schema version 12 records the connection of each
-  step, and when and as which caller a command first went out. There is no upgrade
-  in place from v0.62.0 or any earlier version.
+  step, whether the step can wait while its service is down, and when and as which
+  caller a command first went out. There is no upgrade in place from v0.62.0 or
+  any earlier version.
   - Migration: finish the open cases on the old version, then `apply` to a new
     namespace and database identity.
 - BREAKING: in the Rust client, `ExpectedRetry` has the new public member `code`.
@@ -16,6 +17,13 @@
   one step ran at a time. Set `maximumConcurrentCalls` on a connection for
   another number, for example `1` for a provider that takes one call at a time. It
   is not part of the live run binding. `evidence` connections do not have it.
+- A service that fails three times in a row no longer uses up the attempts of all
+  its cases. Coordinator holds its steps back and lets one step try after 30
+  seconds, 1, 2 and 4 minutes, and then every 5 minutes. The first clear answer
+  ends it. The other cases are not sent and not in doubt. Waits and steps with
+  `onFailure` go on. A refusal is an answer, a doubt is a failure. `doctor`
+  reports `paused` for each connection, and the metric is
+  `coordinator_connection_paused`.
 - A call to an `external-http` or `service-function` connection may take 10
   seconds by default, before 2, and `attemptTimeoutMilliseconds` may be up to
   120,000, before 2,000. You can change it while cases are open, except from or

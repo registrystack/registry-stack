@@ -4,6 +4,7 @@
 mod action_check;
 pub mod adapters;
 pub mod authoring;
+mod brake;
 pub mod breg_action;
 mod breg_proposal;
 pub mod calendar_trigger;

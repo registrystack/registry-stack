@@ -7,21 +7,31 @@
 //! smaller number together, and one lane stays for the steps that call nobody.
 //! The claim leaves out a connection that has no room, and takes the oldest
 //! other step.
+//!
+//! A service that is down does not get all of its due steps, but one try at a
+//! time: see [`crate::brake`].
 
 use crate::{
-    metrics::StepAttempt,
+    brake::{Brake, Change, Heard, PAUSES},
+    metrics::{Metrics, StepAttempt},
     runtime::{ConnectionConfig, RuntimeConfig, DEFAULT_OUTSIDE_CALLS, DEFAULT_PRODUCT_CALLS},
-    store::{Job, LaneDispatchers, Store, EVERY_CONNECTION},
+    store::{held_back, Job, LaneDispatchers, Store, EVERY_CONNECTION},
     worker::Worker,
     CoordinatorError, Result,
 };
 use registry_platform_dispatch::postgres::{
     Claim, DispatchTransport, FinishError, LeasedJob, MaintenanceCadence,
 };
-use std::{collections::BTreeMap, future::Future, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    future::Future,
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 use tokio::{
     sync::Mutex,
     task::{Id, JoinError, JoinSet},
+    time::Instant,
 };
 
 /// Lanes of a worker whose pool has room for them.
@@ -42,6 +52,8 @@ pub(crate) struct LanePlan {
     lanes: usize,
     outside: usize,
     connections: BTreeMap<String, Share>,
+    /// The pauses of a connection whose service is down.
+    pauses: &'static [Duration],
 }
 
 #[derive(Debug)]
@@ -82,6 +94,7 @@ impl LanePlan {
             lanes,
             outside: lanes.saturating_sub(LANES_WITHOUT_OUTSIDE).max(1),
             connections,
+            pauses: PAUSES,
         }
     }
 
@@ -135,18 +148,23 @@ impl LanePlan {
     }
 }
 
-/// The limits in use for one connection, as `doctor` reports them.
+/// The limits in use for one connection, and whether its steps are held back,
+/// as `doctor` reports them.
 #[derive(Debug, Eq, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ConnectionLimits {
     maximum_concurrent_calls: usize,
+    paused: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     attempt_timeout_milliseconds: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     maximum_response_bytes: Option<u64>,
 }
 
-pub(crate) fn limits(runtime: &RuntimeConfig) -> BTreeMap<&str, ConnectionLimits> {
+pub(crate) fn limits<'a>(
+    runtime: &'a RuntimeConfig,
+    metrics: &Metrics,
+) -> BTreeMap<&'a str, ConnectionLimits> {
     let plan = LanePlan::new(runtime);
     runtime
         .connections
@@ -155,6 +173,7 @@ pub(crate) fn limits(runtime: &RuntimeConfig) -> BTreeMap<&str, ConnectionLimits
             let (time, bytes) = connection.call_limits().unzip();
             let limits = ConnectionLimits {
                 maximum_concurrent_calls: plan.connections[name].maximum.min(plan.room(connection)),
+                paused: metrics.connection_paused(name),
                 attempt_timeout_milliseconds: time,
                 maximum_response_bytes: bytes,
             };
@@ -222,11 +241,19 @@ impl LaneFailure {
     }
 }
 
-/// The steps being sent, and the connection of each.
-#[derive(Default)]
+/// The step in one lane.
+struct Lane {
+    connection: String,
+    /// Whether it is the one try of a paused connection.
+    tries: bool,
+    heard: Arc<OnceLock<Heard>>,
+}
+
+/// The steps being sent, and what the last ones learned about their services.
 struct Busy {
     tasks: JoinSet<std::result::Result<(), LaneFailure>>,
-    connections: BTreeMap<Id, String>,
+    lanes: BTreeMap<Id, Lane>,
+    brake: Brake,
 }
 
 pub(crate) struct Lanes {
@@ -240,13 +267,21 @@ pub(crate) struct Lanes {
 
 impl Lanes {
     pub(crate) fn new(worker: Worker, store: Arc<Store>, plan: LanePlan) -> Result<Self> {
+        for connection in plan.connections.keys() {
+            store.metrics().set_connection_paused(connection, false);
+        }
+        let busy = Busy {
+            tasks: JoinSet::new(),
+            lanes: BTreeMap::new(),
+            brake: Brake::new(plan.connections.keys(), plan.pauses),
+        };
         Ok(Self {
             dispatchers: Arc::new(store.lane_dispatchers()?),
             worker: Arc::new(worker),
             store,
             maintenance: MaintenanceCadence::new(MAINTENANCE_INTERVAL),
             plan,
-            busy: Mutex::default(),
+            busy: Mutex::new(busy),
         })
     }
 
@@ -273,23 +308,29 @@ impl Lanes {
         if !healthy {
             return Err(lane_failed());
         }
-        if let Some(full) = self
+        if let Some(mut left_out) = self
             .plan
-            .full(busy.connections.values().map(String::as_str))
+            .full(busy.lanes.values().map(|lane| lane.connection.as_str()))
         {
+            left_out.extend(busy.brake.holding(Instant::now()).map(held_back));
             match self
                 .dispatchers
-                .claim(self.maintenance.next_claim(), full)
+                .claim(self.maintenance.next_claim(), left_out)
                 .await
                 .map_err(|_| unavailable())?
             {
                 Claim::Leased(job) => {
                     let connection = job.job.connection().to_owned();
-                    let lane = busy
+                    let lane = Lane {
+                        tries: job.job.pausable && busy.brake.claimed(&connection),
+                        heard: job.job.heard.clone(),
+                        connection,
+                    };
+                    let task = busy
                         .tasks
                         .spawn(send(self.worker.clone(), self.dispatchers.clone(), job))
                         .id();
-                    busy.connections.insert(lane, connection);
+                    busy.lanes.insert(task, lane);
                     return Ok(true);
                 }
                 Claim::Expired => return Ok(true),
@@ -318,6 +359,27 @@ impl Lanes {
         }
     }
 
+    /// Tell the brake what the step learned about its service.
+    fn heard(&self, brake: &mut Brake, lane: &Lane) {
+        let connection = lane.connection.as_str();
+        let heard = lane.heard.get().copied();
+        let Some(change) = brake.ended(connection, lane.tries, heard, Instant::now()) else {
+            return;
+        };
+        let paused = change == Change::Paused;
+        self.store
+            .metrics()
+            .set_connection_paused(connection, paused);
+        if paused {
+            tracing::warn!(
+                connection,
+                "a service failed three times in a row; one step at a time tries it, and the others wait without using an attempt"
+            );
+        } else {
+            tracing::info!(connection, "a service answers again; its steps go on");
+        }
+    }
+
     /// Free the lane, and answer whether the store and the attempt were in
     /// order. A lane that crashed is counted and logged, and its lease lapses:
     /// it says nothing about the other lanes.
@@ -339,7 +401,9 @@ impl Lanes {
                 (error.id(), None)
             }
         };
-        busy.connections.remove(&lane);
+        if let Some(lane) = busy.lanes.remove(&lane) {
+            self.heard(&mut busy.brake, &lane);
+        }
         let Some(failure) = failure else { return true };
         tracing::warn!(
             reason = failure.as_str(),
@@ -494,10 +558,13 @@ mod tests {
         let example = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../products/coordinator/examples/external-directory/runtime.yaml");
         let runtime = RuntimeConfig::load(&example.canonicalize().unwrap()).unwrap();
+        let metrics = Metrics::default();
+        metrics.set_connection_paused("directory", true);
         assert_eq!(
-            serde_json::to_value(limits(&runtime)).unwrap(),
+            serde_json::to_value(limits(&runtime, &metrics)).unwrap(),
             serde_json::json!({"directory":{
                 "maximumConcurrentCalls":2,
+                "paused":true,
                 "attemptTimeoutMilliseconds":10_000,
                 "maximumResponseBytes":65_536,
             }})

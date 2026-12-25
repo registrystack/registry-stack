@@ -932,6 +932,7 @@ impl Worker {
                 })
                 .await
                 .ok();
+                job.job.hear(crate::brake::observed(read.as_ref()), false);
                 if let Some(CompletionObservation::Settled(value)) = &read {
                     if !definition.workflow.accept_answer(
                         definition.workflow.answer_step(job.key.part()),
@@ -1285,7 +1286,16 @@ impl Worker {
                                 self.adapters.prepare_as(&request, caller).await
                             }
                         };
-                        let value = match tokio::time::timeout(budget, preparation).await {
+                        let prepared = tokio::time::timeout(budget, preparation).await;
+                        // The preparation only reads. Its failure keeps the work
+                        // away, and its refusal proves nothing about the work.
+                        let answered = match &prepared {
+                            Ok(Ok(_)) => None,
+                            Ok(Err(outcome)) => crate::brake::answered(request.operation, outcome),
+                            Err(_) => Some(false),
+                        };
+                        job.job.hear(answered, answered == Some(false));
+                        let value = match prepared {
                             Ok(Ok(Some(value))) => Some(value),
                             Ok(Ok(None)) => {
                                 return Ok(failed("preparation-invalid", job.job.uncertain))
@@ -1507,6 +1517,8 @@ impl Worker {
                     number: job.attempt,
                     deadline,
                 };
+                // Whether this attempt says anything about the service.
+                let mut asked = true;
                 let ready = tokio::time::timeout_at(ready_by, async {
                     if let Some((connection, visit)) = evidence {
                         match command.preparation() {
@@ -1544,6 +1556,7 @@ impl Worker {
                 .and_then(|ready| {
                     let left = deadline.saturating_duration_since(tokio::time::Instant::now());
                     if request.operation.has_dispatch_risk() && left < ready.time() + MARK_TIME {
+                        asked = false;
                         Err(out_of_time())
                     } else {
                         Ok(ready)
@@ -1568,6 +1581,7 @@ impl Worker {
                             // Nothing was sent, and what was checked is old.
                             // The step goes back as this attempt found it.
                             marked_not_sent = Some(permit.unused());
+                            asked = false;
                             out_of_time()
                         } else {
                             went_out = true;
@@ -1603,6 +1617,15 @@ impl Worker {
                     }
                     result => result,
                 };
+                if asked {
+                    // A refusal from before the send proves nothing about work.
+                    let answered = crate::brake::answered(request.operation, &result);
+                    let about_work = went_out || answered == Some(false);
+                    job.job.hear(
+                        answered,
+                        about_work && request.operation.has_dispatch_risk(),
+                    );
+                }
                 let contract = definition
                     .operation_contract(call)
                     .map_err(|_| DispatchError::Unavailable)?;

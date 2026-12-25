@@ -213,10 +213,15 @@
             "description": "Only for an outside service: the largest answer that is read.",
             "minimum": 1,
             "type": "integer"
+          },
+          "paused": {
+            "description": "Whether this process holds back the steps of the connection, because its service failed three times in a row. One step tries every 30 seconds to 5 minutes, and the first clear answer ends it.",
+            "type": "boolean"
           }
         },
         "required": [
-          "maximumConcurrentCalls"
+          "maximumConcurrentCalls",
+          "paused"
         ],
         "type": "object"
       },
@@ -229,7 +234,7 @@
             "additionalProperties": {
               "$ref": "#/components/schemas/ConnectionLimits"
             },
-            "description": "The limits in use for each connection of the runtime file, by its name.",
+            "description": "The limits in use for each connection of the runtime file, by its name, and whether it is paused.",
             "type": "object"
           },
           "findings": {
