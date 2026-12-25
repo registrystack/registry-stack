@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Native successor activation for Proposal compatibility tests.
+#[path = "sealed_release.rs"]
+#[allow(dead_code)]
+mod sealed_release;
+
 use super::client_http::ClientFixture;
 use super::postgres_harness::TestDatabase;
 use registry_breg::api::VerifiedRequestClaims;
@@ -374,6 +378,17 @@ impl PublishedPackage {
             .join("package")
     }
 
+    /// The published package, verified as the one to activate.
+    pub fn verified(&self) -> registry_breg::package::VerifiedPackage {
+        load_package(
+            &self.root(),
+            &PackageLoadContext {
+                posture: registry_platform_config::Posture::Production,
+            },
+        )
+        .unwrap()
+    }
+
     /// The published package, verified as the predecessor archive.
     pub fn predecessor(&self) -> VerifiedPredecessorPackage {
         load_predecessor_package(
@@ -390,7 +405,6 @@ impl PublishedPackage {
     /// stands in for an earlier release that stored other values.
     fn revise_actions(&self, revise: impl FnOnce(&mut CompiledActionInventory)) {
         use registry_platform_canonical_json::canonicalize_json;
-        use registry_platform_config::package::{write_sum_file, PackageLimits, SUM_FILE};
         let root = self.root();
         let inventory_path = "inventories/actions.json";
         let model_path = "effective-model.json";
@@ -401,21 +415,36 @@ impl PublishedPackage {
         let mut model: Value =
             serde_json::from_slice(&std::fs::read(root.join(model_path)).unwrap()).unwrap();
         model["actionInventory"] = inventory.clone();
+        self.reseal(|manifest| {
+            for (path, value) in [(inventory_path, &inventory), (model_path, &model)] {
+                let bytes = canonicalize_json(value).unwrap();
+                std::fs::write(root.join(path), &bytes).unwrap();
+                let entry = manifest["files"]
+                    .as_array_mut()
+                    .unwrap()
+                    .iter_mut()
+                    .find(|entry| entry["path"] == path)
+                    .expect("the manifest lists the rewritten file");
+                entry["sha256"] = serde_json::json!(digest(&bytes));
+                entry["size"] = serde_json::json!(bytes.len());
+            }
+        });
+    }
+
+    /// Restate the package as `release` would have sealed it.
+    pub fn record_release(&self, release: &str) {
+        self.reseal(|manifest| sealed_release::record_release(&self.root(), manifest, release));
+    }
+
+    /// Rewrite the manifest, and close the package again.
+    fn reseal(&self, rewrite: impl FnOnce(&mut Value)) {
+        use registry_platform_canonical_json::canonicalize_json;
+        use registry_platform_config::package::{write_sum_file, PackageLimits, SUM_FILE};
+        let root = self.root();
         let manifest_path = root.join("package.json");
         let mut envelope: Value =
             serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
-        for (path, value) in [(inventory_path, &inventory), (model_path, &model)] {
-            let bytes = canonicalize_json(value).unwrap();
-            std::fs::write(root.join(path), &bytes).unwrap();
-            let entry = envelope["manifest"]["files"]
-                .as_array_mut()
-                .unwrap()
-                .iter_mut()
-                .find(|entry| entry["path"] == path)
-                .expect("the manifest lists the rewritten file");
-            entry["sha256"] = serde_json::json!(digest(&bytes));
-            entry["size"] = serde_json::json!(bytes.len());
-        }
+        rewrite(&mut envelope["manifest"]);
         std::fs::write(&manifest_path, canonicalize_json(&envelope).unwrap()).unwrap();
         std::fs::remove_file(root.join(SUM_FILE)).unwrap();
         write_sum_file(
@@ -440,6 +469,14 @@ pub struct Earlier<'a> {
     pub actions: &'a [&'a str],
 }
 
+/// An earlier release whose engine had another schema: `undo` takes away what
+/// this release adds to it.
+#[derive(Clone, Copy)]
+pub struct EarlierSchema<'a> {
+    pub release: &'a str,
+    pub undo: &'a str,
+}
+
 /// Serve `source` over a database whose active package is a real published
 /// package, so successor activation can verify it as the predecessor
 /// archive. With `earlier`, the package seals and the runtime serves the
@@ -453,6 +490,20 @@ pub async fn start_over_published_package(
         registry_breg::postgres::PostgresRecordMutationService,
     ) -> registry_breg::postgres::PostgresRecordMutationService,
     earlier: Option<Earlier<'_>>,
+) -> (ClientFixture, PublishedPackage) {
+    start_over_package_of_schema(source, claims, configure, earlier, None).await
+}
+
+/// [`start_over_published_package`] with a package that the release of `schema`
+/// sealed, over the schema that release installed.
+pub async fn start_over_package_of_schema(
+    source: &Value,
+    claims: VerifiedRequestClaims,
+    configure: impl FnOnce(
+        registry_breg::postgres::PostgresRecordMutationService,
+    ) -> registry_breg::postgres::PostgresRecordMutationService,
+    earlier: Option<Earlier<'_>>,
+    schema: Option<EarlierSchema<'_>>,
 ) -> (ClientFixture, PublishedPackage) {
     let (source_bytes, assets, registry) = production_source(source);
     // Grants and row policies name the Action revision too, so the runtime
@@ -472,6 +523,9 @@ pub async fn start_over_published_package(
     install_compiled_schema(&migration, &served, &database.runtime_role)
         .await
         .unwrap();
+    if let Some(schema) = &schema {
+        migration.batch_execute(schema.undo).await.unwrap();
+    }
     let fingerprint = managed_schema_fingerprint(
         &migration,
         &database.runtime_role,
@@ -506,6 +560,14 @@ pub async fn start_over_published_package(
             }
         });
     }
+    // The release also decides the generated files, and so the revision.
+    let served = match &schema {
+        Some(schema) => {
+            published.record_release(schema.release);
+            published.verified().registry().clone()
+        }
+        None => served,
+    };
     let archive = published.predecessor();
     // A label that is a digest names that package digest.
     let identity = initialize_compiled_registry_state_for_test(
@@ -522,6 +584,15 @@ pub async fn start_over_published_package(
     .unwrap();
     assert_eq!(identity.package_digest, archive.package_digest());
     assert_eq!(identity.schema_fingerprint, archive.schema_fingerprint());
+    // An apply records the register revision it serves.
+    migration
+        .execute(
+            "UPDATE registry_internal.registry_migrations SET registry_revision = $1
+              WHERE activation_id = $2::text::uuid",
+            &[&served.revision(), &identity.activation_id],
+        )
+        .await
+        .unwrap();
     drop(migration);
     task.abort();
     let fixture =
@@ -841,6 +912,18 @@ pub async fn publish_successor(
     baseline: &CompiledRegistryMigrationBaseline,
     source: &Value,
 ) -> (registry_breg::package::VerifiedPackage, PublishedPackage) {
+    publish_successor_of_schema(fixture, prior, current, baseline, source, None).await
+}
+
+/// [`publish_successor`] of a package that the release of `schema` sealed.
+pub async fn publish_successor_of_schema(
+    fixture: &ClientFixture,
+    prior: &registry_breg::CompiledRegistry,
+    current: &ExpectedRegistryIdentity,
+    baseline: &CompiledRegistryMigrationBaseline,
+    source: &Value,
+    schema: Option<EarlierSchema<'_>>,
+) -> (registry_breg::package::VerifiedPackage, PublishedPackage) {
     // Rehearse only compiler-owned successor SQL in a transaction that rolls
     // back. The actual activation below uses a published, rederived package.
     let candidate = prepare(baseline, current, source, &current.schema_fingerprint);
@@ -876,6 +959,10 @@ pub async fn publish_successor(
     {
         tx.batch_execute(&statement.sql).await.unwrap();
     }
+    // An activation installs what a register of an earlier release lacks.
+    registry_breg::mutation::install_mutation_schema(&tx, &fixture.database.runtime_role)
+        .await
+        .unwrap();
     reconcile_compiled_runtime_acl_for_test(
         &tx,
         candidate.registry(),
@@ -883,6 +970,9 @@ pub async fn publish_successor(
     )
     .await
     .unwrap();
+    if let Some(schema) = &schema {
+        tx.batch_execute(schema.undo).await.unwrap();
+    }
     let fingerprint = managed_schema_fingerprint(
         &tx,
         &fixture.database.runtime_role,
@@ -896,12 +986,8 @@ pub async fn publish_successor(
     let candidate = prepare(baseline, current, source, &fingerprint);
     let published = PublishedPackage::new();
     candidate.publish_to_directory(&published.root()).unwrap();
-    let package = load_package(
-        &published.root(),
-        &PackageLoadContext {
-            posture: registry_platform_config::Posture::Production,
-        },
-    )
-    .unwrap();
-    (package, published)
+    if let Some(schema) = &schema {
+        published.record_release(schema.release);
+    }
+    (published.verified(), published)
 }

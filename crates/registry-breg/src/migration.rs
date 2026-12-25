@@ -1550,6 +1550,8 @@ pub async fn plan_verified_package(
 /// active one.
 const LOST_GRANT_OF_ANOTHER_RELEASE: &str = "the runtime role lost a grant. If somebody changed the database by hand, undo that first: `bregctl doctor` names the objects. Then run `bregctl apply` with the release that built this package, which gives the grant back";
 
+const PACKAGE_WITHOUT_CONTINUATIONS: &str = "the database already holds a table that BReg v0.63.0 introduced, and an earlier release built this package without it. Build this package with this release: run `bregctl test`, then `bregctl package`";
+
 /// What the active package needs when it is planned or applied again with the
 /// roles its activation serves with.
 enum ActivePackageState {
@@ -1630,10 +1632,7 @@ async fn active_package_state(
     // installs the outdated policies too, so it needs the same package.
     let grants_missing = RoleMode::from_roles(roles.migration, roles.runtime) == RoleMode::Split
         && connection
-            .runtime_grants_missing(
-                roles.runtime,
-                &ExpectedManagedCatalog::compiled(package.registry()),
-            )
+            .runtime_grants_missing(roles.runtime, &ExpectedManagedCatalog::of_package(package))
             .await
             .map_err(refusal_before_maintenance)?;
     if grants_missing && !outdated.is_empty() && remedy != RowPolicyRemedy::ApplyActivePackage {
@@ -1774,7 +1773,7 @@ async fn changed_catalog_finding(
     roles: ApplyRoles<'_>,
     grants_missing: bool,
 ) -> Result<Option<String>> {
-    let catalog = ExpectedManagedCatalog::compiled(package.registry());
+    let catalog = ExpectedManagedCatalog::of_package(package);
     let finding = if grants_missing {
         let mut rehearsal = connection
             .activation_guard_transaction()
@@ -2623,7 +2622,7 @@ async fn activate_inner(
         request.deployment.database_id(),
         ledger.activation_id,
     );
-    let expected_catalog = ExpectedManagedCatalog::compiled(request.package.registry());
+    let expected_catalog = ExpectedManagedCatalog::of_package(request.package);
     let transition = || MaintenanceTransition {
         ledger: &ledger,
         expected_catalog: &expected_catalog,
@@ -2656,6 +2655,22 @@ async fn activate_inner(
                 )
         }
     };
+    // Threat: a successor whose schema fingerprint leaves out a table the
+    // database holds stops in maintenance, because no activation drops it.
+    // Enforcement: plan and apply refuse the package before maintenance.
+    if activation == PlannedActivation::Successor {
+        let refusal = match connection.holds_table_left_out_of(&expected_catalog).await {
+            Ok(false) => None,
+            Ok(true) => Some(MigrationError::CatalogRefused(
+                PACKAGE_WITHOUT_CONTINUATIONS,
+            )),
+            Err(error) => Some(refusal_before_maintenance(error)),
+        };
+        if let Some(refusal) = refusal {
+            let _ = connection.release().await;
+            return Err(refusal);
+        }
+    }
     // A fresh initial activation rehearses its begin, DDL, and grants in a
     // transaction that rolls back and measures the catalog they install, so
     // a package that declares another schema fingerprint, as one built by
@@ -2978,7 +2993,7 @@ async fn activate_inner(
         let settled = match connection
             .activate_role_change(
                 request.package.registry(),
-                request.verified_predecessor_baseline(),
+                request.verified_predecessor,
                 request.activation_events(),
                 current,
                 &target,
@@ -3154,7 +3169,7 @@ async fn activate_inner(
         connection
             .activate_verified_package(
                 registry,
-                request.verified_predecessor_baseline(),
+                request.verified_predecessor,
                 &crate::proposal_retention::open_work_statements(
                     request.package.reviewed_migration_plan(),
                     registry,

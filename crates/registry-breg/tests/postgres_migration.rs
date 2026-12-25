@@ -6,6 +6,8 @@
 mod frozen_snapshot;
 #[path = "support/postgres_harness.rs"]
 mod postgres_harness;
+#[path = "support/sealed_release.rs"]
+mod sealed_release;
 
 use std::{collections::BTreeSet, fs, os::unix::fs::PermissionsExt as _, time::Duration};
 
@@ -63,6 +65,7 @@ use registry_platform_canonical_json::canonicalize_json;
 use registry_platform_config::package::{write_sum_file, PackageLimits};
 use registry_platform_config::{SecretProvider, SecretReference, SecretResolver};
 use registry_platform_crypto::field_encryption::ENVELOPE_MEMBER_TAG;
+use sealed_release::record_release;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
@@ -1544,6 +1547,66 @@ async fn reviewed_fingerprint_mismatch_keeps_checkpoints_and_reconcile_finding()
         .await
         .expect("reconciliation answers again after the repair");
     assert_eq!(repaired.outcome, ReconcileOutcome::Unresolvable);
+    database.cleanup().await;
+}
+
+/// A reviewed migration that v0.62.0 sealed runs over a register v0.62.0 left.
+/// Interrupted between two steps, the next apply completes it. The table of
+/// continued Action revisions stays out, as the package states.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reviewed_successor_sealed_before_the_continuation_table_activates_without_it() {
+    const TABLE: &str = "registry_internal.registry_action_continuations";
+    let (database, initial) = initial_package_database().await;
+    let base = compile_variant(Variant::Base);
+    let mut active = apply(&database, &initial, ApplyPrecondition::InitialActivation)
+        .await
+        .expect("initial package activates");
+    seed_backfill_rows(&database, &base, 5).await;
+    database
+        .admin
+        .batch_execute(&format!("DROP TABLE {TABLE}"))
+        .await
+        .expect("the register returns to the schema of v0.62.0");
+    record_earlier_schema(&database, &base, &mut active).await;
+    let required = compile_variant(Variant::RankRequired);
+    let fingerprint = required_target_fingerprint(&database, &required).await;
+    let package = prepare_and_load_reviewed_as(
+        &active,
+        &base,
+        Variant::RankRequired,
+        &fingerprint,
+        backfill_source(BackfillSourceRequest {
+            id: "backfill-of-v062",
+            current: &active,
+            prior: &base,
+            candidate: &required,
+            final_fingerprint: &fingerprint,
+            pre: AssertionMode::True,
+            post: AssertionMode::True,
+            rehearsed_rows: 5,
+        }),
+        Some("0.62.0"),
+    );
+    let precondition = || ApplyPrecondition::Successor { current: &active };
+    database.provision_policy_roles(package.registry()).await;
+    apply_verified_package(
+        request(&database, &package, precondition())
+            .with_fault_for_test(ReviewedMigrationFaultPoint::AfterCommittedChunk(1)),
+    )
+    .await
+    .expect_err("the migration is interrupted");
+    let activated = apply(&database, &package, precondition())
+        .await
+        .expect("the next apply completes it");
+    assert_eq!(activated.package_digest, package.package_digest());
+    assert_all_ranks(&database, &required, 1).await;
+    let table: Option<String> = database
+        .admin
+        .query_one("SELECT pg_catalog.to_regclass($1)::text", &[&TABLE])
+        .await
+        .expect("the catalog reads")
+        .get(0);
+    assert_eq!(table, None);
     database.cleanup().await;
 }
 
@@ -8508,6 +8571,17 @@ fn prepare_and_load_reviewed(
     fingerprint: &str,
     source: ReviewedMigrationSource,
 ) -> VerifiedPackage {
+    prepare_and_load_reviewed_as(current, prior, variant, fingerprint, source, None)
+}
+
+fn prepare_and_load_reviewed_as(
+    current: &ExpectedRegistryIdentity,
+    prior: &CompiledRegistry,
+    variant: Variant,
+    fingerprint: &str,
+    source: ReviewedMigrationSource,
+    release: Option<&str>,
+) -> VerifiedPackage {
     let prepared = prepare_package(build_request(
         variant,
         Some(&current.package_digest),
@@ -8519,7 +8593,7 @@ fn prepare_and_load_reviewed(
         },
     ))
     .expect("reviewed package prepares");
-    publish_and_load(prepared, local_context())
+    publish_and_load_as(prepared, local_context(), release)
 }
 
 fn build_request(
@@ -8592,7 +8666,7 @@ fn publish_as(
         let mut envelope: serde_json::Value =
             serde_json::from_slice(&fs::read(&manifest).expect("package manifest reads"))
                 .expect("package manifest parses");
-        envelope["manifest"]["compiler"]["release"] = serde_json::json!(release);
+        record_release(&package, &mut envelope["manifest"], release);
         fs::write(
             &manifest,
             canonicalize_json(&envelope).expect("package manifest is canonical"),
@@ -9764,6 +9838,16 @@ async fn return_to_earlier_delivery_tables(
     active: &mut ExpectedRegistryIdentity,
 ) {
     database.reinstall_earlier_delivery_tables().await;
+    record_earlier_schema(database, registry, active).await;
+}
+
+/// Records the fingerprint of the catalog as it is now, as the release that
+/// installed it would have.
+async fn record_earlier_schema(
+    database: &TestDatabase,
+    registry: &CompiledRegistry,
+    active: &mut ExpectedRegistryIdentity,
+) {
     let (migration, task) = database.connect_migration().await;
     let fingerprint = managed_schema_fingerprint(
         &migration,

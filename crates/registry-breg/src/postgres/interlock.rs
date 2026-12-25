@@ -12,6 +12,7 @@ use tokio_postgres::NoTls;
 use tokio_postgres::{Client, GenericClient, Transaction};
 use uuid::Uuid;
 
+use crate::action_continuation::WriteRules;
 use crate::event_destination::EventDestinationCompatibilityInventory;
 use crate::field_encryption::{FieldEncryptionProvider, FieldEncryptionService, FieldKeyStore};
 use crate::generated_ddl::{DdlStatementKind, REFERENCE_LIFECYCLE_COLUMN};
@@ -514,7 +515,13 @@ impl DedicatedApplyConnection {
             }
         }
         let verified = async {
-            reconcile_runtime_acl_in(&transaction, registry, runtime_role).await?;
+            reconcile_package_runtime_acl_in(
+                &transaction,
+                registry,
+                runtime_role,
+                transition.expected_catalog,
+            )
+            .await?;
             prepare_delivery_tables(&transaction).await?;
             verify_managed_catalog(
                 &transaction,
@@ -555,7 +562,13 @@ impl DedicatedApplyConnection {
         set_local_statement_timeout(&transaction, statement_timeout).await?;
         let runtime_role = transition.runtime_role;
         let verified = async {
-            reconcile_runtime_acl_in(&transaction, registry, runtime_role).await?;
+            reconcile_package_runtime_acl_in(
+                &transaction,
+                registry,
+                runtime_role,
+                transition.expected_catalog,
+            )
+            .await?;
             prepare_delivery_tables(&transaction).await?;
             verify_managed_catalog(
                 &transaction,
@@ -2124,7 +2137,7 @@ impl DedicatedApplyConnection {
     pub(crate) async fn activate_role_change(
         &mut self,
         registry: &CompiledRegistry,
-        predecessor: Option<&crate::package::CompiledRegistryMigrationBaseline>,
+        predecessor: Option<&crate::package::VerifiedPredecessorPackage>,
         events: crate::proposal_events::ActivationEventCapture<'_>,
         current: Option<&ExpectedRegistryIdentity>,
         target: &ExpectedRegistryIdentity,
@@ -2148,7 +2161,13 @@ impl DedicatedApplyConnection {
         install_history_schema_store(&transaction, transition.runtime_role)
             .await
             .map_err(|_| PostgresKernelError::Connection)?;
-        reconcile_runtime_acl_in(&transaction, registry, transition.runtime_role).await?;
+        reconcile_package_runtime_acl_in(
+            &transaction,
+            registry,
+            transition.runtime_role,
+            transition.expected_catalog,
+        )
+        .await?;
         if let Some(retired) = retired_runtime_role {
             retire_runtime_role_in(
                 &transaction,
@@ -2168,10 +2187,12 @@ impl DedicatedApplyConnection {
             &target.activation_id,
         )
         .await?;
+        record_action_continuations_in(&transaction, registry, predecessor, current, target)
+            .await?;
         settled.blocked.proposals = finish_proposal_activation_in(
             &transaction,
             registry,
-            predecessor,
+            predecessor.map(crate::package::VerifiedPredecessorPackage::migration_baseline),
             &crate::proposal_retention::OpenWorkStatements::new(),
             &BTreeSet::new(),
             events,
@@ -2456,7 +2477,7 @@ impl DedicatedApplyConnection {
     pub(crate) async fn activate_verified_package(
         &mut self,
         registry: &CompiledRegistry,
-        predecessor: Option<&crate::package::CompiledRegistryMigrationBaseline>,
+        predecessor: Option<&crate::package::VerifiedPredecessorPackage>,
         statements: &crate::proposal_retention::OpenWorkStatements,
         rewritten: &BTreeSet<String>,
         events: crate::proposal_events::ActivationEventCapture<'_>,
@@ -2484,10 +2505,12 @@ impl DedicatedApplyConnection {
             &target.activation_id,
         )
         .await?;
+        record_action_continuations_in(&transaction, registry, predecessor, current, target)
+            .await?;
         settled.blocked.proposals = finish_proposal_activation_in(
             &transaction,
             registry,
-            predecessor,
+            predecessor.map(crate::package::VerifiedPredecessorPackage::migration_baseline),
             statements,
             rewritten,
             events,
@@ -2785,6 +2808,16 @@ impl DedicatedApplyConnection {
         })
     }
 
+    /// Whether the database holds the table of continued Action revisions
+    /// and the package was sealed without it.
+    pub(crate) async fn holds_table_left_out_of(
+        &self,
+        expected_catalog: &ExpectedManagedCatalog,
+    ) -> Result<bool> {
+        Ok(expected_catalog.sealed_without_continuations
+            && crate::action_continuation::table_exists(&self.client).await?)
+    }
+
     /// Compares the live managed catalog with one expected package catalog
     /// using the exact activation verification, and reports the invariant that
     /// differs instead of activating. The comparison transaction is always
@@ -3053,6 +3086,33 @@ async fn finish_proposal_activation_in(
     .map_err(|_| PostgresKernelError::RegistryUnavailable)
 }
 
+/// Records which earlier register revisions the Actions of `target` continue
+/// from. Activating the active package again replaces the package by itself,
+/// so the list goes on unchanged.
+async fn record_action_continuations_in(
+    transaction: &tokio_postgres::Transaction<'_>,
+    registry: &CompiledRegistry,
+    predecessor: Option<&crate::package::VerifiedPredecessorPackage>,
+    current: Option<&ExpectedRegistryIdentity>,
+    target: &ExpectedRegistryIdentity,
+) -> Result<()> {
+    let same_package =
+        current.is_some_and(|current| current.package_digest == target.package_digest);
+    let rules = if same_package {
+        Some(WriteRules::compiled(registry))
+    } else {
+        predecessor.and_then(WriteRules::archived)
+    };
+    crate::action_continuation::record_activation(
+        transaction,
+        rules.as_ref(),
+        registry,
+        current,
+        target,
+    )
+    .await
+}
+
 async fn activate_verified_package_in(
     transaction: &tokio_postgres::Transaction<'_>,
     registry: &CompiledRegistry,
@@ -3218,6 +3278,30 @@ pub async fn settle_import_work_for_test(
     let settled = settle_import_work_in(&transaction, registry, target).await?;
     transaction.commit().await?;
     Ok(settled.import_entries)
+}
+
+/// [`reconcile_runtime_acl_in`] for an activation of the package
+/// `expected_catalog` describes. The table of continued Action revisions stays
+/// out for a package sealed without it, whose schema fingerprint would not
+/// match otherwise. Whatever the database had before this stays.
+pub(super) async fn reconcile_package_runtime_acl_in(
+    transaction: &Transaction<'_>,
+    registry: &CompiledRegistry,
+    runtime_role: &SqlIdentifier,
+    expected_catalog: &ExpectedManagedCatalog,
+) -> Result<()> {
+    let leaves_out = expected_catalog.sealed_without_continuations
+        && !crate::action_continuation::table_exists(transaction).await?;
+    reconcile_runtime_acl_in(transaction, registry, runtime_role).await?;
+    if leaves_out {
+        transaction
+            .batch_execute(&format!(
+                "DROP TABLE {}",
+                crate::action_continuation::ACTION_CONTINUATIONS_TABLE
+            ))
+            .await?;
+    }
+    Ok(())
 }
 
 /// Installs the mutation schema and the compiled runtime grants inside the
@@ -3631,6 +3715,9 @@ async fn begin_successor_in(
                 upgrade.runtime_role,
             )
             .await?;
+            if !upgrade.expected_catalog.sealed_without_continuations {
+                crate::action_continuation::install(transaction, upgrade.runtime_role).await?;
+            }
         }
         verify_managed_catalog(
             transaction,

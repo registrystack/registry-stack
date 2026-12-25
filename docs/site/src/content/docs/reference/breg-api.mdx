@@ -216,7 +216,7 @@ Send `Content-Type: application/json` for Create and Batch, `Content-Type: appli
 Send `Idempotency-Key` (1 to 256 visible ASCII bytes, no comma or semicolon) on direct Record writes, `:batch`, Proposal starts/transitions, attachment changes, immediate Actions, and statistics publications.
 
 - Scoped per verified issuer and principal.
-- Binding covers route, method, target, body, the Record type contract or Action revision, profile, negotiated representation, verified claims and, when acting for a party, the party, basis and any stated actor. Any mismatch returns `409 idempotency.key-reused`. A package activation that leaves the contract unchanged keeps replays working, and each replay checks the caller's current access first.
+- Binding covers route, method, target, body, the Record type contract or Action revision, profile, negotiated representation, verified claims and, when acting for a party, the party, basis and any stated actor. Any mismatch returns `409 idempotency.key-reused`. A package activation that leaves the contract unchanged keeps replays working. For an Action call and a Proposal Start, so does one that only adds an optional field nothing reads. Each replay checks the caller's current access first.
 - An `ETag` in a replayed response belongs to the activation that first returned it. After an activation, read the Record again before a conditional write.
 - Only committed successes spend a key. Fix a refused request and retry with the same key.
 - Exact replays return the held response for `retention.receiptRetentionDays` (default 7 days), then answer `410 idempotency.expired` without re-executing (the original write committed: read the record instead).
@@ -370,6 +370,7 @@ Discovery grants no authority: discard cached metadata, ETags, and cursors when 
 ### Actions in metadata
 
 Each Action descriptor fixes `mode` (`immediate` or `proposal`), compiled input JSON Schemas, `requiredConditionKeys`, `attachments` summaries (slot metadata only, never bytes or links), `subject` (`input` and optional `field`), `writableInputs`, and visible `resultEffects`.
+An optional `continuesFrom` lists earlier register revisions, newest first, each with the `registryRevision` and the `revision` the Action had there. A call prepared under one of them, with that Action revision and the selected profile, means the same under the current register. A client that finds its saved revisions in neither place should hold the call.
 Proposal Actions also carry `execution.review` (`none` or `required`) and `execution.application` (`manual` or `automatic`), and `proposals.actions` lists every visible Proposal grant per `(actionId, accessProfile, party)` with `operations`, `readableInputs`, and `writableInputs` (profiles are never unioned).
 Treat absent or unknown `review`/`application` strings as unknown rather than guessing defaults.
 

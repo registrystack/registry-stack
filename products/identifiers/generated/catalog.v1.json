@@ -7266,7 +7266,7 @@
       "description": "Base Registry Engine portable Action contract export schema, reproduced from the canonical compiled project.",
       "source": {
         "path": "crates/registry-breg/src/artifacts.rs",
-        "sha256": "2b9c006c39e3cbcf2822ba437dbd62383cf15a8d8399c0e68cd17a32bb8d1682"
+        "sha256": "8fdedb3330005f886abb6d1eed7a9181636e834a93f372464857de9a5b8553b7"
       },
       "artifact": {
         "path": "products/breg/generated/facility/generated/action-contracts.schema.json",

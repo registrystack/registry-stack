@@ -242,6 +242,16 @@ fn startup_diagnostic(error: StartupError) -> Diagnostic {
         );
     }
     if let StartupError::DatabaseCatalogDrift { objects } = error {
+        if objects == [registry_breg::ACTION_CONTINUATIONS_TABLE] {
+            return diagnostic(
+                "startup.database.catalog-drift",
+                "database.catalog",
+                &format!(
+                    "the table {} is missing from the managed database catalog; it holds no Record, only the earlier registers under which a prepared Action command may still be sent; keep the registry stopped, then either restore a backup taken under the active package, or build a package with your next change and activate it with `bregctl apply`, which makes the table again; after that apply, clients hold the commands they prepared under a register before the one you replace",
+                    registry_breg::ACTION_CONTINUATIONS_TABLE
+                ),
+            );
+        }
         return diagnostic(
             "startup.database.catalog-drift",
             "database.catalog",

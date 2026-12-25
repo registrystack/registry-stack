@@ -16,6 +16,9 @@
     reason = "tests edit the fixture YAML they wrote themselves; they read no operator configuration"
 )]
 
+#[path = "../../registry-breg/tests/support/sealed_release.rs"]
+mod sealed_release;
+
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -23,7 +26,7 @@ use std::process::Command;
 use registry_breg::migration::successor_plan_is_empty_with_predecessor;
 use registry_breg::package::{
     load_package, load_predecessor_package, prepare_package, PackageBuildRequest,
-    PackageLoadContext, PackageMigrationPlanInput, PackageSourceFile,
+    PackageLoadContext, PackageMigrationPlanInput, PackageSourceFile, VerifiedPredecessorPackage,
 };
 use registry_breg::postgres::RegistryLockKey;
 use registry_platform_canonical_json::canonicalize_json;
@@ -32,6 +35,7 @@ use registry_platform_config::Posture;
 use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
 use registry_platform_provision::test_support::{connect_verified, provision_test_env};
 use registry_platform_testing::{TestActorKind, TestAuthorizationServer, TestClient};
+use sealed_release::{record_release, seals_openapi_before_v063};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -667,13 +671,13 @@ async fn active_proposal_store_only_package_plans_and_applies_role_changes() {
     assert_ne!(applied["activationId"], initial["activationId"]);
 }
 
-/// Rewrites the compiler release a published package records, as an earlier
-/// release would have sealed the same bytes, and closes the package again.
+/// Restates a published package as an earlier release would have sealed it,
+/// and closes the package again.
 fn seal_as(package: &Path, release: &str) {
     let manifest_path = package.join("package.json");
     let mut envelope: Value =
         serde_json::from_slice(&std::fs::read(&manifest_path).unwrap()).unwrap();
-    envelope["manifest"]["compiler"]["release"] = json!(release);
+    record_release(package, &mut envelope["manifest"], release);
     std::fs::write(&manifest_path, canonicalize_json(&envelope).unwrap()).unwrap();
     std::fs::remove_file(package.join("SHA256SUMS")).unwrap();
     write_sum_file(
@@ -728,6 +732,30 @@ async fn a_reproduced_active_package_from_an_earlier_release_plans_as_this_relea
         "--fingerprint-only".as_ref(),
     ]);
     let fingerprint = measured["schemaFingerprint"].as_str().unwrap();
+    // The same project with one more optional field.
+    let wider_root = deployment.path("wider");
+    project(&wider_root, false);
+    let mut wider: Value =
+        serde_norway::from_str(&std::fs::read_to_string(wider_root.join("registry.yaml")).unwrap())
+            .unwrap();
+    wider["recordTypes"]["note"]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(
+            json!({"id": "remark", "type": "string", "maximumLength": 80,
+            "classification": "internal"}),
+        );
+    let wider = serde_norway::to_string(&wider).unwrap();
+    std::fs::write(wider_root.join("registry.yaml"), &wider).unwrap();
+    let measured_wider = ctl_ok(&[
+        "test".as_ref(),
+        wider_root.as_os_str(),
+        "--runtime-config".as_ref(),
+        rehearsal.as_ref(),
+        "--fingerprint-only".as_ref(),
+    ]);
+    let wider_fingerprint = measured_wider["schemaFingerprint"].as_str().unwrap();
+    assert_ne!(wider_fingerprint, fingerprint);
 
     let package = deployment.path("package");
     prepare_package(PackageBuildRequest {
@@ -774,7 +802,9 @@ async fn a_reproduced_active_package_from_an_earlier_release_plans_as_this_relea
     assert_eq!(unchanged["activeSchemaFingerprint"], fingerprint);
 
     // The same project rebuilt by this release against the active package is
-    // a successor with no change and no statement: it applies unattended.
+    // a successor with no change and no statement. It applies unattended if
+    // both releases write the same OpenAPI document. Otherwise that file is
+    // the one reason for a person.
     let active = load_predecessor_package(
         &package,
         &PackageLoadContext {
@@ -782,27 +812,33 @@ async fn a_reproduced_active_package_from_an_earlier_release_plans_as_this_relea
         },
     )
     .expect("this release reads the package it reproduces as a baseline");
-    let rebuilt = deployment.path("rebuilt");
-    prepare_package(PackageBuildRequest {
-        from_package_digest: Some(active.package_digest().into()),
-        compiler_source_revision: "provision-proof".into(),
-        schema_fingerprint: fingerprint.into(),
-        project: PackageSourceFile {
-            path: "source/registry.yaml".into(),
-            bytes: std::fs::read(project_root.join("registry.yaml")).unwrap(),
-        },
-        modules: vec![],
-        fixture_journeys: PackageSourceFile {
-            path: "tests/journeys.yaml".into(),
-            bytes: std::fs::read(project_root.join("tests/journeys.yaml")).unwrap(),
-        },
-        migration_plan: PackageMigrationPlanInput::SuccessorFromBaseline {
-            prior_baseline: Box::new(active.migration_baseline().clone()),
-        },
-    })
-    .unwrap()
-    .publish_to_directory(&rebuilt)
-    .unwrap();
+    let project_bytes = std::fs::read_to_string(project_root.join("registry.yaml")).unwrap();
+    let successor_of =
+        |predecessor: &VerifiedPredecessorPackage, project: &str, fingerprint: &str, name: &str| {
+            let successor = deployment.path(name);
+            prepare_package(PackageBuildRequest {
+                from_package_digest: Some(predecessor.package_digest().into()),
+                compiler_source_revision: "provision-proof".into(),
+                schema_fingerprint: fingerprint.into(),
+                project: PackageSourceFile {
+                    path: "source/registry.yaml".into(),
+                    bytes: project.as_bytes().to_vec(),
+                },
+                modules: vec![],
+                fixture_journeys: PackageSourceFile {
+                    path: "tests/journeys.yaml".into(),
+                    bytes: std::fs::read(project_root.join("tests/journeys.yaml")).unwrap(),
+                },
+                migration_plan: PackageMigrationPlanInput::SuccessorFromBaseline {
+                    prior_baseline: Box::new(predecessor.migration_baseline().clone()),
+                },
+            })
+            .unwrap()
+            .publish_to_directory(&successor)
+            .unwrap();
+            successor
+        };
+    let rebuilt = successor_of(&active, &project_bytes, fingerprint, "rebuilt");
     let rebuild = ctl_ok(&[
         "plan".as_ref(),
         "--runtime-config".as_ref(),
@@ -813,40 +849,27 @@ async fn a_reproduced_active_package_from_an_earlier_release_plans_as_this_relea
     assert_eq!(rebuild["activation"], "successor", "{rebuild:#}");
     assert_eq!(rebuild["migration"]["changeCount"], 0);
     assert_eq!(rebuild["migration"]["generatedStatementCount"], 0);
-    assert_eq!(rebuild["appliesUnattended"], true, "{rebuild:#}");
+    let restated = seals_openapi_before_v063(&release);
+    assert_eq!(rebuild["appliesUnattended"], !restated, "{rebuild:#}");
+    let reasons = rebuild["unattendedReasons"].as_array().unwrap();
+    assert_eq!(reasons.len(), usize::from(restated), "{rebuild:#}");
+    for reason in reasons {
+        assert_eq!(reason["code"], "breg.unattended.package-file-changed");
+        let message = reason["message"].as_str().unwrap();
+        assert!(message.contains("`openapi/openapi.json`"), "{message}");
+    }
     assert_eq!(rebuild["schemaFingerprint"], fingerprint);
     assert_eq!(rebuild["activeSchemaFingerprint"], fingerprint);
 
     // A source edit across the two releases changes packaged files, so it
     // needs a person. `apply --unattended` computes that answer itself,
     // refuses with every reason `plan` gives and changes nothing.
-    let edited = deployment.path("edited");
-    let project_bytes = std::fs::read_to_string(project_root.join("registry.yaml")).unwrap();
     let edited_project = project_bytes.replace(
         "    mutationMode: mutable\n",
         "    mutationMode: mutable\n    label: Notes\n",
     );
     assert_ne!(edited_project, project_bytes);
-    prepare_package(PackageBuildRequest {
-        from_package_digest: Some(active.package_digest().into()),
-        compiler_source_revision: "provision-proof".into(),
-        schema_fingerprint: fingerprint.into(),
-        project: PackageSourceFile {
-            path: "source/registry.yaml".into(),
-            bytes: edited_project.into_bytes(),
-        },
-        modules: vec![],
-        fixture_journeys: PackageSourceFile {
-            path: "tests/journeys.yaml".into(),
-            bytes: std::fs::read(project_root.join("tests/journeys.yaml")).unwrap(),
-        },
-        migration_plan: PackageMigrationPlanInput::SuccessorFromBaseline {
-            prior_baseline: Box::new(active.migration_baseline().clone()),
-        },
-    })
-    .unwrap()
-    .publish_to_directory(&edited)
-    .unwrap();
+    let edited = successor_of(&active, &edited_project, fingerprint, "edited");
     let edited_args = |command: &'static str| -> Vec<&std::ffi::OsStr> {
         vec![
             command.as_ref(),
@@ -888,69 +911,6 @@ async fn a_reproduced_active_package_from_an_earlier_release_plans_as_this_relea
     );
     assert!(
         refused.to_string().contains("`source/registry.yaml`"),
-        "{refused:#}"
-    );
-    assert_eq!(
-        ctl_ok(&status_args),
-        before,
-        "a refused apply records nothing"
-    );
-
-    // Another package put in the same place while the answer is computed is
-    // not the one the answer holds for, so `apply` refuses it by its digest.
-    let place = deployment.path("candidate");
-    std::fs::rename(&rebuilt, &place).unwrap();
-    let holder = connect_verified(&deployment.base_url, &deployment.ca, Some(&database)).await;
-    holder
-        .batch_execute(
-            "BEGIN; LOCK TABLE registry_internal.registry_state IN ACCESS EXCLUSIVE MODE",
-        )
-        .await
-        .unwrap();
-    let rebuild_digest = rebuild["packageDigest"].as_str().unwrap();
-    let replaced = {
-        let (runtime, place) = (runtime.clone(), place.clone());
-        let digest = rebuild_digest.to_owned();
-        tokio::task::spawn_blocking(move || {
-            let mut arguments: Vec<&std::ffi::OsStr> = vec![
-                "apply".as_ref(),
-                "--runtime-config".as_ref(),
-                runtime.as_ref(),
-                "--package".as_ref(),
-                place.as_os_str(),
-            ];
-            arguments.extend(unattended_options(&digest));
-            ctl(&arguments)
-        })
-    };
-    let mut waits = false;
-    for _ in 0..200 {
-        waits = holder
-            .query_one(
-                "SELECT EXISTS (
-                     SELECT FROM pg_catalog.pg_locks
-                      WHERE relation = 'registry_internal.registry_state'::regclass
-                        AND NOT granted)",
-                &[],
-            )
-            .await
-            .unwrap()
-            .get(0);
-        if waits {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    }
-    assert!(waits, "the answer is computed against the database");
-    std::fs::rename(&place, &rebuilt).unwrap();
-    std::fs::rename(&edited, &place).unwrap();
-    holder.batch_execute("ROLLBACK").await.unwrap();
-    let (code, refused) = replaced.await.unwrap();
-    std::fs::rename(&place, &edited).unwrap();
-    assert_eq!(code, 1, "{refused:#}");
-    assert_eq!(
-        codes(&refused["diagnostics"]),
-        ["apply.package.digest-mismatch"],
         "{refused:#}"
     );
     assert_eq!(
@@ -1081,8 +1041,7 @@ async fn a_reproduced_active_package_from_an_earlier_release_plans_as_this_relea
     );
     admin.batch_execute(&dropped_index).await.unwrap();
 
-    // Another release built the active package, and the files of the rebuild
-    // are the same. A claim that names another database still needs a person,
+    // Another release built the active package. A claim that names another database still needs a person,
     // and over a lost grant the activation does not begin at all.
     let rebuild_args = |command: &'static str| -> Vec<&std::ffi::OsStr> {
         vec![
@@ -1093,6 +1052,7 @@ async fn a_reproduced_active_package_from_an_earlier_release_plans_as_this_relea
             rebuilt.as_os_str(),
         ]
     };
+    let rebuild_digest = rebuild["packageDigest"].as_str().unwrap();
     let mut unattended = rebuild_args("apply");
     unattended.extend(unattended_options(rebuild_digest));
     let claim = "UPDATE registry_internal.registry_state SET database_oid =";
@@ -1119,10 +1079,9 @@ async fn a_reproduced_active_package_from_an_earlier_release_plans_as_this_relea
     );
     let (code, refused) = ctl(&unattended);
     assert_eq!(code, 1, "{refused:#}");
-    assert_eq!(
-        codes(&refused["diagnostics"]),
-        ["breg.unattended.package-not-servable"]
-    );
+    let mut expected = Vec::from_iter(restated.then_some("breg.unattended.package-file-changed"));
+    expected.push("breg.unattended.package-not-servable");
+    assert_eq!(codes(&refused["diagnostics"]), expected, "{refused:#}");
     assert_eq!(ctl_ok(&status_args), before);
     admin
         .batch_execute(&format!("{claim} {live} WHERE singleton"))
@@ -1149,8 +1108,12 @@ async fn a_reproduced_active_package_from_an_earlier_release_plans_as_this_relea
         .await
         .unwrap();
 
-    // The rebuild with no change applies with no person present.
-    let applied = ctl_ok(&unattended);
+    // The rebuild applies with no person present, unless a person had to
+    // compare the OpenAPI document. The job is named either way.
+    let options = unattended_options(rebuild_digest);
+    let mut arguments = rebuild_args("apply");
+    arguments.extend(&options[usize::from(restated)..]);
+    let applied = ctl_ok(&arguments);
     assert_eq!(applied["activation"], "successor", "{applied:#}");
     assert_eq!(applied["packageDigest"], rebuild["packageDigest"]);
 
@@ -1187,6 +1150,86 @@ async fn a_reproduced_active_package_from_an_earlier_release_plans_as_this_relea
         "--runtime-config".as_ref(),
         successor.as_ref(),
     ]);
+    // Another package put in the same place while the answer is computed is
+    // not the one the answer holds for, so `apply` refuses it by its digest.
+    let active = load_predecessor_package(
+        &rebuilt,
+        &PackageLoadContext {
+            posture: Posture::Production,
+        },
+    )
+    .unwrap();
+    let candidate = successor_of(&active, &wider, wider_fingerprint, "next");
+    let context = PackageLoadContext {
+        posture: Posture::Production,
+    };
+    let meant = load_package(&candidate, &context).unwrap();
+    let other = successor_of(&active, &edited_project, fingerprint, "other");
+    let status_args: [&std::ffi::OsStr; 3] = [
+        "status".as_ref(),
+        "--runtime-config".as_ref(),
+        successor.as_ref(),
+    ];
+    let before = ctl_ok(&status_args);
+    let place = deployment.path("candidate");
+    std::fs::rename(&candidate, &place).unwrap();
+    let holder = connect_verified(&deployment.base_url, &deployment.ca, Some(&database)).await;
+    holder
+        .batch_execute(
+            "BEGIN; LOCK TABLE registry_internal.registry_state IN ACCESS EXCLUSIVE MODE",
+        )
+        .await
+        .unwrap();
+    let replaced = {
+        let (runtime, place) = (successor.clone(), place.clone());
+        let digest = meant.package_digest().to_owned();
+        tokio::task::spawn_blocking(move || {
+            let mut arguments: Vec<&std::ffi::OsStr> = vec![
+                "apply".as_ref(),
+                "--runtime-config".as_ref(),
+                runtime.as_ref(),
+                "--package".as_ref(),
+                place.as_os_str(),
+            ];
+            arguments.extend(unattended_options(&digest));
+            ctl(&arguments)
+        })
+    };
+    let mut waits = false;
+    for _ in 0..200 {
+        waits = holder
+            .query_one(
+                "SELECT EXISTS (
+                     SELECT FROM pg_catalog.pg_locks
+                      WHERE relation = 'registry_internal.registry_state'::regclass
+                        AND NOT granted)",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        if waits {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(waits, "the answer is computed against the database");
+    std::fs::rename(&place, &candidate).unwrap();
+    std::fs::rename(&other, &place).unwrap();
+    holder.batch_execute("ROLLBACK").await.unwrap();
+    let (code, refused) = replaced.await.unwrap();
+    assert_eq!(code, 1, "{refused:#}");
+    assert_eq!(
+        codes(&refused["diagnostics"]),
+        ["apply.package.digest-mismatch"],
+        "{refused:#}"
+    );
+    assert_eq!(
+        ctl_ok(&status_args),
+        before,
+        "a refused apply records nothing"
+    );
+
     let config = registry_breg::runtime_config::load_runtime_config(
         Path::new(&successor),
         registry_platform_config::DeclaredPosture {
@@ -1198,6 +1241,26 @@ async fn a_reproduced_active_package_from_an_earlier_release_plans_as_this_relea
     registry_breg::startup::prepare_loaded(config)
         .await
         .expect("breg starts over the policies the rebuild installed");
+
+    // The package that was meant activates with no person present, and
+    // `doctor` finds nothing to repair.
+    let runtime = deployment.write_runtime("next", &database, &candidate, "127.0.0.1:0");
+    let mut arguments: Vec<&std::ffi::OsStr> = vec![
+        "apply".as_ref(),
+        "--runtime-config".as_ref(),
+        successor.as_ref(),
+        "--package".as_ref(),
+        candidate.as_os_str(),
+    ];
+    arguments.extend(unattended_options(meant.package_digest()));
+    let applied = ctl_ok(&arguments);
+    assert_eq!(applied["activation"], "successor", "{applied:#}");
+    assert_eq!(applied["packageDigest"], meant.package_digest());
+    ctl_ok(&[
+        "doctor".as_ref(),
+        "--runtime-config".as_ref(),
+        runtime.as_ref(),
+    ]);
 }
 
 /// An update that stops half way is repeated with the same commands. Each

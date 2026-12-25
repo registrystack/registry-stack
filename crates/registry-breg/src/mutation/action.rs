@@ -2574,6 +2574,36 @@ impl MutationTransaction {
         }))
     }
 
+    /// The answer a spent key of an Action call holds. A key spent under an
+    /// earlier revision the Action continues from answers too. `contract` gives
+    /// the contract the call bound under one Action revision.
+    pub(super) async fn load_action_answer(
+        &self,
+        transaction: &Transaction<'_>,
+        binding: &crate::idempotency::ResolvedIdempotencyBinding,
+        action: &CompiledAction,
+        profile_id: &str,
+        contract: impl Fn(&str) -> String,
+    ) -> Result<Option<crate::idempotency::StoredMutationResult>, MutationError> {
+        match lock_and_load(transaction, binding).await {
+            Err(IdempotencyError::Conflict) => {}
+            answer => return Ok(answer?),
+        }
+        let revisions = crate::action_continuation::earlier_action_revisions(
+            transaction,
+            &self.expected,
+            &action.id,
+            profile_id,
+        )
+        .await
+        .map_err(|_| MutationError::Unavailable)?;
+        let mut earlier = Vec::new();
+        for revision in &revisions {
+            earlier.extend(binding.reference_under(&contract(revision))?);
+        }
+        Ok(lock_and_load_continued(transaction, binding, &earlier).await?)
+    }
+
     /// Recover a stored action answer. The caller commits the transaction,
     /// then appends the returned `response` entry before releasing the answer.
     #[allow(clippy::too_many_arguments)]
@@ -2588,7 +2618,23 @@ impl MutationTransaction {
         route_id: &str,
         correlation: &RequestCorrelation,
     ) -> Result<Option<(MutationOutcome, AuditEntry)>, MutationError> {
-        if let Some(stored) = lock_and_load(guarded.transaction(), binding).await? {
+        let stored = self
+            .load_action_answer(
+                guarded.transaction(),
+                binding,
+                action,
+                claims.access_profile(),
+                |revision| {
+                    crate::record_contract::action_contract_at(
+                        registry,
+                        action,
+                        revision,
+                        claims.access_profile(),
+                    )
+                },
+            )
+            .await?;
+        if let Some(stored) = stored {
             let StoredResultMetadata::ImmediateAction { result_count } = stored.metadata else {
                 return Err(MutationError::Unavailable);
             };

@@ -79,9 +79,10 @@ const SOURCE_REVISION: &str = "rehearsal-source-revision";
 // column and check on active package state, scope non-restrictive policies to
 // per-profile derived roles, and wrap row-boundary checks in InitPlan subqueries.
 // The delivery tables admit 100 attempts and carry the index that gives each
-// compiled hook its own queue.
+// compiled hook its own queue. The table of continued Action revisions is one
+// of the engine's own.
 const PORTABLE_SCHEMA_FINGERPRINT: &str =
-    "sha256:ed5f0fd2fc125c81129ba595d4bfb87b77f12eb458613e20b89b9f7b8e03aea6";
+    "sha256:069bf298180f878286eca22dcf3a0a26a564272bf9cbf13c01403770866a5965";
 const FIXTURE_JOURNEYS: &[u8] = br#"apiVersion: id.registrystack.org/formats/breg/journeys/v1
 kind: BRegJourneys
 journeys: []

@@ -407,6 +407,15 @@ grant or a changed catalog before the activation begins. The code is
 fingerprint differs. In that case, run `bregctl doctor` before you rebuild the package. To give a
 lost grant back, first run `bregctl apply` with the active package and the release that built it.
 
+**A package that waits while you move to v0.63.0.** BReg v0.63.0 adds a table to its own schema, for
+the earlier registers under which a prepared Action command may still be sent. A package that
+v0.62.0 or earlier built does not know this table. You can still apply it with `bregctl` v0.63.0
+over a package of such a release. BReg then leaves the table out, and clients hold the commands that
+they prepared before, as with v0.62.0. The first package that you build with v0.63.0 adds the table.
+After that, `plan` and `apply` refuse a package that still waits from an earlier release with
+`apply.package.refused`, and the register keeps running. Build that package again with your
+`bregctl`, on top of the active package.
+
 `--unattended` does not go with `--initial`, `--backup` or `--accept-blocked`, because each of these
 is a person's decision.
 
@@ -418,6 +427,8 @@ any of it.
     an_unattended_apply_requires_its_operator_reference_and_expected_digest;
     crates/registry-breg/src/unattended.rs, package_file_reasons, may_differ_across_releases,
     system_grant_reasons; crates/registry-breg/src/migration.rs, predecessor_state_finding;
+    crates/registry-breg/src/postgres/interlock.rs, reconcile_package_runtime_acl_in,
+    holds_table_left_out_of;
     crates/registry-breg/src/proposal_retention/activation.rs, submission_admission;
     crates/registry-bregctl/src/apply_lifecycle.rs, planned_unattended;
     crates/registry-bregctl/tests/provision_postgres.rs,

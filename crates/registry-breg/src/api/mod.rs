@@ -989,7 +989,10 @@ async fn registry_metadata(
     let surfaces = visible_surfaces(&service, &claims, &options, check_record_profile_claims);
     let operations = metadata::operations(&service, &surfaces);
     let visible = visible_metadata_entries_from_surfaces(&service, &surfaces);
-    let mut action_metadata = actions::metadata(&service, &claims, &options);
+    let Ok(mut action_metadata) = actions::metadata(&service, &claims, &options).await else {
+        tracing::error!("the earlier register revisions of the Actions could not be read");
+        return fixed_problem(ProblemCode::ServiceUnavailable);
+    };
     let visible_statistics = statistics::metadata(&service, &claims, &options);
     let visible_proposals = visible_proposal_operations(&service, &claims, &options, |_| true);
     if visible.is_empty()

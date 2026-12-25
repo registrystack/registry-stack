@@ -213,6 +213,9 @@
 //! DDL digest, artifact revision, and the membership pre-index script digest
 //! while preserving every Action definition fingerprint and membership access
 //! inventory byte.
+//! `continuesFrom` on an Action and the unread database as a reason for `503`
+//! in `GET /v1/registry` change `generated/openapi.json` for all four fixtures.
+//! Only their compiled revisions move.
 
 use registry_breg::compiler::{compile_project, compile_project_with_assets, CompileProfile};
 use registry_breg::contract::{parse_module_yaml, parse_project_yaml};
@@ -246,7 +249,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/asset-registration-actions/modules/asset-registration-actions-core/module.yaml"
         )),
         ddl_sha256: "27e14fd494f04f3be67087657d73ffce484e198f8ad326947e6e62a3373dff7a",
-        revision: "sha256:b4b3f870c430a8ef6c1732eb2c5e77418af4d3b210fcb35ea34842c790a1bad6",
+        revision: "sha256:370c063dc8db72d0121171d584aef07d6c70f34581e006835b398b796e8fb12c",
     },
     Fixture {
         name: "facility-registry-actions",
@@ -257,7 +260,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/facility-registry-actions/modules/facility-registry-actions-core/module.yaml"
         )),
         ddl_sha256: "5b0b804d39c17b6812179ff177ddba5b31bcfecfbcabb49deb983e334e6306cd",
-        revision: "sha256:16d14e2e20366e25e40f0b9ad7dd29af73b7b53b3388af605792e0f4d5c54623",
+        revision: "sha256:35fd562eb05042230a3ca88f28f1ac448cbc06c2aabb46df8225952e993c8af6",
     },
     Fixture {
         name: "household-contact-actions",
@@ -268,7 +271,7 @@ const FIXTURES: &[Fixture] = &[
             "../../../products/breg/fixtures/household-contact-actions/modules/household-contact-actions-core/module.yaml"
         )),
         ddl_sha256: "86c5f334c1235a8ec4223e5e892a3f075f324975374e9ae171db5ede37fa74d7",
-        revision: "sha256:0433c29c3081884e5bf3800d9dc51ca751b38a7f5143efd79fe98a1af76aaa57",
+        revision: "sha256:037d05b76d937b1cbb49a34f29100c993d17490806c9ae3ba7c10aa9a09f2289",
     },
 ];
 

@@ -151,7 +151,8 @@ fn active_and_candidate_after(
 }
 
 /// Records another compiler release in a published package, as that release
-/// would have sealed the same bytes, and closes the package again.
+/// would have sealed the same bytes, and closes the package again. This reads
+/// as an active package, whose documents nobody derives again.
 fn seal_as(root: &Path, release: &str) {
     reseal(root, |envelope| {
         envelope["manifest"]["compiler"]["release"] = serde_json::json!(release);
@@ -726,7 +727,13 @@ fn a_candidate_another_release_built_needs_a_person() {
     let (active, _) =
         active_and_candidate(parent.path(), MINIMAL, FINGERPRINT, Some(&previous_minor()));
     let candidate_root = parent.path().join("candidate");
-    seal_as(&candidate_root, &previous_minor());
+    reseal(&candidate_root, |envelope| {
+        crate::sealed_release::record_release(
+            &candidate_root,
+            &mut envelope["manifest"],
+            &previous_minor(),
+        );
+    });
     let candidate = load_package(&candidate_root, &context()).unwrap();
     assert_eq!(
         active.compiler_release(),

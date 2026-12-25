@@ -100,6 +100,36 @@
   keeps `breg` from starting, and `apply` reports what is left as `finding`.
   Other database roles start a recorded activation as before, which checks the
   catalog itself and stops in maintenance if the catalog differs.
+- Each activation records, per Action and access profile, the earlier register
+  revisions under which a prepared call means the same as under the active
+  one. The record is the table `registry_internal.registry_action_continuations`.
+  The first activation of a package that this release built creates it. A
+  database without the table keeps serving its active package. A role change and
+  a repair of row policies activate the same package again and keep the record.
+  - A package that v0.62.0 or earlier built still activates over a package of
+    such a release, as before and without the table. Once a package of this
+    release is active, `plan` and `apply` refuse such a package with
+    `apply.package.refused` before maintenance begins. Build it again with this
+    release, on top of the active package.
+  - If a nightly build of v0.63.0 from before this change built a package, build
+    it again too. The package names v0.63.0 but was sealed without the table, so
+    its activation stops in maintenance.
+  - If the table is lost, BReg does not start. `bregctl doctor` names it and
+    says how to go on.
+- `GET /v1/registry` lists these earlier revisions as `continuesFrom` of an
+  Action, newest first, for the selected access profile. Each entry names the
+  `registryRevision` and the `revision` the Action had there. A register
+  without such revisions omits the member. While BReg cannot read the record it
+  answers `503 service.unavailable`. The Rust client exposes the list on the
+  selected Action. A package that an earlier release sealed keeps its OpenAPI
+  document and its register revision without the member, so upgrading BReg alone
+  changes no saved revision.
+- A repeated Action call or Proposal Start with the same `Idempotency-Key` gets
+  its first answer also after an activation that only added an optional field
+  nothing reads. The same holds for `lookupReceipt`. BReg answered
+  `409 idempotency.key-reused` before, which left a caller whose answer was
+  lost without a way to learn it. Every other difference still answers `409`,
+  and a receipt past its horizon still answers `410 idempotency.expired`.
 
 ## 0.62.0
 

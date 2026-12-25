@@ -3204,7 +3204,7 @@ async fn verify_opened_startup(
     let lock_key = RegistryLockKey::derive(&manifest.package_id)
         .map_err(|_| StartupError::DatabaseUnready)?
         .for_posture(package.posture());
-    let expected_catalog = ExpectedManagedCatalog::compiled(package.registry());
+    let expected_catalog = ExpectedManagedCatalog::of_package(&package);
     let transaction = client
         .transaction()
         .await

@@ -15,6 +15,8 @@
 mod postgres_acting_for_examples;
 #[path = "../postgres_action_availability.rs"]
 mod postgres_action_availability;
+#[path = "../postgres_action_continuation.rs"]
+mod postgres_action_continuation;
 #[path = "../postgres_action_task_grants.rs"]
 mod postgres_action_task_grants;
 #[path = "../postgres_facility_proposal.rs"]

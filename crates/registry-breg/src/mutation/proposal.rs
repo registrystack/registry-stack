@@ -1955,7 +1955,21 @@ impl MutationTransaction {
         let (binding, binding_revision) = self
             .proposal_document_binding(tx, registry, &input, existing.as_ref())
             .await?;
-        if let Some(stored) = lock_and_load(tx, &binding).await? {
+        // A key spent on an existing Proposal names its revision by itself. A
+        // Start names the one of the register it was sent to.
+        let stored = if existing.is_none() {
+            self.load_action_answer(
+                tx,
+                &binding,
+                action,
+                input.authority.common.access_profile(),
+                str::to_owned,
+            )
+            .await?
+        } else {
+            lock_and_load(tx, &binding).await?
+        };
+        if let Some(stored) = stored {
             let document = if let Some(document) = existing {
                 document
             } else {

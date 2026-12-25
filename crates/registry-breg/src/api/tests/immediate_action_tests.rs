@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::acting_for::ACTING_FOR_HEADER;
+use crate::action_continuation::PublishedContinuations;
 use crate::auth::{AuthorityClaimConfig, RegistryAuthenticator};
 use crate::compiler::{compile_project, CompileProfile};
 use crate::contract::parse_project_yaml;
@@ -2388,6 +2389,84 @@ async fn action_only_discovery_is_profile_filtered_without_entity_read_access() 
     assert_eq!(refused.status(), StatusCode::NOT_FOUND);
 }
 
+/// A client compares what it saved with this list before it sends a prepared
+/// call, so it covers the profile that call uses and no other.
+#[tokio::test]
+async fn metadata_lists_the_earlier_revisions_of_the_selected_profile() {
+    let revision = |digit: &str| format!("sha256:{}", digit.repeat(64));
+    let (first, second, action) = (revision("1"), revision("2"), revision("a"));
+    let listed = PublishedContinuations::for_test(
+        "rename-case",
+        "registrar",
+        &[
+            (second.as_str(), action.as_str()),
+            (first.as_str(), action.as_str()),
+        ],
+    );
+    let service = Arc::new(service_over(compiled(), |mutations| {
+        Some(mutations.with_action_continuations(listed))
+    }));
+    let registrar = claims(
+        "registry_principal",
+        ["case.rename"],
+        Some("case-management"),
+        true,
+    );
+    let supervisor = claims(
+        "registry_principal",
+        ["case.supervise"],
+        Some("case-management"),
+        false,
+    );
+    for (caller, profile, expected) in [
+        (
+            registrar,
+            "registrar",
+            Some(json!([
+                {"registryRevision": second, "revision": action},
+                {"registryRevision": first, "revision": action},
+            ])),
+        ),
+        (supervisor, "supervisor", None),
+    ] {
+        let query = format!("accessProfile={profile}");
+        let body = response_json(
+            super::super::registry_metadata(
+                State(service.clone()),
+                Authenticated(caller.clone()),
+                RawQuery(Some(query.clone())),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(body["actions"][0]["access"]["selectedProfile"], profile);
+        assert_eq!(
+            body["actions"][0].get("continuesFrom"),
+            expected.as_ref(),
+            "{profile}"
+        );
+        assert_matches_emitted_registry_metadata_schema(&service, caller, Some(&query), &body)
+            .await;
+    }
+}
+
+/// Without its list a caller would hold a call that may go on, so an unread
+/// list is an outage and not an empty one.
+#[tokio::test]
+async fn metadata_is_unavailable_while_the_earlier_revisions_cannot_be_read() {
+    let service = Arc::new(service_over(compiled(), Some));
+    let registrar = claims(
+        "registry_principal",
+        ["case.rename"],
+        Some("case-management"),
+        true,
+    );
+    let response =
+        super::super::registry_metadata(State(service), Authenticated(registrar), RawQuery(None))
+            .await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+}
+
 async fn guardian_metadata(app: Router) -> Value {
     let request = axum::http::Request::get("/v1/registry")
         .body(Body::empty())
@@ -3037,7 +3116,20 @@ fn claims<const N: usize>(
     .unwrap()
 }
 
+/// The service of `registry`. With `mutations` it serves Actions that continue
+/// from no earlier revision.
 fn service_for(registry: Arc<CompiledRegistry>, mutations: bool) -> HttpService {
+    let continuations = PublishedContinuations::default();
+    service_over(registry, |service| {
+        mutations.then(|| service.with_action_continuations(continuations))
+    })
+}
+
+/// The service of `registry` with the mutations `configure` returns, if any.
+fn service_over(
+    registry: Arc<CompiledRegistry>,
+    configure: impl FnOnce(PostgresRecordMutationService) -> Option<PostgresRecordMutationService>,
+) -> HttpService {
     let duration = Duration::from_secs(1);
     let service = HttpService::new(
         registry.clone(),
@@ -3049,9 +3141,6 @@ fn service_for(registry: Arc<CompiledRegistry>, mutations: bool) -> HttpService 
         Arc::new(Ready),
         Arc::new(CursorCodec::new(Zeroizing::new(vec![7; 32]), duration).unwrap()),
     );
-    if !mutations {
-        return service;
-    }
     // Pool construction performs no database I/O. HTTP execution is tested by
     // the real PostgreSQL action journey; these tests exercise admission only.
     let certificate = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
@@ -3063,7 +3152,7 @@ fn service_for(registry: Arc<CompiledRegistry>, mutations: bool) -> HttpService 
     .unwrap()
     .build_pool()
     .unwrap();
-    service.with_postgres_mutations(Arc::new(PostgresRecordMutationService::new(
+    let mutations = configure(PostgresRecordMutationService::new(
         pool,
         registry,
         ExpectedRegistryIdentity {
@@ -3083,7 +3172,11 @@ fn service_for(registry: Arc<CompiledRegistry>, mutations: bool) -> HttpService 
             .unwrap(),
         )
         .0,
-    )))
+    ));
+    match mutations {
+        Some(mutations) => service.with_postgres_mutations(Arc::new(mutations)),
+        None => service,
+    }
 }
 
 struct UnreadRevisions;
