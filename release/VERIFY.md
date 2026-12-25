@@ -7,6 +7,10 @@ workflow verifies those attestations before promotion, then keyless-signs one
 manifest, consolidated SPDX SBOM, and security-evidence archive, and publishes
 SLSA build provenance for that checksum file.
 
+This page is the full audit. To install or update `rstack`, the five steps in
+[Check a release](https://docs.registrystack.org/dev/operate/advanced/check-a-release/)
+are enough.
+
 ## Independent Discovery releases
 
 For a `discovery/vX.Y.Z` release, run the same public verifier:
@@ -168,7 +172,9 @@ extracts one maintained bundle through the closed-roster verifier and runs its
 version smoke with loader override variables removed. This proves the packaged
 layout starts on that host. The bundled programs use the FIPS build of AWS-LC
 with no non-FIPS fallback, but this packaging and smoke test are not a
-certification claim about Registry Stack. `registry-manifest` is not bundled:
+certification claim about Registry Stack. The bundled `rstack` is the
+exception: it needs no library, and links the non-FIPS build of AWS-LC to check
+release signatures. `registry-manifest` is not bundled:
 it ships as one file and links the non-FIPS build of AWS-LC for its
 connection to an X-Road Security Server.
 

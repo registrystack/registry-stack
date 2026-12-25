@@ -951,6 +951,13 @@ jobs:
           fi
           release/scripts/check-glibc-floor.sh candidate-platform/platform/*
 
+      - name: Check that the built rstack refuses a changed release
+        shell: bash
+        run: |
+          set -euo pipefail
+          release/scripts/check-candidate-rstack.sh \
+            "candidate-platform/platform/rstack-${{ needs.validate.outputs.tag }}-${{ matrix.asset }}"
+
       - name: Upload native platform payload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -1038,6 +1045,18 @@ jobs:
                 bash crates/registry-scheduling/install.sh
             fi
           fi
+
+      - name: Check that the built rstack refuses a changed release
+        if: matrix.group == 'core'
+        shell: bash
+        run: |
+          set -euo pipefail
+          asset="rstack-${{ needs.validate.outputs.tag }}-macos-arm64"
+          mkdir "${RUNNER_TEMP}/candidate-rstack"
+          tar -xzf "candidate-native-shard/platform/${asset}.tar.gz" \
+            -C "${RUNNER_TEMP}/candidate-rstack"
+          release/scripts/check-candidate-rstack.sh \
+            "${RUNNER_TEMP}/candidate-rstack/${asset}"
 
       - name: Upload native macOS release shard
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -2700,6 +2719,17 @@ jobs:
               >/dev/null
             test "$("${rstack[@]}" documents --version)" = "documentsctl ${version}"
           fi
+
+      - name: Check that the built rstack refuses a changed release
+        if: needs.validate.outputs.unit == 'stack'
+        shell: bash
+        run: |
+          set -euo pipefail
+          program="${RUNNER_TEMP}/candidate-rstack"
+          install -m 0755 \
+            "candidate/bundle-root/rstack-${{ needs.validate.outputs.tag }}-linux-amd64" \
+            "${program}"
+          release/scripts/check-candidate-rstack.sh "${program}"
 
       - name: Install Node for the installed service preview smoke
         if: needs.validate.outputs.unit == 'stack'

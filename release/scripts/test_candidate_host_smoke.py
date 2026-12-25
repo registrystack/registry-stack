@@ -144,7 +144,11 @@ class CandidateHostSmokeTest(TestCase):
         # helper in the recipe that reads a repository file outside the recipe
         # would fail there and not in CI's full checkout. The scan reads the
         # recipe's executable sources (unit tests run from the full checkout)
-        # and expands "dir/"{a,b} into each named file.
+        # and expands "dir/"{a,b} into each named file. The upgrade rehearsal
+        # needs a full checkout and a published release, so only CI runs it.
+        rehearsal = "rehearse-upgrade.sh"
+        for runner in (RECIPE / "tests").glob("run-*.sh"):
+            self.assertNotIn(rehearsal, runner.read_text())
         reference = re.compile(
             r'(?<![A-Za-z0-9_.-])((?:products|release|clients|crates|docs|tools)/[A-Za-z0-9_./-]*[A-Za-z0-9_-])'
             r'(/"?\{([A-Za-z0-9_.,-]+)\})?'
@@ -152,7 +156,8 @@ class CandidateHostSmokeTest(TestCase):
         found = set()
         for path in RECIPE.rglob("*"):
             if (not path.is_file() or path.suffix not in (".sh", ".mjs")
-                    or path.name.endswith(".test.mjs") or "node_modules" in path.parts):
+                    or path.name.endswith(".test.mjs") or "node_modules" in path.parts
+                    or path.name == rehearsal):
                 continue
             for match in reference.finditer(path.read_text()):
                 if match.group(3):

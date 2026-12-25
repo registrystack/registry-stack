@@ -133,6 +133,11 @@ BINARIES = (
     "evidence", "evidencectl", "messaging", "messagingctl", "breg", "bregctl",
     "casework", "caseworkctl", "scheduling", "schedulingctl",
 )
+# The programs of the reviewed-notice host, whose services run in one image.
+COMPACT_BINARIES = (
+    "rstack", "breg", "bregctl", "casework", "caseworkctl", "coordinator", "coordinatorctl",
+    "messaging", "messagingctl", "registry-session",
+)
 PLATFORMS = ("linux-amd64", "macos-arm64")
 PRODUCTS = ("evidence", "messaging", "breg", "casework", "scheduling")
 BREG_NO_IN_PLACE_UPGRADE = (
@@ -2167,6 +2172,24 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
     rows_before = postgres.row_counts("breg_rehearsal")
     audit_before = audit_record_count(work, "breg_rehearsal-audit.jsonl")
 
+    # An operator who changes only the image starts the candidate on the
+    # package and the database the predecessor left. A candidate that cannot
+    # serve them fails here, before any successor exists.
+    untouched_seconds: float | None = None
+    if predecessor_role_scoped:
+        started = time.monotonic()
+        service = Service(new, "breg", old_runtime, work / "breg-to-untouched.log", origin + "/ready")
+        try:
+            untouched = record("GET", contact, 200,
+                               headers={"Authorization": f"Bearer {token(retained_jurisdiction)}"})
+            if untouched != before:
+                raise RehearsalError(
+                    "BReg candidate did not serve the untouched predecessor package accurately")
+        finally:
+            service.stop()
+        new.run("bregctl", "doctor", *old_runtime)
+        untouched_seconds = round(time.monotonic() - started, 1)
+
     crosses_role_scoped = breg_crosses_to_role_scoped(previous_tool, candidate_tool)
     successor_project = work / "successor-project"
     shutil.copytree(predecessor_project, successor_project)
@@ -2346,9 +2369,11 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
     # read, the allocations, two Proposal reads and three transitions (each
     # a read, write and read). A release-only upgrade adds one read of the
     # created Record after Apply. A retired submission adds a read and its
-    # refused Apply, then two transitions: Rebase and Submit.
+    # refused Apply, then two transitions: Rebase and Submit. The start on the
+    # untouched predecessor package adds one Record read.
     proposal_calls = 2 + 3 * 3 + int(release_only) + (2 + 2 * 3) * int(submission_retired)
-    candidate_records = 2 * (1 + len(expected_allocations) + proposal_calls)
+    candidate_records = 2 * (1 + len(expected_allocations) + proposal_calls
+                             + int(predecessor_role_scoped))
     losses = audit_stream_losses("BReg", audit_before,
                                  audit_record_count(work, "breg_rehearsal-audit.jsonl"),
                                  candidate_records)
@@ -2362,6 +2387,9 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
         "modelChanges": model_changes, "migrationStatements": migration_statements,
         **proposals,
     }
+    if untouched_seconds is not None:
+        breg_report["untouchedPackageServed"] = True
+        breg_report["untouchedPackageSeconds"] = untouched_seconds
     if hook_retention_privileges_verified:
         breg_report["hookRetentionPrivilegesVerified"] = True
     if requires_role_scoped:
@@ -3444,8 +3472,12 @@ def published_tags() -> list[str]:
 
 
 def fetch_release(tag: str, platform: str, download: Path, bin_dir: Path,
-                  binaries: tuple[str, ...], *, require_provenance: bool = False) -> None:
-    """Download, authenticate, and install the previous release's binaries."""
+                  binaries: tuple[str, ...], *, require_provenance: bool = False,
+                  also: tuple[str, ...] = ()) -> None:
+    """Download, authenticate, and install the previous release's binaries.
+
+    The assets in `also` are authenticated too and stay in `download`.
+    """
 
     view = json.loads(run(["gh", "release", "view", tag, "--repo", REPOSITORY, "--json",
                            "isDraft,isPrerelease,tagName"]).stdout)
@@ -3458,7 +3490,7 @@ def fetch_release(tag: str, platform: str, download: Path, bin_dir: Path,
     patterns = ["SHA256SUMS", bundle]
     if require_provenance:
         patterns.append(provenance)
-    patterns.extend(assets.values())
+    patterns.extend([*assets.values(), *also])
     run(["gh", "release", "download", tag, "--repo", REPOSITORY, "--dir", str(download),
          *[argument for pattern in patterns for argument in ("--pattern", pattern)]])
     checksums = download / "SHA256SUMS"
@@ -3469,10 +3501,20 @@ def fetch_release(tag: str, platform: str, download: Path, bin_dir: Path,
              "--repo", REPOSITORY, "--signer-workflow", f"{REPOSITORY}/.github/workflows/release.yml",
              "--source-ref", "refs/heads/main", "--deny-self-hosted-runners"])
     digests = parse_sha256sums(checksums.read_text(encoding="utf-8"))
-    verify_assets_by_name(download, list(assets.values()), digests)
+    verify_assets_by_name(download, [*assets.values(), *also], digests)
     private_directory(bin_dir)
     for binary, asset in assets.items():
         install_asset(download / asset, binary, bin_dir)
+
+
+def compact_image(manifest: Path) -> str:
+    """Name the registry-compact image of an authenticated release manifest by digest."""
+
+    images = json.loads(manifest.read_text(encoding="utf-8")).get("images", [])
+    digests = [str(image.get("digest")) for image in images if image.get("name") == "registry-compact"]
+    if len(digests) != 1 or not re.fullmatch(r"sha256:[0-9a-f]{64}", digests[0]):
+        raise RehearsalError(f"{manifest.name} names no single registry-compact image by digest")
+    return f"ghcr.io/registrystack/registry-compact@{digests[0]}"
 
 
 def rehearse_casework_v053_migration(work: Path, platform: str, keys: Keys,
@@ -3518,6 +3560,9 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--fetch-only", action="store_true",
                         help="download and authenticate the previous release's binaries "
                              "into WORK_DIR/from-bin, check their versions, and stop")
+    parser.add_argument("--compact-set", action="store_true",
+                        help="with --fetch-only: fetch the programs of the reviewed-notice "
+                             "host instead, and report its image by digest")
     parser.add_argument("--casework-v053-migration", action="store_true",
                         help="also prove migration 203 with a verified v0.53.0 Casework fixture")
     parser.add_argument("--from-tag",
@@ -3538,6 +3583,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     args = parser.parse_args(argv)
     if args.fetch_only and args.from_bin_dir is not None:
         parser.error("--fetch-only downloads the release, so it refuses --from-bin-dir")
+    if args.compact_set and (not args.fetch_only or args.product):
+        parser.error("--compact-set requires --fetch-only and takes no --product")
     if args.fetch_only and args.casework_v053_migration:
         parser.error("--casework-v053-migration requires a Casework rehearsal")
     if not args.fetch_only and args.to_bin_dir is None:
@@ -3580,10 +3627,15 @@ def main(argv: list[str]) -> int:
                 legs["casework-v053-migration"] = "not run"
         for product, reason in omitted.items():
             print(f"omitting {product}: {reason}", flush=True)
-        binaries = product_binaries(products)
+        binaries = COMPACT_BINARIES if args.compact_set else product_binaries(products)
         if args.from_bin_dir is None:
-            from_bin = work / "from-bin"
-            fetch_release(from_tag, args.platform, work / "download", from_bin, binaries)
+            from_bin, download = work / "from-bin", work / "download"
+            if args.compact_set:
+                manifest = f"registry-stack-{from_tag}-release-manifest.json"
+                fetch_release(from_tag, args.platform, download, from_bin, binaries, also=(manifest,))
+                report["compactImage"] = compact_image(download / manifest)
+            else:
+                fetch_release(from_tag, args.platform, download, from_bin, binaries)
             report["fromProvenance"] = "cosign and SHA256SUMS verified"
         else:
             from_bin = args.from_bin_dir.resolve()

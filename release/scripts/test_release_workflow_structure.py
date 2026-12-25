@@ -1320,6 +1320,39 @@ class CandidateWorkflowStructureTest(unittest.TestCase):
                 ],
             )
 
+    def test_every_built_rstack_refuses_a_changed_release(self) -> None:
+        """Each platform asks the bytes that it ships, before it hands them on."""
+        _, document = workflow("release-candidate.yml")
+        name = "Check that the built rstack refuses a changed release"
+        for job, condition, asset, upload in (
+            (
+                "build-platforms",
+                None,
+                '"candidate-platform/platform/rstack-${{ needs.validate.outputs.tag }}-${{ matrix.asset }}"',
+                "Upload native platform payload",
+            ),
+            (
+                "build-macos-platforms",
+                "matrix.group == 'core'",
+                '"candidate-native-shard/platform/${asset}.tar.gz"',
+                "Upload native macOS release shard",
+            ),
+            (
+                "assemble",
+                "needs.validate.outputs.unit == 'stack'",
+                '"candidate/bundle-root/rstack-${{ needs.validate.outputs.tag }}-linux-amd64"',
+                "Upload one candidate manifest and bundle",
+            ),
+        ):
+            with self.subTest(job=job):
+                steps = document["jobs"][job]["steps"]
+                names = [step.get("name") for step in steps]
+                step = steps[names.index(name)]
+                self.assertEqual(condition, step.get("if"))
+                self.assertIn(asset, step["run"])
+                self.assertIn("release/scripts/check-candidate-rstack.sh", step["run"])
+                self.assertLess(names.index(name), names.index(upload))
+
     def test_release_embeds_evidencectl_tag_and_publishes_latest_alias(self) -> None:
         _, document = workflow("release-candidate.yml")
         assemble = step_run(
@@ -2373,6 +2406,7 @@ class PublicationWorkflowStructureTest(unittest.TestCase):
                 "stage-draft",
                 "promote-images",
                 "finalize-assets",
+                "check-previous-rstack",
                 "publish",
                 "closeout-published",
                 "publish_client_npm",
@@ -2999,8 +3033,9 @@ class PublicationWorkflowStructureTest(unittest.TestCase):
                 f'{{"client": "{client}", "environment": "pypi"}}',
                 candidate,
             )
-        self.assertEqual(npm["needs"], ["verify", "finalize-assets"])
-        self.assertEqual(pypi["needs"], ["verify", "finalize-assets"])
+        needs = ["verify", "finalize-assets", "check-previous-rstack"]
+        self.assertEqual(npm["needs"], needs)
+        self.assertEqual(pypi["needs"], needs)
         publish = document["jobs"]["publish"]
         self.assertIn("publish_client_npm", publish["needs"])
         self.assertIn("publish_client_pypi", publish["needs"])
@@ -3139,6 +3174,297 @@ class PublicationWorkflowStructureTest(unittest.TestCase):
                     if field == "include":
                         selected = [entry["client"] for entry in selected]
                     self.assertEqual(expected, selected)
+
+
+class PreviousRstackWorkflowStructureTest(unittest.TestCase):
+    """The new and the previous rstack must accept a release before it is public."""
+
+    JOB = "check-previous-rstack"
+    ANNOUNCEMENT = "Check that the draft notes give the announced reason"
+    REASON = "The signing job moves to another workflow."
+    MARKER = "registry-stack-release-candidate-v2 manifest_sha256:" + "0" * 64
+    NOTES_WITH_THE_REASON = (
+        f"Before.\n\n{REASON}\n",
+        "Before.\r\n\r\nThe signing job moves\r\n  to another workflow.\r\n",
+        f"<!-- one -->\n{REASON}\n<!-- two\nlines -->",
+    )
+    NOTES_WITHOUT_THE_REASON = (
+        "Notes.",
+        "The signing job moves.",
+        REASON.lower(),
+        # Nobody sees a hidden comment.
+        f"Notes.\n<!-- {REASON} -->",
+        f"Notes.\n<!--\n{REASON}\n-->\nMore.",
+    )
+
+    def setUp(self) -> None:
+        _, self.document = workflow("release.yml")
+        self.jobs = self.document["jobs"]
+
+    def test_every_later_public_step_needs_the_check(self) -> None:
+        for name in ("publish_client_npm", "publish_client_pypi", "publish"):
+            self.assertIn(self.JOB, self.jobs[name]["needs"], name)
+        # publish starts also when a client job was skipped, so it names every
+        # job that must have passed.
+        self.assertIn(
+            f"needs.{self.JOB}.result == 'success' &&", self.jobs["publish"]["if"]
+        )
+
+    def test_the_check_only_reads_and_nothing_switches_it_off(self) -> None:
+        job = self.jobs[self.JOB]
+        self.assertEqual(["verify", "stage-draft", "finalize-assets"], job["needs"])
+        self.assertEqual({"contents": "read"}, job["permissions"])
+        self.assertEqual(10, job["timeout-minutes"])
+        for key in ("if", "environment", "continue-on-error"):
+            self.assertNotIn(key, job)
+        text = json.dumps(job)
+        for switch in ("inputs.", "vars.", "secrets.", "continue-on-error", "|| true"):
+            self.assertNotIn(switch, text)
+
+    def test_the_check_passes_for_a_unit_that_rstack_does_not_install(self) -> None:
+        # A skipped job would skip the jobs that need it, so only steps are
+        # conditional, and one step runs for each unit.
+        conditions = [step["if"] for step in self.jobs[self.JOB]["steps"]]
+        self.assertEqual("needs.verify.outputs.unit != 'stack'", conditions[0])
+        self.assertEqual({"needs.verify.outputs.unit == 'stack'"}, set(conditions[1:]))
+
+    def test_the_check_reads_the_files_that_this_run_signed(self) -> None:
+        steps = self.jobs["finalize-assets"]["steps"]
+        names = [step.get("name") for step in steps]
+        handover = steps[names.index("Hand over the signed files")]
+        self.assertGreater(
+            names.index("Hand over the signed files"),
+            names.index("Upload the checksum closure and its provenance"),
+        )
+        prefix = "release-assets/${{ needs.verify.outputs.asset_prefix }}"
+        self.assertEqual(
+            [
+                "release-assets/SHA256SUMS",
+                f"{prefix}-SHA256SUMS.sigstore.json",
+                f"{prefix}-release-manifest.json",
+                "release-assets/rstack-${{ needs.verify.outputs.tag }}-install.sh",
+                "release-assets/rstack-${{ needs.verify.outputs.tag }}-linux-amd64",
+            ],
+            handover["with"]["path"].splitlines(),
+        )
+        self.assertEqual("error", handover["with"]["if-no-files-found"])
+        self.assertTrue(handover["with"]["overwrite"])
+        download = next(
+            step
+            for step in self.jobs[self.JOB]["steps"]
+            if "actions/download-artifact@" in step.get("uses", "")
+        )
+        self.assertEqual(handover["with"]["name"], download["with"]["name"])
+        self.assertEqual("signed-files", download["with"]["path"])
+
+    def test_the_check_gets_the_reason_that_the_notes_give(self) -> None:
+        job = self.jobs[self.JOB]
+        step = next(step for step in job["steps"] if step.get("id") == "rstack")
+        self.assertEqual(
+            "${{ needs.stage-draft.outputs.break_reason }}", step["env"]["BREAK_REASON"]
+        )
+        self.assertEqual(
+            [
+                "set -euo pipefail",
+                "release/scripts/check-previous-rstack.sh",
+                '"${{ needs.verify.outputs.tag }}"',
+                "signed-files",
+            ],
+            [line.strip(" \\") for line in step["run"].splitlines()],
+        )
+        self.assertEqual({"answer": "${{ steps.rstack.outputs.answer }}"}, job["outputs"])
+
+    def run_announcement(
+        self, manifest: str, notes: str
+    ) -> tuple[subprocess.CompletedProcess[str], str]:
+        """Run the last step of stage-draft, and return what it hands over."""
+        job = self.jobs["stage-draft"]
+        step = job["steps"][-1]
+        self.assertEqual(self.ANNOUNCEMENT, step["name"])
+        self.assertEqual("needs.verify.outputs.unit == 'stack'", step["if"])
+        self.assertEqual(
+            {"break_reason": f"${{{{ steps.{step['id']}.outputs.break_reason }}}}"},
+            job["outputs"],
+        )
+        checkout = next(
+            step for step in job["steps"] if "actions/checkout@" in step.get("uses", "")
+        )
+        self.assertEqual(
+            "${{ needs.verify.outputs.promotion_revision }}", checkout["with"]["ref"]
+        )
+        self.assertNotIn("path", checkout["with"])
+        script = (
+            step["run"]
+            .replace("${{ needs.verify.outputs.tag }}", "v0.64.0")
+            .replace("${{ needs.verify.outputs.release_id }}", "beta-1")
+        )
+        self.assertNotIn("${{", script)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "release/manifests").mkdir(parents=True)
+            (root / "release/manifests/registry-stack-beta-1.yaml").write_text(
+                f"stack:\n  version: 0.64.0\n{manifest}", encoding="utf-8"
+            )
+            (root / "staged-draft.json").write_text(
+                json.dumps({"body": f"{notes}\n<!-- {self.MARKER} -->\n"}),
+                encoding="utf-8",
+            )
+            output = root / "output"
+            output.touch()
+            result = subprocess.run(
+                ["bash"],
+                input=script,
+                cwd=root,
+                env={
+                    **os.environ,
+                    "RUNNER_TEMP": str(root),
+                    "GITHUB_OUTPUT": str(output),
+                },
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            return result, output.read_text(encoding="utf-8")
+
+    def test_the_draft_notes_give_the_reason_before_anything_is_signed(self) -> None:
+        manifest = (
+            "publisher_check_break:\n  reason: |\n"
+            "    The signing job moves\n    to another workflow.\n"
+        )
+        for notes in self.NOTES_WITH_THE_REASON:
+            with self.subTest(notes=notes):
+                result, output = self.run_announcement(manifest, notes)
+                self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+                self.assertEqual(f"break_reason={self.REASON}\n", output)
+        for notes in self.NOTES_WITHOUT_THE_REASON:
+            with self.subTest(notes=notes):
+                result, output = self.run_announcement(manifest, notes)
+                self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+                self.assertEqual("", output)
+                self.assertIn(self.REASON, result.stdout)
+                self.assertIn("::error title=The draft notes lack", result.stdout)
+        self.assertIn("stage-draft", self.jobs["promote-images"]["needs"])
+        self.assertIn("stage-draft", self.jobs["finalize-assets"]["needs"])
+
+    def test_a_release_without_a_reason_needs_no_notes(self) -> None:
+        for manifest in ("", "publisher_check_break:\n  reason: '  '\n"):
+            with self.subTest(manifest=manifest):
+                result, output = self.run_announcement(manifest, "Notes.")
+                self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+                self.assertEqual("break_reason=\n", output)
+
+    def run_publication(
+        self,
+        state: str,
+        reason: str,
+        notes: str,
+        answer: str = "accepted",
+        unit: str = "stack",
+    ) -> tuple[subprocess.CompletedProcess[str], bool]:
+        """Run the last step of publish, and tell whether it published."""
+        step = next(
+            step
+            for step in self.jobs["publish"]["steps"]
+            if step.get("name") == "Publish immutable release"
+        )
+        self.assertEqual(
+            "${{ needs.stage-draft.outputs.break_reason }}", step["env"]["BREAK_REASON"]
+        )
+        self.assertEqual(
+            "${{ needs.check-previous-rstack.outputs.answer }}",
+            step["env"]["RSTACK_ANSWER"],
+        )
+        script = (
+            step["run"]
+            .replace("${{ needs.verify.outputs.tag }}", "v0.63.0")
+            .replace("${{ needs.verify.outputs.unit }}", unit)
+            .replace("${{ needs.verify.outputs.manifest_sha256 }}", "0" * 64)
+        )
+        self.assertNotIn("${{", script)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            draft = {
+                "id": 7,
+                "draft": True,
+                "published_at": None,
+                "prerelease": False,
+                "tag_name": "v0.63.0",
+                "name": "RegistryStack v0.63.0",
+                "body": f"{notes}\n<!-- {self.MARKER} -->\n",
+            }
+            published = {**draft, "draft": False, "published_at": "2027-01-01T00:00:00Z"}
+            (root / "after.json").write_text(json.dumps(published), encoding="utf-8")
+            (root / "state.json").write_text(
+                json.dumps(draft if state == "draft" else published), encoding="utf-8"
+            )
+            stub = root / "gh"
+            stub.write_text(
+                "#!/usr/bin/env bash\n"
+                "set -euo pipefail\n"
+                'if [[ " $* " == *" PATCH "* ]]; then\n'
+                "  cp after.json state.json\n"
+                "  touch patched\n"
+                "else\n"
+                "  cat state.json\n"
+                "fi\n",
+                encoding="utf-8",
+            )
+            stub.chmod(0o755)
+            result = subprocess.run(
+                ["bash"],
+                input=script,
+                cwd=root,
+                env={
+                    **os.environ,
+                    "PATH": f"{root}:{os.environ['PATH']}",
+                    "GITHUB_REPOSITORY": "registrystack/registry-stack",
+                    "EXPECTED_RELEASE_ID": "7",
+                    "EXPECTED_RELEASE_STATE": state,
+                    "BREAK_REASON": reason,
+                    "RSTACK_ANSWER": answer,
+                },
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            return result, (root / "patched").exists()
+
+    def test_publish_refuses_draft_notes_without_the_announced_reason(self) -> None:
+        for notes in self.NOTES_WITHOUT_THE_REASON:
+            with self.subTest(notes=notes):
+                result, published = self.run_publication("draft", self.REASON, notes)
+                self.assertNotEqual(0, result.returncode)
+                self.assertFalse(published)
+                self.assertIn(self.REASON, result.stderr)
+                self.assertIn("draft notes", result.stderr)
+
+    def test_publish_finds_the_reason_in_the_notes(self) -> None:
+        for notes in self.NOTES_WITH_THE_REASON:
+            with self.subTest(notes=notes):
+                result, published = self.run_publication("draft", self.REASON, notes)
+                self.assertEqual(0, result.returncode, result.stderr)
+                self.assertTrue(published)
+
+    def test_publish_needs_an_answer_and_a_reason_for_a_refusal(self) -> None:
+        for answer, reason, unit, expected in (
+            ("accepted", "", "stack", True),
+            ("refused", self.REASON, "stack", True),
+            ("refused", "", "stack", False),
+            ("", "", "stack", False),
+            ("", self.REASON, "stack", False),
+            ("", "", "discovery", True),
+        ):
+            with self.subTest(answer=answer, reason=reason, unit=unit):
+                result, published = self.run_publication(
+                    "draft", reason, self.REASON, answer=answer, unit=unit
+                )
+                self.assertEqual(expected, published, result.stderr)
+                self.assertEqual(expected, result.returncode == 0, result.stderr)
+
+    def test_a_retry_after_publication_changes_nothing(self) -> None:
+        result, published = self.run_publication("published", self.REASON, "Notes.")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertFalse(published)
 
 
 class MirrorBuildkitWorkflowStructureTest(unittest.TestCase):
@@ -3797,6 +4123,33 @@ class SupportingWorkflowStructureTest(unittest.TestCase):
             script,
         )
         self.assertIn("components: $components[0]", script)
+
+    def test_canary_compares_the_sigstore_trust_root_of_rstack(self) -> None:
+        _, document = workflow("release-canary.yml")
+        job = document["jobs"]["sigstore-trust-root"]
+        self.assertEqual({"contents": "read"}, job["permissions"])
+        for key in ("if", "needs", "continue-on-error"):
+            self.assertNotIn(key, job)
+        script = step_run(
+            document,
+            "sigstore-trust-root",
+            "Refuse a trust root that Sigstore has changed",
+        )
+        self.assertTrue(script.startswith("set -euo pipefail\n"))
+        self.assertNotIn("|| true", script)
+        self.assertIn(
+            "for name in trusted_root.json signing_config.v0.2.json; do", script
+        )
+        self.assertIn(
+            '"https://raw.githubusercontent.com/sigstore/root-signing/main/targets/${name}"',
+            script,
+        )
+        self.assertIn(
+            "python3 release/scripts/check_sigstore_trust_root.py \\\n"
+            '  --published-root "${published}/trusted_root.json" \\\n'
+            '  --signing-config "${published}/signing_config.v0.2.json"',
+            script,
+        )
 
     def test_scorecard_is_schedule_or_manual_only(self) -> None:
         text, _ = workflow("scorecard.yml")

@@ -7378,6 +7378,43 @@ class PublicationRecordTest(TestCase):
         self.assertEqual(newest, chart["appVersion"])
 
 
+class PublisherCheckBreakTest(TestCase):
+    """Validation of the field that announces a release the previous rstack refuses."""
+
+    def validate(self, field: str) -> subprocess.CompletedProcess[str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            _repo, manifest_path, _sha = _warnings_fixture_repo(Path(tmp))
+            with manifest_path.open("a", encoding="utf-8") as manifest:
+                manifest.write(field)
+            return run_tool("validate", str(manifest_path))
+
+    def test_a_reason_is_accepted(self) -> None:
+        result = self.validate(
+            "publisher_check_break:\n  reason: The signing job moves to another workflow.\n"
+        )
+        self.assertEqual(0, result.returncode, result.stderr)
+
+    def test_a_field_without_a_reason_is_refused(self) -> None:
+        for field in (
+            "publisher_check_break:\n",
+            "publisher_check_break: true\n",
+            "publisher_check_break: {}\n",
+            "publisher_check_break: {reason: ''}\n",
+            "publisher_check_break: {reason: '  '}\n",
+            "publisher_check_break: {reason: 7}\n",
+        ):
+            with self.subTest(field=field):
+                result = self.validate(field)
+                self.assertEqual(1, result.returncode, result.stdout)
+                self.assertIn("publisher_check_break", result.stderr)
+                self.assertIn("reason", result.stderr)
+
+    def test_another_field_is_refused(self) -> None:
+        result = self.validate("publisher_check_break: {reason: Moved., skip: true}\n")
+        self.assertEqual(1, result.returncode, result.stdout)
+        self.assertIn("unknown field(s) skip", result.stderr)
+
+
 class WarningsValidationTest(TestCase):
     """Validation coverage for structured release manifest warnings from 0.60.0 onward."""
 

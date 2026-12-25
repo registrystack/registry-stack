@@ -841,6 +841,39 @@ yq '(.warnings // [])[] | select(.classification | test("^breaking-"))' \
   release/manifests/registry-stack-<release-id>.yaml
 ```
 
+### Announce a release that the previous rstack refuses
+
+`rstack` updates only to a release that the signing job of this repository
+signed. It knows that job and the Sigstore services from its own release. If
+one of them changes without a release in between, the installed `rstack` refuses
+the new release, and people must install it with the installer of that release.
+
+Avoid this: ship the new trust root or signer in one release and use it from
+the next one. If you cannot, state the reason in the release manifest:
+
+```yaml
+publisher_check_break:
+  reason: The signing job moves to another workflow, because the old one closes.
+```
+
+`registry-release validate` refuses the field without a reason. Put the same
+reason into the release notes.
+
+Add these words to the notes before you start the publication run: to
+`release/notes/v<version>.md` before the tag, or to the notes of the draft after
+it. The job `stage-draft` compares them before anything is signed, and `publish`
+compares them again. Line breaks make no difference, and a hidden comment does
+not count.
+
+The publication asks the previous `rstack`, and this field is the only thing
+that lets a refused release go on. It excuses only a refusal of the publisher
+check, or an installer of the previous release that stops. See
+[The check of the previous rstack fails](#the-check-of-the-previous-rstack-fails).
+
+The nightly release canary compares the Sigstore trust root in
+`crates/registry-rstack/sigstore/` with the published one. If it fails, take the
+new copy as the README there describes and ship it in the next release.
+
 ### Prepare the documentation archive lock
 
 Run the maintained preparation command from your clean, committed release
@@ -1516,6 +1549,9 @@ workflow then:
   manifest digest to equal the recorded reference, avoiding revision-label
   self-reference.
 - Runs the release payload checks.
+- Asks the built `rstack` on Linux amd64, Linux arm64 and macOS for a preview of
+  the update from v0.60.0 to v0.61.0. It must accept the signed release, and
+  refuse the same release with one changed character.
 - Seals a candidate manifest and bundle that remain promotable for seven days.
 - Attests the manifest and bundle after re-verifying their bytes.
 - For Stack candidates that ship the Session image, runs the
@@ -1828,21 +1864,28 @@ Publication:
    one SLSA build provenance bundle for the checksum file, published as
    `registry-stack-v<version>-SHA256SUMS.intoto.jsonl` and recorded in the
    repository attestation store.
-5. Reconciles the exact version-appropriate client wheels on PyPI and root and
+5. Installs this release with its own installer. Its `rstack` must say that it
+   checked the publisher, and nothing excuses a failure. Then installs the highest
+   stable release below the tag, after `cosign` confirmed its checksum file, and
+   asks its `rstack` for a dry run of the update to this release. A refusal stops
+   the run before npm, PyPI and the release page, unless the release manifest
+   announces it. `rstack` checks signatures from v0.63.0 on. An earlier one
+   compares only checksums.
+6. Reconciles the exact version-appropriate client wheels on PyPI and root and
    platform packages on npm. v0.22.0 through v0.26.0 use the historical
    product projects. v0.26.1 and later use only `registry-stack-client` and
    `@registrystack/client-node` plus its three platform implementation packages
    and the Fetch-based `@registrystack/client` package.
    Absent packages use trusted short-lived credentials; existing packages must
    match the candidate bytes.
-6. Rechecks the full asset inventory, checksum signature, image digests, and
+7. Rechecks the full asset inventory, checksum signature, image digests, and
    completed client registry jobs, then publishes a public, non-prerelease
    GitHub Release.
-7. Dispatches the docs workflow with the exact released documentation digest.
+8. Dispatches the docs workflow with the exact released documentation digest.
    The same workflow rebuilds `/dev/` on every push to protected `main` while
    retaining the latest authenticated docs-bearing release at the canonical
    and versioned routes.
-8. Dispatches `registrystack-id` with the exact released tag, source commit,
+9. Dispatches `registrystack-id` with the exact released tag, source commit,
    and catalog SHA-256, waits for the correlated deployment, and requires the
    complete live catalog smoke. The publisher verifies the tag target and main
    ancestry, requires its reviewed committed bundle to match that source and
@@ -1924,7 +1967,10 @@ already merged or rides with it, and the publication record's PR when this bump
 merges first. A floor that already names that release, because the forward
 state path started there, needs no move. That PR sets `FORWARD_PATH_FLOOR` in
 `release/scripts/rehearse-upgrade.py` to that release, moves the tags
-`release/scripts/test_rehearse_upgrade.py` asserts on either side of it, and
+`release/scripts/test_rehearse_upgrade.py` asserts on either side of it, names
+that release in
+`deploy/examples/business-registration/tests/upgrade-from.txt`, from which the
+`workflow-upgrade` profile of CI starts, and
 restates it where this file's rehearsal section and
 `docs/site/src/content/docs/reference/api-stability.mdx` name the earliest
 release the rehearsal covers. `check_floor_is_current` in the same script refuses a
@@ -2010,6 +2056,7 @@ workflow from images on Linux only, so nothing else checks this path.
 | Candidate expires before the tag is pushed | Request and verify a new candidate |
 | `publish` refuses because `registrystack-id` `main` does not pin the release source, or the pin cannot be read | The tag has not been pushed. Merge the reviewed `registrystack-id` synchronization pull request for the exact release source commit and identifier catalog digest, or restore read access to the pin, then rerun `registry-release publish --plan <candidate-plan.json> --wait` |
 | Bound draft or publication step fails while the candidate remains valid | Fix the workflow on protected `main` if needed, then rerun `registry-release publish --plan <candidate-plan.json> --wait` |
+| `check-previous-rstack` fails, or `stage-draft` with "The draft notes lack the announced reason" | Read the title of the error. [The check of the previous rstack fails](#the-check-of-the-previous-rstack-fails) says what to do for each one |
 | Documentation dispatch or deployment fails after publication | Rerun `registry-release publish --plan <candidate-plan.json> --wait`; it verifies the immutable release and safely dispatches a new exact docs request when no healthy correlated run remains |
 | Identifier dispatch, deployment, or live smoke fails after publication | The identifier catalog is published by the same bound `release.yml` run as the images and tag, not by a separate closeout dispatch. Recover that run directly with `gh run rerun <run> --failed`, then rerun `registry-release publish --plan <candidate-plan.json> --wait` to verify; it reports the bound run's exact conclusion and refuses to report completion while it is failed. If the publisher bundle does not match, merge the reviewed synchronization for that exact released source before retrying. If it reports conflicting immutable bytes, stop and fix forward with a new release |
 | One final image tag already has the expected digest | Retry; publication accepts and re-verifies the exact digest |
@@ -2023,6 +2070,101 @@ workflow from images on Linux only, so nothing else checks this path.
 Never move a pushed tag, replace a published release asset, or overwrite a
 mismatched final image tag. Exact partial state is retryable; incompatible
 immutable state requires a new version.
+
+### The check of the previous rstack fails
+
+The job `check-previous-rstack` runs after the signing and before npm, PyPI and
+the release page. It asks the new `rstack` first, and then the previous one. When
+it fails, the draft, the images and the signed files stay as they are. The title
+of the error says what happened. No input, variable or label skips this check, and
+nobody publishes the draft by hand.
+
+**`rstack vB cannot install vB`.** The new release refuses its own files, so it
+would work for nobody. No reason in the release manifest helps. The cause is above
+the error.
+
+- A file is missing, empty or does not match the list: the run handed over wrong
+  files. Fix the workflow on protected `main` if needed, then run
+  `registry-release publish` again. It signs again.
+- `rstack` cannot confirm the publisher: compare the trust root in
+  `crates/registry-rstack/sigstore/` with the published one. If Sigstore signs
+  with a key that this release does not know, renew the trust root as the README
+  there describes and publish a new version. The trust root is part of the built
+  program, so a new run does not help.
+- The candidate was built before this job existed: its `rstack` does not check the
+  publisher, so it cannot pass. Build a new candidate. If the tag is already
+  pushed, publish a new version.
+- Anything else: find the cause and publish a new version.
+
+**`The check did not run`.** GitHub did not answer three times in a row, so nobody
+asked the previous `rstack`. This says nothing about the release. The check needs
+no Sigstore service, because it uses the trust root in
+`crates/registry-rstack/sigstore/`. When GitHub answers again, start the failed
+job and the jobs after it, and then follow the run:
+
+```sh
+gh run rerun <run> --failed
+release/scripts/registry-release publish --plan <candidate-plan.json> --wait
+```
+
+Keep this order. The first command builds, signs and uploads nothing again.
+Without it, the second one starts a new run, and that run signs again. The files
+of a run are kept for two days. After that, start a new run.
+
+**`The previous release cannot be used`.** The job did not start the previous
+release, because its files or `cosign` are not what they should be.
+
+- `cosign` does not confirm the signature, or a file does not match the list. This
+  has two possible causes. Run
+  `release/scripts/registry-release verify-public --tag v<previous-version>`:
+  - It refuses the signature or a checksum: a published file changed. Stop and
+    follow `SECURITY.md`.
+  - It accepts: the trust root in the repository is too old for this signature.
+    Renew it on protected `main` as the README in
+    `crates/registry-rstack/sigstore/` describes. Then run
+    `registry-release publish` again. The new run reads the renewed file.
+- `cosign` does not have the checksum that the workflow names: stop and find out
+  why the download changed. Do not change the checksum to make the job pass.
+
+**`rstack vA refuses vB`** or **`The installer of vA stops`.** People with the
+previous release cannot update to this one. In the second case the previous release
+does not even install itself. Another try gives the same answer. The words of the
+previous release are above the error.
+
+1. Find out why. If nobody planned it, stop. When the fault is in the release
+   workflow, fix it on protected `main` and run `registry-release publish` again.
+   When it is in this release, publish a new version. When it is in the previous
+   release, this release can be the repair: go on with step 2. Do not announce a
+   refusal that you cannot explain.
+2. If the refusal is right and you cannot avoid it, add `publisher_check_break`
+   with the reason to the release manifest on protected `main`, as
+   [Announce a release that the previous rstack refuses](#announce-a-release-that-the-previous-rstack-refuses)
+   describes. If the job says that the announced reason does not excuse the
+   refusal, this way is closed, because the publisher check is not the cause. If
+   the previous `rstack` installs but always fails for another cause, a new version
+   does not help, because it stops at the same place. Only a reviewed change of
+   `release/scripts/check-previous-rstack.sh` on protected `main` does. Then run
+   `registry-release publish` again.
+3. Before you start the run, add the same reason to the notes of the draft, and say
+   there that people install this release with its own installer. Keep the last
+   line, a hidden comment that binds the draft to the candidate:
+
+   ```sh
+   gh release view v<version> --json body --jq .body > notes.md
+   # Add the reason to notes.md.
+   gh release edit v<version> --notes-file notes.md
+   ```
+
+4. Run `registry-release publish --plan <candidate-plan.json> --wait`. It starts a
+   new run, which reads the manifest from protected `main`. "Re-run failed jobs"
+   is not enough, because it reads the old one.
+
+The candidate is valid for seven days. If the review and the merge on `main` take
+longer, publish a new version.
+
+**`The draft notes lack the announced reason`.** The job `stage-draft` stops here,
+before this run signs or publishes anything. Add the reason to the notes of the
+draft as in step 3, then run `gh run rerun <run> --failed`.
 
 ## Asynchronous controls
 

@@ -5367,6 +5367,50 @@ on:
         self.assertIn('npm --prefix "$recipe" ci', proof["run"])
         self.assertIn('bash "$recipe/tests/test-egress.sh"', proof["run"])
 
+    def test_the_upgrade_profile_starts_from_the_one_recorded_release(self) -> None:
+        for path in (
+            "release/scripts/rehearse-upgrade.py",
+            "deploy/examples/business-registration/tests/rehearse-upgrade.sh",
+            "deploy/examples/business-registration/tests/upgrade-from.txt",
+            "deploy/examples/business-registration/reviewed-notice/README.md",
+            "crates/registry-coordinator/src/lib.rs",
+        ):
+            with self.subTest(path=path):
+                outputs = classify(self.workspace, (path,), pull_request=True)
+                self.assertTrue(outputs["reference_host_smoke"])
+                self.assertTrue(outputs["ci_binaries"])
+        # A manifest does not name the old release, so it says nothing about the upgrade.
+        manifest = classify(self.workspace, ("release/manifests/registry-stack-beta-51.yaml",), pull_request=True)
+        self.assertFalse(manifest["reference_host_smoke"])
+        self.assertFalse(manifest["ci_binaries"])
+        steps = self.workflow_jobs["reference-host-smoke"]["steps"]
+        only = "matrix.profile == 'workflow-upgrade'"
+        cosign = next(step for step in steps if step["name"] == "Install cosign for the upgrade rehearsal")
+        rehearsal = next(step for step in steps if step["name"] == "Rehearse the upgrade from a published release")
+        report = next(step for step in steps if step["name"] == "Upload the upgrade report")
+        self.assertEqual([only] * 3, [step["if"] for step in (cosign, rehearsal, report)])
+        self.assertLess(steps.index(cosign), steps.index(rehearsal))
+        self.assertNotIn("continue-on-error", rehearsal)
+        run = rehearsal["run"]
+        # A newly published release must not change what this job tests.
+        self.assertIn('tag=$(<"$recipe/tests/upgrade-from.txt")', run)
+        self.assertNotRegex(run, r"v[0-9]+\.[0-9]+")
+        self.assertIn('--fetch-only --compact-set --from-tag "$tag"', run)
+        self.assertIn('git fetch --depth 1 --no-tags origin "refs/tags/$tag:refs/tags/$tag"', run)
+        self.assertIn('bash "$recipe/tests/rehearse-upgrade.sh" "$tag"', run)
+        self.assertEqual("error", report["with"]["if-no-files-found"])
+        self.assertIn(report["with"]["path"].rsplit("/", 1)[1], run)
+
+    def test_a_workspace_version_change_rehearses_the_upgrade(self) -> None:
+        # A release pull request changes the version in Cargo.toml, and the lock entries of the workspace members.
+        lock = LockChange(frozenset(), False, "workspace versions only")
+        for paths, change in ((("Cargo.toml",), None), (("Cargo.toml", "Cargo.lock"), lock)):
+            with self.subTest(paths=paths):
+                outputs = classify(self.workspace, paths, pull_request=True, lock_change=change)
+                self.assertTrue(outputs["reference_host_smoke"])
+                self.assertTrue(outputs["ci_binaries"])
+        self.assertIn("workflow-upgrade", self.workflow_jobs["reference-host-smoke"]["strategy"]["matrix"]["profile"])
+
     def test_reference_host_changes_require_both_browser_profiles(self) -> None:
         for path in (
             "deploy/examples/business-registration/casework/compose.yaml",
@@ -5398,7 +5442,7 @@ on:
         self.assertIn("needs.changes.outputs.reference_host_smoke", job["if"])
         self.assertEqual(job["strategy"]["matrix"]["profile"],
                          ["breg", "breg-ledger", "casework", "coordinator", "workflow", "workflow-image",
-                          "workflow-process", "source"])
+                          "workflow-process", "workflow-upgrade", "source"])
         self.assertIn("reference-host-smoke", self.workflow_jobs["ci-result"]["needs"])
         # Both profiles run the shared CI-profile binaries; neither compiles.
         self.assertIn("reference_host_smoke", CI_BINARY_CONSUMERS)
@@ -5484,7 +5528,8 @@ on:
         # Each profile that writes the browser receipt uploads it.
         checked = next(step for step in job["steps"] if step.get("name") == "Upload the checked browser receipt")
         self.assertEqual(
-            "matrix.profile != 'workflow-image' && matrix.profile != 'workflow-process'", checked["if"]
+            "matrix.profile != 'workflow-image' && matrix.profile != 'workflow-process'"
+            " && matrix.profile != 'workflow-upgrade'", checked["if"]
         )
         claim = next(
             step for step in job["steps"]
@@ -5544,14 +5589,18 @@ on:
         )
         self.assertEqual("matrix.profile == 'workflow-process'", compact["if"])
         # One run covers the overlay and the change to native containers and back.
+        self.assertEqual(compact["env"], {
+            "REFERENCE_COMPACT_IMAGE": "${{ steps.compact-image.outputs.image }}", "REFERENCE_COMPACT_ROLLBACK": "1",
+        })
+        self.assertIn('bash "$recipe/tests/run-reviewed-notice.sh"', compact["run"])
+        image = next(step for step in job["steps"] if step.get("id") == "compact-image")
+        self.assertEqual("matrix.profile == 'workflow-process' || matrix.profile == 'workflow-upgrade'", image["if"])
         for line in (
             '"$RUNNER_TEMP/ci-binaries/registry-compact"',
             "--file release/docker/Dockerfile.registry-compact",
             '.Config.Entrypoint == ["/usr/local/bin/registry-compact"]',
-            'REFERENCE_COMPACT_IMAGE="$image" REFERENCE_COMPACT_ROLLBACK=1',
-            'bash "$recipe/tests/run-reviewed-notice.sh"',
         ):
-            self.assertIn(line, compact["run"])
+            self.assertIn(line, image["run"])
         receipt = next(
             step for step in job["steps"]
             if step.get("name") == "Upload the shared process journey receipt"

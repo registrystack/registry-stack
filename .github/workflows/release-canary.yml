@@ -349,6 +349,36 @@ jobs:
               --deny-self-hosted-runners
           done
 
+  sigstore-trust-root:
+    name: Compare the Sigstore trust root of rstack
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout exact workflow revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+          submodules: false
+
+      - name: Refuse a trust root that Sigstore has changed
+        shell: bash
+        run: |
+          set -euo pipefail
+          published="${RUNNER_TEMP}/sigstore"
+          mkdir "${published}"
+          for name in trusted_root.json signing_config.v0.2.json; do
+            curl --fail --silent --show-error --location --proto '=https' \
+              --proto-redir '=https' --retry 3 --max-time 60 \
+              --output "${published}/${name}" \
+              "https://raw.githubusercontent.com/sigstore/root-signing/main/targets/${name}"
+          done
+          python3 release/scripts/check_sigstore_trust_root.py \
+            --published-root "${published}/trusted_root.json" \
+            --signing-config "${published}/signing_config.v0.2.json"
+
   macos-contract:
     name: macOS release-tool contract
     runs-on: macos-26
