@@ -68,7 +68,10 @@ class CapabilityTests(unittest.TestCase):
         self.assertEqual(declared["StepStatus"], set(INSPECTION["steps"][0]) | {"holdDetail", "connection"})
         self.assertEqual(
             declared["RecoveryStatus"],
-            {"retryAllowed", "retryAuthorized", "reason", "operation", "nextAction", "connection"},
+            {
+                "retryAllowed", "retryAuthorized", "reason", "operation", "nextAction",
+                "connection", "repeatableUntil",
+            },
         )
         self.assertEqual(declared["RunInspection"], {*INSPECTION, "followUp", "reminders", "receiptCheck"})
         self.assertEqual(declared["ReceiptCheck"], {"result", "lasting"})

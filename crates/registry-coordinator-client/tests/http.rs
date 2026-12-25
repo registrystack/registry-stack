@@ -840,7 +840,7 @@ async fn inspection_preserves_optional_retry_authority_and_refuses_null() {
             failure: registry_coordinator_client::CoordinatorProtocolFailure::Body,
         }
     ));
-    assert_eq!(server.count(), 4);
+    assert_eq!(server.count(), 5);
 }
 
 fn effect(step: &str, state: &str) -> Value {
@@ -3210,6 +3210,7 @@ fn dto_contract_tracks_the_runtime_generated_schema() {
     closed_message["resolvedBy"] = json!("person");
     let mut checked = inspection_with_work();
     checked["receiptCheck"] = json!({"result":"unavailable","lasting":true});
+    checked["recovery"]["repeatableUntil"] = json!("2026-10-10T12:04:00Z");
     for (schema, value) in [
         (&schemas["RunStatus"], status()),
         (&schemas["RunInspection"], checked.clone()),
@@ -3228,7 +3229,7 @@ fn dto_contract_tracks_the_runtime_generated_schema() {
         (&schemas["StepStatus"], held_step()),
         (
             &schemas["RunInspection"]["properties"]["recovery"],
-            inspection_with_work()["recovery"].clone(),
+            checked["recovery"].clone(),
         ),
         (
             &schemas["OperationIdentity"],
