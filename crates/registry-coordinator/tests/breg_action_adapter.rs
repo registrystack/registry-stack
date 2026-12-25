@@ -340,6 +340,135 @@ async fn changed_command_metadata_and_profile_never_send_a_mutation() {
     ));
 }
 
+/// Metadata of a later register that lists `earlier`, as (register, Action)
+/// revisions with the newest first.
+fn later_metadata(revisions: (&str, &str), earlier: &[(&str, &str)]) -> Value {
+    let mut later = metadata();
+    later["revision"] = json!(revisions.0);
+    later["actions"][0]["revision"] = json!(revisions.1);
+    later["actions"][0]["continuesFrom"] = earlier
+        .iter()
+        .map(|(registry, action)| json!({"registryRevision": registry, "revision": action}))
+        .collect();
+    later
+}
+
+fn revision(digit: &str) -> String {
+    format!("sha256:{}", digit.repeat(64))
+}
+
+#[tokio::test]
+async fn a_call_goes_on_over_a_listed_register_change_and_names_it() {
+    let server = MockServer::start().await;
+    let current = authority(&server).await;
+    Mock::given(method("POST"))
+        .and(path("/tenant/base/v1/actions/update-item"))
+        .respond_with(response(receipt()))
+        .expect(4)
+        .mount(&server)
+        .await;
+    let (adapters, issuer) = action_adapters(&server).await;
+    let command = request();
+    let prepared = prepare_party_action(&adapters, &command, 1).await;
+    let (second, third) = (
+        (revision("2"), revision("c")),
+        (revision("3"), revision("d")),
+    );
+    let attempt = |caller: AttemptCaller<'static>| {
+        let (adapters, command, prepared) = (&adapters, &command, &prepared);
+        async move {
+            match adapters
+                .ready_call(command, Some(prepared), false, caller)
+                .await
+            {
+                Ok(mut ready) => {
+                    let change = ready.take_register_change();
+                    (ready.go().await, change)
+                }
+                Err(outcome) => (outcome, None),
+            }
+        }
+    };
+    let (outcome, change) = attempt(party_lease(1)).await;
+    assert!(matches!(outcome, CallOutcome::Success(_)));
+    assert_eq!(change, None, "the register did not change");
+
+    // Two changes, and the command is older than both.
+    *current.lock().unwrap() = later_metadata(
+        (&third.0, &third.1),
+        &[(&second.0, &second.1), (REVISION, FINGERPRINT)],
+    );
+    for caller in [party_lease(2), AttemptCaller::Service] {
+        let (outcome, change) = attempt(caller).await;
+        assert!(matches!(outcome, CallOutcome::Success(_)));
+        assert_eq!(
+            serde_json::to_value(change).unwrap(),
+            json!({
+                "reviewedActionRevision": FINGERPRINT,
+                "currentActionRevision": third.1,
+                "preparedRegistryRevision": REVISION,
+                "currentRegistryRevision": third.0,
+            })
+        );
+    }
+    // A call whose change nobody took for the journal does not go.
+    let outcome = adapters
+        .call_attempt_as(&command, Some(&prepared), false, party_lease(3))
+        .await;
+    refusal(outcome, "prepared-command-mismatch");
+    // Another part of the register changed, and the Action did not.
+    *current.lock().unwrap() = later_metadata((&second.0, FINGERPRINT), &[(REVISION, FINGERPRINT)]);
+    let (outcome, change) = attempt(party_lease(3)).await;
+    assert!(matches!(outcome, CallOutcome::Success(_)));
+    assert_eq!(change.unwrap().current_action_revision, FINGERPRINT);
+
+    let requests = server.received_requests().await.unwrap();
+    let bodies: Vec<_> = requests
+        .iter()
+        .filter(|request| request.url.path() == "/tenant/base/v1/actions/update-item")
+        .map(|request| &request.body)
+        .collect();
+    assert!(bodies.windows(2).all(|pair| pair[0] == pair[1]));
+
+    // The list names the Action revision, but not the register of the command.
+    *current.lock().unwrap() = later_metadata((&third.0, &third.1), &[(&second.0, FINGERPRINT)]);
+    let (outcome, change) = attempt(party_lease(4)).await;
+    refusal(outcome, "prepared-command-mismatch");
+    assert_eq!(change, None, "nothing was sent");
+    // The list ends before the contract of the package.
+    *current.lock().unwrap() = later_metadata((&third.0, &third.1), &[(&second.0, &second.1)]);
+    let (outcome, _) = attempt(party_lease(4)).await;
+    refusal(outcome, "action-contract-changed");
+    issuer.stop().await;
+}
+
+#[tokio::test]
+async fn a_run_that_prepared_nothing_uses_the_action_that_continues_from_its_contract() {
+    let server = MockServer::start().await;
+    let current = authority(&server).await;
+    let client = client(&server, Arc::new(CountingToken::default()));
+    let (registry, action) = (revision("2"), revision("c"));
+    let mut later = later_metadata((&registry, &action), &[(REVISION, FINGERPRINT)]);
+    later["actions"][0]["execution"]["mode"] = json!("proposal");
+    let mut start = later["actions"][0]["routes"]["invoke"].take();
+    start["operationId"] = json!("actions.update-item.start");
+    later["actions"][0]["routes"] = json!({"start": start});
+    later["actions"][0]["conditionRoute"] = Value::Null;
+    later["actions"][0]["requiredConditionKeys"] = json!([]);
+    *current.lock().unwrap() = later;
+    match prepare(&client, "writer", &request()).await {
+        Err(outcome) => refusal(outcome, "action-contract-changed"),
+        Ok(_) => panic!("another mode never continues"),
+    }
+    *current.lock().unwrap() = later_metadata((&registry, &action), &[(REVISION, FINGERPRINT)]);
+    let prepared = prepare(&client, "writer", &request())
+        .await
+        .unwrap_or_else(|_| panic!("the listed contract prepares"));
+    let saved: Value = serde_json::from_slice(&prepared).unwrap();
+    assert_eq!(saved["binding"]["registry_revision"], registry);
+    assert_eq!(saved["binding"]["action_revision"], action);
+}
+
 #[tokio::test]
 async fn invalid_command_and_capsule_refuse_before_credentials_or_io() {
     let server = MockServer::start().await;

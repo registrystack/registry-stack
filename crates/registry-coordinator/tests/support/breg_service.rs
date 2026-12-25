@@ -93,6 +93,8 @@ pub struct Breg {
     roles: [String; 2],
     child: Option<Child>,
     metrics: Option<std::net::SocketAddr>,
+    /// The runtime files of the packages that were active, the current one last.
+    served: Vec<PathBuf>,
 }
 
 impl Breg {
@@ -158,6 +160,7 @@ impl Breg {
             ],
             child: None,
             metrics: None,
+            served: Vec::new(),
         };
         let password = uuid::Uuid::new_v4().simple().to_string();
         let (admin, connection) =
@@ -524,6 +527,7 @@ impl Breg {
 
     /// Start BReg with this runtime file and wait until it is ready.
     async fn serve(&mut self, runtime: &Path) {
+        self.served.push(runtime.to_path_buf());
         let log_path = self.root.join("service.log");
         let log = std::fs::OpenOptions::new()
             .append(true)
@@ -590,7 +594,13 @@ impl Breg {
         self.create_database(&admin, rehearsed).await;
         admin_connection.abort();
 
-        let baseline = self.root.join("build/package");
+        let live = self.served.last().unwrap().clone();
+        let mut runtime = read(&live);
+        let baseline = PathBuf::from(runtime["package"]["root"].as_str().unwrap());
+        let step = |name: &str| {
+            self.root
+                .join(format!("successor-{}-{name}", self.served.len()))
+        };
         let rehearsal = self.root.join("rehearsal.yaml");
         let admin_url = self.root.join("admin-url");
         operator(
@@ -605,9 +615,9 @@ impl Breg {
                 "--admin-url-file".as_ref(),
                 admin_url.as_os_str(),
             ],
-            &self.root.join("successor-provision-rehearsal.log"),
+            &step("provision-rehearsal.log"),
         );
-        let receipt = self.root.join("successor-receipt.json");
+        let receipt = step("receipt.json");
         operator(
             &ctl,
             &[
@@ -622,9 +632,9 @@ impl Breg {
                 "--output".as_ref(),
                 receipt.as_os_str(),
             ],
-            &self.root.join("successor-test.log"),
+            &step("test.log"),
         );
-        let build = self.root.join("successor-build");
+        let build = step("build");
         operator(
             &ctl,
             &[
@@ -637,10 +647,9 @@ impl Breg {
                 "--output".as_ref(),
                 build.as_os_str(),
             ],
-            &self.root.join("successor-package.log"),
+            &step("package.log"),
         );
         let package = build.join("package");
-        let live = self.root.join("live.yaml");
         operator(
             &ctl,
             &[
@@ -652,8 +661,9 @@ impl Breg {
                 "--admin-url-file".as_ref(),
                 admin_url.as_os_str(),
             ],
-            &self.root.join("successor-provision-live.log"),
+            &step("provision-live.log"),
         );
+        let (applied, successor) = (step("apply.log"), step("live.yaml"));
         let mut child = self.child.take().unwrap();
         child.kill().unwrap();
         child.wait().unwrap();
@@ -667,11 +677,9 @@ impl Breg {
                 "--package".as_ref(),
                 package.as_os_str(),
             ],
-            &self.root.join("successor-apply.log"),
+            &applied,
         );
-        let mut runtime = read(&live);
         runtime["package"]["root"] = json!(package);
-        let successor = self.root.join("successor-live.yaml");
         document(&successor, runtime);
         self.serve(&successor).await;
     }

@@ -464,6 +464,7 @@ pub fn failure_code(code: &str) -> Option<&'static str> {
         "caller-changed" => Some("caller-changed"),
         "database-changed" => Some("database-changed"),
         "database-unread" => Some("database-unread"),
+        "audit-unavailable" => Some("audit-unavailable"),
         "repeat-too-late" => Some("repeat-too-late"),
         _ => None,
     }

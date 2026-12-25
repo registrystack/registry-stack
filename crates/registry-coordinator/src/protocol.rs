@@ -344,7 +344,8 @@ impl CallRequest {
         }
         match adapters.call(self).await {
             CallOutcome::Success(value)
-                if value["data"] == record["data"] && value["meta"] == record["meta"] =>
+                if same_record(&record["data"], &value["data"])
+                    && value["meta"] == record["meta"] =>
             {
                 Ok(())
             }
@@ -365,6 +366,43 @@ impl CallRequest {
                 _ => false,
             }
     }
+}
+
+/// Whether a fresh read shows the saved record. A field that the register added
+/// since shows as a further `null` in `domainData`, which may also mean that the
+/// profile does not see its value. An edit always moves `revisionId`, so such a
+/// member hides none. Everything else is exact.
+fn same_record(saved: &Value, fresh: &Value) -> bool {
+    let (Some(saved), Some(fresh)) = (saved.as_object(), fresh.as_object()) else {
+        return saved == fresh;
+    };
+    saved.len() == fresh.len()
+        && saved.iter().all(|(name, value)| {
+            match (name.as_str(), value.as_object(), fresh.get(name)) {
+                ("domainData", Some(fields), Some(Value::Object(shown))) => {
+                    fields
+                        .iter()
+                        .all(|(field, value)| shown.get(field) == Some(value))
+                        && shown
+                            .iter()
+                            .all(|(field, value)| value.is_null() || fields.contains_key(field))
+                }
+                (_, _, shown) => shown == Some(value),
+            }
+        })
+}
+
+/// The change of the register that a call of an Action goes on over. BReg
+/// lists the earlier revisions, but records nothing about such a call.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegisterChange {
+    /// The Action revision in the package of the run.
+    pub reviewed_action_revision: String,
+    pub current_action_revision: String,
+    /// The register that the command was prepared under.
+    pub prepared_registry_revision: String,
+    pub current_registry_revision: String,
 }
 
 /// The pinned caller for one lease. Only a party call receives the admitted
@@ -396,6 +434,7 @@ pub struct ReadyCall<'a> {
     operation: Operation,
     time: Duration,
     caller: Option<[u8; 32]>,
+    register_change: Option<RegisterChange>,
     call: Pin<Box<dyn Future<Output = CallOutcome> + Send + 'a>>,
 }
 
@@ -410,6 +449,7 @@ impl<'a> ReadyCall<'a> {
             operation,
             time,
             caller: None,
+            register_change: None,
             call: Box::pin(call),
         }
     }
@@ -419,6 +459,21 @@ impl<'a> ReadyCall<'a> {
     #[must_use]
     pub fn signed_in_as(self, caller: Option<[u8; 32]>) -> Self {
         Self { caller, ..self }
+    }
+
+    /// Say over which change of the register this call goes on.
+    #[must_use]
+    pub fn over(self, register_change: Option<RegisterChange>) -> Self {
+        Self {
+            register_change,
+            ..self
+        }
+    }
+
+    /// Take the change of the register to write it to the audit journal. The
+    /// call does not go while the change is still here.
+    pub fn take_register_change(&mut self) -> Option<RegisterChange> {
+        self.register_change.take()
     }
 
     /// What the mark of this call saves and compares.
@@ -445,6 +500,9 @@ impl<'a> ReadyCall<'a> {
     /// Send without a permit. Only for a caller that keeps a record of its own
     /// before it sends, as a notice does.
     pub async fn go(self) -> CallOutcome {
+        if self.register_change.is_some() {
+            return crate::adapters::refused("prepared-command-mismatch");
+        }
         self.call.await
     }
 }
@@ -965,6 +1023,49 @@ mod tests {
                 descriptor.id
             );
         }
+    }
+
+    #[test]
+    fn a_further_null_field_is_the_same_record_and_nothing_else_is() {
+        use serde_json::json;
+        let saved = json!({"recordId": "a", "revisionId": "3",
+            "domainData": {"status": "open", "address": {"town": "North"}, "note": null}});
+        let with = |pointer: &str, name: &str, value: Value| {
+            let mut fresh = saved.clone();
+            fresh.pointer_mut(pointer).unwrap()[name] = value;
+            fresh
+        };
+        assert!(same_record(&saved, &saved));
+        assert!(same_record(
+            &saved,
+            &with("/domainData", "added", Value::Null)
+        ));
+        for (name, fresh) in [
+            ("a filled field", with("/domainData", "added", json!("x"))),
+            (
+                "a changed value",
+                with("/domainData", "status", json!("closed")),
+            ),
+            (
+                "an emptied value",
+                with("/domainData", "status", Value::Null),
+            ),
+            (
+                "a filled empty field",
+                with("/domainData", "note", json!("x")),
+            ),
+            (
+                "a structured value",
+                with("/domainData/address", "added", Value::Null),
+            ),
+            ("another revision", with("", "revisionId", json!("4"))),
+            ("a member of the record", with("", "added", Value::Null)),
+        ] {
+            assert!(!same_record(&saved, &fresh), "{name}");
+        }
+        let mut fewer = saved.clone();
+        fewer["domainData"].as_object_mut().unwrap().remove("note");
+        assert!(!same_record(&saved, &fewer), "a field that is gone");
     }
 
     struct Calls(AtomicUsize);

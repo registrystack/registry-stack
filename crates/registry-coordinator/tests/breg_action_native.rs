@@ -12,7 +12,9 @@ use registry_breg_client::{
 use registry_coordinator::{
     adapters::HttpAdapters,
     breg_action,
-    protocol::{AdapterSet, CallOutcome, CallRequest, Operation, ReconciliationOutcome},
+    protocol::{
+        AdapterSet, AttemptCaller, CallOutcome, CallRequest, Operation, ReconciliationOutcome,
+    },
     runtime::RuntimeConfig,
 };
 use serde_json::{json, Value};
@@ -349,11 +351,12 @@ fn with_remarks(registry: &mut Value) {
 }
 
 /// A register change that has nothing to do with the Action is activated between
-/// the saved command and its request. The register does not take the command, no
+/// a saved command and its request, and the command still goes. After a change of
+/// the time zone the register takes no command that was saved before it, no
 /// record changes, and a command prepared after the change is taken.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "native BReg prerequisites; run products/coordinator/scripts/test-breg-action.py"]
-async fn a_harmless_activation_refuses_the_saved_command_and_changes_no_record() {
+async fn a_saved_command_goes_on_over_a_harmless_activation_and_over_no_other() {
     let issuer = support::issuer().await;
     let mut service = Breg::start_extended(
         &issuer,
@@ -403,12 +406,19 @@ async fn a_harmless_activation_refuses_the_saved_command_and_changes_no_record()
         idempotency_key: Some(key.into()),
         operation_contract: Some(action_contract(&before.value)),
     };
-    let saved = update("coordinator-before-the-change");
-    let prepared = adapters
-        .prepare(&saved)
-        .await
-        .unwrap_or_else(|_| panic!("the command prepares"))
-        .unwrap();
+    let prepare = |request: CallRequest| {
+        let adapters = &adapters;
+        async move {
+            let prepared = adapters
+                .prepare(&request)
+                .await
+                .unwrap_or_else(|_| panic!("the command prepares"))
+                .unwrap();
+            (request, prepared)
+        }
+    };
+    let (saved, prepared) = prepare(update("coordinator-before-the-changes")).await;
+    let (held, held_command) = prepare(update("coordinator-held-command")).await;
 
     service
         .activate(|registry| {
@@ -418,46 +428,191 @@ async fn a_harmless_activation_refuses_the_saved_command_and_changes_no_record()
                 .push(json!({"id":"note", "type":"string", "maximumLength":80, "classification":"internal"}));
         })
         .await;
-    let client = service.client(&issuer);
-    let after = client.registry_contract(Some("writer")).await.unwrap();
+    let harmless = service.client(&issuer);
+    let harmless = harmless.registry_contract(Some("writer")).await.unwrap();
     assert_ne!(
-        after.value.registry_revision(),
+        harmless.value.registry_revision(),
         before.value.registry_revision()
     );
+    let mut ready = adapters
+        .ready_call(&saved, Some(&prepared), false, AttemptCaller::Service)
+        .await
+        .unwrap_or_else(|_| panic!("the register continues from the saved one"));
+    let change = ready.take_register_change().unwrap();
+    assert_eq!(
+        (
+            change.prepared_registry_revision.as_str(),
+            change.current_registry_revision.as_str()
+        ),
+        (
+            before.value.registry_revision(),
+            harmless.value.registry_revision()
+        )
+    );
+    accepted(ready.go().await);
+
+    service
+        .activate(|registry| registry["project"]["timezone"] = json!("Asia/Colombo"))
+        .await;
+    let client = service.client(&issuer);
+    let after = client.registry_contract(Some("writer")).await.unwrap();
     assert_eq!(
         action_contract(&after.value).action_revision,
         action_contract(&before.value).action_revision,
         "the Action itself did not change"
     );
-
+    let sent = proxy.observations()["commands"].clone();
     refused(
-        adapters.call_prepared(&saved, Some(&prepared)).await,
+        adapters.call_prepared(&held, Some(&held_command)).await,
         "prepared-command-mismatch",
     );
-    assert_eq!(proxy.observations()["commands"], json!([]));
+    assert_eq!(proxy.observations()["commands"], sent);
     let read_options = BRegRecordOptions::default()
         .access_profile("writer")
         .unwrap();
-    let current = || async {
+    let revision = || async {
         let data = client
             .get_record("items", &record, &read_options)
             .await
             .unwrap()
             .value
             .data;
-        (data.domain_data["label"].clone(), data.revision_id)
+        assert_eq!(data.domain_data["label"], "After");
+        data.revision_id
     };
-    assert_eq!(current().await, (json!("Before"), "1".into()));
+    assert_eq!(revision().await, "2", "only the first command wrote");
 
     // A new case with the same saved contract is taken.
-    let next = update("coordinator-after-the-change");
-    let prepared = adapters
-        .prepare(&next)
-        .await
-        .unwrap_or_else(|_| panic!("the saved contract still fits"))
-        .unwrap();
+    let (next, prepared) = prepare(update("coordinator-after-the-changes")).await;
     accepted(adapters.call_prepared(&next, Some(&prepared)).await);
-    assert_eq!(current().await, (json!("After"), "2".into()));
+    assert_eq!(revision().await, "3");
+    drop(client);
+    drop(adapters);
+    drop(proxy);
+    service.finish();
+    issuer.stop().await;
+}
+
+/// The answer of a call is lost, and the register then changes twice. After an
+/// added field the repeat gets the first answer. After a new hook that only
+/// informs the register refuses the repeat, which says nothing about the first
+/// call. The record is written once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "native BReg prerequisites; run products/coordinator/scripts/test-breg-action.py"]
+async fn a_lost_answer_comes_back_over_an_added_field_and_not_over_a_new_hook() {
+    let issuer = support::issuer().await;
+    // Nothing listens there. The hook only has to change the register.
+    let mut service = Breg::start_events(&issuer, "http://127.0.0.1:9").await;
+    let client = service.client(&issuer);
+    let before = client.registry_contract(Some("writer")).await.unwrap();
+    let BRegDirectWrite::Create(create) = before
+        .value
+        .select_direct_write("records.item.create", "writer")
+        .unwrap()
+    else {
+        panic!("native Create binding")
+    };
+    let record = client
+        .create_record(
+            &create,
+            &BRegCreateRequest::new(
+                json!({"owner":"coordinator-reader", "label":"Before"})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            )
+            .unwrap(),
+            &BRegIdempotencyKey::parse("coordinator-lost-answer-seed").unwrap(),
+            BRegRecordFormat::Json,
+        )
+        .await
+        .unwrap()
+        .value
+        .data
+        .record_id;
+    let mut proxy = LostResponse::start_action(&service.base_url, "update-item");
+    let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+    let mut runtime = support::config(root.path(), &issuer, &proxy.base_url, "http://127.0.0.1:1");
+    runtime.connections.remove("notices");
+    breg_connection(&mut runtime).profile = "writer".into();
+    let adapters = HttpAdapters::new(&runtime).unwrap();
+    let request = CallRequest {
+        connection: "applications".into(),
+        operation: Operation::InvokeBregAction,
+        input: json!({"input":{"targetId":record, "label":"After"}}),
+        idempotency_key: Some("coordinator-lost-answer".into()),
+        operation_contract: Some(action_contract(&before.value)),
+    };
+    let prepared = adapters
+        .prepare(&request)
+        .await
+        .unwrap_or_else(|_| panic!("the command prepares"))
+        .unwrap();
+    match adapters.call_prepared(&request, Some(&prepared)).await {
+        CallOutcome::Uncertain { code } => assert_eq!(code, "transport-uncertain"),
+        _ => panic!("a lost answer stays uncertain"),
+    }
+
+    service
+        .activate(|registry| {
+            registry["recordTypes"]["item"]["fields"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"id":"note", "type":"string", "maximumLength":80, "classification":"internal"}));
+        })
+        .await;
+    let client = service.client(&issuer);
+    let harmless = client.registry_contract(Some("writer")).await.unwrap();
+    assert_ne!(
+        action_contract(&harmless.value).action_revision,
+        action_contract(&before.value).action_revision
+    );
+    let send_again = || async {
+        let mut ready = adapters
+            .ready_call(&request, Some(&prepared), false, AttemptCaller::Service)
+            .await
+            .unwrap_or_else(|_| panic!("the register continues from the saved one"));
+        ready.take_register_change().unwrap();
+        ready.go().await
+    };
+    let receipt = accepted(send_again().await);
+    assert_eq!(receipt["results"]["item"]["recordId"], record);
+    assert_eq!(receipt["results"]["item"]["revision"], 2);
+
+    service
+        .activate(|registry| {
+            registry["recordTypes"]["item"]["hooks"] = json!([{
+                "id":"item-changed", "phase":"after", "trigger":"patched", "projection":["label"],
+                "handler":{"type":"url", "destinationId":"coordinator"}
+            }]);
+        })
+        .await;
+    refused(send_again().await, "product-refused");
+    let observations = proxy.observations();
+    let commands = observations["commands"].as_array().unwrap();
+    let statuses: Vec<_> = commands
+        .iter()
+        .map(|command| command["responseStatus"].clone())
+        .collect();
+    assert_eq!(statuses, [json!(200), json!(200), json!(409)]);
+    assert!(commands
+        .iter()
+        .all(|command| command["bodyHash"] == commands[0]["bodyHash"]));
+    let client = service.client(&issuer);
+    let written = client
+        .get_record(
+            "items",
+            &record,
+            &BRegRecordOptions::default()
+                .access_profile("writer")
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+        .value
+        .data;
+    assert_eq!(written.domain_data["label"], "After");
+    assert_eq!(written.revision_id, "2", "only the first call wrote");
     drop(client);
     drop(adapters);
     drop(proxy);

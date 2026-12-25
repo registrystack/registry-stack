@@ -18,11 +18,13 @@ use crate::{
     definition::{CallAs, MANDATE_NOT_HELD},
     protocol::{
         CallOutcome, CallRequest, DeclaredRefusal, Operation, ReadyCall, ReconciliationOutcome,
+        RegisterChange,
     },
 };
 
 /// Package-pinned specialization exported by the owning BReg compiler.
-/// Current caller metadata must promote the same Action before every attempt.
+/// Current caller metadata must promote the same Action before every attempt,
+/// or an Action that lists this one as a revision it continues from.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -37,6 +39,15 @@ impl ActionContract {
     /// Whether BReg would accept a call that was reviewed with this contract.
     pub(crate) fn is_current(&self, revision: &str, mode: BRegActionMode) -> bool {
         self.action_revision == revision && self.mode == mode
+    }
+
+    /// Whether BReg says that the current Action goes on from this contract.
+    fn is_continued_by(&self, action: &BRegActionBinding) -> bool {
+        self.mode == action.mode()
+            && action
+                .continues_from()
+                .iter()
+                .any(|earlier| earlier.definition_revision() == self.action_revision)
     }
 }
 
@@ -57,8 +68,8 @@ pub(crate) enum ContractMismatch {
     Changed,
 }
 
-/// The current Action of a saved contract. The call and `check-actions` both
-/// compare with this function.
+/// The current Action of a saved contract: the same one, or one that continues
+/// from it. The call and `check-actions` both compare with this function.
 pub(crate) fn current_action(
     metadata: &BRegMetadata,
     profile: &str,
@@ -67,7 +78,9 @@ pub(crate) fn current_action(
     let action = metadata
         .select_action(&expected.action_id, profile)
         .map_err(|_| ContractMismatch::NotOffered)?;
-    if expected.is_current(action.definition_revision(), action.mode()) {
+    if expected.is_current(action.definition_revision(), action.mode())
+        || expected.is_continued_by(&action)
+    {
         Ok(action)
     } else {
         Err(ContractMismatch::Changed)
@@ -369,7 +382,8 @@ pub(crate) async fn receipt(
 
 /// Rebind saved evidence to fresh caller-filtered metadata and perform exactly
 /// the original invocation. This never fetches replacement target conditions.
-/// The configured client must disable internal mutation retries.
+/// It keeps no journal, so it sends nothing over a change of the register. The
+/// configured client must disable internal mutation retries.
 pub async fn execute(
     client: &BaseRegistryClient,
     profile: &str,
@@ -383,7 +397,9 @@ pub async fn execute(
 }
 
 /// The same command, up to its write. The register is compared here, and the
-/// write that follows uses the Action that this comparison returned.
+/// write that follows uses the Action that this comparison returned. A register
+/// that continues from the one the command was prepared under is admitted, and
+/// the call then names the change.
 pub(crate) async fn ready<'a>(
     service: &'a BaseRegistryClient,
     profile: &str,
@@ -401,8 +417,20 @@ pub(crate) async fn ready<'a>(
     let action = binding(service, profile, request.operation, expected).await?;
     let invocation = data_client(service, stated.as_ref())
         .0
-        .recover_action(&action, &prepared, &input.input, &key)
+        .recover_continued_action(&action, &prepared, &input.input, &key)
         .map_err(|_| refused("prepared-command-mismatch"))?;
+    let earlier = invocation.prepared_under();
+    let change = (earlier.is_some() || expected.action_revision != action.definition_revision())
+        .then(|| RegisterChange {
+            reviewed_action_revision: expected.action_revision.clone(),
+            current_action_revision: action.definition_revision().to_owned(),
+            prepared_registry_revision: earlier
+                .map_or(action.registry_revision(), |register| {
+                    register.registry_revision()
+                })
+                .to_owned(),
+            current_registry_revision: action.registry_revision().to_owned(),
+        });
     let operation = request.operation;
     Ok(product_call(operation, None, async move {
         let (client, call_as) = data_client(service, stated.as_ref());
@@ -426,7 +454,8 @@ pub(crate) async fn ready<'a>(
             },
             Err(error) => failure(error, true, call_as),
         }
-    }))
+    })
+    .over(change))
 }
 
 #[cfg(test)]

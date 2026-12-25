@@ -42,6 +42,10 @@ pub(crate) const REFUSALS: [&str; 5] = [
 /// sent. The next attempt asks again.
 pub(crate) const DATABASE_UNREAD: &str = "database-unread";
 
+/// The audit journal took no entry for a call that needs one before it goes, so
+/// nothing was marked or sent. The next attempt asks again.
+pub(crate) const AUDIT_UNAVAILABLE: &str = "audit-unavailable";
+
 const DATABASE_DOMAIN: &[u8] = b"registry-coordinator/sending-database/v1";
 
 /// The code of a held send, or nothing for any other text.

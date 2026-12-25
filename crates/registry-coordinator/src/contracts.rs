@@ -211,6 +211,31 @@ impl OperationContract {
         first_violation(&self.output_validator, value)
     }
 
+    /// Drops each `null` field of a Record in `value` that the imported record
+    /// contract does not name: the register added it after the contract was
+    /// generated. A filled one stays, and [`Self::check_output`] refuses it.
+    pub(crate) fn drop_unnamed_empty_fields(&self, value: &mut Value) {
+        for (schema, record) in [
+            ("/$defs/RegistryRecord", "/data"),
+            // A lookup and a read in force answer with the record itself.
+            ("", ""),
+        ] {
+            let contract = self
+                .output
+                .pointer(&format!("{schema}/properties/domainData"));
+            let Some(contract) = contract.filter(|it| it["additionalProperties"] == json!(false))
+            else {
+                continue;
+            };
+            if let Some(Value::Object(fields)) = value.pointer_mut(&format!("{record}/domainData"))
+            {
+                fields.retain(|name, field| {
+                    !field.is_null() || contract["properties"].get(name).is_some()
+                });
+            }
+        }
+    }
+
     pub fn check_refusal(&self, value: &Value) -> Result<(), Violation> {
         match &self.refusal_validator {
             Some(validator) => first_violation(validator, value),
@@ -1957,6 +1982,50 @@ mod tests {
                     "{operation:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn a_field_the_record_contract_does_not_name_is_dropped_only_while_empty() {
+        let imported = BTreeMap::from([(
+            "person".to_owned(),
+            json!({
+                "$id": "urn:breg:record-type:person", "type": "object",
+                "properties": {"name": {"type": "string"}, "note": {"type": "string"}}
+            }),
+        )]);
+        let named = json!({"name": "Synthetic", "note": null});
+        for (operation, path) in [
+            (Operation::ReadRecord, "/data/domainData"),
+            (Operation::ReadRecordV2, "/data/domainData"),
+            (Operation::LookupRecord, "/domainData"),
+        ] {
+            let record = json!({"recordId": "r-1", "revisionId": "1", "domainData": named});
+            let provenance = json!({"recordId": "r-1", "revisionId": "1",
+                "observedAt": "2026-01-01T00:00:00Z"});
+            let mut read = if operation == Operation::LookupRecord {
+                record
+            } else {
+                json!({"data": record, "meta": {"registryId": "registry",
+                    "datasetId": "dataset", "recordTypeId": "person"}})
+            };
+            read["provenance"] = provenance;
+            let specialized =
+                resolve_record(operation, &json!({"contract": "person"}), &imported).unwrap();
+            assert_eq!(specialized.check_output(&read), Ok(()), "{operation:?}");
+
+            let mut later = read.clone();
+            later.pointer_mut(path).unwrap()["remark"] = Value::Null;
+            assert!(specialized.check_output(&later).is_err(), "{operation:?}");
+            let shown = later.clone();
+            contract(operation).drop_unnamed_empty_fields(&mut later);
+            assert_eq!(later, shown, "without a record contract every field counts");
+            specialized.drop_unnamed_empty_fields(&mut later);
+            assert_eq!(later, read, "a named field stays, also while it is empty");
+
+            later.pointer_mut(path).unwrap()["remark"] = json!("filled");
+            specialized.drop_unnamed_empty_fields(&mut later);
+            assert!(specialized.check_output(&later).is_err(), "{operation:?}");
         }
     }
 

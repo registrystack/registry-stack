@@ -1567,7 +1567,10 @@ impl Worker {
                 let withdraws =
                     request.operation == crate::protocol::Operation::CancelReviewRequest;
                 let stopped = |reason| {
-                    if withdraws || reason == crate::store::DATABASE_UNREAD {
+                    if withdraws
+                        || reason == crate::store::DATABASE_UNREAD
+                        || reason == crate::store::AUDIT_UNAVAILABLE
+                    {
                         try_later(reason, job.job.uncertain)
                     } else if crate::store::SEND_REFUSALS.contains(&reason) {
                         // An accepted Proposal draft can be behind this without
@@ -1676,11 +1679,12 @@ impl Worker {
                 let mut repeatable_until = None;
                 let result = match ready {
                     Err(outcome) => outcome,
-                    Ok(ready) => {
+                    Ok(mut ready) => {
                         let ready_at = tokio::time::Instant::now();
+                        let register_change = ready.take_register_change();
                         let permit = match self
                             .store
-                            .before_send(job, ready.sending())
+                            .before_send(job, ready.sending(), register_change.as_ref())
                             .await
                             .map_err(|_| DispatchError::Unavailable)?
                         {
@@ -1727,7 +1731,7 @@ impl Worker {
                 // through the project's pinned interpretation Transform.
                 let interpreted = request.operation.interprets_response()
                     && matches!(result, CallOutcome::Success(_));
-                let result = match result {
+                let mut result = match result {
                     CallOutcome::Success(response) if request.operation.interprets_response() => {
                         in_lane(|| {
                             crate::external_http::interpret_command(
@@ -1741,6 +1745,9 @@ impl Worker {
                     }
                     result => result,
                 };
+                if let CallOutcome::Success(value) = &mut result {
+                    contract.drop_unnamed_empty_fields(value);
+                }
                 let valid = match &result {
                     CallOutcome::Success(value) => {
                         in_lane(|| contract.check_output(value)).is_ok()
