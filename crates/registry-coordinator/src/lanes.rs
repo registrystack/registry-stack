@@ -12,10 +12,10 @@
 //! time: see [`crate::brake`].
 
 use crate::{
-    brake::{Brake, Change, Heard, PAUSES},
+    brake::{Brake, Change, Heard, Tries, PAUSES},
     metrics::{Metrics, StepAttempt},
     runtime::{ConnectionConfig, RuntimeConfig, DEFAULT_OUTSIDE_CALLS, DEFAULT_PRODUCT_CALLS},
-    store::{held_back, Job, LaneDispatchers, Store, EVERY_CONNECTION},
+    store::{brake_rule, Job, LaneDispatchers, Store, EVERY_CONNECTION},
     worker::Worker,
     CoordinatorError, Result,
 };
@@ -244,8 +244,8 @@ impl LaneFailure {
 /// The step in one lane.
 struct Lane {
     connection: String,
-    /// Whether it is the one try of a paused connection.
-    tries: bool,
+    /// The pauses that it is the one try of.
+    tries: Tries,
     heard: Arc<OnceLock<Heard>>,
 }
 
@@ -312,7 +312,7 @@ impl Lanes {
             .plan
             .full(busy.lanes.values().map(|lane| lane.connection.as_str()))
         {
-            left_out.extend(busy.brake.holding(Instant::now()).map(held_back));
+            left_out.extend(busy.brake.rules(Instant::now()).map(brake_rule));
             match self
                 .dispatchers
                 .claim(self.maintenance.next_claim(), left_out)
@@ -322,7 +322,11 @@ impl Lanes {
                 Claim::Leased(job) => {
                     let connection = job.job.connection().to_owned();
                     let lane = Lane {
-                        tries: job.job.pausable && busy.brake.claimed(&connection),
+                        tries: job
+                            .job
+                            .pausable
+                            .map(|asks| busy.brake.claimed(&connection, asks))
+                            .unwrap_or_default(),
                         heard: job.job.heard.clone(),
                         connection,
                     };
@@ -373,7 +377,7 @@ impl Lanes {
         if paused {
             tracing::warn!(
                 connection,
-                "a service failed three times in a row; one step at a time tries it, and the others wait without using an attempt"
+                "a service failed three times in a row, or gave answers that cannot be used; one step at a time tries it, and the others wait without using an attempt"
             );
         } else {
             tracing::info!(connection, "a service answers again; its steps go on");

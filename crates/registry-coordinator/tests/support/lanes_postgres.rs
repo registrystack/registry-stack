@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::{
+    brake::{Asks, Reply},
     definition::{CompletionDefinition, Definition},
     protected_state::StateKeys,
     protocol::{AdapterSet, CallOutcome, CallRequest, CompletionObservation, Operation},
@@ -158,7 +159,7 @@ workflow:
   outcomes: {done: {type: 'null'}, unavailable: {type: 'null'}}
 "#;
 const FUNCTIONS: &str = r#"
-fn message(args) { let input = args["input"]; #{ senderProfile: "reminders", to: #{ email: "applicant@example.invalid" }, content: #{ text: "Synthetic notice" } } }
+fn message(args) { let input = args["input"]; #{ senderProfile: "reminders", to: #{ email: "applicant@example.invalid" }, content: #{ text: if "faulty" in input { "Faulty notice" } else { "Synthetic notice" } } } }
 fn action(args) { #{input: #{applicationId: "00000000-0000-4000-8000-000000000001", reason: "Synthetic reason"}} }
 fn record(args) { #{collection: "people", recordId: "synthetic"} }
 fn heavy(args) { let count = 0; for turn in 0..TURNS { count += 1; } "go" }
@@ -213,6 +214,8 @@ enum Answer {
     Lost,
     /// A clear no.
     Refusal,
+    /// The service answers, but it cannot work on a faulty message.
+    ByContent,
 }
 
 /// Every service behind the worker, with how many calls each one had at once.
@@ -352,6 +355,12 @@ impl AdapterSet for Services {
                     retry_after: None,
                 }
             }
+            Some(Answer::ByContent) if request.input["content"]["text"] == "Faulty notice" => {
+                return CallOutcome::Uncertain {
+                    code: "external-uncertain".into(),
+                }
+            }
+            Some(Answer::ByContent) => {}
             Some(Answer::Refusal) => {
                 return CallOutcome::Refused {
                     code: "product-refused".into(),
@@ -1644,6 +1653,59 @@ async fn a_case_that_was_held_back_until_its_limit_expires_without_doubt() {
     assert_eq!(services.calls_to("tax"), failed, "nothing more was sent");
 }
 
+/// A command that may have arrived waits in the pause like the others, but its
+/// doubt stays. After the limit only a person can end the case.
+#[tokio::test]
+async fn a_command_in_doubt_that_reaches_its_limit_in_a_pause_needs_a_person() {
+    let services = Services::new(&[]);
+    let rig = Rig::new(services.clone()).await;
+    let dispatchers = rig.store.lane_dispatchers().unwrap();
+    let mut runs = Vec::new();
+    // The first repeats by itself. A person sends the second one again.
+    for answer in [Answer::Lost, Answer::Doubt] {
+        services.answer("tax", answer);
+        let run = rig.call(&call("tax")).await;
+        let job = rig.lease(&dispatchers, "call").await;
+        let sent = rig.worker().send(&job).await.unwrap();
+        dispatchers.finish(&job, sent).await.unwrap();
+        if answer == Answer::Doubt {
+            rig.store.retry_same(run, BINDING).await.unwrap();
+        }
+        let (state, _, uncertain, _) = rig.job(run, "call").await;
+        assert_eq!((state.as_str(), uncertain), ("pending", true));
+        // The pause has to begin without this case.
+        rig.sql("UPDATE {schema}.jobs SET next_attempt_at=clock_timestamp()+interval '30 minutes' WHERE state='pending'")
+            .await;
+        runs.push(run);
+    }
+    let _loop = rig.paused("tax", &[("tax", 2, true)]).await;
+    let called = services.calls_to("tax");
+    rig.due_now().await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    for run in &runs {
+        let (state, ..) = rig.job(*run, "call").await;
+        assert_eq!(state, "pending", "it waits in the pause");
+    }
+
+    rig.sql(
+        "UPDATE {schema}.runs SET deadline_at=clock_timestamp()-interval '1 second'
+          WHERE run_id IN (SELECT run_id FROM {schema}.jobs WHERE state='pending' AND uncertain)",
+    )
+    .await;
+    for run in runs {
+        until("the case has reached its limit", || async {
+            rig.job(run, "call").await.3.as_deref() == Some("deadline-reached")
+        })
+        .await;
+        let status = rig.store.status(run).await.unwrap();
+        assert_eq!(status.state, "attention", "the case needs a person");
+        assert!(status.uncertain);
+        let refusal = rig.store.retry_same(run, BINDING).await.unwrap_err();
+        assert_eq!(refusal.code, "retry-refused");
+    }
+    assert_eq!(services.calls_to("tax"), called, "nothing more was sent");
+}
+
 /// While the service is down, one case at a time tries it. The first clear
 /// answer sends all of them, and nobody does anything for it.
 #[tokio::test]
@@ -1683,7 +1745,7 @@ async fn a_repeat_that_comes_too_late_says_nothing_about_the_service() {
     let run = rig.call(&call("casework")).await;
     let job = rig.lease(&dispatchers, "call").await;
     let sent = rig.worker().send(&job).await.unwrap();
-    assert!(!job.job.heard.get().unwrap().answered);
+    assert_eq!(job.job.heard.get().unwrap().reply, Reply::Missing);
     dispatchers.finish(&job, sent).await.unwrap();
     assert_eq!(services.calls(), 1);
     let record = || sent_record::sent_record(&rig.client, &rig.namespace, run, "call");
@@ -1707,7 +1769,7 @@ async fn a_repeat_that_comes_too_late_says_nothing_about_the_service() {
     let job = rig.lease(&dispatchers, "call").await;
     rig.worker().send(&job).await.unwrap();
     let heard = job.job.heard.get().unwrap();
-    assert!(heard.answered && heard.work);
+    assert_eq!((heard.reply, heard.asked), (Reply::Clear, Asks::Work));
 }
 
 /// A reminder that was out while `apply` recorded other settings: its receipt
@@ -1798,4 +1860,93 @@ async fn the_lanes_of_a_recovery_only_process_claim_nothing() {
     tick.await.unwrap_err();
     assert_eq!(rig.job(run, "call").await.0, "pending");
     assert_eq!(services.calls(), 0);
+}
+
+/// Cases that fail because of their content pause the connection, but they do
+/// not keep a correct case behind all of them.
+#[tokio::test]
+async fn a_correct_case_goes_on_before_the_faulty_ones_have_tried() {
+    let services = Services::new(&[("tax", Answer::ByContent)]);
+    let rig = Rig::new(services.clone()).await;
+    let tax = call("tax");
+    for _ in 0..20 {
+        rig.admit(&tax, json!({"faulty":true})).await;
+    }
+    const PAUSE: &[Duration] = &[Duration::from_millis(400)];
+    let _loop = Loop::start(&rig.lanes_that_pause(&[("tax", 2, true)], PAUSE));
+    until("the connection is paused", || async {
+        rig.store.metrics().connection_paused("tax")
+    })
+    .await;
+    let correct = rig.call(&tax).await;
+    rig.ended(&[correct]).await;
+    let untried = rig.jobs("connection='tax' AND attempt=0").await;
+    assert!(untried >= 5, "only {untried} faulty cases have not tried");
+}
+
+/// A service can hang on its work and answer reads. Failed work holds back
+/// nothing but work, so the reads run beside each other.
+#[tokio::test]
+async fn reads_go_on_while_the_work_of_their_connection_is_paused() {
+    let services = Services::new(&[]);
+    let rig = Rig::new(services.clone()).await;
+    let _loop = rig.paused("tax", &[("tax", 2, true)]).await;
+    services.answer("tax", Answer::Gate);
+    let read = READ
+        .replace("      onFailure: unavailable\n", "")
+        .replace(
+            "    unavailable: {type: finish, outcome: unavailable}\n",
+            "",
+        )
+        .replace(", unavailable: {type: 'null'}", "");
+    let read = load(&read, FUNCTIONS);
+    for _ in 0..2 {
+        rig.call(&read).await;
+    }
+    until("both reads are out", || async {
+        services.running("tax") == 2
+    })
+    .await;
+    assert!(rig.store.metrics().connection_paused("tax"));
+}
+
+/// The lane of a try can crash. Its place is free then, and the next step tries.
+#[tokio::test]
+async fn a_try_that_crashed_leaves_its_place_to_the_next_step() {
+    let services = Services::new(&[("tax", Answer::Unavailable)]);
+    let rig = Rig::new(services.clone()).await;
+    let tax = call("tax");
+    for _ in 0..12 {
+        rig.call(&tax).await;
+    }
+    const PAUSE: &[Duration] = &[Duration::from_millis(400)];
+    let _loop = Loop::start(&rig.lanes_that_pause(&[("tax", 2, true)], PAUSE));
+    until("the connection is paused", || async {
+        rig.store.metrics().connection_paused("tax")
+    })
+    .await;
+    services.answer("tax", Answer::Crash);
+    let before = services.calls_to("tax");
+    until("another step tries after the crash", || async {
+        services.calls_to("tax") >= before + 3
+    })
+    .await;
+}
+
+/// Each process counts by itself: one that starts while another holds the steps
+/// back makes its own three tries.
+#[tokio::test]
+async fn each_process_counts_the_failures_by_itself() {
+    let services = Services::new(&[]);
+    let rig = Rig::new(services.clone()).await;
+    let shares = &[("tax", 2, true)];
+    let _first = rig.paused("tax", shares).await;
+    let failed = services.calls_to("tax");
+    let next = rig.next_process(FLOWS).await;
+    let _second = Loop::start(&next.lanes_with(shares));
+    until("the second process has paused it, too", || async {
+        next.store.metrics().connection_paused("tax")
+    })
+    .await;
+    assert!(services.calls_to("tax") >= failed + 3);
 }

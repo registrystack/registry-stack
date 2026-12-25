@@ -5343,6 +5343,9 @@ fn uninterpreted_status(response: &Value) -> Option<(String, &'static str)> {
         CommandStatus::Unavailable => {
             "Reply with type: uncertain and code: external-unavailable; the worker retries a 503 under the same command and holds it as uncertain until a later answer settles it."
         }
+        CommandStatus::Gateway => {
+            "Reply with type: uncertain and code: transport-uncertain; the worker holds a gateway failure as uncertain for same-command recovery."
+        }
         CommandStatus::ServerFailure => {
             "Reply with type: uncertain and code: external-uncertain; the worker holds a server failure as uncertain for same-command recovery."
         }

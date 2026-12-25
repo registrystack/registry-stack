@@ -584,6 +584,7 @@ impl ExternalHttpConnection {
             CommandStatus::Unavailable => {
                 return retry_or_report_uncertain(status, headers, final_attempt);
             }
+            CommandStatus::Gateway => return uncertain("transport-uncertain"),
             CommandStatus::ServerFailure => return uncertain("external-uncertain"),
         }
         if self.is_service_function
@@ -795,6 +796,9 @@ pub(crate) enum CommandStatus {
     /// A 503 may follow an effect. It is retried before the final attempt but
     /// stays uncertain until a later attempt settles it.
     Unavailable,
+    /// A gateway got no usable answer from the provider, so nobody knows what
+    /// the command did, as after a lost connection.
+    Gateway,
     /// Any other server failure may follow an effect, so the command is
     /// uncertain and the run holds for same-command recovery.
     ServerFailure,
@@ -806,6 +810,7 @@ pub(crate) fn command_status(status: reqwest::StatusCode) -> CommandStatus {
     }
     match status.as_u16() {
         429 => CommandStatus::RateLimited,
+        502 | 504 => CommandStatus::Gateway,
         503 => CommandStatus::Unavailable,
         500..=599 => CommandStatus::ServerFailure,
         _ => CommandStatus::Interpreted,

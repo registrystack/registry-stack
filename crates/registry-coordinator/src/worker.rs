@@ -2,6 +2,7 @@
 //! One bounded step per tick, with leases and checkpoints owned by Dispatch.
 
 use crate::{
+    brake::{Asks, Reply},
     contracts::CompletionContract,
     definition::{CallAs, CompletionKind, Definition, Step, DEFINITION_REFUSED, MANDATE_NOT_HELD},
     metrics::StepAttempt,
@@ -51,6 +52,15 @@ impl Worker {
                 )
             })?;
         Ok(result != DispatchOutcome::Idle)
+    }
+}
+/// What an attempt asked of its service, for the brake. A clear answer from
+/// before the send proves nothing about the work itself.
+fn asked_for(request: &CallRequest, reply: Option<Reply>, went_out: bool) -> Asks {
+    if went_out || reply != Some(Reply::Clear) {
+        request.operation.asks()
+    } else {
+        Asks::Read
     }
 }
 fn accepted(detail: Detail) -> Sent<Detail> {
@@ -937,7 +947,8 @@ impl Worker {
                 })
                 .await
                 .ok();
-                job.job.hear(crate::brake::observed(read.as_ref()), false);
+                job.job
+                    .hear(crate::brake::observed(read.as_ref()), Asks::Read);
                 if let Some(CompletionObservation::Settled(value)) = &read {
                     if !definition.workflow.accept_answer(
                         definition.workflow.answer_step(job.key.part()),
@@ -1294,12 +1305,12 @@ impl Worker {
                         let prepared = tokio::time::timeout(budget, preparation).await;
                         // The preparation only reads. Its failure keeps the work
                         // away, and its refusal proves nothing about the work.
-                        let answered = match &prepared {
+                        let reply = match &prepared {
                             Ok(Ok(_)) => None,
-                            Ok(Err(outcome)) => crate::brake::answered(request.operation, outcome),
-                            Err(_) => Some(false),
+                            Ok(Err(outcome)) => crate::brake::replied(request.operation, outcome),
+                            Err(_) => Some(Reply::Missing),
                         };
-                        job.job.hear(answered, answered == Some(false));
+                        job.job.hear(reply, asked_for(&request, reply, false));
                         let value = match prepared {
                             Ok(Ok(Some(value))) => Some(value),
                             Ok(Ok(None)) => {
@@ -1622,15 +1633,6 @@ impl Worker {
                     }
                     result => result,
                 };
-                if asked {
-                    // A refusal from before the send proves nothing about work.
-                    let answered = crate::brake::answered(request.operation, &result);
-                    let about_work = went_out || answered == Some(false);
-                    job.job.hear(
-                        answered,
-                        about_work && request.operation.has_dispatch_risk(),
-                    );
-                }
                 let contract = definition
                     .operation_contract(call)
                     .map_err(|_| DispatchError::Unavailable)?;
@@ -1655,6 +1657,14 @@ impl Worker {
                     }
                     _ => true,
                 };
+                if asked {
+                    let reply = if valid {
+                        crate::brake::replied(request.operation, &result)
+                    } else {
+                        Some(Reply::Unclear)
+                    };
+                    job.job.hear(reply, asked_for(request, reply, went_out));
+                }
                 // The opening read of a bounded poll is an observation like its
                 // later checks: an answer the run cannot accept holds it for
                 // another read instead of failing it.

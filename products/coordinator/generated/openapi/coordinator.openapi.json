@@ -215,7 +215,7 @@
             "type": "integer"
           },
           "paused": {
-            "description": "Whether this process holds back the steps of the connection, because its service failed three times in a row. One step tries every 30 seconds to 5 minutes, and the first clear answer ends it.",
+            "description": "Whether this process holds back the steps of the connection, because its service failed three times in a row. One step tries every 30 seconds to 5 minutes, and the first clear answer ends it. If only commands failed, reads go on.",
             "type": "boolean"
           }
         },

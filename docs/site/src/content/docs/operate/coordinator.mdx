@@ -384,23 +384,28 @@ A crash inside one step is counted as `crashed` in `coordinator_step_attempts_to
 ### A service that is down
 
 If a service fails three times in a row, Coordinator pauses its connection. After 30 seconds one step tries the service. If it fails too, the next tries come after 1, 2 and 4 minutes, and then every 5 minutes.
+If the service answers, but Coordinator cannot use the answer, the pause grows to 2 minutes at most.
+The oldest and the newest waiting step take turns, so a correct new case does not wait behind many faulty ones. It tries within about 4 minutes if the service answers, and within about 10 minutes if it does not.
 The pause ends by itself with the first clear answer, and all cases go on. After the service is back, this takes at most 5 minutes and one call. A restart of Coordinator also ends the pause. There is nothing to set.
 
-- **What you see**: `coordinator_connection_paused` is 1 for the connection, `coordinatorctl doctor` shows `paused: true` there, and the service log has one line at the start and one at the end. The cases stay `running`, and their `nextDueAt` is in the past.
-- **What happens to the cases that wait**: nothing was sent for them, they use no attempt, and nothing about them is in doubt. Their run deadline goes on, so a case can end as `expired`.
+- **What you see**: `coordinator_connection_paused` is 1 for the connection, `coordinatorctl doctor` shows `paused: true` there, and the service log has one line at the start and one at the end. The cases stay `running`, and their `nextDueAt` is in the past. A case that you sent again with `retry-same` shows `attention` until it goes out.
+- **What happens to the cases that wait**: they use no attempt, and their run deadline goes on, so a case can end as `expired`. A case that waits was not sent in this pause. One that got a 503 before, or that you sent again with `retry-same`, can still be in doubt. If its limit passes during the pause, it waits in `attention` with `deadline-reached`, and you can only look at the receiver and end the run.
 - **What still needs a person**: a command in doubt. At most three failures start a pause, together with the calls that were out at the same time, and then each try can add one. A case that is alone makes all the tries: its ten attempts last about 22 minutes, and then it needs a person.
-- **What counts as a failure**: no answer in time, a refused or lost connection, a server error, an answer in doubt, and an issuer that cannot be reached. A refusal is an answer. So is "too many requests".
-- **What goes on during a pause**: waits, because their time limit must take effect, and steps with `onFailure`, because they need their attempts to reach that route. If commands failed, an answer to a read does not end the pause.
+- **What counts as a failure**: no answer in time, a refused or lost connection, a server error, an answer that Coordinator or your interpretation function cannot use, and an issuer of tokens that cannot be reached or asks for a pause. A refusal by the service is an answer. So is its "too many requests".
+- **What goes on during a pause**: waits, because their time limit must take effect, and steps with `onFailure`, because they need their attempts to reach that route. Reads and commands are counted apart. If only commands failed, reads go on, and their answers do not end the pause. If reads failed, both wait.
+- **If the content of cases is the reason**: `inspect` shows the same `failureCode` for the cases that tried. Find them with `coordinatorctl list --failure-code`, see what is wrong with them, and cancel the waiting cases of the same kind. A cancelled case does not try. A restart only begins the count again.
 - `retry-same` during a pause puts the step back, and it waits like the others.
 
 Each `coordinator` process counts by itself. A credential that the service refuses does not pause the connection: every due case stops until you correct it.
 
 {/* Evidence: crates/registry-coordinator/src/brake.rs;
-    crates/registry-coordinator/src/definition.rs is_pausable;
-    crates/registry-coordinator/src/store.rs lane_dispatchers, held_back;
+    crates/registry-coordinator/src/definition.rs pausable;
+    crates/registry-coordinator/src/store.rs lane_dispatchers, brake_rule;
     crates/registry-coordinator/tests/support/lanes_postgres.rs three_failures_hold_the_other_cases_of_a_service_back,
     one_case_tries_until_the_service_answers_and_all_go_on, a_wait_reaches_its_end_while_its_connection_is_paused,
-    a_step_with_a_failure_route_takes_it_while_its_connection_is_paused, a_case_that_was_held_back_until_its_limit_expires_without_doubt. */}
+    a_step_with_a_failure_route_takes_it_while_its_connection_is_paused, a_case_that_was_held_back_until_its_limit_expires_without_doubt,
+    a_correct_case_goes_on_before_the_faulty_ones_have_tried, reads_go_on_while_the_work_of_their_connection_is_paused,
+    a_try_that_crashed_leaves_its_place_to_the_next_step, each_process_counts_the_failures_by_itself. */}
 
 ### Held runs
 
