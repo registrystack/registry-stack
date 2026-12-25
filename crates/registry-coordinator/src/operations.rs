@@ -457,6 +457,10 @@ pub fn failure_code(code: &str) -> Option<&'static str> {
         "payment-invalid-response" => Some("payment-invalid-response"),
         "payment-correlation-mismatch" => Some("payment-correlation-mismatch"),
         "payment-unknown" => Some("payment-unknown"),
+        "send-record-missing" => Some("send-record-missing"),
+        "send-record-unreadable" => Some("send-record-unreadable"),
+        "caller-changed" => Some("caller-changed"),
+        "repeat-too-late" => Some("repeat-too-late"),
         _ => None,
     }
 }
@@ -557,6 +561,51 @@ mod tests {
         let error =
             serde_json::from_value::<Operation>("unregistered-sensitive-value".into()).unwrap_err();
         assert!(!error.to_string().contains("unregistered-sensitive-value"));
+    }
+
+    /// Every operation that can be in doubt is named here, so a new one fails
+    /// until someone decides what its product does with a used key.
+    #[test]
+    fn every_command_that_can_be_in_doubt_says_whether_its_key_stays_spent() {
+        let keeps = [
+            Operation::SubmitMessage,
+            Operation::CreateAppointment,
+            Operation::CreateHold,
+            Operation::ConfirmHold,
+            Operation::RescheduleAppointment,
+            Operation::CancelAppointment,
+            Operation::InvokeBregAction,
+            Operation::StartProposal,
+            Operation::SubmitProposal,
+            Operation::CancelProposal,
+            Operation::SubmitReviewRequest,
+            Operation::RequestCollection,
+            Operation::RecordReceipt,
+            Operation::RecordProviderConfirmation,
+        ];
+        let waits = [
+            Operation::ReleaseHold,
+            Operation::ExternalCommand,
+            Operation::InvokeServiceFunction,
+            Operation::RequestDisbursement,
+            Operation::EvaluateDecision,
+            Operation::RequestEvidence,
+            // Repeats by a rule of its own.
+            Operation::CancelReviewRequest,
+        ];
+        for descriptor in descriptors() {
+            let operation = Operation::parse(descriptor.id).expect("catalog identifier");
+            let named = (keeps.contains(&operation), waits.contains(&operation));
+            assert_eq!(
+                named.0 != named.1,
+                operation.has_dispatch_risk(),
+                "{} must be in exactly one list when it can be in doubt",
+                descriptor.id
+            );
+            assert_eq!(operation.keeps_spent_key(), named.0, "{}", descriptor.id);
+            assert!(!named.0 || operation.requires_key(), "{}", descriptor.id);
+        }
+        assert_eq!(keeps.len() + waits.len(), 21);
     }
 
     #[test]

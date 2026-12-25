@@ -3,9 +3,12 @@
 ## Unreleased
 
 - BREAKING: protected state schema version 12 records the connection of each
-  step. There is no upgrade in place from v0.62.0 or any earlier version.
+  step, and when and as which caller a command first went out. There is no upgrade
+  in place from v0.62.0 or any earlier version.
   - Migration: finish the open cases on the old version, then `apply` to a new
     namespace and database identity.
+- BREAKING: in the Rust client, `ExpectedRetry` has the new public member `code`.
+  - Migration: code that builds it with a literal has to add `code: None`.
 - Coordinator works on up to 8 steps at the same time, so one service that hangs
   holds up only the cases that need it. By default up to 4 steps call the same
   product and up to 2 the same outside service, all outside services together get
@@ -69,6 +72,17 @@
   `call-sent` whose call never left Coordinator, because saving the mark took too
   long. The next attempt sends the call. The entry is missing
   while an earlier attempt is in doubt.
+- A command that may have arrived goes out again only under the same issuer and
+  subject as the first time, and for the Registry Stack products only within one
+  day. Before, a service with another identity could repeat it as a new command.
+  Such a run now waits in `attention` with `caller-changed`, `repeat-too-late`,
+  `send-record-missing` or `send-record-unreadable`. After a look at the
+  receiver, `coordinatorctl retry-same --expected-step --expected-generation
+  --expected-code` sends it once more, except with `send-record-unreadable`. The
+  code counts only for that retry. The audit journal keeps it as `namedCode`, and
+  the history as `cause` of the entry `retry-same`. In the API and in the Rust,
+  Node.js and Python clients the code is `expected.code`. A `retry-same` without
+  it gets `409 retry.refused` for such a run.
 - An attempt no longer depends on the difference between the clocks of the worker
   and the database. Before, a worker whose clock was ahead lost that time in
   every attempt.

@@ -1,5 +1,5 @@
 // Generated for Stack version 0.63.0, client version 0.63.0.
-// Source SHA-256 ba0eed3818ca4f319ef3872d1cfceda028df4d7d7bf2ffec637855e40c39ea01
+// Source SHA-256 53e5e0f50980000054195e2ad2564ab33619b77221d083989978b2aed6f6d19b
 // Unconstrained JSON /components/schemas/HookEnvelope/properties/data
 // Unconstrained JSON /components/schemas/RunStatus/properties/output
 // Unconstrained JSON /components/schemas/Start/properties/input
@@ -42,7 +42,7 @@ export type Schema_ReminderSettlement = ({ "operatorReference": Schema_OperatorR
 export type Schema_Retention = ({ "before": (string); "dryRun"?: (boolean); "limit": (number) })
 export type Schema_RetentionPreview = ({ "dryRun": true; "eligible": (number) })
 export type Schema_RetentionResult = (Schema_Erased | Schema_RetentionPreview)
-export type Schema_RetrySame = ({ "expected"?: ({ "generation": (number); "step": (string) }); "operatorReference"?: Schema_OperatorReference; "reasonCode": Schema_ReasonCode })
+export type Schema_RetrySame = ({ "expected"?: ({ "code"?: (string); "generation": (number); "step": (string) }); "operatorReference"?: Schema_OperatorReference; "reasonCode": Schema_ReasonCode })
 export type Schema_RetryScheduled = ({ "runId": (string); "status": "retry-scheduled" })
 export type Schema_ReviewCompletion = ({ "completedAt": (string); "eventId": (string); "requestId": (string); "resultId": (string); "type": ("review.completed") & (string) })
 export type Schema_RunCounts = ({ "deadlineBefore": (string); "groups": (Array<Schema_RunGroup>); "observedAt": (string); "officeWork": (Array<Schema_OfficeWorkCount>); "ranOut": ({ "from": (string); "steps": (Array<Schema_RanOutStep>); "to": (string) }); "runsWithUnconfirmedReminder": (number); "scope": ({ "workflows": (Array<(string)>) }); "truncated": (boolean); "waitEndsBefore": (string) })
@@ -126,7 +126,7 @@ const rules: Record<string, unknown> = Object.fromEntries([
   ["/components/schemas/Retention", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"before\":{\"type\":\"string\"},\"dryRun\":{\"type\":\"boolean\"},\"limit\":{\"maximum\":100,\"minimum\":1,\"type\":\"integer\"}},\"required\":[\"before\",\"limit\"],\"type\":\"object\"}")],
   ["/components/schemas/RetentionPreview", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"dryRun\":{\"const\":true},\"eligible\":{\"minimum\":0,\"type\":\"integer\"}},\"required\":[\"dryRun\",\"eligible\"],\"type\":\"object\"}")],
   ["/components/schemas/RetentionResult", JSON.parse("{\"oneOf\":[{\"$ref\":\"/components/schemas/Erased\",\"not\":{\"anyOf\":[{\"required\":[\"dryRun\"]},{\"required\":[\"eligible\"]}]}},{\"$ref\":\"/components/schemas/RetentionPreview\",\"not\":{\"required\":[\"erased\"]}}]}")],
-  ["/components/schemas/RetrySame", JSON.parse("{\"additionalProperties\":false,\"allOf\":[{\"if\":{\"properties\":{\"reasonCode\":{\"const\":\"other\"}},\"required\":[\"reasonCode\"]},\"then\":{\"required\":[\"operatorReference\"]}}],\"properties\":{\"expected\":{\"additionalProperties\":false,\"properties\":{\"generation\":{\"minimum\":1,\"type\":\"integer\"},\"step\":{\"pattern\":\"^[A-Za-z0-9_-]{1,64}$\",\"type\":\"string\"}},\"required\":[\"step\",\"generation\"],\"type\":\"object\"},\"operatorReference\":{\"$ref\":\"/components/schemas/OperatorReference\"},\"reasonCode\":{\"$ref\":\"/components/schemas/ReasonCode\"}},\"required\":[\"reasonCode\"],\"type\":\"object\"}")],
+  ["/components/schemas/RetrySame", JSON.parse("{\"additionalProperties\":false,\"allOf\":[{\"if\":{\"properties\":{\"reasonCode\":{\"const\":\"other\"}},\"required\":[\"reasonCode\"]},\"then\":{\"required\":[\"operatorReference\"]}}],\"properties\":{\"expected\":{\"additionalProperties\":false,\"properties\":{\"code\":{\"pattern\":\"^[A-Za-z0-9_-]{1,64}$\",\"type\":\"string\"},\"generation\":{\"minimum\":1,\"type\":\"integer\"},\"step\":{\"pattern\":\"^[A-Za-z0-9_-]{1,64}$\",\"type\":\"string\"}},\"required\":[\"step\",\"generation\"],\"type\":\"object\"},\"operatorReference\":{\"$ref\":\"/components/schemas/OperatorReference\"},\"reasonCode\":{\"$ref\":\"/components/schemas/ReasonCode\"}},\"required\":[\"reasonCode\"],\"type\":\"object\"}")],
   ["/components/schemas/RetryScheduled", JSON.parse("{\"properties\":{\"runId\":{\"type\":\"string\"},\"status\":{\"const\":\"retry-scheduled\"}},\"required\":[\"runId\",\"status\"],\"type\":\"object\"}")],
   ["/components/schemas/ReviewCompletion", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"completedAt\":{\"type\":\"string\"},\"eventId\":{\"type\":\"string\"},\"requestId\":{\"type\":\"string\"},\"resultId\":{\"type\":\"string\"},\"type\":{\"$ref\":\"/components/schemas/ReviewCompletion/$defs/ReviewCompletionType\"}},\"required\":[\"type\",\"eventId\",\"requestId\",\"resultId\",\"completedAt\"],\"type\":\"object\"}")],
   ["/components/schemas/ReviewCompletion/$defs/ReviewCompletionType", JSON.parse("{\"enum\":[\"review.completed\"],\"type\":\"string\"}")],

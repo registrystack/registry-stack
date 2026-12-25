@@ -845,6 +845,10 @@ impl LostResponse {
         Self::start_for(origin, "/v1/messages", false)
     }
 
+    pub fn start_appointment(origin: &str) -> Self {
+        Self::start_for(origin, "/v1/appointments", false)
+    }
+
     fn start_for(origin: &str, mutation_path: &str, observe_only: bool) -> Self {
         let script = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../products/coordinator/scripts/test-breg-action.py");

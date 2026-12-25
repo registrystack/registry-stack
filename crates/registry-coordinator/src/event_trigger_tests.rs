@@ -1387,7 +1387,7 @@ mod postgres {
         job: &LeasedJob<Job>,
         attempt: Uuid,
     ) -> std::result::Result<Uuid, &'static str> {
-        if store.before_io(job, false).await.unwrap().is_err() {
+        if store.before_io(job, None).await.unwrap().is_err() {
             return Err("run-lease-not-current");
         }
         let tx = client.transaction().await.unwrap();

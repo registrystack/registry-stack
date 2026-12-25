@@ -392,7 +392,7 @@ pub(crate) async fn ready_cancel<'a>(
     let attempt = client
         .recover_proposal(&proposal, &prepared)
         .map_err(|_| refused("prepared-command-mismatch"))?;
-    Ok(product_call(request.operation, async move {
+    Ok(product_call(request.operation, None, async move {
         let (client, call_as) = data_client(service, stated.as_ref());
         match client.execute_proposal(&attempt).await {
             Ok(answer) => receipt(&answer.value),

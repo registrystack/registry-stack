@@ -404,7 +404,7 @@ pub(crate) async fn ready<'a>(
         .recover_action(&action, &prepared, &input.input, &key)
         .map_err(|_| refused("prepared-command-mismatch"))?;
     let operation = request.operation;
-    Ok(product_call(operation, async move {
+    Ok(product_call(operation, None, async move {
         let (client, call_as) = data_client(service, stated.as_ref());
         if operation != Operation::InvokeBregAction {
             return crate::breg_proposal::start(

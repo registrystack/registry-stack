@@ -1271,6 +1271,11 @@ pub struct RetryScheduled {
 pub struct ExpectedRetry {
     pub step: String,
     pub generation: i64,
+    /// The failure code of the inspected run. Coordinator requires it for
+    /// `caller-changed`, `repeat-too-late` and `send-record-missing`: it says
+    /// that somebody looked at the receiver, and the command goes out again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
 }
 
 // Both native bindings decode this input. A derived decoder alone also accepts
@@ -1282,6 +1287,14 @@ impl<'de> Deserialize<'de> for ExpectedRetry {
         struct Fields {
             step: String,
             generation: i64,
+            #[serde(default, deserialize_with = "present")]
+            code: Option<String>,
+        }
+        // A null must not weaken the confirmation.
+        fn present<'de, D: serde::Deserializer<'de>>(
+            deserializer: D,
+        ) -> Result<Option<String>, D::Error> {
+            String::deserialize(deserializer).map(Some)
         }
 
         let fields = serde_json::Map::deserialize(deserializer)?;

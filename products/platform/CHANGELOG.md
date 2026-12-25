@@ -9,6 +9,8 @@
   and at least 25. Before, Kubernetes used its own 30 seconds.
 - `registry-platform-dispatch` gives a leased job `claimed_at` and `time_left`,
   so that a consumer can count an attempt on its own clock.
+- `registry-platform-httputil`: `BearerToken::caller_digest` tells whether two
+  credentials name the same issuer and subject, without showing either.
 
 ## 0.62.0
 

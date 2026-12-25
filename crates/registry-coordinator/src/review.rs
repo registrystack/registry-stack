@@ -144,7 +144,8 @@ impl CaseworkConnection {
                 let expected = submission_digest(&self.producer, &input.subject.source, &input)
                     .map_err(|_| refused("invalid-command"))?;
                 let token = self.token().await?;
-                Ok(product_call(request.operation, async move {
+                let caller = token.caller_digest();
+                Ok(product_call(request.operation, caller, async move {
                     match self
                         .client
                         .create_or_recover_review_request(
@@ -171,9 +172,10 @@ impl CaseworkConnection {
                 };
                 let accepted = input.request;
                 let token = self.token().await?;
+                let caller = token.caller_digest();
                 // A request that already ended answers `already-terminal`
                 // with its result; either answer leaves nothing to withdraw.
-                Ok(product_call(request.operation, async move {
+                Ok(product_call(request.operation, caller, async move {
                     match self
                         .client
                         .cancel_review_request(

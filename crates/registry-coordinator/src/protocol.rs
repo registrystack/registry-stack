@@ -7,7 +7,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 use std::{future::Future, pin::Pin, time::Duration};
 
-use crate::store::CallPermit;
+use crate::store::{CallPermit, Sending};
 
 /// An operation resolved from the reviewed binding catalog. An identifier alone
 /// grants no product authority and cannot register an arbitrary HTTP operation.
@@ -93,6 +93,37 @@ impl Operation {
                 | Self::RequestCollection
                 | Self::RecordReceipt
                 | Self::RequestDisbursement
+                | Self::RecordProviderConfirmation
+        )
+    }
+
+    /// Commands whose product remembers a used key. The same command under the
+    /// same key gives the first answer again and has no second effect.
+    ///
+    /// The other commands wait for a person while they are in doubt. A hold is
+    /// released without a key. An evaluation or an Evidence request asks a
+    /// second time. Only the provider of an outside command or a function
+    /// knows what it does with a key. A second payout costs money. The
+    /// withdrawal of a review has a rule of its own.
+    pub fn keeps_spent_key(self) -> bool {
+        matches!(
+            self,
+            Self::SubmitMessage
+                | Self::CreateAppointment
+                | Self::CreateHold
+                | Self::ConfirmHold
+                | Self::RescheduleAppointment
+                | Self::CancelAppointment
+                | Self::InvokeBregAction
+                | Self::StartProposal
+                | Self::SubmitProposal
+                | Self::CancelProposal
+                | Self::SubmitReviewRequest
+                // Only because the Adapter accepts no real collection provider,
+                // see `COLLECTION_SIMULATION_ONLY` there. Whoever admits one
+                // decides here again.
+                | Self::RequestCollection
+                | Self::RecordReceipt
                 | Self::RecordProviderConfirmation
         )
     }
@@ -348,6 +379,7 @@ pub struct FunctionAttempt<'a> {
 pub struct ReadyCall<'a> {
     operation: Operation,
     time: Duration,
+    caller: Option<[u8; 32]>,
     call: Pin<Box<dyn Future<Output = CallOutcome> + Send + 'a>>,
 }
 
@@ -361,7 +393,23 @@ impl<'a> ReadyCall<'a> {
         Self {
             operation,
             time,
+            caller: None,
             call: Box::pin(call),
+        }
+    }
+
+    /// Say who signed in for this call: `BearerToken::caller_digest` of its
+    /// token.
+    #[must_use]
+    pub fn signed_in_as(self, caller: Option<[u8; 32]>) -> Self {
+        Self { caller, ..self }
+    }
+
+    /// What the mark of this call saves and compares.
+    pub(crate) fn sending(&self) -> Sending {
+        Sending {
+            operation: self.operation,
+            caller: self.caller,
         }
     }
 

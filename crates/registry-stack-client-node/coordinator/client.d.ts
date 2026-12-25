@@ -55,6 +55,12 @@ export interface OperatorReason {
 export interface ExpectedRetry {
   step: string
   generation: SafeInteger
+  /**
+   * The failure code of the inspected run. Coordinator requires it for `caller-changed`,
+   * `repeat-too-late` and `send-record-missing`: it says that somebody looked at the
+   * receiver, and the command goes out again.
+   */
+  code?: string
 }
 
 /** What the inspection showed before a cancel, which cannot be undone. */

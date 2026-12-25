@@ -698,14 +698,19 @@ test('retrySameIf sends the expected step and generation exactly once', async (c
     await client.retrySameIf('retry-secret', RUN_ID, REASON_RECOVERED, expected),
     { kind: 'complete', value: RETRY_SCHEDULED },
   );
-  assert.equal(requests.length, 1);
+  const named = { ...expected, code: 'caller-changed' };
+  await client.retrySameIf('retry-secret', RUN_ID, REASON_RECOVERED, named);
+  assert.equal(requests.length, 2);
   assert.deepEqual(JSON.parse(requests[0].body), { ...REASON_RECOVERED, expected });
+  assert.deepEqual(JSON.parse(requests[1].body), { ...REASON_RECOVERED, expected: named });
 
   for (const invalid of [
     null,
     ['read-record', 7],
     { step: 'read-record' },
     { generation: 7 },
+    { step: 'read-record', generation: 1, code: null },
+    { step: 'read-record', generation: 1, code: 'has space' },
     { step: '', generation: 1 },
     { step: 'has space', generation: 1 },
     { step: 's'.repeat(65), generation: 1 },
@@ -720,7 +725,7 @@ test('retrySameIf sends the expected step and generation exactly once', async (c
       (error) => error instanceof CoordinatorClientError && error.kind === 'invalid-request',
     );
   }
-  assert.equal(requests.length, 1);
+  assert.equal(requests.length, 2);
 });
 
 test('cancelIf sends the inspected state exactly once', async (context) => {

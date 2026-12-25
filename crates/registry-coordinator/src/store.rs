@@ -67,8 +67,10 @@ pub(crate) use continuity::NOTICE_UNCONFIRMED;
 pub use continuity::{FollowUpStatus, ReminderStatus, ResolvedBy, RevisionStatus};
 mod readiness;
 mod recovery;
+mod sent;
 pub use check_now::CheckNowAnswer;
 pub use recovery::{DoctorStatus, HeldRun, ProposalWaitsByTurn, HELD_RUNS_LISTED};
+pub(crate) use sent::{Sending, REFUSALS as SEND_REFUSALS};
 
 enum InspectionBinding<'a> {
     RecordedOrRuntime(&'a crate::runtime::RuntimeConfig),
@@ -191,6 +193,7 @@ pub struct Store {
     replay_binding: Option<String>,
     replay_actor: Option<Actor>,
     replay_reason: Option<crate::reason::CoordinatorReason>,
+    replay_named: Option<&'static str>,
     security: Arc<StoreSecurity>,
     admission_key_marker: Arc<str>,
     flows_digest: Option<String>,
@@ -654,11 +657,23 @@ pub struct RecoveryStatus {
     pub connection: Option<String>,
 }
 
-#[derive(Deserialize)]
+/// What a person inspected before a retry.
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct ExpectedRetry {
+pub struct ExpectedRetry {
     pub step: String,
     pub generation: i64,
+    /// The failure code that holds the step. A code in `SEND_REFUSALS` has to
+    /// be named, because the command may then go out as a new one.
+    #[serde(default, deserialize_with = "present_code")]
+    pub code: Option<String>,
+}
+
+// Only omission leaves the code out. A null must not weaken a confirmation.
+fn present_code<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<String>, D::Error> {
+    String::deserialize(deserializer).map(Some)
 }
 
 /// What a person inspected before a cancel, which cannot be undone. `held` is
@@ -931,6 +946,8 @@ impl FrozenCommand {
 pub struct CallPermit<'a> {
     fence: Fence<'a>,
     marked: bool,
+    /// The sealed record of the sends before this one, which the mark replaced.
+    before: Option<Value>,
 }
 
 impl CallPermit<'_> {
@@ -938,6 +955,11 @@ impl CallPermit<'_> {
     /// that marks it as sent.
     pub fn allows(&self, attempt: Fence<'_>, command: bool) -> bool {
         self.fence == attempt && (self.marked || !command)
+    }
+
+    /// Give the permit up without a call, for `Detail::marked_not_sent`.
+    pub(crate) fn unused(self) -> Option<Value> {
+        self.before
     }
 }
 
@@ -989,8 +1011,9 @@ pub struct Detail {
     pub completed_without_effect: bool,
     /// BReg accepted the draft before a definite submit failure.
     pub draft_accepted: bool,
-    /// This attempt marked its command as sent and then did not send it.
-    pub(crate) marked_not_sent: bool,
+    /// This attempt marked its command as sent and then did not send it. Holds
+    /// the sealed record that the mark replaced, or none when there was none.
+    pub(crate) marked_not_sent: Option<Option<Value>>,
     /// Set by a completed revision read: the code of a newer revision that
     /// does not answer the correction, or none.
     pub(crate) revision_read: Option<Option<&'static str>>,
@@ -1022,7 +1045,7 @@ impl Detail {
             receipt_expired: false,
             completed_without_effect: false,
             draft_accepted: false,
-            marked_not_sent: false,
+            marked_not_sent: None,
             revision_read: None,
             recheck_seconds: None,
             follow: None,
@@ -1079,9 +1102,11 @@ pub(crate) fn schema_statements(namespace: &str) -> Result<Vec<String>> {
     // The table is still empty, so the constraint is replaced, not migrated.
     // The workflow of a job finds the jobs with an unknown result. The
     // connection is the one that the step calls, or an empty text for a step
-    // that calls none, so that the lanes can share out their calls.
+    // that calls none, so that the lanes can share out their calls. `sent` is
+    // the sealed record of the first send, see `sent.rs`.
     statements.push(format!(
         "ALTER TABLE {0}.jobs ADD COLUMN command jsonb,
+                ADD COLUMN sent jsonb,
                 ADD COLUMN workflow_id text,
                 ADD COLUMN connection text,
                 ADD COLUMN uncertain boolean NOT NULL DEFAULT false
@@ -1355,6 +1380,7 @@ impl Store {
             replay_binding: None,
             replay_actor: None,
             replay_reason: None,
+            replay_named: None,
             security: Arc::new(security),
             admission_key_marker,
             flows_digest: None,
@@ -3326,10 +3352,12 @@ impl Store {
         {
             // The office's answer is saved. Choosing again reads the same one.
             Some(RetryBlockReason::NotRecoverable)
-        } else if !matches!(
-            row.get::<_, String>(1).as_str(),
-            "unknown" | "dead-lettered"
-        ) {
+        } else if status.failure_code.as_deref() == Some(sent::RECORD_UNREADABLE)
+            || !matches!(
+                row.get::<_, String>(1).as_str(),
+                "unknown" | "dead-lettered"
+            )
+        {
             Some(RetryBlockReason::NotRecoverable)
         } else {
             None
@@ -3447,7 +3475,7 @@ impl Store {
         let row = tx
             .query_one(
                 &format!(
-                    "SELECT j.receipt_expired,j.generation,r.snapshot,j.uncertain FROM {}.jobs j JOIN {}.runs r ON r.run_id=j.run_id WHERE j.run_id=$1 AND j.step=$2",
+                    "SELECT j.receipt_expired,j.generation,r.snapshot,j.uncertain,j.failure_code FROM {}.jobs j JOIN {}.runs r ON r.run_id=j.run_id WHERE j.run_id=$1 AND j.step=$2",
                     self.namespace,self.namespace
                 ),
                 &[&run, &status.step],
@@ -3462,6 +3490,7 @@ impl Store {
                 "inspect the current step and generation before retrying",
             ));
         }
+        let named = Self::named_refusal(row.get(4), expected.and_then(|e| e.code.as_deref()))?;
         if row.get::<_, bool>(0) {
             return Err(refused(
                 "receipt-expired",
@@ -3508,6 +3537,7 @@ impl Store {
         drop(client);
         let mut replay_store = self.clone();
         replay_store.replay_binding = Some(binding_digest.to_owned());
+        replay_store.replay_named = named;
         replay_store
             .dispatcher()?
             .replay(
@@ -4075,7 +4105,7 @@ impl Store {
                 let repeating = definition.workflow.repeats(next);
                 let rearmed = repeating && tx.execute(&format!(
                     "UPDATE {}.jobs SET generation=generation+1,state='pending',attempt=0,
-                     next_attempt_at=transaction_timestamp(),delivered_at=NULL,command=NULL,
+                     next_attempt_at=transaction_timestamp(),delivered_at=NULL,command=NULL,sent=NULL,
                      failure_code=NULL,failure_path=NULL,hold_detail=NULL,updated_at=transaction_timestamp()
                      WHERE run_id=$1 AND step=$2 AND state='delivered' AND NOT uncertain AND NOT receipt_expired",
                     self.namespace), &[&id,next]).await? == 1;
@@ -4282,9 +4312,10 @@ impl Store {
         Ok(untold)
     }
 
-    /// Permit a call of this attempt, or name what keeps it from going. With
-    /// `dispatch_risk` the permit is given after the commit that marks the
-    /// command as sent.
+    /// Permit a call of this attempt, or name what keeps it from going. The
+    /// permit for the send of a command is given after the commit that marks
+    /// the command as sent. The mark is the only place that compares a command
+    /// with its first send, see `sent.rs`. Without `sending` nothing is marked.
     ///
     /// A hold, a restore review or a moved activation is an error, not a name:
     /// the attempt says nothing about the step, so nothing may be recorded for
@@ -4294,9 +4325,10 @@ impl Store {
     pub(crate) async fn before_io<'a>(
         &self,
         job: &'a LeasedJob<Job>,
-        dispatch_risk: bool,
+        sending: Option<Sending>,
     ) -> Result<std::result::Result<CallPermit<'a>, &'static str>> {
         let withdraws = || self.is_withdrawal(job.key.id(), job.key.part(), &job.job);
+        let sending = sending.filter(|call| call.operation.has_dispatch_risk());
         let mut client = self.client().await.map_err(unavailable)?;
         let tx = client.transaction().await.map_err(unavailable)?;
         self.verify_transaction(&tx).await.map_err(unavailable)?;
@@ -4313,7 +4345,7 @@ impl Store {
         let row = tx
             .query_opt(
                 &format!(
-                    "SELECT CASE WHEN r.restore_review_required THEN 'restore-review-required' WHEN r.cancel_requested THEN 'cancelled' WHEN r.deadline_at<=clock_timestamp() THEN 'deadline-reached' END FROM {}.jobs j JOIN {}.runs r ON r.run_id=j.run_id WHERE j.run_id=$1 AND j.step=$2 AND j.generation=$3 AND j.attempt=$4 AND j.lease_token=$5 AND j.state='leased' AND j.lease_expires_at>clock_timestamp() FOR UPDATE OF j,r",
+                    "SELECT j.sent,j.uncertain,j.command,clock_timestamp(),CASE WHEN r.restore_review_required THEN 'restore-review-required' WHEN r.cancel_requested THEN 'cancelled' WHEN r.deadline_at<=clock_timestamp() THEN 'deadline-reached' END FROM {}.jobs j JOIN {}.runs r ON r.run_id=j.run_id WHERE j.run_id=$1 AND j.step=$2 AND j.generation=$3 AND j.attempt=$4 AND j.lease_token=$5 AND j.state='leased' AND j.lease_expires_at>clock_timestamp() FOR UPDATE OF j,r",
                     self.namespace, self.namespace
                 ),
                 &[
@@ -4327,30 +4359,38 @@ impl Store {
             .await
             .map_err(unavailable)?;
         // Without a current lease nothing that this attempt reports is kept.
-        let refusal = row.map_or(Some("attempt-timeout"), |row| {
-            match row.get::<_, Option<&str>>(0)? {
-                "restore-review-required" => Some("restore-review-required"),
-                "cancelled" => Some("cancelled"),
-                _ => Some("deadline-reached"),
-            }
-        });
-        if let Some(refusal) = refusal {
-            if refusal == "restore-review-required" && !withdraws() {
+        let permitted = match &row {
+            None => Err("attempt-timeout"),
+            Some(row) => match row.get::<_, Option<&str>>(4) {
+                Some("restore-review-required") => Err("restore-review-required"),
+                Some("cancelled") => Err("cancelled"),
+                Some(_) => Err("deadline-reached"),
+                None => sending
+                    .map(|call| self.next_sent(fence, row, call))
+                    .transpose()?
+                    .transpose(),
+            },
+        };
+        let sent = match permitted {
+            Ok(sent) => sent,
+            Err("restore-review-required") if !withdraws() => {
                 return Err(refused(
                     "restore-review-required",
                     "review this run before its work continues",
                 ));
             }
-            tx.commit().await.map_err(unavailable)?;
-            return Ok(Err(refusal));
-        }
-        if dispatch_risk {
+            Err(refusal) => {
+                tx.commit().await.map_err(unavailable)?;
+                return Ok(Err(refusal));
+            }
+        };
+        if let Some(sent) = &sent {
             tx.execute(
                 &format!(
-                    "UPDATE {}.jobs SET uncertain=true WHERE run_id=$1 AND step=$2",
+                    "UPDATE {}.jobs SET uncertain=true,sent=$3 WHERE run_id=$1 AND step=$2",
                     self.namespace
                 ),
-                &[&fence.id, &fence.part],
+                &[&fence.id, &fence.part, sent],
             )
             .await
             .map_err(unavailable)?;
@@ -4361,7 +4401,8 @@ impl Store {
         tx.commit().await.map_err(unavailable)?;
         Ok(Ok(CallPermit {
             fence,
-            marked: dispatch_risk,
+            marked: sent.is_some(),
+            before: row.and_then(|row| row.get(0)),
         }))
     }
 
@@ -4371,9 +4412,9 @@ impl Store {
     pub(crate) async fn before_send<'a>(
         &self,
         job: &'a LeasedJob<Job>,
-        dispatch_risk: bool,
+        sending: Sending,
     ) -> Result<std::result::Result<CallPermit<'a>, &'static str>> {
-        let permit = self.before_io(job, dispatch_risk).await?;
+        let permit = self.before_io(job, Some(sending)).await?;
         if permit.is_ok() {
             job.job.let_go.store(true, Ordering::Release);
         }
@@ -5119,15 +5160,28 @@ impl DispatchStore for Store {
         let definition = self
             .definition(&snapshot)
             .map_err(|_| DispatchError::Unavailable)?;
-        self.note_action(
-            tx,
-            audit.key.id(),
-            audit.key.part(),
-            "retry-same",
-            self.replay_actor.as_ref(),
-            self.replay_reason.as_ref(),
-        )
-        .await?;
+        // The next send removes the name from its record. The history keeps
+        // that somebody allowed a second effect, and for which code.
+        let entry = history::Entry {
+            cause: self.replay_named,
+            ..history::Entry::of_action(
+                audit.key.part(),
+                "retry-same",
+                self.replay_actor.as_ref(),
+                self.replay_reason.as_ref(),
+            )
+        };
+        self.note(tx, audit.key.id(), entry).await?;
+        if let Some(named) = self.replay_named {
+            self.name_refusal(
+                tx,
+                audit.key.id(),
+                audit.key.part(),
+                named,
+                audit.generation,
+            )
+            .await?;
+        }
         match definition.workflow.steps.get(audit.key.part()) {
             Some(Step::WaitUntil { .. }) => {}
             // A retried review wait resumes only while its wait lasts: a wait
@@ -5225,10 +5279,22 @@ impl DispatchStore for Store {
             None
         };
         tx.execute(&format!("UPDATE {}.jobs SET uncertain=$3,receipt_expired=receipt_expired OR $4,failure_code=COALESCE($5,failure_code),failure_path=CASE WHEN $5::text IS NULL THEN failure_path ELSE $6 END,hold_detail=$7,command=COALESCE($8,command) WHERE run_id=$1 AND step=$2", self.namespace), &[&id, &step, &detail.uncertain, &detail.receipt_expired, &detail.failure_code, &detail.failure_path, &hold_detail, &marked_command]).await?;
-        // While an earlier attempt is in doubt, "not sent" would say too much.
-        if detail.marked_not_sent && !detail.uncertain {
-            self.note_not_sent(tx, id, step, detail.failure_code)
-                .await?;
+        if let Some(before) = &detail.marked_not_sent {
+            // A code that a person named, the caller and the first time count
+            // for a command that went out. This one did not.
+            tx.execute(
+                &format!(
+                    "UPDATE {}.jobs SET sent=$3 WHERE run_id=$1 AND step=$2",
+                    self.namespace
+                ),
+                &[&id, &step, before],
+            )
+            .await?;
+            // While an earlier attempt is in doubt, "not sent" would say too much.
+            if !detail.uncertain {
+                self.note_not_sent(tx, id, step, detail.failure_code)
+                    .await?;
+            }
         }
         let state = if detail.recovery_hold {
             "attention"
@@ -5893,7 +5959,12 @@ mod tests {
                 sent = true;
                 CallOutcome::Success(Value::Null)
             });
-            let outcome = call.send(CallPermit { fence, marked }, own).await;
+            let permit = CallPermit {
+                fence,
+                marked,
+                before: None,
+            };
+            let outcome = call.send(permit, own).await;
             assert_eq!(sent, goes, "{operation:?} {fence:?} {marked}");
             assert!(match outcome {
                 CallOutcome::Success(_) => goes,
@@ -6148,7 +6219,7 @@ mod tests {
             (SCHEMA_VERSION, digest.as_str()),
             (
                 12,
-                "f875ec58def088517a22b6a52bb6761617b0e2a0530fa99c5f10ba70e9a69d6c"
+                "9732e678187d6667324eb37f73d5b614603a67b8a0e7ba70b5d758aaf995ab2e"
             ),
             "{MIGRATION_PIN_RULE}"
         );

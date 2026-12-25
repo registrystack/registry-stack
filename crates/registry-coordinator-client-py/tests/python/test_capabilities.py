@@ -76,6 +76,7 @@ class CapabilityTests(unittest.TestCase):
     def test_the_stub_declares_the_conditional_expectations(self) -> None:
         stub = ast.parse(_STUB.read_text(encoding="utf-8"))
         for name, fields in (
+            ("_ExpectedRetryOptional", {"code"}),
             ("ExpectedRetry", {"step", "generation"}),
             ("ExpectedCancel", {"step", "generation", "held"}),
         ):

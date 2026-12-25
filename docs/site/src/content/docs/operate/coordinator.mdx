@@ -474,7 +474,7 @@ The table and the steps below are for `uncertain: false`, unless they say otherw
 
 A refusal that BReg gives by name but that the saved contract does not know ends the run as `failed` with `product-refused`. BReg changed no record in that attempt, and the run takes no refusal route. If an earlier attempt was unclear, the run stays in `attention` as uncertain.
 
-{/* Evidence: crates/registry-coordinator/src/breg_action.rs REGISTER_HOLDS, binding, execute_as;
+{/* Evidence: crates/registry-coordinator/src/breg_action.rs REGISTER_HOLDS, binding, ready;
     crates/registry-coordinator/src/breg_proposal.rs cancel;
     crates/registry-coordinator/tests/breg_action_adapter.rs changed_command_metadata_and_profile_never_send_a_mutation;
     crates/registry-coordinator/tests/breg_proposal_adapter.rs cancel_rebinds_to_the_current_proposal_and_sends_nothing_once_cancelled;
@@ -729,7 +729,7 @@ Each entry has a time, a `kind` and a `step`. The other values depend on the kin
 | `route-chosen`, `timer-passed` | The run went on to the step in `result` |
 | `wait-started`, `wait-ended` | A wait for an answer. `cause` says why it ended: `answer`, `time-limit`, `service-deadline`, `case-limit`, `cancelled` or `read-failed`. `attempts` is how often the wait read its service |
 | `correction-asked`, `correction-received` | The applicant had to correct the application, and did |
-| `operator-action`, `requester-action` | Somebody acted. `result` is the action, with the reason code and the reference |
+| `operator-action`, `requester-action` | Somebody acted. `result` is the action, with the reason code and the reference. For a `retry-same` that [named a code](#send-a-held-command-again), `cause` is that code |
 | `receipt-check` | A check of the original receipt. `result` is what it found |
 | `reminder-sent`, `reminder-settled` | A reminder in a wait, or the message to the applicant about a correction |
 | `work-opened`, `work-closed` | Work for an office |
@@ -965,7 +965,8 @@ Send its `step` and `generation` in `POST /v1/runs/{runId}/retry-same`. This exa
 ```
 
 If either value has changed, Coordinator returns `409 retry.refused`. Inspect again before deciding whether to retry.
-Without `expected`, as with `coordinatorctl retry-same`, Coordinator retries the job that is current when the request arrives.
+Without `expected`, Coordinator retries the job that is current when the request arrives.
+With `coordinatorctl retry-same`, use `--expected-step` and `--expected-generation`.
 
 {/* Evidence: crates/registry-coordinator/src/http.rs encode_inspection, RetrySame, expected_retry;
     crates/registry-coordinator/tests/deployment_postgres.rs retry_confirmation_is_workflow_authorized_and_fenced_to_the_inspected_job. */}
@@ -985,6 +986,13 @@ Never infer success or absence from an ordinary record read.
   - After a crash, look for lines with `reminder-unconfirmed` in the service log and run `coordinatorctl list --unknown-reminders`. A wait goes on even when nobody knows whether its reminder went out.
   - Under a restore hold or restore review only a lapsed read stays due. Every other lapsed step holds.
   - A late answer to the step from the stopped worker is refused. A late receipt for a reminder still counts.
+- A command that must not go again: before Coordinator repeats a command that may have arrived, it compares the repeat with the first send. If one of these codes appears, nothing was sent again. The run waits in `attention`. Check the receiver before you do anything else. If nothing arrived there, [send the command again by name](#send-a-held-command-again).
+  - `caller-changed`: the service now signs in with another issuer or subject than at the first send. The receiver would take the repeat for a new command.
+  - `repeat-too-late`: the first send was more than one day ago, so the receiver may have forgotten the key. Look for the result at the receiver. Use `reconcile` where the receiver supports it.
+  - `send-record-missing`: Coordinator can't tell when or as whom it sent the command.
+  - `send-record-unreadable`: somebody changed the row, or another build wrote it. Look at the receiver. The command can't be sent again. Today such a run cannot be ended while it is in doubt.
+  - A withdrawal of a review request is not compared, because a second one closes nothing more. Evaluations and Evidence requests have no caller to compare. A command to an outside service or a function has no time limit here, because Coordinator doesn't know how long its receiver keeps a key.
+  - If Scheduling refuses a repeat because the task grant has expired or was withdrawn, the step stays uncertain. The refusal does not say whether the first attempt made the booking. Look in Scheduling.
 - Unkeyed or non-replayable steps: Scheduling hold release is unkeyed and never replayed after ambiguity. Evaluations (`hold-after-dispatch`) stay held and cannot be replayed.
 - Workflow faults: `mapping-invalid` (a call succeeded but post-call mapping failed) holds the run `failed` without allowing `retry-same` on the accepted call. It also stops a case before a second office is asked about a record that is already approved. That request was not sent. `invalid-command` fails before dispatch and reports `failurePath`. `review-record-mismatch` also fails before dispatch: a question that a correction repeats is not about the corrected record. So does `review-already-requested`: an earlier step asked under the same policy about the same version. Fix the workflow or input and check existing effects before starting a new run.
 - Office questions: a question that the procedure's owner wrote (`ownWork: true` on its operation) holds the run in `attention` when a person can put the cause right. After a hold, `retry-same` sends the same request again. A held case doesn't end at its limit. After the limit, `retry-same` is refused, and `cancel` hands the work to the office in `deadlineFollowUp`.
@@ -1005,11 +1013,36 @@ Never infer success or absence from an ordinary record read.
     crates/registry-coordinator/tests/review_wait_postgres.rs a_refused_question_of_the_owner_is_repeated_as_it_was_or_cancelled, an_answer_that_this_version_does_not_know_holds_the_case_until_it_is_cancelled, a_saved_answer_is_used_after_the_worker_stopped_at_the_choice, a_held_open_review_is_handed_over_only_once_the_run_deadline_passes;
     crates/registry-coordinator/tests/owner_question_native.rs casework_erases_only_questions_that_ended;
     crates/registry-coordinator/src/authoring/planner/draft/candidate.rs check_facts;
+    crates/registry-coordinator/src/store/sent.rs SentRecord, REFUSALS;
+    crates/registry-coordinator/tests/support/first_send.rs a_step_in_doubt_goes_again_only_as_the_caller_of_its_first_send, a_step_in_doubt_does_not_go_again_after_a_day, a_step_in_doubt_without_its_own_record_is_held;
+    crates/registry-coordinator/src/worker.rs a_refusal_after_a_lost_answer_leaves_a_booking_and_a_payout_in_doubt;
     crates/registry-coordinator/tests/read_lease_recovery.rs;
     crates/registry-coordinator/tests/review_wait_postgres.rs a_lapsed_wait_reads_once_more_before_its_timeout_route, a_wait_held_after_its_tenth_lapse_is_read_again_or_cancelled;
     crates/registry-coordinator/tests/external_wait_postgres.rs a_lapsed_poll_ends_with_its_wait_and_reads_nothing_more;
     crates/registry-coordinator/tests/worker_kill.rs a_wait_whose_worker_is_killed_in_a_read_ends_right_without_a_command, an_action_whose_worker_is_killed_before_it_is_sent_goes_out_once, an_action_whose_worker_is_killed_after_it_was_sent_waits_for_a_person, a_case_that_ends_its_worker_ten_times_needs_a_person_and_stops_no_other;
     crates/registry-coordinator/tests/deployment_postgres.rs reconcile. */}
+
+### Send a held command again
+
+A run that waits with `caller-changed`, `repeat-too-late` or `send-record-missing` needs one more word from you. First look at the receiver. If the effect is there, do not send the command again. If nothing arrived, name the code:
+
+```sh
+coordinatorctl retry-same --run <run-id> --reason-code receiver-recovered --operator-reference INC-2026-10-12 \
+  --expected-step notify --expected-generation 3 --expected-code caller-changed \
+  --url https://coordinator.example.org --token-file /run/operator-token
+```
+
+In the API the code is `expected.code`. It has to be the `failureCode` that the inspection shows. Without it, or with another code, Coordinator returns `409 retry.refused` and changes nothing.
+
+- The command goes out at most once for this name, with its first content and key, under the identity that the service has now. If the receiver did get the first one, it can do the work twice.
+- The name counts only for this retry. If the retry ends before it sends, for example with `credential-refused`, the next one is held under the same code. Look at the receiver again before you name it again.
+- The audit journal and the history keep the code that you named, with your reference. The journal also has a keyed reference to you.
+- The time of the first send stays. If the answer is lost again more than a day after it, the run waits for you again.
+- Coordinator checks the caller first and then the time. `caller-changed` also covers the time, but `repeat-too-late` doesn't cover another caller.
+
+{/* Evidence: crates/registry-coordinator/src/store/sent.rs named_refusal, name_refusal, covers;
+    crates/registry-coordinator/tests/support/first_send.rs a_held_command_goes_again_once_when_a_person_names_its_code, a_named_code_ends_with_the_retry_that_it_was_named_for, the_journal_and_the_history_keep_the_code_that_a_person_named, no_name_sends_a_command_with_an_unreadable_record;
+    crates/registry-coordinator/tests/cli_remote.rs retry_same_can_name_what_was_inspected. */}
 
 ### Free a stopped worker
 
@@ -1400,6 +1433,7 @@ Run every key command as the service user.
 
 - Payload state key: generate a new 32-byte key file, add the next version to `deployment.stateKeys` while keeping every previously registered version, set `activeStateKey` to the new version, roll out the runtime file, run `apply` and `deployment-status`, and restart every replica immediately. Older running replicas fail with `state-key-custody` once `apply` registers the new version. Removing or altering any registered version is refused permanently.
 - Audit key: generate a new 32-byte key file, update `deployment.auditKeyRef`, run `check`, and restart every replica (no `apply` needed). Keep the old key with the journal it wrote because references do not join across keys.
+- Service identity of a connection: receivers know a repeated command by its key and by who sent it. Keep the same issuer and the same subject when you replace a client or move to another issuer. If one of them has to change, first settle every step with an unknown result (`coordinatorctl list --current` shows them). A step that is still in doubt after the change is held with `caller-changed`. If the tokens are not JWTs with `iss` and `sub`, Coordinator can't see the change. It also doesn't compare the [message about a correction](#messages-about-a-correction): a message in `unknown` goes out again under the new identity, and the applicant can get it twice. Look for such messages with `coordinatorctl list --unknown-reminders` before the change.
 - Compromised admission key: the admission key is permanent for a deployment (`apply` refuses a changed key). Stop admissions by setting `startingProfiles: []` and restarting (do not use `restore-hold`), drain or cancel all runs until `doctor` shows no live or uncertain work, stop the service, and deploy a fresh `namespace` and `deployment.databaseId` with a new admission key. Warn producers that the new deployment has no record of previously spent idempotency keys.
 
 {/* Evidence: crates/registry-coordinator/src/deployment.rs admission_key_ref, audit_key_ref;
@@ -1418,7 +1452,7 @@ Fence or stop the old deployment and all replicas externally first, and run only
 
 A switch to a standby that may lack the last commits is a restore too. A running service continues by itself after a switch, so stop Coordinator before you switch, and place the holds before an ordinary worker starts. With automatic switching, only a standby that confirms each commit protects you. See [`COORDINATOR-RES-36`](../../security/coordinator/#coordinator-res-36-a-database-that-lost-commits-can-repeat-a-command).
 
-1. Restore PostgreSQL, all key files, the audit stream, and exact workflow packages.
+1. Restore PostgreSQL, all key files, the audit stream, and exact workflow packages. Restore the same identity, with the issuer and the subject that every connection signed in with. If that is impossible, expect steps in doubt to be held with `caller-changed`, and look at each receiver.
 2. Start a maintenance instance with `coordinator --runtime-config <file> --recovery-only` (serves recovery endpoints, admits nothing, dispatches nothing).
 3. Place both execution and admission holds: `coordinatorctl restore-hold --reason-code database-restore --operator-reference <ref> ...`.
 4. Inspect every held run and `reconcile` commands that may have executed after the backup using receiver receipt APIs (never infer absence from an expired receipt, and never cancel a run to erase unresolved history).

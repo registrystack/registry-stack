@@ -109,7 +109,7 @@ fn advance(next: String, output: Option<Value>) -> Detail {
         receipt_expired: false,
         completed_without_effect: false,
         draft_accepted: false,
-        marked_not_sent: false,
+        marked_not_sent: None,
         revision_read: None,
         recheck_seconds: None,
         follow: None,
@@ -776,7 +776,7 @@ impl Worker {
                 };
                 if self
                     .store
-                    .before_io(job, false)
+                    .before_io(job, None)
                     .await
                     .map_err(|_| DispatchError::Unavailable)?
                     .is_err()
@@ -1095,7 +1095,7 @@ impl Worker {
                     receipt_expired: false,
                     completed_without_effect: false,
                     draft_accepted: false,
-                    marked_not_sent: false,
+                    marked_not_sent: None,
                     revision_read: None,
                     recheck_seconds: None,
                     follow: None,
@@ -1226,7 +1226,7 @@ impl Worker {
                         // again because no external effect has been dispatched.
                         if self
                             .store
-                            .before_io(job, false)
+                            .before_io(job, None)
                             .await
                             .map_err(|_| DispatchError::Unavailable)?
                             .is_err()
@@ -1461,6 +1461,10 @@ impl Worker {
                 let stopped = |reason| {
                     if withdraws {
                         withdraw_later(reason, job.job.uncertain)
+                    } else if crate::store::SEND_REFUSALS.contains(&reason) {
+                        // An accepted Proposal draft can be behind this without
+                        // any doubt, so the run is held and never fails.
+                        held(reason)
                     } else {
                         failed("deadline-reached", job.job.uncertain)
                     }
@@ -1470,7 +1474,7 @@ impl Worker {
                 if request.operation.is_mutating() {
                     if let Err(reason) = self
                         .store
-                        .before_io(job, false)
+                        .before_io(job, None)
                         .await
                         .map_err(|_| DispatchError::Unavailable)?
                     {
@@ -1545,14 +1549,15 @@ impl Worker {
                         Ok(ready)
                     }
                 });
-                let mut marked_not_sent = false;
+                let mut marked_not_sent = None;
+                let mut went_out = false;
                 let result = match ready {
                     Err(outcome) => outcome,
                     Ok(ready) => {
                         let ready_at = tokio::time::Instant::now();
                         let permit = match self
                             .store
-                            .before_send(job, request.operation.has_dispatch_risk())
+                            .before_send(job, ready.sending())
                             .await
                             .map_err(|_| DispatchError::Unavailable)?
                         {
@@ -1562,9 +1567,10 @@ impl Worker {
                         if request.operation.has_dispatch_risk() && ready_at.elapsed() > MARK_TIME {
                             // Nothing was sent, and what was checked is old.
                             // The step goes back as this attempt found it.
-                            marked_not_sent = true;
+                            marked_not_sent = Some(permit.unused());
                             out_of_time()
                         } else {
+                            went_out = true;
                             tokio::time::timeout_at(deadline, ready.send(permit, job.fence()))
                                 .await
                                 .unwrap_or_else(|_| {
@@ -1657,9 +1663,10 @@ impl Worker {
                             false,
                         ));
                     }
+                    // An answer from before the mark is about no command.
                     return Ok(failed(
                         "invalid-response",
-                        request.operation.has_dispatch_risk() || job.job.uncertain,
+                        went_out && request.operation.has_dispatch_risk() || job.job.uncertain,
                     ));
                 }
                 if let (CallOutcome::Success(reply), Some(wait)) = (&result, result_of) {
@@ -2144,6 +2151,19 @@ mod tests {
             let settled = keep_uncertain(answer, true);
             assert!(matches!(settled.outcome, SendOutcome::Accepted { .. }));
             assert!(!settled.detail.uncertain);
+        }
+    }
+
+    /// Scheduling checks the grant before it looks for an earlier answer, and a
+    /// payout can still arrive after a refusal. Neither refusal says what became
+    /// of the attempt before it.
+    #[test]
+    fn a_refusal_after_a_lost_answer_leaves_a_booking_and_a_payout_in_doubt() {
+        for code in ["product-forbidden", "invalid-command", "payment-refused"] {
+            let refused = CallOutcome::Refused { code: code.into() };
+            let kept = keep_uncertain(call_result(refused, "next", None, true), true);
+            assert_eq!(kept.outcome, SendOutcome::MaybeSent, "{code}");
+            assert!(kept.detail.uncertain, "{code}");
         }
     }
 

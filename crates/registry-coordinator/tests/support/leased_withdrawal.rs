@@ -189,3 +189,72 @@ async fn a_withdrawal_that_may_not_go_out_names_the_cause() {
         assert!(!sent.detail.uncertain, "nothing was sent");
     }
 }
+
+/// Never confirms a withdrawal, and is told who signed in for it.
+struct SilentOffice {
+    caller: std::sync::Mutex<[u8; 32]>,
+    withdrawals: std::sync::atomic::AtomicUsize,
+}
+#[async_trait]
+impl AdapterSet for SilentOffice {
+    fn binding_digest(&self) -> &str {
+        "review-binding"
+    }
+    async fn ready_call<'a>(
+        &'a self,
+        request: &'a CallRequest,
+        _: Option<&'a [u8]>,
+        _: bool,
+        _: AttemptCaller<'a>,
+    ) -> std::result::Result<ReadyCall<'a>, CallOutcome> {
+        let caller = *self.caller.lock().unwrap();
+        let call = ReadyCall::new(request.operation, Duration::ZERO, self.call(request));
+        Ok(call.signed_in_as(Some(caller)))
+    }
+    async fn call(&self, request: &CallRequest) -> CallOutcome {
+        assert_eq!(request.operation, Operation::CancelReviewRequest);
+        self.withdrawals
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        CallOutcome::UncertainRetryable {
+            code: "transport-uncertain".into(),
+            retry_after: None,
+        }
+    }
+}
+
+/// A second withdrawal closes nothing more. So one in doubt goes out again by
+/// itself, also when the service has another identity and another database.
+#[tokio::test]
+async fn a_withdrawal_in_doubt_goes_again_as_another_caller_from_another_database() {
+    let leased = leased("withdraw").await;
+    let office = Arc::new(SilentOffice {
+        caller: std::sync::Mutex::new([1; 32]),
+        withdrawals: 0.into(),
+    });
+    let worker = Worker::new(leased.store.clone(), office.clone());
+    let sent = worker.send(&leased.job).await.unwrap();
+    let dispatcher = leased.store.dispatcher().unwrap();
+    dispatcher.finish(&leased.job, sent).await.unwrap();
+    assert!(leased.store.status(leased.run).await.unwrap().uncertain);
+
+    *office.caller.lock().unwrap() = [2; 32];
+    let namespace = &leased.namespace;
+    leased
+        .client
+        .batch_execute(&format!(
+            "ALTER TABLE {namespace}.control RENAME TO control_before;
+             CREATE TABLE {namespace}.control (LIKE {namespace}.control_before INCLUDING ALL);
+             INSERT INTO {namespace}.control SELECT * FROM {namespace}.control_before;
+             DROP TABLE {namespace}.control_before;
+             UPDATE {namespace}.jobs SET next_attempt_at=clock_timestamp() WHERE state='pending'"
+        ))
+        .await
+        .unwrap();
+    assert!(worker.tick().await.unwrap());
+    let withdrawals = &office.withdrawals;
+    assert_eq!(withdrawals.load(std::sync::atomic::Ordering::SeqCst), 2);
+    let status = leased.store.status(leased.run).await.unwrap();
+    assert_eq!(status.state, "running");
+    assert_eq!(status.failure_code.as_deref(), Some("transport-uncertain"));
+    assert!(status.uncertain);
+}

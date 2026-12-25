@@ -81,6 +81,29 @@ impl CancelExpectation {
         Some(json!({"step":step,"generation":generation,"held":self.expected_held}))
     }
 }
+/// What the inspection showed before a retry.
+#[derive(Args)]
+struct RetryExpectation {
+    /// Retry only while the run is still at this step.
+    #[arg(long, value_name = "STEP", value_parser = workflow_name, requires = "expected_generation")]
+    expected_step: Option<String>,
+    /// Retry only while that step still has this generation from the inspection.
+    #[arg(long, value_name = "NUMBER", value_parser = clap::value_parser!(i64).range(1..), requires = "expected_step")]
+    expected_generation: Option<i64>,
+    /// Name the failure code of the inspected run. Required for caller-changed, repeat-too-late and send-record-missing: look at the receiver first, because the command then goes out again.
+    #[arg(long, value_name = "CODE", value_parser = workflow_name, requires = "expected_step")]
+    expected_code: Option<String>,
+}
+impl RetryExpectation {
+    fn body(&self) -> Option<Value> {
+        let (step, generation) = (self.expected_step.as_ref()?, self.expected_generation?);
+        let mut body = json!({"step":step,"generation":generation});
+        if let Some(code) = &self.expected_code {
+            body["code"] = json!(code);
+        }
+        Some(body)
+    }
+}
 /// The authenticated service a command calls; offline commands take neither.
 #[derive(Args)]
 struct Service {
@@ -527,6 +550,8 @@ enum Command {
         #[arg(long)]
         /// External change or incident identifier, such as INC-1482; required with --reason-code other.
         operator_reference: Option<OperatorReference>,
+        #[command(flatten)]
+        expected: RetryExpectation,
         #[command(flatten)]
         service: Service,
     },
@@ -1975,6 +2000,7 @@ async fn execute(
             reason_code,
             operator_reference,
             service,
+            ..
         }
         | Command::Cancel {
             run,
@@ -2002,10 +2028,13 @@ async fn execute(
             let mut body = serde_json::to_value(&reason).map_err(|_| {
                 CoordinatorError::new("output-unavailable", "cannot encode operator reason")
             })?;
-            if let Command::Cancel { expected, .. } = &cli.command {
-                if let Some(expected) = expected.body() {
-                    body["expected"] = expected;
-                }
+            let expected = match &cli.command {
+                Command::RetrySame { expected, .. } => expected.body(),
+                Command::Cancel { expected, .. } => expected.body(),
+                _ => None,
+            };
+            if let Some(expected) = expected {
+                body["expected"] = expected;
             }
             remote(
                 service,

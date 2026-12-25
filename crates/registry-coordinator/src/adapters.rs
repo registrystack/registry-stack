@@ -55,6 +55,8 @@ pub use crate::runtime::{
 enum Connection {
     Breg {
         client: Box<BaseRegistryClient>,
+        /// The provider of the client, which keeps the token of its last call.
+        tokens: Arc<dyn TokenProvider>,
         options: BRegRecordOptions,
         profile: String,
     },
@@ -363,9 +365,10 @@ impl HttpAdapters {
                         );
                         Connection::Breg {
                             client: Box::new(
-                                breg_client(binding.base_url.clone(), tokens, peer_policy)
+                                breg_client(binding.base_url.clone(), tokens.clone(), peer_policy)
                                     .map_err(|_| config_error())?,
                             ),
+                            tokens,
                             options,
                             profile,
                         }
@@ -583,9 +586,11 @@ fn distinct_function_keys(
     Ok(())
 }
 
-/// A signed-in command to a maintained product. A Proposal submit writes twice.
+/// A command to a maintained product, signed in as `caller`. A Proposal submit
+/// writes twice.
 pub(crate) fn product_call<'a>(
     operation: Operation,
+    caller: Option<[u8; 32]>,
     call: impl Future<Output = CallOutcome> + Send + 'a,
 ) -> ReadyCall<'a> {
     let writes = if operation == Operation::SubmitProposal {
@@ -593,7 +598,7 @@ pub(crate) fn product_call<'a>(
     } else {
         1
     };
-    ReadyCall::new(operation, REQUEST_TIMEOUT * writes, call)
+    ReadyCall::new(operation, REQUEST_TIMEOUT * writes, call).signed_in_as(caller)
 }
 
 pub(crate) fn command_input<T: DeserializeOwned>(
@@ -796,7 +801,7 @@ async fn ready_payment<'a>(
         Operation::RequestCollection => {
             let input: RequestCollection = command_input(request)?;
             let token = payment_token(connection).await?;
-            product_call(operation, async move {
+            product_call(operation, token.caller_digest(), async move {
                 match client.request_collection(&token, key, &input).await {
                     Ok(answer) => payment_success(answer.value, operation),
                     Err(error) => payment_failure(error, operation),
@@ -806,7 +811,7 @@ async fn ready_payment<'a>(
         Operation::RecordReceipt => {
             let input: RecordReceipt = command_input(request)?;
             let token = payment_token(connection).await?;
-            product_call(operation, async move {
+            product_call(operation, token.caller_digest(), async move {
                 match client.record_receipt(&token, key, &input).await {
                     Ok(answer) => payment_success(answer.value, operation),
                     Err(error) => payment_failure(error, operation),
@@ -816,7 +821,7 @@ async fn ready_payment<'a>(
         Operation::RequestDisbursement => {
             let input: RequestDisbursement = command_input(request)?;
             let token = payment_token(connection).await?;
-            product_call(operation, async move {
+            product_call(operation, token.caller_digest(), async move {
                 match client.request_disbursement(&token, key, &input).await {
                     Ok(answer) => payment_success(answer.value, operation),
                     Err(error) => payment_failure(error, operation),
@@ -826,7 +831,7 @@ async fn ready_payment<'a>(
         Operation::RecordProviderConfirmation => {
             let input: RecordProviderConfirmation = command_input(request)?;
             let token = payment_token(connection).await?;
-            product_call(operation, async move {
+            product_call(operation, token.caller_digest(), async move {
                 match client
                     .record_provider_confirmation(&token, key, &input)
                     .await
@@ -1178,7 +1183,10 @@ impl HttpAdapters {
         ) {
             let (
                 Some(Connection::Breg {
-                    client, profile, ..
+                    client,
+                    tokens,
+                    profile,
+                    ..
                 }),
                 Some(prepared),
             ) = (connection, prepared)
@@ -1192,11 +1200,16 @@ impl HttpAdapters {
                 }
                 AttemptCaller::Party { .. } => return Err(refused("operation-unbound")),
             };
-            return if request.operation == Operation::CancelProposal {
+            let ready = if request.operation == Operation::CancelProposal {
                 crate::breg_proposal::ready_cancel(client, profile, request, prepared, stated).await
             } else {
                 crate::breg_action::ready(client, profile, request, prepared, stated).await
-            };
+            }?;
+            let token = tokens
+                .bearer_token()
+                .await
+                .map_err(|error| token_failure(&error))?;
+            return Ok(ready.signed_in_as(token.caller_digest()));
         }
         if matches!(caller, AttemptCaller::Party { .. }) {
             return Err(refused("operation-unbound"));
@@ -1354,6 +1367,7 @@ impl HttpAdapters {
             client,
             options,
             profile,
+            ..
         }) = self.connections.get(&request.connection)
         else {
             return refused("operation-unbound");
@@ -2044,7 +2058,8 @@ async fn ready_message<'a>(
         .bearer_token()
         .await
         .map_err(|error| token_failure(&error))?;
-    Ok(product_call(request.operation, async move {
+    let caller = token.caller_digest();
+    Ok(product_call(request.operation, caller, async move {
         match client.submit(&token, key, &input).await {
             Ok(answer) => match serde_json::to_value(answer.value) {
                 Ok(value) => CallOutcome::Success(value),
@@ -2302,7 +2317,7 @@ async fn ready_scheduling<'a>(
             let key = command_key(request)?;
             let input: HoldRequest = command_input(request)?;
             let token = grant_token(connection, &input.grant, peer_policy).await?;
-            product_call(operation, async move {
+            product_call(operation, token.caller_digest(), async move {
                 match client
                     .create_hold(SchedulingAuth::new(&token), key, &input.admission)
                     .await
@@ -2318,7 +2333,7 @@ async fn ready_scheduling<'a>(
             }
             let input: ReleaseHoldRequest = command_input(request)?;
             let token = grant_token(connection, &input.grant, peer_policy).await?;
-            product_call(operation, async move {
+            product_call(operation, token.caller_digest(), async move {
                 match client
                     .release_hold(SchedulingAuth::new(&token), &input.hold_id)
                     .await
@@ -2338,7 +2353,7 @@ async fn ready_scheduling<'a>(
                 return Err(refused("invalid-command"));
             }
             let token = grant_token(connection, &input.grant, peer_policy).await?;
-            product_call(operation, async move {
+            product_call(operation, token.caller_digest(), async move {
                 match client
                     .create_appointment(SchedulingAuth::new(&token), key, &input.appointment)
                     .await
@@ -2352,7 +2367,7 @@ async fn ready_scheduling<'a>(
             let key = command_key(request)?;
             let input: RescheduleRequest = command_input(request)?;
             let token = grant_token(connection, &input.grant, peer_policy).await?;
-            product_call(operation, async move {
+            product_call(operation, token.caller_digest(), async move {
                 match client
                     .reschedule_appointment(
                         SchedulingAuth::new(&token),
@@ -2371,7 +2386,7 @@ async fn ready_scheduling<'a>(
             let key = command_key(request)?;
             let input: CancellationRequest = command_input(request)?;
             let token = grant_token(connection, &input.grant, peer_policy).await?;
-            product_call(operation, async move {
+            product_call(operation, token.caller_digest(), async move {
                 match client
                     .cancel_appointment(
                         SchedulingAuth::new(&token),
@@ -2483,6 +2498,7 @@ mod tests {
                 "applications".into(),
                 Connection::Breg {
                     client: Box::new(client),
+                    tokens: Arc::new(StaticToken::new("fixture-service").unwrap()),
                     options: BRegRecordOptions::default(),
                     profile: "reader".into(),
                 },

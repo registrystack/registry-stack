@@ -337,11 +337,15 @@ impl Store {
         actor: &Actor,
         run: Option<Uuid>,
         reason: Option<&CoordinatorReason>,
+        named: Option<&'static str>,
     ) -> Result<AuditRequest> {
         let owner = self.owner(actor)?;
         let mut record = json!({"action":action,"actorRef":self.reference("actor-v1",&owner),"runRef":run.map(|r|self.reference("run-v1",&r.to_string()))});
         if let Some(reason) = reason {
             reason.name_in(&mut record);
+        }
+        if let Some(named) = named {
+            record["namedCode"] = json!(named);
         }
         if let Some(context) = crate::access::take_call_context_audit(&self.security.audit_profile)?
         {
@@ -366,7 +370,22 @@ impl Store {
         reason: Option<&CoordinatorReason>,
         work: impl Future<Output = Result<T>>,
     ) -> Result<T> {
-        let request = self.audit_begin(action, actor, run, reason).await?;
+        self.audited_naming(action, actor, run, reason, None, work)
+            .await
+    }
+
+    /// `audited` for a person who names the code that holds a send. That allows
+    /// a second effect, so the journal has it before anything changes.
+    async fn audited_naming<T>(
+        &self,
+        action: &str,
+        actor: &Actor,
+        run: Option<Uuid>,
+        reason: Option<&CoordinatorReason>,
+        named: Option<&'static str>,
+        work: impl Future<Output = Result<T>>,
+    ) -> Result<T> {
+        let request = self.audit_begin(action, actor, run, reason, named).await?;
         let result = work.await;
         request.finish(json!({"action":action,"outcome":if result.is_ok(){"accepted"}else{"unknown"}})).await.map_err(|_|refused("audit-response-unavailable","the operation may have completed; recover its original identity before trying again"))?;
         result
@@ -874,7 +893,9 @@ impl Store {
             .await
     }
 
-    pub(crate) async fn retry_same_owned_if(
+    /// `retry_same_owned` for what a person inspected. A step that is no longer
+    /// like that is refused and stays as it is.
+    pub async fn retry_same_owned_if(
         &self,
         run: Uuid,
         binding: &str,
@@ -883,7 +904,10 @@ impl Store {
         expected: Option<&ExpectedRetry>,
     ) -> Result<()> {
         validate_reason(reason, false)?;
-        self.audited("retry-same", actor, Some(run), Some(reason), async {
+        let named = expected
+            .and_then(|expected| expected.code.as_deref())
+            .and_then(super::sent::held_send);
+        let work = async {
             let mut client = self.client().await.map_err(unavailable)?;
             let tx = client.transaction().await.map_err(unavailable)?;
             self.authorize_run(&tx, run, actor).await?;
@@ -893,8 +917,9 @@ impl Store {
             owned.replay_actor = Some(actor.clone());
             owned.replay_reason = Some(reason.clone());
             owned.retry_same_if(run, binding, expected).await
-        })
-        .await
+        };
+        self.audited_naming("retry-same", actor, Some(run), Some(reason), named, work)
+            .await
     }
     /// End a held step that its run has left, or that a stopped run still
     /// holds. The worker commits an uncertain mark before it sends anything, so
@@ -1268,7 +1293,7 @@ impl Store {
                 let input_row=tx.query_one(&format!("SELECT input FROM {}.runs WHERE run_id=$1",self.namespace),&[&run]).await.map_err(unavailable)?;
                 let input:Value=self.open_value(run,"input","",&input_row.get::<_,Value>(0))?;
                 let payload=Payload{snapshot,input,outputs,review_ids,review_history,command:Some(command)};
-                let detail=Detail{next:Some(next.clone()),output:Some(value),outcome:None,failure_code:None,failure_path:None,routed_failure:false,service_deadline_routed:false,uncertain:false,recovery_hold:false,observation_pause_seconds:None,opening_interval:None,receipt_expired:false,completed_without_effect:false,draft_accepted:false,marked_not_sent:false,revision_read:None,recheck_seconds:None,follow:None,hold_detail:None,result_of:None};
+                let detail=Detail{next:Some(next.clone()),output:Some(value),outcome:None,failure_code:None,failure_path:None,routed_failure:false,service_deadline_routed:false,uncertain:false,recovery_hold:false,observation_pause_seconds:None,opening_interval:None,receipt_expired:false,completed_without_effect:false,draft_accepted:false,marked_not_sent:None,revision_read:None,recheck_seconds:None,follow:None,hold_detail:None,result_of:None};
                 let cancel = StepCancelIntent::for_step(
                     ended || current.get(4),
                     current.get::<_, Option<String>>(6).as_deref(),
@@ -2419,7 +2444,7 @@ impl Store {
                 .map_err(unavailable)?;
             tx.execute(
                 &format!(
-                    "UPDATE {}.jobs SET command=NULL,hold_detail=NULL WHERE run_id=ANY($1::uuid[])",
+                    "UPDATE {}.jobs SET command=NULL,sent=NULL,hold_detail=NULL WHERE run_id=ANY($1::uuid[])",
                     self.namespace
                 ),
                 &[&eligible],
@@ -2588,6 +2613,7 @@ mod tests {
             replay_binding: None,
             replay_actor: None,
             replay_reason: None,
+            replay_named: None,
             security: Arc::new(StoreSecurity {
                 database_id: namespace.into(),
                 keys,

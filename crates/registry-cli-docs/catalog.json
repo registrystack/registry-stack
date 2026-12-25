@@ -16718,6 +16718,33 @@
               "environment": null
             },
             {
+              "display": "--expected-step <STEP>",
+              "description": "Retry only while the run is still at this step",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--expected-generation <NUMBER>",
+              "description": "Retry only while that step still has this generation from the inspection",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--expected-code <CODE>",
+              "description": "Name the failure code of the inspected run. Required for caller-changed, repeat-too-late and send-record-missing: look at the receiver first, because the command then goes out again",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
               "display": "--url <URL>",
               "description": "Authenticated Coordinator service origin, HTTPS or explicit loopback HTTP",
               "always_required": false,
@@ -16777,7 +16804,23 @@
               "environment": null
             }
           ],
-          "constraints": [],
+          "constraints": [
+            {
+              "kind": "requires-all",
+              "when": "--expected-step <STEP>",
+              "arguments": [
+                "--expected-generation <NUMBER>"
+              ]
+            },
+            {
+              "kind": "requires-all",
+              "when": "--expected-code <CODE>",
+              "arguments": [
+                "--expected-generation <NUMBER>",
+                "--expected-step <STEP>"
+              ]
+            }
+          ],
           "subcommands": []
         },
         {
