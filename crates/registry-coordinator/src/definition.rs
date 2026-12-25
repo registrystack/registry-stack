@@ -1244,6 +1244,15 @@ impl Definition {
         Self::require_starter(Self::load_for_check(project)?)
     }
 
+    /// Load the project of a package that is installed already, to compare the
+    /// two. It is not held to the rules for a new package: a rule that came
+    /// later must not stop the service of the cases that are open.
+    pub fn load_installed(project: &Path) -> Result<Self> {
+        let (workflow, document, sources) = Self::read_authored(project)?;
+        let definition = Self::compile_authored(workflow, &document, sources)?;
+        Self::require_starter((definition, document)).map(|(definition, _)| definition)
+    }
+
     pub(crate) fn for_candidate(
         bytes: &[u8],
         candidate: crate::authoring::CandidateInputs<'_>,
@@ -1266,6 +1275,11 @@ impl Definition {
     /// Only `check` defers the party-step finding to the directory check so
     /// it can also report a calendar-only runtime's missing starter.
     pub(crate) fn load_for_check(project: &Path) -> Result<(Self, Document)> {
+        let (workflow, document, sources) = Self::read_authored(project)?;
+        Self::check_authored(workflow, document, sources)
+    }
+
+    fn read_authored(project: &Path) -> Result<(Workflow, Document, BTreeMap<String, String>)> {
         let project = project
             .canonicalize()
             .map_err(|_| fail("definition.read").at(project, ""))?;
@@ -1311,16 +1325,16 @@ impl Definition {
         if document.root().pointer("/authoring").is_some() {
             read.finish()?;
         }
-        Self::check_authored(workflow, document, sources)
+        Ok((workflow, document, sources))
     }
 
-    fn check_authored(
+    fn compile_authored(
         mut workflow: Workflow,
-        mut document: Document,
+        document: &Document,
         sources: BTreeMap<String, String>,
-    ) -> Result<(Self, Document)> {
+    ) -> Result<Self> {
         seal_revisions(&mut workflow, &sources)?;
-        let definition = Self::restore_checked(Snapshot {
+        Self::restore_checked(Snapshot {
             operation_identities: operation_identities(&workflow),
             workflow,
             sources,
@@ -1328,7 +1342,15 @@ impl Definition {
             interpreter_abi: INTERPRETER_ABI.into(),
             schema_abi: SCHEMA_ABI.into(),
         })
-        .map_err(|findings| crate::authoring::placed(&document, findings))?;
+        .map_err(|findings| crate::authoring::placed(document, findings))
+    }
+
+    fn check_authored(
+        workflow: Workflow,
+        mut document: Document,
+        sources: BTreeMap<String, String>,
+    ) -> Result<(Self, Document)> {
+        let definition = Self::compile_authored(workflow, &document, sources)?;
         // Authoring holds a project to the static mapping checks; a restored
         // snapshot is not, so an admitted run never fails on a stricter check.
         let mut findings = check_mappings(&definition.workflow);

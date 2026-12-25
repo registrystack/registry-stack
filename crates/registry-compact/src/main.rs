@@ -368,7 +368,7 @@ fn verify_coordinator(
     let differs = |id: &str| format!("workflows differ from service.yaml: {id}");
     let mut seen = BTreeSet::new();
     for path in workflows {
-        let expected = Definition::load(path).map_err(|error| error.to_string())?;
+        let expected = Definition::load_installed(path).map_err(|error| error.to_string())?;
         let id = &expected.workflow.id;
         let package = prepared.get(id).ok_or_else(|| differs(id))?;
         // The semantic revision can stay the same across authored versions.
