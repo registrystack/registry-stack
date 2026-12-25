@@ -890,7 +890,7 @@ class CiChangesTest(unittest.TestCase):
         # Deployment, the reference host and the chart cluster await the
         # shared binaries before exercising them.
         self.assertLessEqual(slots, 60)
-        self.assertEqual(45, slots)
+        self.assertEqual(46, slots)
 
     def test_deferred_ci_work_keeps_its_selector_and_explicit_status_guard(
         self,
@@ -2526,7 +2526,7 @@ class CiChangesTest(unittest.TestCase):
     def test_coordinator_postgres_proof_has_its_own_database_job(self) -> None:
         job = self.workflow_jobs["coordinator-postgres"]
         proof = next(step for step in job["steps"] if step.get("run") == "products/coordinator/scripts/test-postgres.sh")
-        self.assertEqual(["runtime", "office", "register"], job["strategy"]["matrix"]["part"])
+        self.assertEqual(["runtime", "office", "register", "recovery"], job["strategy"]["matrix"]["part"])
         self.assertEqual("matrix.part == 'runtime'", proof["if"])
         # A Coordinator change pays only for its own suite, never Messaging's.
         self.assertNotIn("coordinator", self.workflow_jobs["messaging-postgres"]["if"])
@@ -2583,6 +2583,27 @@ class CiChangesTest(unittest.TestCase):
         )
         names = [name for name in register["env"] if name.endswith("_DATABASE_URL")]
         self.assertEqual(3, len({register["env"][name] for name in names}))
+
+    def test_coordinator_recovery_scripts_run_with_the_tools_of_the_server(self) -> None:
+        job = self.workflow_jobs["coordinator-postgres"]
+        [recovery] = [step for step in job["steps"] if "test-restore.sh" in step.get("run", "")]
+        self.assertEqual("matrix.part == 'recovery'", recovery["if"])
+        # Each command names one test, and a filter that selects none exits 0.
+        self.assertIn("script=products/coordinator/scripts/test-restore.sh\n", recovery["run"])
+        self.assertIn("grep -c '^test result: ok\\. 1 passed'", recovery["run"])
+        script = Path("products/coordinator/scripts/test-restore.sh").read_text()
+        self.assertEqual(script.count("cargo test "), script.count("--exact"))
+        names = [name for name in recovery["env"] if name.endswith("_DATABASE_URL")]
+        self.assertEqual(2, len({recovery["env"][name] for name in names}))
+        # pg_dump refuses a server of a later major version than its own, and
+        # the runner carries an earlier one.
+        major = re.search(r"postgres:(\d+)\.", job["services"]["postgres"]["image"])[1]
+        [install] = [step for step in job["steps"] if f"postgresql-client-{major}" in step.get("run", "")]
+        self.assertEqual(recovery["if"], install["if"])
+        self.assertLess(job["steps"].index(install), job["steps"].index(recovery))
+        tools = f"/usr/lib/postgresql/{major}/bin"
+        self.assertEqual(f"{tools}/pg_dump", recovery["env"]["COORDINATOR_PG_DUMP"])
+        self.assertEqual(f"{tools}/psql", recovery["env"]["COORDINATOR_PSQL"])
 
     def test_every_ignored_or_cited_test_has_a_run(self) -> None:
         # Any crate, contract or page can add an ignored test or a citation, so
