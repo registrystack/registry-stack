@@ -1589,7 +1589,7 @@ async fn outdated_policy_names(
     .map_err(refusal_before_maintenance)?;
     Ok(outdated
         .iter()
-        .map(crate::postgres::OutdatedPolicy::qualified_name)
+        .map(crate::postgres::RecordPolicy::qualified_name)
         .collect())
 }
 
@@ -1757,11 +1757,8 @@ async fn predecessor_state_finding(
                 .managed_catalog_finding(current, &catalog, roles.migration, roles.runtime)
                 .await
             {
-                Ok(finding) => finding.map(|finding| {
-                    format!(
-                        "{finding}. Run `bregctl doctor` to name the objects, and find out who changed the database"
-                    )
-                }),
+                Ok(finding) => finding
+                    .map(|finding| format!("{finding}. {}", changed_catalog_step(finding, false))),
                 // An apply rebuilds some of these before its activation, so
                 // the plan goes on.
                 Err(IndexInvalid { index, repair }) => Some(index_repair_message(&index, &repair)),
@@ -1785,6 +1782,27 @@ async fn predecessor_state_finding(
         );
     }
     Ok((!findings.is_empty()).then(|| findings.join(". Also, ")))
+}
+
+/// The next step where the catalog is not the one of the active package. Where
+/// only the schema fingerprint differs, no object can be named, and an
+/// adoption tells a restore from another change. It refuses a database whose
+/// runtime role lost a grant.
+fn changed_catalog_step(finding: &str, grants_missing: bool) -> &'static str {
+    match (
+        finding == crate::postgres::SCHEMA_FINGERPRINT_FINDING,
+        grants_missing,
+    ) {
+        (false, _) => {
+            "Run `bregctl doctor` to name the objects, and find out who changed the database"
+        }
+        (true, false) => {
+            "A restore from pg_dump can cause this, and so can a person. Run `bregctl instance-claim adopt`, which writes again the definitions whose text a restore changes, and names them. If it refuses, find out who changed the database, or restore a backup taken under the active package"
+        }
+        (true, true) => {
+            "If the dump was restored with `--no-acl`, restore it again without that option, and then run `bregctl instance-claim adopt`. Otherwise find out who changed the database, or restore a backup taken under the active package"
+        }
+    }
 }
 
 /// What differs from the active package's catalog, compared as an activation
@@ -1824,15 +1842,14 @@ async fn changed_catalog_finding(
             .map_err(refusal_before_maintenance)?
     };
     Ok(finding.map(|finding| {
-        if package.built_by_this_release() {
-            format!(
-                "{finding}. Run `bregctl doctor` to name the objects, and find out who changed the database"
-            )
+        let step = if package.built_by_this_release()
+            || finding == crate::postgres::SCHEMA_FINGERPRINT_FINDING
+        {
+            changed_catalog_step(finding, grants_missing)
         } else {
-            format!(
-                "{finding}. Build a successor package with this release and apply it. If that is refused, run `bregctl doctor` to name the objects"
-            )
-        }
+            "Build a successor package with this release and apply it. If that is refused, run `bregctl doctor` to name the objects"
+        };
+        format!("{finding}. {step}")
     }))
 }
 

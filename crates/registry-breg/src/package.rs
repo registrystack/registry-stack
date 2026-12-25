@@ -3945,7 +3945,9 @@ fn policy_depends_on_row_probe(policy: &DdlPolicy) -> bool {
     })
 }
 
-fn replacement_statement(statement: &DdlStatement) -> DdlStatement {
+/// The statement that installs the same object in the place of the installed
+/// one, for a view or a row probe function.
+pub(crate) fn replacement_statement(statement: &DdlStatement) -> DdlStatement {
     if statement.kind == DdlStatementKind::Function
         && is_row_probe_function_statement(&statement.id)
     {

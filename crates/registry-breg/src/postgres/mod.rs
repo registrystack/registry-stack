@@ -24,6 +24,8 @@ pub(crate) mod prepared_indexes;
 mod read;
 #[cfg(all(feature = "runtime", feature = "tooling"))]
 mod rehearsal;
+#[cfg(feature = "tooling")]
+mod restored_definitions;
 mod revision_read;
 mod roles;
 mod schema;
@@ -93,7 +95,7 @@ pub use history_read::SnapshotReadFaultPoint;
 pub(crate) use hook_retention::{
     install as install_hook_retention, prune_terminal_hook_deliveries,
 };
-pub(crate) use interlock::retained_local_hook_deliveries;
+pub(crate) use interlock::{retained_local_hook_deliveries, SCHEMA_FINGERPRINT_FINDING};
 #[cfg(feature = "postgres-test")]
 #[doc(hidden)]
 pub use interlock::{settle_import_work_for_test, DedicatedApplyConnection};
@@ -335,6 +337,10 @@ pub fn strong_record_etag_for_test(
     )
 }
 
+#[cfg(feature = "tooling")]
+pub(crate) use restored_definitions::verify_catalog_after_restore;
+#[cfg(feature = "tooling")]
+pub use restored_definitions::RewrittenDefinition;
 pub use roles::{
     grant_policy_roles_postgis_usage, is_derived_policy_role_name, list_derived_policy_roles,
     policy_role_name, provision_managed_schemas, provision_policy_roles,
@@ -354,7 +360,7 @@ pub(crate) use schema::{
     compiled_membership_source, compiled_pattern_field, is_spatial_candidate_view_sql,
 };
 #[cfg(feature = "runtime")]
-pub(crate) use schema::{outdated_policies, OutdatedPolicy};
+pub(crate) use schema::{outdated_policies, RecordPolicy};
 #[cfg(all(feature = "runtime", feature = "tooling"))]
 pub use schema::{
     prepare_schema_test_database_with_connections, PreparedSchemaTestDatabase, SchemaMeasurement,

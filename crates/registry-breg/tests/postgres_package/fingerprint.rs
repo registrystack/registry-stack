@@ -100,7 +100,7 @@ async fn assert_startup_and_drift_refusal(
     fixture: &PackageFixture,
     package: &registry_breg::package::VerifiedPackage,
 ) {
-    assert_startup(database, fixture, true).await;
+    assert_startup(database, fixture, None).await;
     let entity = &package.registry().entities()["neutral-record"];
     let table = format!("registry_data.{}", quote_identifier(&entity.physical_table));
     let code = quote_identifier(&entity.fields["code"].physical_name);
@@ -109,26 +109,31 @@ async fn assert_startup_and_drift_refusal(
         quote_identifier(&entity.source_relation.sql_name)
     );
     let (migration, task) = database.connect_migration().await;
-    for (alter, restore) in [
+    for (alter, restore, refused) in [
         (
             format!("ALTER TABLE {table} ADD COLUMN unexpected text"),
             format!("ALTER TABLE {table} DROP COLUMN unexpected"),
+            StartupError::DefinitionsChanged,
         ),
         (
             format!("ALTER TABLE {table} ALTER COLUMN {code} SET DEFAULT 'drift'"),
             format!("ALTER TABLE {table} ALTER COLUMN {code} DROP DEFAULT"),
+            StartupError::DefinitionsChanged,
         ),
         (
             format!("ALTER TABLE {table} ALTER COLUMN {code} SET NOT NULL"),
             format!("ALTER TABLE {table} ALTER COLUMN {code} DROP NOT NULL"),
+            StartupError::DefinitionsChanged,
         ),
         (
             format!("ALTER TABLE {table} RENAME COLUMN {code} TO renamed_code"),
             format!("ALTER TABLE {table} RENAME COLUMN renamed_code TO {code}"),
+            StartupError::DefinitionsChanged,
         ),
         (
             format!("ALTER TABLE {table} DISABLE ROW LEVEL SECURITY"),
             format!("ALTER TABLE {table} ENABLE ROW LEVEL SECURITY"),
+            StartupError::DatabaseUnready,
         ),
         (
             format!(
@@ -139,27 +144,34 @@ async fn assert_startup_and_drift_refusal(
                 "REVOKE SELECT ON {table} FROM {}",
                 quote_identifier(database.intruder_role.as_str())
             ),
+            StartupError::DatabaseUnready,
         ),
         (
             format!("ALTER VIEW {view} SET (security_invoker = false)"),
             format!("ALTER VIEW {view} SET (security_invoker = true)"),
+            StartupError::DefinitionsChanged,
         ),
         // A source view is not a barrier view, and the option alone is drift:
         // a barrier keeps a list page from reaching the entity's indexes.
         (
             format!("ALTER VIEW {view} SET (security_barrier = true)"),
             format!("ALTER VIEW {view} RESET (security_barrier)"),
+            StartupError::DefinitionsChanged,
         ),
     ] {
         migration.batch_execute(&alter).await.unwrap();
-        assert_startup(database, fixture, false).await;
+        assert_startup(database, fixture, Some(refused)).await;
         migration.batch_execute(&restore).await.unwrap();
-        assert_startup(database, fixture, true).await;
+        assert_startup(database, fixture, None).await;
     }
     task.abort();
 }
 
-async fn assert_startup(database: &TestDatabase, fixture: &PackageFixture, allowed: bool) {
+async fn assert_startup(
+    database: &TestDatabase,
+    fixture: &PackageFixture,
+    refused: Option<StartupError>,
+) {
     let pool = database.runtime_config.build_pool().unwrap();
     let mut runtime = pool.get_for_test().await.unwrap();
     let context = fixture.context();
@@ -172,13 +184,5 @@ async fn assert_startup(database: &TestDatabase, fixture: &PackageFixture, allow
         &database.runtime_role,
     )
     .await;
-    if allowed {
-        assert!(
-            result.is_ok(),
-            "the exact catalog must start: {:?}",
-            result.err()
-        );
-    } else {
-        assert_eq!(result.err(), Some(StartupError::DatabaseUnready));
-    }
+    assert_eq!(result.err(), refused);
 }

@@ -1,0 +1,14 @@
+apiVersion: id.registrystack.org/formats/breg/module/v1
+kind: BRegModule
+id: contact-priority
+version: 0.1.0
+extendRecordTypes:
+  contact:
+    derived:
+      - id: contact-priority
+        sql: sql/contact-priority.sql
+        key: id
+        fields:
+          - id: urgent
+            type: boolean
+            classification: internal

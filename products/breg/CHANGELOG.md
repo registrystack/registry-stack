@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- Fixed: a registry restored with `pg_dump` and `pg_restore` can be adopted
+  when the restore changed how PostgreSQL writes some of its definitions. The
+  row policies of many Proposal Actions and of `disclosureConditions` with
+  `withhold: record` are among them. Before, `bregctl instance-claim adopt`
+  refused such a copy with `instance-claim.unavailable`, `breg` did not start,
+  and `bregctl doctor` named `adopt` as the next step. `adopt` now writes the
+  row policies, the views, the `requiredWhen` and `allowedWhen` constraints and
+  the indexes of `unique` constraints with `when` again, as the active package
+  defines them. It does so only when the schema fingerprint differs and nothing
+  else. Then it compares the whole schema with the package as before, and
+  refuses and changes nothing if it still differs. The report and the audit
+  entry name each definition whose text differed in `rewrittenDefinitions`,
+  with its kind.
+- `bregctl instance-claim status` and `adopt` name what differs and the next
+  step when objects are missing or added, when definitions or row policies
+  differ, when an index cannot be used, when the runtime role lost a grant, or
+  when an apply did not finish, as `instance-claim.database.refused`. Before,
+  they answered `instance-claim.unavailable`. After `pg_restore --no-acl` or
+  `--no-comments` the step is to restore again without that option.
+- `bregctl doctor` reports a database that differs from the active package
+  only in definitions or columns as `startup.database.definitions-changed`
+  and names `bregctl instance-claim adopt`, and so do `plan` and `apply`.
+  Before, `doctor` reported `startup.database.unready` without a next step.
+  After an apply that did not finish, that code now names the next step.
 - BREAKING: `bregctl apply` with the package that is already active now exits
   `0` when the database is at the target. Releases before v0.63.0 exited `1`
   with `apply.package.already-active`. A pipeline that read that exit code as

@@ -437,6 +437,7 @@ impl Harness {
             self.database.migration_role.clone(),
             self.database.runtime_role.clone(),
             self.database.audit(self.audit_profile.clone()),
+            self.registry.as_ref().clone(),
         )
     }
 

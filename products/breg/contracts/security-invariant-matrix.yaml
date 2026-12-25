@@ -679,3 +679,11 @@ invariants:
     refusal: When the roles are the active ones and the state is none of these, refuse the apply as ActivePackageNotServable, name everything that differs and the next steps, and write nothing. Plan reports the same finding.
     negativeId: BREG-NEG-344
     negativeTest: {path: crates/registry-breg/tests/postgres_migration.rs, name: real_postgres_a_repeated_apply_is_unchanged_only_over_a_database_this_release_serves}
+  - id: BREG-SEC-345
+    state: enforced
+    targetWave: W5
+    threat: A copy whose definitions somebody changed is adopted as a restored copy of the active package and served.
+    enforcementPoint: "postgres restored_definitions verify_catalog_after_restore, in the transaction and under the Registry lock of `bregctl instance-claim adopt`. Only when the schema fingerprint alone differs, the row policies, the views, the field rule constraints and the conditional unique indexes of the active package are installed again through the code an activation installs them with. The comparison with the fingerprint the package declares decides after that."
+    refusal: "Any other difference refuses the adoption with the cause, and the transaction rolls back, so the claim and every definition stay as they were. A definition of these kinds that somebody changed holds the package's text again, and the report and the audit entry name it."
+    negativeId: BREG-NEG-345
+    negativeTest: {path: crates/registry-breg/tests/postgres_restored_definitions.rs, name: adoption_refuses_what_a_restore_does_not_change}

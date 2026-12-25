@@ -1,0 +1,48 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/breg/journeys/journeys.v1.schema.json
+apiVersion: id.registrystack.org/formats/breg/journeys/v1
+kind: BRegJourneys
+journeys:
+  - id: urgent-contact
+    steps:
+      - id: create-contact
+        actor: editor
+        recordType: contact
+        accessProfile: directory-editor
+        claims:
+          principal: synthetic-directory-editor
+          scopes: [registry:directory:write]
+          purpose: directory-administration
+          directClaims:
+            jurisdiction: zone-a
+        request:
+          type: create
+          data:
+            name: Example office
+            email: office@example.test
+            jurisdiction: zone-a
+            kind: office
+            priority: 2
+            openingHours: 9 to 17
+        expect:
+          outcome: success
+          status: 201
+        capture: contact
+      - id: read-contact
+        actor: editor
+        recordType: contact
+        accessProfile: directory-editor
+        claims:
+          principal: synthetic-directory-editor
+          scopes: [registry:directory:write]
+          purpose: directory-administration
+          directClaims:
+            jurisdiction: zone-a
+        request:
+          type: get
+          recordCapture: contact
+        expect:
+          outcome: success
+          status: 200
+          fields:
+            kind: office
+            urgent: true

@@ -86,7 +86,7 @@ const FIELD_ENCRYPTION_PREFLIGHT_SAVEPOINT: &str = "field_encryption_preflight_s
 /// The fixed finding reported when the live managed schema fingerprint differs
 /// from the one an expected package binds. Reconciliation retains the finding
 /// without treating it as a lost database connection.
-const SCHEMA_FINGERPRINT_FINDING: &str =
+pub(crate) const SCHEMA_FINGERPRINT_FINDING: &str =
     "managed schema fingerprint differs from the expected package";
 
 /// The durable ledger row one maintenance transition records, together with

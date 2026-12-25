@@ -203,14 +203,20 @@ mod operator {
     use super::{identity_from, live_identity, InstanceIdentity};
     use crate::audit::RegistryAudit;
     use crate::history_maintenance::{lock_registry, HistoryMaintenanceError};
+    use crate::migration::RowPolicyRemedy;
+    use crate::model::CompiledRegistry;
     use crate::postgres::{
-        verify_catalog_identity_for_catalog, verify_migration_role, ConnectionConfig,
-        ExpectedManagedCatalog, ExpectedRegistryIdentity, RegistryLockKey, SqlIdentifier,
-        SUPPORTED_TIMER_PROTOCOL_VERSION,
+        verify_catalog_after_restore, verify_catalog_identity_for_catalog, verify_migration_role,
+        ConnectionConfig, ExpectedManagedCatalog, ExpectedRegistryIdentity, PostgresKernelError,
+        RegistryLockKey, RewrittenDefinition, SqlIdentifier, SUPPORTED_TIMER_PROTOCOL_VERSION,
     };
+    use crate::startup::StartupError;
 
     const AUDIT_SCHEMA: &str = "breg-instance-claim-audit/v1";
     const AUDIT_OPERATION_ID: &str = "breg.instance_claim.adopt";
+
+    const DATABASE_CHANGED: &str =
+        "Find out who changed the database, or restore a backup taken under the active package";
 
     /// Value-free refusal of an instance claim operation.
     #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
@@ -230,6 +236,89 @@ mod operator {
         /// never a secret.
         #[error("{0}")]
         PackageRefused(String),
+        /// The database is not in the state of the active package. The message
+        /// names what differs and the next step.
+        #[error("{0}")]
+        DatabaseRefused(String),
+    }
+
+    impl InstanceClaimError {
+        /// `built_by_this_release` says whether this release built the active
+        /// package.
+        fn from_startup(error: StartupError, built_by_this_release: bool) -> Self {
+            match error {
+                StartupError::PostureMismatch { recorded, declared } => {
+                    Self::PostureMismatch { recorded, declared }
+                }
+                StartupError::DatabaseCatalogDrift { objects } => Self::DatabaseRefused(format!(
+                    "the managed database catalog differs from the active package at: {}. {DATABASE_CHANGED}",
+                    objects.join(", ")
+                )),
+                StartupError::RowPoliciesOutdated { policies, remedy } => {
+                    let otherwise = match (remedy, built_by_this_release) {
+                        (RowPolicyRemedy::FindTheChange, true) => DATABASE_CHANGED,
+                        (RowPolicyRemedy::FindTheChange, false) => {
+                            "Other definitions differ too. Keep the database stopped and ask for help"
+                        }
+                        (_, true) => {
+                            "If the instance claim names this database, run `bregctl apply` with the active package again, which installs them"
+                        }
+                        (_, false) => {
+                            "Otherwise run this command with the `bregctl` of the release that built the active package, and start `breg` of that release"
+                        }
+                    };
+                    Self::DatabaseRefused(format!(
+                        "the installed row policies differ from the ones this release computes for the active package: {}. The check wrote nothing. If the dump was restored with `--no-comments`, restore it again without that option. {otherwise}",
+                        policies.join(", ")
+                    ))
+                }
+                StartupError::RuntimeGrantsMissing => Self::DatabaseRefused(
+                    "the runtime role lacks grants that the active package gives it. The check wrote nothing. If the dump was restored with `--no-acl`, restore it again without that option. Otherwise run `bregctl apply` with the active package, which gives them back. Then run this command again"
+                        .to_owned(),
+                ),
+                StartupError::DatabaseInMaintenance => Self::DatabaseRefused(
+                    "the database is in maintenance after an apply that did not finish. The check wrote nothing. Run `bregctl migration reconcile --apply` with the package that `bregctl status` names as the maintenance target. If that activates the package, point the runtime file to it. Then run this command again. If reconcile refuses, use a backup taken outside maintenance"
+                        .to_owned(),
+                ),
+                StartupError::DatabaseIndexInvalid { index, repair } => Self::DatabaseRefused(
+                    crate::migration::index_repair_message(&index, &repair),
+                ),
+                _ => Self::Unavailable,
+            }
+        }
+
+        /// The refusal of a catalog comparison. `differs` is the text for a
+        /// schema fingerprint that alone differs.
+        fn from_catalog(error: PostgresKernelError, differs: &str) -> Self {
+            match error {
+                PostgresKernelError::SchemaFingerprintMismatch { .. } => {
+                    Self::DatabaseRefused(differs.to_owned())
+                }
+                PostgresKernelError::CatalogInvariant(finding) => {
+                    Self::DatabaseRefused(format!("{finding}. {DATABASE_CHANGED}"))
+                }
+                PostgresKernelError::Statement(failure) => {
+                    let next = match failure.sqlstate.as_deref() {
+                        // lock_not_available
+                        Some("55P03") => {
+                            "Stop everything else that uses the database, and run the adopt again".to_owned()
+                        }
+                        // query_canceled: the statement timeout.
+                        Some("57014") => {
+                            "Stop everything else that uses the database, raise `operationalTimeouts.migrationStatementMilliseconds`, and run the adopt again".to_owned()
+                        }
+                        Some(code) if code.starts_with("23") => {
+                            format!("A row breaks this rule of the active package. {DATABASE_CHANGED}")
+                        }
+                        _ => DATABASE_CHANGED.to_owned(),
+                    };
+                    Self::DatabaseRefused(format!(
+                        "a definition of the active package could not be written again: {failure}. Nothing was adopted. {next}"
+                    ))
+                }
+                _ => Self::Unavailable,
+            }
+        }
     }
 
     /// The recorded claim.
@@ -251,14 +340,17 @@ mod operator {
         pub matches: bool,
     }
 
-    /// The claim an adoption replaced, the one it recorded, and the import
-    /// authorities it superseded because the copy carried them open.
+    /// The claim an adoption replaced, the one it recorded, the import
+    /// authorities it superseded because the copy carried them open, and the
+    /// definitions it wrote again because their text differed from the active
+    /// package's.
     #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
     #[serde(rename_all = "camelCase")]
     pub struct InstanceClaimAdoption {
         pub previous: Option<InstanceClaim>,
         pub current: InstanceClaim,
         pub superseded_import_authorities: Vec<uuid::Uuid>,
+        pub rewritten_definitions: Vec<RewrittenDefinition>,
     }
 
     /// Package-bound operator boundary used by `bregctl instance-claim`.
@@ -270,6 +362,7 @@ mod operator {
     pub struct InstanceClaimService {
         expected: ExpectedRegistryIdentity,
         expected_catalog: ExpectedManagedCatalog,
+        registry: CompiledRegistry,
         lock_key: RegistryLockKey,
         migration_connection: ConnectionConfig,
         runtime_connection: ConnectionConfig,
@@ -318,7 +411,8 @@ mod operator {
                 .get()
                 .await
                 .map_err(|_| InstanceClaimError::Unavailable)?;
-            let startup = crate::startup::prepare_loaded_startup(
+            let built_by_this_release = package.built_by_this_release();
+            let startup = crate::startup::prepare_loaded_claim(
                 package,
                 config.identity().database_id(),
                 &mut client,
@@ -326,15 +420,11 @@ mod operator {
                 config.database().roles().runtime(),
             )
             .await
-            .map_err(|error| match error {
-                crate::startup::StartupError::PostureMismatch { recorded, declared } => {
-                    InstanceClaimError::PostureMismatch { recorded, declared }
-                }
-                _ => InstanceClaimError::Unavailable,
-            })?;
+            .map_err(|error| InstanceClaimError::from_startup(error, built_by_this_release))?;
             Ok(Self {
                 expected: startup.expected_identity().clone(),
                 expected_catalog: startup.expected_catalog().clone(),
+                registry: startup.package().registry().clone(),
                 lock_key: startup.lock_key(),
                 migration_connection: config
                     .migration_database_connection_config()
@@ -361,10 +451,12 @@ mod operator {
             migration_role: SqlIdentifier,
             runtime_role: SqlIdentifier,
             audit: RegistryAudit,
+            registry: CompiledRegistry,
         ) -> Self {
             Self {
                 expected,
                 expected_catalog,
+                registry,
                 lock_key,
                 migration_connection,
                 runtime_connection,
@@ -404,7 +496,12 @@ mod operator {
                 &self.runtime_role,
             )
             .await
-            .map_err(|_| InstanceClaimError::Unavailable)?;
+            .map_err(|error| {
+                InstanceClaimError::from_catalog(
+                    error,
+                    "the schema fingerprint of the database differs from the active package. A restore from pg_dump can change the text of a definition and not its meaning. If this database is a restored copy and its original is retired, run `bregctl instance-claim adopt`, which writes these definitions again and compares once more. Otherwise find out who changed the database",
+                )
+            })?;
             let status = read_status(&transaction, false).await?;
             transaction
                 .commit()
@@ -417,7 +514,9 @@ mod operator {
         ///
         /// A request entry is accepted before any database work, so an audit
         /// outage moves nothing. Under the Registry lock, the claim then names
-        /// this database and its epoch rises by one, and every open import
+        /// this database and its epoch rises by one, the definitions whose text
+        /// a logical restore changed hold the active package's again where the
+        /// catalog differs only in them, and every open import
         /// authority is superseded and Record timers are rebound to the new
         /// epoch in adoption hold, in one transaction. Once it commits, each
         /// supersession's transition record and the response naming the claim
@@ -501,16 +600,25 @@ mod operator {
                     }
                     _ => InstanceClaimError::Unavailable,
                 })?;
-            verify_catalog_identity_for_catalog(
+            let rewritten = verify_catalog_after_restore(
                 &transaction,
+                &self.registry,
                 &self.expected,
                 &self.expected_catalog,
                 &self.migration_role,
                 &self.runtime_role,
             )
             .await
-            .map_err(|_| InstanceClaimError::Unavailable)?;
-            let (adoption, record) = adopt_in(&transaction, pending, &self.expected).await?;
+            .map_err(|error| {
+                InstanceClaimError::from_catalog(
+                    error,
+                    &format!("the schema fingerprint of the database differs from the active package, also after the definitions that a restore can change were written again. Nothing was adopted. {DATABASE_CHANGED}"),
+                )
+            })?;
+            let (mut adoption, mut record) =
+                adopt_in(&transaction, pending, &self.expected).await?;
+            record["rewrittenDefinitions"] = json!(rewritten);
+            adoption.rewritten_definitions = rewritten;
             Ok(Adopted {
                 transaction,
                 adoption,
@@ -685,6 +793,7 @@ mod operator {
                 previous: status.claim,
                 current,
                 superseded_import_authorities,
+                rewritten_definitions: Vec::new(),
             },
             record,
         ))
