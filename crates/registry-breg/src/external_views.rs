@@ -165,6 +165,7 @@ pub struct ExternalLabelDeclaration {
 }
 
 /// The compiled form of an external projection, as packaged.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ExternalProjectionSource {
@@ -182,6 +183,7 @@ pub struct ExternalProjectionSource {
     pub cache_ttl_seconds: Option<BoundedU32<1, MAXIMUM_CACHE_TTL_SECONDS>>,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ExternalViewSource {
@@ -190,6 +192,7 @@ pub struct ExternalViewSource {
     pub links: Vec<ExternalLinkSource>,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ExternalLinkSource {
@@ -202,6 +205,7 @@ pub struct ExternalLinkSource {
     pub label: Option<ExternalLabelSource>,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ExternalLabelSource {
@@ -236,10 +240,17 @@ pub struct ExternalLinkPermissionSource {
     pub label_fields: UniqueSet<LocalId>,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledExternalViews {
     #[serde(with = "crate::contract::presentation::compiled_external_records")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(
+            with = "BTreeMap<String, crate::contract::presentation::CompiledDisplay<ExternalRecordTypeSource>>"
+        )
+    )]
     pub record_types: BTreeMap<String, ExternalRecordTypeSource>,
     pub projections: BTreeMap<String, ExternalProjectionSource>,
     pub views: BTreeMap<String, ExternalViewSource>,

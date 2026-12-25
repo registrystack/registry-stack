@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
     Clone, Copy, Debug, Eq, PartialEq, Hash, Ord, PartialOrd, serde::Serialize, serde::Deserialize,
 )]
 #[serde(rename_all = "kebab-case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub enum NeutralType {
     Boolean,
     String,

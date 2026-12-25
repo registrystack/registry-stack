@@ -76,6 +76,7 @@ pub struct EvidenceSubjectSource {
     pub profile: String,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledEvidenceCapability {
@@ -86,6 +87,10 @@ pub struct CompiledEvidenceCapability {
     pub audience: String,
     pub issued_by: String,
     pub provided_by: String,
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "crate::member_coverage::generate::NotDescribed")
+    )]
     pub definition: EvidenceDefinition,
     pub outputs: Vec<String>,
     pub maximum_observation_age_seconds: u64,

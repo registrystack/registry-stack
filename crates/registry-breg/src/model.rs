@@ -29,6 +29,7 @@ fn is_false(value: &bool) -> bool {
 pub(crate) const MAX_TARGET_CONTEXT_FIELDS: usize = 128;
 pub(crate) const GENERATED_IDENTIFIER_CONSTRAINT_PREFIX: &str = "generated:";
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledField {
@@ -74,6 +75,7 @@ impl CompiledField {
 }
 
 /// The compiled storage shape of an encrypted field.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledFieldEncryption {
@@ -84,6 +86,7 @@ pub struct CompiledFieldEncryption {
 }
 
 /// The compiled blind-index sibling of an encrypted column.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledBlindIndex {
@@ -94,6 +97,7 @@ pub struct CompiledBlindIndex {
 
 /// Server-owned business identifier generation attached to one stored string
 /// field. This does not replace the canonical record UUID.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledGeneratedIdentifier {
@@ -103,6 +107,7 @@ pub struct CompiledGeneratedIdentifier {
     pub scope: Vec<String>,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(
     tag = "type",
@@ -121,6 +126,7 @@ pub enum CompiledGeneratedIdentifierStrategy {
 }
 
 /// Binary slot policy, separate from scalar fields and physical SQL columns.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledAttachmentSlot {
@@ -166,6 +172,7 @@ impl CompiledAttachmentSlot {
 
 /// A record type's write-once file slot. The first file written to it is
 /// the only file it ever holds.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledRecordAttachmentSlot {
@@ -177,6 +184,7 @@ pub struct CompiledRecordAttachmentSlot {
 
 /// One file an immediate Action request carries, and the record slot its
 /// create effect writes it into.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledActionAttachment {
@@ -191,6 +199,7 @@ pub struct CompiledActionAttachment {
 /// One Proposal file that an applied effect references from a record slot.
 /// The bounds are the record slot's. Apply checks the frozen file against
 /// them again.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledAttachmentPromotion {
@@ -203,6 +212,7 @@ pub struct CompiledAttachmentPromotion {
     pub content_types: Vec<String>,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledLogicalField {
@@ -215,6 +225,7 @@ pub struct CompiledLogicalField {
     pub encryption: Option<CompiledFieldEncryption>,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledStoredField {
@@ -226,6 +237,7 @@ pub struct CompiledStoredField {
     pub physical_name: String,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledDerivedField {
@@ -236,6 +248,7 @@ pub struct CompiledDerivedField {
     pub derivation_id: String,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledDerivedRelation {
@@ -255,12 +268,14 @@ pub struct CompiledDerivedRelation {
     pub uses_evaluation_date: bool,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum DerivedExecution {
     Live,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledStatisticalDataset {
@@ -313,6 +328,7 @@ pub struct CompiledStatisticalDataset {
 
 /// One compiled observer of a statistical release lifecycle event. It always
 /// delivers to a bound destination.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CompiledReleaseHook {
@@ -326,6 +342,7 @@ pub struct CompiledReleaseHook {
     pub destination_id: String,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(
     deny_unknown_fields,
@@ -346,6 +363,7 @@ pub enum CompiledStatisticalPeriod {
     },
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(
     deny_unknown_fields,
@@ -371,6 +389,7 @@ pub enum CompiledStatisticalValidity {
     },
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledStatisticalDimension {
@@ -380,6 +399,7 @@ pub struct CompiledStatisticalDimension {
     pub include_unknown: bool,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(
     deny_unknown_fields,
@@ -392,6 +412,7 @@ pub enum CompiledStatisticalDimensionDomain {
     Vocabulary { vocabulary: String },
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledStatisticalReleases {
@@ -399,6 +420,7 @@ pub struct CompiledStatisticalReleases {
     pub readers: BTreeSet<String>,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledStatisticalExactReads {
@@ -408,6 +430,7 @@ pub struct CompiledStatisticalExactReads {
     pub readers: BTreeSet<String>,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledSourceRelation {
@@ -417,6 +440,7 @@ pub struct CompiledSourceRelation {
     pub stored_fields: Vec<String>,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledSelectorProfile {
@@ -424,6 +448,7 @@ pub struct CompiledSelectorProfile {
     pub fields: Vec<String>,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledReadPath {
@@ -435,12 +460,14 @@ pub struct CompiledReadPath {
     pub target_ref: String,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledChangeControl {
     pub required_for: BTreeSet<Operation>,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CompiledCurrentDateRelation {
@@ -448,6 +475,7 @@ pub enum CompiledCurrentDateRelation {
     OnOrBefore,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledCommitEvidence {
@@ -471,6 +499,7 @@ impl CompiledCommitEvidence {
     }
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledCommitEvidenceSubject {
@@ -478,6 +507,7 @@ pub struct CompiledCommitEvidenceSubject {
     pub selectors: BTreeMap<String, CompiledCommitEvidenceSelector>,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case", tag = "type")]
 pub enum CompiledCommitEvidenceSelector {
@@ -485,6 +515,7 @@ pub enum CompiledCommitEvidenceSelector {
     TargetField { input: String, field: String },
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledCommitEvidenceRequirement {
@@ -492,6 +523,7 @@ pub struct CompiledCommitEvidenceRequirement {
     pub expected: CompiledCommitEvidenceExpected,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case", tag = "kind")]
 pub enum CompiledCommitEvidenceExpected {
@@ -501,6 +533,7 @@ pub enum CompiledCommitEvidenceExpected {
     AtMost { value: i64 },
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledPlanWrite {
@@ -524,6 +557,7 @@ impl CompiledPlanWrite {
     }
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledPlanReferenceSources {
@@ -531,6 +565,7 @@ pub struct CompiledPlanReferenceSources {
     pub create_entities: BTreeSet<String>,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledPlanFunctionLimits {
@@ -545,6 +580,7 @@ pub struct CompiledPlanFunctionLimits {
     pub maximum_output_bytes: u32,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledActionInventory {
@@ -574,6 +610,7 @@ impl CompiledActionInventory {
     }
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledAction {
@@ -687,6 +724,7 @@ pub(crate) fn record_target_input<'a>(
         })
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "kebab-case", deny_unknown_fields)]
 // This is a bounded, package-loaded policy, not a per-record allocation.
@@ -700,6 +738,7 @@ impl CompiledActionExecution {
         matches!(self, Self::Proposal { .. })
     }
 }
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledAdditionalForm {
@@ -707,6 +746,7 @@ pub struct CompiledAdditionalForm {
     pub inputs: Vec<CompiledActionInput>,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CompiledProposalPolicy {
@@ -811,18 +851,21 @@ impl CompiledProposalPolicy {
 }
 
 /// The bounds of one Proposal's message thread.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CompiledProposalMessages {
     pub maximum_count: u32,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CompiledSubmitGuards {
     pub identity: Vec<CompiledIdentitySubmitGuard>,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CompiledIdentitySubmitGuard {
@@ -830,6 +873,7 @@ pub struct CompiledIdentitySubmitGuard {
     pub label: String,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CompiledProposalAttestation {
@@ -839,6 +883,7 @@ pub struct CompiledProposalAttestation {
 
 /// Static package-approved scope for the built-in executor. This definition
 /// alone is inert; application intersects it with a frozen submission scope.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CompiledSystemApplyGrant {
@@ -848,6 +893,7 @@ pub struct CompiledSystemApplyGrant {
     pub targets: Vec<CompiledSystemApplyTarget>,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CompiledSystemApplyTarget {
@@ -857,6 +903,7 @@ pub struct CompiledSystemApplyTarget {
     pub fields: BTreeSet<String>,
     pub read_fields: BTreeSet<String>,
 }
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum CompiledProposalReview {
@@ -867,6 +914,7 @@ pub enum CompiledProposalReview {
         policy: registry_review_protocol::PolicySelection,
     },
 }
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(
     tag = "mode",
@@ -900,12 +948,14 @@ impl CompiledProposalApplication {
     }
 }
 pub use crate::contract::{ProposalOperation, ProposalParty, ProposalSubjectSource};
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CompiledProposalRetentionMode {
     Retain,
     OperatorErase,
 }
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CompiledProposalPermission {
@@ -969,6 +1019,7 @@ fn compiled_party<'de, D: serde::Deserializer<'de>>(
         )),
     }
 }
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CompiledProposalTargetPermission {
@@ -979,6 +1030,7 @@ pub struct CompiledProposalTargetPermission {
     pub membership_boundaries: Vec<CompiledMembershipBoundary>,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledCommitGuard {
@@ -1036,12 +1088,14 @@ impl CompiledCommitGuard {
 }
 
 /// The runtime recorded in a compiled Action Plan.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CompiledPlanFunctionKind {
     Rhai,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledPlanFunction {
@@ -1069,6 +1123,7 @@ pub struct CompiledPlanFunction {
     pub bound_inputs: BTreeSet<String>,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledPlanFunctionWrite {
@@ -1077,6 +1132,7 @@ pub struct CompiledPlanFunctionWrite {
     pub ceiling: CompiledPlanWrite,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledActionInput {
@@ -1100,6 +1156,7 @@ pub struct CompiledActionInput {
     pub display: crate::contract::DisplaySource,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledPlanEffect {
@@ -1110,6 +1167,7 @@ pub struct CompiledPlanEffect {
     pub depends_on: BTreeSet<String>,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledPlanTarget {
@@ -1118,6 +1176,7 @@ pub struct CompiledPlanTarget {
     pub binding: CompiledPlanTargetBinding,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case", tag = "kind")]
 pub enum CompiledPlanTargetBinding {
@@ -1125,6 +1184,7 @@ pub enum CompiledPlanTargetBinding {
     Existing { input: String },
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case", tag = "kind")]
 pub enum CompiledPlanMutation {
@@ -1137,6 +1197,7 @@ pub enum CompiledPlanMutation {
     },
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case", tag = "kind")]
 pub enum CompiledPlanValue {
@@ -1152,6 +1213,7 @@ pub enum CompiledPlanValue {
     },
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ActionRouteKind {
@@ -1160,6 +1222,7 @@ pub enum ActionRouteKind {
     TargetConditions,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledActionRoute {
@@ -1174,6 +1237,7 @@ pub struct CompiledActionRoute {
     pub default_access_profile: Option<String>,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledActionAccessEntry {
@@ -1184,6 +1248,7 @@ pub struct CompiledActionAccessEntry {
     pub default_profile_id: Option<String>,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledActionPermission {
@@ -1208,6 +1273,7 @@ pub struct CompiledActionPermission {
     pub results: BTreeSet<String>,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledActionTargetPermission {
@@ -1327,6 +1393,7 @@ mod hook_authority_tests {
     }
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledActionTargetUse {
@@ -1338,6 +1405,7 @@ pub struct CompiledActionTargetUse {
     pub condition_required: bool,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case", tag = "kind")]
 pub enum CompiledActionTargetUseSource {
@@ -1346,6 +1414,7 @@ pub enum CompiledActionTargetUseSource {
 }
 
 /// Resolved stored columns and decision sets of one consent-record entity.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledConsentRecord {
@@ -1380,6 +1449,7 @@ impl CompiledConsentRecord {
 }
 
 /// One consent check of one gated profile.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledConsentRequirement {
@@ -1391,6 +1461,7 @@ pub struct CompiledConsentRequirement {
 }
 
 /// Declared consent recipients and the recipient set of each client.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledRecipients {
@@ -1435,6 +1506,7 @@ impl CompiledRecipients {
 }
 
 /// Resolved stored-column inputs for one current membership or `within` predicate.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledMembershipBoundary {
@@ -1537,6 +1609,7 @@ pub(crate) fn leading_field_indexed_for_list_finding(
     })
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledEntity {
@@ -1596,6 +1669,12 @@ pub struct CompiledEntity {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub consent_requirements: BTreeMap<String, Vec<CompiledConsentRequirement>>,
     #[serde(with = "crate::contract::presentation::compiled_hooks")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(
+            with = "BTreeMap<String, crate::contract::presentation::CompiledDisplay<HookSource>>"
+        )
+    )]
     pub hooks: BTreeMap<String, HookSource>,
     /// Rules that withhold the record, its history or named fields from the
     /// profiles they do not exempt, in authored order.
@@ -1669,6 +1748,7 @@ where
 
 /// One compiled disclosure condition. Its literals are type-checked against
 /// the record type's fields.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledDisclosureCondition {
@@ -1681,6 +1761,7 @@ pub struct CompiledDisclosureCondition {
 }
 
 /// What a matching condition withholds.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum DisclosureWithhold {
@@ -1693,6 +1774,7 @@ pub enum DisclosureWithhold {
 }
 
 /// The authored purpose and group of a Record or Action.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledGrouping {
@@ -1706,6 +1788,7 @@ pub const EVENT_RECORD_DESCRIPTOR_VERSION: u64 = 1;
 /// A record type's event record mapping with every field resolved once. The
 /// serialized form is the descriptor shown in the model explanation; runtime
 /// metadata filters it per caller.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledEventRecord {
@@ -1721,6 +1804,7 @@ pub struct CompiledEventRecord {
     pub recorded_time: CompiledRecordedTime,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledEventRecordRole {
@@ -1734,6 +1818,7 @@ pub struct CompiledEventRecordRole {
     pub field: CompiledEventRecordField,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum EventRecordRoleKind {
@@ -1744,6 +1829,7 @@ pub enum EventRecordRoleKind {
 }
 
 /// A stored field named by id and by its API name.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledEventRecordField {
@@ -1757,6 +1843,7 @@ pub struct CompiledEventRecordField {
 }
 
 /// The field types an event record role can map.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum EventRecordValueType {
@@ -1784,6 +1871,7 @@ impl EventRecordValueType {
     }
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum CompiledEventRecordTime {
@@ -1798,6 +1886,7 @@ pub enum CompiledEventRecordTime {
     },
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledEventRecordCorrection {
@@ -1805,6 +1894,7 @@ pub struct CompiledEventRecordCorrection {
     pub field: CompiledEventRecordField,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledSourceEventId {
@@ -1815,6 +1905,7 @@ pub struct CompiledSourceEventId {
     pub constraint: Option<String>,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledRecordedTime {
@@ -1822,6 +1913,7 @@ pub struct CompiledRecordedTime {
 }
 
 /// Recorded time is never authored; it is read from native record history.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum RecordedTimeSource {
@@ -1870,6 +1962,7 @@ impl CompiledEntity {
     }
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledRelationship {
@@ -1885,6 +1978,7 @@ pub struct CompiledRelationship {
     pub read_path: Option<String>,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum RelationshipCardinality {
@@ -1895,6 +1989,7 @@ pub enum RelationshipCardinality {
 
 /// Per-collection module provenance for one [`CompiledEntity`]. See
 /// [`CompiledEntity::module_origins`].
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledEntityModuleOrigins {
@@ -1937,6 +2032,7 @@ impl CompiledEntityModuleOrigins {
 }
 
 /// One root-enabled Record timer with its complete current-policy authority.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledTimer {
@@ -1972,6 +2068,7 @@ pub struct CompiledTimer {
 }
 
 /// Compiled predicate over the locked current anchor image.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledTimerPredicate {
@@ -1999,6 +2096,7 @@ impl CompiledTimerPredicate {
 }
 
 /// One complete value mapping into an ordinary Action input.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(
     tag = "type",
@@ -2014,6 +2112,7 @@ pub enum CompiledTimerInput {
 }
 
 /// Runtime-owned facts supplied by the timer executor.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CompiledTimerValue {
@@ -2022,6 +2121,7 @@ pub enum CompiledTimerValue {
 }
 
 /// Governed catalogue projection with every resource reference resolved once.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledManifestProjection {
@@ -2039,6 +2139,7 @@ pub struct CompiledManifestProjection {
     pub vocabularies: Vec<ManifestProjectionVocabularySource>,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledManifestAuthority {
@@ -2049,6 +2150,7 @@ pub struct CompiledManifestAuthority {
     pub authority_type: Option<String>,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledManifestPublicService {
@@ -2059,6 +2161,7 @@ pub struct CompiledManifestPublicService {
     pub data_services: BTreeSet<String>,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledManifestDataset {
@@ -2069,6 +2172,7 @@ pub struct CompiledManifestDataset {
     pub entities: BTreeSet<String>,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledManifestDataService {
@@ -2077,6 +2181,7 @@ pub struct CompiledManifestDataService {
     pub serves_datasets: BTreeSet<String>,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledManifestDistribution {
@@ -2087,12 +2192,14 @@ pub struct CompiledManifestDistribution {
     pub access_service: Option<String>,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledGeoJsonBinding {
     pub geometry_field: String,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledTemporal {
@@ -2125,6 +2232,7 @@ impl CompiledTemporal {
     }
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum HttpMethod {
@@ -2169,6 +2277,7 @@ pub struct CompiledRouteInventory {
     pub routes: Vec<CompiledRoute>,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledEventDelivery {
@@ -2213,6 +2322,7 @@ pub struct CompiledEventDelivery {
     pub operator_replay: bool,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(
     tag = "type",
@@ -2233,6 +2343,7 @@ pub enum CompiledEventOwner {
     },
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CompiledProposalHook {
@@ -2271,6 +2382,7 @@ impl CompiledEventDelivery {
 /// The compiled backend tag of a local hook handler. The engine holds the
 /// reviewed program and runs it in the post-commit worker, so a local kind
 /// binds no destination and sends nothing.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CompiledHookHandlerKind {
@@ -2293,6 +2405,7 @@ impl CompiledHookHandlerKind {
 /// exactly the program it was captured under, or it is refused: the worker
 /// compares this value against the digest the row recorded, the way it
 /// compares a destination's binding digest for the `url` kind.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledHookHandler {
@@ -2310,18 +2423,21 @@ pub struct CompiledHookHandler {
     pub bytes: Vec<u8>,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CompiledHookDeliveryMode {
     AfterCommit,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CompiledHookRetryProfile {
     RegistryV1,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledEventDeliveryInventory {
@@ -2366,6 +2482,7 @@ pub struct CompiledMandateCheck {
     pub sources: BTreeSet<String>,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledMetadataEntry {
@@ -2379,6 +2496,7 @@ pub struct CompiledMetadataEntry {
     pub provenance_fields: Vec<ProvenanceFieldSource>,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledMetadataEntity {
@@ -2388,6 +2506,7 @@ pub struct CompiledMetadataEntity {
     pub entries: Vec<CompiledMetadataEntry>,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledMetadataInventory {
@@ -2397,6 +2516,7 @@ pub struct CompiledMetadataInventory {
     pub entities: Vec<CompiledMetadataEntity>,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CompiledQueryKind {
@@ -2406,6 +2526,7 @@ pub enum CompiledQueryKind {
     Snapshot,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CompiledQueryFilterOperator {
@@ -2419,12 +2540,14 @@ pub enum CompiledQueryFilterOperator {
     Within,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CompiledQuerySortDirection {
     Asc,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledQueryFilterField {
@@ -2432,6 +2555,7 @@ pub struct CompiledQueryFilterField {
     pub operators: Vec<CompiledQueryFilterOperator>,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledQuerySortField {
@@ -2439,6 +2563,7 @@ pub struct CompiledQuerySortField {
     pub directions: Vec<CompiledQuerySortDirection>,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledQueryTemporalBinding {
@@ -2448,6 +2573,7 @@ pub struct CompiledQueryTemporalBinding {
     pub semantics: CompiledQueryTemporalSemantics,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CompiledQueryTemporalValueKind {
@@ -2455,6 +2581,7 @@ pub enum CompiledQueryTemporalValueKind {
     Timestamp,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum CompiledQueryTemporalSemantics {
@@ -2462,6 +2589,7 @@ pub enum CompiledQueryTemporalSemantics {
     StartInclusiveLastDayInclusive,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledQueryOperation {
@@ -2496,6 +2624,7 @@ pub struct CompiledQueryOperation {
 
 /// A compiled search alternative. A fields-only entry keeps the list shape
 /// used by existing package inventories.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(untagged, deny_unknown_fields, rename_all_fields = "camelCase")]
 pub enum CompiledRequiredFilter {
@@ -2559,6 +2688,7 @@ impl CompiledRequiredFilter {
     }
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledSpatialQueryCapability {
@@ -2591,6 +2721,7 @@ impl CompiledQueryOperation {
     }
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledBboxQueryCapability {
@@ -2599,12 +2730,14 @@ pub struct CompiledBboxQueryCapability {
     pub maximum_latitude_span_degrees: serde_json::Number,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledQueryInventory {
     pub operations: Vec<CompiledQueryOperation>,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledModuleIdentity {
@@ -2616,6 +2749,7 @@ pub struct CompiledModuleIdentity {
 
 /// Presentation of a project access profile, including profiles with no grants.
 /// The identifier remains the sole identity used by authorization.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CompiledAccessProfileDisplay {

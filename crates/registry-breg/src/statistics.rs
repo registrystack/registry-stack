@@ -18,6 +18,7 @@ pub const UNKNOWN_CODE: &str = "_U";
 pub const STATISTICS_DOCUMENT_FORMAT_V2: &str = "id.registrystack.org/formats/breg/statistics/v2";
 pub const TOTAL_TABLE_ID: &str = "_total";
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PeriodGranularity {
@@ -35,6 +36,7 @@ pub enum PeriodKind {
 }
 
 /// How a release protects the values it states.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(
     tag = "method",
@@ -312,6 +314,7 @@ pub enum WithdrawalReason {
 }
 
 /// One declared measure: its local id and how its value is computed.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "type",
@@ -828,6 +831,7 @@ impl DisclosureDocument {
 
 /// Who stands behind a cell when minimum-count-and-rounding counts
 /// contributors, and who a summed value belongs to for the dominance rule.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(
     deny_unknown_fields,
@@ -847,6 +851,7 @@ pub enum Contributor {
 /// are over an `int64` field (rounded) rather than a `decimal` field (exact).
 /// The percentage is a secret of the publisher: it appears in no release
 /// document.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct SumDisclosure {
