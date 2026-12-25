@@ -1359,7 +1359,7 @@ impl Definition {
             &definition.workflow,
         ));
         findings.extend(definition.workflow.repeated_questions());
-        findings.extend(slow_start_checks(&definition.workflow));
+        findings.extend(slow_checks(&definition.workflow));
         if !findings.is_empty() {
             return Err(crate::authoring::placed(&document, findings));
         }
@@ -1407,6 +1407,7 @@ impl Definition {
     /// Give a pinned package's restore refusal its operator context. The
     /// finding keeps its own code; the message names the package digest and
     /// workflow, and operator advice replaces the authoring location and fix.
+    /// A circular `$ref` keeps both, because the operator cannot find it otherwise.
     pub fn package_refused(
         mut finding: CoordinatorError,
         digest: &str,
@@ -1416,11 +1417,18 @@ impl Definition {
             .ok()
             .and_then(|value| value["workflow"]["id"].as_str().map(str::to_owned))
             .unwrap_or_else(|| "that cannot be read".to_owned());
+        let (mut place, mut advice) = (String::new(), PACKAGE_REFUSED_ADVICE.to_owned());
+        if finding.code == "coordinator.definition.circular-reference" {
+            let field = finding.field.as_deref().unwrap_or_default();
+            let fix = finding.suggested_action.as_deref().unwrap_or_default();
+            place = format!(": {field}: {}", finding.message);
+            advice = format!("{fix} {advice}");
+        }
         finding.message = format!(
-            "this Coordinator version does not restore pinned package {digest} of workflow {workflow} ({})",
+            "this Coordinator version does not restore pinned package {digest} of workflow {workflow} ({}){place}",
             finding.code
         );
-        finding.suggested_action = Some(PACKAGE_REFUSED_ADVICE.into());
+        finding.suggested_action = Some(advice.into());
         finding.file = None;
         finding.field = None;
         finding.diagnostics = Box::default();
@@ -4767,41 +4775,94 @@ fn unowned_stop_warning(flow: &Workflow, document: &mut Document) {
     document.push_warning(warning);
 }
 
-/// Refuse the words whose check can be slow in the schemas that a start or an
-/// event uses: the input, the events, and the Transforms that run before the
-/// case is saved. These schemas have to be quick to check for every text.
-fn slow_start_checks(flow: &Workflow) -> Vec<CoordinatorError> {
-    let mut checked = vec![("input".to_owned(), &flow.input)];
-    let mut mappings = Vec::new();
-    for (name, trigger) in &flow.event_triggers {
-        let field = format!("workflow.eventTriggers.{name}.event");
-        checked.push((field, &trigger.event));
-        mappings.push(&trigger.input);
-    }
-    if let Some(Step::WaitUntil { wait_until, .. }) = flow.steps.get(&flow.start) {
-        mappings.push(wait_until);
-    }
-    for (name, transform) in &flow.functions {
-        let runs = |mapping: &&Mapping| matches!(mapping, Mapping::Function { function, .. } if function == name);
-        if !mappings.iter().any(runs) {
-            continue;
+impl Workflow {
+    /// Every schema that checks a value of a case, each once, with the place where
+    /// the author writes it. What a completion or the reading of a reply gives is
+    /// a part of the output of its Transform. The first ones, marked with `true`,
+    /// belong to a start or an event: the input, the events, and the Transforms
+    /// that run before the case is saved.
+    fn checked_schemas(&self) -> Vec<(String, &Value, bool)> {
+        fn of<'a>(
+            name: &str,
+            transform: &'a FunctionDefinition,
+            start: bool,
+        ) -> Vec<(String, &'a Value, bool)> {
+            let mut checked = Vec::new();
+            for (input, schema) in &transform.inputs {
+                checked.push((format!("/transforms/{name}/inputs/{input}"), schema, start));
+            }
+            checked.push((
+                format!("/transforms/{name}/output"),
+                &transform.output,
+                start,
+            ));
+            checked
         }
-        for (input, schema) in &transform.inputs {
-            checked.push((format!("/transforms/{name}/inputs/{input}"), schema));
+        let mut checked = vec![("/workflow/input".to_owned(), &self.input, true)];
+        let mut mappings = Vec::new();
+        for (name, trigger) in &self.event_triggers {
+            let field = format!("/workflow/eventTriggers/{name}/event");
+            checked.push((field, &trigger.event, true));
+            mappings.push(&trigger.input);
         }
-        checked.push((format!("/transforms/{name}/output"), &transform.output));
+        if let Some(Step::WaitUntil { wait_until, .. }) = self.steps.get(&self.start) {
+            mappings.push(wait_until);
+        }
+        let (first, later): (Vec<_>, Vec<_>) = self.functions.iter().partition(|(name, _)| {
+            mappings.iter().any(
+                |mapping| matches!(mapping, Mapping::Function { function, .. } if function == *name),
+            )
+        });
+        for (name, transform) in first {
+            checked.extend(of(name, transform, true));
+        }
+        for (name, operation) in &self.operations {
+            let field = |part| format!("/operations/{name}/{part}");
+            checked.push((field("input"), &operation.input, false));
+            if operation.uses.hears_an_outside_reply() {
+                let reply = operation.response.as_ref().unwrap_or(&operation.output);
+                checked.push((field("responseSchema"), reply, false));
+            } else {
+                checked.push((field("output"), &operation.output, false));
+            }
+        }
+        for (name, transform) in later {
+            checked.extend(of(name, transform, false));
+        }
+        for (name, schema) in &self.outcomes {
+            checked.push((format!("/workflow/outcomes/{name}"), schema, false));
+        }
+        let mut known = Vec::new();
+        checked.retain(|(_, schema, _)| {
+            let first = !known.contains(schema);
+            known.push(*schema);
+            first
+        });
+        checked
     }
-    checked
+}
+
+/// The place of a word in its schema, for a message.
+fn named_place(place: &str) -> &str {
+    if place.is_empty() {
+        "its top level"
+    } else {
+        place
+    }
+}
+
+/// Refuse the words whose check can be slow in every schema of the package. The
+/// schemas have to be quick to check for every text. Outside of a start or an
+/// event a `$ref` can lead back to itself through a field or an entry of a list.
+fn slow_checks(flow: &Workflow) -> Vec<CoordinatorError> {
+    flow.checked_schemas()
         .into_iter()
-        .filter_map(|(field, schema)| {
+        .filter_map(|(field, schema, start)| {
             let (place, word) = crate::kept::comes_back(schema)
+                .filter(|_| start)
                 .map(|place| (place, "the $ref that can lead back to itself"))
                 .or_else(|| crate::kept::slow_word(schema, true))?;
-            let place = if place.is_empty() {
-                "its top level"
-            } else {
-                &place
-            };
+            let place = named_place(&place);
             let instead = if word.contains("$ref") {
                 "Write out the levels that you need, and name each type with a path such as #/$defs/node."
             } else if word == "unevaluatedProperties" {
@@ -5538,7 +5599,8 @@ pub(crate) fn compile_schema(schema: &Value) -> Result<JSONSchema> {
             return false;
         }
         // Walk schema positions only. A const/enum/default may contain ordinary
-        // JSON members named $id or $ref without declaring schema resources.
+        // JSON members named $id or $ref without declaring schema resources. In a
+        // schema with a $ref none of them holds an $id with a text.
         for keyword in [
             "properties",
             "patternProperties",
@@ -5584,6 +5646,15 @@ pub(crate) fn compile_schema(schema: &Value) -> Result<JSONSchema> {
     check_value(schema)?;
     if !(schema.is_object() || schema.is_boolean()) || !local(schema, 0) {
         return Err(fail("definition.schema"));
+    }
+    // This is the schema that the validator reads, with each part where it stands.
+    if let Some(place) = registry_platform_yaml::circular_reference(schema) {
+        let place = named_place(&place);
+        return Err(CoordinatorError::new(
+            "coordinator.definition.circular-reference",
+            format!("the $ref at {place} leads back to itself, or to no place in this schema"),
+        )
+        .suggest("Remove this $ref, or write out the levels that you need. Write a $ref as # and a path to a place in the same schema, such as #/$defs/node. Use no $id with a text anywhere in this schema, also not in an example, and no unevaluatedProperties in a schema with a tree."));
     }
     // Numeric width annotations from owner-generated contracts become explicit
     // validation bounds without changing the governed schema or its digest.

@@ -888,31 +888,44 @@ First let BReg deliver the events that wait (`bregctl hook list`). Coordinator r
     products/coordinator/starters/reviewed-copy/packs/copies/service.yaml;
     crates/registry-breg/src/outbox.rs. */}
 
-### Words refused in a start or an event
+### Words refused in a schema
 
-The schemas of a start or an event have to be quick to check for every text.
-`coordinatorctl check` refuses a package with `coordinator.definition.slow-check` when one of these contains a word whose check can be slow:
+The schemas of a workflow package have to be quick to check for every text.
+`coordinatorctl check` refuses a new package with `coordinator.definition.slow-check` when one of these contains a word whose check can be slow:
 
-- `workflow.input`
-- the type of an event
-- the `inputs` or the `output` of a Transform that maps an event to the input
-- the `inputs` or the `output` of the Transform of a first step `wait-until`
+- `workflow.input`, the type of an event and each of `workflow.outcomes`
+- the `inputs` and the `output` of every Transform
+- the input, the output and the `responseSchema` of every operation, also those that come from a contract or a service function
 
-The words are those that [a large reply cannot have](#external-provider-connections), without `uniqueItems`: a list in a start has at most 256 entries, so that check ends soon.
+The words are those that [a large reply cannot have](#external-provider-connections), with two differences:
 
-The message names the word, its place and what to write instead:
+- `uniqueItems: true` is accepted.
+- A `$ref` that leads back to itself through a field or an entry of a list, as in a tree, is refused only in a start or an event. These are `workflow.input`, the type of an event, a Transform that maps an event to the input, and the Transform of a first step `wait-until`.
+
+The message names the schema, the word, its place and what to write instead:
 
 - For a `$ref` that leads back to itself, write out the levels that you need, and name each type with a path such as `#/$defs/node`.
 - For `unevaluatedProperties`, put all fields into one `properties` and write `additionalProperties` beside it.
 - For `format: regex`, write `maxLength`, and check the expression where it is used.
 - For a word boundary, name the characters around the word. For other patterns, write one that reads the text once.
 
-An installed package and its open cases go on. Replace the word in the next version.
+A `$ref` that leads back to itself with the same value, with no field and no entry of a list between, is refused in every schema with `coordinator.definition.circular-reference`.
+Two types that name each other in `anyOf` are an example. Remove this `$ref`, and write out the levels that you need.
+The same code refuses a `$ref` that names no place in its own schema. Write `#` and a path, such as `#/$defs/node`. In a schema with a `$ref`, use no `$id` with a text anywhere, also not in an example. In a schema with `unevaluatedProperties` the code refuses a tree too.
 
-{/* Evidence: crates/registry-coordinator/src/definition.rs slow_start_checks;
+`apply` and a start of the service refuse an installed package with such a `$ref` as well. Its open cases stay held. Cancel them and start them again on the new package, or let their deadline end them. See [Held runs](../../operate/coordinator/#held-runs).
+
+Give a tree one shape for each level. A choice between two shapes that both go on makes the check much longer with each level.
+
+An installed package with a word whose check can be slow and its open cases go on. Replace the word in the next version.
+
+{/* Evidence: crates/registry-coordinator/src/definition.rs checked_schemas, slow_checks, compile_schema;
     crates/registry-coordinator/src/kept.rs comes_back, slow_word;
-    crates/registry-coordinator/src/event_trigger_tests.rs
-    a_new_package_has_no_word_with_a_slow_check_in_a_start_or_an_event;
+    crates/registry-platform-yaml/src/circular.rs circular_reference;
+    crates/registry-coordinator/src/event_trigger_tests.rs a_new_package_has_no_word_with_a_slow_check,
+    no_package_has_a_circular_reference, a_transform_has_no_circular_reference;
+    crates/registry-coordinator/tests/deployment_postgres.rs
+    a_run_whose_retained_definition_has_a_circular_reference_is_held_alone;
     crates/registry-compact/src/packages.rs
     an_installed_workflow_is_served_although_a_new_package_of_it_is_refused. */}
 
@@ -1776,7 +1789,7 @@ An `external-http` connection serves `external.get/v1` (`paths`, optional `query
 
   To find a whole word without `\b`, name the characters around it: write `(^|[^A-Za-z0-9_])urgent([^A-Za-z0-9_]|$)` in place of `\burgent\b`. For a field that holds nothing but the word, `^urgent$` or `const: urgent` is enough.
 
-  Up to 65,536 bytes, `check` accepts such a schema. In the `responseSchema` of an operation, which the author of a workflow writes, it always accepts these words. A slow check then holds one of the [calls at the same time](#calls-at-the-same-time) of its connection until it ends, and no time limit ends it. By default two of them hold up every step on this connection. Other connections go on. Only if slow checks take all places for outside services, at most 5, do the other outside services wait too. `inspect` checks a saved result again, so it can take as long, and so can the confirmation of a follow-up.
+  Up to 65,536 bytes, `check` accepts such a schema here. The one exception is the `$ref` of a [circular reference](#words-refused-in-a-schema): it is refused for every size. In the `responseSchema` of an operation, which the author of a workflow writes, [other rules](#words-refused-in-a-schema) hold for every size. A slow check holds one of the [calls at the same time](#calls-at-the-same-time) of its connection until it ends, and no time limit ends it. By default two of them hold up every step on this connection. Other connections go on. Only if slow checks take all places for outside services, at most 5, do the other outside services wait too. `inspect` checks a saved result again, so it can take as long, and so can the confirmation of a follow-up.
 - Omit `commandPath` to keep a connection read-only, and use separate connections when commands need different credentials or scopes.
 - Providers behind `external.command/v1` get the same `Idempotency-Key` again after a `503` and after `retry-same`, and with [`repeatedCommand`](#repeated-commands) also after a lost answer or a crash. They must do the work only once for one key, and must never return HTTP 429 after applying a command. If a provider cannot do this, never use `retry-same`.
 

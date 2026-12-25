@@ -368,7 +368,15 @@ impl ExternalHttpConfig {
                 "Remove taskAuthority; external GET uses its separately configured read identity.",
             );
         }
-        if crate::definition::compile_schema(&self.response_schema.0).is_err() {
+        let compiled = crate::definition::compile_schema(&self.response_schema.0);
+        if let Some(error) = compiled
+            .as_ref()
+            .err()
+            .filter(|error| error.code == "coordinator.definition.circular-reference")
+        {
+            let fix = error.suggested_action.as_deref().unwrap_or_default();
+            refuse("responseSchema", &format!("{fix} Here {}.", error.message));
+        } else if compiled.is_err() {
             refuse("responseSchema", "Declare a local JSON Schema for {status, body}; external references and schema resource identifiers are unsupported.");
         } else if self.maximum_response_bytes.get() > SMALL_RESPONSE_BYTES
             && crate::kept::comes_back(&self.response_schema.0).is_some()

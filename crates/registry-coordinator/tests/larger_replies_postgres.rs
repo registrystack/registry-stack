@@ -66,7 +66,8 @@ impl Harness {
                 .replace(field, &format!("{note}{field}")),
         )
         .unwrap();
-        let definition = Definition::load(project.path()).unwrap();
+        // An installed package can have a pattern that a new one cannot have.
+        let definition = Definition::load_installed(project.path()).unwrap();
         let server = MockServer::start().await;
         let mut runtime = RuntimeConfig::load(&project.path().join("runtime.yaml")).unwrap();
         let Some(ConnectionConfig::ExternalHttp(config)) = runtime.connections.get_mut(connection)

@@ -8330,6 +8330,29 @@ async fn assert_retained_definition_refusal_holds_run_alone(
         .expect("apply is not refused because a run is held");
     assert_eq!(changes(&applied), pairs(&[(DELAYED, "replace")]));
     assert_eq!(f.run_progress(held).await, held_state);
+
+    // A cancel ends it, and the same request can start again on the new package.
+    // The first service still owns its audit file.
+    drop(worker);
+    drop(store);
+    let (origin, server) = serve_runtime(&runtime_v2, &workflows_v2).await;
+    let response = http
+        .post(format!("{origin}/v1/runs/{held}/cancel"))
+        .bearer_auth(&operator)
+        .json(&json!({"reasonCode":"request-withdrawn","operatorReference":"HELD-1"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(
+        response.json::<Value>().await.unwrap()["state"],
+        "cancelled"
+    );
+    let (status, body) = start_run(&http, &origin, &producer, "again", DELAYED, input(20)).await;
+    assert_eq!(status, 200, "{body}");
+    assert_ne!(body["workflowRevision"], revision.as_str(), "{body}");
+    server.abort();
+    let _ = server.await;
     f.stop().await;
 }
 
@@ -8356,6 +8379,17 @@ async fn a_run_whose_retained_definition_has_non_local_workflow_id_is_held_alone
     let refused = refused_snapshot::non_local_workflow_id();
     assert_retained_definition_refusal_holds_run_alone(&refused, refused_snapshot::SHAPE_FINDING)
         .await;
+}
+
+/// So is a run on a package with a `$ref` that leads back to itself.
+#[tokio::test]
+async fn a_run_whose_retained_definition_has_a_circular_reference_is_held_alone() {
+    let refused = refused_snapshot::circular_reference();
+    assert_retained_definition_refusal_holds_run_alone(
+        &refused,
+        refused_snapshot::CIRCULAR_FINDING,
+    )
+    .await;
 }
 
 /// The start of a version that reads the definition again lifts the hold. The

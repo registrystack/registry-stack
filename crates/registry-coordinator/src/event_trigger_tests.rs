@@ -763,9 +763,33 @@ fn load_with_transforms(project: &Value) -> Result<Definition> {
     Definition::load(folder.path())
 }
 
-/// The schemas of a start or an event have to be quick to check for every text.
+/// A workflow like `transforms_during_a_start` that also asks an outside service
+/// and waits for a time that comes from the answer.
+fn a_schema_in_every_place() -> Value {
+    let mut project = transforms_during_a_start();
+    let answer = json!({"type":"object","additionalProperties":false,
+        "required":["status","body"],"properties":{
+            "status":{"type":"integer"},
+            "body":{"type":"object","additionalProperties":false,"properties":{}}}});
+    project["operations"] = json!({"ask":{
+        "uses":"external.get/v1","connection":"directory","responseSchema":answer}});
+    let mut later = project["transforms"]["first-due"].clone();
+    later["inputs"]["value"] = json!({"operationOutput":"ask"});
+    project["transforms"]["later-due"] = later;
+    let steps = &mut project["workflow"]["steps"];
+    let mut wait = steps["due"].clone();
+    wait["waitUntil"]["transform"] = json!("later-due");
+    wait["waitUntil"]["inputs"]["value"] = json!({"type":"step","step":"ask"});
+    steps["later"] = wait;
+    steps["due"]["next"] = json!("ask");
+    steps["ask"] = json!({"type":"call","operation":"ask","next":"later",
+        "input":{"type":"literal","value":{"path":"entry"}}});
+    project
+}
+
+/// Every schema of a new package has to be quick to check for every text.
 #[test]
-fn a_new_package_has_no_word_with_a_slow_check_in_a_start_or_an_event() {
+fn a_new_package_has_no_word_with_a_slow_check() {
     let slow = [
         (
             json!({"type":"string","pattern":r"^(a|b)\1$"}),
@@ -789,7 +813,7 @@ fn a_new_package_has_no_word_with_a_slow_check_in_a_start_or_an_event() {
         ),
         (json!({"$ref":"#/$defs/node"}), "$ref", "levels"),
     ];
-    let package = load_with_transforms(&transforms_during_a_start()).unwrap();
+    let package = load_with_transforms(&a_schema_in_every_place()).unwrap();
     // Where the author writes the schema, where the package has it, and which
     // place the refusal names.
     for (authored, part, field) in [
@@ -814,9 +838,20 @@ fn a_new_package_has_no_word_with_a_slow_check_in_a_start_or_an_event() {
             "functions/first-due/inputs/value",
             "/transforms/first-due/inputs/value",
         ),
+        (
+            "/operations/ask/responseSchema",
+            "operations/ask/output",
+            "/operations/ask/responseSchema",
+        ),
+        (
+            "/workflow/outcomes/handled",
+            "outcomes/handled",
+            "/workflow/outcomes/handled",
+        ),
     ] {
+        let start = !field.starts_with("/operations") && !field.starts_with("/workflow/outcomes");
         for (schema, word, instead) in &slow {
-            let mut project = transforms_during_a_start();
+            let mut project = a_schema_in_every_place();
             let checked = project.pointer_mut(authored).unwrap();
             checked["properties"]["note"] = schema.clone();
             if *word == "$ref" {
@@ -825,6 +860,12 @@ fn a_new_package_has_no_word_with_a_slow_check_in_a_start_or_an_event() {
                 }});
             }
             let checked = checked.clone();
+            if *word == "$ref" && !start {
+                // An ordinary tree, whose `$ref` is below a field.
+                let tree = load_with_transforms(&project).unwrap();
+                Definition::from_snapshot(&tree.snapshot().unwrap()).unwrap();
+                continue;
+            }
             let Err(refused) = load_with_transforms(&project) else {
                 panic!("a new package accepts {schema} in {field}");
             };
@@ -843,27 +884,146 @@ fn a_new_package_has_no_word_with_a_slow_check_in_a_start_or_an_event() {
             }
             let action = refused.suggested_action.as_deref().unwrap();
             assert!(action.contains(instead), "{action}");
+            // The Transform that reads the answer has the same schema.
+            assert_eq!(refused.diagnostics.len(), 1, "{field}: {schema}");
 
             // An installed package and its open cases go on.
-            installed(&package, part, checked);
+            if start || part.starts_with("outcomes") {
+                installed(&package, part, checked);
+            }
         }
     }
-    // Another Transform can read a reply, where the page allows these words.
-    let mut project = transforms_during_a_start();
-    let mut later = project["transforms"]["first-due"].clone();
-    later["inputs"]["value"]["properties"]["note"] = slow[0].0.clone();
-    project["transforms"]["later-due"] = later;
-    let mut wait = project["workflow"]["steps"]["due"].clone();
-    wait["waitUntil"]["transform"] = json!("later-due");
-    project["workflow"]["steps"]["due"]["next"] = json!("later");
-    project["workflow"]["steps"]["later"] = wait;
-    load_with_transforms(&project).unwrap();
+    // A Transform later in the case counts as well.
+    let mut project = a_schema_in_every_place();
+    project["transforms"]["later-due"]["output"]["pattern"] = slow[0].0["pattern"].clone();
+    let refused = load_with_transforms(&project).err().unwrap();
+    assert_eq!(refused.code, "coordinator.definition.slow-check");
+    assert_eq!(
+        refused.field.as_deref(),
+        Some("/transforms/later-due/output")
+    );
     // A list has at most 256 entries here, so `uniqueItems` ends soon. The
     // contract of a review request has it.
     let mut project = project_value();
     project["workflow"]["input"]["properties"]["notes"] =
         json!({"type":"array","uniqueItems":true,"items":{"type":"string","pattern":"^[a-z]+$"}});
     definition(&project.to_string());
+}
+
+/// A `$ref` that leads back to itself with the same value, or that cannot be
+/// followed. An installed package with one is refused when it is loaded, too.
+#[test]
+fn no_package_has_a_circular_reference() {
+    let text = json!({"type":"string"});
+    let load = |schema: &Value| {
+        let mut project = project_value();
+        // `check` itself looks whether an ending without an output takes `null`.
+        let last = &mut project["workflow"]["steps"]["complete"];
+        last.as_object_mut().unwrap().remove("output");
+        project["workflow"]["outcomes"]["handled"] = schema.clone();
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("workflow.yaml"), project.to_string()).unwrap();
+        Definition::load(folder.path())
+    };
+    let package = load(&json!({"type":"null"})).unwrap();
+    let with = |schema: &Value| {
+        let mut snapshot: Value = serde_json::from_str(&package.snapshot().unwrap()).unwrap();
+        snapshot["workflow"]["outcomes"]["handled"] = schema.clone();
+        snapshot.to_string()
+    };
+    for (schema, place) in [
+        (json!({"anyOf":[text,{"$ref":"# "}]}), "/anyOf/1"),
+        (json!({"anyOf":[text,{"$ref":"#"}]}), "/anyOf/1"),
+        (json!({"not":{"$ref":"#"}}), "/not"),
+        (
+            json!({"$ref":"#/$defs/one","$defs":{
+                "one":{"anyOf":[text,{"$ref":"#/$defs/two"}]},"two":{"$ref":"#/$defs/one"}}}),
+            "/$defs/two",
+        ),
+        (
+            json!({"$ref":"#/$defs/one ","$defs":{"one":{"anyOf":[text,{"$ref":"#/$defs/one "}]}}}),
+            "its top level",
+        ),
+        (
+            json!({"$ref":"#/$defs/one","$defs":{"one":{"anyOf":[text,{"$ref":"#/$de\tfs/one"}]}}}),
+            "/anyOf/1",
+        ),
+        (
+            json!({"$ref":"#/more","more":{"anyOf":[text,{"$ref":""}]}}),
+            "/anyOf/1",
+        ),
+        (
+            json!({"$ref":"#/more","more":{"$id":"#one","anyOf":[text,{"$ref":"#one"}]}}),
+            "its top level",
+        ),
+        (
+            json!({"$ref":"#/$defs/node","$defs":{"node":{"type":"object","properties":{
+                "next":{"$ref":"#/$defs/node","unevaluatedProperties":false}}}}}),
+            "/properties/next",
+        ),
+    ] {
+        let Err(refused) = load(&schema) else {
+            panic!("a new package accepts {schema}");
+        };
+        let snapshot = with(&schema);
+        let Err(loaded) = Definition::from_snapshot(&snapshot) else {
+            panic!("an installed package accepts {schema}");
+        };
+        for refused in [&refused, &loaded] {
+            assert_eq!(
+                refused.code, "coordinator.definition.circular-reference",
+                "{schema}"
+            );
+            assert!(refused.message.contains(place), "{}", refused.message);
+            assert!(refused.field.as_deref().unwrap().contains("handled"));
+        }
+        // An operator reads the place and what to write instead.
+        let refused = Definition::package_refused(loaded, "sha256:00", &snapshot);
+        for named in ["sha256:00", "outcomes.handled", place] {
+            assert!(refused.message.contains(named), "{}", refused.message);
+        }
+        let action = refused.suggested_action.unwrap();
+        for named in ["Remove this $ref", "then package and apply it"] {
+            assert!(action.contains(named), "{action}");
+        }
+    }
+    // The message also finds an `$id` that is far from the `$ref`.
+    let refused =
+        load(&json!({"$ref":"#/$defs/one","$defs":{"one":{}},"examples":[{"$id":"one"}]}))
+            .err()
+            .unwrap();
+    let action = refused.suggested_action.unwrap();
+    assert!(action.contains("also not in an example"), "{action}");
+    // A tree, under a name that a path has to escape.
+    let tree = json!({"anyOf":[{"type":"null"},{"$ref":"#/$defs/a~1node"}],"$defs":{"a/node":{
+        "type":"object","properties":{"next":{"$ref":"#/$defs/a~1node"}}}}});
+    load(&tree).unwrap();
+    Definition::from_snapshot(&with(&tree)).unwrap();
+}
+
+/// The inputs of a Transform are checked as the fields of one object, so a path
+/// can lead to another place there.
+#[test]
+fn a_transform_has_no_circular_reference() {
+    let mut project = transforms_during_a_start();
+    let input = &mut project["transforms"]["first-due"]["inputs"]["value"];
+    input["properties"]["value"] = json!({"type":"string"});
+    input["dependencies"] = json!({"recordId":{"$ref":"#/properties/value"}});
+    crate::definition::compile_schema(input).expect("alone it leads to the field");
+    let refused = load_with_transforms(&project).err().unwrap();
+    assert_eq!(refused.code, "coordinator.definition.circular-reference");
+    assert_eq!(
+        refused.field.as_deref(),
+        Some("/transforms/first-due/inputs")
+    );
+    let mut project = transforms_during_a_start();
+    project["transforms"]["first-due"]["output"] = json!({"not":{"$ref":"#"}});
+    let refused = load_with_transforms(&project).err().unwrap();
+    assert_eq!(refused.code, "coordinator.definition.circular-reference");
+    assert_eq!(
+        refused.field.as_deref(),
+        Some("/transforms/first-due/output")
+    );
 }
 
 /// Each of these patterns takes a while with `SLOW_TEXT`. The last branch then

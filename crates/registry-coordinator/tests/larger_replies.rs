@@ -161,6 +161,26 @@ fn a_schema_that_refers_to_itself_stays_at_65_536_bytes() {
     config.validate().unwrap();
 }
 
+/// No size of a reply makes room for a `$ref` that leads back to itself with the
+/// same value.
+#[test]
+fn a_reply_has_no_circular_reference() {
+    for reference in ["#", "# ", "#/absent"] {
+        let mut config = configuration("https://reports.example.test", 65_536);
+        config.response_schema =
+            serde_json::from_value(json!({"anyOf": [{"type": "object"}, {"$ref": reference}]}))
+                .unwrap();
+        let found = config.findings("");
+        assert_eq!(found.len(), 1, "{reference}");
+        assert_eq!(found[0].field.as_deref(), Some("responseSchema"));
+        let action = found[0].suggested_action.as_deref().unwrap();
+        for named in ["/anyOf/1", "Remove this $ref"] {
+            assert!(action.contains(named), "{action}");
+        }
+        assert!(ExternalHttpConnection::new(&config, None).is_err());
+    }
+}
+
 /// One slow check would hold up the replies of all outside services. These
 /// words get slow with a reply that is made for it.
 #[test]

@@ -7,6 +7,8 @@
 //!   `workflow.id` is mutated to a non-`LocalId` (`Upper_Flow`). v0.59.0 did
 //!   not serve non-`LocalId` workflow IDs; this exercises the
 //!   `definition.shape` retained-snapshot hold path.
+//! - [`circular_reference`]: a `delayed-follow-up` snapshot with an ending whose
+//!   schema has a `$ref` that leads back to itself.
 use registry_coordinator::{definition::Definition, project};
 use serde_json::{json, Value};
 
@@ -15,6 +17,9 @@ pub const FINDING: &str = "definition.review-request-not-run-owned";
 
 /// The restore finding the snapshot from [`non_local_workflow_id`] is refused with.
 pub const SHAPE_FINDING: &str = "definition.shape";
+
+/// The restore finding the snapshot from [`circular_reference`] is refused with.
+pub const CIRCULAR_FINDING: &str = "coordinator.definition.circular-reference";
 
 /// The canonical review-wait snapshot with its review cancel retargeted at a
 /// literal request.
@@ -81,5 +86,29 @@ pub fn non_local_workflow_id() -> String {
         refusal.message.contains("not a valid local identifier"),
         "{refusal:?}"
     );
+    refused
+}
+
+/// A `delayed-follow-up` snapshot whose endings have a `$ref` that leads back to
+/// itself with the same value.
+pub fn circular_reference() -> String {
+    let root = tempfile::tempdir().unwrap();
+    project::init(root.path(), Some("delayed-follow-up")).unwrap();
+    let valid = Definition::load(root.path()).unwrap().snapshot().unwrap();
+    let mut value: Value = serde_json::from_str(&valid).unwrap();
+    for schema in value["workflow"]["outcomes"]
+        .as_object_mut()
+        .unwrap()
+        .values_mut()
+    {
+        *schema = json!({"anyOf": [{"type": "object"}, {"$ref": "#"}]});
+    }
+    let refused =
+        String::from_utf8(registry_platform_canonical_json::canonicalize_json(&value).unwrap())
+            .unwrap();
+    let Err(refusal) = Definition::from_snapshot(&refused) else {
+        panic!("a snapshot with a circular $ref restored");
+    };
+    assert_eq!(refusal.code, CIRCULAR_FINDING, "{refusal:?}");
     refused
 }
