@@ -4342,6 +4342,7 @@ async fn real_postgres_a_plan_reports_each_pending_activation_and_writes_nothing
     assert!(
         in_maintenance
             .active_catalog_finding
+            .as_deref()
             .is_some_and(|finding| finding.contains("maintenance")),
         "{:?}",
         in_maintenance.active_catalog_finding

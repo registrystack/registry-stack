@@ -11826,8 +11826,30 @@ fn lifecycle_parser_surfaces_are_exact_and_value_free() {
         "--initial",
         "--backup <BINDING_PATH=BINDING_FILE>",
         "--accept-blocked <COUNT>",
+        "--unattended",
     ] {
         assert!(apply_help.contains(required));
+    }
+    // Each of these is a person's decision, so none goes with an apply that
+    // runs with no person present.
+    for decision in [
+        &["--initial"][..],
+        &["--backup", "migrations/backup.json=/backup.json"],
+        &["--accept-blocked", "0"],
+    ] {
+        let mut arguments = vec![
+            "--format",
+            "json",
+            "apply",
+            "--runtime-config",
+            "/runtime.yaml",
+            "--package",
+            "/package",
+            "--unattended",
+        ];
+        arguments.extend(decision);
+        let output = bregctl(&arguments);
+        assert_eq!(output.status.code(), Some(2), "{arguments:?}: {output:?}");
     }
 
     for arguments in [

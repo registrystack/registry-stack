@@ -102,6 +102,19 @@ async fn main() {
             if let StartupError::RuntimeConfig(ref cause) = error {
                 eprint!("{}", cause.render_human(Some(&arguments.runtime_config)));
             }
+            if let StartupError::RowPoliciesOutdated {
+                ref policies,
+                catalog_verified,
+            } = error
+            {
+                eprintln!(
+                    "breg did not start. {}.",
+                    registry_breg::migration::outdated_row_policies_message(
+                        policies,
+                        catalog_verified
+                    )
+                );
+            }
             OperationalEvent::StoppedWithError(error).emit();
             std::process::exit(1);
         }

@@ -1043,6 +1043,10 @@ struct ApplyArgs {
     /// How many items of open work this package may block. Take it from `plan`. Apply is refused, and changes nothing, when it finds more.
     #[arg(long, value_name = "COUNT", default_value_t = 0)]
     accept_blocked: u64,
+
+    /// Apply only a package that needs no person. For a pipeline: apply computes the answer `plan` reports as `appliesUnattended` again, and refuses with every reason, changing nothing, when it is no.
+    #[arg(long, conflicts_with_all = ["initial", "backups", "accept_blocked"])]
+    unattended: bool,
 }
 
 #[derive(Debug, Args)]
@@ -4769,7 +4773,7 @@ fn evidence_retention_failure(error: registry_breg::mutation::MutationError) -> 
             diagnostic(
                 "evidence-retention.unavailable",
                 "evidenceRetention",
-                "Verify the absolute runtime configuration, migration authority and nonfuture RFC 3339 cutoff.",
+                "Verify the absolute runtime configuration, migration authority and nonfuture RFC 3339 cutoff, and run `bregctl doctor` to check the database and the active package.",
             ),
             DiagnosticArtifact::EvidenceRetentionOperation,
             SuggestedAction::VerifyEvidenceRetentionOperation,
@@ -4803,7 +4807,7 @@ fn idempotency_retention_failure(error: registry_breg::mutation::MutationError) 
             diagnostic(
                 "idempotency-retention.unavailable",
                 "idempotencyRetention",
-                "Verify the absolute runtime configuration, migration authority and nonfuture RFC 3339 cutoff.",
+                "Verify the absolute runtime configuration, migration authority and nonfuture RFC 3339 cutoff, and run `bregctl doctor` to check the database and the active package.",
             ),
             DiagnosticArtifact::IdempotencyRetentionOperation,
             SuggestedAction::VerifyIdempotencyRetentionOperation,
@@ -5043,7 +5047,7 @@ fn proposal_retention_failure(
         ProposalRetentionCliError::Operator => (
             "proposal-retention.operation.refused",
             "proposalRetention",
-            "the Proposal retention operation was refused",
+            "the Proposal retention operation was refused; run `bregctl doctor` to check the database and the active package",
             DiagnosticArtifact::ProposalRetentionOperation,
             SuggestedAction::VerifyProposalRetentionOperation,
         ),
@@ -5269,7 +5273,7 @@ fn import_authority_failure(
             diagnostic(
                 "import-authority.unavailable",
                 "importAuthority",
-                "the import authority store is unavailable; verify the runtime configuration, the migration authority, the active package binding, and a keyed audit profile",
+                "the import authority store is unavailable; verify the runtime configuration, the migration authority, the active package binding, and a keyed audit profile, and run `bregctl doctor` to check the database and the active package",
             ),
             DiagnosticArtifact::ImportAuthority,
             SuggestedAction::VerifyImportAuthority,
@@ -5317,7 +5321,7 @@ fn instance_claim_failure(command: &'static str, error: InstanceClaimCliError) -
             diagnostic(
                 "instance-claim.unavailable",
                 "instanceClaim",
-                "the instance claim is unavailable; verify the runtime configuration, both database roles, the active package binding, and a keyed audit profile, and apply the package if the claim table is not yet installed",
+                "the instance claim is unavailable; verify the runtime configuration, both database roles, the active package binding, and a keyed audit profile, and apply the package if the claim table is not yet installed. Run `bregctl doctor` to check the database and the active package",
             ),
             DiagnosticArtifact::InstanceClaim,
             SuggestedAction::VerifyInstanceClaim,
@@ -6497,7 +6501,7 @@ fn hook_lifecycle_failure(command: &'static str, error: HookLifecycleError) -> F
         HookLifecycleError::Operator => (
             "hook.operation.refused",
             "hook",
-            "the hook operation was refused",
+            "the hook operation was refused; run `bregctl doctor` to check the database and the active package",
             DiagnosticArtifact::HookOperations,
             SuggestedAction::VerifyHookOperation,
         ),
@@ -7744,6 +7748,7 @@ fn apply(posture: DeclaredPosture, args: &ApplyArgs) -> Result<ApplySuccessRepor
             expected_digest: args.expected_digest.as_deref(),
             expected_database_id: args.expected_database_id.as_deref(),
             accepted_blocks: args.accept_blocked,
+            unattended: args.unattended,
         },
     )
     .map_err(|error| match error {
@@ -8801,6 +8806,29 @@ fn lifecycle_failure(command: &'static str, error: ApplyLifecycleError) -> Failu
                 )],
             };
         }
+        ApplyLifecycleError::NeedsAPerson(reasons) => {
+            return FailureReport {
+                ok: false,
+                command,
+                diagnostics: reasons
+                    .into_iter()
+                    .map(|reason| {
+                        tool_diagnostic(
+                            diagnostic(
+                                reason.code,
+                                reason.path,
+                                &format!(
+                                    "this package does not apply unattended, and nothing was changed: {}",
+                                    reason.message
+                                ),
+                            ),
+                            DiagnosticArtifact::PackageActivation,
+                            SuggestedAction::RerunPlanOnIntendedPackage,
+                        )
+                    })
+                    .collect(),
+            };
+        }
         ApplyLifecycleError::DatabaseIdMismatch { expected, found } => {
             return FailureReport {
                 ok: false,
@@ -8853,6 +8881,7 @@ fn lifecycle_failure(command: &'static str, error: ApplyLifecycleError) -> Failu
         ApplyLifecycleError::RuntimeConfig(_) => unreachable!("handled before match"),
         ApplyLifecycleError::PackageDigestMismatch { .. } => unreachable!("handled before match"),
         ApplyLifecycleError::DatabaseIdMismatch { .. } => unreachable!("handled before match"),
+        ApplyLifecycleError::NeedsAPerson(_) => unreachable!("handled before match"),
         ApplyLifecycleError::TargetPackagePath => (
             "apply.package.path-invalid",
             "package",
@@ -22648,6 +22677,7 @@ fn apply_lifecycle_enforces_shared_operator_reference_grammar_before_runtime_con
                 expected_digest: None,
                 expected_database_id: None,
                 accepted_blocks: 0,
+                unattended: false,
             },
         )
     };

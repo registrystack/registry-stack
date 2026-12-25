@@ -350,6 +350,8 @@ pub(crate) use schema::PreparedSchemaTestCatalogVerifier;
 pub(crate) use schema::{
     compiled_membership_source, compiled_pattern_field, is_spatial_candidate_view_sql,
 };
+#[cfg(feature = "runtime")]
+pub(crate) use schema::{outdated_policies, OutdatedPolicy};
 #[cfg(all(feature = "runtime", feature = "tooling"))]
 pub use schema::{
     prepare_schema_test_database_with_connections, PreparedSchemaTestDatabase, SchemaMeasurement,

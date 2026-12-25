@@ -342,7 +342,7 @@ fn timer_failure(command: &'static str, error: TimerCliError) -> FailureReport {
         ),
         TimerOperatorError::DatabaseUnavailable | TimerOperatorError::PostureMismatch { .. } => (
             "database",
-            "the timer store is unavailable; verify the runtime database, active package binding, and timer protocol",
+            "the timer store is unavailable; verify the runtime database, active package binding, and timer protocol, and run `bregctl doctor` to check the database and the active package",
             DiagnosticArtifact::TimerOperator,
             SuggestedAction::VerifyTimerOperator,
         ),
