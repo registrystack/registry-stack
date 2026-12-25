@@ -1357,6 +1357,341 @@ mod postgres {
         .await;
     }
 
+    /// Each of these patterns takes a while with `SLOW_TEXT`. The last branch then
+    /// takes the text.
+    fn slow_type(patterns: usize) -> Value {
+        let mut branches = vec![json!({"type":"string","pattern":r"^((a|aa)\2?)+$"}); patterns];
+        branches.push(json!({"type":"string"}));
+        json!({"type":"string","anyOf":branches})
+    }
+    const SLOW_TEXT: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!";
+    /// Enough for the others to end first.
+    const LONGER: usize = 20;
+    /// Enough to act during the check.
+    const LONG: usize = 10;
+
+    /// A package that is installed already, with this schema at `place`.
+    fn installed(package: &Definition, place: &str, schema: Value) -> Definition {
+        let mut snapshot: Value = serde_json::from_str(&package.snapshot().unwrap()).unwrap();
+        *snapshot.pointer_mut(&format!("/workflow/{place}")).unwrap() = schema;
+        // A package names the revision of each of its Transforms.
+        let sources = snapshot["sources"].clone();
+        let transforms = snapshot["workflow"]["functions"].as_object_mut().unwrap();
+        for transform in transforms.values_mut() {
+            let declared = serde_json::from_value(transform.clone()).unwrap();
+            let source = sources[transform["source"].as_str().unwrap()]
+                .as_str()
+                .unwrap();
+            transform["revision"] = json!(crate::functions::revision(&declared, source).unwrap());
+        }
+        Definition::from_snapshot(&snapshot.to_string()).unwrap()
+    }
+    fn slow_input(patterns: usize) -> Definition {
+        let package = definition(&takes("slow-input").to_string());
+        installed(&package, "input/properties/recordId", slow_type(patterns))
+    }
+
+    /// A workflow that takes any text, and does not start from an event.
+    fn takes(id: &str) -> Value {
+        let mut project = project_value();
+        project["project"]["id"] = json!(id);
+        project.as_object_mut().unwrap().remove("types");
+        let workflow = &mut project["workflow"];
+        workflow.as_object_mut().unwrap().remove("eventTriggers");
+        workflow["input"]["properties"]["recordId"] = json!({"type":"string"});
+        workflow["outcomes"]["handled"]["properties"]["recordId"] = json!({"type":"string"});
+        project
+    }
+
+    /// The same, but its first step waits for a time that a Transform names.
+    fn waits_first() -> Definition {
+        let mut project = takes("slow-wait");
+        project["transforms"] = json!({"first-due":{
+            "runtime":"rhai","source":"functions.rhai","entrypoint":"first_due",
+            "inputs":{"text":{"type":"string"}},
+            "output":{"type":"string","format":"date-time"}
+        }});
+        project["workflow"]["start"] = json!("due");
+        project["workflow"]["steps"]["due"] = json!({
+            "type":"wait-until","next":"complete","waitUntil":{
+                "type":"transform","transform":"first-due",
+                "inputs":{"text":{"type":"input","path":"/recordId"}}
+            }
+        });
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("workflow.yaml"), project.to_string()).unwrap();
+        let source = "fn first_due(args) { \"2026-01-01T00:00:00Z\" }";
+        std::fs::write(folder.path().join("functions.rhai"), source).unwrap();
+        let package = Definition::load(folder.path()).unwrap();
+        let slow = slow_type(LONGER);
+        installed(&package, "functions/first-due/inputs/text", slow)
+    }
+
+    async fn empty_store() -> (Arc<Store>, String) {
+        let database = std::env::var("COORDINATOR_TEST_DATABASE_URL")
+            .expect("a disposable PostgreSQL database is required");
+        let namespace = format!("coordinator_{}", Uuid::new_v4().simple());
+        let store = Store::connect(&database, &namespace).await.unwrap();
+        store.migrate().await.unwrap();
+        (Arc::new(store), namespace)
+    }
+
+    async fn drop_store(store: &Store, namespace: &str) {
+        let client = store.client().await.unwrap();
+        client
+            .batch_execute(&format!("DROP SCHEMA {namespace} CASCADE"))
+            .await
+            .unwrap();
+    }
+
+    type Start = tokio::task::JoinHandle<Result<Uuid>>;
+
+    fn slow_start(store: &Arc<Store>, definition: &Arc<Definition>, key: &str) -> Start {
+        let (store, definition, key) = (store.clone(), definition.clone(), key.to_owned());
+        tokio::spawn(async move {
+            let input = json!({"recordId":SLOW_TEXT});
+            store
+                .admit(&definition, input, "producer", &key, "synthetic")
+                .await
+        })
+    }
+
+    /// Start `definition` with the slow text, and come back during its check,
+    /// which takes at least one second.
+    async fn start_slowly(store: &Arc<Store>, definition: &Arc<Definition>, key: &str) -> Start {
+        let start = slow_start(store, definition, key);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        start
+    }
+
+    /// The service has one thread here. During the check it answers the others
+    /// and saves a start of another workflow.
+    /// `binding` is that of the running service.
+    async fn others_go_on_beside(store: Arc<Store>, slow: Start, binding: String) {
+        let others = tokio::spawn({
+            let store = store.clone();
+            async move {
+                assert!(store.list_runs(100).await.unwrap().is_empty());
+                let quick = definition(&takes("quick").to_string());
+                let input = json!({"recordId":"one"});
+                store
+                    .admit(&quick, input, "producer", "quick", &binding)
+                    .await
+            }
+        })
+        .await;
+        let overtaken = slow.is_finished();
+        slow.await.unwrap().unwrap();
+        others.unwrap().expect("the other start is saved");
+        assert!(!overtaken, "the others end before the check");
+        // The time of a case starts after its check.
+        let runs = store.list_runs(100).await.unwrap();
+        assert_eq!(runs.len(), 2);
+        assert_eq!(runs[1].workflow, "quick");
+        assert!(runs[1].admitted_at < runs[0].admitted_at);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn other_starts_go_on_during_the_check_of_an_input() {
+        for slow in [slow_input(LONGER), waits_first()] {
+            let (store, namespace) = empty_store().await;
+            let start = start_slowly(&store, &Arc::new(slow), "slow").await;
+            others_go_on_beside(store.clone(), start, "synthetic".into()).await;
+            drop_store(&store, &namespace).await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn other_starts_go_on_during_the_check_of_an_event_and_of_its_input() {
+        let mut project = project_value();
+        let text = json!({"type":"string"});
+        project["types"]["event"]["properties"]["data"]["properties"]["recordId"] = text.clone();
+        project["workflow"]["input"]["properties"]["recordId"] = text.clone();
+        project["workflow"]["outcomes"]["handled"]["properties"]["recordId"] = text;
+        for place in ["eventTriggers/record-saved/event/properties/data", "input"] {
+            let (store, namespace) = empty_store().await;
+            let runtime = runtime(&namespace);
+            let place = format!("{place}/properties/recordId");
+            let package = definition(&project.to_string());
+            let slow = installed(&package, &place, slow_type(LONGER));
+            let mut value = event();
+            value["data"]["recordId"] = json!(SLOW_TEXT);
+            let (body, headers) = signed(&value);
+            let delivery = verify(&body, &headers).unwrap();
+            let quick = definition(&takes("quick").to_string());
+            let binding = runtime.binding_digest_for(&quick.workflow).unwrap();
+            let start = tokio::spawn({
+                let store = store.clone();
+                async move { admit(&store, &slow, &runtime, delivery).await }
+            });
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            others_go_on_beside(store.clone(), start, binding).await;
+            drop_store(&store, &namespace).await;
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_check_of_a_start_keeps_no_connection() {
+        let (store, namespace) = empty_store().await;
+        let slow = Arc::new(slow_input(LONG));
+        // The pool has ten connections, and a check keeps none of them.
+        let starts: Vec<_> = (0..10)
+            .map(|n| slow_start(&store, &slow, &format!("slow-{n}")))
+            .collect();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(store.is_ready().await.unwrap());
+        let saved = store.list_runs(100).await.unwrap().len();
+        for start in starts {
+            start.await.unwrap().unwrap();
+        }
+        assert!(saved < 10, "the service answers during the checks");
+        assert_eq!(store.list_runs(100).await.unwrap().len(), 10);
+        drop_store(&store, &namespace).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn two_equal_starts_that_are_checked_at_once_are_one_case() {
+        let (store, namespace) = empty_store().await;
+        let slow = Arc::new(slow_input(LONG));
+        let first = start_slowly(&store, &slow, "same").await;
+        let second = start_slowly(&store, &slow, "same").await;
+        let run = first.await.unwrap().unwrap();
+        assert_eq!(second.await.unwrap().unwrap(), run);
+        assert_eq!(store.list_runs(100).await.unwrap().len(), 1);
+        drop_store(&store, &namespace).await;
+    }
+
+    /// The state of the service is read under the lock, after the check.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_start_is_refused_when_the_service_changes_during_its_check() {
+        let slow = Arc::new(slow_input(LONG));
+        for (change, code) in [
+            ("active_flows_digest='replacement'", "store-unavailable"),
+            ("restore_hold=true", "restore-hold"),
+            ("admissions_hold=true", "restore-admissions-held"),
+        ] {
+            let (store, namespace) = empty_store().await;
+            let client = store.client().await.unwrap();
+            let set = |change| format!("UPDATE {namespace}.control SET {change} WHERE id");
+            client
+                .batch_execute(&set("active_flows_digest='current'"))
+                .await
+                .unwrap();
+            let current = Store::clone(&store).with_workflows_digest("current".into());
+            let start = start_slowly(&Arc::new(current), &slow, "slow").await;
+            client.batch_execute(&set(change)).await.unwrap();
+            assert_eq!(start.await.unwrap().unwrap_err().code, code);
+            assert!(store.list_runs(100).await.unwrap().is_empty());
+            drop_store(&store, &namespace).await;
+        }
+    }
+
+    /// Only the lookup under the lock says whether the service takes a start.
+    #[tokio::test]
+    async fn a_hold_is_named_before_an_input_that_does_not_fit() {
+        let (store, namespace) = empty_store().await;
+        let definition = definition(&takes("quick").to_string());
+        let start = || store.admit(&definition, json!({}), "producer", "key", "synthetic");
+        assert_eq!(start().await.unwrap_err().code, "definition.input");
+        let client = store.client().await.unwrap();
+        client
+            .batch_execute(&format!(
+                "UPDATE {namespace}.control SET admissions_hold=true WHERE id"
+            ))
+            .await
+            .unwrap();
+        assert_eq!(start().await.unwrap_err().code, "restore-admissions-held");
+        drop_store(&store, &namespace).await;
+    }
+
+    #[tokio::test]
+    async fn a_refused_input_and_a_refused_event_leave_both_entries_in_the_journal() {
+        use crate::{
+            protected_state::StateKeys,
+            store::{parse_audit_entry, StoreSecurity},
+        };
+        use registry_platform_audit::{AuditPhase, AuditProfile, AuditWriter};
+
+        let journal = tempfile::NamedTempFile::new().unwrap();
+        let database = std::env::var("COORDINATOR_TEST_DATABASE_URL")
+            .expect("a disposable PostgreSQL database is required");
+        let namespace = format!("coordinator_{}", Uuid::new_v4().simple());
+        let security = StoreSecurity {
+            database_id: namespace.clone(),
+            keys: StateKeys::new(1, BTreeMap::from([(1, [0x11; 32])]), [0x22; 32]).unwrap(),
+            audit: AuditWriter::from_line_sink(
+                Box::new(journal.reopen().unwrap()),
+                registry_platform_config::Posture::Production,
+            ),
+            audit_profile: AuditProfile::production_from_secret_bytes(zeroize::Zeroizing::new(
+                vec![0x33; 32],
+            ))
+            .unwrap(),
+        };
+        let store = Store::open(&database, &namespace, security, None)
+            .await
+            .unwrap();
+        store.migrate().await.unwrap();
+        let definition = definition(project_text());
+        let mut value = event();
+        value["data"]["recordId"] = json!("input-canary");
+        let (body, headers) = signed(&value);
+        let delivery = verify(&body, &headers).unwrap();
+        let input = json!({"recordId":"input-canary"});
+        let refused = store
+            .admit_owned(&definition, input, &delivery.actor, "key", "synthetic")
+            .await;
+        assert_eq!(refused.unwrap_err().code, "definition.input");
+        let refused = admit(&store, &definition, &runtime(&namespace), delivery).await;
+        assert_eq!(refused.unwrap_err().code, "event-invalid");
+
+        let content = std::fs::read_to_string(journal.path()).unwrap();
+        assert!(!content.contains("input-canary"));
+        let entries: Vec<_> = content
+            .lines()
+            .map(|line| parse_audit_entry(line.as_bytes()).unwrap())
+            .map(|entry| (entry.record["action"].clone(), entry.phase))
+            .collect();
+        let expected = ["admit", "event-admit"].map(|action| {
+            [
+                (json!(action), AuditPhase::Request),
+                (json!(action), AuditPhase::Response),
+            ]
+        });
+        assert_eq!(entries, expected.concat());
+        drop_store(&store, &namespace).await;
+    }
+
+    #[tokio::test]
+    async fn a_known_event_returns_its_case_although_its_schema_refuses_it_now() {
+        let (store, namespace) = empty_store().await;
+        let runtime = runtime(&namespace);
+        let value = event();
+        let deliver = |value: &Value| {
+            let (body, headers) = signed(value);
+            verify(&body, &headers).unwrap()
+        };
+        let first = definition(project_text());
+        let run = admit(&store, &first, &runtime, deliver(&value))
+            .await
+            .unwrap();
+        let mut project = project_value();
+        project["types"]["event"]["properties"]["data"]["properties"]["recordId"] =
+            json!({"type":"string","maxLength":1});
+        let stricter = definition(&project.to_string());
+        assert_eq!(
+            admit(&store, &stricter, &runtime, deliver(&value))
+                .await
+                .unwrap(),
+            run
+        );
+        admit(&store, &stricter, &runtime, deliver(&event()))
+            .await
+            .expect_err("the schema refuses a new event");
+        assert_eq!(store.list_runs(100).await.unwrap().len(), 1);
+        drop_store(&store, &namespace).await;
+    }
+
     #[tokio::test]
     async fn event_admission_is_atomic_deduplicated_and_recovers_after_restart_and_activation() {
         let database = std::env::var("COORDINATOR_TEST_DATABASE_URL")
