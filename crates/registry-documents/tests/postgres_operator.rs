@@ -16,7 +16,9 @@ mod support;
 use std::sync::Arc;
 
 use axum::body::Body;
-use registry_documents::activation::{ActivationChange, ActivationError, ApplyRequest};
+use registry_documents::activation::{
+    ActivationChange, ActivationError, ActivationRefusal, ApplyRequest,
+};
 use registry_documents::audit::DocumentsAudit;
 use registry_documents::config::RuntimeConfig;
 use registry_documents::erasure::{ErasureStatus, ErasureStore};
@@ -34,9 +36,15 @@ use registry_documents::verification::{
 use registry_documents_core::{OperatorReasonCode, OperatorReference, ProblemCode};
 use registry_platform_activation::{DatabaseIdCheck, PlanKind, RoleMode};
 use registry_platform_audit::{AuditProfile, AuditWriter};
+use support::operator::{
+    dead_letter_verifications, erase_removed, fail_hook_deliveries, hook_delivery,
+    operator_deployment_of, project_with_divided_operators, uploaded, without_policy,
+    without_trace, DELIVERY_OPERATOR, ERASURE_JOBS, HOOK_DELIVERIES, OPERATOR, POLICY_A, POLICY_B,
+    UNOPERATED_POLICY, VERIFICATION_JOBS,
+};
 use support::{
     database_url, pdf, reservation, Api, Deployment, FakeVerifier, APP, APPROVE, CITIZEN,
-    DATABASE_STORAGE, DISABLED_VERIFIER, READER, STARTER_PROJECT, UNAVAILABLE,
+    DATABASE_STORAGE, DISABLED_VERIFIER, READER, STAFF, STARTER_PROJECT, UNAVAILABLE,
 };
 use url::Url;
 use uuid::Uuid;
@@ -1100,6 +1108,474 @@ async fn activation_waits_for_a_mutation_that_already_holds_package_authority() 
     api.erase(CITIZEN, &document)
         .await
         .assert_problem(ProblemCode::ServiceUnavailable);
+}
+
+/// Reserve one PDF under `policy` with the owning system as its custodian,
+/// and return its document id and upload path.
+async fn reserved_under(api: &Api, policy: &str, content: &[u8]) -> (String, String) {
+    let (document, _, path) = reservation(
+        &api.reserve(APP, policy, APP.subject, content, "application/pdf")
+            .await,
+    );
+    (document, path)
+}
+
+/// As [`reserved_under`], with the content uploaded.
+async fn stored_under(api: &Api, policy: &str, content: &[u8]) -> String {
+    let (document, path) = reserved_under(api, policy, content).await;
+    let put = api
+        .put(APP, &path, "application/pdf", Body::from(content.to_vec()))
+        .await;
+    assert_eq!(put.status, 200, "{}", String::from_utf8_lossy(&put.body));
+    document
+}
+
+/// Take the deployment's schema back to 103, as an installation that has not
+/// applied this release has it.
+async fn back_to_schema_103(deployment: &Deployment) {
+    deployment
+        .execute(
+            "ALTER TABLE documents_versions DROP COLUMN current_verification_part;
+             DELETE FROM documents_schema_migrations WHERE version = 104",
+        )
+        .await;
+}
+
+/// The activation ledger's length and the newest schema version.
+async fn activation_state(deployment: &Deployment) -> (i64, i64) {
+    (
+        deployment
+            .scalar("SELECT count(*) FROM documents_activations")
+            .await,
+        deployment
+            .scalar("SELECT max(version) FROM documents_schema_migrations")
+            .await,
+    )
+}
+
+const POLICY_UNDECLARED: &str = "documentsctl.activation.policy-undeclared";
+
+fn undeclared(id: &str, held: &str) -> (&'static str, &'static str, String) {
+    (
+        POLICY_UNDECLARED,
+        "/package",
+        format!("the package does not declare document policy \"{id}\", which still holds {held}"),
+    )
+}
+
+fn findings(found: &[ActivationRefusal]) -> Vec<(&'static str, &'static str, String)> {
+    found
+        .iter()
+        .map(|finding| (finding.code, finding.path, finding.message.clone()))
+        .collect()
+}
+
+/// The refusals of an apply that must be refused.
+async fn refused_apply(deployment: &Deployment) -> Vec<(&'static str, &'static str, String)> {
+    let error = apply_activation(&config(deployment), &ApplyRequest::default())
+        .await
+        .expect_err("the package is refused");
+    let RuntimeError::Activation(ActivationError::Refused(refusals)) = error else {
+        panic!("{error}");
+    };
+    findings(&refusals)
+}
+
+/// A package that drops one policy and renames another while both hold
+/// documents is refused by plan and by apply, which name each policy with
+/// its count. Apply changes neither the ledger nor the schema, not even the
+/// migration it ran first, and journals the refusal.
+#[tokio::test]
+async fn a_package_that_drops_or_renames_a_policy_with_documents_is_refused_by_plan_and_apply() {
+    let deployment = Deployment::new(DATABASE_STORAGE, DISABLED_VERIFIER).await;
+    deployment.migrate().await;
+    let verifier = FakeVerifier::new("binding-a", APPROVE);
+    let (_, api) = start(&deployment, &verifier).await;
+    stored_under(&api, "institutional-custody", &pdf(300, 1)).await;
+    stored_under(&api, "institutional-custody", &pdf(300, 2)).await;
+    let (_, _, path) = reservation(
+        &api.reserve(
+            APP,
+            "named-share",
+            CITIZEN.subject,
+            &pdf(300, 3),
+            "application/pdf",
+        )
+        .await,
+    );
+    assert_eq!(
+        api.put(APP, &path, "application/pdf", Body::from(pdf(300, 3)))
+            .await
+            .status,
+        200
+    );
+    back_to_schema_103(&deployment).await;
+    let before = activation_state(&deployment).await;
+    assert_eq!(before, (1, 103));
+
+    let changed = without_policy(STARTER_PROJECT, "named-share")
+        .replace("institutional-custody", "institution-archive");
+    redeploy(&deployment, "changed", &changed);
+    let expected = [
+        undeclared("institutional-custody", "2 documents"),
+        undeclared("named-share", "1 document"),
+    ];
+    let plan = activation_plan(&config(&deployment)).await.unwrap();
+    assert_eq!(findings(&plan.refusals), expected);
+    assert_eq!(plan.change, ActivationChange::Activate);
+    assert_eq!(refused_apply(&deployment).await, expected);
+
+    assert_eq!(activation_state(&deployment).await, before);
+    assert_eq!(
+        deployment
+            .scalar::<i64>(&format!(
+                "SELECT count(*) FROM information_schema.columns
+                  WHERE table_schema = '{}' AND column_name = 'current_verification_part'",
+                deployment.schema
+            ))
+            .await,
+        0,
+        "the migration rolled back with the refusal"
+    );
+    let journal = std::fs::read_to_string(deployment.path().join("audit.documentsctl.ndjson"))
+        .expect("the operator journal");
+    let refusal: serde_json::Value = serde_json::from_str(journal.lines().last().unwrap()).unwrap();
+    assert_eq!(refusal["phase"], "response");
+    assert_eq!(refusal["record"]["outcome"], "refused");
+    assert_eq!(
+        refusal["record"]["refusals"],
+        serde_json::json!([POLICY_UNDECLARED, POLICY_UNDECLARED])
+    );
+}
+
+/// Apply counts under the exclusive activation lock, so a reservation that
+/// was already running when apply asked for the lock is counted, although
+/// nobody ran plan and the database held no document before.
+#[tokio::test]
+async fn apply_without_plan_counts_a_reservation_that_committed_while_it_waited() {
+    let deployment = Deployment::new(DATABASE_STORAGE, DISABLED_VERIFIER).await;
+    deployment.migrate().await;
+    let verifier = FakeVerifier::new("binding-a", APPROVE);
+    let (_prepared, api) = start(&deployment, &verifier).await;
+    deployment
+        .execute("BEGIN; LOCK TABLE documents_documents IN SHARE MODE")
+        .await;
+    let reserving_api = api.clone();
+    let reserving = tokio::spawn(async move {
+        reserving_api
+            .reserve(
+                APP,
+                "institutional-custody",
+                APP.subject,
+                &pdf(300, 4),
+                "application/pdf",
+            )
+            .await
+    });
+    wait_for_database(&deployment, "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid)))").await;
+    redeploy(
+        &deployment,
+        "changed",
+        &without_policy(STARTER_PROJECT, "institutional-custody"),
+    );
+    let applying_config = config(&deployment);
+    let applying =
+        tokio::spawn(
+            async move { apply_activation(&applying_config, &ApplyRequest::default()).await },
+        );
+    wait_for_database(&deployment,
+        "SELECT EXISTS (SELECT 1 FROM pg_locks AS exclusive JOIN pg_locks AS shared
+           ON (exclusive.database, exclusive.classid, exclusive.objid, exclusive.objsubid)
+            = (shared.database, shared.classid, shared.objid, shared.objsubid)
+          WHERE exclusive.locktype = 'advisory' AND exclusive.mode = 'ExclusiveLock'
+            AND NOT exclusive.granted AND shared.mode = 'ShareLock' AND shared.granted
+            AND shared.pid IN (SELECT pid FROM pg_locks WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))))"
+    ).await;
+    assert_eq!(
+        deployment
+            .scalar::<i64>("SELECT count(*) FROM documents_documents")
+            .await,
+        0,
+        "no document is committed when apply asks for the lock"
+    );
+    deployment.execute("COMMIT").await;
+    assert_eq!(reserving.await.unwrap().status, 201);
+    let error = applying
+        .await
+        .unwrap()
+        .expect_err("the reservation is counted");
+    let RuntimeError::Activation(ActivationError::Refused(refusals)) = error else {
+        panic!("{error}");
+    };
+    assert_eq!(
+        findings(&refusals),
+        [undeclared("institutional-custody", "1 document")]
+    );
+    assert_eq!(activation_state(&deployment).await.0, 1);
+}
+
+/// Only bytes that are held or can still arrive keep a policy: an open
+/// upload and an erasure that is still owed do, a lapsed upload and an
+/// erased document do not, even when no running service expired the upload.
+#[tokio::test]
+async fn a_policy_whose_documents_are_erased_or_whose_uploads_lapsed_can_be_dropped() {
+    let deployment = Deployment::new(DATABASE_STORAGE, DISABLED_VERIFIER).await;
+    deployment.migrate().await;
+    let verifier = FakeVerifier::new("binding-a", APPROVE);
+    let (prepared, api) = start(&deployment, &verifier).await;
+    let stored = stored_under(&api, "institutional-custody", &pdf(300, 5)).await;
+    let (open, _) = reserved_under(&api, "institutional-custody", &pdf(300, 6)).await;
+
+    redeploy(
+        &deployment,
+        "changed",
+        &without_policy(STARTER_PROJECT, "institutional-custody"),
+    );
+    let held = |documents: &str| [undeclared("institutional-custody", documents)];
+    let refusals = || async {
+        let plan = activation_plan(&config(&deployment)).await.unwrap();
+        findings(&plan.refusals)
+    };
+    assert_eq!(refusals().await, held("2 documents"));
+
+    deployment
+        .execute(&format!(
+            "UPDATE documents_versions
+                SET reserved_at = reserved_at - interval '3 days',
+                    upload_expires_at = now() - interval '1 second'
+              WHERE document_id = '{open}'"
+        ))
+        .await;
+    assert_eq!(
+        deployment
+            .scalar::<String>(&format!(
+                "SELECT upload_state FROM documents_versions WHERE document_id = '{open}'"
+            ))
+            .await,
+        "reserved",
+        "no sweep recorded the lapse"
+    );
+    assert_eq!(refusals().await, held("1 document"));
+
+    assert_eq!(api.erase(APP, &stored).await.status, 200);
+    assert_eq!(refusals().await, held("1 document"), "an erasure is owed");
+    assert_eq!(refused_apply(&deployment).await, held("1 document"));
+
+    deployment
+        .execute(
+            "UPDATE documents_versions
+                SET erasure_requested_at = erasure_requested_at - interval '2 days',
+                    erasure_due_at = now() - interval '1 second'
+              WHERE erasure_state = 'pending'",
+        )
+        .await;
+    assert_eq!(prepared.cleanup_pass().await.unwrap().armed_erasures, 1);
+    assert_eq!(prepared.erase_due().await, 1);
+    assert_eq!(
+        deployment
+            .scalar::<String>(&format!(
+                "SELECT erasure_state FROM documents_versions WHERE document_id = '{stored}'"
+            ))
+            .await,
+        "erased"
+    );
+
+    assert_eq!(refusals().await, []);
+    assert!(
+        apply_activation(&config(&deployment), &ApplyRequest::default())
+            .await
+            .expect("no document needs the policy")
+            .recorded
+    );
+}
+
+/// A policy that is dropped once its documents are erased opens its work to
+/// nobody. The operator of the policy that remains, listed by every declared
+/// policy since then, still lists and reads only its own work, and neither
+/// replays nor discards what the dropped policy left.
+#[tokio::test]
+async fn a_policy_dropped_after_its_erasure_opens_none_of_its_work_to_another_operator() {
+    let project = without_policy(&project_with_divided_operators(), UNOPERATED_POLICY);
+    let deployment = operator_deployment_of(&project).await;
+    let verifier = FakeVerifier::new("binding-a", APPROVE);
+    let (prepared, api) = start(&deployment, &verifier).await;
+    let (shared, shared_version) = uploaded(&api, POLICY_B, 70).await;
+    assert_eq!(prepared.verify_due().await, 1);
+    let grant = api
+        .grant(APP, &shared, &shared_version, STAFF.subject, None)
+        .await;
+    assert_eq!(grant.status, 201);
+    fail_hook_deliveries(&deployment, &prepared, 2).await;
+    verifier.answer(UNAVAILABLE);
+    let (stuck, stuck_version) = uploaded(&api, POLICY_B, 71).await;
+    let (own, own_version) = uploaded(&api, POLICY_A, 72).await;
+    dead_letter_verifications(&deployment, &prepared, &[&stuck_version, &own_version]).await;
+
+    let mut items = vec![
+        format!("{VERIFICATION_JOBS}/{shared_version}"),
+        format!("{VERIFICATION_JOBS}/{stuck_version}"),
+        format!("{ERASURE_JOBS}/{shared_version}"),
+        format!("{ERASURE_JOBS}/{stuck_version}"),
+    ];
+    for trigger in ["document-version.ready", "document-grant.changed"] {
+        let (event, delivery) = hook_delivery(&deployment, trigger, &shared).await;
+        items.push(format!("{HOOK_DELIVERIES}/{event}/{delivery}"));
+    }
+    for document in [&shared, &stuck] {
+        assert_eq!(api.erase(APP, document).await.status, 200);
+    }
+    erase_removed(&deployment, &prepared).await;
+    for item in &items {
+        assert_eq!(api.get(OPERATOR, item).await.status, 200, "{item}");
+        api.get(DELIVERY_OPERATOR, item)
+            .await
+            .assert_problem(ProblemCode::ResourceNotFound);
+    }
+    let work = "SELECT string_agg(row::text, ' ' ORDER BY row::text) FROM (
+                    SELECT version_id, state, generation FROM documents_verification_jobs
+                    UNION ALL SELECT version_id, state, generation FROM documents_erasure_jobs
+                    UNION ALL SELECT event_id, state, generation
+                                FROM registry_webhook_delivery_state) AS row";
+    let left: String = deployment.scalar(work).await;
+    // The audit journal has one writer.
+    drop((prepared, api));
+
+    redeploy(&deployment, "retired", &without_policy(&project, POLICY_B));
+    assert!(
+        apply_activation(&config(&deployment), &ApplyRequest::default())
+            .await
+            .expect("no document needs the policy")
+            .recorded
+    );
+    let (_prepared, api) = start(&deployment, &verifier).await;
+    let unknown = without_trace(
+        &api.get(
+            DELIVERY_OPERATOR,
+            &format!("{ERASURE_JOBS}/{}", Uuid::new_v4()),
+        )
+        .await,
+    );
+    for item in &items {
+        for caller in [DELIVERY_OPERATOR, OPERATOR] {
+            let hidden = api.get(caller, item).await;
+            hidden.assert_problem(ProblemCode::ResourceNotFound);
+            assert_eq!(without_trace(&hidden), unknown, "{item}");
+            for action in ["replay", "discard"] {
+                for generation in [1, 2] {
+                    api.send_json(
+                        caller,
+                        axum::http::Method::POST,
+                        &format!("{item}/{action}"),
+                        Some(&Uuid::new_v4().to_string()),
+                        &serde_json::json!({
+                            "expectedGeneration": generation,
+                            "reasonCode": "dependency-restored",
+                        }),
+                    )
+                    .await
+                    .assert_problem(ProblemCode::ResourceNotFound);
+                }
+            }
+        }
+    }
+    assert_eq!(deployment.scalar::<String>(work).await, left);
+    for (list, documents) in [
+        (VERIFICATION_JOBS, vec![own.as_str()]),
+        (ERASURE_JOBS, vec![]),
+        (HOOK_DELIVERIES, vec![]),
+    ] {
+        let page = api
+            .get(DELIVERY_OPERATOR, &format!("{list}?limit=1"))
+            .await
+            .json();
+        let listed: Vec<&str> = page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["documentId"].as_str().unwrap_or("a hook delivery"))
+            .collect();
+        assert_eq!(listed, documents, "{list}");
+        assert_eq!(page.get("nextCursor"), None, "{list}");
+    }
+}
+
+/// A deployment whose active package already lost a policy, because an
+/// earlier release did not check, upgrades and starts: the package drops
+/// nothing. Plan warns. The next changed package is refused until it
+/// declares the policy again, which gives the custodian its document back.
+#[tokio::test]
+async fn a_deployment_that_already_lost_a_policy_upgrades_and_is_repaired_by_declaring_it_again() {
+    let deployment = Deployment::new(DATABASE_STORAGE, DISABLED_VERIFIER).await;
+    deployment.migrate().await;
+    let verifier = FakeVerifier::new("binding-a", APPROVE);
+    let document = {
+        let (_prepared, api) = start(&deployment, &verifier).await;
+        stored_under(&api, "institutional-custody", &pdf(300, 7)).await
+    };
+    let stranded = without_policy(STARTER_PROJECT, "institutional-custody");
+    redeploy(&deployment, "stranded", &stranded);
+    let digest = load_package(&config(&deployment)).unwrap().digest;
+    deployment
+        .execute(&format!(
+            "UPDATE documents_activations SET package_digest = '{digest}'"
+        ))
+        .await;
+    back_to_schema_103(&deployment).await;
+
+    let held = [undeclared("institutional-custody", "1 document")];
+    let plan = activation_plan(&config(&deployment)).await.unwrap();
+    assert_eq!(findings(&plan.refusals), []);
+    assert_eq!(findings(&plan.warnings), held);
+    assert_eq!(plan.change, ActivationChange::Activate);
+    assert_eq!(plan.pending_schema_versions, [104]);
+    let applied = apply_activation(&config(&deployment), &ApplyRequest::default())
+        .await
+        .expect("the active package is never refused");
+    assert!(applied.recorded);
+    assert_eq!(applied.schema_versions_applied, [104]);
+    let plan = activation_plan(&config(&deployment)).await.unwrap();
+    assert_eq!(plan.change, ActivationChange::None);
+    assert_eq!(findings(&plan.warnings), held);
+    {
+        let (_prepared, api) = start(&deployment, &verifier).await;
+        api.read(APP, &document)
+            .await
+            .assert_problem(ProblemCode::ResourceNotFound);
+    }
+
+    let point_at = |from: &str, to: &str| {
+        rewrite_runtime(
+            &deployment,
+            &format!("root: {}\n", deployment.path().join(from).display()),
+            &format!("root: {}\n", deployment.path().join(to).display()),
+        );
+    };
+    let relabel = |project: &str| {
+        let changed = project.replace("label: Citizen delivery", "label: Delivery");
+        assert_ne!(changed, project);
+        changed
+    };
+    point_at("stranded", "package");
+    redeploy(&deployment, "changed", &relabel(&stranded));
+    let plan = activation_plan(&config(&deployment)).await.unwrap();
+    assert_eq!(findings(&plan.refusals), held);
+    assert_eq!(findings(&plan.warnings), []);
+    assert_eq!(refused_apply(&deployment).await, held);
+
+    point_at("changed", "package");
+    redeploy(&deployment, "repaired", &relabel(STARTER_PROJECT));
+    let plan = activation_plan(&config(&deployment)).await.unwrap();
+    assert_eq!(findings(&plan.refusals), []);
+    assert_eq!(findings(&plan.warnings), []);
+    assert!(
+        apply_activation(&config(&deployment), &ApplyRequest::default())
+            .await
+            .expect("every policy with documents is declared")
+            .recorded
+    );
+    let (_prepared, api) = start(&deployment, &verifier).await;
+    assert_eq!(api.read(APP, &document).await.status, 200);
+    assert_eq!(api.erase(APP, &document).await.status, 200);
 }
 
 #[tokio::test]

@@ -409,6 +409,9 @@ entries:
   - id: DOCUMENTS-SEC-57
     tests:
       - {path: crates/registry-documents/tests/postgres_operator_reads.rs, name: an_operator_of_one_policy_never_sees_another_policy_s_jobs_on_any_page}
+      - {path: crates/registry-documents/tests/postgres_operator_reads.rs, name: only_an_operator_of_every_policy_sees_work_under_an_undeclared_one}
+      - {path: crates/registry-documents/tests/postgres_operator_reads.rs, name: work_under_an_undeclared_policy_is_seen_only_while_its_version_is_held}
+      - {path: crates/registry-documents/tests/postgres_operator.rs, name: a_policy_dropped_after_its_erasure_opens_none_of_its_work_to_another_operator}
       - {path: crates/registry-documents/tests/postgres_operator_reads.rs, name: a_caller_that_operates_no_policy_is_answered_as_a_missing_resource}
       - {path: crates/registry-documents/tests/postgres_operator_reads.rs, name: hook_deliveries_follow_the_policy_of_their_document_or_grant}
       - {path: crates/registry-documents/tests/postgres_operator_reads.rs, name: every_operator_view_carries_exactly_its_closed_field_set}
@@ -423,6 +426,10 @@ entries:
     tests:
       - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: an_action_whose_audit_request_cannot_be_written_is_refused_and_changes_nothing}
       - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: only_a_recovery_profile_acts_and_another_policy_s_item_is_not_found}
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: only_recovery_of_every_policy_replays_or_discards_work_under_an_undeclared_one}
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: an_operator_of_every_remaining_policy_recovers_only_held_work_of_a_lost_one}
+      - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: an_action_answers_what_it_did_when_the_version_is_erased_before_the_read_back}
+      - {path: crates/registry-documents/tests/postgres_operator.rs, name: a_policy_dropped_after_its_erasure_opens_none_of_its_work_to_another_operator}
       - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: concurrent_replays_of_one_item_commit_exactly_once}
       - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_stale_generation_or_live_work_is_refused_and_changes_nothing}
       - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_repeated_command_answers_its_first_outcome_and_another_body_under_its_key_is_refused}
@@ -517,3 +524,10 @@ entries:
     tests:
       - {path: crates/registry-documents-core/src/project.rs, name: an_operator_profile_for_a_service_is_refused}
       - {path: crates/registry-documents/tests/postgres_operator_actions.rs, name: a_service_token_is_refused_by_the_operator_routes_and_changes_nothing}
+  - id: DOCUMENTS-SEC-73
+    tests:
+      - {path: crates/registry-documents/tests/postgres_operator.rs, name: a_package_that_drops_or_renames_a_policy_with_documents_is_refused_by_plan_and_apply}
+      - {path: crates/registry-documents/tests/postgres_operator.rs, name: apply_without_plan_counts_a_reservation_that_committed_while_it_waited}
+      - {path: crates/registry-documents/tests/postgres_operator.rs, name: a_policy_whose_documents_are_erased_or_whose_uploads_lapsed_can_be_dropped}
+      - {path: crates/registry-documents/tests/postgres_operator.rs, name: a_deployment_that_already_lost_a_policy_upgrades_and_is_repaired_by_declaring_it_again}
+      - {path: crates/registry-documentsctl/tests/postgres_cli.rs, name: plan_and_apply_name_a_dropped_policy_that_still_holds_documents}

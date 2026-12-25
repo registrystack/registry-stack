@@ -27,9 +27,12 @@ use registry_platform_audit::{AuditProfile, AuditWriter};
 use registry_platform_hooks::delivery::DeliveryOutcome;
 use serde_json::{json, Value};
 use support::operator::{
-    dead_letter_verifications, dead_lettered_erasure, fail_hook_deliveries, hook_delivery,
-    operator_deployment as deployment, start, uploaded, without_trace, DELIVERY_OPERATOR,
-    ERASURE_JOBS, HOOK_DELIVERIES, IDLE_OPERATOR, OPERATOR, POLICY_A, POLICY_B, VERIFICATION_JOBS,
+    dead_letter_verifications, dead_lettered_erasure, erase_removed, fail_hook_deliveries,
+    hook_delivery, operator_deployment as deployment, operator_deployment_of, operator_project,
+    project_with_an_unoperated_policy, project_with_divided_operators, retire_policy_of, start,
+    uploaded, without_policy, without_trace, DELIVERY_OPERATOR, ERASURE_JOBS, HOOK_DELIVERIES,
+    IDLE_OPERATOR, OPERATOR, POLICY_A, POLICY_B, RETIRED_POLICY, UNOPERATED_POLICY,
+    VERIFICATION_JOBS,
 };
 use support::{
     Answer, Api, Deployment, FakeVerifier, Principal, APP, APPROVE, CITIZEN, READER, UNAVAILABLE,
@@ -661,6 +664,269 @@ async fn only_a_recovery_profile_acts_and_another_policy_s_item_is_not_found() {
     ok(&act_at(&api, OPERATOR, &item_b, "replay", 1).await);
 }
 
+/// Work under a policy the package no longer declares is replayed and
+/// discarded only by a profile that every declared policy lists in
+/// `recoveryProfiles`. A profile one policy leaves out reads the work and is
+/// refused, and an owed erasure is not discarded either. A verification
+/// approved after the replay gives neither the custodian nor a recipient the
+/// document, and sends no event.
+#[tokio::test]
+async fn only_recovery_of_every_policy_replays_or_discards_work_under_an_undeclared_one() {
+    let (listed, last) = operator_project()
+        .replace(
+            "operatorProfiles: [operations]\n",
+            "operatorProfiles: [operations, delivery-operations]\n",
+        )
+        .replace(
+            "recoveryProfiles: [operations]\n",
+            "recoveryProfiles: [operations, delivery-operations]\n",
+        )
+        .rsplit_once("recoveryProfiles: [operations, delivery-operations]\n")
+        .map(|(listed, last)| (listed.to_owned(), last.to_owned()))
+        .unwrap();
+    let project = format!("{listed}recoveryProfiles: [operations]\n{last}");
+    let deployment = operator_deployment_of(&project).await;
+
+    let (document, version, ready_hook, grant_hook) = {
+        let verifier = FakeVerifier::new("binding-a", APPROVE);
+        let (prepared, api) = start(&deployment, &verifier).await;
+        let (document, version) = uploaded(&api, POLICY_A, 60).await;
+        assert_eq!(prepared.verify_due().await, 1);
+        let shared = api
+            .grant(CITIZEN, &document, &version, READER.subject, None)
+            .await;
+        assert_eq!(shared.status, 201);
+        assert_eq!(
+            api.download(READER, &document, &version).await.status,
+            200,
+            "the recipient reads the document while its policy is declared"
+        );
+        fail_hook_deliveries(&deployment, &prepared, 2).await;
+        let mut hooks = Vec::new();
+        for trigger in ["document-version.ready", "document-grant.changed"] {
+            let (event, delivery) = hook_delivery(&deployment, trigger, &document).await;
+            hooks.push(format!("{HOOK_DELIVERIES}/{event}/{delivery}"));
+        }
+        let grant_hook = hooks.pop().unwrap();
+        (document, version, hooks.pop().unwrap(), grant_hook)
+    };
+    // Another verifier suspends the version and asks for a new verdict,
+    // which the verifier cannot give.
+    let verifier = FakeVerifier::new("binding-b", UNAVAILABLE);
+    let (prepared, api) = start(&deployment, &verifier).await;
+    let (ended, ended_version) = uploaded(&api, POLICY_A, 61).await;
+    dead_letter_verifications(&deployment, &prepared, &[&version, &ended_version]).await;
+    let (removed, removed_version) = uploaded(&api, POLICY_B, 62).await;
+    dead_lettered_erasure(&deployment, &api, APP, &removed, 1).await;
+    retire_policy_of(&deployment, &[&document, &ended, &removed]).await;
+
+    let verification = format!("{VERIFICATION_JOBS}/{version}");
+    let ended = format!("{VERIFICATION_JOBS}/{ended_version}");
+    let erasure = format!("{ERASURE_JOBS}/{removed_version}");
+    for item in [&verification, &ended, &erasure, &ready_hook, &grant_hook] {
+        let before = ok(&api.get(OPERATOR, item).await);
+        assert_eq!(before["policyId"], RETIRED_POLICY);
+        assert_eq!(before["state"], "dead-lettered");
+        let generation = before["generation"].as_i64().unwrap();
+        assert_eq!(ok(&api.get(DELIVERY_OPERATOR, item).await), before);
+        for action in ["replay", "discard"] {
+            act_at(&api, DELIVERY_OPERATOR, item, action, generation)
+                .await
+                .assert_problem(ProblemCode::ProfileNotAuthorized);
+            for caller in [IDLE_OPERATOR, APP, CITIZEN, READER] {
+                act_at(&api, caller, item, action, generation)
+                    .await
+                    .assert_problem(ProblemCode::ResourceNotFound);
+            }
+        }
+        assert_eq!(ok(&api.get(OPERATOR, item).await), before);
+    }
+
+    act_at(&api, OPERATOR, &erasure, "discard", 1)
+        .await
+        .assert_problem(ProblemCode::OperatorErasureDiscardRefused);
+    for (item, action, state) in [
+        (&verification, "replay", "pending"),
+        (&ended, "discard", "expired"),
+        (&erasure, "replay", "pending"),
+        (&ready_hook, "replay", "pending"),
+        (&grant_hook, "discard", "expired"),
+    ] {
+        let generation = ok(&api.get(OPERATOR, item).await)["generation"]
+            .as_i64()
+            .unwrap();
+        let after = ok(&act_at(&api, OPERATOR, item, action, generation).await);
+        assert_eq!(after["state"], state, "{item}");
+        assert_eq!(after["generation"], generation + 1, "{item}");
+        assert_eq!(after["policyId"], RETIRED_POLICY, "{item}");
+    }
+
+    let events = "SELECT count(*) FROM registry_outbox";
+    let sent: i64 = deployment.scalar(events).await;
+    verifier.answer(APPROVE);
+    assert_eq!(prepared.verify_due().await, 1);
+    assert_eq!(
+        deployment
+            .scalar::<String>(&format!(
+                "SELECT eligibility FROM documents_versions WHERE version_id = '{version}'"
+            ))
+            .await,
+        "releasable"
+    );
+    assert_eq!(deployment.scalar::<i64>(events).await, sent);
+    for caller in [CITIZEN, READER] {
+        api.read(caller, &document)
+            .await
+            .assert_problem(ProblemCode::ResourceNotFound);
+        api.download(caller, &document, &version)
+            .await
+            .assert_problem(ProblemCode::ResourceNotFound);
+    }
+}
+
+/// The one operator every remaining policy lists recovers the work of a policy
+/// a deployment lost, while the version is held. What the lost policy left
+/// about an erased version answers as unknown and does not change.
+#[tokio::test]
+async fn an_operator_of_every_remaining_policy_recovers_only_held_work_of_a_lost_one() {
+    let project = without_policy(&project_with_divided_operators(), UNOPERATED_POLICY);
+    let deployment = operator_deployment_of(&without_policy(&project, POLICY_B)).await;
+    let verifier = FakeVerifier::new("binding-a", APPROVE);
+    let (prepared, api) = start(&deployment, &verifier).await;
+    let (erased, erased_version) = uploaded(&api, POLICY_A, 63).await;
+    let (held, _) = uploaded(&api, POLICY_A, 64).await;
+    assert_eq!(prepared.verify_due().await, 2);
+    fail_hook_deliveries(&deployment, &prepared, 2).await;
+    let (erased_event, delivery) =
+        hook_delivery(&deployment, "document-version.ready", &erased).await;
+    let erased_hook = format!("{HOOK_DELIVERIES}/{erased_event}/{delivery}");
+    let (event, delivery) = hook_delivery(&deployment, "document-version.ready", &held).await;
+    let hook = format!("{HOOK_DELIVERIES}/{event}/{delivery}");
+    assert_eq!(api.erase(CITIZEN, &erased).await.status, 200);
+    erase_removed(&deployment, &prepared).await;
+    verifier.answer(UNAVAILABLE);
+    let (stuck, stuck_version) = uploaded(&api, POLICY_A, 65).await;
+    dead_letter_verifications(&deployment, &prepared, &[&stuck_version]).await;
+    let (owed, owed_version) = uploaded(&api, POLICY_A, 66).await;
+    dead_lettered_erasure(&deployment, &api, CITIZEN, &owed, 1).await;
+    retire_policy_of(&deployment, &[&erased, &held, &stuck, &owed]).await;
+
+    let left = (
+        delivery_row(&deployment, erased_event).await,
+        erasure_job(&deployment, &erased_version).await,
+    );
+    assert_eq!(left.0 .0, "dead-lettered");
+    for item in [
+        erased_hook,
+        format!("{ERASURE_JOBS}/{erased_version}"),
+        format!("{VERIFICATION_JOBS}/{erased_version}"),
+    ] {
+        for action in ["replay", "discard"] {
+            act_at(&api, DELIVERY_OPERATOR, &item, action, 1)
+                .await
+                .assert_problem(ProblemCode::ResourceNotFound);
+        }
+    }
+    assert_eq!(
+        left,
+        (
+            delivery_row(&deployment, erased_event).await,
+            erasure_job(&deployment, &erased_version).await,
+        )
+    );
+    for (item, action, state) in [
+        (hook, "discard", "expired"),
+        (
+            format!("{VERIFICATION_JOBS}/{stuck_version}"),
+            "replay",
+            "pending",
+        ),
+        (
+            format!("{ERASURE_JOBS}/{owed_version}"),
+            "replay",
+            "pending",
+        ),
+    ] {
+        let after = ok(&act_at(&api, DELIVERY_OPERATOR, &item, action, 1).await);
+        assert_eq!(after["state"], state, "{item}");
+        assert_eq!(after["generation"], 2, "{item}");
+    }
+}
+
+/// An erasure that finishes between an action and its read-back does not
+/// turn the committed action into a missing item: the operator is answered
+/// what it did, and again when it repeats the command under its key because
+/// the first answer was lost. Everything else about the erased version is
+/// missing from then on, also a new command, and a key names one body.
+#[tokio::test]
+async fn an_action_answers_what_it_did_when_the_version_is_erased_before_the_read_back() {
+    let deployment = deployment().await;
+    let verifier = FakeVerifier::new("binding-a", UNAVAILABLE);
+    let (prepared, api) = start(&deployment, &verifier).await;
+    let (owed, owed_version) = uploaded(&api, POLICY_A, 67).await;
+    dead_lettered_erasure(&deployment, &api, CITIZEN, &owed, 1).await;
+    let (stuck, stuck_version) = uploaded(&api, POLICY_A, 68).await;
+    dead_letter_verifications(&deployment, &prepared, &[&stuck_version]).await;
+    retire_policy_of(&deployment, &[&owed, &stuck]).await;
+    deployment
+        .execute(
+            "CREATE FUNCTION finish_erasure() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN
+               UPDATE documents_versions
+                  SET erasure_state = 'erased', erased_at = now(),
+                      erasure_requested_at = coalesce(erasure_requested_at, now()),
+                      erasure_due_at = coalesce(erasure_due_at, now())
+                WHERE version_id = NEW.version_id;
+               RETURN NULL;
+             END $$;
+             CREATE TRIGGER finish_erasure AFTER UPDATE ON documents_erasure_jobs
+                FOR EACH ROW WHEN (NEW.generation = 2) EXECUTE FUNCTION finish_erasure();
+             CREATE TRIGGER finish_erasure AFTER UPDATE ON documents_verification_jobs
+                FOR EACH ROW WHEN (NEW.generation = 2) EXECUTE FUNCTION finish_erasure();",
+        )
+        .await;
+
+    for (item, action, outcome, state) in [
+        (
+            format!("{ERASURE_JOBS}/{owed_version}"),
+            "replay",
+            "replayed",
+            "pending",
+        ),
+        (
+            format!("{VERIFICATION_JOBS}/{stuck_version}"),
+            "discard",
+            "discarded",
+            "expired",
+        ),
+    ] {
+        let first = ok(&act(&api, OPERATOR, &item, action, "raced", &body(1)).await);
+        assert_eq!(first["state"], state, "{item}");
+        assert_eq!(first["generation"], 2, "{item}");
+        let response = response_of_last_action(&deployment);
+        assert_eq!(response["record"]["outcome"], outcome, "{response}");
+        assert_eq!(response["record"]["generation"], 2, "{response}");
+        assert_eq!(response["record"].get("code"), None, "{response}");
+
+        let repeated = ok(&act(&api, OPERATOR, &item, action, "raced", &body(1)).await);
+        assert_eq!(repeated, first, "{item}");
+        let response = response_of_last_action(&deployment);
+        assert_eq!(response["record"]["outcome"], "repeated", "{response}");
+
+        act(&api, OPERATOR, &item, action, "raced", &body(2))
+            .await
+            .assert_problem(ProblemCode::IdempotencyKeyReused);
+        api.get(OPERATOR, &item)
+            .await
+            .assert_problem(ProblemCode::ResourceNotFound);
+        for (caller, key) in [(OPERATOR, "another"), (DELIVERY_OPERATOR, "raced")] {
+            act(&api, caller, &item, action, key, &body(2))
+                .await
+                .assert_problem(ProblemCode::ResourceNotFound);
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_service_token_is_refused_by_the_operator_routes_and_changes_nothing() {
     // Only a person replays or discards held work. The project refuses an
@@ -990,7 +1256,13 @@ async fn a_verification_of_content_being_removed_is_not_replayed() {
         verification_job(&deployment, &version).await,
         ("dead-lettered".to_owned(), 1)
     );
-    // The removal is not blocked by the job: it may still be discarded.
+    // The removal is not blocked by the job, and once the document is erased
+    // the job may still be discarded.
+    erase_removed(&deployment, &prepared).await;
+    assert_eq!(
+        verification_job(&deployment, &version).await,
+        ("dead-lettered".to_owned(), 1)
+    );
     let view = ok(&act_at(
         &api,
         OPERATOR,
@@ -1398,7 +1670,7 @@ async fn a_discard_whose_key_failed_changes_nothing_and_is_journaled_as_refused(
 
 #[tokio::test]
 async fn a_discard_whose_read_back_fails_after_the_commit_is_journaled_as_discarded() {
-    let deployment = deployment().await;
+    let deployment = operator_deployment_of(&project_with_an_unoperated_policy()).await;
     let verifier = FakeVerifier::new("binding-a", UNAVAILABLE);
     let (prepared, api) = start(&deployment, &verifier).await;
     let (_, version) = uploaded(&api, POLICY_A, 19).await;
@@ -1408,17 +1680,17 @@ async fn a_discard_whose_read_back_fails_after_the_commit_is_journaled_as_discar
     // operator does not read, in the same transaction, so the read after
     // the commit fails.
     deployment
-        .execute(
+        .execute(&format!(
             "CREATE FUNCTION hide_document() RETURNS trigger LANGUAGE plpgsql AS $$
              BEGIN
-               UPDATE documents_documents AS d SET policy_id = 'unoperated'
+               UPDATE documents_documents AS d SET policy_id = '{UNOPERATED_POLICY}'
                  FROM documents_versions AS v
                 WHERE v.version_id = NEW.version_id AND d.document_id = v.document_id;
                RETURN NULL;
              END $$;
              CREATE TRIGGER hide_document AFTER UPDATE ON documents_verification_jobs
                 FOR EACH ROW WHEN (NEW.state = 'expired') EXECUTE FUNCTION hide_document();",
-        )
+        ))
         .await;
 
     let answer = act(&api, OPERATOR, &item, "discard", "discard-unread", &body(1)).await;

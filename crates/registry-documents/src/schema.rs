@@ -236,7 +236,9 @@ const REPRESENTATIVE_ACCESS: &str = "For a selected party, Session supplies `Reg
 /// What every operator action's description says about whom it answers and
 /// how it is checked.
 const OPERATOR_ACTION: &str = "Answers only a caller whose access profile the item's document \
-     policy lists in `recoveryProfiles`. An operator that may read the item but not recover it \
+     policy lists in `recoveryProfiles`. When the active package no longer declares that policy, \
+     every policy it does declare must list the profile there, and the document version must still \
+     be held. An operator that may read the item but not recover it \
      is refused with `profile.not-authorized`; any other caller, an item under another policy, \
      and an unknown item answer `resource.not-found`. The body names the generation the operator \
      read; any other answers `operator.generation-mismatch` with the item's `currentGeneration`. \
@@ -249,6 +251,9 @@ const OPERATOR_ACTION: &str = "Answers only a caller whose access profile the it
 /// What every operator route's description says about whom it answers.
 const OPERATOR_SCOPE: &str = "Answers only a caller whose access profile a document policy lists \
      in `operatorProfiles`, and only the work of those policies, filtered before the page is cut. \
+     Work under a policy the active package no longer declares is shown only while the document \
+     version is still held, and only to a profile that every policy declared now lists, also when \
+     that profile did not operate the missing policy. \
      Any other caller, an item under another policy, and an unknown item all answer \
      `resource.not-found`. The view carries identifiers, states, counts, and times; never \
      content, a label, a custodian, a grant recipient, a digest, a payload, or a URL.";
@@ -1563,6 +1568,7 @@ mod tests {
                 .unwrap();
             assert!(description.contains("operatorProfiles"), "{path}");
             assert!(description.contains("resource.not-found"), "{path}");
+            assert!(description.contains("no longer declares"), "{path}");
         }
         let delivery = openapi["paths"][OPERATOR_HOOK_DELIVERY_PATH]["get"]["parameters"]
             .as_array()

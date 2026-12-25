@@ -26,12 +26,14 @@ use registry_documents_core::{OperatorReasonCode, ProblemCode};
 use serde_json::Value;
 use support::operator::{
     config, dead_letter_verifications, dead_lettered_erasure, fail_hook_deliveries, hook_delivery,
-    operator_deployment as deployment, start, start_serving_metrics, uploaded, without_trace,
-    DELIVERY_OPERATOR, ERASURE_JOBS, HOOK_DELIVERIES, IDLE_OPERATOR, LABEL_CANARY, OPERATOR,
-    POLICY_A, POLICY_B, VERIFICATION_JOBS,
+    operator_deployment as deployment, operator_deployment_of, operator_project,
+    project_with_an_unoperated_policy, project_with_divided_operators, retire_policy_of, start,
+    start_serving_metrics, uploaded, without_policy, without_trace, DELIVERY_OPERATOR,
+    ERASURE_JOBS, HOOK_DELIVERIES, IDLE_OPERATOR, LABEL_CANARY, OPERATOR, POLICY_A, POLICY_B,
+    RETIRED_POLICY, UNOPERATED_POLICY, VERIFICATION_JOBS,
 };
 use support::{
-    Answer, Api, FakeVerifier, Principal, APP, APPROVE, CITIZEN, READER, STAFF, UNAVAILABLE,
+    Answer, Api, FakeVerifier, Principal, APP, APPROVE, CITIZEN, READER, REJECT, STAFF, UNAVAILABLE,
 };
 use uuid::Uuid;
 
@@ -309,6 +311,212 @@ async fn an_operator_of_one_policy_never_sees_another_policy_s_jobs_on_any_page(
         api.get(DELIVERY_OPERATOR, &format!("{ERASURE_JOBS}/{version}"))
             .await
             .assert_problem(ProblemCode::ResourceNotFound);
+    }
+}
+
+/// Work of documents whose policy the package no longer declares is shown to
+/// an operator that every declared policy lists, in every family, and to
+/// nobody else. One policy that does not list the profile hides it again.
+#[tokio::test]
+async fn only_an_operator_of_every_policy_sees_work_under_an_undeclared_one() {
+    for (project, operates_every) in [
+        (operator_project(), true),
+        (project_with_an_unoperated_policy(), false),
+    ] {
+        let deployment = operator_deployment_of(&project).await;
+        let verifier = FakeVerifier::new("binding-a", APPROVE);
+        let (prepared, api) = start(&deployment, &verifier).await;
+        let (ready, _) = uploaded(&api, POLICY_A, 50).await;
+        assert_eq!(prepared.verify_due().await, 1);
+        verifier.answer(UNAVAILABLE);
+        let (stuck, stuck_version) = uploaded(&api, POLICY_B, 51).await;
+        let (_, declared_version) = uploaded(&api, POLICY_A, 52).await;
+        dead_letter_verifications(&deployment, &prepared, &[&stuck_version, &declared_version])
+            .await;
+        dead_lettered_erasure(&deployment, &api, APP, &stuck, 1).await;
+        let (event, delivery) = hook_delivery(&deployment, "document-version.ready", &ready).await;
+        retire_policy_of(&deployment, &[&ready, &stuck]).await;
+
+        for (family, list, item) in [
+            (
+                "verification",
+                VERIFICATION_JOBS,
+                format!("{VERIFICATION_JOBS}/{stuck_version}"),
+            ),
+            (
+                "erasure",
+                ERASURE_JOBS,
+                format!("{ERASURE_JOBS}/{stuck_version}"),
+            ),
+            (
+                "hook",
+                HOOK_DELIVERIES,
+                format!("{HOOK_DELIVERIES}/{event}/{delivery}"),
+            ),
+        ] {
+            let retired = |items: &[Value]| {
+                items
+                    .iter()
+                    .filter(|item| item["policyId"] == RETIRED_POLICY)
+                    .cloned()
+                    .collect::<Vec<_>>()
+            };
+            let (items, _) = every_page(&api, OPERATOR, list, 1).await;
+            let seen = api.get(OPERATOR, &item).await;
+            if operates_every {
+                assert!(!retired(&items).is_empty(), "{family}: {items:?}");
+                for item in &items {
+                    assert_closed_view(family, item);
+                }
+                assert_eq!(seen.status, 200, "{family}");
+                assert_eq!(seen.json()["policyId"], RETIRED_POLICY);
+                assert_no_canary(&seen);
+                assert!(retired(&items).contains(&seen.json()), "{family}");
+            } else {
+                assert_eq!(retired(&items), Vec::<Value>::new(), "{family}");
+                seen.assert_problem(ProblemCode::ResourceNotFound);
+            }
+
+            let (items, _) = every_page(&api, DELIVERY_OPERATOR, list, 1).await;
+            assert_eq!(retired(&items), Vec::<Value>::new(), "{family}");
+            for caller in [DELIVERY_OPERATOR, IDLE_OPERATOR, APP, CITIZEN, READER] {
+                api.get(caller, &item)
+                    .await
+                    .assert_problem(ProblemCode::ResourceNotFound);
+            }
+        }
+        // Work under a declared policy is listed beside it as before.
+        for caller in [OPERATOR, DELIVERY_OPERATOR] {
+            let (items, _) = every_page(&api, caller, VERIFICATION_JOBS, 1).await;
+            assert!(ids(&items, "versionId").contains(&declared_version));
+        }
+        for (caller, document) in [(CITIZEN, &ready), (APP, &ready), (APP, &stuck)] {
+            api.read(caller, document)
+                .await
+                .assert_problem(ProblemCode::ResourceNotFound);
+        }
+    }
+}
+
+/// A deployment that lost a policy under an earlier release shows the work of
+/// that policy to the one operator every remaining policy lists, although it
+/// did not operate the lost one, and only for versions that are still held:
+/// released, rejected, unverified, or owed their erasure. The work of an
+/// erased version is on no page, before, between, or after the others.
+#[tokio::test]
+async fn work_under_an_undeclared_policy_is_seen_only_while_its_version_is_held() {
+    let project = without_policy(&project_with_divided_operators(), UNOPERATED_POLICY);
+    let deployment = operator_deployment_of(&without_policy(&project, POLICY_B)).await;
+    let verifier = FakeVerifier::new("binding-a", APPROVE);
+    let (prepared, api) = start(&deployment, &verifier).await;
+    let mut documents = Vec::new();
+    for (seed, verdict) in [
+        (80, APPROVE),
+        (81, APPROVE),
+        (82, REJECT),
+        (83, REJECT),
+        (84, UNAVAILABLE),
+        (85, APPROVE),
+        (86, APPROVE),
+    ] {
+        verifier.answer(verdict);
+        let (document, version) = uploaded(&api, POLICY_A, seed).await;
+        if verdict == UNAVAILABLE {
+            dead_letter_verifications(&deployment, &prepared, &[&version]).await;
+        } else {
+            assert_eq!(prepared.verify_due().await, 1);
+        }
+        documents.push((document, version));
+    }
+    let [released, erased, rejected, erased_rejected, stuck, owed, erased_last] = &documents[..]
+    else {
+        unreachable!("seven documents")
+    };
+    for (document, _) in [erased, erased_last] {
+        assert_eq!(api.erase(CITIZEN, document).await.status, 200);
+    }
+    // One rejected version waits for its erasure and is still held.
+    deployment
+        .execute(&format!(
+            "UPDATE documents_versions
+                SET erasure_requested_at = erasure_requested_at - interval '2 days',
+                    erasure_due_at = now() - interval '1 second'
+              WHERE erasure_state = 'pending' AND document_id <> '{}'",
+            rejected.0
+        ))
+        .await;
+    prepared.sweep_due().await;
+    dead_lettered_erasure(&deployment, &api, CITIZEN, &owed.0, 1).await;
+    let states: String = deployment
+        .scalar(
+            "SELECT string_agg(erasure_state, ' ' ORDER BY reserved_at, version_id)
+               FROM documents_versions",
+        )
+        .await;
+    assert_eq!(states, "none erased pending erased none pending erased");
+    let ids_of = |held: &[&(String, String)]| {
+        held.iter()
+            .map(|(_, version)| version.clone())
+            .collect::<Vec<_>>()
+    };
+    let mut events = Vec::new();
+    for (trigger, (document, _)) in [
+        ("document-version.ready", released),
+        ("document-version.rejected", rejected),
+        ("document-version.ready", owed),
+        ("document-version.ready", erased),
+        ("document-version.rejected", erased_rejected),
+        ("document-version.ready", erased_last),
+    ] {
+        let (event, delivery) = hook_delivery(&deployment, trigger, document).await;
+        events.push((event.to_string(), delivery));
+    }
+    let (held_events, erased_events) = events.split_at(3);
+
+    // Under its declared policy every one of them is listed.
+    let (all, _) = every_page(&api, DELIVERY_OPERATOR, VERIFICATION_JOBS, 1).await;
+    assert_eq!(
+        ids(&all, "versionId"),
+        ids_of(&documents.iter().collect::<Vec<_>>())
+    );
+    let lost: Vec<&str> = documents.iter().map(|(id, _)| id.as_str()).collect();
+    retire_policy_of(&deployment, &lost).await;
+
+    for limit in [1, 2, 100] {
+        let (items, _) = every_page(&api, DELIVERY_OPERATOR, VERIFICATION_JOBS, limit).await;
+        assert_eq!(
+            ids(&items, "versionId"),
+            ids_of(&[released, rejected, stuck, owed])
+        );
+        let (items, _) = every_page(&api, DELIVERY_OPERATOR, ERASURE_JOBS, limit).await;
+        assert_eq!(ids(&items, "versionId"), ids_of(&[owed]));
+        let (items, _) = every_page(&api, DELIVERY_OPERATOR, HOOK_DELIVERIES, limit).await;
+        assert_eq!(
+            ids(&items, "eventId"),
+            held_events
+                .iter()
+                .map(|(event, _)| event.clone())
+                .collect::<Vec<_>>()
+        );
+    }
+    for (event, delivery) in held_events {
+        let item = format!("{HOOK_DELIVERIES}/{event}/{delivery}");
+        assert_eq!(api.get(DELIVERY_OPERATOR, &item).await.status, 200);
+    }
+    for (event, delivery) in erased_events {
+        api.get(
+            DELIVERY_OPERATOR,
+            &format!("{HOOK_DELIVERIES}/{event}/{delivery}"),
+        )
+        .await
+        .assert_problem(ProblemCode::ResourceNotFound);
+    }
+    for (_, version) in [erased, erased_rejected, erased_last] {
+        for list in [VERIFICATION_JOBS, ERASURE_JOBS] {
+            api.get(DELIVERY_OPERATOR, &format!("{list}/{version}"))
+                .await
+                .assert_problem(ProblemCode::ResourceNotFound);
+        }
     }
 }
 

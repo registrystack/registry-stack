@@ -3306,7 +3306,7 @@
     },
     "/v1/operator/erasure-jobs": {
       "get": {
-        "description": "Answers only a caller whose access profile a document policy lists in `operatorProfiles`, and only the work of those policies, filtered before the page is cut. Any other caller, an item under another policy, and an unknown item all answer `resource.not-found`. The view carries identifiers, states, counts, and times; never content, a label, a custodian, a grant recipient, a digest, a payload, or a URL.",
+        "description": "Answers only a caller whose access profile a document policy lists in `operatorProfiles`, and only the work of those policies, filtered before the page is cut. Work under a policy the active package no longer declares is shown only while the document version is still held, and only to a profile that every policy declared now lists, also when that profile did not operate the missing policy. Any other caller, an item under another policy, and an unknown item all answer `resource.not-found`. The view carries identifiers, states, counts, and times; never content, a label, a custodian, a grant recipient, a digest, a payload, or a URL.",
         "operationId": "listErasureJobs",
         "parameters": [
           {
@@ -3532,7 +3532,7 @@
     },
     "/v1/operator/erasure-jobs/{versionId}": {
       "get": {
-        "description": "Answers only a caller whose access profile a document policy lists in `operatorProfiles`, and only the work of those policies, filtered before the page is cut. Any other caller, an item under another policy, and an unknown item all answer `resource.not-found`. The view carries identifiers, states, counts, and times; never content, a label, a custodian, a grant recipient, a digest, a payload, or a URL.",
+        "description": "Answers only a caller whose access profile a document policy lists in `operatorProfiles`, and only the work of those policies, filtered before the page is cut. Work under a policy the active package no longer declares is shown only while the document version is still held, and only to a profile that every policy declared now lists, also when that profile did not operate the missing policy. Any other caller, an item under another policy, and an unknown item all answer `resource.not-found`. The view carries identifiers, states, counts, and times; never content, a label, a custodian, a grant recipient, a digest, a payload, or a URL.",
         "operationId": "readErasureJob",
         "parameters": [
           {
@@ -3726,7 +3726,7 @@
     },
     "/v1/operator/erasure-jobs/{versionId}/discard": {
       "post": {
-        "description": "Answers only a caller whose access profile the item's document policy lists in `recoveryProfiles`. An operator that may read the item but not recover it is refused with `profile.not-authorized`; any other caller, an item under another policy, and an unknown item answer `resource.not-found`. The body names the generation the operator read; any other answers `operator.generation-mismatch` with the item's `currentGeneration`. The action is journaled before it changes anything and refused with `service.unavailable` when the journal cannot take the entry. A repeat under the same `Idempotency-Key` and body answers the item as it stands and changes nothing. A repeat that answers `operator.generation-mismatch` means the item moved since, by the first attempt or another operator: read it before acting again.",
+        "description": "Answers only a caller whose access profile the item's document policy lists in `recoveryProfiles`. When the active package no longer declares that policy, every policy it does declare must list the profile there, and the document version must still be held. An operator that may read the item but not recover it is refused with `profile.not-authorized`; any other caller, an item under another policy, and an unknown item answer `resource.not-found`. The body names the generation the operator read; any other answers `operator.generation-mismatch` with the item's `currentGeneration`. The action is journaled before it changes anything and refused with `service.unavailable` when the journal cannot take the entry. A repeat under the same `Idempotency-Key` and body answers the item as it stands and changes nothing. A repeat that answers `operator.generation-mismatch` means the item moved since, by the first attempt or another operator: read it before acting again.",
         "operationId": "discardErasureJob",
         "parameters": [
           {
@@ -4036,7 +4036,7 @@
     },
     "/v1/operator/erasure-jobs/{versionId}/replay": {
       "post": {
-        "description": "Answers only a caller whose access profile the item's document policy lists in `recoveryProfiles`. An operator that may read the item but not recover it is refused with `profile.not-authorized`; any other caller, an item under another policy, and an unknown item answer `resource.not-found`. The body names the generation the operator read; any other answers `operator.generation-mismatch` with the item's `currentGeneration`. The action is journaled before it changes anything and refused with `service.unavailable` when the journal cannot take the entry. A repeat under the same `Idempotency-Key` and body answers the item as it stands and changes nothing. A repeat that answers `operator.generation-mismatch` means the item moved since, by the first attempt or another operator: read it before acting again.",
+        "description": "Answers only a caller whose access profile the item's document policy lists in `recoveryProfiles`. When the active package no longer declares that policy, every policy it does declare must list the profile there, and the document version must still be held. An operator that may read the item but not recover it is refused with `profile.not-authorized`; any other caller, an item under another policy, and an unknown item answer `resource.not-found`. The body names the generation the operator read; any other answers `operator.generation-mismatch` with the item's `currentGeneration`. The action is journaled before it changes anything and refused with `service.unavailable` when the journal cannot take the entry. A repeat under the same `Idempotency-Key` and body answers the item as it stands and changes nothing. A repeat that answers `operator.generation-mismatch` means the item moved since, by the first attempt or another operator: read it before acting again.",
         "operationId": "replayErasureJob",
         "parameters": [
           {
@@ -4371,7 +4371,7 @@
     },
     "/v1/operator/hook-deliveries": {
       "get": {
-        "description": "Answers only a caller whose access profile a document policy lists in `operatorProfiles`, and only the work of those policies, filtered before the page is cut. Any other caller, an item under another policy, and an unknown item all answer `resource.not-found`. The view carries identifiers, states, counts, and times; never content, a label, a custodian, a grant recipient, a digest, a payload, or a URL.",
+        "description": "Answers only a caller whose access profile a document policy lists in `operatorProfiles`, and only the work of those policies, filtered before the page is cut. Work under a policy the active package no longer declares is shown only while the document version is still held, and only to a profile that every policy declared now lists, also when that profile did not operate the missing policy. Any other caller, an item under another policy, and an unknown item all answer `resource.not-found`. The view carries identifiers, states, counts, and times; never content, a label, a custodian, a grant recipient, a digest, a payload, or a URL.",
         "operationId": "listHookDeliveries",
         "parameters": [
           {
@@ -4597,7 +4597,7 @@
     },
     "/v1/operator/hook-deliveries/{eventId}/{deliveryId}": {
       "get": {
-        "description": "Answers only a caller whose access profile a document policy lists in `operatorProfiles`, and only the work of those policies, filtered before the page is cut. Any other caller, an item under another policy, and an unknown item all answer `resource.not-found`. The view carries identifiers, states, counts, and times; never content, a label, a custodian, a grant recipient, a digest, a payload, or a URL.",
+        "description": "Answers only a caller whose access profile a document policy lists in `operatorProfiles`, and only the work of those policies, filtered before the page is cut. Work under a policy the active package no longer declares is shown only while the document version is still held, and only to a profile that every policy declared now lists, also when that profile did not operate the missing policy. Any other caller, an item under another policy, and an unknown item all answer `resource.not-found`. The view carries identifiers, states, counts, and times; never content, a label, a custodian, a grant recipient, a digest, a payload, or a URL.",
         "operationId": "readHookDelivery",
         "parameters": [
           {
@@ -4800,7 +4800,7 @@
     },
     "/v1/operator/hook-deliveries/{eventId}/{deliveryId}/discard": {
       "post": {
-        "description": "Answers only a caller whose access profile the item's document policy lists in `recoveryProfiles`. An operator that may read the item but not recover it is refused with `profile.not-authorized`; any other caller, an item under another policy, and an unknown item answer `resource.not-found`. The body names the generation the operator read; any other answers `operator.generation-mismatch` with the item's `currentGeneration`. The action is journaled before it changes anything and refused with `service.unavailable` when the journal cannot take the entry. A repeat under the same `Idempotency-Key` and body answers the item as it stands and changes nothing. A repeat that answers `operator.generation-mismatch` means the item moved since, by the first attempt or another operator: read it before acting again.",
+        "description": "Answers only a caller whose access profile the item's document policy lists in `recoveryProfiles`. When the active package no longer declares that policy, every policy it does declare must list the profile there, and the document version must still be held. An operator that may read the item but not recover it is refused with `profile.not-authorized`; any other caller, an item under another policy, and an unknown item answer `resource.not-found`. The body names the generation the operator read; any other answers `operator.generation-mismatch` with the item's `currentGeneration`. The action is journaled before it changes anything and refused with `service.unavailable` when the journal cannot take the entry. A repeat under the same `Idempotency-Key` and body answers the item as it stands and changes nothing. A repeat that answers `operator.generation-mismatch` means the item moved since, by the first attempt or another operator: read it before acting again.",
         "operationId": "discardHookDelivery",
         "parameters": [
           {
@@ -5145,7 +5145,7 @@
     },
     "/v1/operator/hook-deliveries/{eventId}/{deliveryId}/replay": {
       "post": {
-        "description": "Answers only a caller whose access profile the item's document policy lists in `recoveryProfiles`. An operator that may read the item but not recover it is refused with `profile.not-authorized`; any other caller, an item under another policy, and an unknown item answer `resource.not-found`. The body names the generation the operator read; any other answers `operator.generation-mismatch` with the item's `currentGeneration`. The action is journaled before it changes anything and refused with `service.unavailable` when the journal cannot take the entry. A repeat under the same `Idempotency-Key` and body answers the item as it stands and changes nothing. A repeat that answers `operator.generation-mismatch` means the item moved since, by the first attempt or another operator: read it before acting again.",
+        "description": "Answers only a caller whose access profile the item's document policy lists in `recoveryProfiles`. When the active package no longer declares that policy, every policy it does declare must list the profile there, and the document version must still be held. An operator that may read the item but not recover it is refused with `profile.not-authorized`; any other caller, an item under another policy, and an unknown item answer `resource.not-found`. The body names the generation the operator read; any other answers `operator.generation-mismatch` with the item's `currentGeneration`. The action is journaled before it changes anything and refused with `service.unavailable` when the journal cannot take the entry. A repeat under the same `Idempotency-Key` and body answers the item as it stands and changes nothing. A repeat that answers `operator.generation-mismatch` means the item moved since, by the first attempt or another operator: read it before acting again.",
         "operationId": "replayHookDelivery",
         "parameters": [
           {
@@ -5490,7 +5490,7 @@
     },
     "/v1/operator/verification-jobs": {
       "get": {
-        "description": "Answers only a caller whose access profile a document policy lists in `operatorProfiles`, and only the work of those policies, filtered before the page is cut. Any other caller, an item under another policy, and an unknown item all answer `resource.not-found`. The view carries identifiers, states, counts, and times; never content, a label, a custodian, a grant recipient, a digest, a payload, or a URL.",
+        "description": "Answers only a caller whose access profile a document policy lists in `operatorProfiles`, and only the work of those policies, filtered before the page is cut. Work under a policy the active package no longer declares is shown only while the document version is still held, and only to a profile that every policy declared now lists, also when that profile did not operate the missing policy. Any other caller, an item under another policy, and an unknown item all answer `resource.not-found`. The view carries identifiers, states, counts, and times; never content, a label, a custodian, a grant recipient, a digest, a payload, or a URL.",
         "operationId": "listVerificationJobs",
         "parameters": [
           {
@@ -5716,7 +5716,7 @@
     },
     "/v1/operator/verification-jobs/{versionId}": {
       "get": {
-        "description": "Answers only a caller whose access profile a document policy lists in `operatorProfiles`, and only the work of those policies, filtered before the page is cut. Any other caller, an item under another policy, and an unknown item all answer `resource.not-found`. The view carries identifiers, states, counts, and times; never content, a label, a custodian, a grant recipient, a digest, a payload, or a URL.",
+        "description": "Answers only a caller whose access profile a document policy lists in `operatorProfiles`, and only the work of those policies, filtered before the page is cut. Work under a policy the active package no longer declares is shown only while the document version is still held, and only to a profile that every policy declared now lists, also when that profile did not operate the missing policy. Any other caller, an item under another policy, and an unknown item all answer `resource.not-found`. The view carries identifiers, states, counts, and times; never content, a label, a custodian, a grant recipient, a digest, a payload, or a URL.",
         "operationId": "readVerificationJob",
         "parameters": [
           {
@@ -5910,7 +5910,7 @@
     },
     "/v1/operator/verification-jobs/{versionId}/discard": {
       "post": {
-        "description": "Answers only a caller whose access profile the item's document policy lists in `recoveryProfiles`. An operator that may read the item but not recover it is refused with `profile.not-authorized`; any other caller, an item under another policy, and an unknown item answer `resource.not-found`. The body names the generation the operator read; any other answers `operator.generation-mismatch` with the item's `currentGeneration`. The action is journaled before it changes anything and refused with `service.unavailable` when the journal cannot take the entry. A repeat under the same `Idempotency-Key` and body answers the item as it stands and changes nothing. A repeat that answers `operator.generation-mismatch` means the item moved since, by the first attempt or another operator: read it before acting again.",
+        "description": "Answers only a caller whose access profile the item's document policy lists in `recoveryProfiles`. When the active package no longer declares that policy, every policy it does declare must list the profile there, and the document version must still be held. An operator that may read the item but not recover it is refused with `profile.not-authorized`; any other caller, an item under another policy, and an unknown item answer `resource.not-found`. The body names the generation the operator read; any other answers `operator.generation-mismatch` with the item's `currentGeneration`. The action is journaled before it changes anything and refused with `service.unavailable` when the journal cannot take the entry. A repeat under the same `Idempotency-Key` and body answers the item as it stands and changes nothing. A repeat that answers `operator.generation-mismatch` means the item moved since, by the first attempt or another operator: read it before acting again.",
         "operationId": "discardVerificationJob",
         "parameters": [
           {
@@ -6245,7 +6245,7 @@
     },
     "/v1/operator/verification-jobs/{versionId}/replay": {
       "post": {
-        "description": "Answers only a caller whose access profile the item's document policy lists in `recoveryProfiles`. An operator that may read the item but not recover it is refused with `profile.not-authorized`; any other caller, an item under another policy, and an unknown item answer `resource.not-found`. The body names the generation the operator read; any other answers `operator.generation-mismatch` with the item's `currentGeneration`. The action is journaled before it changes anything and refused with `service.unavailable` when the journal cannot take the entry. A repeat under the same `Idempotency-Key` and body answers the item as it stands and changes nothing. A repeat that answers `operator.generation-mismatch` means the item moved since, by the first attempt or another operator: read it before acting again.",
+        "description": "Answers only a caller whose access profile the item's document policy lists in `recoveryProfiles`. When the active package no longer declares that policy, every policy it does declare must list the profile there, and the document version must still be held. An operator that may read the item but not recover it is refused with `profile.not-authorized`; any other caller, an item under another policy, and an unknown item answer `resource.not-found`. The body names the generation the operator read; any other answers `operator.generation-mismatch` with the item's `currentGeneration`. The action is journaled before it changes anything and refused with `service.unavailable` when the journal cannot take the entry. A repeat under the same `Idempotency-Key` and body answers the item as it stands and changes nothing. A repeat that answers `operator.generation-mismatch` means the item moved since, by the first attempt or another operator: read it before acting again.",
         "operationId": "replayVerificationJob",
         "parameters": [
           {

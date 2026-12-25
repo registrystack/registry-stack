@@ -125,11 +125,14 @@ Profiles with `actsAs: operator` in a policy's `operatorProfiles` list and read 
 
 Profiles also listed in `recoveryProfiles` can `POST .../replay` or `.../discard` on a dead-lettered item with `Idempotency-Key` and `{"expectedGeneration", "reasonCode", "operatorReference"}` (`reasonCode` in `dependency-restored`, `receiver-recovered`, `configuration-corrected`, `destination-retired`, `reupload-required`, `incident`, `other`, with `operatorReference` required for `incident` and `other`).
 Erasure jobs cannot be discarded (`409 operator.erasure-discard-refused`).
+For work under a policy that the active package no longer declares, every declared policy must list the profile: in `operatorProfiles` to read it, and in `recoveryProfiles` to act on it. It answers only while the document version is still held.
 See [recover stuck work](../../../operate/documents/#recover-stuck-work).
 
 {/* Evidence: crates/registry-documents-core/src/naming.rs, OPERATOR_VERIFICATION_JOBS_PATH, OPERATOR_HOOK_DELIVERY_REPLAY_PATH;
     crates/registry-documents-core/src/wire.rs, WorkState, OperatorActionRequest;
-    crates/registry-documents/src/http.rs, WorkQuery, operator_action. */}
+    crates/registry-documents/src/http.rs, WorkQuery, operator_action;
+    crates/registry-documents/src/service/operator.rs, OperatorScope;
+    crates/registry-documents/src/service/recovery.rs, act_inner. */}
 
 ## Errors and current limits
 

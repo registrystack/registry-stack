@@ -679,7 +679,7 @@ pub async fn activation_plan(
     let database_id = database_id(config)?;
     let secrets = config.secret_resolver()?;
     let store = runtime_store(config, &secrets)?;
-    Ok(activation::plan(&store, &database_id, &package.digest).await?)
+    Ok(activation::plan(&store, &database_id, &package).await?)
 }
 
 /// The activation ledger and schema version, read over the runtime
@@ -726,7 +726,7 @@ pub async fn apply_activation(
         &migration,
         &runtime_role,
         &database_id,
-        &package.digest,
+        &package,
         request,
         &audit,
     )

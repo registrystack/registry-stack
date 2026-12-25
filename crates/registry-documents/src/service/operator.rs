@@ -8,7 +8,11 @@
 //! query filters on it before the page is cut, so a page never carries,
 //! counts, or skips another policy's work. A caller that operates no
 //! policy, an item under a policy it does not operate, an unknown item, and
-//! a malformed id answer the same `resource.not-found`. The views carry
+//! a malformed id answer the same `resource.not-found`. Work under a policy
+//! the project no longer declares names no operator, so only a profile that
+//! every declared policy lists reads it, and only while the version it is
+//! about is held: a policy dropped once its documents are erased opens
+//! nothing. The views carry
 //! identifiers, states, counts, and times: never content, a label, a
 //! custodian, a grant recipient, a digest, a payload, or a URL.
 //!
@@ -30,6 +34,7 @@ use uuid::Uuid;
 use super::{
     next_cursor, timestamp, unavailable, Cursor, DocumentService, PageRequest, ServiceError,
 };
+use crate::erasure::held_condition;
 use crate::hooks::{
     grant_reference_pattern, version_reference_pattern, GRANT_ENTITY, VERSION_ENTITY,
 };
@@ -39,6 +44,54 @@ use crate::hooks::{
 #[derive(Clone, Debug)]
 pub struct OperatorScope {
     policies: Vec<String>,
+    undeclared: Undeclared,
+}
+
+/// What a scope covers of the policies the project no longer declares.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Undeclared {
+    /// Nothing: a declared policy does not list the caller.
+    Hidden,
+    /// Work about a version that is still held.
+    Held,
+    /// Work about any version. Only for reading back an item the caller
+    /// acted on while it was held.
+    Any,
+}
+
+impl OperatorScope {
+    /// Whether this scope covers held work under undeclared policies, so
+    /// that `policies` is every policy the project declares.
+    pub(super) fn covers_undeclared(&self) -> bool {
+        self.undeclared != Undeclared::Hidden
+    }
+
+    /// This scope for reading back an item it admitted to an action. The
+    /// version may have been erased since, and the item then still answers
+    /// as it stands instead of as a missing one.
+    pub(super) fn for_read_back(&self) -> Self {
+        Self {
+            policies: self.policies.clone(),
+            undeclared: match self.undeclared {
+                Undeclared::Hidden => Undeclared::Hidden,
+                Undeclared::Held | Undeclared::Any => Undeclared::Any,
+            },
+        }
+    }
+
+    /// The condition that keeps a query to this scope, over the documents
+    /// row `document` and the versions row `version`, with `$1` as
+    /// `policies`. A policy outside `policies` is an undeclared one when the
+    /// scope covers those.
+    fn condition(&self, document: &str, version: &str) -> String {
+        let listed = format!("{document}.policy_id = ANY($1)");
+        match self.undeclared {
+            Undeclared::Hidden => listed,
+            Undeclared::Held => format!("({listed} OR ({}))", held_condition(version)),
+            // Holds for each row and only gives `$1` its type.
+            Undeclared::Any => "$1::text[] IS NOT NULL".to_owned(),
+        }
+    }
 }
 
 /// Which items a query reads: one page of a list, or one item.
@@ -161,12 +214,14 @@ const JOB_COLUMNS: &str = "j.version_id, d.document_id, d.policy_id, j.state, j.
 /// erasure jobs). Item lookups bind `j.version_id` directly with `LIMIT 1`
 /// and no sort; page queries append only the active state and cursor clauses.
 fn job_query_sql(
+    scope: &OperatorScope,
     columns: &str,
     table: &str,
     family_condition: &str,
     family_params: usize,
     selection: &Selection<'_, Uuid>,
 ) -> String {
+    let scoped = scope.condition("d", "v");
     let mut next = 2 + family_params;
     let mut sql = format!(
         "SELECT {columns}
@@ -174,7 +229,7 @@ fn job_query_sql(
            JOIN documents_versions AS v ON v.version_id = j.version_id
            JOIN documents_documents AS d ON d.document_id = v.document_id
           WHERE {family_condition}
-            AND d.policy_id = ANY($1)"
+            AND {scoped}"
     );
     match selection {
         Selection::Item(_) => {
@@ -205,10 +260,11 @@ fn job_query_sql(
 /// Build a sargable hook delivery query with no `$param IS NULL OR`
 /// disjunctions: `$1` is `scope.policies`, `$2` is `GRANT_ENTITY`, `$3` is
 /// `grant_pattern`, `$4` is `VERSION_ENTITY`, and `$5` is `version_pattern`.
-fn hook_query_sql(selection: &Selection<'_, (Uuid, LocalId)>) -> String {
+fn hook_query_sql(scope: &OperatorScope, selection: &Selection<'_, (Uuid, LocalId)>) -> String {
+    let scoped = scope.condition("document", "version");
     // Each capture writes one event per delivery, so the event id alone
     // orders deliveries captured in the same instant.
-    let mut sql = String::from(
+    let mut sql = format!(
         "SELECT state.event_id, state.compiled_delivery_id, outbox.event_type,
                 outbox.trigger, delivery.logical_destination_id, document.policy_id,
                 state.state, state.generation, state.attempt,
@@ -230,7 +286,7 @@ fn hook_query_sql(selection: &Selection<'_, (Uuid, LocalId)>) -> String {
                 END
            JOIN documents_documents AS document
              ON document.document_id = version.document_id
-          WHERE document.policy_id = ANY($1)",
+          WHERE {scoped}",
     );
     match selection {
         Selection::Item(_) => {
@@ -263,6 +319,9 @@ impl DocumentService {
     /// The policies `caller` operates. A caller whose profile no policy
     /// lists in `operatorProfiles` is answered as if the route named
     /// nothing, before anything of its request but its credential is read.
+    /// Nobody can say who operated a policy the project no longer declares,
+    /// so its work is shown only to a profile that every policy lists, and
+    /// only while the version it is about is held.
     pub fn operator_scope(&self, caller: &Caller) -> Result<OperatorScope, ServiceError> {
         let policies: Vec<String> = self
             .project
@@ -274,7 +333,15 @@ impl DocumentService {
         if policies.is_empty() {
             return Err(ServiceError::concealed(FailedCheck::Visibility));
         }
-        Ok(OperatorScope { policies })
+        let undeclared = if policies.len() == self.project.document_policies.len() {
+            Undeclared::Held
+        } else {
+            Undeclared::Hidden
+        };
+        Ok(OperatorScope {
+            policies,
+            undeclared,
+        })
     }
 
     /// The rows of one job family's query, read in one statement.
@@ -324,6 +391,7 @@ impl DocumentService {
         selection: &Selection<'_, Uuid>,
     ) -> Result<Vec<JobRow>, ServiceError> {
         let sql = job_query_sql(
+            scope,
             JOB_COLUMNS,
             "documents_verification_jobs",
             crate::verification::CURRENT_PART_CONDITION,
@@ -383,6 +451,7 @@ impl DocumentService {
         selection: &Selection<'_, Uuid>,
     ) -> Result<Vec<(JobRow, Option<DateTime<Utc>>)>, ServiceError> {
         let sql = job_query_sql(
+            scope,
             &format!("{JOB_COLUMNS}, v.erasure_due_at"),
             "documents_erasure_jobs",
             "j.part = $2",
@@ -455,7 +524,7 @@ impl DocumentService {
         scope: &OperatorScope,
         selection: &Selection<'_, (Uuid, LocalId)>,
     ) -> Result<Vec<HookRow>, ServiceError> {
-        let sql = hook_query_sql(selection);
+        let sql = hook_query_sql(scope, selection);
         let grant_pattern = grant_reference_pattern();
         let version_pattern = version_reference_pattern();
         let mut values: Vec<&(dyn ToSql + Sync)> = vec![
@@ -655,6 +724,10 @@ mod tests {
 
     #[test]
     fn operator_queries_omit_nullable_or_predicates_and_specialize_item_lookups() {
+        let one_policy = OperatorScope {
+            policies: vec!["citizen-delivery".to_owned()],
+            undeclared: Undeclared::Hidden,
+        };
         let cursor = Cursor {
             at: DateTime::from_timestamp_micros(1_790_000_000_000_000).unwrap(),
             id: Uuid::nil(),
@@ -670,6 +743,7 @@ mod tests {
 
         // Job item lookup hits version_id directly with no sort or IS NULL OR.
         let job_item = job_query_sql(
+            &one_policy,
             JOB_COLUMNS,
             "documents_erasure_jobs",
             "j.part = $2",
@@ -678,11 +752,31 @@ mod tests {
         );
         assert!(!job_item.contains("IS NULL"));
         assert!(!job_item.contains("ORDER BY"));
+        assert!(job_item.contains("d.policy_id = ANY($1)"));
         assert!(job_item.contains("j.version_id = $3"));
         assert!(job_item.ends_with("LIMIT 1"));
 
+        // A scope of every policy reaches past them only for held versions.
+        let every_policy = OperatorScope {
+            undeclared: Undeclared::Held,
+            ..one_policy.clone()
+        };
+        let held_item = job_query_sql(
+            &every_policy,
+            JOB_COLUMNS,
+            "documents_erasure_jobs",
+            "j.part = $2",
+            1,
+            &Selection::Item(Uuid::nil()),
+        );
+        assert!(held_item.contains(&format!(
+            "(d.policy_id = ANY($1) OR ({}))",
+            held_condition("v")
+        )));
+
         // Job page queries emit only active predicates with sequential placeholders.
         let job_plain = job_query_sql(
+            &one_policy,
             JOB_COLUMNS,
             "documents_erasure_jobs",
             "j.part = $2",
@@ -698,6 +792,7 @@ mod tests {
         assert!(job_plain.ends_with("LIMIT $3"));
 
         let job_state_and_cursor = job_query_sql(
+            &one_policy,
             JOB_COLUMNS,
             "documents_erasure_jobs",
             "j.part = $2",
@@ -715,6 +810,7 @@ mod tests {
         // The verification family binds no parameter of its own, so its
         // placeholders start right after the policies.
         let verification_item = job_query_sql(
+            &one_policy,
             JOB_COLUMNS,
             "documents_verification_jobs",
             crate::verification::CURRENT_PART_CONDITION,
@@ -724,6 +820,7 @@ mod tests {
         assert!(verification_item.contains("j.version_id = $2"));
         assert!(!verification_item.contains("sha256("));
         let verification_page = job_query_sql(
+            &one_policy,
             JOB_COLUMNS,
             "documents_verification_jobs",
             crate::verification::CURRENT_PART_CONDITION,
@@ -738,21 +835,25 @@ mod tests {
         assert!(verification_page.ends_with("LIMIT $5"));
 
         // Hook item lookup hits primary key directly with no sort or IS NULL OR.
-        let hook_item = hook_query_sql(&Selection::Item((
-            Uuid::nil(),
-            LocalId::new("notify").unwrap(),
-        )));
+        let hook_item = hook_query_sql(
+            &one_policy,
+            &Selection::Item((Uuid::nil(), LocalId::new("notify").unwrap())),
+        );
         assert!(!hook_item.contains("IS NULL"));
         assert!(!hook_item.contains("ORDER BY"));
+        assert!(hook_item.contains("document.policy_id = ANY($1)"));
         assert!(hook_item.contains("state.event_id = $6"));
         assert!(hook_item.contains("state.compiled_delivery_id = $7"));
         assert!(hook_item.ends_with("LIMIT 1"));
 
         // Hook page query with state + cursor binds $6..$9 cleanly.
-        let hook_state_and_cursor = hook_query_sql(&Selection::Page {
-            state: Some(WorkState::DeadLettered),
-            page: &cursor_page,
-        });
+        let hook_state_and_cursor = hook_query_sql(
+            &one_policy,
+            &Selection::Page {
+                state: Some(WorkState::DeadLettered),
+                page: &cursor_page,
+            },
+        );
         assert!(!hook_state_and_cursor.contains("IS NULL"));
         assert!(hook_state_and_cursor.contains("state.state = $6"));
         assert!(hook_state_and_cursor.contains("(delivery.created_at, state.event_id) > ($7, $8)"));

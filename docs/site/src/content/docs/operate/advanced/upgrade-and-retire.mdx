@@ -330,6 +330,21 @@ Never run one version on the database of the other. Cases that started on v0.63.
     crates/registry-coordinator/src/runtime.rs DEFAULT_PRODUCT_CALLS, DEFAULT_OUTSIDE_CALLS;
     crates/registry-coordinator/tests/deployment_postgres.rs prior_layouts_cannot_be_planned_or_activated_over_existing_work. */}
 
+## Upgrade the Document Store to v0.63.0
+
+Keep every policy that still holds documents in your package. From v0.63.0, `documentsctl plan` and
+`apply` refuse a changed package without it. If you removed or renamed one before, the upgrade with
+the package you have works, and `plan` gives a warning that names the policy.
+[Declare it again](../../documents/#rename-or-remove-a-policy) in your next package.
+Until then, an operator profile that every remaining policy lists sees the work about its documents,
+[also if it did not operate that policy](../../../security/documents/#operator-routes-v1operator).
+
+The same check applies when you go back to an older package that lacks a newer policy.
+
+{/* Evidence: crates/registry-documents/src/activation.rs, undeclared_policies;
+    crates/registry-documents/tests/postgres_operator.rs,
+    a_deployment_that_already_lost_a_policy_upgrades_and_is_repaired_by_declaring_it_again. */}
+
 ## Upgrade from v0.60.x to v0.61.0
 
 Rehearse these steps on restored copies first, and work through the sections in the order they appear.

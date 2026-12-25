@@ -20,6 +20,8 @@ use uuid::Uuid;
 use registry_platform_config::Posture;
 
 use crate::audit::{DocumentsAudit, PACKAGE_ACTIVATION_EVENT};
+use crate::erasure::held_condition;
+use crate::package::LoadedPackage;
 use crate::store::{migrate_in, PostgresStore, StoreError, MIGRATIONS, MIGRATION_LOCK_KEY};
 
 const MAX_BACKUPS: usize = 16;
@@ -130,6 +132,8 @@ pub struct ActivationPlan {
     pub runtime_role_mode: Option<RoleMode>,
     pub grants_current: Option<bool>,
     pub refusals: Vec<ActivationRefusal>,
+    /// What an operator should know that does not refuse the package.
+    pub warnings: Vec<ActivationRefusal>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -274,11 +278,60 @@ fn posture_finding(active: &Activation, declared: Posture) -> Option<ActivationR
     Some(finding)
 }
 
+/// Every document policy `package` does not declare that still holds
+/// documents, each with its count. A document counts while one of its
+/// versions is held, as [`held_condition`] tells it.
+async fn undeclared_policies(
+    client: &impl tokio_postgres::GenericClient,
+    package: &LoadedPackage,
+) -> Result<Vec<ActivationRefusal>, StoreError> {
+    let declared: Vec<&str> = package
+        .project
+        .document_policies
+        .keys()
+        .map(|id| id.as_str())
+        .collect();
+    let held = held_condition("version");
+    client
+        .query(
+            &format!(
+                "SELECT document.policy_id, count(DISTINCT document.document_id)
+                   FROM documents_documents AS document
+                   JOIN documents_versions AS version
+                     ON version.document_id = document.document_id
+                  WHERE document.policy_id <> ALL($1)
+                    AND {held}
+                  GROUP BY document.policy_id
+                  ORDER BY document.policy_id"
+            ),
+            &[&declared],
+        )
+        .await?
+        .iter()
+        .map(|row| {
+            let policy: String = row.try_get(0)?;
+            let documents: i64 = row.try_get(1)?;
+            let noun = if documents == 1 { "document" } else { "documents" };
+            Ok(ActivationRefusal::new(
+                "documentsctl.activation.policy-undeclared",
+                "/package",
+                format!(
+                    "the package does not declare document policy \"{policy}\", which still holds {documents} {noun}"
+                ),
+            ))
+        })
+        .collect()
+}
+
+/// What applying `package` would change. A policy it drops while documents
+/// are held under it refuses the package, unless the package is already
+/// active: then it drops nothing and the finding is a warning.
 pub async fn plan(
     store: &PostgresStore,
     database_id: &str,
-    package_digest: &str,
+    package: &LoadedPackage,
 ) -> Result<ActivationPlan, ActivationError> {
+    let package_digest = package.digest.as_str();
     let mut client = store.client().await?;
     let tx = client.build_transaction().read_only(true).start().await?;
     if platform::unreadable_ledger(&*tx, &layout())
@@ -331,6 +384,17 @@ pub async fn plan(
         }
     }
     let active_digest = active.as_ref().map(|row| row.package_digest.clone());
+    // Before the first apply there is no document to read, and without its
+    // grants the runtime role may not read them; `apply` counts in any case.
+    let mut warnings = Vec::new();
+    if active.is_some() && observation.is_some_and(|role| role.grants_current) {
+        let undeclared = undeclared_policies(&*tx, package).await?;
+        if active_digest.as_deref() == Some(package_digest) {
+            warnings = undeclared;
+        } else {
+            refusals.extend(undeclared);
+        }
+    }
     let change = if active_digest.as_deref() == Some(package_digest)
         && schema.pending.is_empty()
         && refusals.is_empty()
@@ -354,6 +418,7 @@ pub async fn plan(
         runtime_role_mode: observation.map(|role| role.mode),
         grants_current: observation.map(|role| role.grants_current),
         refusals,
+        warnings,
     };
     tx.commit().await?;
     Ok(result)
@@ -401,10 +466,11 @@ pub async fn apply(
     migration: &PostgresStore,
     runtime_role: &str,
     database_id: &str,
-    package_digest: &str,
+    package: &LoadedPackage,
     request: &ApplyRequest,
     audit: &DocumentsAudit,
 ) -> Result<ActivationApplied, ActivationError> {
+    let package_digest = package.digest.as_str();
     if request.backup_references.len() > MAX_BACKUPS
         || request
             .operator_reference
@@ -437,7 +503,7 @@ pub async fn apply(
         migration,
         runtime_role,
         database_id,
-        package_digest,
+        package,
         request,
         audit,
         &mut audit_request,
@@ -473,12 +539,13 @@ async fn apply_begun(
     migration: &PostgresStore,
     runtime_role: &str,
     database_id: &str,
-    package_digest: &str,
+    package: &LoadedPackage,
     request: &ApplyRequest,
     audit: &DocumentsAudit,
     audit_request: &mut AuditRequest,
     activation_id: Uuid,
 ) -> Result<ActivationApplied, ActivationError> {
+    let package_digest = package.digest.as_str();
     let mut client = migration.client().await?;
     let tx = client
         .build_transaction()
@@ -555,6 +622,20 @@ async fn apply_begun(
         }
     }
     let schema_versions_applied = migrate_in(&tx).await?;
+    // Every reservation holds the shared lock until it commits, so the ones
+    // that ran before this lock are counted here, and later ones find their
+    // package inactive. The package that is already active drops nothing.
+    if current_active
+        .as_ref()
+        .is_none_or(|active| active.package_digest != package_digest)
+    {
+        let refusals = undeclared_policies(&*tx, package).await?;
+        if !refusals.is_empty() {
+            drop(tx);
+            respond_refused(audit_request, activation_id, package_digest, &refusals).await?;
+            return Err(ActivationError::Refused(refusals));
+        }
+    }
     // Observed before granting: a reapply that restores stale grants is a
     // change, recorded as a new activation like any other.
     let grants_were_current = !split

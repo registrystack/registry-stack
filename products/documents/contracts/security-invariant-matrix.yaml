@@ -1131,9 +1131,16 @@ invariants:
       Each /v1/operator route resolves the caller's policies from its access
       profile alone and filters every query on them in SQL before the page is
       cut; a hook delivery belongs to the policy of the document its event's
-      record reference names, through the version or the grant. A caller that
-      operates no policy, an item under another policy, an unknown item, and
-      a malformed id answer the same resource.not-found. The views are closed
+      record reference names, through the version or the grant. Work under a
+      policy the package no longer declares names no operator, so it is read
+      only by a profile that every policy declared now lists in
+      operatorProfiles, and only while the version it is about is held, by
+      the same condition plan and apply count by (DOCUMENTS-SEC-73). A policy
+      dropped once its documents are erased therefore opens nothing. Where a
+      missing policy still holds documents, that profile reads their work
+      although it may never have operated the policy. A caller that operates
+      no policy, an item under another policy, an unknown item, and a
+      malformed id answer the same resource.not-found. The views are closed
       to identifiers, states, counts, and times.
     refusal: >-
       Refuse the project at the member with
@@ -1141,7 +1148,9 @@ invariants:
       documents.project.recovery-profile-not-operator, or
       documents.project.operator-institution. Answer 404 resource.not-found,
       byte for byte as for an unknown item, and never list another policy's
-      item.
+      item. Work under an undeclared policy is another policy's item to every
+      profile that one declared policy does not list, and to every profile
+      once the version is erased.
     negativeTest:
       path: crates/registry-documents/tests/postgres_operator_reads.rs
       name: an_operator_of_one_policy_never_sees_another_policy_s_jobs_on_any_page
@@ -1158,7 +1167,12 @@ invariants:
       /v1/operator/hook-deliveries/{eventId}/{deliveryId} replay and discard
       routes. The caller's policies come from its access profile alone; an
       item it cannot read answers like a missing one, and an item it reads
-      without its profile in the policy's recoveryProfiles is refused. The
+      without its profile in the policy's recoveryProfiles is refused. An
+      item under a policy the package no longer declares is replayed or
+      discarded only by a profile that every declared policy lists in
+      recoveryProfiles, and only when its version was held as the action
+      began. An erasure that finishes after that changes no answer: the
+      action and its repeat under the same key answer the item as it stands. The
       journal request entry, naming the operator's keyed actor reference, the
       action, the family, the item, the expected generation, the reason code
       from its closed list, and the operator reference when one is given, is
@@ -1489,3 +1503,29 @@ invariants:
     negativeTest:
       path: crates/registry-documents-core/src/project.rs
       name: an_operator_profile_for_a_service_is_refused
+  - id: DOCUMENTS-SEC-73
+    state: enforced
+    threat: >-
+      A changed package drops or renames a document policy that still holds
+      documents. The custodian and every recipient lose the documents, nobody
+      can ask for their erasure, and new events about them are lost, without
+      a sign to the operator who deployed the package.
+    enforcementPoint: >-
+      documentsctl plan and apply count, for each policy the package does not
+      declare, the documents with a version that is held: its bytes are
+      stored or can still arrive, also while it is rejected or its erasure is
+      owed. An erased version and a lapsed upload do not count. apply counts inside
+      its own transaction, under the exclusive activation lock that every
+      reservation holds shared until it commits, so a reservation that was
+      running is counted and a later one finds its package inactive. The
+      package that is already active drops nothing and is never refused; plan
+      then reports the same finding as a warning. Startup never refuses for
+      it, so work that is already open keeps being served.
+    refusal: >-
+      Refuse with documentsctl.activation.policy-undeclared at /package, once
+      for each policy, naming the policy id and the number of documents. The
+      schema, the activation ledger, and the active package stay as they
+      were, and the refusal is journaled.
+    negativeTest:
+      path: crates/registry-documents/tests/postgres_operator.rs
+      name: a_package_that_drops_or_renames_a_policy_with_documents_is_refused_by_plan_and_apply
