@@ -1047,6 +1047,36 @@ fn checked_offers(
     Ok((starts, offers))
 }
 
+/// What each decision of a service asks of each office that can take it.
+fn decision_requests(installation: &packs::Installation) -> Vec<packs::DecisionRequest<'_>> {
+    let mut requests = Vec::new();
+    for (alias, service) in &installation.services {
+        for (id, offer) in &service.offers {
+            let ask = offer.ask();
+            let Some(ask) = ask.filter(|ask| ask.purpose == question::Purpose::Approval) else {
+                continue;
+            };
+            for (office, terms) in ask.offices {
+                let [policy, version, digest] = terms.policy();
+                let answers = ask.results_of();
+                requests.push(packs::DecisionRequest {
+                    activity: format!("{alias}.{id}"),
+                    office,
+                    policy,
+                    version,
+                    digest,
+                    statuses: ask.results().collect(),
+                    shown: ask.show.keys().map(|name| name.0.as_str()).collect(),
+                    answers: answers
+                        .map(|(name, result)| (name.0.as_str(), result.part))
+                        .collect(),
+                });
+            }
+        }
+    }
+    requests
+}
+
 /// Describe what the general policies of the offices must say in Casework,
 /// and compare them with a Casework project when its directory is given.
 pub(crate) fn office_policies(
@@ -1059,7 +1089,14 @@ pub(crate) fn office_policies(
     let installation = packs::installed_services(root, &mut diagnostics)?;
     checked_offers(&installation.services)?;
     check_offices(&installation)?;
-    let report = packs::describe_policies(&installation, casework, diagnostics, deny_warnings)?;
+    let decisions = decision_requests(&installation);
+    let report = packs::describe_policies(
+        &installation,
+        &decisions,
+        casework,
+        diagnostics,
+        deny_warnings,
+    )?;
     read.finish()?;
     Ok(report)
 }

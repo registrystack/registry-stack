@@ -81,8 +81,8 @@ fn the_event_starter_and_its_casework_project_agree() {
         "the service pins another policy digest (left) than Casework computes (right). Copy the digest into service.yaml and run `coordinatorctl project lock` on the starter."
     );
 
-    // The office can read every field that the service sends. Only the answer
-    // of another office can be missing.
+    // The office can read every field that the service sends. The answer of
+    // another office is not required.
     let display = &project["reviewPolicies"]["event-decision"]["displaySchema"];
     let names = |value: &Value| {
         value
@@ -115,4 +115,5 @@ fn the_event_starter_and_its_casework_project_agree() {
     for policy in report["policies"].as_array().unwrap() {
         assert_eq!(policy["state"], "fits", "{report}");
     }
+    assert_eq!(report["decisions"][0]["state"], "fits", "{report}");
 }

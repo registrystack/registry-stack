@@ -287,6 +287,14 @@
   of its three offices, and `service.yaml` pins the digest of its decision policy.
   It also has an activity that issues the permit after the approval, and its
   decision shows the answer of the fire safety office. (#3664)
+- `author --office-policies --casework DIR` also compares the approval policy of
+  each installed decision: its purpose, version, digest, outcomes and display schema.
+  The report has them under `decisions`. The terminal says what was compared, also
+  when the digest could not be computed.
+  - A pipeline that passed before can now fail without a change to its files. An
+    approval policy that differs is an error. A policy that is not in this Casework
+    project, or whose digest could not be computed, is a warning, which
+    `--deny-warnings` refuses. Before, Casework refused the first request instead.
 - The starters `event-permission` and `officer-decision` call the digest of a
   submitted version "Version seal" and no longer "Content fingerprint". In
   `officer-answer`, "Plan fingerprint" is now "Plan seal".

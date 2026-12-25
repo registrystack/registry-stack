@@ -301,7 +301,7 @@ enum Command {
         /// Preview the display schema that the general policy of each office needs in Casework.
         #[arg(long, conflicts_with_all = ["start", "draft", "plan", "rehearse", "example", "promote", "export_activity", "place_activity"])]
         office_policies: bool,
-        /// Compare the general policies with the Casework project in DIR. Only their purposes, outcomes and display schemas are read.
+        /// Compare the general policies, and the approval policies of the installed decisions, with the Casework project in DIR. The digest of an approval policy is computed from this project. Nothing connects to Casework.
         #[arg(long, value_name = "DIR", requires = "office_policies")]
         casework: Option<PathBuf>,
         /// Refuse warnings in the installed contracts and any rehearsal.

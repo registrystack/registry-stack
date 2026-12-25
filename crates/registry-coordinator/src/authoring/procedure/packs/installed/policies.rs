@@ -2,13 +2,16 @@
 //! What the general policy of an office must say in Casework. The facts and
 //! outcomes in dependencies.yaml are copies of what the policy declares. This
 //! writes the display schema for it and compares both with a Casework project.
-//! It reads nothing else there and connects to no service.
+//! It also compares what a service says about the approval policy of a
+//! decision, with the digest that Casework computes for that policy. It
+//! connects to no service.
 use super::{
     offices::{QuestionOutcome, Questions, INSTRUCTIONS, MAXIMUM_INSTRUCTIONS},
-    Document, Installation, LocalId, Office, Path, Release, Report, Result, Severity,
+    Document, Installation, LocalId, Office, Part, Path, Release, Report, Result, Severity,
 };
 use crate::CoordinatorError;
-use registry_platform_yaml::escape_pointer_segment;
+use registry_casework_client::ReviewPolicy;
+use registry_platform_yaml::{escape_pointer_segment, Diagnostic};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use std::{collections::BTreeSet, path::Component};
@@ -16,6 +19,8 @@ use std::{collections::BTreeSet, path::Component};
 const CASEWORK_FILE: &str = "casework.yaml";
 const CASEWORK_KIND: &str = "CaseworkProject";
 const CASEWORK_VERSION: &str = "id.registrystack.org/formats/casework/project/v1";
+
+const DIFFERS: &str = "coordinator.casework.office-policy";
 
 /// The field of the policy's result that holds the ID of the chosen answer.
 const RESULT_FIELD: &str = "result";
@@ -37,6 +42,33 @@ const FIELD_KEYWORDS: [&str; 5] = ["type", "title", "description", "minLength", 
 /// The pattern of a local identifier. An answer has one, so this pattern is
 /// the only one that surely accepts it.
 const LOCAL_ID_PATTERN: &str = "^[a-z][a-z0-9_-]{0,63}$";
+
+/// What a service asks of an office under an approval policy, as the policy in
+/// Casework has to accept it.
+pub(in crate::authoring) struct DecisionRequest<'a> {
+    /// The activity, as `alias.id`.
+    pub activity: String,
+    pub office: &'a LocalId,
+    pub policy: &'a str,
+    pub version: &'a str,
+    pub digest: &'a str,
+    /// Every status that the service has a route for.
+    pub statuses: BTreeSet<&'a str>,
+    /// The displayed names that every request sends.
+    pub shown: BTreeSet<&'a str>,
+    /// The displayed names of earlier answers. A request always sends the text
+    /// of an answer, and leaves out a reason that the office did not give.
+    pub answers: Vec<(&'a str, Part)>,
+}
+
+/// The characters that an earlier answer can have. A question has at most 512
+/// bytes and an answer 120 characters, with marks and a space between them.
+fn longest(part: Part) -> u64 {
+    match part {
+        Part::Answer => 640,
+        Part::Reason => 2000,
+    }
+}
 
 /// Every fact that this office may see, with the words staff read. A question
 /// sends only some of them, so none is required.
@@ -92,9 +124,11 @@ fn holds_every_answer(schema: &Value) -> bool {
         .all(|id| validator.is_valid(&json!({(RESULT_FIELD):id})))
 }
 
-/// Describe the general policy of each office that answers questions.
+/// Describe the general policy of each office that answers questions, and
+/// compare it and the policy of each decision with a Casework project.
 pub(in crate::authoring) fn describe(
     installation: &Installation,
+    decisions: &[DecisionRequest],
     casework: Option<&Path>,
     mut diagnostics: Report,
     deny_warnings: bool,
@@ -123,27 +157,36 @@ pub(in crate::authoring) fn describe(
         policies.push(policy);
         files.insert(file, format!("{text}\n").into());
     }
+    let mut members = json!({"policies":policies});
+    if let Some(project) = &project {
+        let compared = decisions.iter().map(|decision| {
+            let state = project.compare_decision(decision, &mut diagnostics);
+            json!({"activity":decision.activity,"office":decision.office,
+                "policy":decision.policy,"version":decision.version,"state":state})
+        });
+        members["decisions"] = compared.collect();
+    }
     if diagnostics.has_errors()
         || (deny_warnings
             && registry_platform_config::has_denied_warnings(diagnostics.diagnostics()))
     {
         // One difference must not hide what holds for the other offices.
-        return Err(
-            CoordinatorError::from_report(diagnostics).with_members(json!({"policies":policies}))
-        );
+        return Err(CoordinatorError::from_report(diagnostics).with_members(members));
     }
-    Ok(
-        json!({"capability":"office-policies/v1","policies":policies,"files":files,
-        "diagnostics":diagnostics.to_json_value()}),
-    )
+    members["capability"] = json!("office-policies/v1");
+    members["files"] = files.into();
+    members["diagnostics"] = diagnostics.to_json_value();
+    Ok(members)
 }
 
-/// What a comparison found for the policy of one office.
+/// What a comparison found for one policy.
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "kebab-case")]
 enum State {
     Fits,
     Differs,
+    /// Everything else fits, and the digest could not be computed.
+    DigestNotCompared,
     /// The project has no policy with this ID.
     Missing,
 }
@@ -178,8 +221,13 @@ impl Casework {
         })
     }
 
-    /// Compare one policy. What differs is reported in the project, because
-    /// Casework decides what the policy accepts.
+    fn finding(&self, severity: Severity, path: &str, reason: &str, action: &str) -> Diagnostic {
+        self.document
+            .diagnostic_at_value(severity, DIFFERS, path, reason, action)
+    }
+
+    /// Compare the general policy of an office. What differs is reported in the
+    /// project, because Casework decides what the policy accepts.
     fn compare(
         &self,
         office: &LocalId,
@@ -191,13 +239,7 @@ impl Casework {
         let id = &questions.policy;
         let at = format!("/reviewPolicies/{id}");
         let mut report = |severity, path: &str, reason: String, action: &str| {
-            diagnostics.push(self.document.diagnostic_at_value(
-                severity,
-                "coordinator.casework.office-policy",
-                path,
-                &reason,
-                action,
-            ));
+            diagnostics.push(self.finding(severity, path, &reason, action));
         };
         let Some(policy) = self.project["reviewPolicies"].get(id.as_str()) else {
             report(
@@ -287,6 +329,142 @@ impl Casework {
         }
     }
 
+    /// The digest that Casework computes for this policy, or nothing when it
+    /// refuses the project. It covers the policy and what the policy uses, but
+    /// not their labels.
+    fn digest(&self, id: &str) -> Option<Value> {
+        let mut project = self.project.clone();
+        for (name, policy) in project["reviewPolicies"].as_object_mut()? {
+            let schema = self.display_schema(policy, name).ok()??;
+            let policy = policy.as_object_mut()?;
+            policy.insert("displaySchema".into(), schema);
+        }
+        let mut policy = project["reviewPolicies"].get(id)?.clone();
+        policy.as_object_mut()?.insert("id".into(), json!(id));
+        let policy: ReviewPolicy = serde_json::from_value(policy).ok()?;
+        let project = serde_json::from_value(project).ok()?;
+        let closure = policy.compile(&project).ok()?;
+        Some(json!(closure.identity.digest))
+    }
+
+    /// Compare the approval policy of a decision with what the service says
+    /// about it.
+    fn compare_decision(&self, decision: &DecisionRequest, diagnostics: &mut Report) -> State {
+        let before = diagnostics.diagnostics().len();
+        let (id, activity) = (decision.policy, &decision.activity);
+        let at = format!("/reviewPolicies/{id}");
+        let mut report = |severity, path: &str, reason: String, action: &str| {
+            diagnostics.push(self.finding(severity, path, &reason, action));
+        };
+        let Some(policy) = self.project["reviewPolicies"].get(id) else {
+            report(
+                Severity::Warning,
+                "/reviewPolicies",
+                format!("This Casework project has no policy {id}, so the decision {activity} was not compared."),
+                "Name the Casework project of this office, or add the policy.",
+            );
+            return State::Missing;
+        };
+        if policy["purpose"] != "approval" {
+            report(
+                Severity::Error,
+                &format!("{at}/purpose"),
+                format!("The decision {activity} needs an approval under {id}, but the policy does not have the purpose approval."),
+                "Name a policy with purpose approval in the service file.",
+            );
+        }
+        if policy["version"] != decision.version {
+            report(
+                Severity::Error,
+                &format!("{at}/version"),
+                format!("The decision {activity} names another version of {id}, so Casework would refuse the request."),
+                "Write the version and the digest that caseworkctl check reports in the service file.",
+            );
+        }
+        let outcomes = policy["outcomes"].as_object().into_iter().flatten();
+        let settled = outcomes.filter_map(|(_, outcome)| outcome["settlement"].as_str());
+        if settled.collect::<BTreeSet<_>>() != decision.statuses {
+            report(
+                Severity::Error,
+                &format!("{at}/outcomes"),
+                format!("The outcomes of {id} do not settle with exactly the decisions of {activity}, so a decision could have no route."),
+                "List under review.decisions in the service file each settlement that the policy has, and no other.",
+            );
+        }
+        match self.display_schema(policy, &at) {
+            Ok(Some(schema)) => {
+                let required = schema["required"].as_array().into_iter().flatten();
+                let required = required.filter_map(Value::as_str).collect::<BTreeSet<_>>();
+                let answers = decision.answers.iter();
+                let given = answers.filter(|(_, part)| matches!(part, Part::Answer));
+                let given = given.map(|(name, _)| *name).collect::<BTreeSet<_>>();
+                for name in required.difference(&(&decision.shown | &given)) {
+                    report(
+                        Severity::Error,
+                        &format!("{at}/displaySchema"),
+                        format!("The display schema of {id} requires {name}, which a request of {activity} can leave out."),
+                        "Take the name out of required, or add it to review.show in the service file.",
+                    );
+                }
+                let known = &schema["properties"];
+                let answers = decision.answers.iter().map(|(name, _)| name);
+                for name in decision.shown.iter().chain(answers) {
+                    if known.get(name).is_none() {
+                        report(
+                            Severity::Error,
+                            &format!("{at}/displaySchema"),
+                            format!("The display schema of {id} has no {name}, so Casework would refuse a request of {activity} that shows it."),
+                            "Add the name to properties and raise the version of the policy.",
+                        );
+                    }
+                }
+                for (name, part) in &decision.answers {
+                    let room = known[name]["maxLength"].as_u64();
+                    if room.is_some_and(|room| room < longest(*part)) {
+                        report(
+                            Severity::Error,
+                            &format!("{at}/displaySchema"),
+                            format!("The display schema of {id} has too little room for {name}, so Casework would refuse a long answer of another office."),
+                            &format!("Write maxLength: {} or more, or leave it out.", longest(*part)),
+                        );
+                    }
+                }
+            }
+            Ok(None) => report(
+                Severity::Error,
+                &format!("{at}/displaySchema/$ref"),
+                format!("The display schema of {id} lies outside the Casework project."),
+                "Refer to a file in the project.",
+            ),
+            Err(error) => diagnostics.extend(error.report()),
+        }
+        // Any other difference changes the digest too, and says more.
+        if diagnostics.diagnostics().len() != before {
+            return State::Differs;
+        }
+        match self.digest(id) {
+            Some(digest) if digest == decision.digest => State::Fits,
+            Some(_) => {
+                diagnostics.push(self.finding(
+                    Severity::Error,
+                    &at,
+                    &format!("The decision {activity} names another digest of {id} than this project gives, so Casework would refuse the request."),
+                    "Raise the version of the policy if it is in use. Then write the version and the digest that caseworkctl check reports in the service file.",
+                ));
+                State::Differs
+            }
+            None => {
+                diagnostics.push(self.finding(
+                    Severity::Warning,
+                    &at,
+                    &format!("The digest of {id} was not compared, because Casework cannot use this project as it is."),
+                    "Run caseworkctl check on the project, repair what it reports and compare again.",
+                ));
+                State::DigestNotCompared
+            }
+        }
+    }
+
     /// The schema of a policy, which may stand in a file of the project.
     /// Nothing means that Casework cannot use the reference either.
     fn display_schema(&self, policy: &Value, at: &str) -> Result<Option<Value>> {
@@ -306,9 +484,8 @@ impl Casework {
             return Ok(None);
         };
         let unreadable = || {
-            CoordinatorError::from_diagnostics(&[self.document.diagnostic_at_value(
+            CoordinatorError::from_diagnostics(&[self.finding(
                 Severity::Error,
-                "coordinator.casework.office-policy",
                 &format!("{at}/displaySchema/$ref"),
                 "The display schema could not be read.",
                 "Write it with coordinatorctl author PROJECT --office-policies --output DIR and refer to its file.",

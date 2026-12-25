@@ -1437,6 +1437,15 @@ With `--format json`, each entry in `policies` has a `state`, also when the comm
 
 Without `--casework`, there is no `state` and `compared` is `false`.
 
+The comparison also reads the approval policy of each installed decision. `decisions` lists the activity, the office, the policy, its version and the `state`.
+A policy differs if it has another purpose or version, or settles with other decisions than `review.decisions` lists.
+It also differs if its display schema has no field for a name in `show` or `resultsOf`, requires a name that a request can leave out, or has too little room for an answer or a reason.
+If all this fits, the comparison computes the digest of the policy from the project and compares it with the one in `service.yaml`. This finds every other change to the policy under the same version, except to its labels. Casework leaves the labels out of the digest.
+If Casework can't use the project as it is, there is no digest. The `state` is then `digest-not-compared`, with a warning.
+`caseworkctl --format json check` gives the digest to write in `policyBindings`.
+
+The comparison doesn't tell whether the display schema accepts every value of a name in `show`. Compare the type, length, pattern and list of values yourself. It also doesn't tell whether `trustedProducers` lets Coordinator use the policy.
+
 #### For the owner of the procedure
 
 Place the question in `choices.json`, with `ask` in place of `offer`.
@@ -1512,7 +1521,7 @@ The [event permission starter](https://github.com/registrystack/registry-stack/t
     crates/registry-coordinator/src/authoring/planner/question/late.rs WhenLate;
     crates/registry-coordinator/src/authoring/planner/lines.rs answer_within, NOTICE, KEEPS_WAITING, case_closes;
     crates/registry-coordinator/src/authoring/planner/draft/cautions.rs late, not_checked;
-    crates/registry-coordinator/src/authoring/procedure/packs/installed/policies.rs Casework::compare;
+    crates/registry-coordinator/src/authoring/procedure/packs/installed/policies.rs Casework::compare, compare_decision;
     crates/registry-coordinator/src/own_work.rs QUESTION_CHANGED;
     crates/registry-coordinator/tests/procedure_draft/owner_question.rs;
     crates/registry-coordinator/tests/procedure_draft/late_steps.rs an_office_can_have_a_month_before_the_case_closes, a_question_that_keeps_waiting_needs_a_case_limit_in_seconds;
