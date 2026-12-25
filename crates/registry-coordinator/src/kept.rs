@@ -16,8 +16,9 @@ use registry_platform_canonical_json::{parse_json_strict_within, LimitedJsonErro
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::{
-    runtime::{Builder, Runtime},
+    runtime::{Builder, Handle, Runtime, RuntimeFlavor},
     sync::Semaphore,
+    task::block_in_place,
 };
 
 use crate::{
@@ -76,8 +77,17 @@ async fn alone<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static) -> O
         .ok()
 }
 
-/// Read a reply of `size` bytes: a large one alone, a small one here, so that it
-/// waits for no other. A crash is an error of this one call.
+/// Run `job` in its lane and leave the other work of this thread to another one,
+/// because nothing can end a slow check. A runtime with one thread has no other.
+fn in_lane<T>(job: impl FnOnce() -> T) -> T {
+    match Handle::current().runtime_flavor() {
+        RuntimeFlavor::CurrentThread => job(),
+        _ => block_in_place(job),
+    }
+}
+
+/// Read a reply of `size` bytes: a large one alone, a small one in its lane, so
+/// that it waits for no other. A crash is an error of this one call.
 async fn read(
     size: usize,
     job: impl FnOnce() -> Result<Value, &'static str> + Send + 'static,
@@ -85,7 +95,7 @@ async fn read(
     let done = if size as u64 > SMALL_RESPONSE_BYTES {
         alone(job).await
     } else {
-        catch_unwind(AssertUnwindSafe(job)).ok()
+        catch_unwind(AssertUnwindSafe(|| in_lane(job))).ok()
     };
     done.unwrap_or_else(|| {
         tracing::error!("reading a reply failed inside Coordinator, not in the outside service");

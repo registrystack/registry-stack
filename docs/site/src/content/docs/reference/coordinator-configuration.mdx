@@ -1742,11 +1742,13 @@ An `external-http` connection serves `external.get/v1` (`paths`, optional `query
 - `responseSchema` validates the whole `{status, body}`, also the fields that the workflow does not keep. Coordinator checks one reply above 65,536 bytes at a time, so a slow check would hold up the large replies of all outside services. Above that size, `check` therefore refuses a schema with one of these:
   - a `$ref` that leads back to itself
   - `uniqueItems: true`
-  - `unevaluatedProperties` with another value than `true` (use `additionalProperties: false` where you can)
+  - `unevaluatedProperties` with another value than `true`
   - `format: regex`
   - a `pattern` or a name in `patternProperties` with look-around, a back reference, an atomic group, a possessive repeat such as `a++`, a word boundary such as `\b`, or the flag `(?x)`
 
   To find a whole word without `\b`, name the characters around it: write `(^|[^A-Za-z0-9_])urgent([^A-Za-z0-9_]|$)` in place of `\burgent\b`. For a field that holds nothing but the word, `^urgent$` or `const: urgent` is enough.
+
+  Up to 65,536 bytes, `check` accepts such a schema. A slow check then holds one of the [calls at the same time](#calls-at-the-same-time) of its connection until it ends, and no time limit ends it. By default two of them hold up every step on this connection. Other connections go on.
 - Omit `commandPath` to keep a connection read-only, and use separate connections when commands need different credentials or scopes.
 - Providers behind `external.command/v1` must deduplicate on `Idempotency-Key` through the run deadline (Coordinator resends the same key across restarts and `retry-same`) and must never return HTTP 429 after applying a command. If a provider cannot deduplicate, never use `retry-same`.
 
