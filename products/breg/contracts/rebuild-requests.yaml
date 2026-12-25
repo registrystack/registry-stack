@@ -1,0 +1,2698 @@
+# The requests that the upgrade rehearsal sends to each project, and the parts
+# of the compiled model that each request exercises.
+#
+# Two programs read this file:
+# - The rehearsal (release/scripts/rehearse-upgrade.py) sends every request
+#   below. It fails if it cannot send one, or if the answer does not match
+#   `outcome`.
+# - The generator of crates/registry-breg/src/member_coverage/coverage.json
+#   marks a part of the model as covered only if a request names it.
+#
+# One request:
+#
+#   - id: intake-reads-an-application      # unique in the project
+#     outcome: allowed                     # allowed or refused
+#     send:                                # read by the rehearsal, which may add members
+#       profile: intake
+#       method: GET
+#       path: /v1/applications/{record}
+#     exercises:
+#       - "/recordTypes/*/accessProfiles/*/operations/[]: get"
+#       - "/recordTypes/*/accessProfiles/*/taskGrant: absent"
+#       - "/recordTypes/*/accessProfiles/*/**: unused"
+#
+# `exercises` holds entries exactly as this command prints them for a project,
+# with the ones that a request must still name:
+#
+#   cargo run -p registry-breg --features schema --example member-coverage -- --missing PROJECT_ID
+#
+# The command marks an entry with:
+# - `access`: it decides who may do or see something, or whether a write is
+#   accepted. It counts only when one allowed and one refused request of the
+#   project exercise it.
+# - `unused`: the member is left out, null, false or empty, and so nothing is
+#   allowed through it. A member that restricts something has no such mark: a
+#   profile without `requiredScopes` allows more, not less.
+#
+# The command does not print names that the author chose. Any allowed request
+# of the project exercises them.
+#
+# Two lines stand for more than one entry:
+# - `PLACE/**: unused` for every entry below the place that is marked `unused`.
+#   Those marked `access` still need an allowed and a refused request.
+# - `PLACE/**` for every entry below a place without an `access` entry.
+#
+# The generated file lists every covered entry by its own name. So a member
+# that a later release adds is not covered by these lines until somebody
+# generates the file again, and then it is a line of its own in the diff.
+#
+# The generator refuses:
+# - a request without profile, method and path;
+# - a project id or a request id that is used twice;
+# - an entry that the project does not use;
+# - an entry that only refused requests exercise;
+# - `/**` at a place with an `access` entry below it.
+projects:
+  - id: release-rebuild
+    path: products/breg/acceptance/release-rebuild
+    requests:
+      # State from before the upgrade. The published release answers these
+      # first. Each point then repeats them with their old Idempotency-Key.
+      - id: editor-creates-ada
+        outcome: allowed
+        send:
+          seed: true
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/records/contacts
+          body: {data: {name: Ada, email: ada@example.test, jurisdiction: zone-a, note: Calls back on Monday}}
+          keep: {ada: /data/recordId}
+        exercises: []
+      - id: editor-creates-bo
+        outcome: allowed
+        send:
+          seed: true
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/records/contacts
+          body: {data: {name: Bo, email: bo@example.test, jurisdiction: zone-a}}
+          keep: {bo: /data/recordId}
+        exercises: []
+      - id: other-office-creates-cy
+        outcome: allowed
+        send:
+          seed: true
+          profile: directory-editor
+          principal: synthetic-other-editor
+          claims: {jurisdiction: zone-b}
+          method: POST
+          path: /v1/records/contacts
+          body: {data: {name: Cy, email: cy@example.test, jurisdiction: zone-b}}
+          keep: {cy: /data/recordId}
+        exercises: []
+      - id: editor-starts-the-waiting-registration
+        outcome: allowed
+        send:
+          seed: true
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/actions/register-contact/proposals
+          body: {input: {name: Dee, email: dee@example.test, jurisdiction: zone-a}}
+          keep: {waiting-registration: /id}
+        exercises: []
+      - id: editor-submits-the-waiting-registration
+        outcome: allowed
+        send:
+          seed: true
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/proposals/{waiting-registration}/submit
+          ifMatch: /v1/proposals/{waiting-registration}
+          body: {}
+          keep: {waiting-registration-digest: /effectDigest}
+        exercises: []
+      - id: editor-starts-the-waiting-correction
+        outcome: allowed
+        send:
+          seed: true
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/actions/correct-contact-name/proposals
+          body: {input: {contactId: "{bo}", name: Bo Corrected}}
+          keep: {waiting-correction: /id}
+        exercises: []
+      - id: editor-submits-the-waiting-correction
+        outcome: allowed
+        send:
+          seed: true
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/proposals/{waiting-correction}/submit
+          ifMatch: /v1/proposals/{waiting-correction}
+          body: {}
+        exercises: []
+
+      # Who may read a Record.
+      - id: editor-reads-ada
+        outcome: allowed
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: GET
+          path: /v1/records/contacts/{ada}
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/rowBoundaries/[]/claim"
+          - "/recordTypes/*/accessProfiles/*/rowBoundaries/[]/operator: equals"
+          - '/recordTypes/*/canonicalId/apiName: "id"'
+          - '/recordTypes/*/canonicalId/id: "id"'
+          - '/recordTypes/*/canonicalId/sqlName: "id"'
+          - "/recordTypes/*/accessProfiles/*/requiredScopes/[]"
+          - "/recordTypes/*/accessProfiles/*/operations/[]: get"
+          - "/recordTypes/*/accessProfiles/*/actorKind: absent"
+          - "/recordTypes/*/accessProfiles/*/requesterClients: absent"
+          - "/recordTypes/*/accessProfiles/*/taskGrant: absent"
+          - "/recordTypes/*/accessProfiles/*/requireAccessReason: absent"
+          - "/recordTypes/*/accessProfiles/*/requireConsent: absent"
+          - "/recordTypes/*/accessProfiles/*/membershipBoundaries: absent"
+          - "/recordTypes/*/membershipBoundaries: absent"
+          - "/recordTypes/*/accessLog: absent"
+          - "/recordTypes/*/accessRequirements: absent"
+          - "/recordTypes/*/consentRequirements: absent"
+          - '/recordTypes/*/accessProfiles/*/requiredPurposes/[]: "directory-administration"'
+          - '/recordTypes/*/accessProfiles/*/principalClaim: "registry_principal"'
+          - "/recordTypes/*/accessProfiles/*/readableFields/[]"
+          - "/recordTypes/*/classification: internal"
+          - "/recordTypes/*/canonicalId/classification: internal"
+          - "/recordTypes/*/fields/*/classification: internal"
+          - "/recordTypes/*/storedFields/[]/classification: internal"
+          - "/recordTypes/*/canonicalId/encryption: absent"
+          - "/recordTypes/*/fields/*/encryption: absent"
+          - "/recordTypes/*/storedFields/[]/encryption: absent"
+          - "/recordTypes/*/disclosureConditions: absent"
+          - "/recordTypes/*/fields/*/classification: restricted"
+          - "/recordTypes/*/storedFields/[]/classification: restricted"
+      - id: editor-of-another-jurisdiction-reads-ada
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-b}
+          method: GET
+          path: /v1/records/contacts/{ada}
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/rowBoundaries/[]/claim"
+          - "/recordTypes/*/accessProfiles/*/rowBoundaries/[]/operator: equals"
+          - '/recordTypes/*/canonicalId/apiName: "id"'
+          - '/recordTypes/*/canonicalId/id: "id"'
+          - '/recordTypes/*/canonicalId/sqlName: "id"'
+      - id: editor-without-the-scope-reads-ada
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          scopes: ["registry:directory:read"]
+          method: GET
+          path: /v1/records/contacts/{ada}
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/requiredScopes/[]"
+          - "/recordTypes/*/accessProfiles/*/operations/[]: get"
+          - "/recordTypes/*/accessProfiles/*/actorKind: absent"
+          - "/recordTypes/*/accessProfiles/*/requesterClients: absent"
+          - "/recordTypes/*/accessProfiles/*/taskGrant: absent"
+          - "/recordTypes/*/accessProfiles/*/requireAccessReason: absent"
+          - "/recordTypes/*/accessProfiles/*/requireConsent: absent"
+          - "/recordTypes/*/accessProfiles/*/membershipBoundaries: absent"
+          - "/recordTypes/*/membershipBoundaries: absent"
+          - "/recordTypes/*/accessLog: absent"
+          - "/recordTypes/*/accessRequirements: absent"
+          - "/recordTypes/*/consentRequirements: absent"
+      - id: editor-with-another-purpose-reads-ada
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          purpose: statistics
+          method: GET
+          path: /v1/records/contacts/{ada}
+        exercises:
+          - '/recordTypes/*/accessProfiles/*/requiredPurposes/[]: "directory-administration"'
+      - id: reviewer-reads-ada
+        outcome: allowed
+        send:
+          profile: directory-reviewer
+          claims: {jurisdiction: zone-a}
+          method: GET
+          path: /v1/records/contacts/{ada}
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/actorKind: human"
+          - "/recordTypes/*/accessProfiles/*/actingFor: absent"
+          - "/recordTypes/*/accessProfiles/*/requesterClients/[]"
+      - id: reviewer-selects-the-email-of-ada
+        outcome: refused
+        send:
+          profile: directory-reviewer
+          claims: {jurisdiction: zone-a}
+          method: GET
+          path: /v1/records/contacts/{ada}
+          query: {$select: email}
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/readableFields/[]"
+          - "/recordTypes/*/classification: internal"
+          - "/recordTypes/*/canonicalId/classification: internal"
+          - "/recordTypes/*/fields/*/classification: internal"
+          - "/recordTypes/*/storedFields/[]/classification: internal"
+          - "/recordTypes/*/canonicalId/encryption: absent"
+          - "/recordTypes/*/fields/*/encryption: absent"
+          - "/recordTypes/*/storedFields/[]/encryption: absent"
+          - "/recordTypes/*/disclosureConditions: absent"
+          - "/recordTypes/*/fields/*/classification: restricted"
+          - "/recordTypes/*/storedFields/[]/classification: restricted"
+      - id: service-reads-ada-as-reviewer
+        outcome: refused
+        send:
+          profile: directory-reviewer
+          claims: {jurisdiction: zone-a}
+          actorKind: service
+          method: GET
+          path: /v1/records/contacts/{ada}
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/actorKind: human"
+          - "/recordTypes/*/accessProfiles/*/actingFor: absent"
+      - id: other-client-reads-ada-as-reviewer
+        outcome: refused
+        send:
+          profile: directory-reviewer
+          claims: {jurisdiction: zone-a}
+          client: directory-reports
+          method: GET
+          path: /v1/records/contacts/{ada}
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/requesterClients/[]"
+      - id: reader-reads-ada
+        outcome: allowed
+        send:
+          profile: directory-reader
+          method: GET
+          path: /v1/records/contacts/{ada}
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/actorKind: service"
+          - "/recordTypes/*/accessProfiles/*/rowBoundaries: []"
+          - "/recordTypes/*/accessProfiles/*/requiredPurposes: []"
+      - id: person-reads-ada-as-reader
+        outcome: refused
+        send:
+          profile: directory-reader
+          actorKind: human
+          method: GET
+          path: /v1/records/contacts/{ada}
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/actorKind: service"
+      - id: other-client-reads-ada-as-reader
+        outcome: refused
+        send:
+          profile: directory-reader
+          client: review-desk
+          method: GET
+          path: /v1/records/contacts/{ada}
+        exercises: []
+      - id: reader-without-the-scope-reads-ada
+        outcome: refused
+        send:
+          profile: directory-reader
+          scopes: []
+          method: GET
+          path: /v1/records/contacts/{ada}
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/rowBoundaries: []"
+          - "/recordTypes/*/accessProfiles/*/requiredPurposes: []"
+      - id: editor-without-a-principal-reads-ada
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: GET
+          path: /v1/records/contacts/{ada}
+          principal: ""
+        exercises:
+          - '/recordTypes/*/accessProfiles/*/principalClaim: "registry_principal"'
+      - id: editor-reads-ada-without-naming-the-profile
+        outcome: allowed
+        send:
+          profile: directory-editor
+          defaultProfile: true
+          claims: {jurisdiction: zone-a}
+          method: GET
+          path: /v1/records/contacts/{ada}
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/default: true"
+      - id: editor-of-another-jurisdiction-reads-ada-without-naming-the-profile
+        outcome: refused
+        send:
+          profile: directory-editor
+          defaultProfile: true
+          claims: {jurisdiction: zone-b}
+          method: GET
+          path: /v1/records/contacts/{ada}
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/default: true"
+      - id: editor-reads-the-registry-description
+        outcome: allowed
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: GET
+          path: /v1/registry
+        exercises:
+          - '/defaultLanguage: "en"'
+          - "/**: unused"
+      - id: editor-reads-the-schema-of-contacts
+        outcome: allowed
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: GET
+          path: /v1/schemas/contact
+        exercises:
+          - "/metadataInventory/recordTypes/[]/entries/[]/operation: create"
+          - "/metadataInventory/recordTypes/[]/entries/[]/operation: get"
+          - "/metadataInventory/recordTypes/[]/entries/[]/operation: list"
+          - "/metadataInventory/recordTypes/[]/entries/[]/operation: lookup"
+          - "/metadataInventory/recordTypes/[]/entries/[]/operation: patch"
+          - "/metadataInventory/recordTypes/[]/entries/[]/operation: revisions"
+          - "/metadataInventory/recordTypes/[]/entries/[]/readableFields/[]"
+      - id: editor-without-the-scope-reads-the-schema-of-contacts
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: GET
+          path: /v1/schemas/contact
+          scopes: []
+        exercises:
+          - "/metadataInventory/recordTypes/[]/entries/[]/operation: create"
+          - "/metadataInventory/recordTypes/[]/entries/[]/operation: get"
+          - "/metadataInventory/recordTypes/[]/entries/[]/operation: list"
+          - "/metadataInventory/recordTypes/[]/entries/[]/operation: lookup"
+          - "/metadataInventory/recordTypes/[]/entries/[]/operation: patch"
+          - "/metadataInventory/recordTypes/[]/entries/[]/operation: revisions"
+          - "/metadataInventory/recordTypes/[]/entries/[]/readableFields/[]"
+          - "/metadataInventory/recordTypes/[]/entries/[]/**: unused"
+          - "/datasets/[]/**: unused"
+          - "/display/**: unused"
+
+      # Lists and the lookup.
+      - id: editor-lists-contacts
+        outcome: allowed
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: GET
+          path: /v1/records/contacts
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/operations/[]: list"
+          - "/queryInventory/operations/[]/kind: list"
+          - "/queryInventory/operations/[]/projectionFields/[]"
+          - "/queryInventory/operations/[]/requiredFilters: absent"
+          - "/recordTypes/*/accessProfiles/*/requiredFilters: absent"
+      - id: reviewer-lists-contacts
+        outcome: refused
+        send:
+          profile: directory-reviewer
+          claims: {jurisdiction: zone-a}
+          method: GET
+          path: /v1/records/contacts
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/operations/[]: list"
+          - "/queryInventory/operations/[]/kind: list"
+          - "/queryInventory/operations/[]/projectionFields/[]"
+          - "/queryInventory/operations/[]/requiredFilters: absent"
+          - "/recordTypes/*/accessProfiles/*/requiredFilters: absent"
+      - id: reader-lists-one-name-with-its-count
+        outcome: allowed
+        send:
+          profile: directory-reader
+          method: GET
+          path: /v1/records/contacts
+          query: {$filter: "name eq 'Cy' and jurisdiction eq 'zone-b'", $count: "true"}
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/allowCount: true"
+          - "/queryInventory/operations/[]/allowCount: true"
+          - "/recordTypes/*/accessProfiles/*/filterableFields/[]"
+          - "/queryInventory/operations/[]/selectorFields/[]"
+          - "/queryInventory/operations/[]/filterFields/[]/operators/[]: equals"
+      - id: reader-filters-by-email
+        outcome: refused
+        send:
+          profile: directory-reader
+          method: GET
+          path: /v1/records/contacts
+          query: {$filter: "email eq 'cy@example.test'"}
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/filterableFields/[]"
+          - "/queryInventory/operations/[]/selectorFields/[]"
+          - "/queryInventory/operations/[]/filterFields/[]/operators/[]: equals"
+          - "/queryInventory/operations/[]/filterFields/[]/operators/[]: in"
+          - "/queryInventory/operations/[]/filterFields/[]/operators/[]: prefix"
+          - "/queryInventory/operations/[]/filterFields/[]/operators/[]: contains"
+          - "/queryInventory/operations/[]/filterFields/[]/operators/[]: is-null"
+          - "/queryInventory/operations/[]/filterFields/[]/operators/[]: is-not-null"
+      - id: reader-lists-some-names
+        outcome: allowed
+        send:
+          profile: directory-reader
+          method: GET
+          path: /v1/records/contacts
+          query: {$filter: "name in ('Ada','Cy')"}
+        exercises:
+          - "/queryInventory/operations/[]/filterFields/[]/operators/[]: in"
+      - id: reader-lists-names-with-a-prefix
+        outcome: allowed
+        send:
+          profile: directory-reader
+          method: GET
+          path: /v1/records/contacts
+          query: {$filter: "startswith(name,'A')"}
+        exercises:
+          - "/queryInventory/operations/[]/filterFields/[]/operators/[]: prefix"
+      - id: reader-lists-names-that-contain-a-text
+        outcome: allowed
+        send:
+          profile: directory-reader
+          method: GET
+          path: /v1/records/contacts
+          query: {$filter: "contains(name,'d')"}
+        exercises:
+          - "/queryInventory/operations/[]/filterFields/[]/operators/[]: contains"
+      - id: reader-lists-contacts-without-a-name
+        outcome: allowed
+        send:
+          profile: directory-reader
+          method: GET
+          path: /v1/records/contacts
+          query: {$filter: name eq null}
+        exercises:
+          - "/queryInventory/operations/[]/filterFields/[]/operators/[]: is-null"
+      - id: reader-lists-contacts-with-a-name
+        outcome: allowed
+        send:
+          profile: directory-reader
+          method: GET
+          path: /v1/records/contacts
+          query: {$filter: name ne null}
+        exercises:
+          - "/queryInventory/operations/[]/filterFields/[]/operators/[]: is-not-null"
+      - id: reader-sorts-by-name
+        outcome: allowed
+        send:
+          profile: directory-reader
+          method: GET
+          path: /v1/records/contacts
+          query: {$orderby: name}
+        exercises:
+          - '/recordTypes/*/accessProfiles/*/sortableFields/[]: "name"'
+          - '/queryInventory/operations/[]/sortFields/[]/field: "name"'
+          - "/queryInventory/operations/[]/sortFields/[]/directions/[]: asc"
+      - id: reader-sorts-by-email
+        outcome: refused
+        send:
+          profile: directory-reader
+          method: GET
+          path: /v1/records/contacts
+          query: {$orderby: email}
+        exercises:
+          - '/recordTypes/*/accessProfiles/*/sortableFields/[]: "name"'
+          - '/queryInventory/operations/[]/sortFields/[]/field: "name"'
+          - "/queryInventory/operations/[]/sortFields/[]/directions/[]: asc"
+      - id: editor-counts-contacts
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: GET
+          path: /v1/records/contacts
+          query: {$count: "true"}
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/allowCount: true"
+          - "/queryInventory/operations/[]/allowCount: true"
+          - "/queryInventory/operations/[]/**: unused"
+          - "/recordTypes/*/**: unused"
+      - id: editor-looks-up-a-number
+        outcome: allowed
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/records/contacts:lookup
+          body: {selector: number, values: {jurisdiction: zone-a, number: SEQ-0001}}
+        exercises:
+          - "/recordTypes/*/lookups/*/fields/[]"
+          - "/recordTypes/*/accessProfiles/*/lookups/[]/valueOrigin: request"
+          - "/recordTypes/*/accessProfiles/*/lookups/[]/claimMapping: {}"
+          - "/recordTypes/*/accessProfiles/*/operations/[]: lookup"
+      - id: editor-looks-up-an-unknown-number
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/records/contacts:lookup
+          body: {selector: number, values: {jurisdiction: zone-a, number: SEQ-9999}}
+        exercises:
+          - "/recordTypes/*/lookups/*/fields/[]"
+          - "/recordTypes/*/accessProfiles/*/lookups/[]/valueOrigin: request"
+          - "/recordTypes/*/accessProfiles/*/lookups/[]/claimMapping: {}"
+      - id: reader-looks-up-a-number
+        outcome: refused
+        send:
+          profile: directory-reader
+          method: POST
+          path: /v1/records/contacts:lookup
+          body: {selector: number, values: {jurisdiction: zone-a, number: SEQ-0001}}
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/operations/[]: lookup"
+
+      # Before this point starts Proposals of its own: they have random identifiers.
+      - id: editor-lists-its-proposals
+        outcome: allowed
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: GET
+          path: /v1/proposals
+        exercises:
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/operations/[]: list"
+      - id: reader-lists-proposals
+        outcome: refused
+        send:
+          profile: directory-reader
+          method: GET
+          path: /v1/proposals
+        exercises:
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/operations/[]: list"
+
+      # Creating a Record, with both kinds of generated identifier.
+      - id: editor-creates-eli
+        outcome: allowed
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/records/contacts
+          body: {data: {name: Eli, email: eli@example.test, jurisdiction: zone-a}}
+          keep: {eli: /data/recordId}
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/operations/[]: create"
+          - "/recordTypes/*/accessProfiles/*/writableFields/[]"
+          - '/recordTypes/*/fields/*/generate/prefix: "REF-"'
+          - '/recordTypes/*/fields/*/generate/prefix: "SEQ-"'
+          - '/recordTypes/*/fields/*/generate/scope/[]: "jurisdiction"'
+          - "/recordTypes/*/fields/*/generate/strategy/length: 8"
+          - "/recordTypes/*/fields/*/generate/strategy/minimumDigits: 4"
+          - "/recordTypes/*/fields/*/generate/strategy/type: random"
+          - "/recordTypes/*/fields/*/generate/strategy/type: sequence"
+          - "/recordTypes/*/fields/*/generate: absent"
+          - "/recordTypes/*/fields/*/required: true"
+          - "/recordTypes/*/fields/*/required: false"
+          - "/recordTypes/*/storedFields/[]/required: true"
+          - "/recordTypes/*/storedFields/[]/required: false"
+          - "/recordTypes/*/fields/*/requiredWhen: absent"
+          - "/recordTypes/*/fields/*/allowedWhen: absent"
+          - "/recordTypes/*/fields/*/pattern: absent"
+          - "/recordTypes/*/constraints/*/type: unique"
+          - "/recordTypes/*/constraints/*/activeOnly: absent"
+          - "/recordTypes/*/constraints/*/when: absent"
+          - "/recordTypes/*/canonicalId/fieldType/**"
+          - "/recordTypes/*/fields/*/fieldType/**"
+          - "/recordTypes/*/storedFields/[]/fieldType/**"
+          - "/recordTypes/*/hooks/*/trigger: created"
+          - "/eventDeliveryInventory/deliveries/[]/owner/trigger: created"
+          - "/recordTypes/*/hooks/*/handler/type: url"
+          - "/recordTypes/*/hooks/*/phase: after"
+          - "/recordTypes/*/hooks/*/when: absent"
+          - "/eventDeliveryInventory/deliveries/[]/when: absent"
+          - "/eventDeliveryInventory/deliveries/[]/authenticationProfile: hmac-sha256-v1"
+          - "/eventDeliveryInventory/deliveries/[]/classificationCeiling: internal"
+          - "/eventDeliveryInventory/deliveries/[]/deadLetter: required"
+          - "/eventDeliveryInventory/deliveries/[]/deliveryMode: after-commit"
+          - "/eventDeliveryInventory/deliveries/[]/operatorReplay: true"
+          - "/eventDeliveryInventory/deliveries/[]/retryProfile: registry-v1"
+          - "/eventDeliveryInventory/deliveries/[]/owner/type: record-type"
+          - "/eventDeliveryInventory/deliveries/[]/**: unused"
+      - id: editor-reads-eli
+        outcome: allowed
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: GET
+          path: /v1/records/contacts/{eli}
+        exercises: []
+      - id: editor-creates-fay
+        outcome: allowed
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/records/contacts
+          body: {data: {name: Fay, email: fay@example.test, jurisdiction: zone-a, note: Second of this run}}
+          keep: {fay: /data/recordId}
+        exercises: []
+      - id: editor-uses-an-email-twice
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/records/contacts
+          body: {data: {name: Eli, email: eli@example.test, jurisdiction: zone-a}}
+        exercises:
+          - "/recordTypes/*/constraints/*/type: unique"
+          - "/recordTypes/*/constraints/*/activeOnly: absent"
+          - "/recordTypes/*/constraints/*/when: absent"
+      - id: editor-creates-in-another-jurisdiction
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/records/contacts
+          body: {data: {name: Gus, email: gus@example.test, jurisdiction: zone-b}}
+        exercises:
+          - "/recordTypes/*/hooks/*/trigger: created"
+          - "/eventDeliveryInventory/deliveries/[]/owner/trigger: created"
+          - "/recordTypes/*/hooks/*/handler/type: url"
+          - "/recordTypes/*/hooks/*/phase: after"
+          - "/recordTypes/*/hooks/*/when: absent"
+          - "/eventDeliveryInventory/deliveries/[]/when: absent"
+          - "/eventDeliveryInventory/deliveries/[]/authenticationProfile: hmac-sha256-v1"
+          - "/eventDeliveryInventory/deliveries/[]/classificationCeiling: internal"
+          - "/eventDeliveryInventory/deliveries/[]/deadLetter: required"
+          - "/eventDeliveryInventory/deliveries/[]/deliveryMode: after-commit"
+          - "/eventDeliveryInventory/deliveries/[]/operatorReplay: true"
+          - "/eventDeliveryInventory/deliveries/[]/retryProfile: registry-v1"
+          - "/eventDeliveryInventory/deliveries/[]/owner/type: record-type"
+          - "/eventDeliveryInventory/deliveries/[]/**: unused"
+      - id: editor-writes-the-generated-code
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/records/contacts
+          body: {data: {name: Gus, email: gus@example.test, jurisdiction: zone-a, code: REF-AAAAAAAA}}
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/writableFields/[]"
+          - '/recordTypes/*/fields/*/generate/prefix: "REF-"'
+          - '/recordTypes/*/fields/*/generate/prefix: "SEQ-"'
+          - '/recordTypes/*/fields/*/generate/scope/[]: "jurisdiction"'
+          - "/recordTypes/*/fields/*/generate/strategy/length: 8"
+          - "/recordTypes/*/fields/*/generate/strategy/minimumDigits: 4"
+          - "/recordTypes/*/fields/*/generate/strategy/type: random"
+          - "/recordTypes/*/fields/*/generate/strategy/type: sequence"
+          - "/recordTypes/*/fields/*/generate: absent"
+      - id: editor-leaves-out-the-email
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/records/contacts
+          body: {data: {name: Gus, jurisdiction: zone-a}}
+        exercises:
+          - "/recordTypes/*/fields/*/required: true"
+          - "/recordTypes/*/fields/*/required: false"
+          - "/recordTypes/*/storedFields/[]/required: true"
+          - "/recordTypes/*/storedFields/[]/required: false"
+          - "/recordTypes/*/fields/*/requiredWhen: absent"
+          - "/recordTypes/*/fields/*/allowedWhen: absent"
+          - "/recordTypes/*/fields/*/pattern: absent"
+      - id: reader-creates-a-contact
+        outcome: refused
+        send:
+          profile: directory-reader
+          method: POST
+          path: /v1/records/contacts
+          body: {data: {name: Gus, email: gus@example.test, jurisdiction: zone-a}}
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/operations/[]: create"
+      - id: editor-uses-the-key-of-ada-for-another-contact
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/records/contacts
+          headers: {Idempotency-Key: editor-creates-ada}
+          body: {data: {name: Gus, email: gus@example.test, jurisdiction: zone-a}}
+        exercises: []
+
+      # Changing a Record and reading its history.
+      - id: editor-renames-eli
+        outcome: allowed
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: PATCH
+          path: /v1/records/contacts/{eli}
+          ifMatch: /v1/records/contacts/{eli}
+          body: [{op: replace, path: /data/name, value: Eli Renamed}]
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/operations/[]: patch"
+          - "/recordTypes/*/hooks/*/trigger: patched"
+          - "/eventDeliveryInventory/deliveries/[]/owner/trigger: patched"
+          - "/recordTypes/*/mutationMode: mutable"
+          - "/recordTypes/*/changeControl: absent"
+      - id: editor-renames-eli-with-an-old-version
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: PATCH
+          path: /v1/records/contacts/{eli}
+          headers:
+            If-Match: '"breg-hmac-sha256:0000000000000000000000000000000000000000000000000000000000000000"'
+          body: [{op: replace, path: /data/name, value: Eli Again}]
+        exercises:
+          - "/recordTypes/*/mutationMode: mutable"
+          - "/recordTypes/*/changeControl: absent"
+      - id: editor-moves-eli-to-another-jurisdiction
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: PATCH
+          path: /v1/records/contacts/{eli}
+          ifMatch: /v1/records/contacts/{eli}
+          body: [{op: replace, path: /data/jurisdiction, value: zone-b}]
+        exercises: []
+      - id: reviewer-renames-eli
+        outcome: refused
+        send:
+          profile: directory-reviewer
+          claims: {jurisdiction: zone-a}
+          method: PATCH
+          path: /v1/records/contacts/{eli}
+          ifMatch: /v1/records/contacts/{eli}
+          body: [{op: replace, path: /data/name, value: Eli Again}]
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/operations/[]: patch"
+          - "/recordTypes/*/hooks/*/trigger: patched"
+          - "/eventDeliveryInventory/deliveries/[]/owner/trigger: patched"
+      - id: editor-reads-the-history-of-eli
+        outcome: allowed
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: GET
+          path: /v1/records/contacts/{eli}/revisions
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/operations/[]: revisions"
+          - "/recordTypes/*/accessProfiles/*/revisionAccess: true"
+      - id: reader-reads-the-history-of-eli
+        outcome: refused
+        send:
+          profile: directory-reader
+          method: GET
+          path: /v1/records/contacts/{eli}/revisions
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/operations/[]: revisions"
+          - "/recordTypes/*/accessProfiles/*/revisionAccess: true"
+
+      # The immediate Action and its guard.
+      - id: editor-asks-for-the-conditions-of-fay
+        outcome: allowed
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/actions/update-contact-email/target-conditions
+          body: {input: {contactId: "{fay}"}}
+          keep: {fay-conditions: /preconditions}
+        exercises:
+          - "/actionInventory/routes/[]/kind: target-conditions"
+          - "/actionInventory/actions/[]/targetUses/[]/conditionRequired: true"
+          - "/actionInventory/actions/[]/targetUses/[]/fields/[]"
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/rowBoundaries/[]/claim"
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/rowBoundaries/[]/operator: equals"
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/operation: get"
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/operation: patch"
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/source/kind: input"
+          - "/actionInventory/actions/[]/targetUses/[]/operation: get"
+          - "/actionInventory/actions/[]/targetUses/[]/operation: patch"
+          - "/actionInventory/actions/[]/targetUses/[]/source/kind: input"
+      - id: other-editor-asks-for-the-conditions-of-fay
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-b}
+          method: POST
+          path: /v1/actions/update-contact-email/target-conditions
+          body: {input: {contactId: "{fay}"}}
+        exercises:
+          - "/actionInventory/routes/[]/kind: target-conditions"
+          - "/actionInventory/actions/[]/targetUses/[]/conditionRequired: true"
+          - "/actionInventory/actions/[]/targetUses/[]/fields/[]"
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/rowBoundaries/[]/claim"
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/rowBoundaries/[]/operator: equals"
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/operation: get"
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/operation: patch"
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/source/kind: input"
+          - "/actionInventory/actions/[]/targetUses/[]/operation: get"
+          - "/actionInventory/actions/[]/targetUses/[]/operation: patch"
+          - "/actionInventory/actions/[]/targetUses/[]/source/kind: input"
+      - id: editor-asks-whether-it-can-change-fay
+        outcome: allowed
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/actions/update-contact-email/availability
+          body: {targetInput: contactId, input: {contactId: "{fay}", currentEmail: fay@example.test, email: fay.changed@example.test}}
+        exercises:
+          - "/actionInventory/routes/[]/kind: availability"
+      - id: reader-asks-whether-it-can-change-fay
+        outcome: refused
+        send:
+          profile: directory-reader
+          method: POST
+          path: /v1/actions/update-contact-email/availability
+          body: {targetInput: contactId, input: {contactId: "{fay}", currentEmail: fay@example.test, email: fay.changed@example.test}}
+        exercises:
+          - "/actionInventory/routes/[]/kind: availability"
+      - id: editor-changes-an-email-that-fay-does-not-have
+        outcome: refused
+        send:
+          profile: directory-editor
+          defaultProfile: true
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/actions/update-contact-email
+          body:
+            input: {contactId: "{fay}", currentEmail: other@example.test, email: fay.changed@example.test}
+            preconditions: "{fay-conditions}"
+        exercises:
+          - "/actionInventory/actions/[]/requires/[]/when/equals/input"
+          - "/actionInventory/actions/[]/requires/[]/revisionUnchanged: false"
+          - "/actionInventory/actions/[]/requires/[]/when/in: absent"
+          - "/actionInventory/actions/[]/requires/[]/when/isNull: absent"
+          - "/actionInventory/actions/[]/evidence: absent"
+          - "/actionInventory/actions/[]/commitEvidence: []"
+          - "/actionInventory/actions/[]/effects/[]/operation: patch"
+          - "/actionInventory/actions/[]/effects/[]/mutations/[]/kind: set"
+          - "/actionInventory/actions/[]/effects/[]/mutations/[]/value/kind: from-input"
+          - "/actionInventory/actions/[]/effects/[]/target/binding/kind: existing"
+          - "/actionInventory/actions/[]/permissions/[]/default: true"
+      - id: editor-changes-the-email-of-fay
+        outcome: allowed
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/actions/update-contact-email
+          body:
+            input: {contactId: "{fay}", currentEmail: fay@example.test, email: fay.changed@example.test}
+            preconditions: "{fay-conditions}"
+        exercises:
+          - "/actionInventory/actions/[]/requires/[]/when/equals/input"
+          - "/actionInventory/actions/[]/requires/[]/revisionUnchanged: false"
+          - "/actionInventory/actions/[]/requires/[]/when/in: absent"
+          - "/actionInventory/actions/[]/requires/[]/when/isNull: absent"
+          - "/actionInventory/actions/[]/evidence: absent"
+          - "/actionInventory/actions/[]/commitEvidence: []"
+          - "/actionInventory/actions/[]/effects/[]/operation: patch"
+          - "/actionInventory/actions/[]/effects/[]/mutations/[]/kind: set"
+          - "/actionInventory/actions/[]/effects/[]/mutations/[]/value/kind: from-input"
+          - "/actionInventory/actions/[]/effects/[]/target/binding/kind: existing"
+          - "/actionInventory/access/[]/operation: invoke"
+          - "/actionInventory/routes/[]/kind: invoke"
+          - "/actionInventory/routes/[]/method: POST"
+          - "/actionInventory/routes/[]/operation: invoke"
+          - "/actionInventory/actions/[]/execution/mode: immediate"
+          - "/actionInventory/actions/[]/permissions/[]/operations/[]: invoke"
+          - "/actionInventory/actions/[]/permissions/[]/results/[]"
+          - "/actionInventory/actions/[]/permissions/[]/requiredScopes/[]"
+          - '/actionInventory/actions/[]/permissions/[]/principalClaim: "registry_principal"'
+          - '/actionInventory/actions/[]/permissions/[]/requiredPurposes/[]: "directory-administration"'
+          - "/actionInventory/actions/[]/permissions/[]/actingFor: absent"
+          - "/actionInventory/actions/[]/permissions/[]/actorKind: absent"
+          - "/actionInventory/actions/[]/permissions/[]/requesterClients: absent"
+          - "/actionInventory/actions/[]/permissions/[]/requireAccessReason: absent"
+          - "/actionInventory/actions/[]/permissions/[]/taskGrant: absent"
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/membershipBoundaries: absent"
+          - "/actionInventory/actions/[]/inputs/[]/fieldType/**"
+          - "/actionInventory/actions/[]/requires/[]/fieldTypes/**"
+      - id: reader-changes-the-email-of-fay
+        outcome: refused
+        send:
+          profile: directory-reader
+          method: POST
+          path: /v1/actions/update-contact-email
+          body: {input: {contactId: "{fay}", currentEmail: fay.changed@example.test, email: fay@example.test}}
+        exercises:
+          - "/actionInventory/access/[]/operation: invoke"
+          - "/actionInventory/routes/[]/kind: invoke"
+          - "/actionInventory/routes/[]/method: POST"
+          - "/actionInventory/routes/[]/operation: invoke"
+          - "/actionInventory/actions/[]/execution/mode: immediate"
+          - "/actionInventory/actions/[]/permissions/[]/operations/[]: invoke"
+          - "/actionInventory/actions/[]/permissions/[]/results/[]"
+          - "/actionInventory/actions/[]/permissions/[]/requiredScopes/[]"
+          - '/actionInventory/actions/[]/permissions/[]/principalClaim: "registry_principal"'
+          - '/actionInventory/actions/[]/permissions/[]/requiredPurposes/[]: "directory-administration"'
+          - "/actionInventory/actions/[]/permissions/[]/actingFor: absent"
+          - "/actionInventory/actions/[]/permissions/[]/actorKind: absent"
+          - "/actionInventory/actions/[]/permissions/[]/requesterClients: absent"
+          - "/actionInventory/actions/[]/permissions/[]/requireAccessReason: absent"
+          - "/actionInventory/actions/[]/permissions/[]/taskGrant: absent"
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/membershipBoundaries: absent"
+          - "/actionInventory/actions/[]/**: unused"
+
+      # A Proposal without review that applies on Submit.
+      - id: editor-starts-a-registration
+        outcome: allowed
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/actions/auto-register-contact/proposals
+          body: {input: {name: Hal, email: hal@example.test, jurisdiction: zone-a}}
+          keep: {registration: /id}
+        exercises:
+          - "/actionInventory/access/[]/operation: start"
+          - "/actionInventory/routes/[]/operation: start"
+          - "/actionInventory/actions/[]/permissions/[]/operations/[]: start"
+          - "/actionInventory/actions/[]/execution/mode: proposal"
+          - "/actionInventory/actions/[]/inputs/[]/required: true"
+          - "/actionInventory/actions/[]/inputs/[]/classification: internal"
+          - "/actionInventory/actions/[]/inputs/[]/pattern: absent"
+          - "/actionInventory/actions/[]/inputs/[]/requiredWhen: absent"
+          - "/actionInventory/actions/[]/inputs/[]/allowedWhen: absent"
+          - "/actionInventory/actions/[]/inputs/[]/derivedRequiredWhen: absent"
+          - "/actionInventory/actions/[]/inputs/[]/derivedAllowedWhen: absent"
+      - id: other-editor-reads-the-registration
+        outcome: refused
+        send:
+          profile: directory-editor
+          defaultProfile: true
+          principal: synthetic-other-editor
+          claims: {jurisdiction: zone-a}
+          method: GET
+          path: /v1/proposals/{registration}
+        exercises:
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/operations/[]: get"
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/party: owner"
+          - '/actionInventory/actions/[]/execution/proposal/permissions/[]/principalClaim: "registry_principal"'
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/default: true"
+      - id: editor-edits-the-registration
+        outcome: allowed
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/proposals/{registration}/edit
+          ifMatch: /v1/proposals/{registration}
+          body: {input: {name: Hal Edited, email: hal@example.test, jurisdiction: zone-a}}
+        exercises:
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/operations/[]: edit"
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/writableInputs: absent"
+      - id: editor-applies-the-registration
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/proposals/{registration}/apply
+          ifMatch: /v1/proposals/{registration}
+          body:
+            submissionVersion: 1
+            effectDigest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+        exercises:
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/operations/[]: edit"
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/writableInputs: absent"
+          - "/actionInventory/actions/[]/execution/proposal/application/mode: automatic"
+          - "/actionInventory/actions/[]/execution/proposal/review/type: none"
+          - "/actionInventory/actions/[]/execution/proposal/systemApplyGrant/targets/[]/operation: create"
+          - "/actionInventory/actions/[]/execution/proposal/systemApplyGrant/targets/[]/operation: get"
+      - id: editor-submits-the-registration
+        outcome: allowed
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/proposals/{registration}/submit
+          ifMatch: /v1/proposals/{registration}
+          body: {}
+          settled: {path: "/v1/proposals/{registration}", member: /state, equals: applied}
+        exercises:
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/operations/[]: submit"
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/targets/[]/rowBoundaries/[]/claim"
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/targets/[]/rowBoundaries/[]/operator: equals"
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/targets/[]/membershipBoundaries: absent"
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/attests: absent"
+          - "/actionInventory/actions/[]/execution/proposal/submitGuards: absent"
+          - "/actionInventory/actions/[]/execution/proposal/subject: absent"
+          - "/actionInventory/actions/[]/requires: absent"
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/operation: create"
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/source/kind: effect"
+          - "/actionInventory/actions/[]/targetUses/[]/operation: create"
+          - "/actionInventory/actions/[]/targetUses/[]/source/kind: effect"
+          - "/actionInventory/actions/[]/targetUses/[]/conditionRequired: false"
+          - "/actionInventory/actions/[]/effects/[]/operation: create"
+          - "/actionInventory/actions/[]/effects/[]/target/binding/kind: create"
+          - "/actionInventory/actions/[]/execution/proposal/hooks/[]/transitions/[]: submitted"
+          - "/actionInventory/actions/[]/execution/proposal/hooks/[]/transitions/[]: applied"
+          - "/eventDeliveryInventory/deliveries/[]/owner/type: proposal-action"
+          - "/actionInventory/actions/[]/execution/proposal/application/mode: automatic"
+          - "/actionInventory/actions/[]/execution/proposal/review/type: none"
+          - "/actionInventory/actions/[]/execution/proposal/systemApplyGrant/targets/[]/operation: create"
+          - "/actionInventory/actions/[]/execution/proposal/systemApplyGrant/targets/[]/operation: get"
+      - id: editor-reads-the-applied-registration
+        outcome: allowed
+        send:
+          profile: directory-editor
+          defaultProfile: true
+          claims: {jurisdiction: zone-a}
+          method: GET
+          path: /v1/proposals/{registration}
+          keep: {hal: /application/resultLinks/0/recordId}
+        exercises:
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/operations/[]: get"
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/party: owner"
+          - '/actionInventory/actions/[]/execution/proposal/permissions/[]/principalClaim: "registry_principal"'
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/default: true"
+      - id: editor-reads-hal
+        outcome: allowed
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: GET
+          path: /v1/records/contacts/{hal}
+        exercises: []
+      - id: editor-starts-a-registration-for-another-jurisdiction
+        outcome: allowed
+        send:
+          profile: directory-editor
+          defaultProfile: true
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/actions/auto-register-contact/proposals
+          body: {input: {name: Gus, email: gus@example.test, jurisdiction: zone-b}}
+          keep: {outside-registration: /id}
+        exercises:
+          - "/actionInventory/actions/[]/permissions/[]/default: true"
+      - id: editor-submits-the-registration-for-another-jurisdiction
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/proposals/{outside-registration}/submit
+          ifMatch: /v1/proposals/{outside-registration}
+          body: {}
+        exercises:
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/operations/[]: submit"
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/targets/[]/rowBoundaries/[]/claim"
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/targets/[]/rowBoundaries/[]/operator: equals"
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/targets/[]/membershipBoundaries: absent"
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/attests: absent"
+          - "/actionInventory/actions/[]/execution/proposal/submitGuards: absent"
+          - "/actionInventory/actions/[]/execution/proposal/subject: absent"
+          - "/actionInventory/actions/[]/requires: absent"
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/operation: create"
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/source/kind: effect"
+          - "/actionInventory/actions/[]/targetUses/[]/operation: create"
+          - "/actionInventory/actions/[]/targetUses/[]/source/kind: effect"
+          - "/actionInventory/actions/[]/targetUses/[]/conditionRequired: false"
+          - "/actionInventory/actions/[]/effects/[]/operation: create"
+          - "/actionInventory/actions/[]/effects/[]/target/binding/kind: create"
+          - "/actionInventory/actions/[]/execution/proposal/hooks/[]/transitions/[]: submitted"
+          - "/actionInventory/actions/[]/execution/proposal/hooks/[]/transitions/[]: applied"
+          - "/eventDeliveryInventory/deliveries/[]/owner/type: proposal-action"
+      - id: reader-starts-a-registration
+        outcome: refused
+        send:
+          profile: directory-reader
+          method: POST
+          path: /v1/actions/auto-register-contact/proposals
+          body: {input: {name: Gus, email: gus@example.test, jurisdiction: zone-a}}
+        exercises:
+          - "/actionInventory/access/[]/operation: start"
+          - "/actionInventory/routes/[]/operation: start"
+          - "/actionInventory/actions/[]/permissions/[]/operations/[]: start"
+          - "/actionInventory/actions/[]/execution/mode: proposal"
+          - "/actionInventory/actions/[]/inputs/[]/required: true"
+          - "/actionInventory/actions/[]/inputs/[]/classification: internal"
+          - "/actionInventory/actions/[]/inputs/[]/pattern: absent"
+          - "/actionInventory/actions/[]/inputs/[]/requiredWhen: absent"
+          - "/actionInventory/actions/[]/inputs/[]/allowedWhen: absent"
+          - "/actionInventory/actions/[]/inputs/[]/derivedRequiredWhen: absent"
+          - "/actionInventory/actions/[]/inputs/[]/derivedAllowedWhen: absent"
+
+      # The Proposal that was submitted before the upgrade and waits for Apply.
+      - id: editor-applies-the-waiting-registration-with-another-digest
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/proposals/{waiting-registration}/apply
+          ifMatch: /v1/proposals/{waiting-registration}
+          body:
+            submissionVersion: 1
+            effectDigest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+        exercises:
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/operations/[]: apply"
+          - "/actionInventory/actions/[]/execution/proposal/application/mode: manual"
+          - "/actionInventory/actions/[]/execution/proposal/retention: retain"
+      - id: editor-applies-the-waiting-registration
+        outcome: allowed
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/proposals/{waiting-registration}/apply
+          ifMatch: /v1/proposals/{waiting-registration}
+          body: {submissionVersion: 1, effectDigest: "{waiting-registration-digest}"}
+        exercises:
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/operations/[]: apply"
+          - "/actionInventory/actions/[]/execution/proposal/application/mode: manual"
+          - "/actionInventory/actions/[]/execution/proposal/retention: retain"
+
+      # The Proposal that was in review before the upgrade.
+      - id: reviewer-reads-the-review-context
+        outcome: allowed
+        send:
+          profile: directory-reviewer
+          claims: {jurisdiction: zone-a}
+          method: GET
+          path: /v1/proposals/{waiting-correction}/review-context
+        exercises:
+          - "/actionInventory/actions/[]/execution/proposal/reviewContext/fields/*/type: input"
+          - "/actionInventory/actions/[]/execution/proposal/reviewContext/fields/*/type: record"
+          - '/actionInventory/actions/[]/execution/proposal/permissions/[]/requesterClients/[]: "review-desk"'
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/actorKind: human"
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/actingFor: absent"
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/requireAccessReason: absent"
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/taskGrant: absent"
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/operations/[]: get-review-context"
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/party: absent"
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/reviewAuthority: absent"
+          - '/actionInventory/actions/[]/execution/proposal/permissions/[]/readableContextFields/[]: "contactId"'
+          - '/actionInventory/actions/[]/execution/proposal/permissions/[]/readableContextFields/[]: "currentName"'
+          - '/actionInventory/actions/[]/execution/proposal/permissions/[]/readableContextFields/[]: "proposedName"'
+      - id: person-of-another-client-reads-the-review-context
+        outcome: refused
+        send:
+          profile: directory-reviewer
+          claims: {jurisdiction: zone-a}
+          method: GET
+          path: /v1/proposals/{waiting-correction}/review-context
+          client: directory-reports
+        exercises:
+          - '/actionInventory/actions/[]/execution/proposal/permissions/[]/requesterClients/[]: "review-desk"'
+      - id: service-reads-the-review-context
+        outcome: refused
+        send:
+          profile: directory-reviewer
+          claims: {jurisdiction: zone-a}
+          method: GET
+          path: /v1/proposals/{waiting-correction}/review-context
+          actorKind: service
+        exercises:
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/actorKind: human"
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/actingFor: absent"
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/requireAccessReason: absent"
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/taskGrant: absent"
+      - id: other-reviewer-reads-the-review-context
+        outcome: refused
+        send:
+          profile: directory-reviewer
+          claims: {jurisdiction: zone-b}
+          method: GET
+          path: /v1/proposals/{waiting-correction}/review-context
+        exercises:
+          - "/actionInventory/actions/[]/execution/proposal/reviewContext/fields/*/type: input"
+          - "/actionInventory/actions/[]/execution/proposal/reviewContext/fields/*/type: record"
+      - id: editor-reads-the-review-context
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: GET
+          path: /v1/proposals/{waiting-correction}/review-context
+        exercises:
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/operations/[]: get-review-context"
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/party: absent"
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/reviewAuthority: absent"
+          - '/actionInventory/actions/[]/execution/proposal/permissions/[]/readableContextFields/[]: "contactId"'
+          - '/actionInventory/actions/[]/execution/proposal/permissions/[]/readableContextFields/[]: "currentName"'
+          - '/actionInventory/actions/[]/execution/proposal/permissions/[]/readableContextFields/[]: "proposedName"'
+      - id: reviewer-cancels-the-waiting-correction
+        outcome: refused
+        send:
+          profile: directory-reviewer
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/proposals/{waiting-correction}/cancel
+          headers: {If-Match: '"breg-proposal-hmac-sha256:0000000000000000000000000000000000000000000000000000000000000000"'}
+          body: {}
+        exercises:
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/operations/[]: cancel"
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/requesterClients: []"
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/actorKind: null"
+      - id: editor-reads-the-approved-correction
+        outcome: allowed
+        send:
+          review: approved
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: GET
+          path: /v1/proposals/{waiting-correction}
+          settled: {path: "/v1/proposals/{waiting-correction}", member: /state, equals: applied}
+        exercises:
+          - "/actionInventory/actions/[]/execution/proposal/systemApplyGrant/targets/[]/operation: patch"
+      - id: editor-reads-the-corrected-bo
+        outcome: allowed
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: GET
+          path: /v1/records/contacts/{bo}
+        exercises: []
+
+      # A reviewed Proposal that its owner takes back.
+      - id: editor-starts-a-correction
+        outcome: allowed
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/actions/correct-contact-name/proposals
+          body: {input: {contactId: "{ada}", name: Ada Corrected}}
+          keep: {correction: /id}
+        exercises: []
+      - id: editor-submits-the-correction
+        outcome: allowed
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/proposals/{correction}/submit
+          ifMatch: /v1/proposals/{correction}
+          body: {}
+          keep: {correction-digest: /effectDigest}
+        exercises:
+          - "/actionInventory/actions/[]/execution/proposal/review/type: required"
+      - id: editor-applies-the-correction-before-its-review
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/proposals/{correction}/apply
+          ifMatch: /v1/proposals/{correction}
+          body: {submissionVersion: 1, effectDigest: "{correction-digest}"}
+        exercises:
+          - "/actionInventory/actions/[]/execution/proposal/systemApplyGrant/targets/[]/operation: patch"
+          - "/actionInventory/actions/[]/execution/proposal/review/type: required"
+      - id: editor-rebases-the-correction
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/proposals/{correction}/rebase
+          ifMatch: /v1/proposals/{correction}
+          body: {input: {contactId: "{ada}", name: Ada Corrected}}
+        exercises:
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/operations/[]: rebase"
+      - id: editor-cancels-the-correction
+        outcome: allowed
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/proposals/{correction}/cancel
+          ifMatch: /v1/proposals/{correction}
+          body: {}
+        exercises:
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/operations/[]: cancel"
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/requesterClients: []"
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/actorKind: null"
+      - id: editor-starts-another-registration
+        outcome: allowed
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/actions/register-contact/proposals
+          body: {input: {name: Ivy, email: ivy@example.test, jurisdiction: zone-a}}
+          keep: {other-registration: /id}
+        exercises: []
+      - id: editor-rebases-the-other-registration
+        outcome: allowed
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/proposals/{other-registration}/rebase
+          ifMatch: /v1/proposals/{other-registration}
+          body: {input: {name: Ivy, email: ivy@example.test, jurisdiction: zone-a}}
+        exercises:
+          - "/actionInventory/actions/[]/execution/proposal/permissions/[]/operations/[]: rebase"
+
+  - id: reviewed-notice
+    path: products/coordinator/examples/reviewed-notice-service/breg
+    requests:
+      # State from before the upgrade.
+      - id: intake-files-ada
+        outcome: allowed
+        send:
+          seed: true
+          profile: intake
+          method: POST
+          path: /v1/records/applications
+          body: {data: {applicantName: Ada, benefitProgram: housing-support, requestedAmount: 900, email: ada@example.test, noticeAllowed: true}}
+          keep: {ada: /data/recordId}
+        exercises: []
+
+      # Who may read an application, and which of its fields.
+      - id: intake-reads-ada
+        outcome: allowed
+        send:
+          profile: intake
+          method: GET
+          path: /v1/records/applications/{ada}
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/requiredScopes/[]"
+          - "/recordTypes/*/accessProfiles/*/operations/[]: get"
+          - "/recordTypes/*/accessProfiles/*/requiredPurposes: []"
+          - "/recordTypes/*/accessProfiles/*/taskGrant: absent"
+          - "/recordTypes/*/accessProfiles/*/requireAccessReason: absent"
+          - "/recordTypes/*/accessProfiles/*/requireConsent: absent"
+          - "/recordTypes/*/accessLog: absent"
+          - "/recordTypes/*/accessRequirements: absent"
+          - "/recordTypes/*/consentRequirements: absent"
+          - '/recordTypes/*/canonicalId/apiName: "id"'
+          - '/recordTypes/*/canonicalId/id: "id"'
+          - '/recordTypes/*/canonicalId/sqlName: "id"'
+          - "/recordTypes/*/accessProfiles/*/rowBoundaries: []"
+          - "/recordTypes/*/accessProfiles/*/membershipBoundaries: absent"
+          - "/recordTypes/*/membershipBoundaries: absent"
+          - "/recordTypes/*/accessProfiles/*/requiredFilters: absent"
+          - "/recordTypes/*/accessProfiles/*/requesterClients/[]"
+          - "/recordTypes/*/accessProfiles/*/actorKind: service"
+          - "/recordTypes/*/accessProfiles/*/actingFor: absent"
+          - '/recordTypes/*/accessProfiles/*/principalClaim: "sub"'
+      - id: intake-without-the-scope-reads-ada
+        outcome: refused
+        send:
+          profile: intake
+          scopes: []
+          method: GET
+          path: /v1/records/applications/{ada}
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/requiredScopes/[]"
+          - "/recordTypes/*/accessProfiles/*/operations/[]: get"
+          - "/recordTypes/*/accessProfiles/*/requiredPurposes: []"
+          - "/recordTypes/*/accessProfiles/*/taskGrant: absent"
+          - "/recordTypes/*/accessProfiles/*/requireAccessReason: absent"
+          - "/recordTypes/*/accessProfiles/*/requireConsent: absent"
+          - "/recordTypes/*/accessLog: absent"
+          - "/recordTypes/*/accessRequirements: absent"
+          - "/recordTypes/*/consentRequirements: absent"
+          - '/recordTypes/*/canonicalId/apiName: "id"'
+          - '/recordTypes/*/canonicalId/id: "id"'
+          - '/recordTypes/*/canonicalId/sqlName: "id"'
+          - "/recordTypes/*/accessProfiles/*/rowBoundaries: []"
+          - "/recordTypes/*/accessProfiles/*/membershipBoundaries: absent"
+          - "/recordTypes/*/membershipBoundaries: absent"
+          - "/recordTypes/*/accessProfiles/*/requiredFilters: absent"
+      - id: intake-with-another-client-reads-ada
+        outcome: refused
+        send:
+          profile: intake
+          client: review-desk
+          method: GET
+          path: /v1/records/applications/{ada}
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/requesterClients/[]"
+      - id: intake-with-another-kind-reads-ada
+        outcome: refused
+        send:
+          profile: intake
+          actorKind: human
+          method: GET
+          path: /v1/records/applications/{ada}
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/actorKind: service"
+          - "/recordTypes/*/accessProfiles/*/actingFor: absent"
+      - id: workflow-reads-ada
+        outcome: allowed
+        send:
+          profile: follow-up-reader
+          method: GET
+          path: /v1/records/applications/{ada}
+        exercises: []
+      - id: workflow-without-the-scope-reads-ada
+        outcome: refused
+        send:
+          profile: follow-up-reader
+          scopes: []
+          method: GET
+          path: /v1/records/applications/{ada}
+        exercises: []
+      - id: workflow-with-another-client-reads-ada
+        outcome: refused
+        send:
+          profile: follow-up-reader
+          client: application-intake
+          method: GET
+          path: /v1/records/applications/{ada}
+        exercises: []
+      - id: workflow-with-another-kind-reads-ada
+        outcome: refused
+        send:
+          profile: follow-up-reader
+          actorKind: human
+          method: GET
+          path: /v1/records/applications/{ada}
+        exercises: []
+      - id: reviewer-reads-ada
+        outcome: allowed
+        send:
+          profile: application-reviewer
+          method: GET
+          path: /v1/records/applications/{ada}
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/actorKind: human"
+      - id: reviewer-without-the-scope-reads-ada
+        outcome: refused
+        send:
+          profile: application-reviewer
+          scopes: []
+          method: GET
+          path: /v1/records/applications/{ada}
+        exercises: []
+      - id: reviewer-with-another-client-reads-ada
+        outcome: refused
+        send:
+          profile: application-reviewer
+          client: application-intake
+          method: GET
+          path: /v1/records/applications/{ada}
+        exercises: []
+      - id: reviewer-with-another-kind-reads-ada
+        outcome: refused
+        send:
+          profile: application-reviewer
+          actorKind: service
+          method: GET
+          path: /v1/records/applications/{ada}
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/actorKind: human"
+      - id: intake-without-a-principal-reads-ada
+        outcome: refused
+        send:
+          profile: intake
+          principal: ""
+          method: GET
+          path: /v1/records/applications/{ada}
+        exercises:
+          - '/recordTypes/*/accessProfiles/*/principalClaim: "sub"'
+      - id: workflow-selects-the-email-of-ada
+        outcome: allowed
+        send:
+          profile: follow-up-reader
+          method: GET
+          path: /v1/records/applications/{ada}
+          query: {$select: email}
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/readableFields/[]"
+          - "/recordTypes/*/classification: internal"
+          - "/recordTypes/*/canonicalId/classification: internal"
+          - "/recordTypes/*/fields/*/classification: internal"
+          - "/recordTypes/*/storedFields/[]/classification: internal"
+          - "/recordTypes/*/canonicalId/encryption: absent"
+          - "/recordTypes/*/fields/*/encryption: absent"
+          - "/recordTypes/*/storedFields/[]/encryption: absent"
+          - "/recordTypes/*/disclosureConditions: absent"
+      - id: reviewer-selects-the-email-of-ada
+        outcome: refused
+        send:
+          profile: application-reviewer
+          method: GET
+          path: /v1/records/applications/{ada}
+          query: {$select: email}
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/readableFields/[]"
+          - "/recordTypes/*/classification: internal"
+          - "/recordTypes/*/canonicalId/classification: internal"
+          - "/recordTypes/*/fields/*/classification: internal"
+          - "/recordTypes/*/storedFields/[]/classification: internal"
+          - "/recordTypes/*/canonicalId/encryption: absent"
+          - "/recordTypes/*/fields/*/encryption: absent"
+          - "/recordTypes/*/storedFields/[]/encryption: absent"
+          - "/recordTypes/*/disclosureConditions: absent"
+      - id: intake-reads-the-registry-description
+        outcome: allowed
+        send:
+          profile: intake
+          method: GET
+          path: /v1/registry
+        exercises:
+          - '/defaultLanguage: "en"'
+          - "/**: unused"
+      - id: intake-reads-the-schema-of-applications
+        outcome: allowed
+        send:
+          profile: intake
+          method: GET
+          path: /v1/schemas/application
+        exercises:
+          - "/metadataInventory/recordTypes/[]/entries/[]/operation: create"
+          - "/metadataInventory/recordTypes/[]/entries/[]/operation: get"
+          - "/metadataInventory/recordTypes/[]/entries/[]/readableFields/[]"
+      - id: intake-without-the-scope-reads-the-schema-of-applications
+        outcome: refused
+        send:
+          profile: intake
+          scopes: []
+          method: GET
+          path: /v1/schemas/application
+        exercises:
+          - "/metadataInventory/recordTypes/[]/entries/[]/operation: create"
+          - "/metadataInventory/recordTypes/[]/entries/[]/operation: get"
+          - "/metadataInventory/recordTypes/[]/entries/[]/readableFields/[]"
+          - "/metadataInventory/recordTypes/[]/entries/[]/**: unused"
+          - "/datasets/[]/**: unused"
+          - "/display/**: unused"
+
+      # Filing an application.
+      - id: intake-files-bo
+        outcome: allowed
+        send:
+          profile: intake
+          method: POST
+          path: /v1/records/applications
+          body: {data: {applicantName: Bo, benefitProgram: housing-support, requestedAmount: 900, email: bo@example.test, noticeAllowed: true}}
+          keep: {bo: /data/recordId}
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/operations/[]: create"
+          - "/recordTypes/*/accessProfiles/*/writableFields/[]"
+          - "/recordTypes/*/fields/*/required: true"
+          - "/recordTypes/*/storedFields/[]/required: true"
+          - "/recordTypes/*/fields/*/requiredWhen: absent"
+          - "/recordTypes/*/fields/*/allowedWhen: absent"
+          - "/recordTypes/*/fields/*/pattern: absent"
+          - "/recordTypes/*/constraints: {}"
+          - "/recordTypes/*/fields/*/generate: absent"
+          - "/recordTypes/*/mutationMode: create-only"
+          - "/recordTypes/*/changeControl: absent"
+          - "/recordTypes/*/canonicalId/fieldType/**"
+          - "/recordTypes/*/fields/*/fieldType/**"
+          - "/recordTypes/*/storedFields/[]/fieldType/**"
+      - id: intake-reads-bo
+        outcome: allowed
+        send:
+          profile: intake
+          method: GET
+          path: /v1/records/applications/{bo}
+        exercises: []
+      - id: intake-leaves-out-the-email
+        outcome: refused
+        send:
+          profile: intake
+          method: POST
+          path: /v1/records/applications
+          body: {data: {applicantName: Cy, benefitProgram: housing-support, requestedAmount: 900, noticeAllowed: true}}
+        exercises:
+          - "/recordTypes/*/fields/*/required: true"
+          - "/recordTypes/*/storedFields/[]/required: true"
+          - "/recordTypes/*/fields/*/requiredWhen: absent"
+          - "/recordTypes/*/fields/*/allowedWhen: absent"
+          - "/recordTypes/*/fields/*/pattern: absent"
+          - "/recordTypes/*/constraints: {}"
+      - id: intake-files-an-amount-as-text
+        outcome: refused
+        send:
+          profile: intake
+          method: POST
+          path: /v1/records/applications
+          body: {data: {applicantName: Cy, benefitProgram: housing-support, requestedAmount: "900", email: cy@example.test, noticeAllowed: true}}
+        exercises: []
+      - id: intake-files-an-unknown-field
+        outcome: refused
+        send:
+          profile: intake
+          method: POST
+          path: /v1/records/applications
+          body: {data: {applicantName: Cy, benefitProgram: housing-support, requestedAmount: 900, email: cy@example.test, noticeAllowed: true, reviewer: dee}}
+        exercises:
+          - "/recordTypes/*/fields/*/generate: absent"
+      - id: intake-changes-ada
+        outcome: refused
+        send:
+          profile: intake
+          method: PATCH
+          path: /v1/records/applications/{ada}
+          ifMatch: /v1/records/applications/{ada}
+          body: [{op: replace, path: /data/applicantName, value: Ada Again}]
+        exercises:
+          - "/recordTypes/*/mutationMode: create-only"
+          - "/recordTypes/*/changeControl: absent"
+      - id: intake-reads-the-history-of-ada
+        outcome: refused
+        send:
+          profile: intake
+          method: GET
+          path: /v1/records/applications/{ada}/revisions
+        exercises:
+          - "/recordTypes/*/**: unused"
+      - id: intake-uses-the-key-of-ada-for-another-application
+        outcome: refused
+        send:
+          profile: intake
+          method: POST
+          path: /v1/records/applications
+          headers: {Idempotency-Key: intake-files-ada}
+          body: {data: {applicantName: Cy, benefitProgram: housing-support, requestedAmount: 900, email: cy@example.test, noticeAllowed: true}}
+        exercises: []
+      - id: workflow-files-an-application
+        outcome: refused
+        send:
+          profile: follow-up-reader
+          method: POST
+          path: /v1/records/applications
+          body: {data: {applicantName: Cy, benefitProgram: housing-support, requestedAmount: 900, email: cy@example.test, noticeAllowed: true}}
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/operations/[]: create"
+          - "/recordTypes/*/accessProfiles/*/writableFields/[]"
+      - id: reviewer-files-an-application
+        outcome: refused
+        send:
+          profile: application-reviewer
+          method: POST
+          path: /v1/records/applications
+          body: {data: {applicantName: Cy, benefitProgram: housing-support, requestedAmount: 900, email: cy@example.test, noticeAllowed: true}}
+        exercises: []
+
+  - id: business-registration
+    path: products/platform/examples/service-previews/business-registration/project
+    requests:
+      # State from before the upgrade: two businesses, one of them claimed.
+      - id: registrar-registers-the-mill
+        outcome: allowed
+        send:
+          seed: true
+          profile: business-registrar
+          claims: {registry_office: central}
+          method: POST
+          path: /v1/actions/register-business
+          body: {input: {legalName: Mill Cooperative, registrationNumber: BR-0001}}
+          keep: {mill: /results/business/recordId}
+        exercises: []
+      - id: registrar-registers-the-bakery
+        outcome: allowed
+        send:
+          seed: true
+          profile: business-registrar
+          claims: {registry_office: central}
+          method: POST
+          path: /v1/actions/register-business
+          body: {input: {legalName: Bakery Cooperative, registrationNumber: BR-0002}}
+          keep: {bakery: /results/business/recordId}
+        exercises: []
+      - id: steward-asks-for-the-conditions-of-the-mill
+        outcome: allowed
+        send:
+          seed: true
+          profile: business-claim-steward
+          method: POST
+          path: /v1/actions/issue-business-claim-proof/target-conditions
+          body: {input: {businessId: "{mill}"}}
+          keep: {mill-conditions: /preconditions}
+        exercises: []
+      - id: steward-issues-a-proof-for-the-mill
+        outcome: allowed
+        send:
+          seed: true
+          profile: business-claim-steward
+          method: POST
+          path: /v1/actions/issue-business-claim-proof
+          body: {input: {businessId: "{mill}", proof: AAAAAAAAAA}, preconditions: "{mill-conditions}"}
+        exercises: []
+      - id: service-claims-the-mill-for-alice
+        outcome: allowed
+        send:
+          seed: true
+          profile: business-claim-service
+          method: POST
+          path: /v1/actions/claim-business
+          body: {input: {businessId: "{mill}", proof: AAAAAAAAAA, principal: alice}}
+        exercises: []
+      - id: steward-finds-the-link-of-the-mill
+        outcome: allowed
+        send:
+          seed: true
+          profile: business-claim-steward
+          method: GET
+          path: /v1/records/business-claim-memberships
+          query: {$filter: "businessId eq '{mill}'"}
+          keep: {mill-link: /items/0/recordId}
+        exercises:
+          - "/queryInventory/operations/[]/filterFields/[]/operators/[]: equals"
+          - "/recordTypes/*/accessProfiles/*/filterableFields/[]"
+          - "/queryInventory/operations/[]/selectorFields/[]"
+
+      # Who may read a business: the office of the registrar, or a link to the business.
+      - id: registrar-reads-the-mill
+        outcome: allowed
+        send:
+          profile: business-registrar
+          claims: {registry_office: central}
+          method: GET
+          path: /v1/records/businesses/{mill}
+        exercises:
+          - '/recordTypes/*/canonicalId/apiName: "id"'
+          - '/recordTypes/*/canonicalId/id: "id"'
+          - '/recordTypes/*/canonicalId/sqlName: "id"'
+          - "/recordTypes/*/accessProfiles/*/rowBoundaries/[]/claim"
+          - "/recordTypes/*/accessProfiles/*/rowBoundaries/[]/operator: equals"
+          - "/recordTypes/*/accessProfiles/*/requiredScopes/[]"
+          - "/recordTypes/*/accessProfiles/*/operations/[]: get"
+          - "/recordTypes/*/accessProfiles/*/requiredPurposes: []"
+          - "/recordTypes/*/accessProfiles/*/taskGrant: absent"
+          - "/recordTypes/*/accessProfiles/*/requireAccessReason: absent"
+          - "/recordTypes/*/accessProfiles/*/requireConsent: absent"
+          - "/recordTypes/*/accessLog: absent"
+          - "/recordTypes/*/accessRequirements: absent"
+          - "/recordTypes/*/consentRequirements: absent"
+          - "/recordTypes/*/accessProfiles/*/requesterClients/[]"
+          - '/recordTypes/*/accessProfiles/*/principalClaim: "sub"'
+          - "/recordTypes/*/accessProfiles/*/actorKind: human"
+          - "/recordTypes/*/accessProfiles/*/actingFor: absent"
+          - "/recordTypes/*/accessProfiles/*/readableFields/[]"
+          - "/recordTypes/*/classification: internal"
+          - "/recordTypes/*/canonicalId/classification: internal"
+          - "/recordTypes/*/fields/*/classification: internal"
+          - "/recordTypes/*/storedFields/[]/classification: internal"
+          - "/recordTypes/*/canonicalId/encryption: absent"
+          - "/recordTypes/*/fields/*/encryption: absent"
+          - "/recordTypes/*/storedFields/[]/encryption: absent"
+          - "/recordTypes/*/disclosureConditions: absent"
+      - id: registrar-of-another-office-reads-the-mill
+        outcome: refused
+        send:
+          profile: business-registrar
+          claims: {registry_office: north}
+          method: GET
+          path: /v1/records/businesses/{mill}
+        exercises:
+          - '/recordTypes/*/canonicalId/apiName: "id"'
+          - '/recordTypes/*/canonicalId/id: "id"'
+          - '/recordTypes/*/canonicalId/sqlName: "id"'
+          - "/recordTypes/*/accessProfiles/*/rowBoundaries/[]/claim"
+          - "/recordTypes/*/accessProfiles/*/rowBoundaries/[]/operator: equals"
+      - id: registrar-without-the-scope-reads-the-mill
+        outcome: refused
+        send:
+          profile: business-registrar
+          claims: {registry_office: central}
+          scopes: ["registry:business:claim"]
+          method: GET
+          path: /v1/records/businesses/{mill}
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/requiredScopes/[]"
+          - "/recordTypes/*/accessProfiles/*/operations/[]: get"
+          - "/recordTypes/*/accessProfiles/*/requiredPurposes: []"
+          - "/recordTypes/*/accessProfiles/*/taskGrant: absent"
+          - "/recordTypes/*/accessProfiles/*/requireAccessReason: absent"
+          - "/recordTypes/*/accessProfiles/*/requireConsent: absent"
+          - "/recordTypes/*/accessLog: absent"
+          - "/recordTypes/*/accessRequirements: absent"
+          - "/recordTypes/*/consentRequirements: absent"
+      - id: registrar-with-another-client-reads-the-mill
+        outcome: refused
+        send:
+          profile: business-registrar
+          client: business-claimant
+          claims: {registry_office: central}
+          method: GET
+          path: /v1/records/businesses/{mill}
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/requesterClients/[]"
+      - id: registrar-without-a-principal-reads-the-mill
+        outcome: refused
+        send:
+          profile: business-registrar
+          principal: ""
+          claims: {registry_office: central}
+          method: GET
+          path: /v1/records/businesses/{mill}
+        exercises:
+          - '/recordTypes/*/accessProfiles/*/principalClaim: "sub"'
+      - id: service-reads-the-mill-as-registrar
+        outcome: refused
+        send:
+          profile: business-registrar
+          actorKind: service
+          claims: {registry_office: central}
+          method: GET
+          path: /v1/records/businesses/{mill}
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/actorKind: human"
+          - "/recordTypes/*/accessProfiles/*/actingFor: absent"
+      - id: registrar-lists-businesses
+        outcome: allowed
+        send:
+          profile: business-registrar
+          claims: {registry_office: central}
+          method: GET
+          path: /v1/records/businesses
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/operations/[]: list"
+          - "/queryInventory/operations/[]/kind: list"
+          - "/queryInventory/operations/[]/projectionFields/[]"
+          - "/queryInventory/operations/[]/requiredFilters: absent"
+          - "/recordTypes/*/accessProfiles/*/requiredFilters: absent"
+      - id: registrar-reads-two-businesses-at-once
+        outcome: allowed
+        send:
+          profile: business-registrar
+          claims: {registry_office: central}
+          method: POST
+          path: /v1/records/businesses:get
+          body: {ids: ["{mill}", "{bakery}"]}
+        exercises: []
+      - id: steward-reads-two-businesses-at-once
+        outcome: refused
+        send:
+          profile: business-claim-steward
+          method: POST
+          path: /v1/records/businesses:get
+          body: {ids: ["{mill}", "{bakery}"]}
+        exercises: []
+      - id: claimant-lists-businesses
+        outcome: refused
+        send:
+          profile: business-claimant
+          principal: alice
+          method: GET
+          path: /v1/records/businesses
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/operations/[]: list"
+          - "/queryInventory/operations/[]/kind: list"
+          - "/queryInventory/operations/[]/projectionFields/[]"
+          - "/queryInventory/operations/[]/requiredFilters: absent"
+          - "/recordTypes/*/accessProfiles/*/requiredFilters: absent"
+      - id: alice-reads-the-mill
+        outcome: allowed
+        send:
+          profile: business-claimant
+          principal: alice
+          method: GET
+          path: /v1/records/businesses/{mill}
+        exercises:
+          - '/recordTypes/*/accessProfiles/*/membershipBoundaries/[]/field: "id"'
+          - '/recordTypes/*/membershipBoundaries/*/[]/field: "id"'
+          - "/recordTypes/*/accessProfiles/*/requiredScopes: []"
+          - "/recordTypes/*/accessProfiles/*/membershipBoundaries/[]/membershipRecordType"
+          - "/recordTypes/*/membershipBoundaries/*/[]/membershipRecordType"
+          - "/recordTypes/*/membership/profiles/[]"
+          - "/recordTypes/*/accessProfiles/*/membershipBoundaries/[]/fields: absent"
+          - "/recordTypes/*/accessProfiles/*/membershipBoundaries/[]/validFromField: absent"
+          - "/recordTypes/*/accessProfiles/*/membershipBoundaries/[]/validUntilField: absent"
+          - "/recordTypes/*/membershipBoundaries/*/[]/fields: absent"
+          - "/recordTypes/*/membershipBoundaries/*/[]/validFromColumn: absent"
+          - "/recordTypes/*/membershipBoundaries/*/[]/validUntilColumn: absent"
+          - "/recordTypes/*/membership/validity: absent"
+      - id: bob-reads-the-mill
+        outcome: refused
+        send:
+          profile: business-claimant
+          principal: bob
+          method: GET
+          path: /v1/records/businesses/{mill}
+        exercises:
+          - '/recordTypes/*/accessProfiles/*/membershipBoundaries/[]/field: "id"'
+          - '/recordTypes/*/membershipBoundaries/*/[]/field: "id"'
+          - "/recordTypes/*/accessProfiles/*/requiredScopes: []"
+          - "/recordTypes/*/accessProfiles/*/membershipBoundaries/[]/membershipRecordType"
+          - "/recordTypes/*/membershipBoundaries/*/[]/membershipRecordType"
+          - "/recordTypes/*/membership/profiles/[]"
+          - "/recordTypes/*/accessProfiles/*/membershipBoundaries/[]/fields: absent"
+          - "/recordTypes/*/accessProfiles/*/membershipBoundaries/[]/validFromField: absent"
+          - "/recordTypes/*/accessProfiles/*/membershipBoundaries/[]/validUntilField: absent"
+          - "/recordTypes/*/membershipBoundaries/*/[]/fields: absent"
+          - "/recordTypes/*/membershipBoundaries/*/[]/validFromColumn: absent"
+          - "/recordTypes/*/membershipBoundaries/*/[]/validUntilColumn: absent"
+          - "/recordTypes/*/membership/validity: absent"
+      - id: alice-reads-the-bakery
+        outcome: refused
+        send:
+          profile: business-claimant
+          principal: alice
+          method: GET
+          path: /v1/records/businesses/{bakery}
+        exercises: []
+      - id: alice-reads-the-mill-with-another-client
+        outcome: refused
+        send:
+          profile: business-claimant
+          principal: alice
+          client: business-registrar
+          method: GET
+          path: /v1/records/businesses/{mill}
+        exercises: []
+      - id: service-reads-the-mill-as-claimant
+        outcome: refused
+        send:
+          profile: business-claimant
+          principal: alice
+          actorKind: service
+          method: GET
+          path: /v1/records/businesses/{mill}
+        exercises: []
+      - id: steward-reads-the-mill
+        outcome: refused
+        send:
+          profile: business-claim-steward
+          method: GET
+          path: /v1/records/businesses/{mill}
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/readableFields/[]"
+          - "/recordTypes/*/classification: internal"
+          - "/recordTypes/*/canonicalId/classification: internal"
+          - "/recordTypes/*/fields/*/classification: internal"
+          - "/recordTypes/*/storedFields/[]/classification: internal"
+          - "/recordTypes/*/canonicalId/encryption: absent"
+          - "/recordTypes/*/fields/*/encryption: absent"
+          - "/recordTypes/*/storedFields/[]/encryption: absent"
+          - "/recordTypes/*/disclosureConditions: absent"
+
+      # Links between a person and a business.
+      - id: steward-lists-the-links
+        outcome: allowed
+        send:
+          profile: business-claim-steward
+          method: GET
+          path: /v1/records/business-claim-memberships
+        exercises:
+          - "/recordTypes/*/classification: restricted"
+          - "/recordTypes/*/fields/*/classification: restricted"
+          - "/recordTypes/*/storedFields/[]/classification: restricted"
+      - id: steward-reads-the-link-of-the-mill
+        outcome: allowed
+        send:
+          profile: business-claim-steward
+          method: GET
+          path: /v1/records/business-claim-memberships/{mill-link}
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/rowBoundaries: []"
+          - "/recordTypes/*/accessProfiles/*/membershipBoundaries: absent"
+          - "/recordTypes/*/membershipBoundaries: absent"
+      - id: steward-without-the-scope-lists-the-links
+        outcome: refused
+        send:
+          profile: business-claim-steward
+          scopes: []
+          method: GET
+          path: /v1/records/business-claim-memberships
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/rowBoundaries: []"
+          - "/recordTypes/*/accessProfiles/*/membershipBoundaries: absent"
+          - "/recordTypes/*/membershipBoundaries: absent"
+      - id: steward-with-another-client-lists-the-links
+        outcome: refused
+        send:
+          profile: business-claim-steward
+          client: business-registrar
+          method: GET
+          path: /v1/records/business-claim-memberships
+        exercises: []
+      - id: service-lists-the-links-as-steward
+        outcome: refused
+        send:
+          profile: business-claim-steward
+          actorKind: service
+          method: GET
+          path: /v1/records/business-claim-memberships
+        exercises: []
+      - id: steward-filters-the-links-by-person
+        outcome: refused
+        send:
+          profile: business-claim-steward
+          method: GET
+          path: /v1/records/business-claim-memberships
+          query: {$filter: "principal eq 'alice'"}
+        exercises:
+          - "/queryInventory/operations/[]/filterFields/[]/operators/[]: equals"
+          - "/queryInventory/operations/[]/filterFields/[]/operators/[]: in"
+          - "/queryInventory/operations/[]/filterFields/[]/operators/[]: is-null"
+          - "/queryInventory/operations/[]/filterFields/[]/operators/[]: is-not-null"
+          - "/recordTypes/*/accessProfiles/*/filterableFields/[]"
+          - "/queryInventory/operations/[]/selectorFields/[]"
+      - id: steward-filters-the-links-by-some-businesses
+        outcome: allowed
+        send:
+          profile: business-claim-steward
+          method: GET
+          path: /v1/records/business-claim-memberships
+          query: {$filter: "businessId in ('{mill}','{bakery}')"}
+        exercises:
+          - "/queryInventory/operations/[]/filterFields/[]/operators/[]: in"
+      - id: steward-filters-the-links-without-a-business
+        outcome: allowed
+        send:
+          profile: business-claim-steward
+          method: GET
+          path: /v1/records/business-claim-memberships
+          query: {$filter: businessId eq null}
+        exercises:
+          - "/queryInventory/operations/[]/filterFields/[]/operators/[]: is-null"
+      - id: steward-filters-the-links-with-a-business
+        outcome: allowed
+        send:
+          profile: business-claim-steward
+          method: GET
+          path: /v1/records/business-claim-memberships
+          query: {$filter: businessId ne null}
+        exercises:
+          - "/queryInventory/operations/[]/filterFields/[]/operators/[]: is-not-null"
+      - id: steward-counts-the-links
+        outcome: refused
+        send:
+          profile: business-claim-steward
+          method: GET
+          path: /v1/records/business-claim-memberships
+          query: {$count: "true"}
+        exercises:
+          - "/queryInventory/operations/[]/**: unused"
+          - "/recordTypes/*/**: unused"
+      - id: registrar-lists-the-links
+        outcome: refused
+        send:
+          profile: business-registrar
+          claims: {registry_office: central}
+          method: GET
+          path: /v1/records/business-claim-memberships
+        exercises:
+          - "/recordTypes/*/classification: restricted"
+          - "/recordTypes/*/fields/*/classification: restricted"
+          - "/recordTypes/*/storedFields/[]/classification: restricted"
+      - id: steward-reads-the-registry-description
+        outcome: allowed
+        send:
+          profile: business-claim-steward
+          method: GET
+          path: /v1/registry
+        exercises:
+          - '/defaultLanguage: "en"'
+          - "/**: unused"
+      - id: steward-reads-the-schema-of-the-links
+        outcome: allowed
+        send:
+          profile: business-claim-steward
+          method: GET
+          path: /v1/schemas/business-claim-membership
+        exercises:
+          - "/metadataInventory/recordTypes/[]/entries/[]/operation: get"
+          - "/metadataInventory/recordTypes/[]/entries/[]/operation: list"
+          - "/metadataInventory/recordTypes/[]/entries/[]/readableFields/[]"
+      - id: registrar-reads-the-schema-of-the-links
+        outcome: refused
+        send:
+          profile: business-registrar
+          claims: {registry_office: central}
+          method: GET
+          path: /v1/schemas/business-claim-membership
+        exercises:
+          - "/metadataInventory/recordTypes/[]/entries/[]/operation: get"
+          - "/metadataInventory/recordTypes/[]/entries/[]/operation: list"
+          - "/metadataInventory/recordTypes/[]/entries/[]/readableFields/[]"
+          - "/metadataInventory/recordTypes/[]/entries/[]/**: unused"
+          - "/datasets/[]/**: unused"
+          - "/display/**: unused"
+
+      # The lookup of a registration number.
+      - id: service-looks-up-the-mill
+        outcome: allowed
+        send:
+          profile: business-claim-service
+          method: POST
+          path: /v1/records/businesses:lookup
+          body: {selector: registration-number, values: {registrationNumber: BR-0001}}
+        exercises:
+          - "/recordTypes/*/lookups/*/fields/[]"
+          - "/recordTypes/*/accessProfiles/*/lookups/[]/valueOrigin: request"
+          - "/recordTypes/*/accessProfiles/*/lookups/[]/claimMapping: {}"
+          - "/recordTypes/*/accessProfiles/*/operations/[]: lookup"
+          - "/metadataInventory/recordTypes/[]/entries/[]/operation: lookup"
+          - "/recordTypes/*/accessProfiles/*/actorKind: service"
+      - id: service-looks-up-an-unknown-number
+        outcome: refused
+        send:
+          profile: business-claim-service
+          method: POST
+          path: /v1/records/businesses:lookup
+          body: {selector: registration-number, values: {registrationNumber: BR-9999}}
+        exercises:
+          - "/recordTypes/*/lookups/*/fields/[]"
+          - "/recordTypes/*/accessProfiles/*/lookups/[]/valueOrigin: request"
+          - "/recordTypes/*/accessProfiles/*/lookups/[]/claimMapping: {}"
+      - id: service-without-the-scope-looks-up-the-mill
+        outcome: refused
+        send:
+          profile: business-claim-service
+          scopes: []
+          method: POST
+          path: /v1/records/businesses:lookup
+          body: {selector: registration-number, values: {registrationNumber: BR-0001}}
+        exercises: []
+      - id: service-with-another-client-looks-up-the-mill
+        outcome: refused
+        send:
+          profile: business-claim-service
+          client: business-registrar
+          method: POST
+          path: /v1/records/businesses:lookup
+          body: {selector: registration-number, values: {registrationNumber: BR-0001}}
+        exercises: []
+      - id: person-looks-up-the-mill-as-service
+        outcome: refused
+        send:
+          profile: business-claim-service
+          actorKind: human
+          method: POST
+          path: /v1/records/businesses:lookup
+          body: {selector: registration-number, values: {registrationNumber: BR-0001}}
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/actorKind: service"
+      - id: registrar-looks-up-the-mill
+        outcome: refused
+        send:
+          profile: business-registrar
+          claims: {registry_office: central}
+          method: POST
+          path: /v1/records/businesses:lookup
+          body: {selector: registration-number, values: {registrationNumber: BR-0001}}
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/operations/[]: lookup"
+          - "/metadataInventory/recordTypes/[]/entries/[]/operation: lookup"
+
+      # Registering a business, planned by the script.
+      - id: registrar-registers-the-smithy
+        outcome: allowed
+        send:
+          profile: business-registrar
+          claims: {registry_office: central}
+          method: POST
+          path: /v1/actions/register-business
+          body: {input: {legalName: " Smithy Cooperative ", registrationNumber: BR-0003}}
+          keep: {smithy: /results/business/recordId}
+        exercises:
+          - "/actionInventory/actions/[]/handler/kind: rhai"
+          - "/actionInventory/actions/[]/handler/refusals/*"
+          - "/actionInventory/actions/[]/inputs/[]/pattern: absent"
+          - "/actionInventory/actions/[]/requires: absent"
+          - "/actionInventory/actions/[]/inputs/[]/required: true"
+          - "/actionInventory/actions/[]/inputs/[]/classification: internal"
+          - "/actionInventory/actions/[]/handler/writes/[]/requiredFields/[]"
+          - "/recordTypes/*/fields/*/required: true"
+          - "/recordTypes/*/storedFields/[]/required: true"
+          - "/recordTypes/*/fields/*/required: false"
+          - "/recordTypes/*/storedFields/[]/required: false"
+          - "/actionInventory/actions/[]/inputs/[]/requiredWhen: absent"
+          - "/actionInventory/actions/[]/inputs/[]/allowedWhen: absent"
+          - "/actionInventory/actions/[]/inputs/[]/derivedRequiredWhen: absent"
+          - "/actionInventory/actions/[]/inputs/[]/derivedAllowedWhen: absent"
+          - "/recordTypes/*/fields/*/requiredWhen: absent"
+          - "/recordTypes/*/fields/*/allowedWhen: absent"
+          - "/recordTypes/*/fields/*/generate: absent"
+          - "/recordTypes/*/fields/*/pattern: absent"
+          - "/recordTypes/*/constraints/*/type: unique"
+          - "/recordTypes/*/constraints/*/activeOnly: absent"
+          - "/recordTypes/*/constraints/*/when: absent"
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/rowBoundaries/[]/claim"
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/rowBoundaries/[]/operator: equals"
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/operation: create"
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/source/kind: effect"
+          - "/actionInventory/actions/[]/targetUses/[]/operation: create"
+          - "/actionInventory/actions/[]/targetUses/[]/source/kind: effect"
+          - "/actionInventory/access/[]/operation: invoke"
+          - "/actionInventory/actions/[]/permissions/[]/operations/[]: invoke"
+          - "/actionInventory/actions/[]/permissions/[]/results/[]"
+          - "/actionInventory/routes/[]/kind: invoke"
+          - "/actionInventory/routes/[]/method: POST"
+          - "/actionInventory/routes/[]/operation: invoke"
+          - "/actionInventory/actions/[]/execution/mode: immediate"
+          - "/actionInventory/actions/[]/handler/writes/[]/operation: create"
+          - "/actionInventory/actions/[]/permissions/[]/requiredScopes/[]"
+          - "/actionInventory/actions/[]/permissions/[]/requiredPurposes: []"
+          - "/actionInventory/actions/[]/permissions/[]/taskGrant: absent"
+          - "/actionInventory/actions/[]/permissions/[]/requireAccessReason: absent"
+          - '/actionInventory/actions/[]/permissions/[]/principalClaim: "sub"'
+          - "/actionInventory/actions/[]/permissions/[]/requesterClients/[]"
+          - "/actionInventory/actions/[]/permissions/[]/actorKind: human"
+          - "/actionInventory/actions/[]/permissions/[]/actingFor: absent"
+          - "/recordTypes/*/canonicalId/fieldType/**"
+          - "/actionInventory/actions/[]/handler/limits/**"
+          - "/actionInventory/actions/[]/handler/writes/[]/fieldTypes/**"
+          - "/recordTypes/*/fields/*/fieldType/**"
+          - "/recordTypes/*/storedFields/[]/fieldType/**"
+      - id: registrar-reads-the-smithy
+        outcome: allowed
+        send:
+          profile: business-registrar
+          claims: {registry_office: central}
+          method: GET
+          path: /v1/records/businesses/{smithy}
+        exercises: []
+      - id: registrar-registers-a-blank-name
+        outcome: refused
+        send:
+          profile: business-registrar
+          claims: {registry_office: central}
+          method: POST
+          path: /v1/actions/register-business
+          body: {input: {legalName: " ", registrationNumber: BR-0004}}
+        exercises:
+          - "/actionInventory/actions/[]/handler/kind: rhai"
+          - "/actionInventory/actions/[]/handler/refusals/*"
+          - "/actionInventory/actions/[]/inputs/[]/pattern: absent"
+          - "/actionInventory/actions/[]/requires: absent"
+      - id: registrar-registers-a-blank-number
+        outcome: refused
+        send:
+          profile: business-registrar
+          claims: {registry_office: central}
+          method: POST
+          path: /v1/actions/register-business
+          body: {input: {legalName: Forge Cooperative, registrationNumber: " "}}
+        exercises:
+          - "/actionInventory/actions/[]/handler/refusals/*"
+      - id: registrar-registers-a-number-twice
+        outcome: refused
+        send:
+          profile: business-registrar
+          claims: {registry_office: central}
+          method: POST
+          path: /v1/actions/register-business
+          body: {input: {legalName: Forge Cooperative, registrationNumber: BR-0003}}
+        exercises:
+          - "/recordTypes/*/constraints/*/type: unique"
+          - "/recordTypes/*/constraints/*/activeOnly: absent"
+          - "/recordTypes/*/constraints/*/when: absent"
+      - id: registrar-of-another-office-registers-a-business
+        outcome: refused
+        send:
+          profile: business-registrar
+          claims: {registry_office: north}
+          method: POST
+          path: /v1/actions/register-business
+          body: {input: {legalName: Forge Cooperative, registrationNumber: BR-0004}}
+        exercises:
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/rowBoundaries/[]/claim"
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/rowBoundaries/[]/operator: equals"
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/operation: create"
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/source/kind: effect"
+          - "/actionInventory/actions/[]/targetUses/[]/operation: create"
+          - "/actionInventory/actions/[]/targetUses/[]/source/kind: effect"
+      - id: registrar-without-the-scope-registers-a-business
+        outcome: refused
+        send:
+          profile: business-registrar
+          claims: {registry_office: central}
+          scopes: ["registry:business:claim"]
+          method: POST
+          path: /v1/actions/register-business
+          body: {input: {legalName: Forge Cooperative, registrationNumber: BR-0004}}
+        exercises:
+          - "/actionInventory/actions/[]/permissions/[]/requiredScopes/[]"
+          - "/actionInventory/actions/[]/permissions/[]/requiredPurposes: []"
+          - "/actionInventory/actions/[]/permissions/[]/taskGrant: absent"
+          - "/actionInventory/actions/[]/permissions/[]/requireAccessReason: absent"
+      - id: registrar-without-a-principal-registers-a-business
+        outcome: refused
+        send:
+          profile: business-registrar
+          principal: ""
+          claims: {registry_office: central}
+          method: POST
+          path: /v1/actions/register-business
+          body: {input: {legalName: Forge Cooperative, registrationNumber: BR-0004}}
+        exercises:
+          - '/actionInventory/actions/[]/permissions/[]/principalClaim: "sub"'
+      - id: registrar-with-another-client-registers-a-business
+        outcome: refused
+        send:
+          profile: business-registrar
+          client: business-claimant
+          claims: {registry_office: central}
+          method: POST
+          path: /v1/actions/register-business
+          body: {input: {legalName: Forge Cooperative, registrationNumber: BR-0004}}
+        exercises:
+          - "/actionInventory/actions/[]/permissions/[]/requesterClients/[]"
+      - id: service-registers-a-business-as-registrar
+        outcome: refused
+        send:
+          profile: business-registrar
+          actorKind: service
+          claims: {registry_office: central}
+          method: POST
+          path: /v1/actions/register-business
+          body: {input: {legalName: Forge Cooperative, registrationNumber: BR-0004}}
+        exercises:
+          - "/actionInventory/actions/[]/permissions/[]/actorKind: human"
+          - "/actionInventory/actions/[]/permissions/[]/actingFor: absent"
+      - id: registrar-leaves-out-the-number
+        outcome: refused
+        send:
+          profile: business-registrar
+          claims: {registry_office: central}
+          method: POST
+          path: /v1/actions/register-business
+          body: {input: {legalName: Forge Cooperative}}
+        exercises:
+          - "/actionInventory/actions/[]/inputs/[]/required: true"
+          - "/actionInventory/actions/[]/inputs/[]/classification: internal"
+          - "/actionInventory/actions/[]/handler/writes/[]/requiredFields/[]"
+          - "/recordTypes/*/fields/*/required: true"
+          - "/recordTypes/*/storedFields/[]/required: true"
+          - "/recordTypes/*/fields/*/required: false"
+          - "/recordTypes/*/storedFields/[]/required: false"
+          - "/actionInventory/actions/[]/inputs/[]/requiredWhen: absent"
+          - "/actionInventory/actions/[]/inputs/[]/allowedWhen: absent"
+          - "/actionInventory/actions/[]/inputs/[]/derivedRequiredWhen: absent"
+          - "/actionInventory/actions/[]/inputs/[]/derivedAllowedWhen: absent"
+          - "/recordTypes/*/fields/*/requiredWhen: absent"
+          - "/recordTypes/*/fields/*/allowedWhen: absent"
+          - "/recordTypes/*/fields/*/generate: absent"
+          - "/recordTypes/*/fields/*/pattern: absent"
+      - id: steward-registers-a-business
+        outcome: refused
+        send:
+          profile: business-claim-steward
+          method: POST
+          path: /v1/actions/register-business
+          body: {input: {legalName: Forge Cooperative, registrationNumber: BR-0004}}
+        exercises:
+          - "/actionInventory/access/[]/operation: invoke"
+          - "/actionInventory/actions/[]/permissions/[]/operations/[]: invoke"
+          - "/actionInventory/actions/[]/permissions/[]/results/[]"
+          - "/actionInventory/routes/[]/kind: invoke"
+          - "/actionInventory/routes/[]/method: POST"
+          - "/actionInventory/routes/[]/operation: invoke"
+          - "/actionInventory/actions/[]/execution/mode: immediate"
+          - "/actionInventory/actions/[]/handler/writes/[]/operation: create"
+          - "/actionInventory/actions/[]/**: unused"
+      - id: registrar-changes-the-smithy
+        outcome: refused
+        send:
+          profile: business-registrar
+          claims: {registry_office: central}
+          method: PATCH
+          path: /v1/records/businesses/{smithy}
+          ifMatch: /v1/records/businesses/{smithy}
+          body: [{op: replace, path: /data/legalName, value: Forge Cooperative}]
+        exercises:
+          - "/recordTypes/*/mutationMode: mutable"
+          - "/recordTypes/*/changeControl: absent"
+
+      # Issuing and using a claim proof, with the guards of both Actions.
+      - id: steward-asks-for-the-conditions-of-the-smithy
+        outcome: allowed
+        send:
+          profile: business-claim-steward
+          method: POST
+          path: /v1/actions/issue-business-claim-proof/target-conditions
+          body: {input: {businessId: "{smithy}"}}
+          keep: {smithy-conditions: /preconditions}
+        exercises:
+          - "/actionInventory/routes/[]/kind: target-conditions"
+          - "/actionInventory/actions/[]/targetUses/[]/conditionRequired: true"
+          - "/actionInventory/actions/[]/targetUses/[]/fields/[]"
+      - id: registrar-asks-for-the-conditions-of-the-smithy
+        outcome: refused
+        send:
+          profile: business-registrar
+          claims: {registry_office: central}
+          method: POST
+          path: /v1/actions/issue-business-claim-proof/target-conditions
+          body: {input: {businessId: "{smithy}"}}
+        exercises:
+          - "/actionInventory/routes/[]/kind: target-conditions"
+          - "/actionInventory/actions/[]/targetUses/[]/conditionRequired: true"
+          - "/actionInventory/actions/[]/targetUses/[]/fields/[]"
+      - id: steward-issues-a-proof-for-the-smithy
+        outcome: allowed
+        send:
+          profile: business-claim-steward
+          method: POST
+          path: /v1/actions/issue-business-claim-proof
+          body: {input: {businessId: "{smithy}", proof: BBBBBBBBBB}, preconditions: "{smithy-conditions}"}
+        exercises:
+          - "/actionInventory/actions/[]/requires/[]/when/isNull: true"
+          - "/actionInventory/actions/[]/requires/[]/revisionUnchanged: false"
+          - "/actionInventory/actions/[]/requires/[]/when/in: absent"
+          - "/actionInventory/actions/[]/inputs/[]/pattern"
+          - "/actionInventory/actions/[]/inputs/[]/classification: restricted"
+          - "/recordTypes/*/fields/*/pattern"
+          - "/recordTypes/*/mutationMode: mutable"
+          - "/recordTypes/*/changeControl: absent"
+      - id: steward-asks-for-the-conditions-of-the-claimed-mill
+        outcome: allowed
+        send:
+          profile: business-claim-steward
+          method: POST
+          path: /v1/actions/issue-business-claim-proof/target-conditions
+          body: {input: {businessId: "{mill}"}}
+          keep: {claimed-mill-conditions: /preconditions}
+        exercises: []
+      - id: steward-issues-a-proof-for-the-claimed-mill
+        outcome: refused
+        send:
+          profile: business-claim-steward
+          method: POST
+          path: /v1/actions/issue-business-claim-proof
+          body: {input: {businessId: "{mill}", proof: CCCCCCCCCC}, preconditions: "{claimed-mill-conditions}"}
+        exercises:
+          - "/actionInventory/actions/[]/requires/[]/when/isNull: true"
+          - "/actionInventory/actions/[]/requires/[]/revisionUnchanged: false"
+          - "/actionInventory/actions/[]/requires/[]/when/in: absent"
+      - id: service-claims-the-smithy-with-another-proof
+        outcome: refused
+        send:
+          profile: business-claim-service
+          method: POST
+          path: /v1/actions/claim-business
+          body: {input: {businessId: "{smithy}", proof: CCCCCCCCCC, principal: bob}}
+        exercises:
+          - "/actionInventory/actions/[]/requires/[]/when/equals/input"
+          - "/actionInventory/actions/[]/requires/[]/when/isNull: absent"
+          - "/actionInventory/actions/[]/evidence: absent"
+          - "/actionInventory/actions/[]/commitEvidence: []"
+          - "/actionInventory/actions/[]/effects/[]/operation: create"
+          - "/actionInventory/actions/[]/effects/[]/operation: patch"
+          - "/actionInventory/actions/[]/effects/[]/target/binding/kind: create"
+          - "/actionInventory/actions/[]/effects/[]/target/binding/kind: existing"
+          - "/actionInventory/actions/[]/effects/[]/mutations/[]/kind: clear"
+          - "/actionInventory/actions/[]/effects/[]/mutations/[]/kind: set"
+          - "/actionInventory/actions/[]/effects/[]/mutations/[]/value/kind: from-input"
+          - "/actionInventory/actions/[]/effects/[]/mutations/[]/value/kind: literal"
+          - "/actionInventory/actions/[]/effects/[]/mutations/[]/value/value: (boolean)"
+          - "/actionInventory/actions/[]/effects/[]/mutations/[]/value/value: (null)"
+      - id: steward-claims-the-smithy
+        outcome: refused
+        send:
+          profile: business-claim-steward
+          method: POST
+          path: /v1/actions/claim-business
+          body: {input: {businessId: "{smithy}", proof: BBBBBBBBBB, principal: bob}}
+        exercises:
+          - "/actionInventory/actions/[]/permissions/[]/actorKind: service"
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/rowBoundaries: []"
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/membershipBoundaries: absent"
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/operation: get"
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/operation: patch"
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/source/kind: input"
+          - "/actionInventory/actions/[]/targetUses/[]/operation: get"
+          - "/actionInventory/actions/[]/targetUses/[]/operation: patch"
+          - "/actionInventory/actions/[]/targetUses/[]/source/kind: input"
+      - id: bob-reads-the-unclaimed-smithy
+        outcome: refused
+        send:
+          profile: business-claimant
+          principal: bob
+          method: GET
+          path: /v1/records/businesses/{smithy}
+        exercises: []
+      - id: service-claims-the-smithy-for-bob
+        outcome: allowed
+        send:
+          profile: business-claim-service
+          method: POST
+          path: /v1/actions/claim-business
+          body: {input: {businessId: "{smithy}", proof: BBBBBBBBBB, principal: bob}}
+        exercises:
+          - "/actionInventory/actions/[]/requires/[]/when/equals/input"
+          - "/actionInventory/actions/[]/requires/[]/when/isNull: absent"
+          - "/actionInventory/actions/[]/evidence: absent"
+          - "/actionInventory/actions/[]/commitEvidence: []"
+          - "/actionInventory/actions/[]/effects/[]/operation: create"
+          - "/actionInventory/actions/[]/effects/[]/operation: patch"
+          - "/actionInventory/actions/[]/effects/[]/target/binding/kind: create"
+          - "/actionInventory/actions/[]/effects/[]/target/binding/kind: existing"
+          - "/actionInventory/actions/[]/effects/[]/mutations/[]/kind: clear"
+          - "/actionInventory/actions/[]/effects/[]/mutations/[]/kind: set"
+          - "/actionInventory/actions/[]/effects/[]/mutations/[]/value/kind: from-input"
+          - "/actionInventory/actions/[]/effects/[]/mutations/[]/value/kind: literal"
+          - "/actionInventory/actions/[]/effects/[]/mutations/[]/value/value: (boolean)"
+          - "/actionInventory/actions/[]/effects/[]/mutations/[]/value/value: (null)"
+          - "/actionInventory/actions/[]/requires/[]/when/equals: (boolean)"
+          - "/actionInventory/actions/[]/concurrency: current-revision"
+          - "/actionInventory/actions/[]/targetUses/[]/conditionRequired: false"
+          - "/actionInventory/actions/[]/permissions/[]/actorKind: service"
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/rowBoundaries: []"
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/membershipBoundaries: absent"
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/operation: get"
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/operation: patch"
+          - "/actionInventory/actions/[]/permissions/[]/targets/[]/source/kind: input"
+          - "/actionInventory/actions/[]/targetUses/[]/operation: get"
+          - "/actionInventory/actions/[]/targetUses/[]/operation: patch"
+          - "/actionInventory/actions/[]/targetUses/[]/source/kind: input"
+          - "/actionInventory/actions/[]/inputs/[]/fieldType/**"
+          - "/actionInventory/actions/[]/requires/[]/fieldTypes/**"
+          - "/recordTypes/*/relationships/**"
+      - id: bob-reads-the-smithy
+        outcome: allowed
+        send:
+          profile: business-claimant
+          principal: bob
+          method: GET
+          path: /v1/records/businesses/{smithy}
+        exercises: []
+      - id: service-claims-the-smithy-again
+        outcome: refused
+        send:
+          profile: business-claim-service
+          method: POST
+          path: /v1/actions/claim-business
+          body: {input: {businessId: "{smithy}", proof: BBBBBBBBBB, principal: alice}}
+        exercises:
+          - "/actionInventory/actions/[]/requires/[]/when/equals: (boolean)"
+          - "/actionInventory/actions/[]/concurrency: current-revision"
+          - "/actionInventory/actions/[]/targetUses/[]/conditionRequired: false"
+      - id: steward-issues-a-proof-of-another-form
+        outcome: refused
+        send:
+          profile: business-claim-steward
+          method: POST
+          path: /v1/actions/issue-business-claim-proof
+          body: {input: {businessId: "{smithy}", proof: short}, preconditions: "{smithy-conditions}"}
+        exercises:
+          - "/actionInventory/actions/[]/inputs/[]/pattern"
+          - "/actionInventory/actions/[]/inputs/[]/classification: restricted"
+          - "/recordTypes/*/fields/*/pattern"
+      - id: service-asks-whether-it-can-claim-the-bakery
+        outcome: allowed
+        send:
+          profile: business-claim-service
+          method: POST
+          path: /v1/actions/claim-business/availability
+          body: {targetInput: businessId, input: {businessId: "{bakery}", proof: AAAAAAAAAA, principal: bob}}
+        exercises:
+          - "/actionInventory/routes/[]/kind: availability"
+      - id: registrar-asks-whether-it-can-claim-the-bakery
+        outcome: refused
+        send:
+          profile: business-registrar
+          claims: {registry_office: central}
+          method: POST
+          path: /v1/actions/claim-business/availability
+          body: {targetInput: businessId, input: {businessId: "{bakery}", proof: AAAAAAAAAA, principal: bob}}
+        exercises:
+          - "/actionInventory/routes/[]/kind: availability"
+
+      # Ending a link.
+      - id: steward-ends-the-link-of-the-mill-for-the-smithy
+        outcome: refused
+        send:
+          profile: business-claim-steward
+          method: POST
+          path: /v1/actions/deactivate-business-claim
+          body: {input: {businessId: "{smithy}", membershipId: "{mill-link}"}}
+        exercises: []
+      - id: service-ends-the-link-of-the-mill
+        outcome: refused
+        send:
+          profile: business-claim-service
+          method: POST
+          path: /v1/actions/deactivate-business-claim
+          body: {input: {businessId: "{mill}", membershipId: "{mill-link}"}}
+        exercises: []
+      - id: steward-ends-the-link-of-the-mill
+        outcome: allowed
+        send:
+          profile: business-claim-steward
+          method: POST
+          path: /v1/actions/deactivate-business-claim
+          body: {input: {businessId: "{mill}", membershipId: "{mill-link}"}}
+        exercises: []
+      - id: steward-ends-the-link-of-the-mill-again
+        outcome: refused
+        send:
+          profile: business-claim-steward
+          method: POST
+          path: /v1/actions/deactivate-business-claim
+          body: {input: {businessId: "{mill}", membershipId: "{mill-link}"}}
+        exercises: []
+      - id: alice-reads-the-mill-without-a-link
+        outcome: refused
+        send:
+          profile: business-claimant
+          principal: alice
+          method: GET
+          path: /v1/records/businesses/{mill}
+        exercises: []
+
+      # A new link after the ended one.
+      - id: steward-asks-for-the-conditions-of-the-free-mill
+        outcome: allowed
+        send:
+          profile: business-claim-steward
+          method: POST
+          path: /v1/actions/issue-business-claim-proof/target-conditions
+          body: {input: {businessId: "{mill}"}}
+          keep: {free-mill-conditions: /preconditions}
+        exercises: []
+      - id: steward-issues-another-proof-for-the-mill
+        outcome: allowed
+        send:
+          profile: business-claim-steward
+          method: POST
+          path: /v1/actions/issue-business-claim-proof
+          body: {input: {businessId: "{mill}", proof: DDDDDDDDDD}, preconditions: "{free-mill-conditions}"}
+        exercises: []
+      - id: service-claims-the-mill-for-carol
+        outcome: allowed
+        send:
+          profile: business-claim-service
+          method: POST
+          path: /v1/actions/claim-business
+          body: {input: {businessId: "{mill}", proof: DDDDDDDDDD, principal: carol}}
+        exercises:
+          - "/recordTypes/*/constraints/*/activeOnly: true"
+          - "/recordTypes/*/constraints/*/when/equals: (boolean)"
+      - id: carol-reads-the-mill
+        outcome: allowed
+        send:
+          profile: business-claimant
+          principal: carol
+          method: GET
+          path: /v1/records/businesses/{mill}
+        exercises: []
+
+      # A list without $orderby stands in the order of the random record
+      # identifiers. After a write, ask only for what finds one Record.
+      - id: steward-reads-the-ended-link-of-the-mill
+        outcome: allowed
+        send:
+          profile: business-claim-steward
+          method: GET
+          path: /v1/records/business-claim-memberships/{mill-link}
+        exercises: []
+      - id: steward-finds-the-link-of-the-smithy
+        outcome: allowed
+        send:
+          profile: business-claim-steward
+          method: GET
+          path: /v1/records/business-claim-memberships
+          query: {$filter: "businessId eq '{smithy}'"}
+        exercises: []

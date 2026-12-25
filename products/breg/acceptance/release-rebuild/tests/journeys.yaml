@@ -1,0 +1,155 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/breg/journeys/journeys.v1.schema.json
+apiVersion: id.registrystack.org/formats/breg/journeys/v1
+kind: BRegJourneys
+journeys:
+  - id: directory-contact
+    steps:
+      - id: create-contact
+        actor: editor
+        recordType: contact
+        accessProfile: directory-editor
+        claims:
+          principal: synthetic-directory-editor
+          scopes: ["registry:directory:write"]
+          purpose: directory-administration
+          directClaims:
+            jurisdiction: zone-a
+        request:
+          type: create
+          data:
+            name: Example contact
+            email: contact@example.test
+            jurisdiction: zone-a
+        expect:
+          outcome: success
+          status: 201
+          fields:
+            name: Example contact
+            email: contact@example.test
+            jurisdiction: zone-a
+            number: SEQ-0001
+        capture: contact
+      - id: read-contact
+        actor: editor
+        recordType: contact
+        accessProfile: directory-editor
+        claims:
+          principal: synthetic-directory-editor
+          scopes: ["registry:directory:write"]
+          purpose: directory-administration
+          directClaims:
+            jurisdiction: zone-a
+        request:
+          type: get
+          recordCapture: contact
+        expect:
+          outcome: success
+          status: 200
+          fields:
+            name: Example contact
+            email: contact@example.test
+            jurisdiction: zone-a
+            number: SEQ-0001
+      - id: conceal-contact-outside-jurisdiction
+        actor: foreign-editor
+        recordType: contact
+        accessProfile: directory-editor
+        claims:
+          principal: synthetic-foreign-editor
+          scopes: ["registry:directory:write"]
+          purpose: directory-administration
+          directClaims:
+            jurisdiction: zone-b
+        request:
+          type: get
+          recordCapture: contact
+        expect:
+          outcome: refusal
+          status: 404
+          problemCode: resource.not-found
+      - id: start-registration
+        actor: editor
+        action: auto-register-contact
+        accessProfile: directory-editor
+        claims:
+          principal: synthetic-directory-editor
+          scopes: ["registry:directory:write"]
+          purpose: directory-administration
+          directClaims:
+            jurisdiction: zone-a
+        request:
+          type: proposal
+          transition: start
+          input:
+            name: Registered contact
+            email: registered@example.test
+            jurisdiction: zone-a
+        expect:
+          outcome: success
+          status: 201
+          fields:
+            state: draft
+        capture: registration-draft
+      - id: submit-registration
+        actor: editor
+        action: auto-register-contact
+        accessProfile: directory-editor
+        claims:
+          principal: synthetic-directory-editor
+          scopes: ["registry:directory:write"]
+          purpose: directory-administration
+          directClaims:
+            jurisdiction: zone-a
+        request:
+          type: proposal
+          transition: submit
+          proposalCapture: registration-draft
+          idempotencyKey: submit-registration
+        expect:
+          outcome: success
+          status: 200
+          fields:
+            state: submitted
+      - id: await-registration
+        actor: editor
+        action: auto-register-contact
+        accessProfile: directory-editor
+        claims:
+          principal: synthetic-directory-editor
+          scopes: ["registry:directory:write"]
+          purpose: directory-administration
+          directClaims:
+            jurisdiction: zone-a
+        request:
+          type: proposal
+          transition: get
+          proposalCapture: registration-draft
+          waitSeconds: 10
+        expect:
+          outcome: success
+          status: 200
+          fields:
+            state: applied
+        captureResults:
+          contact: registered-contact
+      - id: read-registered-contact
+        actor: editor
+        recordType: contact
+        accessProfile: directory-editor
+        claims:
+          principal: synthetic-directory-editor
+          scopes: ["registry:directory:write"]
+          purpose: directory-administration
+          directClaims:
+            jurisdiction: zone-a
+        request:
+          type: get
+          recordCapture: registered-contact
+        expect:
+          outcome: success
+          status: 200
+          fields:
+            name: Registered contact
+            email: registered@example.test
+            jurisdiction: zone-a
+            number: SEQ-0002
