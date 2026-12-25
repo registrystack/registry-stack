@@ -288,6 +288,79 @@ async fn two_records_in_force_hold_the_run_until_an_operator_retries() {
     issuer.stop().await;
 }
 
+/// The register adds an optional field after the contract of the workflow was
+/// generated. A later step never sees it, and a value in it stops the run.
+#[tokio::test]
+async fn a_field_added_to_the_register_is_hidden_while_empty_and_refused_once_filled() {
+    let workflow = WORKFLOW
+        .replace(
+            "operations:\n",
+            "transforms:
+  route:
+    runtime: rhai
+    source: functions.rhai
+    entrypoint: route
+    inputs: {record: {operationOutput: lookup}}
+    output: {type: string, enum: [hidden, seen]}
+operations:\n",
+        )
+        .replace("next: found", "next: look")
+        .replace(
+            "    found: {type: finish, outcome: found}",
+            "    look:
+      type: choose
+      choose: {type: transform, transform: route, inputs: {record: {type: step, step: call}}}
+      cases: {hidden: found, seen: absent}
+    found: {type: finish, outcome: found}",
+        );
+    let project = tempfile::tempdir().expect("project");
+    for (name, content) in [
+        ("workflow.yaml", workflow),
+        ("contract.json", record_schema().to_string()),
+        (
+            "functions.rhai",
+            r#"fn route(args) { if "remark" in args.record.domainData { "seen" } else { "hidden" } }"#
+                .to_owned(),
+        ),
+    ] {
+        std::fs::write(project.path().join(name), content).expect("project file");
+    }
+    let definition = Definition::load(project.path()).expect("valid workflow");
+    let (_, _, store) = open_store().await;
+    let issuer = issuer().await;
+    let server = MockServer::start().await;
+    let root = tempfile::tempdir().unwrap();
+    let adapters = Arc::new(
+        HttpAdapters::new(&config(root.path(), &issuer, &server.uri(), &server.uri())).unwrap(),
+    );
+    let digest = adapters.binding_digest_for(&definition.workflow);
+    let worker = Worker::new(store.clone(), adapters);
+    for (remark, state, outcome, code) in [
+        (Value::Null, "finished", Some("found"), None),
+        (json!("filled"), "failed", None, Some("invalid-response")),
+    ] {
+        let mut record = row("00000000-0000-4000-8000-0000000000a1");
+        record["domainData"]["remark"] = remark;
+        server.reset().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/records/assignments:as-of"))
+            .respond_with(collection(vec![record]))
+            .mount(&server)
+            .await;
+        let key = Uuid::new_v4().to_string();
+        let run = store
+            .admit(&definition, json!({}), "synthetic-producer", &key, &digest)
+            .await
+            .expect("admit");
+        while worker.tick().await.expect("tick") {}
+        let status = store.status(run).await.expect("status");
+        assert_eq!(status.state, state, "{status:?}");
+        assert_eq!(status.outcome.as_deref(), outcome);
+        assert_eq!(status.failure_code.as_deref(), code);
+    }
+    issuer.stop().await;
+}
+
 async fn refused_party_read(project: Value) -> RunStatus {
     let definition = load_workflow(&project.to_string());
     let (_, _, store) = open_store().await;

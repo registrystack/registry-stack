@@ -490,7 +490,12 @@ The code of a held run that you cancel after a restore comes from the backup. It
 ### Check a register change
 
 A run keeps the contract of each BReg Action from its start. If the register changes such an Action, the call [holds the run](#held-by-the-register) with `action-contract-changed`.
-`coordinatorctl check-actions` finds this out before. It needs the runtime file, reads the database, and changes nothing.
+From v0.63.0, a run goes on if the register says that the Action [continues from](../../reference/breg-api/#actions-in-metadata) the saved contract. BReg says so if the change leaves everything that the Action writes and checks as it was, for example after an added optional field that nothing reads, or a new hook that only informs.
+The current rules of the register then decide the call. Before each call that is sent this way, Coordinator writes an entry `register-change` with the attempt, the saved and the current revisions to the audit journal. Without that entry it does not send the call. The entry announces an attempt: it can stand in the journal although the call was then not sent.
+A changed rule around the Action, such as another time zone, row boundary or timer, does not change the Action itself. A run that has not prepared its command yet then goes on under the new rule. To stop open cases, hold or cancel them before you activate the project. `bregctl plan` [names these Actions](../breg-changes/#read-what-reaches-open-work-without-stopping-it).
+A step that reads a record under an imported record contract also goes on while the added field is empty or withheld from Coordinator, and later steps do not see the field. Coordinator cannot tell the two apart.
+The run stops with `invalid-response` once Coordinator is shown a value in the added field of a record that it reads. To avoid this, update the workflow and let the open runs finish before people use the field.
+`coordinatorctl check-actions` finds out before which runs would stop. It needs the runtime file, reads the database, and changes nothing.
 
 1. Generate the contracts of the changed BReg project: `bregctl generate actions PROJECT --output DIR`.
 2. Compare them with the open runs, before you activate the project:
@@ -502,11 +507,13 @@ A run keeps the contract of each BReg Action from its start. If the register cha
 
    `CONNECTION` is the name of the BReg connection in the runtime file. Without the option, the command asks the running register.
 3. If runs are listed for an Action that is not `equal`, let them finish first, or keep the Action as it is.
+   A contracts file does not say whether runs would go on over the difference. After the activation, the command without the option does.
 4. Stop Coordinator, activate the project, start Coordinator again.
 
 | `comparison` | Meaning |
 |---|---|
 | `equal` | The saved contract is the current one |
+| `continues` | The Action has another revision, and the running register continues from the saved one. Runs go on |
 | `different` | The Action has another revision or mode |
 | `not-offered` | The register or the file has no such Action, or the access profile does not see it |
 | `not-reachable` | The register could not be read, and `reason` says why. Nothing is known about the Action |
@@ -519,20 +526,30 @@ The numbers belong to one moment. Runs start and move on after it, so repeat the
 The command reads every open run from the database, so do not run it every minute.
 `unreadableRuns` are open runs whose definition this release cannot read.
 
-The command exits with 0 only if everything is `equal`, every active package was compared and every run was counted. Otherwise it fails with `action-contracts-differ`, `action-contracts-not-compared`, `action-active-packages-not-compared` or `action-runs-not-counted`, and the report still has the counts.
+The command exits with 0 only if everything is `equal` or `continues`, every active package was compared and every run was counted. Otherwise it fails with `action-contracts-differ`, `action-contracts-not-compared`, `action-active-packages-not-compared` or `action-runs-not-counted`, and the report still has the counts.
 
 It sees only the contracts of Actions. It does not see a removed field, a stricter permission, an Action whose data condition now refuses, an open Proposal, or a late decision about a run that has ended.
+It also does not see these two cases, even if every line is `equal` or `continues`:
+
+- A run prepared its command under a register from which the current one does not continue. It stops with `prepared-command-mismatch`.
+- A run reads a record in which an added field has a value. It stops with `invalid-response`.
+
+A step that submits a Proposal can also still stop after an added field, if the answer to its first call was lost. BReg refuses the Submit, nothing is applied, and a draft stays. [Find the draft](#recover-a-draft-after-a-refused-submit).
 
 {/* Evidence: crates/registry-coordinator/src/action_check.rs check, report, Packages, NOT_CHECKED;
     crates/registry-coordinator/src/store/action_runs.rs open_action_runs;
-    crates/registry-coordinator/src/breg_action.rs current_action;
+    crates/registry-coordinator/src/breg_action.rs current_action, ready;
+    crates/registry-coordinator/src/store.rs before_send, announce_register_change;
+    crates/registry-coordinator/src/contracts.rs drop_unnamed_empty_fields;
+    crates/registry-coordinator/tests/read_in_force_postgres.rs a_field_added_to_the_register_is_hidden_while_empty_and_refused_once_filled;
+    crates/registry-coordinator/tests/breg_action_adapter.rs a_call_goes_on_over_a_listed_register_change_and_names_it;
     crates/registry-coordinator/tests/deployment_postgres.rs check_actions_counts_the_runs_that_a_register_change_could_stop. */}
 
 #### Held by the register
 
 A run waits in `attention` when the register, as it is now, does not take the saved command of a BReg Action or Proposal. This attempt changed no record. [Inspect the run](#recover-a-run) and look at `uncertain` first:
 
-- **`uncertain: true`: do not cancel the run.** An earlier attempt may have written, so look in the register. Only `retry-same` with the earlier register package, before the limit of the case, can settle the result. BReg then gives the result of the first attempt, or does the write now. After a cancel or after the limit, Coordinator cannot settle it any more. If that way is closed, look in the register and [end the run](#end-a-run-that-stays-in-doubt).
+- **`uncertain: true`: do not cancel the run.** An earlier attempt may have written, so look in the register. Only `retry-same` with the earlier register package, or with one that continues from it, before the limit of the case, can settle the result. BReg then gives the result of the first attempt, or does the write now. One harmless change is different: if the register got a new hook that only informs after the first attempt, BReg refuses the repeat with `409`. The run stays in doubt with `product-refused`, and the repeat writes nothing. This does not say whether the first attempt wrote, so look in the register. After a cancel or after the limit, Coordinator cannot settle it any more. If that way is closed, look in the register and [end the run](#end-a-run-that-stays-in-doubt).
   Two steps differ. In a [linked late decision](#handle-a-late-permit-decision), use `reconcile` and never `retry-same`. For the cancellation of a Proposal, see its row in the table.
 - **`uncertain: false`:** this step changed no record. If the step submits a Proposal, a draft can exist all the same. `effects` then shows the step as `accepted`, and a cancel ends the run as `cancelled-after-effect`. [Find the draft](#recover-a-draft-after-a-refused-submit) before you start the case again.
 
@@ -540,12 +557,12 @@ The table and the steps below are for `uncertain: false`, unless they say otherw
 
 | `failureCode` | What happened | What you can do |
 |---|---|---|
-| `action-contract-changed` | The Action has another revision or mode than the one the run was started with | Put the Action back and use `retry-same`, or cancel the run and start the case again on a package with the current contract |
+| `action-contract-changed` | The Action has another revision or mode than the one the run was started with, and does not continue from it | Put the Action back and use `retry-same`, or cancel the run and start the case again on a package with the current contract |
 | `action-unavailable` | The register has no such Action, or the access profile does not see it. If the whole access profile is refused, the run ends as `failed` with `product-forbidden` instead | Restore the Action or the permission and use `retry-same`, or cancel the run |
-| `prepared-command-mismatch` | The command was prepared before a register change, and belongs to the register of that time. The Action itself can be unchanged | Cancel the run and start the case again. `retry-same` works only if exactly the earlier register package is active again |
+| `prepared-command-mismatch` | The command was prepared before a register change, and the current register does not continue from the register of that time. The Action itself can be unchanged | Cancel the run and start the case again. `retry-same` works only if the earlier register package is active again, or one that continues from it |
 | `prepared-command-mismatch` at the **cancellation of a Proposal** | The saved cancellation no longer fits the Proposal. Often somebody has decided it | Look at the Proposal in the register first. **Applied or rejected:** cancel the run, and do not start the case again. **Still open:** somebody with `cancel` on that Action cancels it there. `retry-same` then finds it cancelled and the run goes on, also with `uncertain: true` and without the earlier package |
 
-**What `retry-same` needs**, except at the cancellation of a Proposal: see `commandPrepared` of the step in `inspect`. With `true`, the whole earlier register package has to be active again. With `false`, the Action itself is enough.
+**What `retry-same` needs**, except at the cancellation of a Proposal: see `commandPrepared` of the step in `inspect`. With `true`, the whole earlier register package has to be active again, or one that continues from it. With `false`, the Action itself is enough.
 
 1. **Before `retry-same`, look for a newer case of the same matter**, also with `uncertain: true`. Each run has its own key, so BReg writes a second time unless one of its rules forbids it. If the newer case has already changed the register, do not use `retry-same`. Otherwise cancel one of the two, but never a run with `uncertain: true`.
 2. **If a rule was withdrawn for safety, cancel the held runs.** Do not put the old rule back to let them through, also not for a run with `uncertain: true`. Leave that run as it is.
@@ -561,7 +578,7 @@ A refusal that BReg gives by name but that the saved contract does not know ends
     crates/registry-coordinator/tests/breg_action_adapter.rs changed_command_metadata_and_profile_never_send_a_mutation;
     crates/registry-coordinator/tests/breg_proposal_adapter.rs cancel_rebinds_to_the_current_proposal_and_sends_nothing_once_cancelled;
     crates/registry-coordinator/tests/breg_proposal_wait_postgres.rs retry_keeps_an_accepted_draft_but_uncertainty_takes_precedence, a_submit_held_by_a_changed_register_keeps_its_accepted_draft, the_cancellation_of_a_proposal_that_moved_on_holds_the_run;
-    crates/registry-coordinator/tests/breg_action_native.rs a_harmless_activation_refuses_the_saved_command_and_changes_no_record;
+    crates/registry-coordinator/tests/breg_action_native.rs a_saved_command_goes_on_over_a_harmless_activation_and_over_no_other, a_lost_answer_comes_back_over_an_added_field_and_not_over_a_new_hook;
     crates/registry-coordinator/tests/worker_kill.rs an_action_killed_after_its_mark_meets_a_changed_register_and_can_still_be_settled;
     crates/registry-coordinator/tests/read_lease_recovery.rs a_saved_command_that_lapses_before_a_register_change_holds_and_stays_certain;
     crates/registry-coordinator/src/store.rs command_prepared, RetryBlockReason, draft_accepted;
@@ -1085,6 +1102,7 @@ Never infer success or absence from an ordinary record read.
   - `send-record-unreadable`: somebody changed the row, or another build wrote it. Look at the receiver. The command can't be sent again. When you know how the receiver stands, [end the run](#end-a-run-that-stays-in-doubt).
   - `database-unread`: PostgreSQL did not say which database this is. Nothing was sent, the run stays `running`, and Coordinator tries again by itself. After the last attempt it waits for a person. Check the three functions in [What you provide](#what-you-provide) with `deployment-status`.
   - `held-before-limit`: the command waited in the pause of its connection, and the limit of the case is near. It is not about the key, so `retry-same` needs no `--expected-code` for it. See [Held before the limit](#held-before-the-limit).
+  - `audit-unavailable`: the audit journal took no entry for a call that goes on [over a register change](#check-a-register-change). Nothing was sent, and the run stays `running`. Repair the audit journal. After a failed write, also restart Coordinator, because it writes no entry and starts no step before that. If only `stdout` was blocked, it goes on by itself. After the last attempt the run waits for a person.
   - A withdrawal of a review request is not compared, because a second one closes nothing more. Evaluations and Evidence requests have no caller to compare. A command to an outside service or a function has a time limit here only with `repeatedCommand`, because otherwise Coordinator doesn't know how long its receiver keeps a key.
   - If Scheduling refuses a repeat because the task grant has expired or was withdrawn, the step stays uncertain. The refusal does not say whether the first attempt made the booking. Look in Scheduling.
 - Unkeyed or non-replayable steps: Scheduling hold release is unkeyed and never replayed after ambiguity. Evaluations (`hold-after-dispatch`) stay held and cannot be replayed.
@@ -1107,7 +1125,8 @@ Never infer success or absence from an ordinary record read.
     crates/registry-coordinator/tests/review_wait_postgres.rs a_refused_question_of_the_owner_is_repeated_as_it_was_or_cancelled, an_answer_that_this_version_does_not_know_holds_the_case_until_it_is_cancelled, a_saved_answer_is_used_after_the_worker_stopped_at_the_choice, a_held_open_review_is_handed_over_only_once_the_run_deadline_passes;
     crates/registry-coordinator/tests/owner_question_native.rs casework_erases_only_questions_that_ended;
     crates/registry-coordinator/src/authoring/planner/draft/candidate.rs check_facts;
-    crates/registry-coordinator/src/store/sent.rs SentRecord, REFUSALS;
+    crates/registry-coordinator/src/store/sent.rs SentRecord, REFUSALS, AUDIT_UNAVAILABLE;
+    crates/registry-coordinator/tests/postgres_state.rs a_call_over_a_register_change_is_not_sent_without_its_journal_entry;
     crates/registry-coordinator/tests/support/first_send.rs a_step_in_doubt_goes_again_only_as_the_caller_of_its_first_send, a_step_in_doubt_does_not_go_again_after_a_day, a_step_in_doubt_without_its_own_record_is_held;
     crates/registry-coordinator/src/worker.rs a_refusal_after_a_lost_answer_leaves_a_booking_and_a_payout_in_doubt;
     crates/registry-coordinator/tests/read_lease_recovery.rs;

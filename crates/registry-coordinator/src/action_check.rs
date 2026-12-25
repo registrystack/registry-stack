@@ -33,7 +33,10 @@ use crate::{
 const MAXIMUM_EXPORT_BYTES: u64 = 16 * 1024 * 1024;
 
 /// What the report cannot see. It is part of every report.
-const NOT_CHECKED: [&str; 4] = [
+const NOT_CHECKED: [&str; 7] = [
+    "Whether runs would go on over a difference from a contracts file. Only the running register says from which earlier revisions an Action continues.",
+    "A command that a run prepared under a register from which the current one does not continue. The run stops with prepared-command-mismatch, also if the Action is equal.",
+    "A field added to a record type. A run that reads a record under an imported contract stops with invalid-response once the field has a value.",
     "Changes outside Actions, such as a removed field, another record type or a stricter permission.",
     "An Action with the same revision whose data condition now refuses.",
     "Open Proposals. bregctl plan counts those.",
@@ -258,6 +261,8 @@ enum Offer {
 #[serde(rename_all = "kebab-case")]
 enum Comparison {
     Equal,
+    /// Another revision, and the running register continues from the saved one.
+    Continues,
     Different,
     NotOffered,
     NotReachable,
@@ -268,7 +273,15 @@ impl Offer {
         let mismatch = match self {
             Self::Unread(_) => return Comparison::NotReachable,
             Self::Running { metadata, profile } => {
-                current_action(metadata, profile, expected).err()
+                match current_action(metadata, profile, expected) {
+                    Ok(action)
+                        if expected.is_current(action.definition_revision(), action.mode()) =>
+                    {
+                        None
+                    }
+                    Ok(_) => return Comparison::Continues,
+                    Err(mismatch) => Some(mismatch),
+                }
             }
             Self::File(actions) => match actions.iter().find(|a| a.id == expected.action_id) {
                 None => Some(ContractMismatch::NotOffered),
@@ -635,6 +648,80 @@ mod tests {
                 && advice.contains("uncertain: true"),
             "{advice}"
         );
+    }
+
+    /// Only the running register can say that runs go on over a difference.
+    #[tokio::test]
+    async fn a_listed_contract_continues_and_is_no_failure() {
+        use registry_breg_client::{BaseRegistryClient, BaseRegistryClientConfig, StaticToken};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let revision = |digit: &str| format!("sha256:{}", digit.repeat(64));
+        let server = MockServer::start().await;
+        Mock::given(wiremock::matchers::method("GET"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header(
+                        "traceparent",
+                        "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+                    )
+                    .insert_header("cache-control", "no-store")
+                    .insert_header("vary", "authorization, accept")
+                    .set_body_json(json!({
+                        "id": "permits", "version": "1", "revision": revision("2"),
+                        "metadataVersion": "2", "recordTypes": [], "operations": [],
+                        "actions": [{
+                            "id": "approve", "apiName": "approve", "revision": revision("b"),
+                            "continuesFrom": [
+                                {"registryRevision": revision("1"), "revision": revision("a")}
+                            ],
+                            "display": {}, "execution": {"mode": "immediate"}, "inputMode": "fixed",
+                            "route": "/v1/actions/approve", "inputs": [], "referenceInputs": [],
+                            "requiredConditionKeys": [], "resultEffects": [],
+                            "access": {"selectedProfile": "writer"},
+                            "routes": {"invoke": {
+                                "method": "POST", "path": "/v1/actions/approve",
+                                "operationId": "actions.approve.invoke",
+                                "requiresIdempotencyKey": true,
+                                "inputSchema": "action-approve-invoke-input",
+                                "responseSchema": "action-approve-invoke-response"
+                            }},
+                            "bounds": {"maximumTargets": 4, "maximumFieldMutations": 8,
+                                "maximumSnapshotBytes": 1024}
+                        }]
+                    })),
+            )
+            .mount(&server)
+            .await;
+        let client = BaseRegistryClient::new(
+            BaseRegistryClientConfig::new_without_peer_policy(server.uri().parse().unwrap())
+                .with_token_provider(Arc::new(StaticToken::new("synthetic-token").unwrap())),
+        )
+        .unwrap();
+        for (saved, code, word) in [
+            ("a", "equal", "continues"),
+            ("b", "equal", "equal"),
+            ("c", "action-contracts-differ", "different"),
+        ] {
+            let mut runs = open(0);
+            let (mut action, count) = runs.uses.pop_first().unwrap();
+            action.revision = revision(saved);
+            runs.uses.insert(action, count);
+            let offer = Offer::Running {
+                metadata: Box::new(
+                    client
+                        .registry_contract(Some("writer"))
+                        .await
+                        .unwrap()
+                        .value,
+                ),
+                profile: "writer".into(),
+            };
+            let (found, value) = outcome(runs, offer);
+            assert_eq!(found, code, "{saved}");
+            assert_eq!(value["actions"][0]["comparison"], word);
+            assert!(render(&value).starts_with(&format!("{word}: Action approve")));
+        }
     }
 
     #[test]

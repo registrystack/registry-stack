@@ -11,7 +11,7 @@ use crate::{
     kept::in_lane,
     metrics::{ConnectionLoad, DispatchDepth, Metrics, RunHolds, RunOutcome},
     protected_state::StateKeys,
-    protocol::{CallRequest, HoldDetail, ProposalObservation, ReceiptCheck},
+    protocol::{CallRequest, HoldDetail, ProposalObservation, ReceiptCheck, RegisterChange},
     runtime::ConnectionConfig,
     stop_log::{StopLog, StoppedRun},
     CoordinatorError, Result,
@@ -79,7 +79,7 @@ mod recovery;
 mod sent;
 pub use check_now::CheckNowAnswer;
 pub use recovery::{DoctorStatus, HeldRun, ProposalWaitsByTurn, HELD_RUNS_LISTED};
-pub(crate) use sent::{Sending, DATABASE_UNREAD, REFUSALS as SEND_REFUSALS};
+pub(crate) use sent::{Sending, AUDIT_UNAVAILABLE, DATABASE_UNREAD, REFUSALS as SEND_REFUSALS};
 
 enum InspectionBinding<'a> {
     RecordedOrRuntime(&'a crate::runtime::RuntimeConfig),
@@ -4658,12 +4658,19 @@ impl Store {
 
     /// [`Self::before_io`] directly before the send of the call itself. What
     /// the call does after this may be recorded when the activation moves
-    /// meanwhile.
+    /// meanwhile. A call over a change of the register gets its journal entry
+    /// before the mark, so a refused entry leaves the step as it was.
     pub(crate) async fn before_send<'a>(
         &self,
         job: &'a LeasedJob<Job>,
         sending: Sending,
+        register_change: Option<&RegisterChange>,
     ) -> Result<std::result::Result<CallPermit<'a>, &'static str>> {
+        if let Some(change) = register_change {
+            if let Err(refusal) = self.announce_register_change(job, change).await {
+                return Ok(Err(refusal));
+            }
+        }
         let permit = self.before_io(job, Some(sending)).await?;
         if permit.is_ok() {
             job.job.let_go.store(true, Ordering::Release);
@@ -6124,6 +6131,34 @@ impl DispatchStore for Store {
 }
 
 impl Store {
+    /// Announce that a call of this attempt goes on over a change of the
+    /// register. BReg lists the earlier revisions but records nothing about
+    /// such a call, so only this journal can say so. A call that is sent again
+    /// gets an entry of its own.
+    async fn announce_register_change(
+        &self,
+        job: &LeasedJob<Job>,
+        change: &RegisterChange,
+    ) -> std::result::Result<(), &'static str> {
+        let step = self.reference("step-v1", job.key.part());
+        let record = serde_json::json!({
+            "action": "register-change",
+            "runRef": self.reference("run-v1", &job.key.id().to_string()),
+            "stepRef": step,
+            "attempt": job.attempt,
+            "change": change,
+        });
+        self.security
+            .audit
+            .append(AuditEntry::request(
+                AUDIT_SCHEMA,
+                format!("{}:register-change:{step}", job.lease_token),
+                record,
+            ))
+            .await
+            .map_err(|_| AUDIT_UNAVAILABLE)
+    }
+
     async fn dispatch_audit(
         &self,
         context: Uuid,

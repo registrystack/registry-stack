@@ -383,6 +383,25 @@
 - The services of four starters have a new version and digest: `event-permission` and
   `laboratory-order` 1.1.0, `officer-answer` and `officer-decision` 1.0.1. A copy
   that you made before stays as it is.
+- A run goes on after a harmless change of the register. If BReg lists the
+  Action revision of the run's package in `continuesFrom`, Coordinator prepares
+  and sends the call. It also sends a command that was prepared under a listed
+  earlier register, with the same bytes and key. The run stopped before with
+  `action-contract-changed` or `prepared-command-mismatch`, and still does
+  after any other change. This needs BReg v0.63.0. Packages stay as they are.
+  - The audit journal gets a new entry `register-change` before each call that
+    is sent this way, with the attempt and the reviewed, prepared and current
+    revisions. If the journal refuses it, the call is not sent, and the attempt
+    is repeated with the code `audit-unavailable`.
+  - `coordinatorctl check-actions` shows such an Action as `continues` and
+    exits with 0. A contracts file cannot say this, so a difference from a file
+    is still `different`.
+  - A step that is guarded by an earlier read accepts a further field in
+    `domainData` if it is `null`. Every other difference still holds the run.
+  - A read under an imported record contract drops a field that the contract
+    does not name while it is `null`, which means empty or withheld from
+    Coordinator. It failed with `invalid-response` before, and still does once
+    the answer shows a value.
 
 ## 0.62.0
 

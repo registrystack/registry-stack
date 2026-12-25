@@ -8,6 +8,7 @@ use registry_coordinator::{
     metrics::scrape,
     protocol::{
         AdapterSet, AttemptCaller, CallOutcome, CallRequest, DeclaredRefusal, Operation, ReadyCall,
+        RegisterChange,
     },
     reason::{CoordinatorReason, CoordinatorReasonCode, OperatorReference},
     store::{RetryBlockReason, Store},
@@ -577,6 +578,16 @@ fn declared_refusal() -> CallOutcome {
     )
 }
 
+fn register_change() -> RegisterChange {
+    let revision = |digit: &str| format!("sha256:{}", digit.repeat(64));
+    RegisterChange {
+        reviewed_action_revision: revision("a"),
+        current_action_revision: revision("b"),
+        prepared_registry_revision: revision("1"),
+        current_registry_revision: revision("2"),
+    }
+}
+
 struct PreparedFake {
     preparations: std::sync::atomic::AtomicUsize,
     calls: Mutex<Vec<(CallRequest, Vec<u8>)>>,
@@ -627,6 +638,22 @@ impl AdapterSet for PreparedFake {
                 json!({"action":"request-information","applicationId":"00000000-0000-4000-8000-000000000101","results":{"application":{"recordType":"application","recordId":"00000000-0000-4000-8000-000000000001","revision":2}}}),
             )
         }
+    }
+
+    async fn ready_call<'a>(
+        &'a self,
+        request: &'a CallRequest,
+        prepared: Option<&'a [u8]>,
+        _final_attempt: bool,
+        _caller: AttemptCaller<'a>,
+    ) -> Result<ReadyCall<'a>, CallOutcome> {
+        let change = (!request.operation.is_read()).then(register_change);
+        Ok(ReadyCall::new(
+            request.operation,
+            std::time::Duration::ZERO,
+            self.call_prepared(request, prepared),
+        )
+        .over(change))
     }
 }
 
@@ -1587,6 +1614,129 @@ async fn prepared_command_survives_restart_without_refreshing_conditions_or_key(
         serde_json::to_value(&calls[1].0).unwrap()
     );
     assert_eq!(calls[0].1, calls[1].1);
+}
+
+/// A run of the prepared Action workflow, with this audit journal.
+async fn prepared_action_run(sink: impl std::io::Write + Send + 'static) -> (Harness, uuid::Uuid) {
+    let mut h = harness().await;
+    std::fs::write(
+        h.project.path().join("workflow.yaml"),
+        prepared_action_workflow(),
+    )
+    .unwrap();
+    std::fs::write(
+        h.project.path().join("functions.rhai"),
+        FUNCTIONS
+            .replace(
+                MESSAGE,
+                &format!(
+                    "fn message(args) {{ let record = args.record; {} }}",
+                    command("action")
+                ),
+            )
+            .replace("message.id", "message.applicationId"),
+    )
+    .unwrap();
+    h.definition = Definition::load(h.project.path()).unwrap();
+    h.store = Arc::new(open_audited_store(&h, sink).await);
+    let run = h.admit().await;
+    (h, run)
+}
+
+fn prepared_fake() -> Arc<PreparedFake> {
+    Arc::new(PreparedFake {
+        preparations: std::sync::atomic::AtomicUsize::new(0),
+        calls: Mutex::new(Vec::new()),
+        refuse_preparation: false,
+    })
+}
+
+#[tokio::test]
+async fn the_journal_names_the_register_change_that_each_sent_call_goes_on_over() {
+    let capture = RetentionAuditCapture::default();
+    let (h, run) = prepared_action_run(capture.clone()).await;
+    let worker = Worker::new(h.store.clone(), prepared_fake());
+    let journaled = || -> Vec<_> {
+        capture
+            .entries()
+            .into_iter()
+            .filter(|entry| entry.record["action"] == "register-change")
+            .collect()
+    };
+    reach_message(&worker).await;
+    assert!(journaled().is_empty(), "reads go on over nothing");
+    // The first answer is lost, and the same command is sent again.
+    for sent in 1..=2 {
+        worker.tick().await.unwrap();
+        let entries = journaled();
+        assert_eq!(entries.len(), sent);
+        assert_eq!(
+            entries[sent - 1].phase,
+            registry_platform_audit::AuditPhase::Request,
+            "the entry announces the call"
+        );
+        let entry = &entries[sent - 1].record;
+        assert!(entry["attempt"].is_i64());
+        assert_eq!(
+            entry["change"],
+            serde_json::to_value(register_change()).unwrap()
+        );
+        assert!(entry["runRef"].is_string() && entry["stepRef"].is_string());
+        if sent == 1 {
+            assert_eq!(h.store.status(run).await.unwrap().state, "attention");
+            h.store.retry_same(run, "binding-a").await.unwrap();
+        }
+    }
+}
+
+/// The journal takes everything but the change of the register. The command is
+/// neither marked nor sent, and it goes once the journal is back.
+#[tokio::test]
+async fn a_call_over_a_register_change_is_not_sent_without_its_journal_entry() {
+    struct RefusesTheChange;
+    impl std::io::Write for RefusesTheChange {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            if String::from_utf8_lossy(bytes).contains("register-change") {
+                return Err(std::io::Error::other("synthetic audit outage"));
+            }
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let (mut h, run) = prepared_action_run(RefusesTheChange).await;
+    let fake = prepared_fake();
+    let worker = Worker::new(h.store.clone(), fake.clone());
+    reach_message(&worker).await;
+    let ticked = worker.tick().await;
+    assert!(fake.calls.lock().unwrap().is_empty(), "{ticked:?}");
+    drop(worker);
+
+    let capture = RetentionAuditCapture::default();
+    h.store = Arc::new(open_audited_store(&h, capture.clone()).await);
+    let status = h.store.status(run).await.unwrap();
+    assert_eq!(status.state, "running");
+    assert_eq!(status.failure_code.as_deref(), Some("audit-unavailable"));
+    assert!(!status.uncertain, "no send was marked");
+    h.sql(LAPSED).await;
+    h.sql(DUE_AGAIN).await;
+    let worker = Worker::new(h.store.clone(), fake.clone());
+    for _ in 0..3 {
+        if !fake.calls.lock().unwrap().is_empty() {
+            break;
+        }
+        worker.tick().await.unwrap();
+    }
+    assert_eq!(fake.calls.lock().unwrap().len(), 1);
+    assert_eq!(
+        capture
+            .entries()
+            .iter()
+            .filter(|entry| entry.record["action"] == "register-change")
+            .count(),
+        1
+    );
 }
 
 #[tokio::test]
@@ -5321,6 +5471,8 @@ struct ReadyFirst {
     caller: Mutex<Option<[u8; 32]>>,
     /// Why the next command cannot be made ready.
     not_ready: Mutex<Option<CallOutcome>>,
+    /// The change of the register that the call goes on over.
+    over: Option<RegisterChange>,
     made_ready: std::sync::atomic::AtomicUsize,
     sent: std::sync::atomic::AtomicUsize,
     outcomes: Mutex<VecDeque<CallOutcome>>,
@@ -5334,6 +5486,7 @@ impl ReadyFirst {
             time: std::time::Duration::from_secs(2),
             caller: Mutex::new(None),
             not_ready: Mutex::new(None),
+            over: None,
             made_ready: 0.into(),
             sent: 0.into(),
             outcomes: Mutex::new(outcomes.into()),
@@ -5370,7 +5523,8 @@ impl AdapterSet for ReadyFirst {
         }
         Ok(
             ReadyCall::new(request.operation, self.time, self.call(request))
-                .signed_in_as(*self.caller.lock().unwrap()),
+                .signed_in_as(*self.caller.lock().unwrap())
+                .over(self.over.clone()),
         )
     }
 
@@ -5444,6 +5598,54 @@ async fn a_change_between_the_sign_in_and_the_mark_stops_the_send() {
         assert_eq!(adapters.sent(), 0, "{name}");
         let job = restored_current_job(&h, run).await;
         assert_eq!(job["uncertain"], false, "{name}");
+    }
+}
+
+/// The entry of the register change stands in the journal, and then the mark is
+/// refused. Nothing goes out, and an earlier doubt stays as it was.
+#[tokio::test]
+async fn a_mark_refused_after_the_journal_entry_sends_nothing_and_keeps_the_doubt() {
+    for (name, change) in [
+        ("cancel", "UPDATE {schema}.runs SET cancel_requested=true"),
+        ("lost lease", LAPSED),
+    ] {
+        let mut h = harness().await;
+        let capture = RetentionAuditCapture::default();
+        h.store = Arc::new(open_audited_store(&h, capture.clone()).await);
+        let (h, run) = before_a_message_in(h).await;
+        let first = Arc::new(ReadyFirst::new(
+            &h,
+            vec![CallOutcome::UncertainRetryable {
+                code: "transport-uncertain".into(),
+                retry_after: None,
+            }],
+        ));
+        assert!(Worker::new(h.store.clone(), first.clone())
+            .tick()
+            .await
+            .unwrap());
+        assert_eq!(first.sent(), 1, "{name}");
+        let doubted = restored_current_job(&h, run).await;
+        assert_eq!(doubted["uncertain"], true, "{name}");
+
+        h.sql(DUE_AGAIN).await;
+        let refused = Arc::new(ReadyFirst {
+            change: change.replace("{schema}", &h.namespace),
+            over: Some(register_change()),
+            ..ReadyFirst::new(&h, vec![])
+        });
+        // A lost lease saves nothing, so the result of the pass differs.
+        let _ = Worker::new(h.store.clone(), refused.clone()).tick().await;
+        let entries = capture
+            .entries()
+            .into_iter()
+            .filter(|entry| entry.record["action"] == "register-change")
+            .count();
+        assert_eq!(entries, 1, "{name}");
+        assert_eq!(refused.sent(), 0, "{name}");
+        let job = restored_current_job(&h, run).await;
+        assert_eq!(job["uncertain"], true, "{name}");
+        assert_eq!(job["sent"], doubted["sent"], "{name}");
     }
 }
 
