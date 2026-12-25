@@ -2,6 +2,7 @@
 //! Coordinator-owned durable rows, driven by the shared Dispatch lease engine.
 
 use crate::{
+    brake::Heard,
     calendar_trigger::{CalendarSchedule, CalendarTriggerError},
     definition::{
         CompletionKind, Definition, DefinitionCache, ReviewIdentities, Step, DEFINITION_REFUSED,
@@ -40,7 +41,7 @@ use std::{
     collections::BTreeMap,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
     },
     time::{Duration, SystemTime},
 };
@@ -155,7 +156,7 @@ macro_rules! claimable_run {
 /// The columns that [`decode`] reads, in its order.
 macro_rules! job_columns {
     () => {
-        "run.snapshot, run.input, run.outputs, run.deadline_at, run.binding_digest, state.command, state.uncertain, state.receipt_expired, run.deadline_at > transaction_timestamp(), state.pure, run.start_identity, run.cancel_requested, control.restore_hold, run.owner_hash, run.restore_review_required, run.authored_cancel_requested, run.authored_cancel_pending_step, run.service_deadline_at, state.failure_code, state.connection"
+        "run.snapshot, run.input, run.outputs, run.deadline_at, run.binding_digest, state.command, state.uncertain, state.receipt_expired, run.deadline_at > transaction_timestamp(), state.pure, run.start_identity, run.cancel_requested, control.restore_hold, run.owner_hash, run.restore_review_required, run.authored_cancel_requested, run.authored_cancel_pending_step, run.service_deadline_at, state.failure_code, state.connection, state.pausable"
     };
 }
 macro_rules! job_joins {
@@ -229,6 +230,12 @@ struct Settling {
 /// The entry in the list of a lane claim that leaves only the steps that call
 /// nobody. It cannot be the name of a connection.
 pub(crate) const EVERY_CONNECTION: &str = "*";
+
+/// The entry in the list of a lane claim that leaves out the steps of this
+/// connection that a pause holds back. It cannot be the name of a connection.
+pub(crate) fn held_back(connection: &str) -> String {
+    format!("!{connection}")
+}
 
 /// See [`Store::lane_dispatchers`].
 pub(crate) struct LaneDispatchers {
@@ -808,8 +815,12 @@ pub struct Job {
     pub(crate) failure_code: Option<String>,
     /// The connection that the step calls, or an empty text.
     connection: Option<String>,
+    /// Whether a pause of the connection holds the step back.
+    pub(crate) pausable: bool,
     /// Whether the store let the call of this attempt go.
     let_go: Arc<AtomicBool>,
+    /// What this attempt learned about the service of the connection.
+    pub(crate) heard: Arc<OnceLock<Heard>>,
     /// How long one attempt for the connection may last.
     attempt_timeout: Duration,
 }
@@ -824,6 +835,14 @@ impl Job {
     /// Whether [`Store::before_send`] let the call of this attempt go.
     pub(crate) fn let_go(&self) -> bool {
         self.let_go.load(Ordering::Acquire)
+    }
+
+    /// Note whether the service answered. `None` notes nothing: the service was
+    /// not asked. The first note of an attempt counts.
+    pub(crate) fn hear(&self, answered: Option<bool>, work: bool) {
+        if let Some(answered) = answered {
+            self.heard.get_or_init(|| Heard { answered, work });
+        }
     }
 }
 
@@ -1102,13 +1121,15 @@ pub(crate) fn schema_statements(namespace: &str) -> Result<Vec<String>> {
     // The table is still empty, so the constraint is replaced, not migrated.
     // The workflow of a job finds the jobs with an unknown result. The
     // connection is the one that the step calls, or an empty text for a step
-    // that calls none, so that the lanes can share out their calls. `sent` is
-    // the sealed record of the first send, see `sent.rs`.
+    // that calls none, so that the lanes can share out their calls. A step is
+    // pausable when it can wait while the service of its connection is down.
+    // `sent` is the sealed record of the first send, see `sent.rs`.
     statements.push(format!(
         "ALTER TABLE {0}.jobs ADD COLUMN command jsonb,
                 ADD COLUMN sent jsonb,
                 ADD COLUMN workflow_id text,
                 ADD COLUMN connection text,
+                ADD COLUMN pausable boolean NOT NULL DEFAULT false,
                 ADD COLUMN uncertain boolean NOT NULL DEFAULT false
                 CHECK(NOT uncertain OR workflow_id IS NOT NULL),
                 ADD COLUMN receipt_expired boolean NOT NULL DEFAULT false,
@@ -1671,7 +1692,7 @@ impl Store {
         let row = tx
             .query_one(
                 &format!(
-                    "UPDATE {}.jobs SET pure=$3,workflow_id=$4,connection=$5 WHERE run_id=$1 AND step=$2 RETURNING next_attempt_at",
+                    "UPDATE {}.jobs SET pure=$3,workflow_id=$4,connection=$5,pausable=$6 WHERE run_id=$1 AND step=$2 RETURNING next_attempt_at",
                     self.namespace
                 ),
                 &[
@@ -1680,6 +1701,7 @@ impl Store {
                     &pure,
                     &definition.workflow.id,
                     &definition.workflow.connection_of(step).unwrap_or_default(),
+                    &definition.workflow.is_pausable(step),
                 ],
             )
             .await?;
@@ -3564,12 +3586,13 @@ impl Store {
     /// records the attempts that sent nothing, the other records what a call
     /// did that the store let go. The claim binds the connections without a
     /// free lane as `$1`. A step that calls nobody passes every list, and a
-    /// step of a connection does not pass [`EVERY_CONNECTION`].
+    /// step of a connection does not pass [`EVERY_CONNECTION`]. [`held_back`]
+    /// leaves out only the steps that can wait.
     pub(crate) fn lane_dispatchers(&self) -> Result<LaneDispatchers> {
         const CLAIM: &str = concat!(
             "NOT control.restore_hold AND ",
             claimable_run!(),
-            " AND (state.connection='' OR COALESCE(state.connection,'?') <> ALL($1::text[]) AND '*' <> ALL($1::text[]))"
+            " AND (state.connection='' OR COALESCE(state.connection,'?') <> ALL($1::text[]) AND '*' <> ALL($1::text[]) AND (NOT state.pausable OR '!' || COALESCE(state.connection,'?') <> ALL($1::text[])))"
         );
         let mut store = self.clone();
         store.settling = Arc::default();
@@ -4804,7 +4827,9 @@ fn decode(row: &Row, first: usize) -> std::result::Result<Job, DispatchError> {
         service_deadline_at: row.try_get(first + 17)?,
         failure_code: row.try_get(first + 18)?,
         connection: row.try_get(first + 19)?,
+        pausable: row.try_get(first + 20)?,
         let_go: Arc::default(),
+        heard: Arc::default(),
         attempt_timeout: ATTEMPT_TIMEOUT,
     })
 }
@@ -6219,7 +6244,7 @@ mod tests {
             (SCHEMA_VERSION, digest.as_str()),
             (
                 12,
-                "9732e678187d6667324eb37f73d5b614603a67b8a0e7ba70b5d758aaf995ab2e"
+                "633a6ade7b156487a66a9d9ffa52cdee2f05b5829d65b8cdae179e1bb33f4833"
             ),
             "{MIGRATION_PIN_RULE}"
         );
@@ -6321,7 +6346,9 @@ mod tests {
             service_deadline_at: None,
             failure_code: None,
             connection: None,
+            pausable: false,
             let_go: Arc::default(),
+            heard: Arc::default(),
             attempt_timeout: ATTEMPT_TIMEOUT,
         }
     }

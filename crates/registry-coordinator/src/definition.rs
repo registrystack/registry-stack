@@ -3309,6 +3309,19 @@ impl Workflow {
             _ => None,
         }
     }
+    /// Whether a step can stay as it is while its connection is paused. A wait
+    /// cannot, and neither can the read that waits for a correction: their time
+    /// limit takes effect only through an attempt. A step with a failure route
+    /// needs its attempts to get there.
+    pub(crate) fn is_pausable(&self, step: &str) -> bool {
+        matches!(
+            self.steps.get(step),
+            Some(Step::Call {
+                on_failure: None,
+                ..
+            })
+        ) && !self.corrections().any(|route| route[0] == step)
+    }
     pub fn completion(&self, reference: &CompletionReference) -> Option<&CompletionDefinition> {
         let Step::Call { call, .. } = self.steps.get(&reference.step)? else {
             return None;

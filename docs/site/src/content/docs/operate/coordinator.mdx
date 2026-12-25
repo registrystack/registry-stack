@@ -348,6 +348,27 @@ A crash inside one step is counted as `crashed` in `coordinator_step_attempts_to
     hanging_outside_services_leave_lanes_for_the_products, an_answer_is_recorded_after_the_packages_in_force_changed,
     hanging_reminders_delay_new_reviews_but_do_not_stop_them, two_hanging_products_can_hold_up_a_third, a_crash_in_one_lane_leaves_the_others_alone. */}
 
+### A service that is down
+
+If a service fails three times in a row, Coordinator pauses its connection. After 30 seconds one step tries the service. If it fails too, the next tries come after 1, 2 and 4 minutes, and then every 5 minutes.
+The pause ends by itself with the first clear answer, and all cases go on. After the service is back, this takes at most 5 minutes and one call. A restart of Coordinator also ends the pause. There is nothing to set.
+
+- **What you see**: `coordinator_connection_paused` is 1 for the connection, `coordinatorctl doctor` shows `paused: true` there, and the service log has one line at the start and one at the end. The cases stay `running`, and their `nextDueAt` is in the past.
+- **What happens to the cases that wait**: nothing was sent for them, they use no attempt, and nothing about them is in doubt. Their run deadline goes on, so a case can end as `expired`.
+- **What still needs a person**: a command in doubt. At most three failures start a pause, together with the calls that were out at the same time, and then each try can add one. A case that is alone makes all the tries: its ten attempts last about 22 minutes, and then it needs a person.
+- **What counts as a failure**: no answer in time, a refused or lost connection, a server error, an answer in doubt, and an issuer that cannot be reached. A refusal is an answer. So is "too many requests".
+- **What goes on during a pause**: waits, because their time limit must take effect, and steps with `onFailure`, because they need their attempts to reach that route. If commands failed, an answer to a read does not end the pause.
+- `retry-same` during a pause puts the step back, and it waits like the others.
+
+Each `coordinator` process counts by itself. A credential that the service refuses does not pause the connection: every due case stops until you correct it.
+
+{/* Evidence: crates/registry-coordinator/src/brake.rs;
+    crates/registry-coordinator/src/definition.rs is_pausable;
+    crates/registry-coordinator/src/store.rs lane_dispatchers, held_back;
+    crates/registry-coordinator/tests/support/lanes_postgres.rs three_failures_hold_the_other_cases_of_a_service_back,
+    one_case_tries_until_the_service_answers_and_all_go_on, a_wait_reaches_its_end_while_its_connection_is_paused,
+    a_step_with_a_failure_route_takes_it_while_its_connection_is_paused, a_case_that_was_held_back_until_its_limit_expires_without_doubt. */}
+
 ### Held runs
 
 A live run whose retained definition this release cannot restore does not stop startup, readiness, or other runs.
@@ -574,12 +595,14 @@ No label carries a workflow, run, or caller identifier. Every label is closed, e
 | `coordinator_withdrawals_unconfirmed` | gauge | none |
 | `coordinator_connection_oldest_due_age_seconds` | gauge | `connection` |
 | `coordinator_connection_running_steps` | gauge | `connection` |
+| `coordinator_connection_paused` | gauge | `connection` |
 
 Counters are per process and reset on restart.
 Database-backed gauges (`coordinator_dispatch_jobs`, `coordinator_runs_attention`, `coordinator_runs_restore_review_required`, `coordinator_hold_active`, `coordinator_oldest_due_age_seconds`, `coordinator_withdrawals_unconfirmed`, `coordinator_connection_oldest_due_age_seconds`, `coordinator_connection_running_steps`) share a 5-second read deadline per scrape and are never capped at 100 like `doctor`.
 When a database query fails or times out, those gauges are omitted rather than zeroed and `coordinator_metrics_sample_failures_total` increments: alert on both high gauge values and missing gauge samples.
 `coordinator_oldest_due_age_seconds` counts only claimable steps (excluding held, cancelled, restore-review, or erased runs).
 `coordinator_connection_oldest_due_age_seconds` says for each connection how long the oldest step that needs it has been due. If it grows for one connection and stays low for the others, look at that service first. `coordinator_connection_running_steps` says how many steps call it now, for all `coordinator` processes together. The limits count for each process.
+`coordinator_connection_paused` is 1 while this process holds back the steps of a connection, because [its service is down](#a-service-that-is-down). It is read from memory, so it is there also when the database does not answer.
 `coordinator_withdrawals_unconfirmed` counts review withdrawals that failed ten times and are still sent again. These runs are not held, so alert when it stays above zero ([Unconfirmed withdrawals](#unconfirmed-withdrawals)).
 
 {/* Evidence: crates/registry-coordinator/src/metrics.rs coordinator_runs_admitted_total, coordinator_runs_finished_total,
@@ -897,6 +920,7 @@ Coordinator cannot make that decision.
 ## Recover a run
 
 Coordinator retries eligible calls automatically (up to 10 attempts with jittered 1s to 256s backoff, respecting `Retry-After` up to 5 minutes and the run deadline).
+While [a service is down](#a-service-that-is-down), its steps wait without using their attempts.
 A withdrawal of a review request is the exception: see [Unconfirmed withdrawals](#unconfirmed-withdrawals).
 For [external commands and Functions](#external-reads-and-commands), a 503 can trigger another attempt even when the first call may have written data.
 Before enabling a handler that writes to another service, make sure repeated calls with the original key cannot repeat the effect.
@@ -1185,7 +1209,7 @@ The office can then close the duty, and retention can erase the case.
 
 Plan for a long outage of Casework:
 
-- By default, 4 steps call Casework at the same time, and one attempt can take 10 seconds. If Casework hangs, about 280 repeating withdrawals fill these 4 places, and other cases that need Casework wait. Cases that need another service go on. Alert on `coordinator_connection_oldest_due_age_seconds` too.
+- By default, 4 steps call Casework at the same time, and one attempt can take 10 seconds. If Casework hangs, Coordinator [pauses the connection](#a-service-that-is-down), and one step at a time tries it. The withdrawals and the other cases that need Casework wait. Cases that need another service go on. Alert on `coordinator_connection_paused` and `coordinator_connection_oldest_due_age_seconds` too.
 - Each attempt writes two audit records. At the longest pause that is about 260 records for each case and day.
 - One withdrawal is sent at most 32,767 times. At the longest pause that is about eight months, so a run with a longer deadline can stop repeating before it.
 
