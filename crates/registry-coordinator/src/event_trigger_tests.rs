@@ -946,11 +946,11 @@ fn no_package_has_a_circular_reference() {
         ),
         (
             json!({"$ref":"#/$defs/one","$defs":{"one":{"anyOf":[text,{"$ref":"#/$de\tfs/one"}]}}}),
-            "/anyOf/1",
+            "/$defs/one/anyOf/1",
         ),
         (
             json!({"$ref":"#/more","more":{"anyOf":[text,{"$ref":""}]}}),
-            "/anyOf/1",
+            "/more/anyOf/1",
         ),
         (
             json!({"$ref":"#/more","more":{"$id":"#one","anyOf":[text,{"$ref":"#one"}]}}),
@@ -959,7 +959,7 @@ fn no_package_has_a_circular_reference() {
         (
             json!({"$ref":"#/$defs/node","$defs":{"node":{"type":"object","properties":{
                 "next":{"$ref":"#/$defs/node","unevaluatedProperties":false}}}}}),
-            "/properties/next",
+            "/$defs/node/properties/next",
         ),
     ] {
         let Err(refused) = load(&schema) else {
