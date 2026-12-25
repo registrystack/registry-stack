@@ -248,7 +248,7 @@ async fn create_run(
             &binding.base,
             &surface.context,
             None,
-            invalid_idempotency_key(),
+            unexpected_idempotency_key(),
             &correlation,
         )
         .await;
@@ -487,7 +487,7 @@ async fn cancel_run(
             &binding.base,
             &surface.context,
             None,
-            invalid_idempotency_key(),
+            unexpected_idempotency_key(),
             &correlation,
         )
         .await;
@@ -612,7 +612,7 @@ async fn submit_chunk(
             &binding.base,
             &surface.context,
             None,
-            invalid_idempotency_key(),
+            unexpected_idempotency_key(),
             &correlation,
         )
         .await;

@@ -15,14 +15,15 @@ use crate::diagnostics::Diagnostic;
 use crate::generated_ddl::DdlInventory;
 use crate::manifest_adapter::project_manifest_artifacts;
 use crate::model::{
-    ActionRouteKind, CompiledAccessInventory, CompiledAction, CompiledActionExecution,
-    CompiledActionInput, CompiledActionInventory, CompiledActionRoute, CompiledEntity,
-    CompiledEventDeliveryInventory, CompiledManifestProjection, CompiledMetadataInventory,
-    CompiledModuleIdentity, CompiledPlanEffect, CompiledPlanMutation, CompiledPlanValue,
-    CompiledQueryInventory, CompiledQueryKind, CompiledQueryOperation,
-    CompiledQueryTemporalBinding, CompiledQueryTemporalSemantics, CompiledQueryTemporalValueKind,
-    CompiledRecipients, CompiledRevisionKind, CompiledRoute, CompiledRouteInventory,
-    CompiledStatisticalDataset, DisclosureWithhold, HttpMethod,
+    action_offered_to_profile, action_targets_entity, record_target_input, ActionRouteKind,
+    CompiledAccessInventory, CompiledAction, CompiledActionExecution, CompiledActionInput,
+    CompiledActionInventory, CompiledActionRoute, CompiledEntity, CompiledEventDeliveryInventory,
+    CompiledManifestProjection, CompiledMetadataInventory, CompiledModuleIdentity,
+    CompiledPlanEffect, CompiledPlanMutation, CompiledPlanValue, CompiledQueryInventory,
+    CompiledQueryKind, CompiledQueryOperation, CompiledQueryTemporalBinding,
+    CompiledQueryTemporalSemantics, CompiledQueryTemporalValueKind, CompiledRecipients,
+    CompiledRevisionKind, CompiledRoute, CompiledRouteInventory, CompiledStatisticalDataset,
+    DisclosureWithhold, HttpMethod,
 };
 use crate::physical_names::{hex_prefix, PhysicalNameInventory};
 use crate::record_profile::{link_header_value, CONTEXT_IDENTIFIER, PROFILE_IDENTIFIER};
@@ -1576,7 +1577,7 @@ pub(crate) fn openapi_action_availability_response_schema(action: &CompiledActio
                         "required": ["available", "observedRevision", "reason", "checked", "notChecked"],
                         "properties": {
                             "available": {"type": "null"},
-                            "observedRevision": {"type": ["integer", "null"], "minimum": 1},
+                            "observedRevision": {"type": ["integer", "null"], "format": "int64", "minimum": 1},
                             "reason": {"const": "not-disclosed"},
                             "checked": availability_checked,
                             "notChecked": availability_not_checked,
@@ -1799,8 +1800,8 @@ pub(crate) fn openapi_action_operation(
         parameters.push(header_parameter(
             "Idempotency-Key",
             true,
-            json!({"type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[\\x21-\\x2B\\x2D-\\x3A\\x3C-\\x7E]+$"}),
-            "Idempotency key bound to the action route, selected profile, package revision, normalized action input, preconditions, and granted result contract.",
+            json!({"type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[!-~]+$"}),
+            "Idempotency key bound to the action route, selected profile, normalized action input, preconditions, and granted result contract.",
         ));
     }
     let capabilities = immediate_action_problem_capabilities(
@@ -1810,6 +1811,14 @@ pub(crate) fn openapi_action_operation(
         access_profiles,
         acting_for_mode,
     );
+    if capabilities.may_require_access_reason {
+        parameters.push(header_parameter(
+            "Registry-Access-Reason",
+            false,
+            json!({"type": "string", "minLength": 1, "maxLength": 684, "pattern": "^[A-Za-z0-9_-]+$"}),
+            "Access reason as unpadded base64url UTF-8. Supply it when the selected profile requires a reason.",
+        ));
+    }
     let mut responses = action_operation_responses(route, action, capabilities);
     append_acting_for_headers(&mut parameters, &mut responses, acting_for_mode);
     operation.insert("parameters".to_owned(), Value::Array(parameters));
@@ -2815,24 +2824,57 @@ fn action_may_refuse_write(
         return false;
     };
     action.effects.iter().any(|effect| {
-        effect.operation == Operation::Create
-            && create_effect_may_be_request_only(action, effect)
-            && grant.targets.iter().any(|target| {
-                target.operation == Operation::Create
-                    && target.entity_id == effect.target.entity_id
-                    && entities.get(&target.entity_id).is_some_and(|entity| {
-                        target.row_boundaries.iter().any(|boundary| {
-                            entity
-                                .fields
-                                .get(&boundary.field)
-                                .is_none_or(|field| field.generate.is_none())
-                        })
-                    })
-            })
+        grant.targets.iter().any(|target| {
+            target.operation == effect.operation
+                && target.entity_id == effect.target.entity_id
+                && match effect.operation {
+                    Operation::Create => {
+                        effect_may_be_request_only(action, effect)
+                            && entities.get(&target.entity_id).is_some_and(|entity| {
+                                target.row_boundaries.iter().any(|boundary| {
+                                    entity
+                                        .fields
+                                        .get(&boundary.field)
+                                        .is_none_or(|field| field.generate.is_none())
+                                })
+                            })
+                    }
+                    Operation::Patch => target
+                        .row_boundaries
+                        .iter()
+                        .any(|boundary| patch_effect_may_change(action, effect, &boundary.field)),
+                    _ => false,
+                }
+        })
     })
 }
 
-fn create_effect_may_be_request_only(action: &CompiledAction, effect: &CompiledPlanEffect) -> bool {
+/// Whether the request alone can make the patch change `field`. A plan with a
+/// handler emits any part of its declared fields, a fixed plan all of them.
+fn patch_effect_may_change(
+    action: &CompiledAction,
+    effect: &CompiledPlanEffect,
+    field: &str,
+) -> bool {
+    if let Some(handler) = &action.handler {
+        return handler.writes.iter().any(|slot| {
+            slot.id == effect.id
+                && slot.ceiling.fields.contains(field)
+                && slot
+                    .ceiling
+                    .reference_sources
+                    .get(field)
+                    .is_none_or(|sources| !sources.inputs.is_empty())
+        });
+    }
+    effect_may_be_request_only(action, effect)
+        && effect.mutations.iter().any(|mutation| match mutation {
+            CompiledPlanMutation::Set { field: changed, .. }
+            | CompiledPlanMutation::Clear { field: changed } => changed == field,
+        })
+}
+
+fn effect_may_be_request_only(action: &CompiledAction, effect: &CompiledPlanEffect) -> bool {
     if let Some(handler) = &action.handler {
         let Some(slot) = handler.writes.iter().find(|slot| slot.id == effect.id) else {
             return false;
@@ -2903,8 +2945,17 @@ fn immediate_action_problem_capabilities(
     access_profiles: OpenApiAccessProfiles<'_>,
     acting_for_mode: ActingForHeaderMode,
 ) -> ImmediateActionProblemCapabilities {
-    if action.execution.is_proposal() || !route_admits_any_profile(route, access_profiles, |_| true)
-    {
+    if let CompiledActionExecution::Proposal { proposal } = &action.execution {
+        return ImmediateActionProblemCapabilities {
+            acting_for_mode,
+            may_require_access_reason: route.operation == Operation::Start
+                && proposal.permissions.iter().any(|grant| {
+                    grant.require_access_reason && access_profiles.includes(&grant.profile_id)
+                }),
+            ..Default::default()
+        };
+    }
+    if !route_admits_any_profile(route, access_profiles, |_| true) {
         return ImmediateActionProblemCapabilities {
             acting_for_mode,
             ..Default::default()
@@ -2942,7 +2993,9 @@ fn immediate_action_problem_capabilities(
             |_, _, get_profile| get_profile.require_access_reason,
         ))
         || (route.kind == ActionRouteKind::Invoke
-            && action.permissions.iter().any(|p| p.require_access_reason));
+            && action.permissions.iter().any(|grant| {
+                grant.require_access_reason && access_profiles.includes(&grant.profile_id)
+            }));
     let may_fail_guard = route.kind == ActionRouteKind::Invoke
         && any_observable_action_target(route, action, entities, access_profiles, |input, _, _| {
             action
@@ -3238,12 +3291,10 @@ fn action_operation_responses(
         let mut document = json!({"operationId":route.id,"responses":responses});
         proposal_artifacts::append_operation_problems(&mut document, "post");
         proposal_artifacts::append_acting_for_problems(&mut document, capabilities.acting_for_mode);
-        let proposal_requires_reason = matches!(
-            &action.execution,
-            crate::model::CompiledActionExecution::Proposal { proposal }
-                if proposal.permissions.iter().any(|p| p.require_access_reason)
+        proposal_artifacts::append_access_reason_problems(
+            &mut document,
+            capabilities.may_require_access_reason,
         );
-        proposal_artifacts::append_access_reason_problems(&mut document, proposal_requires_reason);
         return document["responses"].take();
     }
 
@@ -3349,6 +3400,14 @@ fn action_problem_responses(
             .or_default()
             .push(ProblemExample::from_code(
                 ProblemCode::RequestActingForStatementRequired,
+            ));
+    }
+    if kind == ActionRouteKind::Invoke {
+        responses
+            .entry("400")
+            .or_default()
+            .push(ProblemExample::from_code(
+                ProblemCode::IdempotencyKeyInvalid,
             ));
     }
     if matches!(
@@ -3735,6 +3794,7 @@ fn openapi_document(input: OpenApiDocumentInput<'_>) -> Result<Value, Diagnostic
             readable_fields: None,
             access_profiles: OpenApiAccessProfiles::All,
             proposal_links: has_proposal_actions,
+            inline_actions: route_reports_actions(route, entity, response_entity, actions),
         };
         operations.insert(
             method_name(route.method).to_owned(),
@@ -6512,6 +6572,50 @@ pub(crate) struct OpenApiOperationSpec<'a> {
     /// Action. The caller-filtered document declares it only when the
     /// selected profile would receive the link.
     pub proposal_links: bool,
+    /// Whether a Record Get or List declares `include=actions` and the answer
+    /// members that go with it. The static document declares them when a
+    /// profile of the route may observe an Action on the Record type. The
+    /// caller-filtered document declares them only when this caller may.
+    pub inline_actions: bool,
+}
+
+/// Whether a read by `route` can report `action` beside a Record. A Get
+/// reports every Action with an input that the Record fills, and a List the
+/// requested Actions that target its Record type. Relationship reads report
+/// none.
+pub(crate) fn read_reports_action(
+    route: &CompiledRoute,
+    entity: &CompiledEntity,
+    response_entity: &CompiledEntity,
+    action: &CompiledAction,
+) -> bool {
+    if read_path_for_route(route, entity).is_some() {
+        return false;
+    }
+    match route.operation {
+        Operation::Get => record_target_input(action, &response_entity.id).is_some(),
+        Operation::List => action_targets_entity(action, &response_entity.id),
+        _ => false,
+    }
+}
+
+/// Whether the static document declares inline Action availability on `route`:
+/// some profile of the route may observe an Action that the read can report.
+/// A grant for a party observes none.
+fn route_reports_actions(
+    route: &CompiledRoute,
+    entity: &CompiledEntity,
+    response_entity: &CompiledEntity,
+    actions: &CompiledActionInventory,
+) -> bool {
+    actions.actions.iter().any(|action| {
+        read_reports_action(route, entity, response_entity, action)
+            && action.permissions.iter().any(|grant| {
+                grant.acting_for.is_none()
+                    && route.access_profiles.contains(&grant.profile_id)
+                    && action_offered_to_profile(action, &grant.profile_id)
+            })
+    })
 }
 
 const OPENAPI_EXAMPLE_TRACE_ID: &str = "11111111111111111111111111111111";
@@ -6637,7 +6741,7 @@ pub(crate) fn openapi_operation(spec: OpenApiOperationSpec<'_>) -> Value {
     if let Some(query_profile) = query_profile_extension(spec) {
         operation.insert(query_profile.0, query_profile.1);
     }
-    let mut parameters = operation_parameters(spec.route, spec.query, spec.access_profiles);
+    let mut parameters = operation_parameters(spec);
     let acting_for_mode = record_route_acting_for_summary(
         spec.route,
         spec.entity,
@@ -7163,11 +7267,13 @@ pub(crate) fn append_acting_for_parties_openapi(
     );
 }
 
-fn operation_parameters(
-    route: &CompiledRoute,
-    query: &CompiledQueryInventory,
-    access_profiles: OpenApiAccessProfiles<'_>,
-) -> Vec<Value> {
+fn operation_parameters(spec: OpenApiOperationSpec<'_>) -> Vec<Value> {
+    let OpenApiOperationSpec {
+        route,
+        query,
+        access_profiles,
+        ..
+    } = spec;
     let mut parameters = Vec::new();
     if route.path.contains("{record_id}") {
         parameters.push(path_parameter(
@@ -7199,9 +7305,34 @@ fn operation_parameters(
                 json!({"type": "string", "maxLength": crate::query::MAX_QUERY_PAYLOAD_BYTES}),
                 "Comma-separated subset of readable API property names.",
             ));
+            if spec.inline_actions {
+                parameters.push(query_parameter(
+                    "include",
+                    false,
+                    false,
+                    json!({"type": "string", "enum": ["actions"]}),
+                    "Set to `actions` to include inline Action availability for this Record (up to 32 authorized Actions).",
+                ));
+            }
         }
         Operation::List => {
             parameters.extend(read_query_parameters(route, query, access_profiles));
+            if spec.inline_actions {
+                parameters.push(query_parameter(
+                    "include",
+                    false,
+                    false,
+                    json!({"type": "string", "enum": ["actions"]}),
+                    "Set to `actions`, together with the `actions` parameter, to include guard-level inline Action availability on each Record item.",
+                ));
+                parameters.push(query_parameter(
+                    "actions",
+                    false,
+                    false,
+                    json!({"type": "string", "maxLength": crate::query::MAX_QUERY_PAYLOAD_BYTES}),
+                    "Comma-separated list of 1 to 8 distinct Action IDs to evaluate. Requires `include=actions`.",
+                ));
+            }
         }
         Operation::Snapshot => {
             parameters.extend(read_query_parameters(route, query, access_profiles));
@@ -7233,8 +7364,8 @@ fn operation_parameters(
             parameters.push(header_parameter(
                 "Idempotency-Key",
                 true,
-                json!({"type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[\\x21-\\x2B\\x2D-\\x3A\\x3C-\\x7E]+$"}),
-                "Idempotency key bound to method, route, caller, target record, package revision, request body, and response field set.",
+                json!({"type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[!-~]+$"}),
+                "Idempotency key bound to method, route, caller, target record, request body, and response field set.",
             ));
             if route.operation == Operation::Batch {
                 parameters.push(header_parameter(
@@ -7765,13 +7896,21 @@ fn operation_responses(spec: OpenApiOperationSpec<'_>) -> Value {
             single_response_schema(spec, mutation_record_member_schema(spec.schema_ref), false),
             single_response_schema(spec, mutation_record_member_schema(spec.schema_ref), true),
         ),
-        Operation::Get => registry_record_success_response(
-            spec,
-            "Record returned",
-            StatusResponseHeaders::ReadDetail,
-            single_response_schema(spec, record_member_schema(spec), false),
-            single_response_schema(spec, record_member_schema(spec), true),
-        ),
+        Operation::Get => {
+            let mut json_body = single_response_schema(spec, record_member_schema(spec), false);
+            let mut json_ld_body = single_response_schema(spec, record_member_schema(spec), true);
+            if spec.inline_actions {
+                json_body["properties"]["actions"] = inline_actions_schema();
+                json_ld_body["properties"]["actions"] = inline_actions_schema();
+            }
+            registry_record_success_response(
+                spec,
+                "Record returned",
+                StatusResponseHeaders::ReadDetail,
+                json_body,
+                json_ld_body,
+            )
+        }
         Operation::Lookup => registry_record_success_response(
             spec,
             "Lookup resolved to one record",
@@ -8198,17 +8337,64 @@ fn collection_response_schema(
     })
 }
 
+fn inline_actions_schema() -> Value {
+    json!({
+        "type": "array",
+        "description": "Present when requested with `?include=actions`. Ordered by Action ID.",
+        "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["action", "kind", "availability"],
+            "properties": {
+                "action": {"type": "string"},
+                "kind": {"type": "string", "enum": ["immediate", "proposal"]},
+                "availability": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["available"],
+                    "properties": {
+                        "available": {"type": ["boolean", "null"]},
+                        "reason": {"type": "string"},
+                        "code": {"type": "string"},
+                        "label": {"type": "string"},
+                        "missingInputs": {
+                            "type": "array",
+                            "items": {"type": "string"}
+                        },
+                        "observedRevision": {"type": ["integer", "null"], "format": "int64", "minimum": 1},
+                        "checked": {
+                            "type": "array",
+                            "items": {"type": "string"}
+                        },
+                        "notChecked": {
+                            "type": "object",
+                            "additionalProperties": {"type": "string"}
+                        }
+                    }
+                }
+            }
+        }
+    })
+}
+
 fn list_response_schema(spec: OpenApiOperationSpec<'_>, json_ld: bool) -> Value {
-    let mut schema = collection_response_schema(
-        spec,
-        record_member_schema(spec),
-        Map::from_iter([(
-            "count".to_owned(),
-            json!({"type": "integer", "format": "int64", "minimum": 0}),
-        )]),
-        &[],
-        json_ld,
-    );
+    let mut member = record_member_schema(spec);
+    let mut extensions = Map::from_iter([(
+        "count".to_owned(),
+        json!({"type": "integer", "format": "int64", "minimum": 0}),
+    )]);
+    if spec.inline_actions {
+        member["properties"]["actions"] = inline_actions_schema();
+        extensions.insert(
+            "actionsChecked".to_owned(),
+            json!({
+                "type": "array",
+                "description": "Present when requested with `?include=actions&actions=...`.",
+                "items": {"const": "guards"}
+            }),
+        );
+    }
+    let mut schema = collection_response_schema(spec, member, extensions, &[], json_ld);
     if matches!(
         spec.route.query_kind,
         Some(CompiledQueryKind::Current | CompiledQueryKind::AsOf)
@@ -8806,6 +8992,12 @@ fn problem_responses(
         operation,
         Operation::Create | Operation::Patch | Operation::Tombstone | Operation::Batch
     ) {
+        responses
+            .entry("400")
+            .or_default()
+            .push(ProblemExample::from_code(
+                crate::problem::ProblemCode::IdempotencyKeyInvalid,
+            ));
         responses.insert(
             "503",
             vec![ProblemExample {
@@ -10019,6 +10211,7 @@ mod spatial_tests {
             readable_fields: None,
             access_profiles: OpenApiAccessProfiles::Selected(profile),
             proposal_links: false,
+            inline_actions: false,
         })
     }
 

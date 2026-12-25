@@ -478,8 +478,17 @@ fn reference_target_actions_publish_bounded_availability_contracts() {
             bad_request.get("call-context.required").is_none(),
             "{path} omits unreachable call-context.required"
         );
-        assert_narrowed_problem_codes(
-            &openapi["paths"][path]["post"]["responses"]["400"],
+        let expected_400: &[&str] = if path == &invoke.path {
+            &[
+                "access-profile.ambiguous",
+                "call-context.invalid",
+                "idempotency.key-invalid",
+                "request.acting-for-invalid",
+                "request.acting-for-not-applicable",
+                "request.acting-for-statement-not-accepted",
+                "request.invalid",
+            ]
+        } else {
             &[
                 "access-profile.ambiguous",
                 "call-context.invalid",
@@ -487,7 +496,11 @@ fn reference_target_actions_publish_bounded_availability_contracts() {
                 "request.acting-for-not-applicable",
                 "request.acting-for-statement-not-accepted",
                 "request.invalid",
-            ],
+            ]
+        };
+        assert_narrowed_problem_codes(
+            &openapi["paths"][path]["post"]["responses"]["400"],
+            expected_400,
             &format!("{path} 400 narrows code.enum"),
         );
         assert_narrowed_problem_codes(
@@ -1583,6 +1596,7 @@ fn immediate_action_422_examples_and_schema_follow_declared_refusals() {
             &[
                 "access-profile.ambiguous",
                 "call-context.invalid",
+                "idempotency.key-invalid",
                 "request.acting-for-invalid",
                 "request.acting-for-not-applicable",
                 "request.acting-for-statement-not-accepted",

@@ -7361,6 +7361,7 @@ fn generated_openapi_routes_and_physical_names_share_one_compiled_inventory() {
             "hierarchy.move-too-large",
             "hierarchy.too-deep",
             "idempotency.expired",
+            "idempotency.key-invalid",
             "idempotency.key-reused",
             "ingestion.chunk-mismatch",
             "ingestion.profile-mismatch",

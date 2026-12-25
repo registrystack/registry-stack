@@ -1724,6 +1724,7 @@ fn the_required_filter_refusal_is_documented_only_where_a_profile_requires_a_fil
             readable_fields: None,
             access_profiles: super::OpenApiAccessProfiles::Selected(profile),
             proposal_links: false,
+            inline_actions: false,
         });
         assert_eq!(declares(&operation["responses"]), declared, "{profile}");
     }
@@ -1861,6 +1862,84 @@ fn an_action_create_into_a_bounded_target_documents_the_boundary_refusal() {
         assert_eq!(
             super::action_may_refuse_write(action, registry.entities(), "registrar"),
             documented
+        );
+    }
+}
+
+/// An immediate Action that patches a field of the row boundary documents the
+/// same refusal. A patch of another field cannot leave the boundary.
+#[test]
+fn an_action_patch_of_a_boundary_field_documents_the_boundary_refusal() {
+    for (field, scripted, documented) in [
+        ("jurisdiction", false, true),
+        ("name", false, false),
+        ("jurisdiction", true, true),
+        ("name", true, false),
+    ] {
+        let plan = if scripted {
+            json!({"type": "scripted", "actionPlan": "change-plan",
+                "inputs": ["person", "value"], "writes": [
+                    {"id": "person", "target": {"fromInput": "person"}, "operation": "patch",
+                     "fields": [field]}]})
+        } else {
+            json!({"type": "fixed", "effects": [
+                {"id": "person", "target": {"fromInput": "person"}, "operation": "patch",
+                 "set": {field: {"fromInput": "value"}}}]})
+        };
+        let mut source = json!({"datasets": {"test-dataset": {}},
+            "apiVersion": "id.registrystack.org/formats/breg/project/v1",
+            "kind": "BRegProject",
+            "project": {"id": "bounded-patch", "version": "1", "defaultLanguage": "en",
+                "canonicalBaseIri": "https://bounded-patch.example.test"},
+            "recordTypes": {"person": {"primaryDataset": "test-dataset", "route": "people",
+                "mutationMode": "mutable", "classification": "internal",
+                "fields": [
+                    {"id": "name", "type": "string", "maximumLength": 16, "required": true,
+                     "classification": "internal"},
+                    {"id": "jurisdiction", "type": "string", "maximumLength": 16,
+                     "required": true, "classification": "internal"}]}},
+            "actions": {"change-person": {
+                "execution": {"mode": "immediate"},
+                "inputs": [
+                    {"id": "person", "type": "reference", "target": "person", "required": true,
+                     "classification": "internal"},
+                    {"id": "value", "type": "string", "maximumLength": 16, "required": true,
+                     "classification": "internal"}],
+                "plan": plan}},
+            "accessProfiles": {"registrar": {"default": true,
+                "principalClaim": "registry_principal",
+                "requiredScopes": ["registry.register"],
+                "permissions": {"actions": [{"action": "change-person",
+                    "operations": ["invoke"],
+                    "targets": [{"recordType": "person", "rowBoundaries": [
+                        {"field": "jurisdiction", "claim": "jurisdiction", "operator": "equals"}]}],
+                    "results": ["person"]}]}}}});
+        let mut assets = Vec::new();
+        if scripted {
+            source["actionPlans"] = json!({"change-plan": {"runtime": "rhai",
+                "source": "plans/change.rhai", "entrypoint": "plan",
+                "abi": "registry.action-plan/v1", "capabilities": []}});
+            assets.push(ModuleAssetSource {
+                module: None,
+                path: "plans/change.rhai".into(),
+                bytes: format!(
+                    r#"fn plan(ctx) {{
+                        #{{effects: [#{{id: "person", set: #{{{field}: ctx.inputs.value}}}}]}}
+                    }}"#
+                )
+                .into_bytes(),
+            });
+        }
+        let project = parse_project_json(&serde_json::to_vec(&source).unwrap()).unwrap();
+        let registry =
+            compile_project_with_assets(&project, &[], &assets, CompileProfile::Authoring).unwrap();
+        let openapi = generated_openapi(&registry);
+        let examples = &openapi["paths"]["/v1/actions/change-person"]["post"]["responses"]["403"]
+            ["content"]["application/problem+json"]["examples"];
+        assert_eq!(
+            !examples["write.outside-boundary"].is_null(),
+            documented,
+            "{field}, scripted: {scripted}"
         );
     }
 }
@@ -2207,8 +2286,10 @@ fn immediate_action_422_response_schema_narrows_to_applicable_wire_codes() {
             ]),
             "{case}: documented scripted invoke statuses"
         );
+        let mut invoke_400 = BASE_400.to_vec();
+        invoke_400.push(ProblemCode::IdempotencyKeyInvalid);
         for (status, expected) in [
-            (400u16, BASE_400),
+            (400u16, &invoke_400[..]),
             (401, &[ProblemCode::AuthenticationRefused][..]),
             (403, BASE_403),
             (404, &[ProblemCode::ResourceNotFound][..]),
@@ -2462,8 +2543,12 @@ fn immediate_action_400_and_503_examples_cover_middleware_and_handler_outcomes()
                 ("selected", &filtered),
             ] {
                 let context = format!("{fixture} {kind:?} ({view})");
+                let mut expected_400_for_kind = expected_400.to_vec();
+                if kind == ActionRouteKind::Invoke {
+                    expected_400_for_kind.push(ProblemCode::IdempotencyKeyInvalid);
+                }
                 for (status, expected) in [
-                    (400u16, &expected_400[..]),
+                    (400u16, &expected_400_for_kind[..]),
                     (401, &[ProblemCode::AuthenticationRefused][..]),
                     (403, expected_403),
                     (404, &[ProblemCode::ResourceNotFound][..]),
@@ -2636,11 +2721,20 @@ fn availability_400_documents_access_reason_required_only_when_reachable() {
             .iter()
             .find(|route| route.action_id == "update-contact-email" && route.kind == kind)
             .unwrap();
-        let full_expected: &[ProblemCode] = if kind == ActionRouteKind::Availability {
-            &with_reason_400
+        let mut full_expected_vec = if kind == ActionRouteKind::Availability {
+            with_reason_400.to_vec()
         } else {
-            &base_400
+            base_400.to_vec()
         };
+        if kind == ActionRouteKind::Invoke {
+            full_expected_vec.push(ProblemCode::IdempotencyKeyInvalid);
+        }
+        let full_expected = &full_expected_vec[..];
+        let mut editor_expected_vec = base_400.to_vec();
+        if kind == ActionRouteKind::Invoke {
+            editor_expected_vec.push(ProblemCode::IdempotencyKeyInvalid);
+        }
+        let editor_expected = &editor_expected_vec[..];
         assert_problem_examples_match_codes(
             &openapi["components"],
             &problem_validator,
@@ -2651,7 +2745,7 @@ fn availability_400_documents_access_reason_required_only_when_reachable() {
         );
         for (profile, expected) in [
             ("reason-editor", full_expected),
-            ("directory-editor", &base_400[..]),
+            ("directory-editor", editor_expected),
         ] {
             let filtered = super::openapi_action_operation(
                 route,
@@ -3729,8 +3823,13 @@ fn assert_acting_for_routes(
                             ctx,
                         );
                     };
+                    let mut expected_400_for_kind = BASE_400.to_vec();
+                    if kind == crate::model::ActionRouteKind::Invoke {
+                        expected_400_for_kind
+                            .push(crate::problem::ProblemCode::IdempotencyKeyInvalid);
+                    }
                     for (status, expected) in [
-                        (400, BASE_400),
+                        (400, &expected_400_for_kind[..]),
                         (401, &[AuthenticationRefused][..]),
                         (403, expected_403),
                         (404, &[ResourceNotFound][..]),

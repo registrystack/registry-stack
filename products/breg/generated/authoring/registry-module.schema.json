@@ -760,7 +760,7 @@
         },
         "when": {
           "$ref": "#/$defs/Predicate",
-          "description": "Predicate over the referenced target record's fields (#3522)."
+          "description": "Predicate over the referenced target record's fields."
         }
       },
       "required": [

@@ -369,6 +369,7 @@ fn every_proposal_error_response_declares_its_problem_body() {
                     Code::MutationConflict,
                     Code::IdempotencyConflict,
                     Code::IdempotencyExpired,
+                    Code::IdempotencyKeyInvalid,
                 ]);
                 if !id.ends_with(".start") {
                     expected.extend([Code::PreconditionRequired, Code::ProposalRejected]);
@@ -389,7 +390,10 @@ fn every_proposal_error_response_declares_its_problem_body() {
                     ]);
                 }
                 if id == "proposals.apply" {
-                    expected.insert(Code::ProposalReviewResultMismatch);
+                    expected.extend([
+                        Code::ProposalEvaluationContractRetired,
+                        Code::ProposalReviewResultMismatch,
+                    ]);
                 }
             }
             if id == "proposals.get-submission" {

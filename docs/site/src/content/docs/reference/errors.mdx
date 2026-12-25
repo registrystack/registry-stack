@@ -91,15 +91,15 @@ An unreachable, timed-out, or unavailable upstream or local dependency returns `
 ## Idempotency and retries
 
 - **Same-key recovery:** keep the caller-owned `Idempotency-Key`, body, headers, and binding when reconciling an uncertain mutation. Reusing a key with a different request can return `409 idempotency.key-reused` across BReg, Casework, Coordinator, Messaging, and Scheduling.
-- **Malformed key:** Coordinator returns `400 idempotency.key-invalid`. BReg, Casework, Messaging and Scheduling return `400 request.invalid`. BReg names the header in `fieldPath`.
-- **Key length:** 128 bytes is portable across products. BReg and Coordinator accept up to 256 bytes (never treat 129 to 256 bytes as invalid on those routes).
+- **Malformed key:** BReg, Casework, Coordinator, Documents, Messaging, and Scheduling return `400 idempotency.key-invalid` for malformed or repeated `Idempotency-Key` headers (BReg names the header in `fieldPath`, and continues to return `400 request.invalid` with `fieldPath` `Idempotency-Key` when the header is missing). Adapter facade routes return `400 facade.invalid-request`, and Adapter payment routes return `422 adapter.payment.invalid-request`.
+- **Key length:** 128 bytes is portable across products (Adapter payment routes cap at 128 bytes). BReg, Casework, Coordinator, Documents, Messaging, and Scheduling accept 1 to 256 visible ASCII bytes (`0x21` to `0x7E`, including `,` and `;`).
 - **`Retry-After`:** sent only when a useful wait is known (such as Messaging rate/quota refusals). Omitted on indeterminate outages (for example Evidence `503 source.unavailable`). A `Retry-After` header never authorises a fresh key for an uncertain write. See [same-key client retries](../client-api/#unknown-outcomes-and-the-same-key-retry).
 - **Pagination:** BReg, Casework, Scheduling, and Coordinator use `limit` and `cursor`, and clients never auto-paginate.
 
 {/* Evidence: crates/registry-coordinator/src/problem.rs IDEMPOTENCY_KEY_REUSED_PROBLEM, IDEMPOTENCY_KEY_INVALID_PROBLEM;
     crates/registry-casework/src/problem.rs IDEMPOTENCY_KEY_REUSED_PROBLEM;
     crates/registry-casework/src/http.rs, idempotency_key;
-    crates/registry-messaging/src/http.rs, valid_idempotency_key;
+    crates/registry-messaging/src/http.rs, extract_idempotency_key;
     crates/registry-scheduling/src/http.rs, idempotency_key;
     crates/registry-breg/src/api/mod.rs, invalid_idempotency_key, missing_idempotency_key;
     crates/registry-breg/src/artifacts.rs idempotency.key-reused;

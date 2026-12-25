@@ -1157,6 +1157,7 @@ pub(super) fn append_operation_problems(operation: &mut Value, method: &str) {
     } else if mutation {
         codes.extend([
             ProblemCode::RequestInvalid,
+            ProblemCode::IdempotencyKeyInvalid,
             ProblemCode::PreconditionFailed,
             ProblemCode::MutationConflict,
             ProblemCode::IdempotencyConflict,
@@ -1203,6 +1204,9 @@ pub(super) fn append_operation_problems(operation: &mut Value, method: &str) {
     }
     if matches!(id.as_str(), "proposals.submit" | "proposals.apply") {
         codes.push(ProblemCode::ActingForTransferRefused);
+    }
+    if id == "proposals.apply" {
+        codes.push(ProblemCode::ProposalEvaluationContractRetired);
     }
     // Submit binds the subject of an Action that declares one, and checks the
     // Records its stored input names under the active Action.
@@ -1275,7 +1279,12 @@ fn operation_document(
         parameters.push(
             json!({"name":"If-Match","in":"header","required":true,"schema":{"type":"string"}}),
         );
-        parameters.push(json!({"name":"Idempotency-Key","in":"header","required":true,"schema":{"type":"string"}}));
+        parameters.push(json!({
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {"type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[!-~]+$"}
+        }));
     }
     let mut response_schema = proposal_schema_for(options);
     if id == "proposals.get" {
@@ -1892,7 +1901,7 @@ mod tests {
             let context = format!("{label} {method} {path}");
             let party = extra_codes.contains(&NOT_HELD);
             let statement = extra_codes.contains(&STATEMENT_REQUIRED);
-            let expected: BTreeSet<&str> = PROPOSAL_BASE_400
+            let mut expected: BTreeSet<&str> = PROPOSAL_BASE_400
                 .iter()
                 .chain(extra_codes)
                 .copied()
@@ -1902,6 +1911,14 @@ mod tests {
                 .get(path)
                 .and_then(|item| item.get(method))
                 .unwrap_or_else(|| panic!("{context}: missing operation"));
+            if method != "get"
+                && !matches!(
+                    operation["operationId"].as_str(),
+                    Some("proposals.get-task-grant-context" | "proposals.mark-messages-read")
+                )
+            {
+                expected.insert(ProblemCode::IdempotencyKeyInvalid.code());
+            }
             let headers: BTreeSet<&str> = operation["parameters"]
                 .as_array()
                 .unwrap()

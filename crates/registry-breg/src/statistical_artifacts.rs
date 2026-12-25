@@ -773,7 +773,7 @@ fn publish_parameters(version: bool) -> Vec<Value> {
         "in":"header","name":"Idempotency-Key","required":true,
         "schema":{
             "type":"string","minLength":1,"maxLength":256,
-            "pattern":"^[\\x21-\\x2B\\x2D-\\x3A\\x3C-\\x7E]+$"
+            "pattern":"^[!-~]+$"
         }
     }));
     parameters

@@ -132,9 +132,7 @@ pub(in crate::api) async fn write(
         if !single_content_type(&headers, "application/json") {
             return Err(unsupported_media_type());
         }
-        let key = single_header(&headers, "idempotency-key")
-            .filter(|key| valid_idempotency_key(key))
-            .ok_or_else(missing_idempotency_key)?;
+        let key = required_idempotency_key(&headers)?;
         let etag = single_header(&headers, "if-match")
             .filter(|etag| valid_if_match(etag))
             .ok_or_else(precondition_required)?;

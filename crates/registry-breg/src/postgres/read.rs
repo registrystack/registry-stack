@@ -20,7 +20,7 @@ use tokio_postgres::types::Type;
 use uuid::Uuid;
 
 use crate::api::{
-    has_value_guards_elsewhere, record_target_input, target_value_guards, valid_text_search_term,
+    has_value_guards_elsewhere, target_value_guards, valid_text_search_term,
     AuthorizedRequestContext, ExactReadSelection, HeldReadResponse, LookupSelectorValue,
     ReadFilterExpr, ReadFilterOperator, ReadFilterPredicate, ReadLogicalOp, ReadOrderClause,
     ReadProjectionField, ReadServiceError, ReadSpatialQuery, RecordReadKind, RecordReadRequest,
@@ -39,8 +39,8 @@ use crate::cursor::{
 use crate::field_encryption::{open_member_value, FieldEncryptionService};
 use crate::history_schema::HistorySchemaCompatibility;
 use crate::model::{
-    CompiledEntity, CompiledQueryKind, CompiledQueryOperation, CompiledQuerySortDirection,
-    CompiledReadPath, CompiledRegistry,
+    record_target_input, CompiledEntity, CompiledQueryKind, CompiledQueryOperation,
+    CompiledQuerySortDirection, CompiledReadPath, CompiledRegistry,
 };
 use crate::mutation::{strong_record_etag_for_representation, BoundValue};
 use crate::query_binding::{CursorBindingQuery, CursorBindingReferences};
@@ -2207,10 +2207,10 @@ fn valid_include_actions_request(
                 .iter()
                 .find(|action| action.id == *action_id)
                 .is_some_and(|action| {
-                    crate::api::action_offered_to_profile(
+                    crate::model::action_offered_to_profile(
                         action,
                         request.context.selected_profile(),
-                    ) && crate::api::action_targets_entity(action, &entity.id)
+                    ) && crate::model::action_targets_entity(action, &entity.id)
                 })
     })
 }

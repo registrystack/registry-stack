@@ -38,14 +38,12 @@ pub struct BRegIdempotencyKey(Zeroizing<String>);
 
 impl BRegIdempotencyKey {
     /// Parse the exact Base Registry Engine header grammar: 1 through 256 visible
-    /// ASCII bytes, excluding comma and semicolon.
+    /// ASCII bytes (`0x21` to `0x7E`), including comma and semicolon.
     pub fn parse(value: impl Into<String>) -> Result<Self, BRegIdempotencyKeyError> {
         let value = Zeroizing::new(value.into());
         if value.is_empty()
             || value.len() > 256
-            || !value
-                .bytes()
-                .all(|byte| matches!(byte, 0x21..=0x7e) && byte != b',' && byte != b';')
+            || !value.bytes().all(|byte| matches!(byte, 0x21..=0x7e))
         {
             return Err(BRegIdempotencyKeyError);
         }

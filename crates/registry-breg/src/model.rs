@@ -597,6 +597,63 @@ impl CompiledAction {
     }
 }
 
+/// Whether `action` is offered to `profile` for immediate Invoke or Proposal Start.
+pub(crate) fn action_offered_to_profile(action: &CompiledAction, profile: &str) -> bool {
+    match &action.execution {
+        CompiledActionExecution::Immediate => action.permissions.iter().any(|grant| {
+            grant.profile_id == profile
+                && grant
+                    .operations
+                    .contains(&crate::contract::Operation::Invoke)
+        }),
+        CompiledActionExecution::Proposal { .. } => action.permissions.iter().any(|grant| {
+            grant.profile_id == profile
+                && grant
+                    .operations
+                    .contains(&crate::contract::Operation::Start)
+        }),
+    }
+}
+
+/// Whether `action` binds an existing target input referencing `entity_id`.
+pub(crate) fn action_targets_entity(action: &CompiledAction, entity_id: &str) -> bool {
+    action.target_uses.iter().any(|use_site| {
+        use_site.entity_id == entity_id
+            && matches!(use_site.source, CompiledActionTargetUseSource::Input { .. })
+    })
+}
+
+/// The reference input that a Record of `entity_id` fills when a read reports
+/// `action` beside it: the first guarded one, else the first declared. `GET`
+/// and `List` both start here, so they judge the same guards.
+pub(crate) fn record_target_input<'a>(
+    action: &'a CompiledAction,
+    entity_id: &str,
+) -> Option<&'a str> {
+    let references = |input_id: &str| {
+        action.inputs.iter().any(|input| {
+            input.id == input_id
+                && matches!(
+                    &input.field_type,
+                    crate::contract::FieldTypeSource::Reference { target, .. } if target == entity_id
+                )
+        })
+    };
+    action
+        .requires
+        .iter()
+        .find(|guard| guard.entity_id == entity_id)
+        .map(|guard| guard.input.as_str())
+        .filter(|input_id| references(input_id))
+        .or_else(|| {
+            action
+                .inputs
+                .iter()
+                .map(|input| input.id.as_str())
+                .find(|input_id| references(input_id))
+        })
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "kebab-case", deny_unknown_fields)]
 // This is a bounded, package-loaded policy, not a per-record allocation.

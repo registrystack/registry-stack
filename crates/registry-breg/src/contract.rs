@@ -3648,7 +3648,7 @@ pub struct ActionRequirementSource {
         schemars(with = "Option<registry_platform_yaml::DisplayText>")
     )]
     pub label: Option<String>,
-    /// Predicate over the referenced target record's fields (#3522).
+    /// Predicate over the referenced target record's fields.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub when: Option<registry_platform_predicate::PredicateExpr>,
     /// Revision precondition (`revision: unchanged`), kept separate from `when`.

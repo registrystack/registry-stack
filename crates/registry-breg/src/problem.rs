@@ -78,6 +78,7 @@ pub enum ProblemCode {
     HierarchyTooDeep,
     IdempotencyConflict,
     IdempotencyExpired,
+    IdempotencyKeyInvalid,
     IngestionChunkMismatch,
     IngestionProfileMismatch,
     IngestionReceiptErased,
@@ -151,6 +152,7 @@ impl ProblemCode {
         Self::HierarchyMoveTooLarge,
         Self::HierarchyTooDeep,
         Self::IdempotencyExpired,
+        Self::IdempotencyKeyInvalid,
         Self::IdempotencyConflict,
         Self::IngestionChunkMismatch,
         Self::IngestionProfileMismatch,
@@ -229,6 +231,7 @@ impl ProblemCode {
         Self::HierarchyMoveTooLarge,
         Self::HierarchyTooDeep,
         Self::IdempotencyExpired,
+        Self::IdempotencyKeyInvalid,
         Self::IdempotencyConflict,
         Self::IngestionChunkMismatch,
         Self::IngestionProfileMismatch,
@@ -307,6 +310,7 @@ impl ProblemCode {
             Self::HierarchyTooDeep => "hierarchy.too-deep",
             Self::IdempotencyConflict => "idempotency.key-reused",
             Self::IdempotencyExpired => "idempotency.expired",
+            Self::IdempotencyKeyInvalid => "idempotency.key-invalid",
             Self::IngestionChunkMismatch => "ingestion.chunk-mismatch",
             Self::IngestionProfileMismatch => "ingestion.profile-mismatch",
             Self::IngestionReceiptErased => "ingestion.receipt-erased",
@@ -362,6 +366,7 @@ impl ProblemCode {
             Self::AccessProfileAmbiguous
             | Self::CallContextInvalid
             | Self::CallContextRequired
+            | Self::IdempotencyKeyInvalid
             | Self::QueryCursorInvalid
             | Self::QueryFilterRequired
             | Self::QueryInvalid
@@ -507,6 +512,9 @@ impl ProblemCode {
             Self::IdempotencyConflict => "The idempotency key is bound to another request.",
             Self::IdempotencyExpired => {
                 "The held response of the idempotency key expired; the key stays spent."
+            }
+            Self::IdempotencyKeyInvalid => {
+                "Supply one Idempotency-Key header of 1 to 256 visible ASCII bytes."
             }
             Self::IngestionChunkMismatch => "The chunk does not match the expected next chunk.",
             Self::IngestionProfileMismatch => {

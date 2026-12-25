@@ -645,9 +645,9 @@ pub(super) async fn dispatch(
         return refusal(fixed_problem(ProblemCode::RequestAccessReasonRequired)).await;
     }
     let idempotency_key = if route.kind == ActionRouteKind::Invoke {
-        match single_header(&headers, "idempotency-key").filter(|key| valid_idempotency_key(key)) {
-            Some(key) => Some(key),
-            None => return refusal(missing_idempotency_key()).await,
+        match required_idempotency_key(&headers) {
+            Ok(key) => Some(key),
+            Err(response) => return refusal(response).await,
         }
     } else {
         None

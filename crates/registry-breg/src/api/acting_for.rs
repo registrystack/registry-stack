@@ -2472,10 +2472,15 @@ mod tests {
         let mut expected_codes = vec![
             ProblemCode::AccessProfileAmbiguous,
             ProblemCode::CallContextInvalid,
+        ];
+        if route_kind == "invoke" {
+            expected_codes.push(ProblemCode::IdempotencyKeyInvalid);
+        }
+        expected_codes.extend([
             ProblemCode::RequestActingForInvalid,
             ProblemCode::RequestActingForNotApplicable,
             ProblemCode::RequestActingForStatementNotAccepted,
-        ];
+        ]);
         if expect_statement_required {
             expected_codes.push(ProblemCode::RequestActingForStatementRequired);
         }
