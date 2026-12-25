@@ -64,6 +64,11 @@ pub struct ExternalHttpConfig {
     pub attempt_timeout_milliseconds: BoundedU64<1, MAXIMUM_ATTEMPT_TIMEOUT_MILLISECONDS>,
     #[serde(default = "default_response_bytes")]
     pub maximum_response_bytes: BoundedU64<1, MAXIMUM_RESPONSE_BYTES>,
+    /// How many steps may call this connection at the same time. It decides only
+    /// how work is shared out, so it stays outside the binding digest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(extend("default" = crate::runtime::DEFAULT_OUTSIDE_CALLS)))]
+    pub maximum_concurrent_calls: Option<crate::runtime::OutsideCalls>,
 }
 
 /// One service function, bound by the deployment to its function host and to a
@@ -101,6 +106,11 @@ pub struct ServiceFunctionConfig {
     pub attempt_timeout_milliseconds: BoundedU64<1, MAXIMUM_ATTEMPT_TIMEOUT_MILLISECONDS>,
     #[serde(default = "default_response_bytes")]
     pub maximum_response_bytes: BoundedU64<1, MAXIMUM_RESPONSE_BYTES>,
+    /// How many steps may call this connection at the same time. It decides only
+    /// how work is shared out, so it stays outside the binding digest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(extend("default" = crate::runtime::DEFAULT_OUTSIDE_CALLS)))]
+    pub maximum_concurrent_calls: Option<crate::runtime::OutsideCalls>,
 }
 
 impl ServiceFunctionConfig {
@@ -118,6 +128,7 @@ impl ServiceFunctionConfig {
             response_schema: self.response_schema.clone(),
             attempt_timeout_milliseconds: self.attempt_timeout_milliseconds,
             maximum_response_bytes: self.maximum_response_bytes,
+            maximum_concurrent_calls: self.maximum_concurrent_calls,
         }
     }
 
@@ -165,8 +176,11 @@ fn default_response_bytes() -> BoundedU64<1, MAXIMUM_RESPONSE_BYTES> {
 /// Count the limits of a connection in its identity only up to the numbers the
 /// operation contract is sealed with. A lower limit is part of what a live run
 /// started under. A higher one, or a higher default, is not, so raising it
-/// strands no run.
+/// strands no run. How many calls go out at once is no part of it at all.
 pub(crate) fn cap_identity_limits(identity: &mut Value) {
+    if let Some(members) = identity.as_object_mut() {
+        members.remove("maximumConcurrentCalls");
+    }
     for (member, counted) in [
         (
             "attemptTimeoutMilliseconds",
@@ -927,8 +941,10 @@ mod tests {
 
     use super::*;
 
+    /// The members that are left of a connection in its identity.
     fn members(value: &impl Serialize) -> Vec<String> {
-        let value = serde_json::to_value(value).unwrap();
+        let mut value = serde_json::to_value(value).unwrap();
+        cap_identity_limits(&mut value);
         value.as_object().unwrap().keys().cloned().collect()
     }
 
@@ -944,7 +960,8 @@ mod tests {
 
     /// Every member that is written here enters the identity of a connection,
     /// and a change of it refuses the open runs. A setting that only tunes how
-    /// calls are made has to be taken out in `binding_digest_names`.
+    /// calls are made has to be taken out in `cap_identity_limits`, as
+    /// `maximumConcurrentCalls` is.
     #[test]
     fn the_members_that_enter_a_binding_identity_are_named() {
         let authorization = json!({
@@ -956,7 +973,8 @@ mod tests {
         let external: ExternalHttpConfig = serde_json::from_value(json!({
             "baseUrl":"https://directory.example.test", "paths":["offices"],
             "queryParameters":["district"], "authorization":authorization,
-            "commandPath":"requests", "responseSchema":{"type":"object"}
+            "commandPath":"requests", "responseSchema":{"type":"object"},
+            "maximumConcurrentCalls":3
         }))
         .unwrap();
         // Without `..`, so that a new member has to be decided here.
@@ -969,6 +987,7 @@ mod tests {
             response_schema: _,
             attempt_timeout_milliseconds: _,
             maximum_response_bytes: _,
+            maximum_concurrent_calls: _,
         } = &external;
         assert_eq!(
             members(&external),
@@ -986,7 +1005,7 @@ mod tests {
         let function: ServiceFunctionConfig = serde_json::from_value(json!({
             "baseUrl":"https://functions.example.test", "function":"draft-notice",
             "authorization":authorization, "hostKeyRef":"secret:file/host-key",
-            "responseSchema":{"type":"object"}
+            "responseSchema":{"type":"object"}, "maximumConcurrentCalls":3
         }))
         .unwrap();
         let ServiceFunctionConfig {
@@ -997,6 +1016,7 @@ mod tests {
             response_schema: _,
             attempt_timeout_milliseconds: _,
             maximum_response_bytes: _,
+            maximum_concurrent_calls: _,
         } = &function;
         assert_eq!(
             members(&function),

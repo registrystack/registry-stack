@@ -137,6 +137,7 @@ pub fn config(
             (
                 "applications".to_owned(),
                 ConnectionConfig::Breg(BregConnectionConfig {
+                    maximum_concurrent_calls: None,
                     base_url: Url::parse(breg).unwrap(),
                     authorization: authorization(
                         "application-reader",
@@ -151,6 +152,7 @@ pub fn config(
             (
                 "notices".to_owned(),
                 ConnectionConfig::Messaging(MessagingConnectionConfig {
+                    maximum_concurrent_calls: None,
                     base_url: Url::parse(messaging).unwrap(),
                     authorization: authorization(
                         "case-system",

@@ -136,6 +136,7 @@ impl Journey {
         config.connections.insert(
             "review".into(),
             ConnectionConfig::CaseworkReviewProducer(CaseworkConnectionConfig {
+                maximum_concurrent_calls: None,
                 base_url: products.uri().parse().unwrap(),
                 authorization,
                 profile: "coordinator-producer".into(),

@@ -1112,6 +1112,7 @@ impl Offices {
         config.connections.insert(
             "review".into(),
             ConnectionConfig::CaseworkReviewProducer(CaseworkConnectionConfig {
+                maximum_concurrent_calls: None,
                 base_url: format!("{}/", casework.origin).parse().unwrap(),
                 authorization,
                 profile: "requester".into(),

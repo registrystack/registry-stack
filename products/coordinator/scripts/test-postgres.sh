@@ -45,7 +45,7 @@ cargo test --locked -p registry-coordinator --features postgres-test \
 cargo test --locked -p registry-coordinator --features postgres-test --lib -- --include-ignored \
 	worker::leased_wait_deadline_tests:: worker::leased_withdrawal_tests:: event_trigger::tests::postgres:: \
 	a_restart_consumes_only_the_committed_fresh_finding_and_never_resends \
-	store::continuity::tests:: pair_is_sealed_and_erased_with_the_payload \
+	store::continuity::tests:: lanes::postgres_tests:: pair_is_sealed_and_erased_with_the_payload \
 	activation_changes_fence_real_worker_transactions_before_the_cached_refresh
 cargo test --locked -p registry-coordinator --features postgres-test --test procedure_draft -- \
 	examples::runtime:: observations::runtime:: water::runtime::

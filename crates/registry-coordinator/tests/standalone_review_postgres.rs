@@ -88,6 +88,7 @@ impl Harness {
             "review".into(),
             ConnectionConfig::CaseworkReviewProducer(
                 registry_coordinator::runtime::CaseworkConnectionConfig {
+                    maximum_concurrent_calls: None,
                     base_url: casework.uri().parse().unwrap(),
                     authorization,
                     profile: "coordinator-producer".into(),

@@ -5284,10 +5284,11 @@ async fn pre_io_control_refusals_and_deadlines_still_prevent_mutation_intent() {
             h.store.clone()
         };
         let result = Worker::new(store, fake.clone()).tick().await;
-        if guard == "activation-changed" {
-            assert_eq!(result.unwrap_err().code, "worker-unavailable");
-        } else {
+        if guard == "deadline" {
             assert!(result.unwrap());
+        } else {
+            // Neither says anything about the step, so nothing is recorded.
+            assert_eq!(result.unwrap_err().code, "worker-unavailable");
         }
         let job = restored_current_job(&h, run).await;
         assert_eq!(job["uncertain"], false, "{guard}");
@@ -7811,7 +7812,7 @@ async fn retention_preview_does_not_block_on_or_hold_row_write_locks() {
 fn sample(store: &Store, series: &str) -> u64 {
     store
         .metrics()
-        .render(None, None)
+        .render(None, None, None)
         .lines()
         .find_map(|line| line.strip_prefix(series)?.strip_prefix(' '))
         .unwrap_or_else(|| panic!("{series} is exposed"))
@@ -8108,8 +8109,9 @@ async fn a_scrape_with_no_time_left_fails_each_read_as_no_time_left_without_star
         .await;
     assert!(body.contains("coordinator_metrics_sample_failures_total{sample=\"dispatch-queue\"} 1"));
     assert!(body.contains("coordinator_metrics_sample_failures_total{sample=\"run-holds\"} 1"));
+    assert!(body.contains("coordinator_metrics_sample_failures_total{sample=\"connections\"} 1"));
     let logged = logs.text();
-    assert_eq!(logged.matches("no-time-left").count(), 2, "{logged}");
+    assert_eq!(logged.matches("no-time-left").count(), 3, "{logged}");
     assert!(!logged.contains("\"timeout\""), "{logged}");
 }
 

@@ -23,9 +23,9 @@ use registry_platform_dispatch::postgres::{
     cancel_unattempted, enqueue, AttemptAudit, CancelOutcome, Claim, ClaimMaintenance,
     ClaimRefusal, Columns, Decoded, DispatchConfig, DispatchConnection, DispatchEvent,
     DispatchOutcome, DispatchSql, DispatchStore, DispatchTransport, DispatchWorker, Dispatcher,
-    ExpirySql, JobKey, JobState, JobTable, LeasedJob, PooledClient, Quarantine, QuarantineAudit,
-    QuarantineDisposition, QuarantineReason, ReplayAudit, ReplayOutcome, SelectSql, TargetAction,
-    TransitionAudit, TransitionCode, TransitionOutcome, WorkerConfig,
+    ExpirySql, FinishError, JobKey, JobState, JobTable, LeasedJob, PooledClient, Quarantine,
+    QuarantineAudit, QuarantineDisposition, QuarantineReason, ReplayAudit, ReplayOutcome,
+    SelectSql, TargetAction, TransitionAudit, TransitionCode, TransitionOutcome, WorkerConfig,
 };
 use registry_platform_dispatch::{
     idempotency_key, AttemptTimeoutBound, Backoff, DispatchError, FailureCode, Jitter, JobPolicy,
@@ -836,8 +836,9 @@ fn permissive_finish_dispatcher(harness: &Harness) -> Dispatcher<PermissiveFinis
     .expect("the consumer's configuration is valid")
 }
 
-/// The captured policy and timing of one test message.
+/// The body, captured policy and timing of one test message.
 struct Message {
+    body: &'static str,
     attempt_timeout_ms: i64,
     maximum_attempts: i16,
     initial_backoff_ms: i64,
@@ -851,6 +852,7 @@ struct Message {
 impl Default for Message {
     fn default() -> Self {
         Self {
+            body: "hello",
             attempt_timeout_ms: 5_000,
             maximum_attempts: 3,
             initial_backoff_ms: 1_000,
@@ -874,12 +876,13 @@ async fn enqueue_message(harness: &Harness, message: &Message) -> JobKey {
                      (message_id, body, attempt_timeout_ms, maximum_attempts,
                       initial_backoff_ms, maximum_backoff_ms, jitter, on_uncertain,
                       expires_at)
-                 VALUES ($1, 'hello', $2, $3, $4, $5, $6, $7,
-                         transaction_timestamp() + $8::bigint * interval '1 millisecond')",
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8,
+                         transaction_timestamp() + $9::bigint * interval '1 millisecond')",
                 harness.schema
             ),
             &[
                 &id,
+                &message.body,
                 &message.attempt_timeout_ms,
                 &message.maximum_attempts,
                 &message.initial_backoff_ms,
@@ -4343,4 +4346,220 @@ async fn a_maintenance_error_after_an_earlier_row_records_refused_for_earlier_au
         ],
         "earlier quarantine audit intent must be resolved as Refused on pre-commit rollback"
     );
+}
+
+/// A dispatcher whose claim leaves out the message bodies it is given.
+fn selective_dispatcher(harness: &Harness) -> Dispatcher<TestStore> {
+    let mut config = dispatch_config(harness);
+    config.sql.claim.predicate =
+        "message.expires_at > transaction_timestamp() AND message.body <> ALL($1::text[])";
+    Dispatcher::new(
+        TestStore {
+            url: harness.url.clone(),
+            schema: harness.schema.clone(),
+            events: Arc::clone(&harness.events),
+            quarantine: QuarantineMode::Unsupported,
+            controls: Arc::clone(&harness.controls),
+        },
+        config,
+    )
+    .expect("a claim predicate may name its own value")
+}
+
+#[tokio::test]
+async fn a_claim_leaves_out_the_jobs_its_value_names() {
+    let harness = harness().await;
+    let mut keys = Vec::new();
+    for body in ["busy", "free"] {
+        keys.push(
+            enqueue_message(
+                &harness,
+                &Message {
+                    body,
+                    ..Message::default()
+                },
+            )
+            .await,
+        );
+    }
+    let dispatcher = selective_dispatcher(&harness);
+    let claim = |values: &[&str]| {
+        let values = values.iter().map(|value| (*value).to_owned()).collect();
+        dispatcher.claim_with_values(ClaimMaintenance::Skip, values)
+    };
+    assert!(matches!(claim(&["busy", "free"]).await, Ok(Claim::Idle)));
+    let first = claim(&["busy"]).await.expect("claim").leased();
+    assert_eq!(first.map(|job| job.key), Some(keys[1].clone()));
+    assert_eq!(state_row(&harness, &keys[0]).await.state, "pending");
+    // Without a name nothing is left out.
+    let second = claim(&[]).await.expect("claim").leased();
+    assert_eq!(second.map(|job| job.key), Some(keys[0].clone()));
+    // A claim that binds no value cannot run a predicate that names one.
+    assert!(matches!(
+        dispatcher.claim().await,
+        Err(DispatchError::Unavailable)
+    ));
+}
+
+#[tokio::test]
+async fn a_claim_with_values_runs_the_maintenance_it_is_asked_for() {
+    let harness = harness().await;
+    let key = enqueue_message(
+        &harness,
+        &Message {
+            on_uncertain: "hold",
+            ..Message::default()
+        },
+    )
+    .await;
+    let dispatcher = selective_dispatcher(&harness);
+    let claim = |maintenance| dispatcher.claim_with_values(maintenance, Vec::new());
+    claim(ClaimMaintenance::Skip)
+        .await
+        .expect("claim")
+        .leased()
+        .expect("due");
+    lapse_lease(&harness, &key).await;
+    assert!(matches!(
+        claim(ClaimMaintenance::Skip).await,
+        Ok(Claim::Idle)
+    ));
+    assert_eq!(state_row(&harness, &key).await.state, "leased");
+    assert!(matches!(
+        claim(ClaimMaintenance::Run).await,
+        Ok(Claim::Idle)
+    ));
+    assert_eq!(state_row(&harness, &key).await.state, "unknown");
+}
+
+fn delivered() -> Sent<()> {
+    Sent {
+        outcome: accepted(),
+        detail: (),
+    }
+}
+
+async fn leased(harness: &Harness, dispatcher: &Dispatcher<TestStore>) -> LeasedJob<TestJob> {
+    enqueue_message(harness, &Message::default()).await;
+    dispatcher
+        .claim()
+        .await
+        .expect("claim")
+        .leased()
+        .expect("due")
+}
+
+#[tokio::test]
+async fn an_unreachable_or_failing_database_leaves_a_finish_that_can_be_repeated() {
+    let harness = harness().await;
+    let dispatcher = dispatcher(&harness);
+    let job = leased(&harness, &dispatcher).await;
+    refuse_connections(&harness, &[1]);
+    assert_eq!(
+        dispatcher.finish_or_reason(&job, delivered()).await,
+        Err(FinishError::Unavailable),
+        "no session"
+    );
+    // A statement that the server refuses is a fault of the database, not a
+    // refusal of the store.
+    let schema = &harness.schema;
+    harness
+        .admin
+        .batch_execute(&format!(
+            "CREATE FUNCTION {schema}.refuse_delivery() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN RAISE EXCEPTION 'delivery refused'; END $$;
+             CREATE TRIGGER refuse_delivery BEFORE UPDATE ON {schema}.{JOB_TABLE}
+             FOR EACH ROW WHEN (NEW.state = 'delivered')
+             EXECUTE FUNCTION {schema}.refuse_delivery();"
+        ))
+        .await
+        .expect("the delivery is refused");
+    assert_eq!(
+        dispatcher.finish_or_reason(&job, delivered()).await,
+        Err(FinishError::Unavailable),
+        "a failed statement"
+    );
+    harness
+        .admin
+        .batch_execute(&format!(
+            "DROP TRIGGER refuse_delivery ON {schema}.{JOB_TABLE};"
+        ))
+        .await
+        .expect("the delivery is taken again");
+    assert_eq!(
+        dispatcher.finish_or_reason(&job, delivered()).await,
+        Ok(DispatchOutcome::Delivered)
+    );
+}
+
+#[tokio::test]
+async fn a_finish_repeated_after_a_commit_that_landed_is_refused_by_the_fence() {
+    let harness = harness().await;
+    let dispatcher = dispatcher(&harness);
+    let job = leased(&harness, &dispatcher).await;
+    assert_eq!(
+        dispatcher.finish_or_reason(&job, delivered()).await,
+        Ok(DispatchOutcome::Delivered)
+    );
+    assert_eq!(
+        dispatcher.finish_or_reason(&job, delivered()).await,
+        Err(FinishError::FenceLost)
+    );
+    assert_eq!(
+        audit_trail(&harness, &job.key).await,
+        vec![
+            "attempt_started:leased:g1:a1",
+            "attempt_finished:delivered:g1:a1"
+        ],
+        "the repeated finish left no audit behind"
+    );
+}
+
+#[tokio::test]
+async fn a_finish_after_the_lapse_was_processed_says_that_the_fence_is_gone() {
+    let harness = harness().await;
+    let dispatcher = dispatcher(&harness);
+    let job = leased(&harness, &dispatcher).await;
+    // A lapsed lease that nobody has recovered still takes its own outcome.
+    lapse_lease(&harness, &job.key).await;
+    let kept = leased(&harness, &dispatcher).await;
+    assert_ne!(state_row(&harness, &job.key).await.state, "leased");
+    assert_eq!(
+        dispatcher.finish_or_reason(&job, delivered()).await,
+        Err(FinishError::FenceLost)
+    );
+    lapse_lease(&harness, &kept.key).await;
+    assert_eq!(
+        dispatcher.finish_or_reason(&kept, delivered()).await,
+        Ok(DispatchOutcome::Delivered)
+    );
+}
+
+#[tokio::test]
+async fn a_finish_the_store_refuses_is_told_apart_from_a_database_fault() {
+    let harness = harness().await;
+    let dispatcher = dispatcher(&harness);
+    let job = leased(&harness, &dispatcher).await;
+    harness
+        .controls
+        .refuse_identity
+        .store(true, Ordering::SeqCst);
+    assert_eq!(
+        dispatcher.finish_or_reason(&job, delivered()).await,
+        Err(FinishError::Refused)
+    );
+    assert_eq!(state_row(&harness, &job.key).await.state, "leased");
+}
+
+#[tokio::test]
+async fn a_finish_without_its_audit_response_is_recorded_and_says_so() {
+    let harness = harness().await;
+    let dispatcher = dispatcher(&harness);
+    let job = leased(&harness, &dispatcher).await;
+    refuse_direct_audit(&harness, &job.key, "attempt_finished").await;
+    assert_eq!(
+        dispatcher.finish_or_reason(&job, delivered()).await,
+        Err(FinishError::Unaudited)
+    );
+    assert_eq!(state_row(&harness, &job.key).await.state, "delivered");
 }

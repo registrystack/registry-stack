@@ -2601,9 +2601,11 @@ mod tests {
             }),
             admission_key_marker,
             flows_digest: None,
+            connections: Arc::default(),
             definitions: Arc::new(DefinitionCache::new(DEFINITION_CACHE_LIMIT)),
             metrics: Arc::default(),
             stops: Arc::default(),
+            recording: false,
             settling: Arc::default(),
         };
         (store, journal)

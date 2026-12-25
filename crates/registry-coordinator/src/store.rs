@@ -7,7 +7,7 @@ use crate::{
         CompletionKind, Definition, DefinitionCache, ReviewIdentities, Step, DEFINITION_REFUSED,
         HELD_RUN_ADVICE,
     },
-    metrics::{DispatchDepth, Metrics, RunHolds, RunOutcome},
+    metrics::{ConnectionLoad, DispatchDepth, Metrics, RunHolds, RunOutcome},
     protected_state::StateKeys,
     protocol::{CallRequest, HoldDetail, ProposalObservation, ReceiptCheck},
     stop_log::{StopLog, StoppedRun},
@@ -20,13 +20,15 @@ use deadpool_postgres::{Hook, HookError, Manager, ManagerConfig, Pool, Recycling
 use registry_platform_audit::{AuditEntry, AuditProfile, AuditRequest, AuditWriter};
 use registry_platform_crypto::domain_separated_sha256;
 use registry_platform_dispatch::postgres::{
-    enqueue, AttemptAudit, ClaimRefusal, Decoded, DispatchConfig, DispatchConnection,
-    DispatchEvent, DispatchSql, DispatchStore, Dispatcher, Disposition, ExpirySql, Fence, JobKey,
-    JobState, JobTable, LeasedJob, PooledClient, ReplayAudit, SelectSql, TargetAction, Transition,
-    TransitionAudit, TransitionOutcome,
+    enqueue, AttemptAudit, Claim, ClaimMaintenance, ClaimRefusal, Decoded, DispatchConfig,
+    DispatchConnection, DispatchEvent, DispatchOutcome, DispatchSql, DispatchStore, Dispatcher,
+    Disposition, ExpirySql, Fence, FinishError, JobKey, JobState, JobTable, LeasedJob,
+    PooledClient, ReplayAudit, SelectSql, TargetAction, Transition, TransitionAudit,
+    TransitionOutcome,
 };
 use registry_platform_dispatch::{
-    AttemptTimeoutBound, Backoff, DispatchError, Jitter, JobPolicy, RetrySchedule, UncertainOutcome,
+    AttemptTimeoutBound, Backoff, DispatchError, Jitter, JobPolicy, RetrySchedule, Sent,
+    UncertainOutcome,
 };
 use registry_platform_metrics::{
     sample_error_class, ScrapeDeadline, CLASS_NO_TIME_LEFT, CLASS_POOL,
@@ -35,7 +37,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     time::{Duration, SystemTime},
 };
 use tokio_postgres::{NoTls, Row, Transaction};
@@ -94,7 +99,11 @@ impl StepCancelIntent {
 
 /// The control row and ledger identify one complete layout. Every worker
 /// transaction requires the same version that created the namespace.
-pub(crate) const SCHEMA_VERSION: i32 = 11;
+///
+/// One number names one layout. Version 12 is not released yet, so another
+/// change may still join it, as long as both reach `main` together. Once `main`
+/// has version 12, the next change of the layout takes 13.
+pub(crate) const SCHEMA_VERSION: i32 = 12;
 
 /// Identifies a namespace whose tables this runtime created and owns.
 const NAMESPACE_MARKER: &str = "registry-coordinator protected-state";
@@ -143,7 +152,7 @@ macro_rules! claimable_run {
 /// The columns that [`decode`] reads, in its order.
 macro_rules! job_columns {
     () => {
-        "run.snapshot, run.input, run.outputs, run.deadline_at, run.binding_digest, state.command, state.uncertain, state.receipt_expired, run.deadline_at > transaction_timestamp(), state.pure, run.start_identity, run.cancel_requested, control.restore_hold, run.owner_hash, run.restore_review_required, run.authored_cancel_requested, run.authored_cancel_pending_step, run.service_deadline_at, state.failure_code"
+        "run.snapshot, run.input, run.outputs, run.deadline_at, run.binding_digest, state.command, state.uncertain, state.receipt_expired, run.deadline_at > transaction_timestamp(), state.pure, run.start_identity, run.cancel_requested, control.restore_hold, run.owner_hash, run.restore_review_required, run.authored_cancel_requested, run.authored_cancel_pending_step, run.service_deadline_at, state.failure_code, state.connection"
     };
 }
 macro_rules! job_joins {
@@ -184,15 +193,24 @@ pub struct Store {
     security: Arc<StoreSecurity>,
     admission_key_marker: Arc<str>,
     flows_digest: Option<String>,
+    /// The configured connections, the only ones that a metric may name.
+    connections: Arc<[String]>,
     definitions: Arc<DefinitionCache>,
     metrics: Arc<Metrics>,
     stops: Arc<StopLog>,
+    /// This copy only records what a call did that the store let go. See
+    /// [`Self::recording`].
+    recording: bool,
     /// What each attempt or transition of the current dispatch pass left to
     /// count or log, by job, until Dispatch reports whether its transaction
     /// committed. Each dispatcher starts with its own empty map, so an entry
     /// whose commit was never reported ends with that dispatcher.
-    settling: Arc<Mutex<BTreeMap<(Uuid, String), Settling>>>,
+    settling: Arc<Mutex<BTreeMap<SettlingKey, Settling>>>,
 }
+
+/// A run, its step, and the lease of the attempt that wrote it. A transition
+/// that Dispatch makes itself has no lease.
+type SettlingKey = (Uuid, String, Option<Uuid>);
 
 /// What a dispatch transaction wrote for a run, until its commit is known.
 struct Settling {
@@ -202,6 +220,48 @@ struct Settling {
     stopped: Option<StoppedRun>,
     /// The messages about a correction that ended without going out.
     untold: Vec<StoppedRun>,
+}
+
+/// The entry in the list of a lane claim that leaves only the steps that call
+/// nobody. It cannot be the name of a connection.
+pub(crate) const EVERY_CONNECTION: &str = "*";
+
+/// See [`Store::lane_dispatchers`].
+pub(crate) struct LaneDispatchers {
+    claiming: Dispatcher<Store>,
+    recording: Dispatcher<Store>,
+    /// Shares what an attempt left to count with both dispatchers.
+    store: Store,
+}
+
+impl LaneDispatchers {
+    /// Lease the oldest due step whose connection is not in `full`.
+    pub(crate) async fn claim(
+        &self,
+        maintenance: ClaimMaintenance,
+        full: Vec<String>,
+    ) -> std::result::Result<Claim<Job>, DispatchError> {
+        self.claiming.claim_with_values(maintenance, full).await
+    }
+
+    pub(crate) async fn finish(
+        &self,
+        job: &LeasedJob<Job>,
+        sent: Sent<Detail>,
+    ) -> std::result::Result<DispatchOutcome, FinishError> {
+        let dispatcher = if job.job.let_go() {
+            &self.recording
+        } else {
+            &self.claiming
+        };
+        let finished = dispatcher.finish_or_reason(job, sent).await;
+        if finished.is_err() {
+            // Dispatch reports nothing about a transaction that did not commit.
+            self.store
+                .settle(job.key.id(), job.key.part(), Some(job.lease_token), false);
+        }
+        finished
+    }
 }
 
 /// Construct only from a token verified and authorized by the service boundary.
@@ -730,6 +790,23 @@ pub struct Job {
     pub(crate) service_deadline_at: Option<DateTime<Utc>>,
     /// The failure code of the step before this attempt.
     pub(crate) failure_code: Option<String>,
+    /// The connection that the step calls, or an empty text.
+    connection: Option<String>,
+    /// Whether the store let the call of this attempt go.
+    let_go: Arc<AtomicBool>,
+}
+
+impl Job {
+    /// The connection that the step calls, as the claim reads it. A step
+    /// without a recorded one counts as a connection of its own.
+    pub(crate) fn connection(&self) -> &str {
+        self.connection.as_deref().unwrap_or("?")
+    }
+
+    /// Whether [`Store::before_send`] let the call of this attempt go.
+    pub(crate) fn let_go(&self) -> bool {
+        self.let_go.load(Ordering::Acquire)
+    }
 }
 
 pub(crate) struct Payload {
@@ -997,10 +1074,13 @@ pub(crate) fn schema_statements(namespace: &str) -> Result<Vec<String>> {
     // The core job shape is widened by exactly one product state: a
     // zero-attempt hold that restore places before any command is frozen.
     // The table is still empty, so the constraint is replaced, not migrated.
-    // The workflow of a job finds the jobs with an unknown result.
+    // The workflow of a job finds the jobs with an unknown result. The
+    // connection is the one that the step calls, or an empty text for a step
+    // that calls none, so that the lanes can share out their calls.
     statements.push(format!(
         "ALTER TABLE {0}.jobs ADD COLUMN command jsonb,
                 ADD COLUMN workflow_id text,
+                ADD COLUMN connection text,
                 ADD COLUMN uncertain boolean NOT NULL DEFAULT false
                 CHECK(NOT uncertain OR workflow_id IS NOT NULL),
                 ADD COLUMN receipt_expired boolean NOT NULL DEFAULT false,
@@ -1275,9 +1355,11 @@ impl Store {
             security: Arc::new(security),
             admission_key_marker,
             flows_digest: None,
+            connections: Arc::default(),
             definitions: Arc::new(DefinitionCache::new(DEFINITION_CACHE_LIMIT)),
             metrics: Arc::default(),
             stops: Arc::default(),
+            recording: false,
             settling: Arc::default(),
         };
         let client = store.client().await.map_err(unavailable)?;
@@ -1314,6 +1396,62 @@ impl Store {
     /// The operational counters this store and every clone of it record.
     pub fn metrics(&self) -> &Arc<Metrics> {
         &self.metrics
+    }
+
+    /// Name the connections that the metrics report on.
+    pub(crate) fn with_connections(mut self, names: impl Iterator<Item = String>) -> Self {
+        self.connections = names.collect();
+        self
+    }
+
+    /// The due and the running steps of each configured connection, in the
+    /// order of their names. A step of any other connection is left out. Each
+    /// state is read by itself, so that its own index answers and the finished
+    /// steps are not read.
+    pub(crate) async fn connection_load(
+        &self,
+        deadline: ScrapeDeadline,
+    ) -> std::result::Result<Vec<ConnectionLoad>, String> {
+        let mut client = self.client().await.map_err(|_| CLASS_POOL.to_owned())?;
+        let tx = begin_sample(&mut client, deadline).await?;
+        let rows = tx
+            .query(
+                &format!(
+                    concat!(
+                        "SELECT name.name, \
+                           COALESCE(floor(extract(epoch FROM greatest( \
+                              transaction_timestamp() - due.oldest, interval '0'))), 0)::bigint, \
+                           COALESCE(running.steps, 0)::bigint \
+                         FROM unnest($1::text[]) AS name(name) \
+                         LEFT JOIN ( \
+                           SELECT job.connection, min(job.next_attempt_at) AS oldest \
+                           FROM {schema}.jobs job JOIN {schema}.runs run ON run.run_id=job.run_id \
+                           WHERE job.state='pending' AND ",
+                        claimable_run!(),
+                        " GROUP BY job.connection) AS due ON due.connection=name.name \
+                         LEFT JOIN ( \
+                           SELECT connection, count(*) AS steps FROM {schema}.jobs \
+                           WHERE state='leased' GROUP BY connection \
+                         ) AS running ON running.connection=name.name \
+                         ORDER BY name.name"
+                    ),
+                    schema = self.namespace
+                ),
+                &[&&*self.connections],
+            )
+            .await
+            .map_err(|error| database_error_class(&error))?;
+        tx.commit()
+            .await
+            .map_err(|error| database_error_class(&error))?;
+        Ok(rows
+            .iter()
+            .map(|row| ConnectionLoad {
+                connection: row.get(0),
+                oldest_due_age_seconds: row.get(1),
+                running_steps: row.get(2),
+            })
+            .collect())
     }
 
     /// The dispatch jobs waiting in each state work waits in, read in one
@@ -1456,13 +1594,47 @@ impl Store {
         }))
     }
 
+    /// Make `step` runnable, due at `due` or at once, with what the claim needs
+    /// to know about it: whether it only decides, its workflow, and the
+    /// connection it calls. The answer is the time at which it is due.
+    async fn enqueue_step(
+        &self,
+        tx: &Transaction<'_>,
+        run: Uuid,
+        definition: &Definition,
+        step: &str,
+        due: Option<SystemTime>,
+    ) -> std::result::Result<Option<DateTime<Utc>>, DispatchError> {
+        let key = JobKey::new(run, step).map_err(|_| DispatchError::Unavailable)?;
+        enqueue(tx, &self.table, &key, due).await?;
+        let pure = matches!(
+            definition.workflow.steps.get(step),
+            Some(Step::Choose { .. } | Step::Finish { .. })
+        );
+        let row = tx
+            .query_one(
+                &format!(
+                    "UPDATE {}.jobs SET pure=$3,workflow_id=$4,connection=$5 WHERE run_id=$1 AND step=$2 RETURNING next_attempt_at",
+                    self.namespace
+                ),
+                &[
+                    &run,
+                    &step,
+                    &pure,
+                    &definition.workflow.id,
+                    &definition.workflow.connection_of(step).unwrap_or_default(),
+                ],
+            )
+            .await?;
+        Ok(row.get(0))
+    }
+
     /// Remember the state a dispatch transaction wrote for a job, to be
     /// counted and logged once Dispatch reports the commit.
     async fn settle_later(
         &self,
         tx: &Transaction<'_>,
-        run: Uuid,
-        step: &str,
+        (run, step, lease): (Uuid, &str, Option<Uuid>),
         state: &'static str,
         untold: Vec<StoppedRun>,
     ) -> std::result::Result<(), DispatchError> {
@@ -1474,18 +1646,18 @@ impl Store {
         self.settling
             .lock()
             .expect("the settling map is never held across a panic")
-            .insert((run, step.to_owned()), written);
+            .insert((run, step.to_owned(), lease), written);
         Ok(())
     }
 
     /// Count and log what a job's transaction wrote when it committed, and
     /// forget it either way.
-    fn settle(&self, run: Uuid, step: &str, committed: bool) {
+    fn settle(&self, run: Uuid, step: &str, lease: Option<Uuid>, committed: bool) {
         let written = self
             .settling
             .lock()
             .expect("the settling map is never held across a panic")
-            .remove(&(run, step.to_owned()));
+            .remove(&(run, step.to_owned(), lease));
         let Some(written) = written.filter(|_| committed) else {
             return;
         };
@@ -2068,29 +2240,16 @@ impl Store {
             .as_ref()
             .map(|work| self.office_key(&work.office));
         tx.execute(&format!("INSERT INTO {}.runs (run_id,start_identity,input_digest,workflow_id,workflow_version,definition_digest,snapshot,input,binding_digest,step,admitted_at,deadline_at,service_deadline_at,outputs,owner_hash,event_binding,stop_office) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)", self.namespace), &[&run, &identity, &input_digest, &definition.workflow.id, &definition.workflow.version, &definition.digest, &sealed_snapshot, &sealed_input, &binding_digest, &definition.workflow.start, &now, &deadline, &service_deadline, &sealed_outputs, &producer,&event_binding,&stop_office]).await.map_err(unavailable)?;
-        enqueue(
-            tx,
-            &self.table,
-            &JobKey::new(run, definition.workflow.start.clone()).map_err(unavailable)?,
-            due.map(SystemTime::from),
-        )
-        .await
-        .map_err(unavailable)?;
-        let pure = matches!(
-            definition.workflow.steps.get(&definition.workflow.start),
-            Some(Step::Choose { .. } | Step::Finish { .. })
-        );
-        let next_due_at: Option<DateTime<Utc>> = tx
-            .query_one(
-                &format!(
-                    "UPDATE {}.jobs SET pure=$3,workflow_id=$4 WHERE run_id=$1 AND step=$2 RETURNING next_attempt_at",
-                    self.namespace
-                ),
-                &[&run, &definition.workflow.start, &pure, &definition.workflow.id],
+        let next_due_at = self
+            .enqueue_step(
+                tx,
+                run,
+                definition,
+                &definition.workflow.start,
+                due.map(SystemTime::from),
             )
             .await
-            .map_err(unavailable)?
-            .get(0);
+            .map_err(unavailable)?;
         let status =
             admitted_run_status(run, definition, binding_digest, now, deadline, next_due_at);
         Ok((run, Some(status)))
@@ -3337,15 +3496,56 @@ impl Store {
     pub(crate) fn dispatcher(&self) -> Result<Dispatcher<Self>> {
         let mut store = self.clone();
         store.settling = Arc::default();
-        Dispatcher::new(
+        store.dispatch(concat!("NOT control.restore_hold AND ", claimable_run!()))
+    }
+
+    /// The dispatchers that the lanes of one worker share: one claims, and
+    /// records the attempts that sent nothing, the other records what a call
+    /// did that the store let go. The claim binds the connections without a
+    /// free lane as `$1`. A step that calls nobody passes every list, and a
+    /// step of a connection does not pass [`EVERY_CONNECTION`].
+    pub(crate) fn lane_dispatchers(&self) -> Result<LaneDispatchers> {
+        const CLAIM: &str = concat!(
+            "NOT control.restore_hold AND ",
+            claimable_run!(),
+            " AND (state.connection='' OR COALESCE(state.connection,'?') <> ALL($1::text[]) AND '*' <> ALL($1::text[]))"
+        );
+        let mut store = self.clone();
+        store.settling = Arc::default();
+        let recording = store.recording().dispatch(CLAIM)?;
+        Ok(LaneDispatchers {
+            claiming: store.clone().dispatch(CLAIM)?,
+            recording,
             store,
+        })
+    }
+
+    /// A copy that only records what a call did that the store let go. The
+    /// activation may have moved since then, so this copy does not compare the
+    /// digest of the active packages. Every other check stays: the database,
+    /// its version, the custody of the keys, the lease and the cancel.
+    ///
+    /// The answer is checked and routed with the definition sealed in the run,
+    /// and an activation refuses to remove a workflow with open runs. This copy
+    /// never claims, reserves or sends.
+    fn recording(&self) -> Self {
+        Self {
+            recording: true,
+            ..self.clone()
+        }
+    }
+
+    fn dispatch(self, claim: &'static str) -> Result<Dispatcher<Self>> {
+        let table = self.table.clone();
+        Dispatcher::new(
+            self,
             DispatchConfig {
-                table: self.table.clone(),
+                table,
                 sql: DispatchSql {
                     // A run held because its retained definition does not
                     // restore is never claimed and never expires: it stays
                     // as it is until an operator acts.
-                    claim: SelectSql {predicate:concat!("NOT control.restore_hold AND ", claimable_run!()),..SELECT},
+                    claim: SelectSql {predicate:claim,..SELECT},
                     lapsed: SELECT_LAPSED,
                     expiry: Some(ExpirySql {
                         states: &[JobState::Pending],
@@ -3849,13 +4049,7 @@ impl Store {
                      WHERE run_id=$1 AND step=$2 AND state='delivered' AND NOT uncertain AND NOT receipt_expired",
                     self.namespace), &[&id,next]).await? == 1;
                 if !rearmed {
-                    enqueue(
-                        tx,
-                        &self.table,
-                        &JobKey::new(id, next).map_err(|_| DispatchError::Unavailable)?,
-                        due,
-                    )
-                    .await?;
+                    self.enqueue_step(tx, id, &definition, next, due).await?;
                 }
                 let corrects = definition.workflow.correction_routes.get(step) == Some(next);
                 if corrects {
@@ -3917,18 +4111,6 @@ impl Store {
                     )
                     .await?;
                 }
-                let pure = matches!(
-                    definition.workflow.steps.get(next),
-                    Some(Step::Choose { .. } | Step::Finish { .. })
-                );
-                tx.execute(
-                    &format!(
-                        "UPDATE {}.jobs SET pure=$3,workflow_id=$4 WHERE run_id=$1 AND step=$2",
-                        self.namespace
-                    ),
-                    &[&id, &next, &pure, &definition.workflow.id],
-                )
-                .await?;
                 if let Some(wait_step) = pending_wait.filter(|_| deferred_to_wait) {
                     if !self
                         .route_authored_cancel(tx, id, wait_step, &definition, true)
@@ -3985,25 +4167,7 @@ impl Store {
             .await?;
         }
         self.settle_unsent(tx, run).await?;
-        enqueue(
-            tx,
-            &self.table,
-            &JobKey::new(run, next.clone()).map_err(|_| DispatchError::Unavailable)?,
-            None,
-        )
-        .await?;
-        let pure = matches!(
-            definition.workflow.steps.get(next),
-            Some(Step::Choose { .. } | Step::Finish { .. })
-        );
-        tx.execute(
-            &format!(
-                "UPDATE {}.jobs SET pure=$3,workflow_id=$4 WHERE run_id=$1 AND step=$2",
-                self.namespace
-            ),
-            &[&run, next, &pure, &definition.workflow.id],
-        )
-        .await?;
+        self.enqueue_step(tx, run, definition, next, None).await?;
         // Nobody answers for a message that a cancel ended, so none is named.
         self.end_waits(tx, run, step, Some(history::cause::CANCELLED))
             .await?;
@@ -4090,24 +4254,29 @@ impl Store {
     /// Permit a call of this attempt, or name what keeps it from going. With
     /// `dispatch_risk` the permit is given after the commit that marks the
     /// command as sent.
+    ///
+    /// A hold, a restore review or a moved activation is an error, not a name:
+    /// the attempt says nothing about the step, so nothing may be recorded for
+    /// it. Its lease lapses, and the review or the next process decides. Only
+    /// the withdrawal of a review takes the name of a hold or a review, because
+    /// it is sent again until the run ends.
     pub(crate) async fn before_io<'a>(
         &self,
         job: &'a LeasedJob<Job>,
         dispatch_risk: bool,
     ) -> Result<std::result::Result<CallPermit<'a>, &'static str>> {
+        let withdraws = || self.is_withdrawal(job.key.id(), job.key.part(), &job.job);
         let mut client = self.client().await.map_err(unavailable)?;
         let tx = client.transaction().await.map_err(unavailable)?;
         self.verify_transaction(&tx).await.map_err(unavailable)?;
         // Hold control through the intent commit so restore/cancel races have a
         // truthful winner; effects already past this fence remain uncertain.
         if let Err(error) = self.require_unheld(&tx).await {
-            let held = match error.code.as_str() {
-                "restore-hold" => "restore-hold",
-                "activation-changed" => "activation-changed",
-                _ => return Err(error),
-            };
+            if error.code != "restore-hold" || !withdraws() {
+                return Err(error);
+            }
             tx.commit().await.map_err(unavailable)?;
-            return Ok(Err(held));
+            return Ok(Err("restore-hold"));
         }
         let fence = job.fence();
         let row = tx
@@ -4135,6 +4304,12 @@ impl Store {
             }
         });
         if let Some(refusal) = refusal {
+            if refusal == "restore-review-required" && !withdraws() {
+                return Err(refused(
+                    "restore-review-required",
+                    "review this run before its work continues",
+                ));
+            }
             tx.commit().await.map_err(unavailable)?;
             return Ok(Err(refusal));
         }
@@ -4157,6 +4332,21 @@ impl Store {
             fence,
             marked: dispatch_risk,
         }))
+    }
+
+    /// [`Self::before_io`] directly before the send of the call itself. What
+    /// the call does after this may be recorded when the activation moves
+    /// meanwhile.
+    pub(crate) async fn before_send<'a>(
+        &self,
+        job: &'a LeasedJob<Job>,
+        dispatch_risk: bool,
+    ) -> Result<std::result::Result<CallPermit<'a>, &'static str>> {
+        let permit = self.before_io(job, dispatch_risk).await?;
+        if permit.is_ok() {
+            job.job.let_go.store(true, Ordering::Release);
+        }
+        Ok(permit)
     }
 
     pub(crate) async fn accepted_command(
@@ -4541,6 +4731,8 @@ fn decode(row: &Row, first: usize) -> std::result::Result<Job, DispatchError> {
         authored_cancel_pending_step: row.try_get(first + 16)?,
         service_deadline_at: row.try_get(first + 17)?,
         failure_code: row.try_get(first + 18)?,
+        connection: row.try_get(first + 19)?,
+        let_go: Arc::default(),
     })
 }
 /// The least time between two reads of one review wait, whatever wakes it.
@@ -4707,6 +4899,7 @@ impl DispatchStore for Store {
             || self
                 .flows_digest
                 .as_ref()
+                .filter(|_| !self.recording)
                 .is_some_and(|expected| row.get::<_, Option<&str>>(3) != Some(expected.as_str()))
         {
             return Err(DispatchError::Unavailable);
@@ -5190,7 +5383,8 @@ impl DispatchStore for Store {
         if written != "running" {
             self.note_state(tx, id).await?;
         }
-        self.settle_later(tx, id, step, written, untold).await
+        self.settle_later(tx, (id, step, Some(job.lease_token)), written, untold)
+            .await
     }
     /// A read that left a review wait open schedules the step again, as a
     /// fresh generation due at the wait's recheck time. Only a wait that
@@ -5430,7 +5624,7 @@ impl DispatchStore for Store {
             }
             self.note_state(tx, audit.key.id()).await?;
         }
-        self.settle_later(tx, audit.key.id(), audit.key.part(), state, untold)
+        self.settle_later(tx, (audit.key.id(), audit.key.part(), None), state, untold)
             .await
     }
     async fn may_have_reached_receiver(
@@ -5460,11 +5654,11 @@ impl DispatchStore for Store {
         let (request, outcome) = match audit {
             AttemptAudit::Started => (true, "intent"),
             AttemptAudit::Finished { disposition, .. } => {
-                self.settle(job.key.id(), job.key.part(), true);
+                self.settle(job.key.id(), job.key.part(), Some(job.lease_token), true);
                 (false, disposition.as_str())
             }
             AttemptAudit::Interrupted { .. } => {
-                self.settle(job.key.id(), job.key.part(), false);
+                self.settle(job.key.id(), job.key.part(), Some(job.lease_token), false);
                 (false, "unknown")
             }
         };
@@ -5502,6 +5696,7 @@ impl DispatchStore for Store {
         self.settle(
             audit.key.id(),
             audit.key.part(),
+            None,
             outcome == TransitionOutcome::Committed,
         );
         self.dispatch_audit(
@@ -5911,8 +6106,8 @@ mod tests {
         assert_eq!(
             (SCHEMA_VERSION, digest.as_str()),
             (
-                11,
-                "da87295fbeca68f09989dc78c78e2944b4e07a58daad61222e0247cefba0a012"
+                12,
+                "f875ec58def088517a22b6a52bb6761617b0e2a0530fa99c5f10ba70e9a69d6c"
             ),
             "{MIGRATION_PIN_RULE}"
         );
@@ -6013,6 +6208,8 @@ mod tests {
             authored_cancel_pending_step: None,
             service_deadline_at: None,
             failure_code: None,
+            connection: None,
+            let_go: Arc::default(),
         }
     }
 

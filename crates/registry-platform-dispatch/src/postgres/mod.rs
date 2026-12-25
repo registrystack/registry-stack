@@ -24,7 +24,7 @@ mod worker;
 
 pub use dispatcher::{
     CancelOutcome, Claim, ClaimMaintenance, DispatchConfig, DispatchOutcome, Dispatcher,
-    LeasedReadError, LEASE_FINALIZATION_ALLOWANCE,
+    FinishError, LeasedReadError, LEASE_FINALIZATION_ALLOWANCE,
 };
 pub use pooled::PooledClient;
 pub use retention::{prune_terminal, RetentionError, MAX_PRUNE_BATCH};

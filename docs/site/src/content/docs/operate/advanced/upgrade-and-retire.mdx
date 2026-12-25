@@ -17,7 +17,7 @@ Check the [target release notes](https://github.com/registrystack/registry-stack
 A release that needs a fresh database cannot carry your pending work across the switch.
 For v0.62.0, [upgrade Casework first](#upgrade-from-v0610-to-v0620) and back up its database before you do.
 For v0.61.0, [prepare the upgrade from v0.60.x](#upgrade-from-v060x-to-v0610) before the maintenance window.
-If you run Coordinator, finish its open cases first. They do not survive the upgrade [to v0.62.0](#upgrade-coordinator-to-v0620) or [to v0.61.0](#replace-the-coordinator-database).
+If you run Coordinator, finish its open cases first. They do not survive the upgrade [to v0.63.0](#upgrade-coordinator-to-v0630), [to v0.62.0](#upgrade-coordinator-to-v0620) or [to v0.61.0](#replace-the-coordinator-database).
 If you're [retiring a service](#retire-a-deployment), stop its callers first.
 
 ## Run one release everywhere
@@ -304,6 +304,27 @@ Never run v0.61.0 on the new database or v0.62.0 on the old one. Neither can rea
     crates/registry-coordinator/tests/wait_for_authoring.rs an_example_holds_every_withdrawal_reply_to_the_request_it_withdraws;
     crates/registry-coordinator/tests/review_wait_postgres.rs a_withdrawal_that_keeps_failing_is_counted_until_it_is_confirmed;
     crates/registry-coordinator-client/src/model.rs ReminderState;
+    crates/registry-coordinator/tests/deployment_postgres.rs prior_layouts_cannot_be_planned_or_activated_over_existing_work. */}
+
+## Upgrade Coordinator to v0.63.0
+
+:::danger[Running Coordinator cases do not survive this upgrade]
+Coordinator v0.63.0 does not take over the database of v0.62.0 or any earlier version. It creates a new one with schema version 12.
+There is no upgrade in place. A case that is still open stays in the old database, and the new version can't read, continue or list it.
+:::
+
+1. On the version you run now, do steps 1 to 5 of [the upgrade to v0.62.0](#upgrade-coordinator-to-v0620). They finish the open cases and the work that ended cases leave open, erase old payloads, and stop and back up Coordinator.
+2. Check that `database.pool.maximumConnections` is not set, or is at least 10. With fewer connections Coordinator [works on fewer steps at the same time](../../coordinator/#steps-at-the-same-time).
+3. With the v0.63.0 tools, [plan and apply](../../coordinator/#apply-and-start) the new installation. Expect `schema.pending` to contain only `12`. Then start Coordinator.
+
+Your services now get several calls at the same time, up to 4 for a product and up to 2 for an outside service. Before, they got one. If a provider can take only one, set [`maximumConcurrentCalls`](../../../reference/coordinator-configuration/#calls-at-the-same-time) to `1` first.
+
+Keep the old database, state keys, packages, runtime file and binaries. You need them to look up an old case and to go back.
+Never run one version on the database of the other. Cases that started on v0.63.0 stay in its database, so finish them before you go back.
+
+{/* Evidence: crates/registry-coordinator/src/store.rs SCHEMA_VERSION;
+    crates/registry-coordinator/src/deployment.rs UNSUPPORTED_LAYOUT;
+    crates/registry-coordinator/src/runtime.rs DEFAULT_PRODUCT_CALLS, DEFAULT_OUTSIDE_CALLS;
     crates/registry-coordinator/tests/deployment_postgres.rs prior_layouts_cannot_be_planned_or_activated_over_existing_work. */}
 
 ## Upgrade from v0.60.x to v0.61.0

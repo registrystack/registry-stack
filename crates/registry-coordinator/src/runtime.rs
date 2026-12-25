@@ -246,6 +246,13 @@ impl AuthorizationConfig {
     }
 }
 
+/// How many steps may call one Registry Stack product at the same time.
+pub type ProductCalls = registry_platform_yaml::BoundedU32<1, 7>;
+/// How many steps may call one outside service at the same time.
+pub type OutsideCalls = registry_platform_yaml::BoundedU32<1, 5>;
+pub(crate) const DEFAULT_PRODUCT_CALLS: u32 = 4;
+pub(crate) const DEFAULT_OUTSIDE_CALLS: u32 = 2;
+
 /// One logical connection namespace. The discriminator selects its complete
 /// deployment contract; a connection cannot borrow another variant's authority.
 #[derive(Clone, Deserialize)]
@@ -294,6 +301,11 @@ pub struct BregConnectionConfig {
     )]
     #[cfg_attr(feature = "schema", schemars(with = "Option<String>", extend("pattern" = "^(https://[^{}]+|http://(127(\\.[0-9]{1,3}){3}|\\[::1\\])(:[0-9]{1,5})?)/[^{}]*\\{proposalId\\}[^{}]*$", "maxLength" = 2048)))]
     pub request_link: Option<String>,
+    /// How many steps may call this connection at the same time. It decides only
+    /// how work is shared out, so it stays outside the binding digest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(extend("default" = DEFAULT_PRODUCT_CALLS)))]
+    pub maximum_concurrent_calls: Option<ProductCalls>,
 }
 
 const PROPOSAL_ID_PLACEHOLDER: &str = "{proposalId}";
@@ -307,6 +319,11 @@ pub struct MessagingConnectionConfig {
     #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::Url"))]
     pub base_url: Url,
     pub authorization: AuthorizationConfig,
+    /// How many steps may call this connection at the same time. It decides only
+    /// how work is shared out, so it stays outside the binding digest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(extend("default" = DEFAULT_PRODUCT_CALLS)))]
+    pub maximum_concurrent_calls: Option<ProductCalls>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -333,6 +350,11 @@ pub struct PaymentConnectionConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(extend("default" = DEFAULT_RESULT_CHECK_SECONDS)))]
     pub result_check_seconds: Option<registry_platform_yaml::BoundedU32<60, 86_400>>,
+    /// How many steps may call this connection at the same time. It decides only
+    /// how work is shared out, so it stays outside the binding digest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(extend("default" = DEFAULT_PRODUCT_CALLS)))]
+    pub maximum_concurrent_calls: Option<ProductCalls>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -346,6 +368,11 @@ pub struct SchedulingConnectionConfig {
     /// Ordinary receipt reads under the original owner, without taskAuthority.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observation_authorization: Option<AuthorizationConfig>,
+    /// How many steps may call this connection at the same time. It decides only
+    /// how work is shared out, so it stays outside the binding digest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(extend("default" = DEFAULT_PRODUCT_CALLS)))]
+    pub maximum_concurrent_calls: Option<ProductCalls>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -381,6 +408,11 @@ pub struct CaseworkConnectionConfig {
     )]
     #[cfg_attr(feature = "schema", schemars(with = "Option<String>", extend("pattern" = r"^(https://[^/?#{}\\@\s]+|http://(127(\.[0-9]{1,3}){3}|\[::1\]|\[::[fF]{4}:(127(\.[0-9]{1,3}){3}|7[fF][0-9a-fA-F]{2}:[0-9a-fA-F]{1,4})\])(:[0-9]{1,5})?)[/?#][^{}\s]*\{requestId\}[^{}\s]*$", "maxLength" = 2048)))]
     pub request_link: Option<String>,
+    /// How many steps may call this connection at the same time. It decides only
+    /// how work is shared out, so it stays outside the binding digest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(extend("default" = DEFAULT_PRODUCT_CALLS)))]
+    pub maximum_concurrent_calls: Option<ProductCalls>,
 }
 
 pub const DEFAULT_RESULT_CHECK_SECONDS: u32 = 900;
@@ -530,6 +562,36 @@ impl ConnectionConfig {
                 DEFAULT_RESULT_CHECK_SECONDS,
                 registry_platform_yaml::BoundedU32::get,
             )
+    }
+
+    /// The member `maximumConcurrentCalls`, where the operator wrote it.
+    pub(crate) fn written_concurrent_calls(&self) -> Option<u32> {
+        match self {
+            Self::Breg(c) => c.maximum_concurrent_calls.map(ProductCalls::get),
+            Self::CaseworkReviewProducer(c) => c.maximum_concurrent_calls.map(ProductCalls::get),
+            Self::Messaging(c) => c.maximum_concurrent_calls.map(ProductCalls::get),
+            Self::Payments(c) => c.maximum_concurrent_calls.map(ProductCalls::get),
+            Self::Scheduling(c) => c.maximum_concurrent_calls.map(ProductCalls::get),
+            Self::ExternalHttp(c) => c.maximum_concurrent_calls.map(OutsideCalls::get),
+            Self::ServiceFunction(c) => c.maximum_concurrent_calls.map(OutsideCalls::get),
+            Self::Evaluation(c) => c.maximum_concurrent_calls.map(OutsideCalls::get),
+            Self::Evidence(_) => None,
+        }
+    }
+
+    /// Whether this connection reaches a service that is no Registry Stack
+    /// product. Outside services share a smaller number of lanes, so that a
+    /// service that hangs leaves room for the products.
+    pub(crate) fn is_outside(&self) -> bool {
+        match self {
+            Self::ExternalHttp(_) | Self::ServiceFunction(_) | Self::Evaluation(_) => true,
+            Self::Breg(_)
+            | Self::CaseworkReviewProducer(_)
+            | Self::Messaging(_)
+            | Self::Payments(_)
+            | Self::Scheduling(_)
+            | Self::Evidence(_) => false,
+        }
     }
 
     /// The operator's "Open the request" link for one Proposal, when the
@@ -791,6 +853,19 @@ impl RuntimeConfig {
                                 .unwrap_or_else(|| "Correct the named runtime member.".into()),
                         ),
                     );
+                }
+            }
+            for (pointer, message, repair) in crate::lanes::warnings(&loaded.config) {
+                if !checked.defers_within(&pointer) {
+                    let mut warning = checked.error_at(
+                        KIND,
+                        "coordinator.runtime.lanes",
+                        &pointer,
+                        message,
+                        repair,
+                    );
+                    warning.severity = registry_platform_yaml::Severity::Warning;
+                    diagnostics.push(warning);
                 }
             }
             // A credential collision also points at the member it matches.
@@ -1591,6 +1666,9 @@ impl RuntimeConfig {
                     .and_then(serde_json::Value::as_object_mut)
                 {
                     bearer.remove("tokenRef");
+                }
+                if let Some(members) = identity.as_object_mut() {
+                    members.remove("maximumConcurrentCalls");
                 }
                 identity["product"] = json!("decision");
                 identity["abi"] = json!("coordinator-decision/v1");

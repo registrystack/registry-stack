@@ -158,6 +158,7 @@ async fn fixture() -> Fixture {
     config.connections.insert(
         "payments".into(),
         ConnectionConfig::Payments(PaymentConnectionConfig {
+            maximum_concurrent_calls: None,
             base_url: payment.uri().parse().unwrap(),
             payment_connection: "service-fees".into(),
             checkout_base_url: None,

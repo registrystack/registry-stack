@@ -11,7 +11,7 @@ locale: en
 standards_referenced: []
 ---
 
-This page states Registry Coordinator's trust boundaries, guarantees (`COORDINATOR-INV-01` to `COORDINATOR-INV-20`), numbered operator obligations (1 to 20), and accepted residual risks (`COORDINATOR-RES-01` to `COORDINATOR-RES-36`, with gaps where risks were closed). See [Author a Coordinator workflow](../../configure/coordinator/) and [Deploy Registry Coordinator](../../operate/coordinator/).
+This page states Registry Coordinator's trust boundaries, guarantees (`COORDINATOR-INV-01` to `COORDINATOR-INV-20`), numbered operator obligations (1 to 20), and accepted residual risks (`COORDINATOR-RES-01` to `COORDINATOR-RES-37`, with gaps where risks were closed). See [Author a Coordinator workflow](../../configure/coordinator/) and [Deploy Registry Coordinator](../../operate/coordinator/).
 
 ## Scope and trust boundaries
 
@@ -123,6 +123,10 @@ After a worker lease lapses, a step goes on by itself only while no command of t
 The step keeps its budget of 10 attempts, and `lease-lapsed` is in the audit journal before it is due again. A lapse in the tenth attempt holds the run for a person, also after the run limit. A wait is not due again before its own next read is allowed, so that a pause cannot give the attempts back. When the wait ends before that time, one last read comes before the timeout route, so an answer that was already given counts. Only a poll of an outside service is due at the end of its wait and takes the route without another read. When the run limit passed meanwhile, a call or a wait ends `expired` and its office gets the work. A choice or an ending has no limit of its own and still goes on. The generation, the attempt and the lease token fence the old worker out.
 
 Four things keep a lapsed step from going on by itself: a cancel, a restore hold or restore review (only reads stay due), a retained definition that this version does not restore, and a cancel that commits while the lapse is being decided. In the last case the lapse is decided again with the cancel.
+
+`apply` can move the activation while a call is out. The process that sent the call still records its answer, and routes it with the definition that the run was admitted on. That needs the check just before the send to have passed under the old activation. The database identity, the schema version, the custody of the keys and the lease fence are checked as always. Everything else, such as a claim, a timer, a choice, an ending or a new call, is refused after the move.
+
+When a changed activation, a restore hold or a restore review comes between the claim and the send, nothing is sent and nothing is recorded, and the lease lapses. A withdrawal of a review request under a hold or a restore review names the cause instead. This holds for a step that sends something. A timer, a choice or an ending that was claimed before the hold is still recorded, and sends nothing.
 
 A later attempt that stops or holds, for any reason, keeps the uncertainty of an earlier attempt of that step. Only an accepted answer or a confirmed receipt clears it, with one exception.
 
@@ -805,6 +809,15 @@ Residuals reference these obligations by number. Secret files follow [Secret fil
 
 {/* Evidence: crates/registry-coordinator/src/store.rs lapsed_policy, before_io;
     crates/registry-coordinator/src/store/recovery.rs restore_hold. */}
+
+### `COORDINATOR-RES-37`: many cases of one workflow can delay the others
+
+- **Condition**: a workflow starts very many cases at once, or several services hang at the same time.
+- **Consequence**: Coordinator takes the step that has waited longest and keeps no share for a workflow. The cases of one workflow can fill all places of a product, and other workflows that use this product wait. The outside services together have at most 5 places, so three that hang can hold up a fourth. Two products that hang can fill all places for calls, and a third product then waits. A provider also gets several calls at the same time, by default 2.
+- **Mitigation**: limit how fast new cases of a workflow can start. Alert on `coordinator_connection_oldest_due_age_seconds` for each connection. Use [`maximumConcurrentCalls`](../../reference/coordinator-configuration/#calls-at-the-same-time) to give a slow provider fewer places. With at least 10 database connections, at least two places stay for all products together when outside services hang.
+
+{/* Evidence: crates/registry-coordinator/src/lanes.rs LanePlan;
+    crates/registry-coordinator/src/store.rs lane_dispatchers, connection_load. */}
 
 ## Report a vulnerability
 

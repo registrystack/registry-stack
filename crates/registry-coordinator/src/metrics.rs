@@ -7,11 +7,17 @@
 //! and reaching the counters requires reaching a different, private address.
 //! Without `metricsListener` nothing is served.
 //!
-//! Every label is closed by construction: each one is an enum here, and every
-//! value is exposed from zero. Run identifiers, idempotency keys, inputs, step
-//! outputs, principals, clients, flow ids, step names, authored outcomes and
-//! problem details never become labels, so no caller can write text into a
-//! series and the series count is fixed by this file.
+//! Every label but one is closed by construction: each one is an enum here, and
+//! every value is exposed from zero. Run identifiers, idempotency keys, inputs,
+//! step outputs, principals, clients, flow ids, step names, authored outcomes
+//! and problem details never become labels, so no caller can write text into a
+//! series.
+//!
+//! The one exception is the name of a connection. The operator needs to see
+//! which service holds up its cases, and only the name says it. The set is the
+//! connections of the runtime file, at most sixteen, fixed for the life of the
+//! process and exposed from zero. A step that names any other connection adds
+//! no series.
 //!
 //! The flow id is not a label either, although an operator declares it and a
 //! deployment serves at most sixteen. A per-flow series would need the run's
@@ -78,8 +84,8 @@ pub const METRICS_PATH: &str = "/metrics";
 
 const DECLARATION: &str = "the metric declarations are valid";
 
-/// Every label is an enum declared below, so each counter family is closed
-/// over that enum's values and the whole series set is fixed by this file.
+/// Every counter label is an enum declared below, so each counter family is
+/// closed over that enum's values and fixed by this file.
 pub struct Metrics {
     admitted: CounterVec,
     finished: CounterVec,
@@ -188,16 +194,19 @@ pub enum StepAttempt {
     Permanent,
     MaybeSent,
     Unavailable,
+    /// The attempt panicked. Its step is taken again after its lease ends.
+    Crashed,
 }
 
 impl StepAttempt {
     /// Every outcome, in the order the exposition lists them.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Accepted,
         Self::Transient,
         Self::Permanent,
         Self::MaybeSent,
         Self::Unavailable,
+        Self::Crashed,
     ];
 
     /// The outcome's label value.
@@ -209,6 +218,7 @@ impl StepAttempt {
             Self::Permanent => "permanent",
             Self::MaybeSent => "maybe-sent",
             Self::Unavailable => "unavailable",
+            Self::Crashed => "crashed",
         }
     }
 }
@@ -261,11 +271,13 @@ pub enum SampleKind {
     DispatchQueue,
     /// The held and stuck work gauges.
     RunHolds,
+    /// The gauges of each connection.
+    Connections,
 }
 
 impl SampleKind {
     /// Every read, in the order the exposition lists them.
-    pub const ALL: [Self; 2] = [Self::DispatchQueue, Self::RunHolds];
+    pub const ALL: [Self; 3] = [Self::DispatchQueue, Self::RunHolds, Self::Connections];
 
     /// The read's label value.
     #[must_use]
@@ -273,6 +285,7 @@ impl SampleKind {
         match self {
             Self::DispatchQueue => "dispatch-queue",
             Self::RunHolds => "run-holds",
+            Self::Connections => "connections",
         }
     }
 }
@@ -283,6 +296,16 @@ pub struct DispatchDepth {
     pub pending: i64,
     pub leased: i64,
     pub unknown: i64,
+}
+
+/// The work of one configured connection.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ConnectionLoad {
+    pub connection: String,
+    /// Seconds since its oldest pending step was due, or zero when none is.
+    pub oldest_due_age_seconds: i64,
+    /// Its steps being sent now, each in a lane of the worker.
+    pub running_steps: i64,
 }
 
 /// Held and stuck work, counted in full from the store.
@@ -337,10 +360,15 @@ impl Metrics {
         count(&self.sample_failures, &[sample.as_str()]);
     }
 
-    /// Render the Prometheus text exposition, with the dispatch queue and
-    /// the held work when each was sampled.
+    /// Render the Prometheus text exposition, with the dispatch queue, the held
+    /// work and the work of each connection when each was sampled.
     #[must_use]
-    pub fn render(&self, depth: Option<DispatchDepth>, holds: Option<RunHolds>) -> String {
+    pub fn render(
+        &self,
+        depth: Option<DispatchDepth>,
+        holds: Option<RunHolds>,
+        connections: Option<&[ConnectionLoad]>,
+    ) -> String {
         let mut out = Exposition::new();
         for counter in [
             &self.admitted,
@@ -447,6 +475,34 @@ impl Metrics {
             )
             .expect(DECLARATION);
         }
+        out.header(
+            "coordinator_connection_oldest_due_age_seconds",
+            Some("Seconds since the oldest pending step of a configured connection was due, or 0 when none is overdue, sampled at scrape."),
+            MetricKind::Gauge,
+        )
+        .expect(DECLARATION);
+        for load in connections.unwrap_or_default() {
+            out.sample(
+                "coordinator_connection_oldest_due_age_seconds",
+                &[("connection", &load.connection)],
+                load.oldest_due_age_seconds,
+            )
+            .expect(DECLARATION);
+        }
+        out.header(
+            "coordinator_connection_running_steps",
+            Some("Steps of a configured connection being sent now, sampled at scrape."),
+            MetricKind::Gauge,
+        )
+        .expect(DECLARATION);
+        for load in connections.unwrap_or_default() {
+            out.sample(
+                "coordinator_connection_running_steps",
+                &[("connection", &load.connection)],
+                load.running_steps,
+            )
+            .expect(DECLARATION);
+        }
         out.finish()
     }
 }
@@ -517,7 +573,14 @@ pub async fn scrape(store: &Store, deadline: ScrapeDeadline) -> String {
         store.run_holds(deadline),
     )
     .await;
-    store.metrics().render(depth, holds)
+    let connections = sample(
+        store.metrics(),
+        SampleKind::Connections,
+        deadline,
+        store.connection_load(deadline),
+    )
+    .await;
+    store.metrics().render(depth, holds, connections.as_deref())
 }
 
 /// One read bounded by `deadline` on the client as well as the server, so a
@@ -575,10 +638,22 @@ mod tests {
             .collect()
     }
 
+    fn load(connection: &str, oldest_due_age_seconds: i64, running_steps: i64) -> ConnectionLoad {
+        ConnectionLoad {
+            connection: connection.to_owned(),
+            oldest_due_age_seconds,
+            running_steps,
+        }
+    }
+
     #[test]
     fn the_label_set_is_closed_and_every_value_is_exposed_from_zero() {
         let metrics = Metrics::default();
-        let text = metrics.render(Some(DispatchDepth::default()), Some(RunHolds::default()));
+        let text = metrics.render(
+            Some(DispatchDepth::default()),
+            Some(RunHolds::default()),
+            Some(&[load("casework", 0, 0), load("office", 0, 0)]),
+        );
         let mut expected = vec!["coordinator_runs_admitted_total".to_owned()];
         expected.extend(RunOutcome::ALL.map(|o| {
             format!(
@@ -623,6 +698,10 @@ mod tests {
                 "coordinator_hold_active{hold=\"admissions\"}",
                 "coordinator_oldest_due_age_seconds",
                 "coordinator_withdrawals_unconfirmed",
+                "coordinator_connection_oldest_due_age_seconds{connection=\"casework\"}",
+                "coordinator_connection_oldest_due_age_seconds{connection=\"office\"}",
+                "coordinator_connection_running_steps{connection=\"casework\"}",
+                "coordinator_connection_running_steps{connection=\"office\"}",
             ]
             .map(str::to_owned),
         );
@@ -643,8 +722,8 @@ mod tests {
         metrics.record_step_attempt(StepAttempt::MaybeSent);
         metrics.record_step_attempt(StepAttempt::Unavailable);
         metrics.record_authentication_refusal(AuthenticationRefusal::Policy);
-        let before = series(&metrics.render(None, None)).len();
-        let text = metrics.render(None, None);
+        let before = series(&metrics.render(None, None, None)).len();
+        let text = metrics.render(None, None, None);
         assert_eq!(series(&text).len(), before, "recording adds no series");
         for line in [
             "coordinator_runs_admitted_total 2",
@@ -688,6 +767,7 @@ mod tests {
                 oldest_due_age_seconds: 90,
                 withdrawals_unconfirmed: 4,
             }),
+            Some(&[load("casework", 0, 1), load("office", 90, 2)]),
         );
         let refusals_by_check: String = std::iter::once(
             "# HELP coordinator_request_refusals_total Requests refused, by the check that failed.\n# TYPE coordinator_request_refusals_total counter\n".to_owned(),
@@ -718,6 +798,7 @@ coordinator_step_attempts_total{outcome=\"transient\"} 0
 coordinator_step_attempts_total{outcome=\"permanent\"} 0
 coordinator_step_attempts_total{outcome=\"maybe-sent\"} 0
 coordinator_step_attempts_total{outcome=\"unavailable\"} 0
+coordinator_step_attempts_total{outcome=\"crashed\"} 0
 # HELP coordinator_authentication_refusals_total Bearer credentials refused before a caller was resolved.
 # TYPE coordinator_authentication_refusals_total counter
 coordinator_authentication_refusals_total{reason=\"refused\"} 0
@@ -727,6 +808,7 @@ coordinator_authentication_refusals_total{reason=\"unavailable\"} 0
 # TYPE coordinator_metrics_sample_failures_total counter
 coordinator_metrics_sample_failures_total{sample=\"dispatch-queue\"} 0
 coordinator_metrics_sample_failures_total{sample=\"run-holds\"} 0
+coordinator_metrics_sample_failures_total{sample=\"connections\"} 0
 ";
         let tail = "\
 # HELP coordinator_dispatch_jobs Steps waiting to run, running, or held unknown, sampled at scrape.
@@ -751,6 +833,14 @@ coordinator_oldest_due_age_seconds 90
 # HELP coordinator_withdrawals_unconfirmed Review withdrawals still sent again after ten attempts without a confirmation, sampled at scrape.
 # TYPE coordinator_withdrawals_unconfirmed gauge
 coordinator_withdrawals_unconfirmed 4
+# HELP coordinator_connection_oldest_due_age_seconds Seconds since the oldest pending step of a configured connection was due, or 0 when none is overdue, sampled at scrape.
+# TYPE coordinator_connection_oldest_due_age_seconds gauge
+coordinator_connection_oldest_due_age_seconds{connection=\"casework\"} 0
+coordinator_connection_oldest_due_age_seconds{connection=\"office\"} 90
+# HELP coordinator_connection_running_steps Steps of a configured connection being sent now, sampled at scrape.
+# TYPE coordinator_connection_running_steps gauge
+coordinator_connection_running_steps{connection=\"casework\"} 1
+coordinator_connection_running_steps{connection=\"office\"} 2
 ";
         assert_eq!(text, format!("{head}{refusals_by_check}{tail}"));
     }
@@ -758,7 +848,7 @@ coordinator_withdrawals_unconfirmed 4
     #[test]
     fn the_dispatch_queue_is_exposed_only_when_it_was_sampled() {
         let metrics = Metrics::default();
-        let unsampled = metrics.render(None, None);
+        let unsampled = metrics.render(None, None, None);
         assert!(unsampled.contains("# TYPE coordinator_dispatch_jobs gauge"));
         assert!(!unsampled.contains("coordinator_dispatch_jobs{"));
         let sampled = metrics.render(
@@ -767,6 +857,7 @@ coordinator_withdrawals_unconfirmed 4
                 leased: 1,
                 unknown: 2,
             }),
+            None,
             None,
         );
         assert!(sampled.contains("coordinator_dispatch_jobs{state=\"pending\"} 3"));
@@ -777,13 +868,15 @@ coordinator_withdrawals_unconfirmed 4
     #[test]
     fn held_work_is_exposed_only_when_it_was_sampled() {
         let metrics = Metrics::default();
-        let unsampled = metrics.render(None, None);
+        let unsampled = metrics.render(None, None, None);
         for name in [
             "coordinator_runs_attention",
             "coordinator_runs_restore_review_required",
             "coordinator_hold_active",
             "coordinator_oldest_due_age_seconds",
             "coordinator_withdrawals_unconfirmed",
+            "coordinator_connection_oldest_due_age_seconds",
+            "coordinator_connection_running_steps",
         ] {
             assert!(
                 unsampled.contains(&format!("# TYPE {name} gauge")),

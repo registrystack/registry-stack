@@ -868,7 +868,7 @@ async fn a_cancel_during_a_pass_over_two_lapses_leaves_both_right_after_the_next
     }
     assert!(needs_a_person(&logs).is_empty(), "{}", logs.text());
     let ended = "coordinator_runs_finished_total{state=\"cancelled\"}";
-    let counted = |store: &Store| store.metrics().render(None, None);
+    let counted = |store: &Store| store.metrics().render(None, None, None);
     assert!(counted(&harness.store).contains(&format!("{ended} 0")));
 
     assert!(!worker.tick().await.expect("the next pass"), "only settles");

@@ -1,0 +1,1321 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The lanes over durable PostgreSQL: a service that hangs holds only its own
+//! cases, and what a call did is recorded also when the packages in force
+//! change while it runs.
+
+use super::*;
+use crate::{
+    definition::{CompletionDefinition, Definition},
+    protected_state::StateKeys,
+    protocol::{AdapterSet, CallOutcome, CallRequest, CompletionObservation, Operation},
+    store::StoreSecurity,
+};
+use async_trait::async_trait;
+use registry_platform_audit::{AuditProfile, AuditWriter};
+use registry_platform_dispatch::postgres::{ClaimMaintenance, DispatchOutcome};
+use registry_platform_metrics::ScrapeDeadline;
+use serde_json::{json, Value};
+use std::{sync::Mutex as StdMutex, time::Instant};
+use tokio::sync::{Notify, Semaphore};
+use tokio_postgres::NoTls;
+use uuid::Uuid;
+
+const BINDING: &str = "lanes-binding";
+/// One message over the connection `CONNECTION`.
+const CALL: &str = r#"
+apiVersion: id.registrystack.org/formats/coordinator/project/v1
+kind: CoordinatorProject
+project: {id: lanes-call, version: v1}
+transforms:
+  message:
+    runtime: rhai
+    source: functions.rhai
+    entrypoint: message
+    inputs: {input: {type: object}}
+    output: {operationInput: submit-message}
+operations:
+  submit-message: {uses: messaging.submit-message/v1, connection: CONNECTION}
+workflow:
+  input: {type: object}
+  deadlineSeconds: 3600
+  start: call
+  steps:
+    call:
+      type: call
+      operation: submit-message
+      input: {type: transform, transform: message, inputs: {input: {type: input}}}
+      next: done
+    done: {type: finish, outcome: done}
+  outcomes: {done: {type: 'null'}}
+"#;
+/// Steps that call nobody.
+const LOCAL: &str = r#"
+apiVersion: id.registrystack.org/formats/coordinator/project/v1
+kind: CoordinatorProject
+project: {id: lanes-local, version: v1}
+workflow:
+  input:
+    type: object
+    additionalProperties: false
+    required: [at, route]
+    properties:
+      at: {type: string, format: date-time}
+      route: {type: string, enum: [go]}
+  deadlineSeconds: 3600
+  start: wait
+  steps:
+    wait: {type: wait-until, waitUntil: {type: input, path: /at}, next: route}
+    route: {type: choose, choose: {type: input, path: /route}, cases: {go: done}}
+    done: {type: finish, outcome: done}
+  outcomes: {done: {type: 'null'}}
+"#;
+/// One gateway whose Transform works for most of what it may.
+const HEAVY: &str = r#"
+apiVersion: id.registrystack.org/formats/coordinator/project/v1
+kind: CoordinatorProject
+project: {id: lanes-heavy, version: v1}
+transforms:
+  heavy:
+    runtime: rhai
+    source: functions.rhai
+    entrypoint: heavy
+    inputs: {input: {type: object}}
+    output: {type: string, enum: [go]}
+workflow:
+  input: {type: object}
+  deadlineSeconds: 3600
+  start: route
+  steps:
+    route:
+      type: choose
+      choose: {type: transform, transform: heavy, inputs: {input: {type: input}}}
+      cases: {go: done}
+    done: {type: finish, outcome: done}
+  outcomes: {done: {type: 'null'}}
+"#;
+/// One reviewed Action, which is prepared before it is sent.
+const ACTION: &str = r#"
+apiVersion: id.registrystack.org/formats/coordinator/project/v1
+kind: CoordinatorProject
+project: {id: lanes-action, version: v1}
+contracts:
+  applications: {type: breg, source: applications.json}
+transforms:
+  action:
+    runtime: rhai
+    source: functions.rhai
+    entrypoint: action
+    inputs: {input: {type: object}}
+    output: {operationInput: invoke-breg-action}
+operations:
+  invoke-breg-action:
+    uses: breg.invoke-action/v1
+    connection: register
+    action: {contract: applications, id: request-information}
+workflow:
+  input: {type: object}
+  deadlineSeconds: 3600
+  start: call
+  steps:
+    call:
+      type: call
+      operation: invoke-breg-action
+      input: {type: transform, transform: action, inputs: {input: {type: input}}}
+      next: done
+    done: {type: finish, outcome: done}
+  outcomes: {done: {type: 'null'}}
+"#;
+const FUNCTIONS: &str = r#"
+fn message(args) { let input = args["input"]; #{ senderProfile: "reminders", to: #{ email: "applicant@example.invalid" }, content: #{ text: "Synthetic notice" } } }
+fn action(args) { #{input: #{applicationId: "00000000-0000-4000-8000-000000000001", reason: "Synthetic reason"}} }
+fn heavy(args) { let count = 0; for turn in 0..TURNS { count += 1; } "go" }
+"#;
+const REVIEW: &str = include_str!("../fixtures/review-wait/workflow.yaml");
+const REVIEW_FUNCTIONS: &str = include_str!("../fixtures/review-wait/functions.rhai");
+
+fn load(workflow: &str, functions: &str) -> Definition {
+    let project = tempfile::tempdir().unwrap();
+    std::fs::write(project.path().join("workflow.yaml"), workflow).unwrap();
+    if workflow.contains("functions.rhai") {
+        std::fs::write(project.path().join("functions.rhai"), functions).unwrap();
+    }
+    if workflow.contains("applications.json") {
+        std::fs::write(project.path().join("applications.json"), include_str!("../../../../products/coordinator/examples/governed-action-follow-up/generated/applications.contract.json")).unwrap();
+    }
+    Definition::load(project.path()).unwrap()
+}
+
+fn call(connection: &str) -> Definition {
+    load(&CALL.replace("CONNECTION", connection), FUNCTIONS)
+}
+
+fn message() -> Value {
+    json!({"id":"00000000-0000-4000-8000-000000000101","status":"queued","links":{"self":"/v1/messages/00000000-0000-4000-8000-000000000101","cancel":"/v1/messages/00000000-0000-4000-8000-000000000101/cancel"}})
+}
+
+fn review_request() -> Value {
+    json!({
+        "requestId": Uuid::new_v4(),
+        "subject": {"source":"applications","type":"application",
+            "id":"00000000-0000-4000-8000-000000000001",
+            "version":"3","digest":format!("sha256:{}", "a".repeat(64))},
+        "policy": {"id":"application-review","version":"1","digest":format!("sha256:{}", "b".repeat(64))},
+        "submissionDigest": format!("sha256:{}", "c".repeat(64)),
+    })
+}
+
+/// How a service answers. A connection without an entry answers at once.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Answer {
+    After(Duration),
+    Never,
+    /// When the test lets it.
+    Gate,
+    Crash,
+}
+
+/// Every service behind the worker, with how many calls each one had at once.
+struct Services {
+    answers: StdMutex<BTreeMap<&'static str, Answer>>,
+    running: StdMutex<BTreeMap<String, usize>>,
+    peaks: StdMutex<BTreeMap<String, usize>>,
+    peak: AtomicPeak,
+    calls: StdMutex<Vec<(String, Operation)>>,
+    entered: Notify,
+    gate: Semaphore,
+    /// Run between the first check of a prepared call and its last one.
+    while_preparing: StdMutex<Option<(String, String)>>,
+}
+
+type AtomicPeak = std::sync::atomic::AtomicUsize;
+
+impl Services {
+    fn new(answers: &[(&'static str, Answer)]) -> Arc<Self> {
+        Arc::new(Self {
+            answers: StdMutex::new(answers.iter().copied().collect()),
+            running: StdMutex::default(),
+            peaks: StdMutex::default(),
+            peak: AtomicPeak::new(0),
+            calls: StdMutex::default(),
+            entered: Notify::new(),
+            gate: Semaphore::new(0),
+            while_preparing: StdMutex::default(),
+        })
+    }
+
+    fn answer(&self, connection: &'static str, answer: Answer) {
+        self.answers.lock().unwrap().insert(connection, answer);
+    }
+
+    fn running(&self, connection: &str) -> usize {
+        self.running
+            .lock()
+            .unwrap()
+            .get(connection)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    fn peak(&self, connection: &str) -> usize {
+        self.peaks
+            .lock()
+            .unwrap()
+            .get(connection)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    fn calls(&self) -> usize {
+        self.calls.lock().unwrap().len()
+    }
+}
+
+/// Counts a call until it ends or is given up.
+struct Running<'a>(&'a Services, String);
+
+impl<'a> Running<'a> {
+    fn new(services: &'a Services, connection: &str) -> Self {
+        let mut running = services.running.lock().unwrap();
+        let count = running.entry(connection.to_owned()).or_default();
+        *count += 1;
+        let mut peaks = services.peaks.lock().unwrap();
+        let peak = peaks.entry(connection.to_owned()).or_default();
+        *peak = (*peak).max(*count);
+        services
+            .peak
+            .fetch_max(running.values().sum(), std::sync::atomic::Ordering::SeqCst);
+        Self(services, connection.to_owned())
+    }
+}
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        *self.0.running.lock().unwrap().get_mut(&self.1).unwrap() -= 1;
+    }
+}
+
+#[async_trait]
+impl AdapterSet for Services {
+    fn binding_digest(&self) -> &str {
+        BINDING
+    }
+
+    async fn prepare(
+        &self,
+        request: &CallRequest,
+    ) -> std::result::Result<Option<Vec<u8>>, CallOutcome> {
+        if request.operation != Operation::InvokeBregAction {
+            return Ok(None);
+        }
+        let change = self.while_preparing.lock().unwrap().take();
+        if let Some((url, change)) = change {
+            execute(&url, &change).await;
+        }
+        Ok(Some(b"synthetic-prepared-action".to_vec()))
+    }
+
+    async fn call(&self, request: &CallRequest) -> CallOutcome {
+        let connection = request.connection.as_str();
+        self.calls
+            .lock()
+            .unwrap()
+            .push((connection.to_owned(), request.operation));
+        let _running = Running::new(self, connection);
+        self.entered.notify_one();
+        let answer = self.answers.lock().unwrap().get(connection).copied();
+        match answer {
+            None => {}
+            Some(Answer::After(delay)) => tokio::time::sleep(delay).await,
+            Some(Answer::Never) => std::future::pending().await,
+            Some(Answer::Gate) => self.gate.acquire().await.unwrap().forget(),
+            Some(Answer::Crash) => panic!("synthetic crash of one lane"),
+        }
+        CallOutcome::Success(match request.operation {
+            Operation::SubmitReviewRequest => review_request(),
+            Operation::InvokeBregAction => {
+                json!({"action":"request-information","applicationId":"00000000-0000-4000-8000-000000000101","results":{"application":{"recordType":"application","recordId":"00000000-0000-4000-8000-000000000001","revision":2}}})
+            }
+            _ => message(),
+        })
+    }
+
+    async fn call_prepared(&self, request: &CallRequest, _: Option<&[u8]>) -> CallOutcome {
+        self.call(request).await
+    }
+
+    async fn observe_completion(
+        &self,
+        _: &CallRequest,
+        _: &Value,
+        _: &CompletionDefinition,
+    ) -> CompletionObservation {
+        CompletionObservation::Pending { retry_after: None }
+    }
+}
+
+async fn connect(url: &str) -> tokio_postgres::Client {
+    let (client, connection) = tokio_postgres::connect(url, NoTls).await.unwrap();
+    tokio::spawn(connection);
+    client
+}
+
+async fn execute(url: &str, sql: &str) {
+    connect(url).await.batch_execute(sql).await.unwrap();
+}
+
+async fn open(url: &str, namespace: &str, pool: usize) -> Store {
+    let security = StoreSecurity {
+        database_id: namespace.to_owned(),
+        keys: StateKeys::new(1, BTreeMap::from([(1, [0x11; 32])]), [0x22; 32]).unwrap(),
+        audit: AuditWriter::from_line_sink(
+            Box::new(std::io::sink()),
+            registry_platform_config::Posture::Production,
+        ),
+        audit_profile: AuditProfile::production_from_secret_bytes(zeroize::Zeroizing::new(vec![
+            0x33;
+            32
+        ]))
+        .unwrap(),
+    };
+    Store::open_config(url.parse().unwrap(), namespace, security, None, pool)
+        .await
+        .unwrap()
+}
+
+struct Rig {
+    url: String,
+    namespace: String,
+    pool: usize,
+    client: tokio_postgres::Client,
+    store: Arc<Store>,
+    services: Arc<Services>,
+}
+
+/// The digest of the packages that the store of a [`Rig`] serves.
+const FLOWS: &str = "original-flows";
+
+impl Rig {
+    async fn new(services: Arc<Services>) -> Self {
+        Self::with_pool(10, services).await
+    }
+
+    async fn with_pool(pool: usize, services: Arc<Services>) -> Self {
+        let url = std::env::var("COORDINATOR_TEST_DATABASE_URL")
+            .expect("COORDINATOR_TEST_DATABASE_URL must name a disposable PostgreSQL database");
+        let namespace = format!("coordinator_lanes_{}", Uuid::new_v4().simple());
+        let store = open(&url, &namespace, pool).await;
+        store.migrate().await.unwrap();
+        let rig = Self {
+            client: connect(&url).await,
+            url,
+            pool,
+            store: Arc::new(store.with_workflows_digest(FLOWS.into())),
+            namespace,
+            services,
+        };
+        rig.sql(&rig.activation(FLOWS)).await;
+        rig
+    }
+
+    /// Two products with four lanes each and three outside services with two.
+    fn lanes(&self) -> Arc<Lanes> {
+        self.lanes_with(&[
+            ("casework", 4, false),
+            ("register", 4, false),
+            ("tax", 2, true),
+            ("land", 2, true),
+            ("office", 2, true),
+        ])
+    }
+
+    fn lanes_with(&self, shares: &[(&str, usize, bool)]) -> Arc<Lanes> {
+        let shares = shares
+            .iter()
+            .map(|(name, maximum, outside)| {
+                let share = Share {
+                    maximum: *maximum,
+                    outside: *outside,
+                };
+                ((*name).to_owned(), share)
+            })
+            .collect();
+        let lanes = Lanes::new(
+            self.worker(),
+            self.store.clone(),
+            LanePlan::with(self.pool, shares),
+        );
+        Arc::new(lanes.unwrap())
+    }
+
+    fn worker(&self) -> Worker {
+        Worker::new(self.store.clone(), self.services.clone())
+    }
+
+    async fn admit(&self, definition: &Definition, input: Value) -> Uuid {
+        self.store
+            .admit(
+                definition,
+                input,
+                "synthetic-producer",
+                &Uuid::new_v4().to_string(),
+                BINDING,
+            )
+            .await
+            .unwrap()
+    }
+
+    async fn call(&self, definition: &Definition) -> Uuid {
+        self.admit(definition, json!({})).await
+    }
+
+    async fn local(&self) -> Uuid {
+        self.admit(
+            &load(LOCAL, ""),
+            json!({"at":"2026-01-01T00:00:00Z","route":"go"}),
+        )
+        .await
+    }
+
+    async fn sql(&self, sql: &str) {
+        self.client
+            .batch_execute(&sql.replace("{schema}", &self.namespace))
+            .await
+            .unwrap();
+    }
+
+    fn activation(&self, digest: &str) -> String {
+        format!(
+            "UPDATE {}.control SET active_flows_digest='{digest}' WHERE id",
+            self.namespace
+        )
+    }
+
+    /// The process that starts after the packages in force have changed.
+    async fn next_process(&self, digest: &str) -> Self {
+        let store = open(&self.url, &self.namespace, self.pool).await;
+        Self {
+            url: self.url.clone(),
+            namespace: self.namespace.clone(),
+            pool: self.pool,
+            client: connect(&self.url).await,
+            store: Arc::new(store.with_workflows_digest(digest.into())),
+            services: self.services.clone(),
+        }
+    }
+
+    async fn state(&self, run: Uuid) -> String {
+        self.store.status(run).await.unwrap().state
+    }
+
+    async fn ended(&self, runs: &[Uuid]) {
+        until("the cases end", || async {
+            for run in runs {
+                if self.state(*run).await != "finished" {
+                    return false;
+                }
+            }
+            true
+        })
+        .await;
+        // A step without a connection would be sent one at a time.
+        let unnamed: i64 = self
+            .client
+            .query_one(
+                &format!(
+                    "SELECT count(*) FROM {}.jobs WHERE run_id=ANY($1) AND connection IS NULL",
+                    self.namespace
+                ),
+                &[&runs],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(unnamed, 0, "every step records its connection");
+    }
+
+    /// Make each save of a next step fail, or let it through again.
+    async fn refuse_next_steps(&self, refuse: bool) {
+        self.sql(if refuse {
+            "CREATE FUNCTION {schema}.refuse_next() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN RAISE EXCEPTION 'synthetic fault'; END $$;
+             CREATE TRIGGER refuse_next BEFORE INSERT ON {schema}.jobs FOR EACH ROW
+             EXECUTE FUNCTION {schema}.refuse_next()"
+        } else {
+            "DROP TRIGGER refuse_next ON {schema}.jobs"
+        })
+        .await;
+    }
+
+    /// State, attempt, mark, failure code and connection of one step.
+    async fn job(&self, run: Uuid, step: &str) -> (String, i16, bool, Option<String>) {
+        let row = self
+            .client
+            .query_one(
+                &format!(
+                    "SELECT state,attempt,uncertain,failure_code FROM {}.jobs WHERE run_id=$1 AND step=$2",
+                    self.namespace
+                ),
+                &[&run, &step],
+            )
+            .await
+            .unwrap();
+        (row.get(0), row.get(1), row.get(2), row.get(3))
+    }
+
+    async fn lapse(&self) {
+        self.sql(
+            "UPDATE {schema}.jobs SET attempt_started_at=clock_timestamp()-interval '60 seconds',
+                lease_expires_at=clock_timestamp()-interval '1 second' WHERE state='leased'",
+        )
+        .await;
+    }
+
+    /// A step that a worker lapsed waits before its next attempt.
+    async fn due_now(&self) {
+        self.sql(
+            "UPDATE {schema}.jobs SET next_attempt_at=clock_timestamp() WHERE state='pending'",
+        )
+        .await;
+    }
+
+    async fn lease(&self, dispatchers: &LaneDispatchers, step: &str) -> LeasedJob<Job> {
+        let claimed = dispatchers
+            .claim(ClaimMaintenance::Run, Vec::new())
+            .await
+            .unwrap();
+        let Claim::Leased(job) = claimed else {
+            panic!("{step} is due")
+        };
+        assert_eq!(job.key.part(), step);
+        job
+    }
+}
+
+async fn until<F: Future<Output = bool>>(what: &str, mut done: impl FnMut() -> F) {
+    let begun = Instant::now();
+    while !done().await {
+        assert!(begun.elapsed() < Duration::from_secs(30), "{what}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// The loop of the service, without its deployment check. It stops with the
+/// value, and the lanes with it.
+struct Loop {
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Loop {
+    fn start(lanes: &Arc<Lanes>) -> Self {
+        let lanes = lanes.clone();
+        Self {
+            task: tokio::spawn(async move {
+                let pause = Duration::from_millis(10);
+                loop {
+                    let worked = lanes.tick(pause, std::future::pending()).await;
+                    if !matches!(worked, Ok(true)) {
+                        tokio::time::sleep(pause).await;
+                    }
+                }
+            }),
+        }
+    }
+}
+
+impl Drop for Loop {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+#[tokio::test]
+async fn a_service_that_never_answers_holds_only_its_own_cases() {
+    let services = Services::new(&[("tax", Answer::Never)]);
+    let rig = Rig::new(services.clone()).await;
+    let (tax, casework) = (call("tax"), call("casework"));
+    for _ in 0..5 {
+        rig.call(&tax).await;
+    }
+    let mut others = Vec::new();
+    for _ in 0..3 {
+        others.push(rig.call(&casework).await);
+    }
+    let lanes = rig.lanes();
+    let _loop = Loop::start(&lanes);
+    rig.ended(&others).await;
+    assert_eq!(services.running("tax"), 2, "its two lanes, and no more");
+}
+
+#[tokio::test]
+async fn a_step_that_calls_nobody_goes_on_beside_every_busy_call() {
+    let services = Services::new(&[("casework", Answer::Never), ("register", Answer::Never)]);
+    let rig = Rig::new(services.clone()).await;
+    for connection in ["casework", "register"] {
+        let definition = call(connection);
+        for _ in 0..5 {
+            rig.call(&definition).await;
+        }
+    }
+    let lanes = rig.lanes();
+    let _loop = Loop::start(&lanes);
+    until("seven calls are running", || async {
+        services.running("casework") + services.running("register") == 7
+    })
+    .await;
+    let timer = rig.local().await;
+    rig.ended(&[timer]).await;
+    assert_eq!(
+        services.running("casework") + services.running("register"),
+        7
+    );
+}
+
+/// The limit that the pages name: two products that hang can fill all places
+/// for calls, and a third product then waits. Steps that call nobody go on.
+#[tokio::test]
+async fn two_hanging_products_can_hold_up_a_third() {
+    let services = Services::new(&[("casework", Answer::Gate), ("register", Answer::Gate)]);
+    let rig = Rig::new(services.clone()).await;
+    for connection in ["casework", "register"] {
+        let definition = call(connection);
+        for _ in 0..4 {
+            rig.call(&definition).await;
+        }
+    }
+    let lanes = rig.lanes_with(&[
+        ("casework", 4, false),
+        ("register", 4, false),
+        ("booking", 4, false),
+    ]);
+    let _loop = Loop::start(&lanes);
+    let hanging = || services.running("casework") + services.running("register");
+    until("seven calls are running", || async { hanging() == 7 }).await;
+    let third = rig.call(&call("booking")).await;
+    let timer = rig.local().await;
+    rig.ended(&[timer]).await;
+    assert_eq!(rig.job(third, "call").await.0, "pending");
+    services.gate.add_permits(8);
+    rig.ended(&[third]).await;
+}
+
+#[tokio::test]
+async fn hanging_outside_services_leave_lanes_for_the_products() {
+    for (pool, outside) in [(10, 5), (5, 1)] {
+        let hang = [
+            ("tax", Answer::Never),
+            ("land", Answer::Never),
+            ("office", Answer::Never),
+        ];
+        let services = Services::new(&hang);
+        let rig = Rig::with_pool(pool, services.clone()).await;
+        for (connection, _) in hang {
+            let definition = call(connection);
+            for _ in 0..2 {
+                rig.call(&definition).await;
+            }
+        }
+        let running = || {
+            hang.iter()
+                .map(|(connection, _)| services.running(connection))
+                .sum::<usize>()
+        };
+        let lanes = rig.lanes();
+        let _loop = Loop::start(&lanes);
+        until("the outside lanes are busy", || async {
+            running() == outside
+        })
+        .await;
+        let product = rig.call(&call("casework")).await;
+        rig.ended(&[product]).await;
+        assert_eq!(running(), outside, "pool {pool}");
+    }
+}
+
+#[tokio::test]
+async fn many_due_steps_never_exceed_their_lanes() {
+    for (maximum, cases) in [(4, 50), (1, 12)] {
+        let services = Services::new(&[("casework", Answer::Gate)]);
+        let rig = Rig::new(services.clone()).await;
+        let definition = call("casework");
+        let mut runs = Vec::new();
+        for _ in 0..cases {
+            runs.push(rig.call(&definition).await);
+        }
+        let lanes = rig.lanes_with(&[("casework", maximum, false)]);
+        let _loop = Loop::start(&lanes);
+        // The first calls wait for each other, so the machine needs no speed.
+        until("every lane of the service is busy", || async {
+            services.running("casework") == maximum
+        })
+        .await;
+        services.answer("casework", Answer::After(Duration::from_millis(20)));
+        services.gate.add_permits(maximum);
+        let mut left = cases;
+        while left > 0 {
+            // A run has one step at a time, however many lanes there are.
+            let row = rig
+                .client
+                .query_one(
+                    &format!(
+                        "SELECT count(DISTINCT run_id),count(*) FROM {}.jobs WHERE state IN ('pending','leased')",
+                        rig.namespace
+                    ),
+                    &[],
+                )
+                .await
+                .unwrap();
+            let (waiting, steps): (i64, i64) = (row.get(0), row.get(1));
+            assert_eq!(waiting, steps);
+            left = usize::try_from(waiting).unwrap();
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        rig.ended(&runs).await;
+        assert_eq!(services.peak("casework"), maximum);
+        assert_eq!(services.calls(), cases, "each case sent its call once");
+    }
+}
+
+/// A row that this version did not write is worked on too, one at a time.
+#[tokio::test]
+async fn a_step_without_a_recorded_connection_stops_nothing() {
+    let services = Services::new(&[("tax", Answer::Never)]);
+    let rig = Rig::new(services.clone()).await;
+    let tax = call("tax");
+    for _ in 0..3 {
+        rig.call(&tax).await;
+    }
+    rig.sql("UPDATE {schema}.jobs SET connection=NULL").await;
+    let other = rig.call(&call("casework")).await;
+    let lanes = rig.lanes();
+    let _loop = Loop::start(&lanes);
+    rig.ended(&[other]).await;
+    assert_eq!(services.running("tax"), 1);
+}
+
+#[tokio::test]
+async fn the_smallest_pool_still_ends_its_cases() {
+    let services = Services::new(&[("casework", Answer::After(Duration::from_millis(10)))]);
+    let rig = Rig::with_pool(2, services.clone()).await;
+    let definition = call("casework");
+    let mut runs = vec![rig.local().await];
+    for _ in 0..6 {
+        runs.push(rig.call(&definition).await);
+    }
+    let lanes = rig.lanes();
+    let _loop = Loop::start(&lanes);
+    rig.ended(&runs).await;
+    assert_eq!(services.peak("casework"), 1);
+}
+
+#[tokio::test]
+async fn a_crash_in_one_lane_leaves_the_others_alone() {
+    let services = Services::new(&[
+        ("land", Answer::Crash),
+        ("casework", Answer::After(Duration::from_millis(50))),
+    ]);
+    let rig = Rig::new(services.clone()).await;
+    let crashed = rig.call(&call("land")).await;
+    let casework = call("casework");
+    let mut others = Vec::new();
+    for _ in 0..4 {
+        others.push(rig.call(&casework).await);
+    }
+    let lanes = rig.lanes();
+    let _loop = Loop::start(&lanes);
+    rig.ended(&others).await;
+    assert_eq!(rig.job(crashed, "call").await.0, "leased");
+    let metrics = rig.store.metrics().render(None, None, None);
+    assert!(metrics.contains("coordinator_step_attempts_total{outcome=\"crashed\"} 1\n"));
+    // The lane is free again, and the lapse is decided as after a kill.
+    rig.lapse().await;
+    until("the lapse is recovered", || async {
+        rig.job(crashed, "call").await.0 == "unknown"
+    })
+    .await;
+}
+
+/// `apply` commits while the call is at the service: the answer counts, and
+/// nobody has to look at the case.
+#[tokio::test]
+async fn an_answer_is_recorded_after_the_packages_in_force_changed() {
+    let services = Services::new(&[("tax", Answer::Gate)]);
+    let rig = Rig::new(services.clone()).await;
+    let run = rig.call(&call("tax")).await;
+    let lanes = rig.lanes();
+    assert!(lanes
+        .tick(Duration::ZERO, std::future::pending())
+        .await
+        .unwrap());
+    services.entered.notified().await;
+    rig.sql(&rig.activation("changed-flows")).await;
+    services.gate.add_permits(1);
+    lanes.drain().await;
+    assert_eq!(
+        rig.job(run, "call").await,
+        ("delivered".into(), 1, false, None)
+    );
+    // Nothing starts under the packages that are no longer in force.
+    lanes
+        .tick(Duration::ZERO, std::future::pending())
+        .await
+        .unwrap_err();
+    assert_eq!(rig.job(run, "done").await.0, "pending");
+    let next = rig.next_process("changed-flows").await;
+    let lanes = next.lanes();
+    let _loop = Loop::start(&lanes);
+    next.ended(&[run]).await;
+    assert_eq!(services.calls(), 1);
+}
+
+/// A step that sent nothing is not recorded by a process whose packages are no
+/// longer in force. The next process does it again.
+#[tokio::test]
+async fn a_step_that_called_nobody_is_not_recorded_after_the_change() {
+    let rig = Rig::new(Services::new(&[])).await;
+    let run = rig.local().await;
+    let mut process = rig.next_process(FLOWS).await;
+    for (index, step) in ["wait", "route", "done"].into_iter().enumerate() {
+        let dispatchers = process.store.lane_dispatchers().unwrap();
+        let job = process.lease(&dispatchers, step).await;
+        let sent = process.worker().send(&job).await.unwrap();
+        let digest = format!("changed-flows-{index}");
+        rig.sql(&rig.activation(&digest)).await;
+        assert_eq!(
+            dispatchers.finish(&job, sent).await,
+            Err(FinishError::Refused),
+            "{step}"
+        );
+        assert_eq!(rig.job(run, step).await, ("leased".into(), 1, false, None));
+        rig.lapse().await;
+        process = rig.next_process(&digest).await;
+        let dispatchers = process.store.lane_dispatchers().unwrap();
+        assert!(matches!(
+            dispatchers.claim(ClaimMaintenance::Run, Vec::new()).await,
+            Ok(Claim::Idle)
+        ));
+        rig.due_now().await;
+        let job = process.lease(&dispatchers, step).await;
+        let sent = process.worker().send(&job).await.unwrap();
+        assert_eq!(
+            dispatchers.finish(&job, sent).await,
+            Ok(DispatchOutcome::Delivered),
+            "{step}"
+        );
+    }
+    assert_eq!(process.state(run).await, "finished");
+}
+
+/// Only the packages in force may change under a running call. Another
+/// database, schema or set of keys still refuses the outcome.
+#[tokio::test]
+async fn an_answer_is_not_recorded_in_a_database_with_another_identity() {
+    for (change, back) in [
+        (
+            "ALTER TABLE {schema}.control DROP CONSTRAINT control_schema_version_check;
+             UPDATE {schema}.control SET schema_version=schema_version+1",
+            "UPDATE {schema}.control SET schema_version=schema_version-1",
+        ),
+        (
+            "UPDATE {schema}.control SET admission_key_commitment='x'||admission_key_commitment",
+            "UPDATE {schema}.control SET admission_key_commitment=substr(admission_key_commitment,2)",
+        ),
+        (
+            "CREATE TABLE {schema}.kept AS SELECT state_key_commitments AS value FROM {schema}.control;
+             UPDATE {schema}.control SET state_key_commitments='{}'",
+            "UPDATE {schema}.control SET state_key_commitments=(SELECT value FROM {schema}.kept)",
+        ),
+        (
+            "UPDATE {schema}.control SET database_id='x'||database_id",
+            "UPDATE {schema}.control SET database_id=substr(database_id,2)",
+        ),
+    ] {
+        let rig = Rig::new(Services::new(&[])).await;
+        let run = rig.call(&call("casework")).await;
+        let dispatchers = rig.store.lane_dispatchers().unwrap();
+        let job = rig.lease(&dispatchers, "call").await;
+        let sent = rig.worker().send(&job).await.unwrap();
+        rig.sql(&rig.activation("changed-flows")).await;
+        rig.sql(change).await;
+        assert_eq!(
+            dispatchers.finish(&job, sent.clone()).await,
+            Err(FinishError::Refused),
+            "{change}"
+        );
+        assert_eq!(rig.job(run, "call").await.0, "leased", "{change}");
+        rig.sql(back).await;
+        assert_eq!(
+            dispatchers.finish(&job, sent).await,
+            Ok(DispatchOutcome::Delivered),
+            "{change}"
+        );
+    }
+}
+
+/// A review request that waits for its answer.
+async fn waiting(rig: &Rig) -> Uuid {
+    let run = rig
+        .admit(
+            &load(REVIEW, REVIEW_FUNCTIONS),
+            json!({"applicationId":"00000000-0000-4000-8000-000000000001","applicationVersion":"3",
+                "applicationDigest":format!("sha256:{}", "a".repeat(64)),
+                "email":"applicant@example.invalid"}),
+        )
+        .await;
+    let dispatchers = rig.store.lane_dispatchers().unwrap();
+    let job = rig.lease(&dispatchers, "submit-review").await;
+    let sent = rig.worker().send(&job).await.unwrap();
+    dispatchers.finish(&job, sent).await.unwrap();
+    run
+}
+
+/// Between the claim and the send, a hold, a restore review or other packages
+/// say nothing about the step. Nothing is sent and nothing is recorded.
+#[tokio::test]
+async fn a_change_between_the_claim_and_the_send_records_nothing() {
+    for change in [
+        "UPDATE {schema}.control SET restore_hold=true",
+        "UPDATE {schema}.runs SET restore_review_required=true",
+        "UPDATE {schema}.control SET active_flows_digest='changed-flows'",
+    ] {
+        for kind in ["command", "action", "prepared action", "wait"] {
+            let services = Services::new(&[]);
+            let rig = Rig::new(services.clone()).await;
+            let (run, step) = match kind {
+                "command" => (rig.call(&call("casework")).await, "call"),
+                "wait" => (waiting(&rig).await, "await-review"),
+                _ => (rig.call(&load(ACTION, FUNCTIONS)).await, "call"),
+            };
+            let calls = services.calls();
+            let dispatchers = rig.store.lane_dispatchers().unwrap();
+            let job = rig.lease(&dispatchers, step).await;
+            if kind == "prepared action" {
+                *services.while_preparing.lock().unwrap() =
+                    Some((rig.url.clone(), change.replace("{schema}", &rig.namespace)));
+            } else {
+                rig.sql(change).await;
+            }
+            assert!(rig.worker().send(&job).await.is_err(), "{kind}: {change}");
+            assert_eq!(
+                rig.job(run, step).await,
+                ("leased".into(), 1, false, None),
+                "{kind}: {change}"
+            );
+            assert_eq!(services.calls(), calls, "{kind}: {change}");
+            // `status` shows a run under review as one that needs a person.
+            let stored: String = rig
+                .client
+                .query_one(
+                    &format!("SELECT state FROM {}.runs WHERE run_id=$1", rig.namespace),
+                    &[&run],
+                )
+                .await
+                .unwrap()
+                .get(0);
+            assert_eq!(stored, "running", "{kind}: {change}");
+        }
+    }
+}
+
+/// `apply` can commit between the two reads of the packages in force that the
+/// last check before a send makes. The next process then sends the call, once.
+#[tokio::test]
+async fn packages_that_change_inside_the_last_check_leave_the_call_to_the_next_process() {
+    let services = Services::new(&[]);
+    let rig = Rig::new(services.clone()).await;
+    let run = rig.call(&call("casework")).await;
+    let dispatchers = rig.store.lane_dispatchers().unwrap();
+    let job = rig.lease(&dispatchers, "call").await;
+    // The first read takes no lock and sees the old packages. The second one
+    // waits here for the row, and then sees the new ones.
+    let mut apply = connect(&rig.url).await;
+    let transaction = apply.transaction().await.unwrap();
+    transaction
+        .batch_execute(&rig.activation("changed-flows"))
+        .await
+        .unwrap();
+    let worker = rig.worker();
+    let sending = tokio::spawn(async move { worker.send(&job).await.is_err() });
+    let waits = format!(
+        "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type='Lock' AND query LIKE '%{}.control%'",
+        rig.namespace
+    );
+    until("the second read waits", || async {
+        rig.client
+            .query_one(&waits, &[])
+            .await
+            .unwrap()
+            .get::<_, i64>(0)
+            == 1
+    })
+    .await;
+    transaction.commit().await.unwrap();
+    assert!(sending.await.unwrap());
+    assert_eq!(
+        rig.job(run, "call").await,
+        ("leased".into(), 1, false, None)
+    );
+    assert_eq!(services.calls(), 0);
+
+    rig.lapse().await;
+    let next = rig.next_process("changed-flows").await;
+    let lanes = next.lanes();
+    let _loop = Loop::start(&lanes);
+    next.ended(&[run]).await;
+    assert_eq!(services.calls(), 1);
+}
+
+#[tokio::test]
+async fn a_lane_whose_lease_was_recovered_records_nothing() {
+    let services = Services::new(&[("tax", Answer::Gate)]);
+    let rig = Rig::new(services.clone()).await;
+    let run = rig.call(&call("tax")).await;
+    let lanes = rig.lanes();
+    assert!(lanes
+        .tick(Duration::ZERO, std::future::pending())
+        .await
+        .unwrap());
+    services.entered.notified().await;
+    rig.lapse().await;
+    let other = rig.store.lane_dispatchers().unwrap();
+    assert!(matches!(
+        other.claim(ClaimMaintenance::Run, Vec::new()).await,
+        Ok(Claim::Idle)
+    ));
+    let recovered = rig.job(run, "call").await;
+    assert_eq!((recovered.0.as_str(), recovered.2), ("unknown", true));
+    services.gate.add_permits(1);
+    lanes.drain().await;
+    assert_eq!(rig.job(run, "call").await, recovered);
+    // It is no fault of the store either.
+    assert!(!lanes
+        .tick(Duration::ZERO, std::future::pending())
+        .await
+        .unwrap());
+}
+
+/// The step after a call is saved with its answer. A save that is repeated must
+/// name the lost lease, and not fail on the next step that stands there already:
+/// a lane would repeat it for ever.
+#[tokio::test]
+async fn a_save_repeated_after_the_next_step_exists_names_the_lost_lease() {
+    let services = Services::new(&[]);
+    let rig = Rig::new(services.clone()).await;
+    let run = rig.call(&call("casework")).await;
+    let dispatchers = rig.store.lane_dispatchers().unwrap();
+    let job = rig.lease(&dispatchers, "call").await;
+    let sent = rig.worker().send(&job).await.unwrap();
+    dispatchers.finish(&job, sent.clone()).await.unwrap();
+    let next = rig.job(run, "done").await;
+    assert_eq!(
+        dispatchers.finish(&job, sent).await.err(),
+        Some(FinishError::FenceLost)
+    );
+    assert_eq!(rig.job(run, "done").await, next);
+}
+
+/// The same after another worker took the lapsed step and went on.
+#[tokio::test]
+async fn a_save_after_another_attempt_went_on_names_the_lost_lease() {
+    let rig = Rig::new(Services::new(&[])).await;
+    // A choice calls nobody, so it goes on by itself after a lapse.
+    let run = rig.local().await;
+    let dispatchers = rig.store.lane_dispatchers().unwrap();
+    let wait = rig.lease(&dispatchers, "wait").await;
+    let sent = rig.worker().send(&wait).await.unwrap();
+    dispatchers.finish(&wait, sent).await.unwrap();
+    rig.due_now().await;
+    let old = rig.lease(&dispatchers, "route").await;
+    let sent = rig.worker().send(&old).await.unwrap();
+    rig.lapse().await;
+    assert!(matches!(
+        dispatchers.claim(ClaimMaintenance::Run, Vec::new()).await,
+        Ok(Claim::Idle)
+    ));
+    rig.due_now().await;
+    let again = rig.lease(&dispatchers, "route").await;
+    assert_ne!(again.lease_token, old.lease_token);
+    let answer = rig.worker().send(&again).await.unwrap();
+    dispatchers.finish(&again, answer).await.unwrap();
+    assert_eq!(rig.job(run, "route").await.0, "delivered");
+    assert_eq!(
+        dispatchers.finish(&old, sent).await.err(),
+        Some(FinishError::FenceLost)
+    );
+}
+
+/// A save that can never succeed ends with the recovery of its lease.
+#[tokio::test]
+async fn a_lane_whose_save_always_fails_ends_after_its_lease_was_recovered() {
+    let services = Services::new(&[]);
+    let rig = Rig::new(services.clone()).await;
+    let run = rig.call(&call("casework")).await;
+    let lanes = rig.lanes();
+    rig.refuse_next_steps(true).await;
+    assert!(lanes
+        .tick(Duration::ZERO, std::future::pending())
+        .await
+        .unwrap());
+    services.entered.notified().await;
+    let mut drained = std::pin::pin!(lanes.drain());
+    assert!(
+        tokio::time::timeout(3 * RECORD_AGAIN, &mut drained)
+            .await
+            .is_err(),
+        "the lane keeps the answer while its lease is not recovered"
+    );
+    rig.lapse().await;
+    let other = rig.store.lane_dispatchers().unwrap();
+    // The recovery passes over the row while the lane tries to save it.
+    until("the lapse is recovered", || async {
+        assert!(matches!(
+            other.claim(ClaimMaintenance::Run, Vec::new()).await,
+            Ok(Claim::Idle)
+        ));
+        rig.job(run, "call").await.0 == "unknown"
+    })
+    .await;
+    tokio::time::timeout(Duration::from_secs(10), drained)
+        .await
+        .expect("the lane ends although its save still fails");
+    rig.refuse_next_steps(false).await;
+    assert_eq!(rig.job(run, "call").await.0, "unknown");
+    assert_eq!(services.calls(), 1);
+}
+
+#[tokio::test]
+async fn an_outcome_that_could_not_be_recorded_once_is_recorded_again() {
+    let services = Services::new(&[]);
+    let rig = Rig::new(services.clone()).await;
+    let run = rig.call(&call("casework")).await;
+    // The sequence keeps its count when the refused transaction rolls back.
+    rig.sql(
+        "CREATE SEQUENCE {schema}.saves;
+         CREATE FUNCTION {schema}.refuse_first() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN IF nextval('{schema}.saves')=1 THEN RAISE EXCEPTION 'synthetic fault'; END IF; RETURN NEW; END $$;
+         CREATE TRIGGER refuse_first BEFORE UPDATE ON {schema}.jobs FOR EACH ROW
+         WHEN (OLD.state='leased' AND NEW.state='delivered') EXECUTE FUNCTION {schema}.refuse_first()",
+    )
+    .await;
+    let lanes = rig.lanes();
+    let _loop = Loop::start(&lanes);
+    rig.ended(&[run]).await;
+    assert_eq!(services.calls(), 1, "the call is not sent again");
+    assert_eq!(rig.job(run, "call").await.1, 1);
+}
+
+/// Reminders that hang hold the lanes of the review connection, because they
+/// go out inside its waits. Each holds one for one attempt, not for good.
+#[tokio::test]
+async fn hanging_reminders_delay_new_reviews_but_do_not_stop_them() {
+    let services = Services::new(&[("notices", Answer::Never)]);
+    let rig = Rig::new(services.clone()).await;
+    let mut frozen: Value =
+        serde_json::from_str(&load(REVIEW, REVIEW_FUNCTIONS).snapshot().unwrap()).unwrap();
+    let unused = "cancel-review-request";
+    let identities = frozen["operationIdentities"].as_array_mut().unwrap();
+    identities.retain(|identity| !identity.to_string().contains(unused));
+    let flow = &mut frozen["workflow"];
+    flow["operations"].as_object_mut().unwrap().remove(unused);
+    for step in [
+        "withdraw",
+        "confirm-withdrawal",
+        "withdrawn",
+        "decided-late",
+    ] {
+        flow["steps"].as_object_mut().unwrap().remove(step);
+        flow["outcomes"].as_object_mut().unwrap().remove(step);
+    }
+    flow["steps"]["await-review"]["onTimeout"] = json!("overdue");
+    flow["steps"]["overdue"] = json!({"type":"finish","outcome":"overdue"});
+    flow["outcomes"]["overdue"] = json!({"type":"null"});
+    flow["completionCutoffs"] = json!(["await-review"]);
+    flow["reminders"] = json!({"await-review":{"afterSeconds":604800,
+        "call":flow["steps"]["notify"]["call"],
+        "input":{"type":"literal","value":{
+            "senderProfile":"transactional","to":{"email":"permits@example.invalid"},
+            "template":{"id":"check-the-review","version":"1"},"locale":"en","data":{"office":"permits"}
+        }}
+    }});
+    flow["followUp"] = json!({"overdue":{"office":"permits","work":"Check the original request","resolution":"recorded-reference"}});
+    flow["deadlineFollowUp"] = json!({"office":"permits","work":"Confirm any earlier effects"});
+    let definition = Definition::from_snapshot(&frozen.to_string()).unwrap();
+    let input = json!({"applicationId":"00000000-0000-4000-8000-000000000001","applicationVersion":"3",
+        "applicationDigest":format!("sha256:{}", "a".repeat(64)),"email":"applicant@example.invalid"});
+    for _ in 0..5 {
+        rig.admit(&definition, input.clone()).await;
+    }
+    let lanes = rig.lanes_with(&[("review", 4, false), ("notices", 4, false)]);
+    let _loop = Loop::start(&lanes);
+    let waits = |condition: &str| {
+        let query = format!(
+            "SELECT count(*) FROM {}.completion_waits WHERE {condition}",
+            rig.namespace
+        );
+        let client = &rig.client;
+        async move {
+            client
+                .query_one(&query, &[])
+                .await
+                .unwrap()
+                .get::<_, i64>(0)
+        }
+    };
+    // A read counts before its answer is saved, and the save sets the next one.
+    let saved = format!(
+        "observations>0 AND run_id IN (SELECT run_id FROM {}.jobs WHERE state='pending')",
+        rig.namespace
+    );
+    until("five reviews wait after a first read", || async {
+        waits(&saved).await == 5
+    })
+    .await;
+    rig.sql(
+        "UPDATE {schema}.completion_waits SET started_at=clock_timestamp()-interval '604801 seconds',
+            timeout_at=clock_timestamp()+interval '3 days',not_before=clock_timestamp();
+         UPDATE {schema}.jobs SET next_attempt_at=clock_timestamp()-interval '1 minute' WHERE state='pending'",
+    )
+    .await;
+    until("four reminders hang", || async {
+        services.running("notices") == 4
+    })
+    .await;
+    let run = rig.admit(&definition, input).await;
+    until("the new review is submitted", || async {
+        rig.job(run, "submit-review").await.0 == "delivered"
+    })
+    .await;
+}
+
+/// A Transform runs on the thread that also answers the health check. One
+/// thread serves both here, as on a small machine.
+#[tokio::test(flavor = "current_thread")]
+async fn transforms_near_their_limit_leave_time_for_other_requests() {
+    let turns = crate::functions::MAXIMUM_FUNCTION_OPERATIONS / 5;
+    let rig = Rig::new(Services::new(&[])).await;
+    let definition = load(HEAVY, &FUNCTIONS.replace("TURNS", &turns.to_string()));
+    let mut runs = Vec::new();
+    for _ in 0..24 {
+        runs.push(rig.call(&definition).await);
+    }
+    let longest = Arc::new(StdMutex::new(Duration::ZERO));
+    let other_requests = tokio::spawn({
+        let longest = longest.clone();
+        async move {
+            loop {
+                let begun = Instant::now();
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                let mut longest = longest.lock().unwrap();
+                *longest = (*longest).max(begun.elapsed());
+            }
+        }
+    });
+    let lanes = rig.lanes();
+    let _loop = Loop::start(&lanes);
+    rig.ended(&runs).await;
+    other_requests.abort();
+    let longest = *longest.lock().unwrap();
+    assert!(
+        longest < Duration::from_secs(2),
+        "a request waited {longest:?}, and a health check has three seconds"
+    );
+}
+
+#[tokio::test]
+async fn the_metrics_name_the_configured_connections_alone() {
+    let services = Services::new(&[("tax", Answer::Never), ("gone", Answer::Never)]);
+    let mut rig = Rig::new(services.clone()).await;
+    let names = ["casework", "tax"].map(str::to_owned);
+    rig.store = Arc::new((*rig.store).clone().with_connections(names.into_iter()));
+    let (tax, gone) = (call("tax"), call("gone"));
+    for _ in 0..3 {
+        rig.call(&tax).await;
+        rig.call(&gone).await;
+    }
+    rig.sql("UPDATE {schema}.jobs SET next_attempt_at=clock_timestamp()-interval '90 seconds'")
+        .await;
+    let lanes = rig.lanes();
+    let _loop = Loop::start(&lanes);
+    until("both services hang", || async {
+        services.running("tax") == 2 && services.running("gone") == 1
+    })
+    .await;
+    let load = rig
+        .store
+        .connection_load(ScrapeDeadline::from(Instant::now()))
+        .await
+        .unwrap();
+    assert_eq!(load.len(), 2);
+    assert_eq!(
+        (
+            load[0].connection.as_str(),
+            load[0].running_steps,
+            load[0].oldest_due_age_seconds
+        ),
+        ("casework", 0, 0)
+    );
+    assert_eq!(
+        (load[1].connection.as_str(), load[1].running_steps),
+        ("tax", 2)
+    );
+    assert!((90..120).contains(&load[1].oldest_due_age_seconds));
+}

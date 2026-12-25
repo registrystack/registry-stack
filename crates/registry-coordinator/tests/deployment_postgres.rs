@@ -619,8 +619,8 @@ async fn assert_reapply_preserves_schema_and_work(
         .get(0);
     assert!(!before["runs"].as_array().unwrap().is_empty());
     assert!(!before["jobs"].as_array().unwrap().is_empty());
-    assert_eq!(before["ledger"], json!([11]));
-    assert_eq!(before["schemaVersion"], 11);
+    assert_eq!(before["ledger"], json!([12]));
+    assert_eq!(before["schemaVersion"], 12);
     for _ in 0..2 {
         deployment::apply(migration, runtime, workflows, &[], None)
             .await
@@ -1061,7 +1061,7 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
     assert_eq!(checked["databaseId"], "router-test");
     assert_eq!(checked["workflowsDigest"], workflows_digest);
     assert_eq!(checked["workflows"], json!({"delayed-follow-up": digest}));
-    assert_eq!(checked["schemaVersion"], 11);
+    assert_eq!(checked["schemaVersion"], 12);
     assert_eq!(checked["runtimeRole"], role);
     assert_eq!(checked["active"]["roleMode"], "split");
     status_doc["deployment"]["runtimeRole"] = json!("wrong_runtime_role");
@@ -1278,14 +1278,14 @@ async fn split_activation_and_real_router_enforce_owned_progress_and_operator_re
     for (damage, repair, advice) in [
         (
             format!("ALTER TABLE {namespace}.control DROP CONSTRAINT control_schema_version_check;
-                     UPDATE {namespace}.control SET schema_version=10"),
-            format!("UPDATE {namespace}.control SET schema_version=11;
-                     ALTER TABLE {namespace}.control ADD CONSTRAINT control_schema_version_check CHECK(schema_version=11)"),
+                     UPDATE {namespace}.control SET schema_version=11"),
+            format!("UPDATE {namespace}.control SET schema_version=12;
+                     ALTER TABLE {namespace}.control ADD CONSTRAINT control_schema_version_check CHECK(schema_version=12)"),
             "restore the complete backup",
         ),
         (
-            format!("INSERT INTO {namespace}.coordinator_migrations VALUES(12)"),
-            format!("DELETE FROM {namespace}.coordinator_migrations WHERE version=12"),
+            format!("INSERT INTO {namespace}.coordinator_migrations VALUES(13)"),
+            format!("DELETE FROM {namespace}.coordinator_migrations WHERE version=13"),
             "restore the complete backup",
         ),
         (
@@ -5449,7 +5449,7 @@ async fn prior_layouts_cannot_be_planned_or_activated_over_existing_work() {
             'jobs',(SELECT jsonb_agg(to_jsonb(j) ORDER BY step) FROM {ns}.jobs j))"
     );
     // An earlier layout with an empty work list is still not an empty installation.
-    for (version, ledger) in [(10, "(10)"), (9, "(8),(9)"), (8, "(8)")] {
+    for (version, ledger) in [(11, "(11)"), (10, "(10)"), (9, "(8),(9)"), (8, "(8)")] {
         f.admin
             .batch_execute(&format!(
                 "ALTER TABLE {ns}.control DROP CONSTRAINT control_schema_version_check;
@@ -6847,7 +6847,9 @@ async fn a_terminated_service_finishes_the_attempt_in_flight_and_leases_nothing_
     };
     let mut f = TwoFlowFixture::start().await;
     // The token exchange of each read attempt answers slowly, so the stop
-    // arrives while one attempt is in flight.
+    // arrives while one attempt is in flight. The other run is due as well and
+    // waits for the one call that the connection allows.
+    f.doc["connections"]["applications"]["maximumConcurrentCalls"] = json!(1);
     let token = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/token"))

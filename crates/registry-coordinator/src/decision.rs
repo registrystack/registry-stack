@@ -58,6 +58,11 @@ pub struct DecisionConfig {
     pub maximum_request_bytes: BoundedU64<1, { crate::operations::MAXIMUM_HTTP_RESPONSE_BYTES }>,
     #[serde(default = "default_bytes")]
     pub maximum_response_bytes: BoundedU64<1, { crate::operations::MAXIMUM_HTTP_RESPONSE_BYTES }>,
+    /// How many steps may call this connection at the same time. It decides only
+    /// how work is shared out, so it stays outside the binding digest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(extend("default" = crate::runtime::DEFAULT_OUTSIDE_CALLS)))]
+    pub maximum_concurrent_calls: Option<crate::runtime::OutsideCalls>,
 }
 
 fn endpoint<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Url, D::Error> {

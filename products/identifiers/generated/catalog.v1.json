@@ -7806,11 +7806,11 @@
       "description": "Registry Coordinator runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-coordinator/src/runtime.rs",
-        "sha256": "94ac3f36adaf5d1f08560c8f59cd161cf8d9ae5ffc908f9f8585c9198d0f5e8d"
+        "sha256": "3df1b73323f1371b61c0cdeea5c087e182f60733b518ccf050560410340ded07"
       },
       "artifact": {
         "path": "products/coordinator/generated/runtime/runtime.schema.json",
-        "sha256": "cf9eaac3a8ed10ec49acef969447e9a8350c9f1acd63d0aa22ce07b3babd06dd",
+        "sha256": "2f16b295d0aa7e581957a716058e59ac27d656b7d6a3cd72d7efa722a6436efc",
         "mediaType": "application/schema+json"
       }
     },

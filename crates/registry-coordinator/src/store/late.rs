@@ -437,23 +437,9 @@ impl Store {
         )?;
         tx.execute(&format!("INSERT INTO {}.runs (run_id,start_identity,input_digest,owner_hash,workflow_id,workflow_version,definition_digest,snapshot,input,binding_digest,step,admitted_at,deadline_at,outputs,stop_office) VALUES($1,$2,$3,$2,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)",self.namespace),
             &[&child,&identity,&row.get::<_,&str>(6),&flow.id,&flow.version,&definition.digest,&sealed,&original,&binding,&entry,&now,&deadline,&checkpoint,&stop_office]).await.map_err(unavailable)?;
-        enqueue(
-            &tx,
-            &self.table,
-            &JobKey::new(child, entry.to_owned()).map_err(unavailable)?,
-            None,
-        )
-        .await
-        .map_err(unavailable)?;
-        tx.execute(
-            &format!(
-                "UPDATE {}.jobs SET workflow_id=$2 WHERE run_id=$1",
-                self.namespace
-            ),
-            &[&child, &flow.id],
-        )
-        .await
-        .map_err(unavailable)?;
+        self.enqueue_step(&tx, child, &definition, entry, None)
+            .await
+            .map_err(unavailable)?;
         tx.execute(
             &format!(
                 "UPDATE {}.run_work SET body=$2 WHERE run_id=$1 AND visit=0",
