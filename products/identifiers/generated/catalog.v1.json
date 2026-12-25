@@ -8220,11 +8220,11 @@
       "description": "Evidence frozen Version 1 contract and configuration schemas, written as YAML.",
       "source": {
         "path": "products/evidence/contracts/runtime.schema.yaml",
-        "sha256": "0e4891e1b74e1b76eba60ea96df141101a265ae0e57daef59d98b295aca8985e"
+        "sha256": "581bb6271d7ed366fabaf6bc23cd65006ea7c2f7fce3e8773dcf8cfb675bbc75"
       },
       "artifact": {
         "path": "products/evidence/contracts/runtime.schema.yaml",
-        "sha256": "0e4891e1b74e1b76eba60ea96df141101a265ae0e57daef59d98b295aca8985e",
+        "sha256": "581bb6271d7ed366fabaf6bc23cd65006ea7c2f7fce3e8773dcf8cfb675bbc75",
         "mediaType": "application/yaml"
       }
     },
