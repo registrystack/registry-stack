@@ -184,26 +184,29 @@ decisions:
       - {path: crates/registry-scheduling/tests/postgres_commitments.rs, name: a_records_swap_waits_for_the_capacity_transaction_holding_the_pool}
       - {path: crates/registry-schedulingctl/tests/records_apply_postgres.rs, name: records_apply_replaces_facts_wholesale_and_audits_each_write}
   - id: SCHEDULING-DEC-09
-    subject: Any valid package applies, an earlier one included, but the active one does not
+    subject: Any valid package applies, an earlier one included, and the active one answers unchanged
     decision: >-
       schedulingctl apply accepts any package that verifies and checks,
       including one this database served before, and records each as a new
-      ledger row with the package it replaced as its predecessor. Applying the
-      package that is already active, with no schema version pending, under
-      the runtime role and role mode the ledger recorded, is refused with
-      nothing needs applying and writes no row.
+      ledger row with the package it replaced as its predecessor. Applying
+      the package that is already active answers `change: none` with exit code
+      0 and writes no row. It does so only when no schema version is pending
+      or newer, and the database id, posture, scheduling id, policy digest,
+      runtime role, role mode, and grants all match. Any other difference is
+      applied or refused.
     alsoTrue: >-
-      Applying an earlier package advances the policy revision, and the
-      ledger records the choice in order rather than rewriting history. The
-      refusal of the active package carries an exit code that lets a
-      pipeline tell a no-op from an activation. When a schema version is
-      pending, as after an upgrade, the active package applies, because the
-      apply is what migrates and adopts. When the runtime role was rotated
-      or its role mode changed, it applies, because the apply is what issues
-      the grants.
+      The exit code no longer tells a no-op from an activation; `change`
+      does. An update of several products that stops half way is repeated with
+      the same commands, and a refusal there reads as a failure. The answer
+      covers the database only, so a service that still runs the earlier
+      package needs a restart. Applying an earlier package advances the
+      policy revision. When a schema version is pending, or the runtime role
+      was rotated or its role mode changed, the active package applies,
+      because the apply is what migrates and grants.
     evidence:
       - {path: crates/registry-schedulingctl/tests/activation_postgres.rs, name: apply_records_one_row_per_activation_and_a_previous_package_is_a_new_row, features: [postgres-test]}
-      - {path: crates/registry-schedulingctl/tests/activation_postgres.rs, name: apply_refuses_the_active_package_and_a_foreign_database_without_writing, features: [postgres-test]}
+      - {path: crates/registry-schedulingctl/tests/activation_postgres.rs, name: repeating_the_active_package_reports_unchanged_and_writes_no_ledger_row, features: [postgres-test]}
+      - {path: crates/registry-schedulingctl/tests/activation_postgres.rs, name: repeating_the_active_package_refuses_a_database_that_is_not_at_the_target, features: [postgres-test]}
       - {path: crates/registry-schedulingctl/tests/activation_postgres.rs, name: rotating_the_runtime_role_reapplies_the_active_package, features: [postgres-test]}
   - id: SCHEDULING-DEC-10
     subject: The runtime role keeps write access to the product tables

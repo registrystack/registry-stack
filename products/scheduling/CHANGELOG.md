@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- BREAKING: `schedulingctl apply` with the package that is already active now
+  exits `0` when the database is at the target. v0.61.0 exited `1` with
+  `schedulingctl.activation.package-already-active`. A pipeline that read that
+  exit code as "nothing changed" must read `change` in the JSON report:
+  `none` for an unchanged database, `activate` for a recorded activation.
+  Running `apply` again after an interrupted update is therefore safe. An
+  unchanged `apply` writes no activation. It reports `activeActivationId` and
+  `activatedAt` from the ledger, and a `nextStep`: restart Scheduling unless
+  you know that it was restarted after that activation finished. It still
+  refuses every other difference, and now also a newer schema version, another
+  stored policy digest, and a default `TRIGGER` grant, which the refusal used
+  to hide. Its audit entry says `unchanged` and does not complete the entries
+  of an earlier `apply`. `schedulingctl plan` is unchanged.
+
 ## 0.61.0
 
 - `scheduling serve` now stops cleanly on SIGTERM or Ctrl-C: it accepts no new

@@ -673,13 +673,15 @@ invariants:
       Refuse an apply or records apply under another identity.databaseId,
       naming only the key and leaving the ledger, schema, and policy
       unchanged; a second apply waits for the lock and then runs against the
-      state the first committed. An apply takes every supply anchor and the
+      state the first committed. Under that lock and after every refusal, an
+      apply of the package that is already active answers unchanged only when
+      the database is at the target, and then writes nothing. An apply takes every supply anchor and the
       meta row before it migrates or records its activation, so no migration
       lock is held while it waits on a capacity transaction and it never
       publishes a package over one.
     negativeTest:
       path: crates/registry-schedulingctl/tests/activation_postgres.rs
-      name: apply_refuses_the_active_package_and_a_foreign_database_without_writing
+      name: apply_refuses_a_foreign_database_without_writing
   - id: SCHEDULING-SEC-32
     state: enforced
     threat: >-
@@ -707,7 +709,10 @@ invariants:
       request entry is refused; record a refused or failed activation as a
       response entry with its closed reason, and one whose commit was not
       acknowledged and could not be read back as unfinished with
-      schedulingctl.activation.unacknowledged; report a response entry refused
+      schedulingctl.activation.unacknowledged; record an apply that found the
+      database at the target as unchanged, under its own id and with the
+      active activation's id, which never completes the entries of an earlier
+      apply; report a response entry refused
       after the commit as schedulingctl.activation.applied-unaudited, exit 3,
       naming schedulingctl status --runtime-config FILE.
     negativeTest:

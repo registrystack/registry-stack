@@ -8,7 +8,9 @@
 //! ledger row, in one transaction under the migration lock. It writes its
 //! `request` audit entry before that transaction opens and its `response`
 //! entry after the transaction commits or rolls back, to the `schedulingctl`
-//! sibling of the runtime's audit destination. `plan` reports what `apply`
+//! sibling of the runtime's audit destination. Applying the package that is
+//! already active to a database that is at the target records no activation
+//! and reports `change: "none"`. `plan` reports what `apply`
 //! would do and every refusal it would raise that is known without writing,
 //! and `status` reports the ledger; both use the runtime credential and
 //! write nothing.
@@ -387,21 +389,37 @@ pub fn plan(config_path: &Path, declared: DeclaredPosture) -> Result<Value> {
     }))
 }
 
-/// The root error of an apply that committed but whose response audit entry
-/// could not be written: the activation stands, unaudited.
+/// The root error of an apply that finished but whose response audit entry
+/// could not be written: the activation stands, and this command is
+/// unaudited.
 #[derive(Debug)]
 pub struct AppliedUnaudited {
+    /// Whether this apply recorded the activation, or found it active.
+    pub(crate) recorded: bool,
     pub(crate) package_digest: String,
+    /// The activation the ledger names.
     pub(crate) activation_id: Uuid,
     pub(crate) cause: String,
 }
 
 impl std::fmt::Display for AppliedUnaudited {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (package, activation) = (&self.package_digest, &self.activation_id);
+        if self.recorded {
+            write!(
+                formatter,
+                "package {package} was applied as activation {activation}, but its activation.apply response audit entry could not be written"
+            )?;
+        } else {
+            write!(
+                formatter,
+                "package {package} is already active as activation {activation} and nothing was changed, but this command's activation.apply response audit entry could not be written"
+            )?;
+        }
         write!(
             formatter,
-            "package {} was applied as activation {}, but its activation.apply response audit entry could not be written ({}); the activation stands. Restore the schedulingctl audit destination beside audit.path, then run `schedulingctl status --runtime-config FILE` to confirm the active package",
-            self.package_digest, self.activation_id, self.cause
+            " ({}); the activation stands. Restore the schedulingctl audit destination beside audit.path, then run `schedulingctl status --runtime-config FILE` to confirm the active package",
+            self.cause
         )
     }
 }
@@ -435,6 +453,9 @@ pub fn apply_with_audit_sink(
         registry_scheduling::config::DEFAULT_POSTURE,
     )
 }
+
+/// What an operator does after an apply that found the database at the target.
+const UNCHANGED_NEXT_STEP: &str = "Restart the service unless you know that it was restarted after this activation finished. A restart is always safe. Then run `schedulingctl status --runtime-config FILE`.";
 
 fn apply_audited(
     config_path: &Path,
@@ -566,11 +587,7 @@ fn apply_audited(
         "policyRevision": outcome.publication.revision(),
         "policyRevisionAdvanced": outcome.publication.advances,
     });
-    record_response(
-        &runtime,
-        &audit,
-        activation_id,
-        &request_record,
+    let response = if outcome.recorded {
         json!({
             "outcome": "allowed",
             "reason": "authorization.allowed",
@@ -578,18 +595,28 @@ fn apply_audited(
             "predecessorPackageDigest": outcome.activation.predecessor_package_digest,
             "schemaVersionsApplied": outcome.schema_versions_applied,
             "effects": effects,
-        }),
-    )
-    .map_err(|cause| AppliedUnaudited {
-        package_digest: outcome.activation.package_digest.clone(),
-        activation_id,
-        cause: format!("{cause:#}"),
-    })?;
+        })
+    } else {
+        json!({
+            "outcome": "unchanged",
+            "roleMode": outcome.activation.role_mode.as_str(),
+            "activeActivationId": outcome.activation.activation_id.to_string(),
+        })
+    };
+    record_response(&runtime, &audit, activation_id, &request_record, response).map_err(
+        |cause| AppliedUnaudited {
+            recorded: outcome.recorded,
+            package_digest: outcome.activation.package_digest.clone(),
+            activation_id: outcome.activation.activation_id,
+            cause: format!("{cause:#}"),
+        },
+    )?;
     let mut report = json!({
         "ok": true,
         "command": "apply",
         "config": loaded.config_path,
-        "activationId": activation_id.to_string(),
+        "change": if outcome.recorded { "activate" } else { "none" },
+        "applied": outcome.recorded,
         "applyOrder": outcome.activation.apply_order,
         "packageDigest": outcome.activation.package_digest,
         "predecessorPackageDigest": outcome.activation.predecessor_package_digest,
@@ -598,6 +625,15 @@ fn apply_audited(
         "effects": effects,
         "blockedHookDeliveries": blocked_json(&outcome.blocked_hook_deliveries),
     });
+    if outcome.recorded {
+        report["activationId"] = json!(activation_id.to_string());
+    } else {
+        // The id of this attempt names no ledger row, and whether the service
+        // was restarted since the activation is not known here.
+        report["activeActivationId"] = json!(outcome.activation.activation_id.to_string());
+        report["activatedAt"] = json!(outcome.activation.applied_at.to_rfc3339());
+        report["nextStep"] = json!(UNCHANGED_NEXT_STEP);
+    }
     if outcome.activation.role_mode == RoleMode::Single {
         report["roleModeStatement"] = json!(SINGLE_ROLE_STATEMENT);
     }

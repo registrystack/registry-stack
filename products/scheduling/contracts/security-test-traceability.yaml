@@ -373,7 +373,8 @@ entries:
       - {path: crates/registry-schedulingctl/tests/activation_postgres.rs, name: plan_and_status_as_a_rotated_runtime_role_that_cannot_read_the_ledger_name_apply, features: [postgres-test]}
   - id: SCHEDULING-SEC-31
     tests:
-      - {path: crates/registry-schedulingctl/tests/activation_postgres.rs, name: apply_refuses_the_active_package_and_a_foreign_database_without_writing, features: [postgres-test]}
+      - {path: crates/registry-schedulingctl/tests/activation_postgres.rs, name: apply_refuses_a_foreign_database_without_writing, features: [postgres-test]}
+      - {path: crates/registry-schedulingctl/tests/activation_postgres.rs, name: repeating_the_active_package_refuses_a_database_that_is_not_at_the_target, features: [postgres-test]}
       - {path: crates/registry-schedulingctl/tests/activation_postgres.rs, name: apply_waits_for_the_migration_lock_another_apply_holds, features: [postgres-test]}
       - {path: crates/registry-schedulingctl/tests/records_apply_postgres.rs, name: records_apply_rejects_a_different_deployment_identity_without_writing, features: [postgres-test]}
       - {path: crates/registry-schedulingctl/tests/activation_postgres.rs, name: successor_apply_waits_for_publication_locks_before_it_publishes, features: [postgres-test]}
@@ -385,7 +386,7 @@ entries:
       - {path: crates/registry-schedulingctl/tests/activation_postgres.rs, name: apply_records_one_row_per_activation_and_a_previous_package_is_a_new_row, features: [postgres-test]}
       - {path: crates/registry-schedulingctl/src/lib.rs, name: an_unavailable_audit_is_an_operational_failure_and_an_unaudited_apply_says_it_applied}
       - {path: crates/registry-schedulingctl/tests/activation_postgres.rs, name: apply_records_one_row_per_activation_and_a_previous_package_is_a_new_row, features: [postgres-test]}
-      - {path: crates/registry-schedulingctl/tests/activation_postgres.rs, name: apply_refuses_the_active_package_and_a_foreign_database_without_writing, features: [postgres-test]}
+      - {path: crates/registry-schedulingctl/tests/activation_postgres.rs, name: repeating_the_active_package_reports_unchanged_and_writes_no_ledger_row, features: [postgres-test]}
   - id: SCHEDULING-SEC-33
     tests:
       - {path: crates/registry-scheduling/tests/postgres_commitments.rs, name: outbox_retention_uses_receipt_cutoff_for_every_purpose_and_preserves_actionable_work_and_tombstones}
