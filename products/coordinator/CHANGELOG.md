@@ -128,8 +128,9 @@
   it gets `409 retry.refused` for such a run.
 - A command that may have arrived also goes out again only from the database that
   marked it. After a switch to a standby or a loaded backup such a run waits with
-  `database-changed`, which `retry-same` can name. A start writes a warning when
-  the last command came from another database, and `coordinatorctl doctor` shows
+  `database-changed`, which `retry-same` can name, but not under a restore hold
+  or a restore review. A start writes a warning when the last command came from
+  another database, and `coordinatorctl doctor` shows
   `state.lastSendFromAnotherDatabase`. This does not replace the restore hold: a
   snapshot or a plain copy of the files looks like the same database. `apply`,
   `deployment-status` and the start refuse a PostgreSQL whose runtime role cannot

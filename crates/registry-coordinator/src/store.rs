@@ -1269,6 +1269,8 @@ fn refused(code: &'static str, message: &'static str) -> CoordinatorError {
     CoordinatorError::new(code, message)
 }
 
+const RETRY_AFTER_RESTORE: &str = "nothing goes again under a restore hold or a restore review; use `reconcile`, or look at the receiver and end the run";
+
 /// Whether the run is held because its definition was refused. Only the hold
 /// has this code: no step fails with it.
 fn definition_held(status: &RunStatus) -> bool {
@@ -3598,8 +3600,8 @@ impl Store {
         let row = tx
             .query_one(
                 &format!(
-                    "SELECT j.receipt_expired,j.generation,r.snapshot,j.uncertain,j.failure_code FROM {}.jobs j JOIN {}.runs r ON r.run_id=j.run_id WHERE j.run_id=$1 AND j.step=$2",
-                    self.namespace,self.namespace
+                    "SELECT j.receipt_expired,j.generation,r.snapshot,j.uncertain,j.failure_code,r.restore_review_required OR c.restore_hold FROM {0}.jobs j JOIN {0}.runs r ON r.run_id=j.run_id JOIN {0}.control c ON c.id WHERE j.run_id=$1 AND j.step=$2",
+                    self.namespace
                 ),
                 &[&run, &status.step],
             )
@@ -3613,7 +3615,17 @@ impl Store {
                 "inspect the current step and generation before retrying",
             ));
         }
-        let named = Self::named_refusal(row.get(4), expected.and_then(|e| e.code.as_deref()))?;
+        // A restore keeps back every retry, also one that names the right code.
+        let restored: bool = row.get(5);
+        let refuse_retry = |error: CoordinatorError| {
+            if restored {
+                refused("retry-refused", RETRY_AFTER_RESTORE)
+            } else {
+                error
+            }
+        };
+        let named = Self::named_refusal(row.get(4), expected.and_then(|e| e.code.as_deref()))
+            .map_err(refuse_retry)?;
         if row.get::<_, bool>(0) {
             return Err(refused(
                 "receipt-expired",
@@ -3669,10 +3681,10 @@ impl Store {
             )
             .await
             .map_err(|_| {
-                refused(
+                refuse_retry(refused(
                     "retry-refused",
                     "only held work before its deadline can retry its original command",
-                )
+                ))
             })?;
         Ok(())
     }
