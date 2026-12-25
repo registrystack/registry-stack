@@ -4243,8 +4243,8 @@ async fn real_postgres_a_successor_over_a_changed_database_is_named_before_it_be
 
 /// The begin compares no catalog for a successor that another release built. Its
 /// plan still names a lost grant that every release gives alike, and an apply
-/// that expects a plan refuses one that came after it. An apply of the active
-/// package gives the grant back.
+/// that expects a plan refuses one that came after it. Restoring grants on the
+/// v0.62.0 schema requires the release that sealed it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_postgres_the_plan_of_another_releases_successor_names_a_lost_engine_state_grant() {
     let SuccessorOfOwnRelease {
@@ -4319,6 +4319,36 @@ async fn real_postgres_the_plan_of_another_releases_successor_names_a_lost_engin
     }
     assert_eq!(planned().await, ordinary);
 
+    // Reinstalling this release's mutation schema would add document_type,
+    // changing the fingerprint sealed by the active package.
+    revoke_runtime_grants(&database).await;
+    let before = plan_durable_state(&database).await;
+    let refused = apply(
+        &database,
+        &initial,
+        ApplyPrecondition::RoleChange { current: &active },
+    )
+    .await
+    .expect_err("restoring grants cannot change the active schema");
+    let MigrationError::ActivePackageNotServable(finding) = refused else {
+        panic!("unexpected refusal: {refused:?}");
+    };
+    assert!(
+        finding.contains("run `bregctl apply` with the release that built this package"),
+        "{finding}"
+    );
+    assert_eq!(plan_durable_state(&database).await, before);
+    assert!(runtime_grants(&database).await.is_empty());
+    database.cleanup().await;
+}
+
+/// Reapplying an active package this release built gives every grant back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_postgres_the_active_package_gives_back_every_lost_runtime_grant() {
+    let (database, initial) = initial_package_database().await;
+    let active = apply(&database, &initial, ApplyPrecondition::InitialActivation)
+        .await
+        .expect("the initial package activates in split mode");
     let held = revoke_runtime_grants(&database).await;
     apply(
         &database,
