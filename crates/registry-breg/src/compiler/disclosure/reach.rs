@@ -992,26 +992,7 @@ pub(super) fn validate_dataset_reads(reach: &DatasetReach<'_>, errors: &mut Vec<
             }
         }
     }
-    let source_columns: BTreeMap<String, BTreeSet<String>> = entities
-        .values()
-        .map(|entity| {
-            let columns = std::iter::once(entity.canonical_id.sql_name.clone())
-                .chain(
-                    entity
-                        .stored_fields
-                        .iter()
-                        .filter(|field| {
-                            entity
-                                .source_relation
-                                .stored_fields
-                                .contains(&field.logical.id)
-                        })
-                        .map(|field| field.logical.sql_name.clone()),
-                )
-                .collect();
-            (entity.source_relation.sql_name.clone(), columns)
-        })
-        .collect();
+    let source_columns = crate::derived_sql::compiled_source_columns(entities);
     let reached: BTreeSet<&str> = reach
         .publisher
         .into_iter()

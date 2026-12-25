@@ -12,6 +12,7 @@ use pg_query::NodeRef;
 use crate::contract::DerivedSource;
 use crate::diagnostics::Diagnostic;
 use crate::logical_names::canonical_sql_name;
+use crate::model::CompiledEntity;
 
 pub(crate) const MAX_DERIVED_SQL_BYTES: usize = 256 * 1024;
 
@@ -315,6 +316,32 @@ pub(crate) fn derived_sql_unlinked_reads(
         }
     }
     reads.into_keys().collect()
+}
+
+/// The columns each compiled source relation offers to derived SQL.
+pub(crate) fn compiled_source_columns(
+    entities: &BTreeMap<String, CompiledEntity>,
+) -> BTreeMap<String, BTreeSet<String>> {
+    entities
+        .values()
+        .map(|entity| {
+            let columns = std::iter::once(entity.canonical_id.sql_name.clone())
+                .chain(
+                    entity
+                        .stored_fields
+                        .iter()
+                        .filter(|field| {
+                            entity
+                                .source_relation
+                                .stored_fields
+                                .contains(&field.logical.id)
+                        })
+                        .map(|field| field.logical.sql_name.clone()),
+                )
+                .collect();
+            (entity.source_relation.sql_name.clone(), columns)
+        })
+        .collect()
 }
 
 /// Resolve the stored source columns read by SQL which has already passed
