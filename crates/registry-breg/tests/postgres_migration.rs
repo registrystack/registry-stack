@@ -56,7 +56,7 @@ use registry_breg::postgres::{
     verify_catalog_identity_for_catalog, ClaimContext, ExpectedManagedCatalog,
     ExpectedRegistryIdentity, MigrationRehearsalError, PostgresFailure, PostgresKernelError,
     RegistryLockKey, RehearsalAssertionPhase, RehearsalOutcome, RuntimeWriteAuthority,
-    SuccessorMigrationRehearsal,
+    SuccessorMigrationRehearsal, MANAGED_SCHEMAS,
 };
 use registry_breg::unattended::unattended_reasons;
 use registry_breg::CompiledRegistry;
@@ -4102,26 +4102,18 @@ async fn real_postgres_an_apply_over_another_state_than_its_plan_is_refused() {
 }
 
 /// The plan of a successor names what differs from the active package's
-/// database, because the activation is no repair of it: a lost runtime grant is
-/// for an apply of the active package, and a foreign claim stays. An apply that
-/// expects a plan refuses a difference that came after it. An apply with no
-/// expected plan is a person's, and activates over a lost grant on a Record
-/// table.
+/// database, because the activation would start over it: a lost runtime grant
+/// comes back without a word, and a foreign claim stays. An apply that expects a
+/// plan refuses a difference that came after it. An apply with no expected plan
+/// is a person's, and activates over a lost grant.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_postgres_a_successor_over_a_changed_database_is_named_before_it_begins() {
-    let mut added = counted_project();
-    added["recordTypes"]["asset"]["fields"]
-        .as_array_mut()
-        .expect("the Record type lists its fields")
-        .push(serde_json::json!({
-            "id": "note", "type": "string", "maximumLength": 16, "classification": "internal"
-        }));
     let SuccessorOfOwnRelease {
         database,
         predecessor,
         active,
         successor,
-    } = successor_of_own_release(&counted_project(), &added).await;
+    } = successor_of_own_release(&counted_project(), &counted_project_with_a_note()).await;
     database.provision_policy_roles(successor.registry()).await;
     let precondition = || ApplyPrecondition::Successor { current: &active };
     let planned = || async {
@@ -4241,11 +4233,214 @@ async fn real_postgres_a_successor_over_a_changed_database_is_named_before_it_be
         .await
         .expect("the grant reads")
         .get(0);
-    assert!(
-        granted,
-        "the activation reissues the grants on Record tables"
-    );
+    assert!(granted, "the activation gives the grant back");
     database.cleanup().await;
+}
+
+/// The tables that only the begin of an activation or its initial DDL creates.
+const ENGINE_STATE_TABLES: [&str; 4] = [
+    "registry_internal.registry_state",
+    "registry_internal.registry_field_encryption_keys",
+    "registry_internal.registry_field_encryption_flips",
+    "registry_internal.registry_history_schemas",
+];
+
+/// Every privilege the runtime role holds itself on the managed schemas and
+/// what is in them, each as one line.
+async fn runtime_grants(database: &TestDatabase) -> BTreeSet<String> {
+    database
+        .admin
+        .query(
+            "WITH managed AS (
+                 SELECT oid, nspname, nspacl FROM pg_catalog.pg_namespace
+                  WHERE nspname = ANY ($2::text[])
+             ), acl AS (
+                 SELECT nspname::text AS object, nspacl AS items FROM managed
+                 UNION ALL
+                 SELECT c.oid::pg_catalog.regclass::text, c.relacl
+                   FROM pg_catalog.pg_class c JOIN managed ON managed.oid = c.relnamespace
+                 UNION ALL
+                 SELECT c.oid::pg_catalog.regclass::text || '.' || a.attname, a.attacl
+                   FROM pg_catalog.pg_attribute a
+                   JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+                   JOIN managed ON managed.oid = c.relnamespace
+                 UNION ALL
+                 SELECT p.oid::pg_catalog.regprocedure::text, p.proacl
+                   FROM pg_catalog.pg_proc p JOIN managed ON managed.oid = p.pronamespace
+             )
+             SELECT item.privilege_type || ' ON ' || acl.object
+               FROM acl CROSS JOIN LATERAL pg_catalog.aclexplode(acl.items) AS item
+              WHERE item.grantee = $1::text::pg_catalog.regrole",
+            &[&database.runtime_role.as_str(), &MANAGED_SCHEMAS],
+        )
+        .await
+        .expect("the grants read")
+        .iter()
+        .map(|row| row.get(0))
+        .collect()
+}
+
+/// Takes every grant of [`runtime_grants`] away, and returns what it was.
+async fn revoke_runtime_grants(database: &TestDatabase) -> BTreeSet<String> {
+    let held = runtime_grants(database).await;
+    assert!(held.contains("USAGE ON registry_internal"), "{held:?}");
+    for table in ENGINE_STATE_TABLES {
+        assert!(held.contains(&format!("SELECT ON {table}")), "{held:?}");
+    }
+    let runtime = database.runtime_role.as_str();
+    for schema in MANAGED_SCHEMAS {
+        database
+            .admin
+            .batch_execute(&format!(
+                "REVOKE ALL ON ALL TABLES IN SCHEMA {schema} FROM {runtime};
+                 REVOKE ALL ON ALL SEQUENCES IN SCHEMA {schema} FROM {runtime};
+                 REVOKE ALL ON ALL ROUTINES IN SCHEMA {schema} FROM {runtime};
+                 REVOKE ALL ON SCHEMA {schema} FROM {runtime}"
+            ))
+            .await
+            .expect("the administrator takes the grants away");
+    }
+    assert_eq!(runtime_grants(database).await, BTreeSet::new());
+    held
+}
+
+/// A person's apply of a successor gives back every grant the runtime role
+/// lost, `USAGE` on `registry_internal` and `SELECT` on the four tables of
+/// [`ENGINE_STATE_TABLES`] included, so a lost one does not stop it in
+/// maintenance.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_postgres_a_successor_gives_back_every_lost_runtime_grant() {
+    let SuccessorOfOwnRelease {
+        database,
+        active,
+        successor,
+        ..
+    } = successor_of_own_release(&counted_project(), &counted_project_with_a_note()).await;
+    let held = revoke_runtime_grants(&database).await;
+
+    let applied = apply(
+        &database,
+        &successor,
+        ApplyPrecondition::Successor { current: &active },
+    )
+    .await
+    .expect("the successor activates over the lost grants");
+
+    assert_eq!(applied.package_digest, successor.package_digest());
+    let missing = &held - &runtime_grants(&database).await;
+    assert_eq!(missing, BTreeSet::new());
+    database.cleanup().await;
+}
+
+/// A successor that stopped in maintenance finishes over lost runtime grants
+/// when the same apply runs again, whether its compiled DDL rolled back or
+/// committed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_postgres_a_stopped_successor_finishes_over_every_lost_runtime_grant() {
+    for ddl_committed in [false, true] {
+        let SuccessorOfOwnRelease {
+            database,
+            active,
+            successor,
+            ..
+        } = successor_of_own_release(&counted_project(), &counted_project_with_a_note()).await;
+        database.provision_policy_roles(successor.registry()).await;
+        let applying = || {
+            request(
+                &database,
+                &successor,
+                ApplyPrecondition::Successor { current: &active },
+            )
+        };
+        let table = first_model_table(&database).await;
+        if ddl_committed {
+            // The fault stands in for any refusal after the DDL committed.
+            let stopped = apply_verified_package(
+                applying().with_fault_for_test(ReviewedMigrationFaultPoint::BeforeActivation),
+            )
+            .await;
+            assert_value_free(stopped.err(), MigrationError::ApplyFailed);
+        } else {
+            database
+                .admin
+                .batch_execute(&format!(
+                    "ALTER TABLE {table} ADD COLUMN foreign_column integer"
+                ))
+                .await
+                .expect("the administrator adds a column");
+            let stopped = apply_verified_package(applying()).await;
+            database
+                .admin
+                .batch_execute(&format!("ALTER TABLE {table} DROP COLUMN foreign_column"))
+                .await
+                .expect("the administrator drops it again");
+            let stopped = stopped.err();
+            assert!(
+                matches!(
+                    stopped,
+                    Some(MigrationError::SchemaFingerprintMismatchAfterMaintenance { .. })
+                ),
+                "{stopped:?}"
+            );
+        }
+        assert_non_ready_target(&database, &active, &successor, "failed").await;
+        let held = revoke_runtime_grants(&database).await;
+
+        let resumed = apply_verified_package(applying())
+            .await
+            .unwrap_or_else(|error| panic!("ddl_committed {ddl_committed}: {error}"));
+
+        assert_eq!(resumed.package_digest, successor.package_digest());
+        let missing = &held - &runtime_grants(&database).await;
+        assert_eq!(missing, BTreeSet::new(), "ddl_committed {ddl_committed}");
+        database.cleanup().await;
+    }
+}
+
+/// A table of [`ENGINE_STATE_TABLES`] is not created again when it is gone,
+/// because an empty one would hide the loss. The activation stops instead.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn real_postgres_a_successor_does_not_replace_a_missing_engine_state_table() {
+    for table in ENGINE_STATE_TABLES {
+        let SuccessorOfOwnRelease {
+            database,
+            active,
+            successor,
+            ..
+        } = successor_of_own_release(&counted_project(), &counted_project_with_a_note()).await;
+        database
+            .admin
+            .batch_execute(&format!("DROP TABLE {table}"))
+            .await
+            .expect("the administrator drops the table");
+
+        let stopped = apply(
+            &database,
+            &successor,
+            ApplyPrecondition::Successor { current: &active },
+        )
+        .await
+        .err();
+        // The apply reads the state table before it begins an activation.
+        let expected = if table == "registry_internal.registry_state" {
+            MigrationError::DatabaseUnavailable
+        } else {
+            MigrationError::ApplyFailed
+        };
+        assert_eq!(stopped, Some(expected), "{table}");
+
+        assert!(!table_exists(&database, table).await, "{table}");
+        database.cleanup().await;
+    }
+}
+
+async fn table_exists(database: &TestDatabase, table: &str) -> bool {
+    database
+        .admin
+        .query_one("SELECT pg_catalog.to_regclass($1) IS NOT NULL", &[&table])
+        .await
+        .expect("the catalog reads")
+        .get(0)
 }
 
 /// The first statistical dataset on a Record type gives its readers grants the
@@ -4352,6 +4547,18 @@ fn counted_project() -> serde_json::Value {
             }]}
         }}
     })
+}
+
+/// The same project with one more optional field.
+fn counted_project_with_a_note() -> serde_json::Value {
+    let mut project = counted_project();
+    project["recordTypes"]["asset"]["fields"]
+        .as_array_mut()
+        .expect("the Record type lists its fields")
+        .push(serde_json::json!({
+            "id": "note", "type": "string", "maximumLength": 16, "classification": "internal"
+        }));
+    project
 }
 
 fn compile_standalone(project: &serde_json::Value) -> CompiledRegistry {

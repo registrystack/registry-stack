@@ -151,6 +151,19 @@
   `409 idempotency.key-reused` before, which left a caller whose answer was
   lost without a way to learn it. Every other difference still answers `409`,
   and a receipt past its horizon still answers `410 idempotency.expired`.
+- Fixed: `bregctl apply` of a successor gives back `USAGE` on the schema
+  `registry_internal`, and `SELECT` on its tables `registry_state`,
+  `registry_field_encryption_keys`, `registry_field_encryption_flips` and
+  `registry_history_schemas`, when the runtime role lost one of them. Since
+  v0.42.0, such a loss stopped the activation in maintenance: an operator saw
+  `apply.migration.failed`, running servers answered `503`, and the same
+  `apply` failed again until somebody gave the grant back by hand. Run the same
+  `apply` again to finish a database that is stopped this way. This holds when
+  this release built the active package. Otherwise `apply` refuses before the
+  activation begins, as described above. If this release refuses the package of
+  a stopped activation, give the grant back by hand as the owner, and run the
+  same `apply` with the release that built the package. When one of these four
+  tables is missing, the activation still stops.
 
 ## 0.62.0
 

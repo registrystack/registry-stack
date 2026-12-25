@@ -44,8 +44,8 @@ use crate::package::{CompiledRegistryMigrationBaseline, MAX_MIGRATION_STATEMENTS
 use super::{
     catalog::{
         fingerprint_catalog, install_registry_state_schema, managed_schema_fingerprint,
-        pre_1_0_attachment_verification_present, registry_state_shape, verify_active_catalog,
-        verify_managed_catalog, ExpectedManagedCatalog, RegistryStateShape,
+        pre_1_0_attachment_verification_present, registry_state_shape, reissue_engine_state_grants,
+        verify_active_catalog, verify_managed_catalog, ExpectedManagedCatalog, RegistryStateShape,
     },
     config::ConnectionTls,
     migration_ledger::{
@@ -3311,6 +3311,8 @@ pub(super) async fn reconcile_runtime_acl_in(
     registry: &CompiledRegistry,
     runtime_role: &SqlIdentifier,
 ) -> Result<()> {
+    // The tables these grants are on exist by now. Nothing below creates them.
+    reissue_engine_state_grants(transaction, runtime_role).await?;
     install_mutation_schema(transaction, runtime_role)
         .await
         .map_err(|_| PostgresKernelError::Connection)?;
