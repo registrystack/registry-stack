@@ -1,13 +1,19 @@
 #!/usr/bin/env python3
 """Keep the `rstack` bootstrap launcher free of signing, OIDC and HTTP-server code.
 
-`rstack` installs and selects releases before any product is trusted, and the
-release builds it as a plain binary without the FIPS cryptographic module. Its
-normal dependency tree must therefore not contain the platform crypto, OIDC or
-HTTP utility crates, a FIPS or AWS-LC library, a JWT or elliptic-curve
-signing library, or an async HTTP stack. The usual way to break this is
-enabling the `session` feature of `registry-thunderid-tooling` for the
-launcher.
+`rstack` installs and selects releases before any product is trusted. The
+launcher is one plain file, so it must not need the FIPS module, which is a
+separate library on macOS. It uses AWS-LC only to check release signatures.
+`ureq` keeps `ring` for HTTPS. Its normal dependency tree must therefore not
+contain the platform crypto, OIDC or HTTP utility crates, any AWS-LC package
+except `aws-lc-rs` and `aws-lc-sys`, a JWT or elliptic-curve signing library,
+or an async HTTP stack. The usual way to break this is enabling the `session`
+feature of `registry-thunderid-tooling` for the launcher, or a default feature
+of `sigstore-verify`.
+
+The tree is read for this one package, as the release builds it. A cargo call
+that names several packages joins their features, so a test program built that
+way can still link the FIPS module. That program is not the released file.
 """
 
 from __future__ import annotations
@@ -36,7 +42,8 @@ BANNED_NAMES = frozenset(
         "tokio",
     }
 )
-BANNED_PATTERNS = (re.compile(r"^aws-lc(-.+)?$"),)
+# Every AWS-LC package except the plain library and its Rust interface.
+BANNED_PATTERNS = (re.compile(r"^aws-lc(?!-rs$|-sys$)(-.+)?$"),)
 
 
 def banned(names: list[str]) -> list[str]:
@@ -100,7 +107,8 @@ def main() -> int:
         print(
             f"{PACKAGE} must stay a plain bootstrap launcher; its normal dependency tree contains: "
             + ", ".join(found)
-            + ". Do not enable the registry-thunderid-tooling `session` feature or add these crates to it.",
+            + ". Do not enable the registry-thunderid-tooling `session` feature or a sigstore-verify"
+            " default feature, and do not add these crates to it.",
             file=sys.stderr,
         )
         return 1

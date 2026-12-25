@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::identity::{self, DrivenTool, Failure, GenerateOptions, Input, ProductSpec};
-use crate::install::{self, BootstrapOptions};
+use crate::install::{self, BootstrapOptions, PublisherReport};
+use crate::publisher;
 use crate::store::{GenerationStore, InvocationLease};
 use crate::ReleaseManifest;
 use clap::{
     value_parser, Arg, ArgAction, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum,
 };
+use jiff::Timestamp;
 use registry_platform_config::{
     declared, DeclaredPosture, Posture, PostureSource, DEVELOPMENT, POSTURE_ENV,
 };
@@ -135,6 +137,9 @@ enum Command {
         release_manifest: PathBuf,
         #[arg(long)]
         checksum_file: PathBuf,
+        /// Sigstore bundle of the checksum file.
+        #[arg(long)]
+        checksum_bundle: Option<PathBuf>,
         #[arg(long)]
         launcher_asset: PathBuf,
         #[arg(long)]
@@ -1063,6 +1068,7 @@ fn execute(cli: Cli, format_supplied: bool, forward_junit: bool) -> Result<(), C
         Some(Command::Bootstrap {
             release_manifest,
             checksum_file,
+            checksum_bundle,
             launcher_asset,
             all,
             components,
@@ -1070,6 +1076,7 @@ fn execute(cli: Cli, format_supplied: bool, forward_junit: bool) -> Result<(), C
             let report = install::bootstrap(BootstrapOptions {
                 release_manifest: release_manifest.clone(),
                 checksum_file: checksum_file.clone(),
+                checksum_bundle: checksum_bundle.clone(),
                 launcher_asset: launcher_asset.clone(),
                 asset_dir: cli.asset_dir.clone(),
                 install_root: match &cli.install_root {
@@ -1082,15 +1089,25 @@ fn execute(cli: Cli, format_supplied: bool, forward_junit: bool) -> Result<(), C
                 },
                 components: components.clone(),
                 all: *all,
+                check_publisher: publisher::check,
             })
             .map_err(CliFailure::operational)?;
             match format {
-                ReportFormat::Human => reportln!(
-                    "Activated {} with {} component(s) in {}",
-                    report.release,
-                    report.components.len(),
-                    report.generation
-                ),
+                ReportFormat::Human => {
+                    reportln!(
+                        "Activated {} with {} component(s) in {}",
+                        report.release,
+                        report.components.len(),
+                        report.generation
+                    );
+                    report_publisher(&report.publisher)?;
+                    if report.publisher.signed_at.is_none() {
+                        let options = manager_options(&cli)?;
+                        for step in options.publisher_steps(&report.release, &report.components) {
+                            reportln!("{step}");
+                        }
+                    }
+                }
                 ReportFormat::Json => reportln!(
                     "{}",
                     serde_json::to_string(&report)
@@ -1135,11 +1152,14 @@ fn execute(cli: Cli, format_supplied: bool, forward_junit: bool) -> Result<(), C
             let report = install::install(manager_options(&cli)?, components.clone(), *all)
                 .map_err(manager_failure)?;
             match format {
-                ReportFormat::Human => reportln!(
-                    "Activated {} with components: {}",
-                    report.release,
-                    report.components.join(", ")
-                ),
+                ReportFormat::Human => {
+                    reportln!(
+                        "Activated {} with components: {}",
+                        report.release,
+                        report.components.join(", ")
+                    );
+                    report_publisher(&report.publisher)?;
+                }
                 ReportFormat::Json => reportln!(
                     "{}",
                     serde_json::to_string(&report)
@@ -1213,25 +1233,10 @@ fn execute(cli: Cli, format_supplied: bool, forward_junit: bool) -> Result<(), C
             let report = install::update(&manager_options(&cli)?, release, *dry_run)
                 .map_err(manager_failure)?;
             match format {
-                ReportFormat::Human => reportln!(
-                    "{} {} to {} with {} component(s), {} bytes to download{}",
-                    if report.dry_run {
-                        "Preview update from"
-                    } else if report.activated {
-                        "Updated from"
-                    } else {
-                        "Already at"
-                    },
-                    report.current_release,
-                    report.target_release,
-                    report.components.len(),
-                    report.download_bytes,
-                    if report.added_components.is_empty() {
-                        String::new()
-                    } else {
-                        format!("; added: {}", report.added_components.join(", "))
-                    }
-                ),
+                ReportFormat::Human => {
+                    reportln!("{}", update_summary(&report));
+                    report_publisher(&report.publisher)?;
+                }
                 ReportFormat::Json => reportln!(
                     "{}",
                     serde_json::to_string(&report)
@@ -2000,11 +2005,11 @@ fn home_directory() -> Result<PathBuf, CliFailure> {
 }
 
 fn default_install_root() -> Result<PathBuf, CliFailure> {
-    Ok(home_directory()?.join(".local/lib/registrystack"))
+    Ok(home_directory()?.join(install::DEFAULT_INSTALL_ROOT))
 }
 
 fn default_bin_dir() -> Result<PathBuf, CliFailure> {
-    Ok(home_directory()?.join(".local/bin"))
+    Ok(home_directory()?.join(install::DEFAULT_BIN_DIR))
 }
 
 fn installation_paths(cli: &Cli) -> Result<(PathBuf, PathBuf), CliFailure> {
@@ -2025,7 +2030,49 @@ fn manager_options(cli: &Cli) -> Result<install::ManagerOptions, CliFailure> {
         install_root,
         bin_dir,
         asset_dir: cli.asset_dir.clone(),
+        check_publisher: publisher::check,
     })
+}
+
+fn update_summary(report: &install::UpdateReport) -> String {
+    format!(
+        "{} {} to {} with {} component(s), {} bytes to download{}",
+        if report.dry_run {
+            "Preview update from"
+        } else if report.current_release != report.target_release {
+            "Updated from"
+        } else {
+            "Already at"
+        },
+        report.current_release,
+        report.target_release,
+        report.components.len(),
+        report.download_bytes,
+        if report.added_components.is_empty() {
+            String::new()
+        } else {
+            format!("; added: {}", report.added_components.join(", "))
+        }
+    )
+}
+
+fn checked_publisher(signed_at: &Timestamp) -> String {
+    format!(
+        "Publisher: checked, signed on {}",
+        signed_at.strftime("%Y-%m-%d")
+    )
+}
+
+fn report_publisher(report: &PublisherReport) -> Result<(), CliFailure> {
+    match &report.signed_at {
+        Some(signed_at) => reportln!("{}", checked_publisher(signed_at)),
+        None => reportln!("Publisher: NOT CHECKED"),
+    }
+    for warning in &report.warnings {
+        writeln!(io::stderr().lock(), "rstack: warning: {warning}")
+            .map_err(|error| CliFailure::operational(format!("cannot write warning: {error}")))?;
+    }
+    Ok(())
 }
 
 fn manager_failure(error: install::ManagerError) -> CliFailure {
@@ -2203,6 +2250,21 @@ fn doctor(cli: &Cli, format: ReportFormat) -> Result<(), CliFailure> {
             ));
         }
     }
+    let mut notes = Vec::new();
+    let mut signed_at = None;
+    if let Some((lease, selection, _)) = &selected {
+        let options = manager_options(cli)?;
+        match install::check_saved_publisher(&options, lease.path()) {
+            Ok(Some(time)) => signed_at = Some(time),
+            Ok(None) => {
+                let [command, asset_dir] =
+                    options.publisher_steps(&selection.release, &selection.components);
+                notes.push(format!("Publisher: not checked. {command}"));
+                notes.push(asset_dir);
+            }
+            Err(message) => problems.push(message),
+        }
+    }
     let release = selected
         .as_ref()
         .map(|(_, selection, _)| &selection.release);
@@ -2220,7 +2282,10 @@ fn doctor(cli: &Cli, format: ReportFormat) -> Result<(), CliFailure> {
         "generation":generation,
         "paths":{"install_root":install_root,"bin_dir":bin_dir,"public_link":public_link},
         "components":components,
+        "publisher":if signed_at.is_some() {"checked"} else {"not-checked"},
+        "signed_at":signed_at,
         "problems":problems,
+        "notes":notes,
     });
     match format {
         ReportFormat::Human => {
@@ -2229,6 +2294,12 @@ fn doctor(cli: &Cli, format: ReportFormat) -> Result<(), CliFailure> {
                     "Registry Stack installation is healthy: {}",
                     release.unwrap()
                 );
+                if let Some(signed_at) = &signed_at {
+                    reportln!("{}", checked_publisher(signed_at));
+                }
+                for note in &notes {
+                    reportln!("{note}");
+                }
             } else {
                 for problem in &problems {
                     writeln!(io::stderr().lock(), "rstack: {problem}").map_err(|error| {
@@ -3174,6 +3245,41 @@ fn set_selected_generation_environment(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn update_summary_names_the_step_and_the_added_components() {
+        let mut report = install::UpdateReport {
+            schema_version: "registry.rstack.update.v1",
+            current_release: "v0.1.0".into(),
+            target_release: "v0.2.0".into(),
+            generation: None,
+            components: vec!["breg".into(), "evidence".into()],
+            added_components: vec!["breg".into()],
+            download_bytes: 7,
+            dry_run: true,
+            activated: false,
+            publisher: PublisherReport {
+                publisher: "checked",
+                signed_at: None,
+                warnings: Vec::new(),
+            },
+        };
+        let change = "v0.1.0 to v0.2.0 with 2 component(s), 7 bytes to download; added: breg";
+        assert_eq!(
+            update_summary(&report),
+            format!("Preview update from {change}")
+        );
+        report.dry_run = false;
+        report.activated = true;
+        assert_eq!(update_summary(&report), format!("Updated from {change}"));
+        // Saving the bundle of the selected release is not an update.
+        report.current_release = "v0.2.0".into();
+        report.added_components.clear();
+        assert_eq!(
+            update_summary(&report),
+            "Already at v0.2.0 to v0.2.0 with 2 component(s), 7 bytes to download"
+        );
+    }
 
     #[test]
     fn interrupted_service_plan_skips_review_tool_resolution() {

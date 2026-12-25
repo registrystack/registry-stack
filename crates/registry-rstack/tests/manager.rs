@@ -2,10 +2,12 @@
 
 #![cfg(unix)]
 
+use jiff::{SignedDuration, Timestamp};
 use registry_rstack::install::{
     bootstrap, install, read_selection, uninstall, uninstall_all, update, BootstrapOptions,
-    ManagerErrorClass, ManagerOptions,
+    InstallReport, ManagerErrorClass, ManagerOptions,
 };
+use registry_rstack::publisher::{bundle_name, Refusal};
 use registry_rstack::GenerationStore;
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -37,6 +39,20 @@ fn scratch() -> tempfile::TempDir {
 
 fn digest(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
+}
+
+/// The invented bundle that `check_invented` accepts for a list.
+fn invented_bundle(list: &[u8]) -> Vec<u8> {
+    format!("signed {}", digest(list)).into_bytes()
+}
+
+/// Stands in for the real check, because nobody can sign an invented release.
+fn check_invented(list: &[u8], bundle: &[u8]) -> Result<Timestamp, Refusal> {
+    if bundle == invented_bundle(list) {
+        Ok(Timestamp::now())
+    } else {
+        Err(Refusal::Unconfirmed("invented reason".into()))
+    }
 }
 
 fn target_platform() -> &'static str {
@@ -251,7 +267,13 @@ impl Fixture {
             ));
         }
         checksum_lines.push(format!("{}  {manifest_name}", digest(&manifest_bytes)));
-        fs::write(&checksums, format!("{}\n", checksum_lines.join("\n"))).unwrap();
+        let list = format!("{}\n", checksum_lines.join("\n"));
+        fs::write(&checksums, &list).unwrap();
+        fs::write(
+            assets.join(bundle_name(&release)),
+            invented_bundle(list.as_bytes()),
+        )
+        .unwrap();
         let install_root = workspace.path().join("lib/registrystack");
         let bin_dir = workspace.path().join("bin");
         Self {
@@ -265,18 +287,37 @@ impl Fixture {
         }
     }
 
-    fn bootstrap(&self, components: &[&str]) {
-        bootstrap(BootstrapOptions {
+    fn bundle(&self, release: &str) -> PathBuf {
+        self.assets.join(bundle_name(release))
+    }
+
+    fn bootstrap_options(&self, components: &[&str]) -> BootstrapOptions {
+        BootstrapOptions {
             release_manifest: self.manifest.clone(),
             checksum_file: self.checksums.clone(),
+            checksum_bundle: Some(self.bundle(&current_release())),
             launcher_asset: self.launcher.clone(),
             asset_dir: Some(self.assets.clone()),
             install_root: self.install_root.clone(),
             bin_dir: self.bin_dir.clone(),
             components: components.iter().map(|name| (*name).to_owned()).collect(),
             all: false,
-        })
-        .unwrap();
+            check_publisher: check_invented,
+        }
+    }
+
+    fn bootstrap(&self, components: &[&str]) -> InstallReport {
+        bootstrap(self.bootstrap_options(components)).unwrap()
+    }
+
+    fn active_name(&self) -> String {
+        let current = self.store().acquire_current().unwrap();
+        current.generation().name().to_owned()
+    }
+
+    fn saved_bundle(&self) -> Vec<u8> {
+        let current = self.store().acquire_current().unwrap();
+        fs::read(current.path().join("SHA256SUMS.sigstore.json")).unwrap()
     }
 
     fn manager_options(&self) -> ManagerOptions {
@@ -284,6 +325,7 @@ impl Fixture {
             install_root: self.install_root.clone(),
             bin_dir: self.bin_dir.clone(),
             asset_dir: Some(self.assets.clone()),
+            check_publisher: check_invented,
         }
     }
 
@@ -383,11 +425,9 @@ impl Fixture {
             ));
         }
         checksum_lines.push(format!("{}  {manifest_name}", digest(&manifest_bytes)));
-        fs::write(
-            self.assets.join("SHA256SUMS"),
-            format!("{}\n", checksum_lines.join("\n")),
-        )
-        .unwrap();
+        let list = format!("{}\n", checksum_lines.join("\n"));
+        fs::write(self.assets.join("SHA256SUMS"), &list).unwrap();
+        fs::write(self.bundle(release), invented_bundle(list.as_bytes())).unwrap();
     }
 }
 
@@ -450,7 +490,7 @@ fn install_accepts_plain_macos_discovery_archive() {
 }
 
 #[test]
-fn named_session_cli_install_and_uninstall_complete_the_asset_lifecycle() {
+fn named_session_install_and_cli_uninstall_complete_the_asset_lifecycle() {
     let fixture = Fixture::new();
     fixture.bootstrap(&[]);
     let run = |arguments: &[&str]| {
@@ -466,8 +506,13 @@ fn named_session_cli_install_and_uninstall_complete_the_asset_lifecycle() {
             .unwrap()
     };
 
-    let installed = run(&["install", "session"]);
-    assert!(installed.status.success(), "{installed:?}");
+    // The program itself cannot confirm an invented release.
+    let refused = run(&["install", "session"]);
+    assert_eq!(refused.status.code(), Some(3), "{refused:?}");
+    let stderr = String::from_utf8(refused.stderr).unwrap();
+    assert!(stderr.contains("cannot confirm who published"), "{stderr}");
+    let installed = install(fixture.manager_options(), vec!["session".into()], false).unwrap();
+    assert_eq!(installed.components, vec!["session"]);
     let current = fixture.store().acquire_current().unwrap();
     assert_eq!(
         read_selection(current.path()).unwrap().components,
@@ -940,17 +985,7 @@ fn bootstrap_refuses_to_replace_a_newer_selected_release() {
         .count();
     fs::write(&fixture.checksums, original_checksums).unwrap();
 
-    let error = bootstrap(BootstrapOptions {
-        release_manifest: fixture.manifest.clone(),
-        checksum_file: fixture.checksums.clone(),
-        launcher_asset: fixture.launcher.clone(),
-        asset_dir: Some(fixture.assets.clone()),
-        install_root: fixture.install_root.clone(),
-        bin_dir: fixture.bin_dir.clone(),
-        components: vec!["evidence".to_owned()],
-        all: false,
-    })
-    .unwrap_err();
+    let error = bootstrap(fixture.bootstrap_options(&["evidence"])).unwrap_err();
 
     assert!(error.contains("downgrade"), "unexpected error: {error}");
     let current = fixture.store().acquire_current().unwrap();
@@ -1005,43 +1040,16 @@ fn corrupt_target_payload_preserves_current_release() {
 }
 
 #[test]
-fn update_cli_dry_run_and_default_reports_serialize_dry_run_and_preserve_generation() {
+fn update_dry_run_and_default_reports_serialize_dry_run_and_preserve_generation() {
     let fixture = Fixture::new();
     fixture.bootstrap(&["evidence"]);
-    let active_gen = || {
-        fixture
-            .store()
-            .acquire_current()
-            .unwrap()
-            .generation()
-            .name()
-            .to_owned()
-    };
-    let before = active_gen();
+    let before = fixture.active_name();
     let (current, target) = (current_release(), next_release());
     fixture.write_release(&target, true, true);
 
-    let run = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_rstack"))
-            .args([
-                "--install-root",
-                fixture.install_root.to_str().unwrap(),
-                "--bin-dir",
-                fixture.bin_dir.to_str().unwrap(),
-                "--asset-dir",
-                fixture.assets.to_str().unwrap(),
-            ])
-            .args(args)
-            .output()
-            .unwrap()
-    };
-    let update_json = |args: &[&str], code: i32| -> serde_json::Value {
-        let mut full = vec!["--format", "json", "update"];
-        full.extend_from_slice(args);
-        let out = run(&full);
-        assert_eq!(out.status.code(), Some(code), "{out:?}");
-        assert!(out.stderr.is_empty(), "{out:?}");
-        serde_json::from_slice(&out.stdout).unwrap()
+    let update_json = |release: &str, dry_run: bool| {
+        let report = update(&fixture.manager_options(), release, dry_run).unwrap();
+        serde_json::to_value(&report).unwrap()
     };
     let check_report = |r: &serde_json::Value, dry_run: bool, activated: bool, generation| {
         assert_eq!(r["schema_version"], "registry.rstack.update.v1");
@@ -1049,17 +1057,12 @@ fn update_cli_dry_run_and_default_reports_serialize_dry_run_and_preserve_generat
         assert_eq!(r["dryRun"], json!(dry_run));
         assert_eq!(r["activated"], json!(activated));
         assert!(r.get("preview").is_none(), "{r}");
-    };
-    let check_error = |args: &[&str], code: i32, class: &str, needle: &str| {
-        let r = update_json(args, code);
-        assert_eq!(r["error"]["class"], class);
-        assert!(
-            r["error"]["message"].as_str().unwrap().contains(needle),
-            "{r}"
-        );
+        assert_eq!(r["publisher"], "checked");
+        assert!(r["signed_at"].is_string(), "{r}");
+        assert_eq!(r["warnings"], json!([]));
     };
 
-    let dry_run = update_json(&["--release", &target, "--dry-run"], 0);
+    let dry_run = update_json(&target, true);
     check_report(&dry_run, true, false, json!(null));
     assert_eq!(dry_run["current_release"], current);
     assert_eq!(dry_run["target_release"], target);
@@ -1067,26 +1070,29 @@ fn update_cli_dry_run_and_default_reports_serialize_dry_run_and_preserve_generat
     assert_eq!(dry_run["added_components"], json!(["breg"]));
     assert!(dry_run["download_bytes"].as_u64().unwrap() > 0);
 
-    let human = run(&["update", "--release", &target, "--dry-run"]);
+    let refused = Command::new(env!("CARGO_BIN_EXE_rstack"))
+        .arg("--install-root")
+        .arg(&fixture.install_root)
+        .arg("--bin-dir")
+        .arg(&fixture.bin_dir)
+        .arg("--asset-dir")
+        .arg(&fixture.assets)
+        .args(["--format", "json", "update", "--release", "v0.43.0"])
+        .arg("--dry-run")
+        .output()
+        .unwrap();
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    assert!(refused.stderr.is_empty(), "{refused:?}");
+    let refused: serde_json::Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert_eq!(refused["error"]["class"], "domain");
     assert!(
-        human.status.success() && human.stderr.is_empty(),
-        "{human:?}"
+        refused["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("downgrade"),
+        "{refused}"
     );
-    let text = String::from_utf8(human.stdout).unwrap();
-    assert!(
-        text.starts_with(&format!(
-            "Preview update from {current} to {target} with 2 component(s), "
-        )) && text.contains("; added: breg"),
-        "{text}"
-    );
-
-    check_error(
-        &["--release", "v0.43.0", "--dry-run"],
-        1,
-        "domain",
-        "downgrade",
-    );
-    assert_eq!(active_gen(), before);
+    assert_eq!(fixture.active_name(), before);
     assert_eq!(
         fs::read_dir(fixture.store().generations_dir())
             .unwrap()
@@ -1094,31 +1100,238 @@ fn update_cli_dry_run_and_default_reports_serialize_dry_run_and_preserve_generat
         1
     );
 
-    let applied = update_json(&["--release", &target], 0);
-    let active = active_gen();
+    let applied = update_json(&target, false);
+    let active = fixture.active_name();
     assert_ne!(active, before);
     check_report(&applied, false, true, json!(active));
 
-    for (args, is_dry_run, gen_value) in [
-        (&["--release", target.as_str()][..], false, json!(active)),
-        (
-            &["--release", target.as_str(), "--dry-run"][..],
-            true,
-            json!(null),
-        ),
-    ] {
-        let r = update_json(args, 0);
+    for (is_dry_run, gen_value) in [(false, json!(active)), (true, json!(null))] {
+        let r = update_json(&target, is_dry_run);
         check_report(&r, is_dry_run, false, gen_value);
         assert_eq!(r["download_bytes"], json!(0));
     }
 
     let manifest = format!("registry-stack-{target}-release-manifest.json");
     fs::write(fixture.assets.join(manifest), b"corrupt").unwrap();
-    check_error(
-        &["--release", &target, "--dry-run"],
-        3,
-        "operational",
-        "checksum mismatch",
+    let error = update(&fixture.manager_options(), &target, true).unwrap_err();
+    assert_eq!(error.class, ManagerErrorClass::Operational);
+    assert!(error.message.contains("checksum mismatch"), "{error}");
+    assert_eq!(fixture.active_name(), active);
+}
+
+#[test]
+fn first_installation_without_a_bundle_is_reported_as_not_checked() {
+    let fixture = Fixture::new();
+    let mut options = fixture.bootstrap_options(&["evidence"]);
+    options.checksum_bundle = None;
+
+    let report = serde_json::to_value(bootstrap(options).unwrap()).unwrap();
+
+    assert_eq!(report["publisher"], "not-checked");
+    assert_eq!(report["signed_at"], json!(null));
+    assert_eq!(report["warnings"], json!([]));
+}
+
+#[test]
+fn first_installation_from_the_network_needs_the_bundle() {
+    let fixture = Fixture::new();
+    let mut options = fixture.bootstrap_options(&[]);
+    options.checksum_bundle = None;
+    options.asset_dir = None;
+
+    let error = bootstrap(options).unwrap_err();
+
+    assert!(
+        error.contains(&bundle_name(&current_release()))
+            && error.contains("missing from the release page. Nothing was changed."),
+        "{error}"
     );
-    assert_eq!(active_gen(), active);
+    assert!(!fixture.install_root.exists() && !fixture.bin_dir.exists());
+}
+
+#[test]
+fn first_installation_with_a_wrong_bundle_changes_nothing() {
+    let fixture = Fixture::new();
+    fs::write(fixture.bundle(&current_release()), "wrong").unwrap();
+
+    let error = bootstrap(fixture.bootstrap_options(&["evidence"])).unwrap_err();
+
+    assert!(
+        error.contains("cannot confirm who published") && error.contains("invented reason"),
+        "{error}"
+    );
+    // The installer of this release is the one that runs.
+    assert!(!error.contains("install.sh"), "{error}");
+    assert!(!fixture.install_root.exists() && !fixture.bin_dir.exists());
+}
+
+#[test]
+fn installer_over_an_installation_needs_a_good_bundle() {
+    let fixture = Fixture::new();
+    let first = fixture.bootstrap(&["evidence"]);
+    assert_eq!(first.publisher.publisher, "checked");
+    assert_eq!(
+        fixture.saved_bundle(),
+        fs::read(fixture.bundle(&current_release())).unwrap()
+    );
+    let before = fixture.active_name();
+
+    let mut options = fixture.bootstrap_options(&["evidence"]);
+    options.checksum_bundle = None;
+    let error = bootstrap(options).unwrap_err();
+    assert!(
+        error.contains(&format!("missing from {}", fixture.assets.display())),
+        "{error}"
+    );
+    assert_eq!(fixture.active_name(), before);
+
+    let good = fs::read(fixture.bundle(&current_release())).unwrap();
+    fs::write(fixture.bundle(&current_release()), "wrong").unwrap();
+    let error = bootstrap(fixture.bootstrap_options(&["evidence"])).unwrap_err();
+    assert!(error.contains("cannot confirm who published"), "{error}");
+    assert_eq!(fixture.active_name(), before);
+
+    fs::write(fixture.bundle(&current_release()), good).unwrap();
+    fixture.bootstrap(&["evidence"]);
+    assert_ne!(fixture.active_name(), before);
+}
+
+#[test]
+fn update_saves_the_bundle_and_later_changes_keep_it() {
+    let fixture = Fixture::new();
+    fixture.bootstrap(&["evidence"]);
+    let target = next_release();
+    fixture.write_release(&target, false, true);
+    let bundle = fs::read(fixture.bundle(&target)).unwrap();
+    update(&fixture.manager_options(), &target, false).unwrap();
+    assert_eq!(fixture.saved_bundle(), bundle);
+
+    // The saved pair is enough, so the published bundle is not read again.
+    fs::remove_file(fixture.bundle(&target)).unwrap();
+    install(fixture.manager_options(), vec!["breg".into()], false).unwrap();
+    assert_eq!(fixture.saved_bundle(), bundle);
+    uninstall(fixture.manager_options(), vec!["breg".into()]).unwrap();
+    assert_eq!(fixture.saved_bundle(), bundle);
+}
+
+#[test]
+fn install_replaces_a_saved_bundle_that_the_check_cannot_confirm() {
+    let fixture = Fixture::new();
+    let published = fixture.bundle(&current_release());
+    let good = fs::read(&published).unwrap();
+    fs::write(&published, "wrong").unwrap();
+    let mut accepting = fixture.bootstrap_options(&["evidence"]);
+    accepting.check_publisher = |_, _| Ok(Timestamp::now());
+    bootstrap(accepting).unwrap();
+    assert_eq!(fixture.saved_bundle(), b"wrong");
+    let before = fixture.active_name();
+
+    // No other bundle changes what the clock says, or who signed the saved
+    // one, so none is looked for.
+    fs::remove_file(&published).unwrap();
+    let mut options = fixture.manager_options();
+    options.check_publisher = |_, _| {
+        let now = Timestamp::now();
+        let signed = now + SignedDuration::from_hours(48);
+        Err(Refusal::Clock { now, signed })
+    };
+    let error = install(options.clone(), vec!["breg".into()], false).unwrap_err();
+    assert!(
+        error.message.contains("This server's clock says"),
+        "{error}"
+    );
+    options.check_publisher = |_, _| Err(Refusal::OtherJob);
+    let error = install(options.clone(), vec!["breg".into()], false).unwrap_err();
+    assert!(
+        error
+            .message
+            .contains("is signed, but not by the job that signs our releases"),
+        "{error}"
+    );
+    assert_eq!(fixture.active_name(), before);
+
+    fs::write(&published, &good).unwrap();
+    options.check_publisher = check_invented;
+    let report = install(options, vec!["breg".into()], false).unwrap();
+    assert_eq!(report.components, ["breg", "evidence"]);
+    assert_eq!(report.publisher.publisher, "checked");
+    assert_eq!(fixture.saved_bundle(), good);
+}
+
+#[test]
+fn refusals_name_the_installed_components_and_change_nothing() {
+    let fixture = Fixture::new();
+    fixture.bootstrap(&["casework", "evidence"]);
+    let before = fixture.active_name();
+    let target = next_release();
+    fixture.write_release(&target, false, true);
+    fs::write(fixture.bundle(&target), "wrong").unwrap();
+
+    let error = update(&fixture.manager_options(), &target, false).unwrap_err();
+    assert_eq!(error.class, ManagerErrorClass::Operational);
+    assert!(
+        error.message.contains(&format!(
+            "bash rstack-{target}-install.sh --asset-dir DIR breg casework evidence \
+             --install-root {} --bin-dir {}",
+            fixture.install_root.display(),
+            fixture.bin_dir.display()
+        )),
+        "{error}"
+    );
+
+    let mut options = fixture.manager_options();
+    options.check_publisher = |_, _| Err(Refusal::OtherJob);
+    for error in [
+        update(&options, &target, false).unwrap_err(),
+        update(&options, &target, true).unwrap_err(),
+        install(options.clone(), vec!["render".into()], false).unwrap_err(),
+    ] {
+        assert!(
+            error
+                .message
+                .contains("is signed, but not by the job that signs our releases"),
+            "{error}"
+        );
+    }
+
+    options.check_publisher = |_, _| {
+        let now = Timestamp::now();
+        let signed = now + SignedDuration::from_hours(48);
+        Err(Refusal::Clock { now, signed })
+    };
+    let error = update(&options, &target, false).unwrap_err();
+    assert!(
+        error.message.contains("This server's clock says"),
+        "{error}"
+    );
+
+    assert_eq!(fixture.active_name(), before);
+    assert_eq!(
+        fs::read_dir(fixture.store().generations_dir())
+            .unwrap()
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn an_old_release_is_installed_with_a_warning() {
+    let fixture = Fixture::new();
+    fixture.bootstrap(&["evidence"]);
+    let target = next_release();
+    fixture.write_release(&target, false, true);
+    let mut options = fixture.manager_options();
+    options.check_publisher =
+        |_, _| Ok(Timestamp::now() - SignedDuration::from_hours(24 * 241 + 1));
+
+    let report = update(&options, &target, false).unwrap();
+
+    assert!(report.activated);
+    assert_eq!(report.publisher.warnings.len(), 1);
+    assert!(
+        report.publisher.warnings[0]
+            .starts_with("This release is 241 days old, if this server's clock is right. "),
+        "{:?}",
+        report.publisher.warnings
+    );
 }

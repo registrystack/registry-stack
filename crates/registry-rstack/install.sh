@@ -24,7 +24,8 @@ Usage: bash rstack-install.sh [COMPONENT ... | --all] [options]
        bash rstack-install.sh --release vX.Y.Z [COMPONENT ... | --all]
 
 Options:
-  --release TAG       Exact release for an unpinned source installer.
+  --release TAG       Exact release for an unpinned source installer,
+                      v0.63.0 or later.
   --bin-dir DIR       Public executable directory (default ~/.local/bin).
   --install-root DIR  Generation storage (default ~/.local/lib/registrystack).
   --asset-dir DIR     Already downloaded and verified release assets.
@@ -32,8 +33,10 @@ Options:
 
 With no component selection, install only the launcher. The managed install
 exposes only rstack on PATH. No shell profile or completion file is changed.
-Downloaded SHA256SUMS checks establish integrity against the fetched manifest;
-authenticate the published checksum bundle separately with release/VERIFY.md.
+The installer compares every file with SHA256SUMS, and rstack checks who signed
+that list. Neither can protect the rstack that this installer downloads, so check
+it before: https://docs.registrystack.org/operate/advanced/check-a-release/
+Later, use rstack update. It checks the new rstack before it starts it.
 EOF
 }
 
@@ -126,6 +129,16 @@ if [[ "${select_all}" -eq 1 && "${#selected[@]}" -gt 0 ]]; then
 fi
 if [[ -z "${release}" || ! "${release}" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
 	printf 'An exact --release vX.Y.Z is required for an unpinned installer.\n' >&2
+	exit 2
+fi
+# rstack checks who signed a release from v0.63.0 on. An earlier one does not know
+# the option for the signature, so this script cannot hand the check over to it.
+if [[ "${BASH_REMATCH[1]}" -eq 0 && "${BASH_REMATCH[2]}" -lt 63 ]]; then
+	printf 'This script installs v0.63.0 and later. Nothing was downloaded.\n' >&2
+	printf 'An earlier rstack does not check who signed the release. Use the installer of %s:\n' \
+		"${release}" >&2
+	printf '  https://github.com/%s/releases/download/%s/rstack-%s-install.sh\n' \
+		"${repository}" "${release}" "${release}" >&2
 	exit 2
 fi
 if [[ -n "${default_version}" && "${release}" != "${default_version}" ]]; then
@@ -240,6 +253,7 @@ if [[ "${platform}" == macos-arm64 ]]; then
 	launcher_name+=".tar.gz"
 fi
 manifest_name="registry-stack-${release}-release-manifest.json"
+bundle_name="registry-stack-${release}-SHA256SUMS.sigstore.json"
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/rstack-bootstrap.XXXXXXXX")"
 cleanup() {
 	if [[ -d "${scratch}" && ! -L "${scratch}" ]]; then
@@ -301,6 +315,16 @@ for name in "${manifest_name}" "${launcher_name}"; do
 		exit 3
 	fi
 done
+
+# rstack checks the bundle. It also decides whether an asset directory may lack it.
+has_bundle=0
+if [[ -z "${asset_dir}" || -e "${asset_dir}/${bundle_name}" || -L "${asset_dir}/${bundle_name}" ]]; then
+	if ! fetch_asset "${bundle_name}"; then
+		printf 'Cannot download %s. Nothing was installed.\n' "${bundle_name}" >&2
+		exit 3
+	fi
+	has_bundle=1
+fi
 
 launcher="${scratch}/${launcher_name}"
 if [[ "${platform}" == macos-arm64 ]]; then
@@ -367,6 +391,9 @@ arguments=(bootstrap --release-manifest "${scratch}/${manifest_name}"
 	--checksum-file "${scratch}/SHA256SUMS"
 	--launcher-asset "${scratch}/${launcher_name}"
 	--bin-dir "${bin_dir}" --install-root "${install_root}")
+if [[ "${has_bundle}" -eq 1 ]]; then
+	arguments+=(--checksum-bundle "${scratch}/${bundle_name}")
+fi
 if [[ -n "${asset_dir}" ]]; then
 	arguments+=(--asset-dir "${asset_dir}")
 fi

@@ -191,6 +191,21 @@ fn launcher_only_bootstrap_activates_one_owned_generation() {
         .output()
         .unwrap();
     assert!(result.status.success(), "{result:?}");
+    let paths = format!(
+        " --install-root {} --bin-dir {}",
+        install_root.display(),
+        bin_dir.display()
+    );
+    let steps = format!(
+        "Publisher: NOT CHECKED\n\
+         Run: rstack update --release v{CURRENT_VERSION}{paths}\n\
+         On a server without internet add --asset-dir DIR with \
+         registry-stack-v{CURRENT_VERSION}-SHA256SUMS.sigstore.json in it.\n"
+    );
+    assert!(
+        String::from_utf8_lossy(&result.stdout).ends_with(&steps),
+        "{result:?}"
+    );
     assert!(fs::symlink_metadata(bin_dir.join("rstack"))
         .unwrap()
         .file_type()
@@ -357,4 +372,44 @@ fn corrupted_public_manifest_refuses_before_activation() {
     assert_eq!(result.status.code(), Some(3), "{result:?}");
     assert!(!install_root.join("current").exists());
     assert!(!bin_dir.join("rstack").exists());
+}
+
+#[test]
+fn bootstrap_refuses_the_signature_of_another_list() {
+    let workspace = scratch();
+    let assets = workspace.path().join("assets");
+    fs::create_dir(&assets).unwrap();
+    let (manifest, checksums, launcher) =
+        release_fixture(&assets, "registry-stack.release-candidate.v2");
+    let bundle = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/publisher/v0.61.0/registry-stack-v0.61.0-SHA256SUMS.sigstore.json");
+    let install_root = workspace.path().join("lib");
+    let bin_dir = workspace.path().join("bin");
+
+    let result = Command::new(env!("CARGO_BIN_EXE_rstack"))
+        .arg("bootstrap")
+        .arg("--release-manifest")
+        .arg(&manifest)
+        .arg("--checksum-file")
+        .arg(&checksums)
+        .arg("--checksum-bundle")
+        .arg(&bundle)
+        .arg("--launcher-asset")
+        .arg(&launcher)
+        .arg("--asset-dir")
+        .arg(&assets)
+        .arg("--install-root")
+        .arg(&install_root)
+        .arg("--bin-dir")
+        .arg(&bin_dir)
+        .output()
+        .unwrap();
+
+    assert_eq!(result.status.code(), Some(3), "{result:?}");
+    let stderr = String::from_utf8(result.stderr).unwrap();
+    assert!(
+        stderr.contains("rstack cannot confirm who published"),
+        "{stderr}"
+    );
+    assert!(!install_root.exists() && !bin_dir.exists());
 }

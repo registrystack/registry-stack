@@ -388,7 +388,28 @@ fn old_invocation_keeps_its_generation_while_new_one_activates() {
         .unwrap();
     assert_eq!(ready, "ready\n");
     let second = bootstrap();
-    assert!(second.status.success(), "{second:?}");
+    assert_eq!(second.status.code(), Some(3), "{second:?}");
+    assert!(
+        String::from_utf8_lossy(&second.stderr).contains("Nothing was changed."),
+        "{second:?}"
+    );
+    assert_eq!(fs::read_link(root.join("current")).unwrap(), old_target);
+    // Nobody can sign this invented release, so the library activates it.
+    let bundle = scratch.path().join("bundle");
+    fs::write(&bundle, "invented").unwrap();
+    registry_rstack::install::bootstrap(registry_rstack::install::BootstrapOptions {
+        release_manifest: manifest.clone(),
+        checksum_file: checksums.clone(),
+        checksum_bundle: Some(bundle),
+        launcher_asset: launcher.clone(),
+        asset_dir: Some(assets.clone()),
+        install_root: root.clone(),
+        bin_dir: bin.clone(),
+        components: vec!["evidence".into()],
+        all: false,
+        check_publisher: |_, _| Ok(jiff::Timestamp::now()),
+    })
+    .unwrap();
     assert_ne!(fs::read_link(root.join("current")).unwrap(), old_target);
     let store = registry_rstack::store::GenerationStore::new(&root, &bin);
     let mutation = store.lock_mutation().unwrap();

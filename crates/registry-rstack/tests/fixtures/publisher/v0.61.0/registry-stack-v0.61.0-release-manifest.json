@@ -1,0 +1,1766 @@
+{
+  "advisory": {
+    "name": "advisory-verdict.json",
+    "sha256": "f58d75f698a001da49308739df146890ff451de81dbc6599e118e4eb04e2c70c",
+    "verdict": "passed"
+  },
+  "bundle": {
+    "name": "registry-stack-v0.61.0-candidate.tar.gz",
+    "sha256": "6f79f88aca3491dcd0dd77424af8a2b396125fade565243fd0d8a1fc2e7e7073",
+    "size": 1170745350
+  },
+  "components": {
+    "components": {
+      "adapter": {
+        "dependencies": [],
+        "entrypoint": "adapterctl",
+        "platforms": {
+          "linux-amd64": {
+            "assets": [
+              {
+                "name": "adapterctl-v0.61.0-linux-amd64",
+                "sha256": "1c800aee340d3434be1ed4d15b0e653460df35a60b42cfe8c5e51036cb6bc03f",
+                "size": 43791472
+              },
+              {
+                "name": "adapter-v0.61.0-linux-amd64",
+                "sha256": "aa70df239288538ad290ecbaed826bfaa884fa5511106443f9cc074211920152",
+                "size": 28037520
+              }
+            ],
+            "capabilities": {
+              "runtime": true,
+              "tooling": true
+            }
+          },
+          "linux-arm64": {
+            "assets": [
+              {
+                "name": "adapterctl-v0.61.0-linux-arm64",
+                "sha256": "fe59fe19d03aee959881a1241e2126a412eb10b425d653317e2d1c05c8150538",
+                "size": 36338168
+              },
+              {
+                "name": "adapter-v0.61.0-linux-arm64",
+                "sha256": "d968063c241284b321e5d98e80ebd73af7744c36843d30efe6a1630aceb139dd",
+                "size": 23647472
+              }
+            ],
+            "capabilities": {
+              "runtime": true,
+              "tooling": true
+            }
+          },
+          "macos-arm64": {
+            "assets": [
+              {
+                "name": "adapterctl-v0.61.0-macos-arm64.tar.gz",
+                "sha256": "8e38af56ca8e1cd5ed2463543ad9ef4cf37f91d64680bc422134bf4ff67bd2e8",
+                "size": 16115570
+              },
+              {
+                "name": "adapter-v0.61.0-macos-arm64.tar.gz",
+                "sha256": "4276615be57feb5e2f39fbfb5e3d7dfa42ee3c57ee09d6830a3ef629eab9b58d",
+                "size": 10958324
+              }
+            ],
+            "capabilities": {
+              "runtime": true,
+              "tooling": true
+            }
+          }
+        }
+      },
+      "breg": {
+        "dependencies": [],
+        "entrypoint": "bregctl",
+        "platforms": {
+          "linux-amd64": {
+            "assets": [
+              {
+                "name": "bregctl-v0.61.0-linux-amd64",
+                "sha256": "95f7b8aaad705734d9bb3abbaca32cfb8b9885fc657c5bc7608ca9ffb6c11925",
+                "size": 90009320
+              },
+              {
+                "name": "breg-v0.61.0-linux-amd64",
+                "sha256": "fb231099336051fd1c79ef457149773b88e50b4a62c990982ff63d159c793d69",
+                "size": 62643904
+              },
+              {
+                "name": "breg-mcp-v0.61.0-linux-amd64",
+                "sha256": "6c6d8259e0c35b5312465811a4f197336c0f392f0d8a0695d01a17176b886331",
+                "size": 17204472
+              },
+              {
+                "name": "breg-review-v0.61.0-linux-amd64",
+                "sha256": "e7be2b83dba1c813d6a5ed15ee6ed0b1e1c51990b8cb88bd7fc9eedb1963caf4",
+                "size": 11845840
+              }
+            ],
+            "capabilities": {
+              "breg-mcp": true,
+              "breg-review": true,
+              "runtime": true,
+              "tooling": true
+            }
+          },
+          "linux-arm64": {
+            "assets": [
+              {
+                "name": "bregctl-v0.61.0-linux-arm64",
+                "sha256": "53ce79226e62b9b08177e13e9cfe95530cbe2d7209b339f9ea76552d5120b284",
+                "size": 73522288
+              },
+              {
+                "name": "breg-v0.61.0-linux-arm64",
+                "sha256": "4f14050184dcbfa0ba5bf2bb98169bf4da81f8b34d5773598524eec09d6d8c69",
+                "size": 51093408
+              },
+              {
+                "name": "breg-mcp-v0.61.0-linux-arm64",
+                "sha256": "76a9f36b65aad1063c04bda418bd62218c46aa7a8e205d3926bcd2f024046d12",
+                "size": 14356968
+              },
+              {
+                "name": "breg-review-v0.61.0-linux-arm64",
+                "sha256": "59b13433d25930debcd9de8fe0e82ea08ab141657218a27f5a6314b6504890c5",
+                "size": 9744744
+              }
+            ],
+            "capabilities": {
+              "breg-mcp": true,
+              "breg-review": true,
+              "runtime": true,
+              "tooling": true
+            }
+          },
+          "macos-arm64": {
+            "assets": [
+              {
+                "name": "bregctl-v0.61.0-macos-arm64.tar.gz",
+                "sha256": "eb86211527f1028a1d8d56274f6a3a13e890f6437affbe1d7a846fccc258c9e6",
+                "size": 31621439
+              },
+              {
+                "name": "breg-v0.61.0-macos-arm64.tar.gz",
+                "sha256": "741fe17b76eba7d9ea3105ee3516c93f26650927daebf9633027d8d1c6ef7448",
+                "size": 22225001
+              },
+              {
+                "name": "breg-mcp-v0.61.0-macos-arm64.tar.gz",
+                "sha256": "117389ec00964819a1edbc1f8d344b8ab26bea021e6d8ef8c4d4dd0d0618be1c",
+                "size": 6956068
+              },
+              {
+                "name": "breg-review-v0.61.0-macos-arm64.tar.gz",
+                "sha256": "7d5b60ba8a2edcf6df3a1cd10f79bd30dc9b3ea040ad892c775ccfcf82ce8a40",
+                "size": 5058871
+              }
+            ],
+            "capabilities": {
+              "breg-mcp": true,
+              "breg-review": true,
+              "runtime": true,
+              "tooling": true
+            }
+          }
+        }
+      },
+      "casework": {
+        "dependencies": [],
+        "entrypoint": "caseworkctl",
+        "platforms": {
+          "linux-amd64": {
+            "assets": [
+              {
+                "name": "caseworkctl-v0.61.0-linux-amd64",
+                "sha256": "87ef58bd70c600803e8b7443c0efb7eb5fd88fae228ac434c716a59768d7ea51",
+                "size": 35270384
+              },
+              {
+                "name": "casework-v0.61.0-linux-amd64",
+                "sha256": "136f38ee5f0e019d6a1adfb67f599df5bf5e7d62ed7149d463b08cdc553e346f",
+                "size": 26924416
+              }
+            ],
+            "capabilities": {
+              "runtime": true,
+              "tooling": true
+            }
+          },
+          "linux-arm64": {
+            "assets": [
+              {
+                "name": "caseworkctl-v0.61.0-linux-arm64",
+                "sha256": "8cc23b57d85ae967343196e61fd36b0ffc3427cd113bb7185828497a366608f7",
+                "size": 29077808
+              },
+              {
+                "name": "casework-v0.61.0-linux-arm64",
+                "sha256": "d877327513ba621097af3eb27abaf3419c0bcc566490c86366c7ae0436c32271",
+                "size": 22829960
+              }
+            ],
+            "capabilities": {
+              "runtime": true,
+              "tooling": true
+            }
+          },
+          "macos-arm64": {
+            "assets": [
+              {
+                "name": "caseworkctl-v0.61.0-macos-arm64.tar.gz",
+                "sha256": "795115fafc20376a8cd01c45a9110df052815c4c3411d77fe3285230362fc5fd",
+                "size": 12960887
+              },
+              {
+                "name": "casework-v0.61.0-macos-arm64.tar.gz",
+                "sha256": "0991c0269140fa0fe5b41620b07eaa509eafde59fbc913132fc51192f30cd246",
+                "size": 10092791
+              }
+            ],
+            "capabilities": {
+              "runtime": true,
+              "tooling": true
+            }
+          }
+        }
+      },
+      "compact": {
+        "dependencies": [],
+        "entrypoint": "registry-compact",
+        "platforms": {
+          "linux-amd64": {
+            "assets": [
+              {
+                "name": "registry-compact-v0.61.0-linux-amd64",
+                "sha256": "42705b27e95c58883cfe368ed6f82f4e7e18ef23d3d88ed5de28876353a3fa29",
+                "size": 123299816
+              }
+            ],
+            "capabilities": {
+              "runtime": true,
+              "tooling": true
+            }
+          }
+        }
+      },
+      "coordinator": {
+        "dependencies": [],
+        "entrypoint": "coordinatorctl",
+        "platforms": {
+          "linux-amd64": {
+            "assets": [
+              {
+                "name": "coordinatorctl-v0.61.0-linux-amd64",
+                "sha256": "6c96cc9f2195da2e143240be67fb5d1acfcba34f9d8716305941bee46f7a41ac",
+                "size": 40847864
+              },
+              {
+                "name": "coordinator-v0.61.0-linux-amd64",
+                "sha256": "a82fe49999ba2badd1a30e3d97fb1e58d7659768f59e5dc65638bc3b3e9bce92",
+                "size": 28283952
+              }
+            ],
+            "capabilities": {
+              "runtime": true,
+              "tooling": true
+            }
+          },
+          "linux-arm64": {
+            "assets": [
+              {
+                "name": "coordinatorctl-v0.61.0-linux-arm64",
+                "sha256": "8ac971d078993260fc438718b1c1c734e082355286062ca49024212fbffadcaa",
+                "size": 33471680
+              },
+              {
+                "name": "coordinator-v0.61.0-linux-arm64",
+                "sha256": "971c3e3a646a364bd487086a86e5d8e63f5c81f7bdbacd255d7d2487b307f4f6",
+                "size": 23879672
+              }
+            ],
+            "capabilities": {
+              "runtime": true,
+              "tooling": true
+            }
+          },
+          "macos-arm64": {
+            "assets": [
+              {
+                "name": "coordinatorctl-v0.61.0-macos-arm64.tar.gz",
+                "sha256": "6fb37700fcee06f60ca9385677466de9e04325703f750497263a08e415cc8c97",
+                "size": 14642503
+              },
+              {
+                "name": "coordinator-v0.61.0-macos-arm64.tar.gz",
+                "sha256": "ba4b7563e998a7367173b77920adaa89f72a088fd4919675415ec8cac0f3bb59",
+                "size": 10429282
+              }
+            ],
+            "capabilities": {
+              "runtime": true,
+              "tooling": true
+            }
+          }
+        }
+      },
+      "discovery": {
+        "dependencies": [],
+        "entrypoint": "discoveryctl",
+        "platforms": {
+          "linux-amd64": {
+            "assets": [
+              {
+                "name": "discoveryctl-v0.61.0-linux-amd64",
+                "sha256": "388f1b5a9225c429bf9fd03db423a1635dd940ff0ad6bcc0322eb982ac996fd3",
+                "size": 25885184
+              },
+              {
+                "name": "discovery-v0.61.0-linux-amd64",
+                "sha256": "a5c6409c46f9d779547e12b0dddfbdeb2c36584b867fa18b31a48856799aadc8",
+                "size": 3526304
+              }
+            ],
+            "capabilities": {
+              "runtime": true,
+              "tooling": true
+            }
+          },
+          "linux-arm64": {
+            "assets": [
+              {
+                "name": "discoveryctl-v0.61.0-linux-arm64",
+                "sha256": "953229c7492f3fc7ba53a7f6c2eb11c452ef76a9487a13f272f72d34dabf2669",
+                "size": 20993512
+              },
+              {
+                "name": "discovery-v0.61.0-linux-arm64",
+                "sha256": "8498841a3cb7128b5011d61ad277d18e0dba0071d4fe3399c1ab4d293069b508",
+                "size": 3096816
+              }
+            ],
+            "capabilities": {
+              "runtime": true,
+              "tooling": true
+            }
+          },
+          "macos-arm64": {
+            "assets": [
+              {
+                "name": "discoveryctl-v0.61.0-macos-arm64.tar.gz",
+                "sha256": "81faae04c6c2087a0f708a61f2577b7bdbc5abc2535c56e791398dd88a9d5792",
+                "size": 10091272
+              },
+              {
+                "name": "discovery-v0.61.0-macos-arm64.tar.gz",
+                "sha256": "e2bec86672fae8fca2ba570e6c8ef5649a60f331a2cf1646dcc0c6f596b46e5b",
+                "size": 1445795
+              }
+            ],
+            "capabilities": {
+              "runtime": true,
+              "tooling": true
+            }
+          }
+        }
+      },
+      "documents": {
+        "dependencies": [],
+        "entrypoint": "documentsctl",
+        "platforms": {
+          "linux-amd64": {
+            "assets": [
+              {
+                "name": "documentsctl-v0.61.0-linux-amd64",
+                "sha256": "73fe9538f2197728e33db773ed7a2cab96cd314aed90d219cf2b8cf1f9f8ccd1",
+                "size": 27629000
+              },
+              {
+                "name": "documents-v0.61.0-linux-amd64",
+                "sha256": "8803d6c7ade80bbfd84e1b375439da07981adcb34b6f245b7c1e613eaa36f47a",
+                "size": 15944616
+              }
+            ],
+            "capabilities": {
+              "runtime": true,
+              "tooling": true
+            }
+          },
+          "linux-arm64": {
+            "assets": [
+              {
+                "name": "documentsctl-v0.61.0-linux-arm64",
+                "sha256": "110d69daf919821ac482b04b18b2e9e8578c6ed7dd401d7641c7be2b713e99cc",
+                "size": 22565440
+              },
+              {
+                "name": "documents-v0.61.0-linux-arm64",
+                "sha256": "30bdd00c0ed394414885743baee5a13ecafdbde057dc8c185bc11174ef4e0eea",
+                "size": 13418176
+              }
+            ],
+            "capabilities": {
+              "runtime": true,
+              "tooling": true
+            }
+          },
+          "macos-arm64": {
+            "assets": [
+              {
+                "name": "documentsctl-v0.61.0-macos-arm64.tar.gz",
+                "sha256": "d11c212541a8a176d78c8d57e68e9c2fad541a6311666b71b4de27a6496ee123",
+                "size": 10780657
+              },
+              {
+                "name": "documents-v0.61.0-macos-arm64.tar.gz",
+                "sha256": "35688ba8f540dddd62c59a22d1fd579d7b230f3aab9d8f848c37e9934e938c1d",
+                "size": 6665493
+              }
+            ],
+            "capabilities": {
+              "runtime": true,
+              "tooling": true
+            }
+          }
+        }
+      },
+      "evidence": {
+        "dependencies": [],
+        "entrypoint": "evidencectl",
+        "platforms": {
+          "linux-amd64": {
+            "assets": [
+              {
+                "name": "evidencectl-v0.61.0-linux-amd64",
+                "sha256": "c766910eb8fe7fb9dae037c186e3496b932d2e803a465522d9ffdc220fa98ed9",
+                "size": 39450656
+              },
+              {
+                "name": "evidence-v0.61.0-linux-amd64",
+                "sha256": "2e5df753f194429fb4af6af1f04989d3cf2d272f89cfcf6a2a6ac87c316f3bd1",
+                "size": 36744424
+              },
+              {
+                "name": "evidence-oid4vci-v0.61.0-linux-amd64",
+                "sha256": "9e49b64353a90782a820517a0395ea60fcb5ff1e76dd625052509145827220eb",
+                "size": 12962376
+              },
+              {
+                "name": "evidence-oid4vp-v0.61.0-linux-amd64",
+                "sha256": "f1c6c185c8732190cf23985a3e95ca1866eb45e43b112fc186b9d693febf5135",
+                "size": 11520664
+              }
+            ],
+            "capabilities": {
+              "evidence-oid4vci": true,
+              "evidence-oid4vp": true,
+              "runtime": true,
+              "tooling": true
+            }
+          },
+          "linux-arm64": {
+            "assets": [
+              {
+                "name": "evidencectl-v0.61.0-linux-arm64",
+                "sha256": "25710762edb881eadd795b7eb8a5709442a6c738a424059b0a21609a7ba18a60",
+                "size": 32430048
+              },
+              {
+                "name": "evidence-v0.61.0-linux-arm64",
+                "sha256": "0f87cc96e9545e86c17709b1ed71b8ccd3606b2b96d703635b7dfc72c3fda929",
+                "size": 31327464
+              },
+              {
+                "name": "evidence-oid4vci-v0.61.0-linux-arm64",
+                "sha256": "c4e1f73eac11dfd1ea40c7773ec641bd363d7c25e40b4676737d62306d80c019",
+                "size": 10718232
+              },
+              {
+                "name": "evidence-oid4vp-v0.61.0-linux-arm64",
+                "sha256": "d746658b3c9052d38d3b31ffabbc5483765185c33d5329b33378e5508b80a9c3",
+                "size": 9445120
+              }
+            ],
+            "capabilities": {
+              "evidence-oid4vci": true,
+              "evidence-oid4vp": true,
+              "runtime": true,
+              "tooling": true
+            }
+          },
+          "macos-arm64": {
+            "assets": [
+              {
+                "name": "evidencectl-v0.61.0-macos-arm64.tar.gz",
+                "sha256": "430430d36f86c7df4a8705a81517313460a06e024d41d53c943ad3aa80383e1c",
+                "size": 14846183
+              },
+              {
+                "name": "evidence-v0.61.0-macos-arm64.tar.gz",
+                "sha256": "90103c1a0e433bb68e220d00d78d01ab741a71895be06cfbebe331ddb4fdb736",
+                "size": 13768554
+              },
+              {
+                "name": "evidence-oid4vci-v0.61.0-macos-arm64.tar.gz",
+                "sha256": "4b1be8f1a80a749308daf1bd33e87737a00b80b0fc06817b61a2659bf3253abc",
+                "size": 5342922
+              },
+              {
+                "name": "evidence-oid4vp-v0.61.0-macos-arm64.tar.gz",
+                "sha256": "1028efc56c5304248e370cc3c19d48ac7ec986f2b2327accd4afff02676b6e1e",
+                "size": 4925103
+              }
+            ],
+            "capabilities": {
+              "evidence-oid4vci": true,
+              "evidence-oid4vp": true,
+              "runtime": true,
+              "tooling": true
+            }
+          }
+        }
+      },
+      "manifest": {
+        "dependencies": [],
+        "entrypoint": "registry-manifest",
+        "platforms": {
+          "linux-amd64": {
+            "assets": [
+              {
+                "name": "registry-manifest-v0.61.0-linux-amd64",
+                "sha256": "d182e381e04915cd9121dd045e4d795d913ef9dde3444d80e4b9563a4d88634f",
+                "size": 9432488
+              }
+            ],
+            "capabilities": {
+              "runtime": false,
+              "tooling": true
+            }
+          },
+          "linux-arm64": {
+            "assets": [
+              {
+                "name": "registry-manifest-v0.61.0-linux-arm64",
+                "sha256": "5045a435b4772d6014d38d99e8b6a6f7b2038e19f82598e46b6a1fa8ea930295",
+                "size": 7513760
+              }
+            ],
+            "capabilities": {
+              "runtime": false,
+              "tooling": true
+            }
+          },
+          "macos-arm64": {
+            "assets": [
+              {
+                "name": "registry-manifest-v0.61.0-macos-arm64",
+                "sha256": "7149aeb284e29d06ae6dbffa685c438dd311cf43642571be5ede1895fb7edad1",
+                "size": 7491408
+              }
+            ],
+            "capabilities": {
+              "runtime": false,
+              "tooling": true
+            }
+          }
+        }
+      },
+      "messaging": {
+        "dependencies": [],
+        "entrypoint": "messagingctl",
+        "platforms": {
+          "linux-amd64": {
+            "assets": [
+              {
+                "name": "messagingctl-v0.61.0-linux-amd64",
+                "sha256": "9f79031b8d3efb74c2c7d4c19cf67fd6a5827b76605c0ec3ad0804b4333ebcd8",
+                "size": 31326992
+              },
+              {
+                "name": "messaging-v0.61.0-linux-amd64",
+                "sha256": "99978edb29e09db855396ed24de9c62b9ae7a67aecdc7db0bec0f8cb52b5bf66",
+                "size": 20800480
+              }
+            ],
+            "capabilities": {
+              "runtime": true,
+              "tooling": true
+            }
+          },
+          "linux-arm64": {
+            "assets": [
+              {
+                "name": "messagingctl-v0.61.0-linux-arm64",
+                "sha256": "e0657c264d3d7ba2cf1b05b38a8df46d2204024a2ccd8dc70856120b777836d9",
+                "size": 25919784
+              },
+              {
+                "name": "messaging-v0.61.0-linux-arm64",
+                "sha256": "1028052149df1df0f0288af10ee6225720de9ed97110849e73587c2e56bd3cce",
+                "size": 17827848
+              }
+            ],
+            "capabilities": {
+              "runtime": true,
+              "tooling": true
+            }
+          },
+          "macos-arm64": {
+            "assets": [
+              {
+                "name": "messagingctl-v0.61.0-macos-arm64.tar.gz",
+                "sha256": "1eaa429c1594db38cabba93b3534904448281ace1ff09dd5030c39dd025ad4b0",
+                "size": 12037810
+              },
+              {
+                "name": "messaging-v0.61.0-macos-arm64.tar.gz",
+                "sha256": "61cb8353494fa02adb4a004095830e5283594b77585a7153a9d35cbbc7e41dec",
+                "size": 8254714
+              }
+            ],
+            "capabilities": {
+              "runtime": true,
+              "tooling": true
+            }
+          }
+        }
+      },
+      "render": {
+        "dependencies": [],
+        "entrypoint": "registry-render",
+        "platforms": {
+          "linux-amd64": {
+            "assets": [
+              {
+                "name": "registry-render-v0.61.0-linux-amd64",
+                "sha256": "8f408111830104875478050f2f4ac3a93ecd5e8a99f6c60dc918466f995d1463",
+                "size": 73578176
+              }
+            ],
+            "capabilities": {
+              "runtime": true,
+              "tooling": true
+            }
+          },
+          "linux-arm64": {
+            "assets": [
+              {
+                "name": "registry-render-v0.61.0-linux-arm64",
+                "sha256": "7d8e06ff7da8c9dcbca09faebb92d77798e8521e74da901998bdf17e3a22463d",
+                "size": 64952144
+              }
+            ],
+            "capabilities": {
+              "runtime": true,
+              "tooling": true
+            }
+          },
+          "macos-arm64": {
+            "assets": [
+              {
+                "name": "registry-render-v0.61.0-macos-arm64.tar.gz",
+                "sha256": "f65c2d580f8bfb442fa583b4ccf0cc654bf7e682e4227c71b56582dd3acffe21",
+                "size": 30549691
+              }
+            ],
+            "capabilities": {
+              "runtime": true,
+              "tooling": true
+            }
+          }
+        }
+      },
+      "scheduling": {
+        "dependencies": [],
+        "entrypoint": "schedulingctl",
+        "platforms": {
+          "linux-amd64": {
+            "assets": [
+              {
+                "name": "schedulingctl-v0.61.0-linux-amd64",
+                "sha256": "1fdcc855baeb58c1696d2071bcea0b1c888254895a76469093dea48b2d8e07f6",
+                "size": 31903840
+              },
+              {
+                "name": "scheduling-v0.61.0-linux-amd64",
+                "sha256": "8ac7c30f687f1b09985a74d6c776383c5c1163a382c0dfce97439fa92517a288",
+                "size": 20904536
+              }
+            ],
+            "capabilities": {
+              "runtime": true,
+              "scheduling": true,
+              "tooling": true
+            }
+          },
+          "linux-arm64": {
+            "assets": [
+              {
+                "name": "schedulingctl-v0.61.0-linux-arm64",
+                "sha256": "5e4ced1a9336c7f480473d382f362a1baeb80d1ee49bb19d9a150f8cad673c32",
+                "size": 26400112
+              },
+              {
+                "name": "scheduling-v0.61.0-linux-arm64",
+                "sha256": "9840bf75b3e1b726b6294c3f03cd4a46bb63fd9f8d4f943f58de8c92036a5d56",
+                "size": 17827032
+              }
+            ],
+            "capabilities": {
+              "runtime": true,
+              "scheduling": true,
+              "tooling": true
+            }
+          },
+          "macos-arm64": {
+            "assets": [
+              {
+                "name": "schedulingctl-v0.61.0-macos-arm64.tar.gz",
+                "sha256": "26bdde7e574470795ad4f84e23d4621986a5afbe31feeb1ee2f0cbd2335ef657",
+                "size": 11771241
+              },
+              {
+                "name": "scheduling-v0.61.0-macos-arm64.tar.gz",
+                "sha256": "c2778f573cfb96a82de57dd4912204cfd770e73dfd2500e101408467dd7a340e",
+                "size": 7968339
+              }
+            ],
+            "capabilities": {
+              "runtime": true,
+              "scheduling": true,
+              "tooling": true
+            }
+          }
+        }
+      },
+      "session": {
+        "dependencies": [],
+        "entrypoint": "registry-session",
+        "platforms": {
+          "linux-amd64": {
+            "assets": [
+              {
+                "name": "registry-session-v0.61.0-linux-amd64",
+                "sha256": "25db88f38d7f35abc883ff58ca94ff56824327dff45df5fd4e7041575bd09a6e",
+                "size": 13919480
+              }
+            ],
+            "capabilities": {
+              "runtime": true,
+              "tooling": true
+            }
+          },
+          "linux-arm64": {
+            "assets": [
+              {
+                "name": "registry-session-v0.61.0-linux-arm64",
+                "sha256": "c7de1d2628b64539c76c86d9a146167940cdde3a515c3a028d637d171f9b443b",
+                "size": 11551128
+              }
+            ],
+            "capabilities": {
+              "runtime": true,
+              "tooling": true
+            }
+          },
+          "macos-arm64": {
+            "assets": [
+              {
+                "name": "registry-session-v0.61.0-macos-arm64.tar.gz",
+                "sha256": "64986975b03d9bef2ce0fc5f34dcd3f44e1fba75c9e40a1a3d2f3b9ec233271d",
+                "size": 5863581
+              }
+            ],
+            "capabilities": {
+              "runtime": true,
+              "tooling": true
+            }
+          }
+        }
+      }
+    },
+    "launcher": {
+      "linux-amd64": {
+        "name": "rstack-v0.61.0-linux-amd64",
+        "sha256": "78f67900f3fd0b12fbb44a3bc3b50eec54a033f0f352e3fff5545f699aa5ca96",
+        "size": 10594496
+      },
+      "linux-arm64": {
+        "name": "rstack-v0.61.0-linux-arm64",
+        "sha256": "ffe8f7063b9ecd569fa33801bcb1ef586891f9a69a47b343fcdb2902cc39f194",
+        "size": 8874304
+      },
+      "macos-arm64": {
+        "name": "rstack-v0.61.0-macos-arm64.tar.gz",
+        "sha256": "c29ef7d3cd595a92686e08acca879ef1ffe26a303b8bee6aef0950e64aa34c86",
+        "size": 3739246
+      }
+    },
+    "release": "v0.61.0",
+    "schema_version": "registry-stack.components.v1"
+  },
+  "docs": {
+    "name": "registry-docs-v0.61.0.tar.gz",
+    "sha256": "268c233216d8012d16c1b4f601e3d59ef88f8aebd62b6580f6516741ac4f70c6"
+  },
+  "images": [
+    {
+      "candidate_ref": "ghcr.io/registrystack/breg-candidate@sha256:9a7f07262ed40523a73707fa21f9c9e56a35cccfd750e83464fe9d9bd9b83986",
+      "digest": "sha256:9a7f07262ed40523a73707fa21f9c9e56a35cccfd750e83464fe9d9bd9b83986",
+      "final_ref": "ghcr.io/registrystack/breg:v0.61.0",
+      "name": "breg"
+    },
+    {
+      "candidate_ref": "ghcr.io/registrystack/breg-mcp-candidate@sha256:ad419efd60538b318147f507961acc011da7a879139d33ffcde8e6c3f5119fe5",
+      "digest": "sha256:ad419efd60538b318147f507961acc011da7a879139d33ffcde8e6c3f5119fe5",
+      "final_ref": "ghcr.io/registrystack/breg-mcp:v0.61.0",
+      "name": "breg-mcp"
+    },
+    {
+      "candidate_ref": "ghcr.io/registrystack/breg-review-candidate@sha256:d39070d4b698714084a7cf600f64babc23e41b6a114184031699cb3452af4133",
+      "digest": "sha256:d39070d4b698714084a7cf600f64babc23e41b6a114184031699cb3452af4133",
+      "final_ref": "ghcr.io/registrystack/breg-review:v0.61.0",
+      "name": "breg-review"
+    },
+    {
+      "candidate_ref": "ghcr.io/registrystack/casework-candidate@sha256:cda85e3aa5ab12cd34f8edbe3b97a8dd1801b5b224d0c8db740fbd72f6f69e14",
+      "digest": "sha256:cda85e3aa5ab12cd34f8edbe3b97a8dd1801b5b224d0c8db740fbd72f6f69e14",
+      "final_ref": "ghcr.io/registrystack/casework:v0.61.0",
+      "name": "casework"
+    },
+    {
+      "candidate_ref": "ghcr.io/registrystack/coordinator-candidate@sha256:e5c11486c3d0e1852b7387c5db76b24b183431f37abbc73e8cf51c86c5b324aa",
+      "digest": "sha256:e5c11486c3d0e1852b7387c5db76b24b183431f37abbc73e8cf51c86c5b324aa",
+      "final_ref": "ghcr.io/registrystack/coordinator:v0.61.0",
+      "name": "coordinator"
+    },
+    {
+      "candidate_ref": "ghcr.io/registrystack/discovery-candidate@sha256:9fac107be534873e67b23399ec3186be3451925cdc611a682ae4cc2e2fbb90ca",
+      "digest": "sha256:9fac107be534873e67b23399ec3186be3451925cdc611a682ae4cc2e2fbb90ca",
+      "final_ref": "ghcr.io/registrystack/discovery:v0.61.0",
+      "name": "discovery"
+    },
+    {
+      "candidate_ref": "ghcr.io/registrystack/documents-candidate@sha256:85bb6379a6c8cd96533a180ce374f32b4f1b0f38c720e76b567073f0d15ca1d9",
+      "digest": "sha256:85bb6379a6c8cd96533a180ce374f32b4f1b0f38c720e76b567073f0d15ca1d9",
+      "final_ref": "ghcr.io/registrystack/documents:v0.61.0",
+      "name": "documents"
+    },
+    {
+      "candidate_ref": "ghcr.io/registrystack/evidence-candidate@sha256:f127d12812064e002c2b0bf19b9a6e2f03136809a1716e8bdf4681ee940f0dbe",
+      "digest": "sha256:f127d12812064e002c2b0bf19b9a6e2f03136809a1716e8bdf4681ee940f0dbe",
+      "final_ref": "ghcr.io/registrystack/evidence:v0.61.0",
+      "name": "evidence"
+    },
+    {
+      "candidate_ref": "ghcr.io/registrystack/evidence-oid4vci-candidate@sha256:f330c90e127e91cbe991148cd0def14116b064b7ccc793c52c420eb27d8aa869",
+      "digest": "sha256:f330c90e127e91cbe991148cd0def14116b064b7ccc793c52c420eb27d8aa869",
+      "final_ref": "ghcr.io/registrystack/evidence-oid4vci:v0.61.0",
+      "name": "evidence-oid4vci"
+    },
+    {
+      "candidate_ref": "ghcr.io/registrystack/evidence-oid4vp-candidate@sha256:b4f0e911897126e8e51514874ccd31c92902550fc83492185b26f886fe16bb5f",
+      "digest": "sha256:b4f0e911897126e8e51514874ccd31c92902550fc83492185b26f886fe16bb5f",
+      "final_ref": "ghcr.io/registrystack/evidence-oid4vp:v0.61.0",
+      "name": "evidence-oid4vp"
+    },
+    {
+      "candidate_ref": "ghcr.io/registrystack/functions-host-candidate@sha256:c2432209655de8b49f1d62dbdeb93466d842923d70aee31752bdb96f7413a017",
+      "digest": "sha256:c2432209655de8b49f1d62dbdeb93466d842923d70aee31752bdb96f7413a017",
+      "final_ref": "ghcr.io/registrystack/functions-host:v0.61.0",
+      "name": "functions-host"
+    },
+    {
+      "candidate_ref": "ghcr.io/registrystack/messaging-candidate@sha256:091a80da1a67eeaa164637081223bfc414a391264eef12ecd1047a1d0f43b27a",
+      "digest": "sha256:091a80da1a67eeaa164637081223bfc414a391264eef12ecd1047a1d0f43b27a",
+      "final_ref": "ghcr.io/registrystack/messaging:v0.61.0",
+      "name": "messaging"
+    },
+    {
+      "candidate_ref": "ghcr.io/registrystack/registry-compact-candidate@sha256:cd71642020c6866da493a4bcabf3f574670fef30434da11bb06d2558b72cf8ec",
+      "digest": "sha256:cd71642020c6866da493a4bcabf3f574670fef30434da11bb06d2558b72cf8ec",
+      "final_ref": "ghcr.io/registrystack/registry-compact:v0.61.0",
+      "name": "registry-compact"
+    },
+    {
+      "candidate_ref": "ghcr.io/registrystack/registry-render-candidate@sha256:7e29d7b4e7e2ca19174f655f405a6fb23b06dd44935e3da407fc57b7f85140ee",
+      "digest": "sha256:7e29d7b4e7e2ca19174f655f405a6fb23b06dd44935e3da407fc57b7f85140ee",
+      "final_ref": "ghcr.io/registrystack/registry-render:v0.61.0",
+      "name": "registry-render"
+    },
+    {
+      "candidate_ref": "ghcr.io/registrystack/registry-service-runtime-candidate@sha256:993322d65acd8f030d8242938a68af4624582e00db1894232e9844312893a83b",
+      "digest": "sha256:993322d65acd8f030d8242938a68af4624582e00db1894232e9844312893a83b",
+      "final_ref": "ghcr.io/registrystack/registry-service-runtime:v0.61.0",
+      "name": "registry-service-runtime"
+    },
+    {
+      "candidate_ref": "ghcr.io/registrystack/registry-session-candidate@sha256:6921ae02827796821dae1ebb5586aefdb31419e2950836a5acf72d9e5231bb42",
+      "digest": "sha256:6921ae02827796821dae1ebb5586aefdb31419e2950836a5acf72d9e5231bb42",
+      "final_ref": "ghcr.io/registrystack/registry-session:v0.61.0",
+      "name": "registry-session"
+    },
+    {
+      "candidate_ref": "ghcr.io/registrystack/scheduling-candidate@sha256:c9c1ab5ac1387d741af9f8155c056bead0c84260174946edec2e0b8030b842e2",
+      "digest": "sha256:c9c1ab5ac1387d741af9f8155c056bead0c84260174946edec2e0b8030b842e2",
+      "final_ref": "ghcr.io/registrystack/scheduling:v0.61.0",
+      "name": "scheduling"
+    }
+  ],
+  "payloads": [
+    {
+      "kind": "notice",
+      "name": "THIRD_PARTY_NOTICES",
+      "sha256": "5df09a98cac8843239a4d8f48a85089de6b68ed106612afcd2aa37a6453c2e3f",
+      "size": 25061
+    },
+    {
+      "kind": "installer",
+      "name": "adapter-install.sh",
+      "sha256": "8d77b3fc6a359190583d9786f5dc867f8204689279dbf8aa7dc3847a16421508",
+      "size": 25423
+    },
+    {
+      "kind": "installer",
+      "name": "adapter-v0.61.0-install.sh",
+      "sha256": "8d77b3fc6a359190583d9786f5dc867f8204689279dbf8aa7dc3847a16421508",
+      "size": 25423
+    },
+    {
+      "kind": "binary",
+      "name": "adapter-v0.61.0-linux-amd64",
+      "sha256": "aa70df239288538ad290ecbaed826bfaa884fa5511106443f9cc074211920152",
+      "size": 28037520
+    },
+    {
+      "kind": "binary",
+      "name": "adapter-v0.61.0-linux-arm64",
+      "sha256": "d968063c241284b321e5d98e80ebd73af7744c36843d30efe6a1630aceb139dd",
+      "size": 23647472
+    },
+    {
+      "kind": "binary",
+      "name": "adapter-v0.61.0-macos-arm64.tar.gz",
+      "sha256": "4276615be57feb5e2f39fbfb5e3d7dfa42ee3c57ee09d6830a3ef629eab9b58d",
+      "size": 10958324
+    },
+    {
+      "kind": "binary",
+      "name": "adapterctl-v0.61.0-linux-amd64",
+      "sha256": "1c800aee340d3434be1ed4d15b0e653460df35a60b42cfe8c5e51036cb6bc03f",
+      "size": 43791472
+    },
+    {
+      "kind": "binary",
+      "name": "adapterctl-v0.61.0-linux-arm64",
+      "sha256": "fe59fe19d03aee959881a1241e2126a412eb10b425d653317e2d1c05c8150538",
+      "size": 36338168
+    },
+    {
+      "kind": "binary",
+      "name": "adapterctl-v0.61.0-macos-arm64.tar.gz",
+      "sha256": "8e38af56ca8e1cd5ed2463543ad9ef4cf37f91d64680bc422134bf4ff67bd2e8",
+      "size": 16115570
+    },
+    {
+      "kind": "installer",
+      "name": "breg-install.sh",
+      "sha256": "1f6f02303cacd4c158bad2e9e3d9fe6309d29fa566877b0968afb53d423807b3",
+      "size": 23230
+    },
+    {
+      "kind": "installer",
+      "name": "breg-mcp-install.sh",
+      "sha256": "cda73e58222612287a78f30b15793cb9b05823fe37fa29e93583daf651b8692e",
+      "size": 25414
+    },
+    {
+      "kind": "installer",
+      "name": "breg-mcp-v0.61.0-install.sh",
+      "sha256": "cda73e58222612287a78f30b15793cb9b05823fe37fa29e93583daf651b8692e",
+      "size": 25414
+    },
+    {
+      "kind": "binary",
+      "name": "breg-mcp-v0.61.0-linux-amd64",
+      "sha256": "6c6d8259e0c35b5312465811a4f197336c0f392f0d8a0695d01a17176b886331",
+      "size": 17204472
+    },
+    {
+      "kind": "binary",
+      "name": "breg-mcp-v0.61.0-linux-arm64",
+      "sha256": "76a9f36b65aad1063c04bda418bd62218c46aa7a8e205d3926bcd2f024046d12",
+      "size": 14356968
+    },
+    {
+      "kind": "binary",
+      "name": "breg-mcp-v0.61.0-macos-arm64.tar.gz",
+      "sha256": "117389ec00964819a1edbc1f8d344b8ab26bea021e6d8ef8c4d4dd0d0618be1c",
+      "size": 6956068
+    },
+    {
+      "kind": "installer",
+      "name": "breg-review-install.sh",
+      "sha256": "1336a28d1ed4f6614b28cfc92ad97c0955668fb5c8d55aa3d950e0e7fc81e618",
+      "size": 25525
+    },
+    {
+      "kind": "installer",
+      "name": "breg-review-v0.61.0-install.sh",
+      "sha256": "1336a28d1ed4f6614b28cfc92ad97c0955668fb5c8d55aa3d950e0e7fc81e618",
+      "size": 25525
+    },
+    {
+      "kind": "binary",
+      "name": "breg-review-v0.61.0-linux-amd64",
+      "sha256": "e7be2b83dba1c813d6a5ed15ee6ed0b1e1c51990b8cb88bd7fc9eedb1963caf4",
+      "size": 11845840
+    },
+    {
+      "kind": "binary",
+      "name": "breg-review-v0.61.0-linux-arm64",
+      "sha256": "59b13433d25930debcd9de8fe0e82ea08ab141657218a27f5a6314b6504890c5",
+      "size": 9744744
+    },
+    {
+      "kind": "binary",
+      "name": "breg-review-v0.61.0-macos-arm64.tar.gz",
+      "sha256": "7d5b60ba8a2edcf6df3a1cd10f79bd30dc9b3ea040ad892c775ccfcf82ce8a40",
+      "size": 5058871
+    },
+    {
+      "kind": "installer",
+      "name": "breg-v0.61.0-install.sh",
+      "sha256": "1f6f02303cacd4c158bad2e9e3d9fe6309d29fa566877b0968afb53d423807b3",
+      "size": 23230
+    },
+    {
+      "kind": "binary",
+      "name": "breg-v0.61.0-linux-amd64",
+      "sha256": "fb231099336051fd1c79ef457149773b88e50b4a62c990982ff63d159c793d69",
+      "size": 62643904
+    },
+    {
+      "kind": "binary",
+      "name": "breg-v0.61.0-linux-arm64",
+      "sha256": "4f14050184dcbfa0ba5bf2bb98169bf4da81f8b34d5773598524eec09d6d8c69",
+      "size": 51093408
+    },
+    {
+      "kind": "binary",
+      "name": "breg-v0.61.0-macos-arm64.tar.gz",
+      "sha256": "741fe17b76eba7d9ea3105ee3516c93f26650927daebf9633027d8d1c6ef7448",
+      "size": 22225001
+    },
+    {
+      "kind": "binary",
+      "name": "bregctl-v0.61.0-linux-amd64",
+      "sha256": "95f7b8aaad705734d9bb3abbaca32cfb8b9885fc657c5bc7608ca9ffb6c11925",
+      "size": 90009320
+    },
+    {
+      "kind": "binary",
+      "name": "bregctl-v0.61.0-linux-arm64",
+      "sha256": "53ce79226e62b9b08177e13e9cfe95530cbe2d7209b339f9ea76552d5120b284",
+      "size": 73522288
+    },
+    {
+      "kind": "binary",
+      "name": "bregctl-v0.61.0-macos-arm64.tar.gz",
+      "sha256": "eb86211527f1028a1d8d56274f6a3a13e890f6437affbe1d7a846fccc258c9e6",
+      "size": 31621439
+    },
+    {
+      "kind": "installer",
+      "name": "casework-install.sh",
+      "sha256": "1a9c6bd4dc0e47e7d355ba9152ef777af2688504e74b598ec6847f6d9fcaf0f5",
+      "size": 25445
+    },
+    {
+      "kind": "installer",
+      "name": "casework-v0.61.0-install.sh",
+      "sha256": "1a9c6bd4dc0e47e7d355ba9152ef777af2688504e74b598ec6847f6d9fcaf0f5",
+      "size": 25445
+    },
+    {
+      "kind": "binary",
+      "name": "casework-v0.61.0-linux-amd64",
+      "sha256": "136f38ee5f0e019d6a1adfb67f599df5bf5e7d62ed7149d463b08cdc553e346f",
+      "size": 26924416
+    },
+    {
+      "kind": "binary",
+      "name": "casework-v0.61.0-linux-arm64",
+      "sha256": "d877327513ba621097af3eb27abaf3419c0bcc566490c86366c7ae0436c32271",
+      "size": 22829960
+    },
+    {
+      "kind": "binary",
+      "name": "casework-v0.61.0-macos-arm64.tar.gz",
+      "sha256": "0991c0269140fa0fe5b41620b07eaa509eafde59fbc913132fc51192f30cd246",
+      "size": 10092791
+    },
+    {
+      "kind": "binary",
+      "name": "caseworkctl-v0.61.0-linux-amd64",
+      "sha256": "87ef58bd70c600803e8b7443c0efb7eb5fd88fae228ac434c716a59768d7ea51",
+      "size": 35270384
+    },
+    {
+      "kind": "binary",
+      "name": "caseworkctl-v0.61.0-linux-arm64",
+      "sha256": "8cc23b57d85ae967343196e61fd36b0ffc3427cd113bb7185828497a366608f7",
+      "size": 29077808
+    },
+    {
+      "kind": "binary",
+      "name": "caseworkctl-v0.61.0-macos-arm64.tar.gz",
+      "sha256": "795115fafc20376a8cd01c45a9110df052815c4c3411d77fe3285230362fc5fd",
+      "size": 12960887
+    },
+    {
+      "kind": "installer",
+      "name": "coordinator-install.sh",
+      "sha256": "7fbc6b99affcc69bd32e4f0de547133a1c8e167c5df934419fed2cae110b2693",
+      "size": 25583
+    },
+    {
+      "kind": "installer",
+      "name": "coordinator-v0.61.0-install.sh",
+      "sha256": "7fbc6b99affcc69bd32e4f0de547133a1c8e167c5df934419fed2cae110b2693",
+      "size": 25583
+    },
+    {
+      "kind": "binary",
+      "name": "coordinator-v0.61.0-linux-amd64",
+      "sha256": "a82fe49999ba2badd1a30e3d97fb1e58d7659768f59e5dc65638bc3b3e9bce92",
+      "size": 28283952
+    },
+    {
+      "kind": "binary",
+      "name": "coordinator-v0.61.0-linux-arm64",
+      "sha256": "971c3e3a646a364bd487086a86e5d8e63f5c81f7bdbacd255d7d2487b307f4f6",
+      "size": 23879672
+    },
+    {
+      "kind": "binary",
+      "name": "coordinator-v0.61.0-macos-arm64.tar.gz",
+      "sha256": "ba4b7563e998a7367173b77920adaa89f72a088fd4919675415ec8cac0f3bb59",
+      "size": 10429282
+    },
+    {
+      "kind": "binary",
+      "name": "coordinatorctl-v0.61.0-linux-amd64",
+      "sha256": "6c96cc9f2195da2e143240be67fb5d1acfcba34f9d8716305941bee46f7a41ac",
+      "size": 40847864
+    },
+    {
+      "kind": "binary",
+      "name": "coordinatorctl-v0.61.0-linux-arm64",
+      "sha256": "8ac971d078993260fc438718b1c1c734e082355286062ca49024212fbffadcaa",
+      "size": 33471680
+    },
+    {
+      "kind": "binary",
+      "name": "coordinatorctl-v0.61.0-macos-arm64.tar.gz",
+      "sha256": "6fb37700fcee06f60ca9385677466de9e04325703f750497263a08e415cc8c97",
+      "size": 14642503
+    },
+    {
+      "kind": "installer",
+      "name": "discovery-install.sh",
+      "sha256": "1b1cf3e5e25991ac2b1f7ec34d9e0181dd22ee55a81b46b544583db28abe790e",
+      "size": 26887
+    },
+    {
+      "kind": "installer",
+      "name": "discovery-v0.61.0-install.sh",
+      "sha256": "1b1cf3e5e25991ac2b1f7ec34d9e0181dd22ee55a81b46b544583db28abe790e",
+      "size": 26887
+    },
+    {
+      "kind": "binary",
+      "name": "discovery-v0.61.0-linux-amd64",
+      "sha256": "a5c6409c46f9d779547e12b0dddfbdeb2c36584b867fa18b31a48856799aadc8",
+      "size": 3526304
+    },
+    {
+      "kind": "binary",
+      "name": "discovery-v0.61.0-linux-arm64",
+      "sha256": "8498841a3cb7128b5011d61ad277d18e0dba0071d4fe3399c1ab4d293069b508",
+      "size": 3096816
+    },
+    {
+      "kind": "binary",
+      "name": "discovery-v0.61.0-macos-arm64.tar.gz",
+      "sha256": "e2bec86672fae8fca2ba570e6c8ef5649a60f331a2cf1646dcc0c6f596b46e5b",
+      "size": 1445795
+    },
+    {
+      "kind": "binary",
+      "name": "discoveryctl-v0.61.0-linux-amd64",
+      "sha256": "388f1b5a9225c429bf9fd03db423a1635dd940ff0ad6bcc0322eb982ac996fd3",
+      "size": 25885184
+    },
+    {
+      "kind": "binary",
+      "name": "discoveryctl-v0.61.0-linux-arm64",
+      "sha256": "953229c7492f3fc7ba53a7f6c2eb11c452ef76a9487a13f272f72d34dabf2669",
+      "size": 20993512
+    },
+    {
+      "kind": "binary",
+      "name": "discoveryctl-v0.61.0-macos-arm64.tar.gz",
+      "sha256": "81faae04c6c2087a0f708a61f2577b7bdbc5abc2535c56e791398dd88a9d5792",
+      "size": 10091272
+    },
+    {
+      "kind": "installer",
+      "name": "documents-install.sh",
+      "sha256": "48df14bc460e26b84ee80a3fb074a6d16ece8dfb95762fdb622acc5ff4b76078",
+      "size": 25568
+    },
+    {
+      "kind": "installer",
+      "name": "documents-v0.61.0-install.sh",
+      "sha256": "48df14bc460e26b84ee80a3fb074a6d16ece8dfb95762fdb622acc5ff4b76078",
+      "size": 25568
+    },
+    {
+      "kind": "binary",
+      "name": "documents-v0.61.0-linux-amd64",
+      "sha256": "8803d6c7ade80bbfd84e1b375439da07981adcb34b6f245b7c1e613eaa36f47a",
+      "size": 15944616
+    },
+    {
+      "kind": "binary",
+      "name": "documents-v0.61.0-linux-arm64",
+      "sha256": "30bdd00c0ed394414885743baee5a13ecafdbde057dc8c185bc11174ef4e0eea",
+      "size": 13418176
+    },
+    {
+      "kind": "binary",
+      "name": "documents-v0.61.0-macos-arm64.tar.gz",
+      "sha256": "35688ba8f540dddd62c59a22d1fd579d7b230f3aab9d8f848c37e9934e938c1d",
+      "size": 6665493
+    },
+    {
+      "kind": "binary",
+      "name": "documentsctl-v0.61.0-linux-amd64",
+      "sha256": "73fe9538f2197728e33db773ed7a2cab96cd314aed90d219cf2b8cf1f9f8ccd1",
+      "size": 27629000
+    },
+    {
+      "kind": "binary",
+      "name": "documentsctl-v0.61.0-linux-arm64",
+      "sha256": "110d69daf919821ac482b04b18b2e9e8578c6ed7dd401d7641c7be2b713e99cc",
+      "size": 22565440
+    },
+    {
+      "kind": "binary",
+      "name": "documentsctl-v0.61.0-macos-arm64.tar.gz",
+      "sha256": "d11c212541a8a176d78c8d57e68e9c2fad541a6311666b71b4de27a6496ee123",
+      "size": 10780657
+    },
+    {
+      "kind": "binary",
+      "name": "evidence-oid4vci-v0.61.0-linux-amd64",
+      "sha256": "9e49b64353a90782a820517a0395ea60fcb5ff1e76dd625052509145827220eb",
+      "size": 12962376
+    },
+    {
+      "kind": "binary",
+      "name": "evidence-oid4vci-v0.61.0-linux-arm64",
+      "sha256": "c4e1f73eac11dfd1ea40c7773ec641bd363d7c25e40b4676737d62306d80c019",
+      "size": 10718232
+    },
+    {
+      "kind": "binary",
+      "name": "evidence-oid4vci-v0.61.0-macos-arm64.tar.gz",
+      "sha256": "4b1be8f1a80a749308daf1bd33e87737a00b80b0fc06817b61a2659bf3253abc",
+      "size": 5342922
+    },
+    {
+      "kind": "binary",
+      "name": "evidence-oid4vp-v0.61.0-linux-amd64",
+      "sha256": "f1c6c185c8732190cf23985a3e95ca1866eb45e43b112fc186b9d693febf5135",
+      "size": 11520664
+    },
+    {
+      "kind": "binary",
+      "name": "evidence-oid4vp-v0.61.0-linux-arm64",
+      "sha256": "d746658b3c9052d38d3b31ffabbc5483765185c33d5329b33378e5508b80a9c3",
+      "size": 9445120
+    },
+    {
+      "kind": "binary",
+      "name": "evidence-oid4vp-v0.61.0-macos-arm64.tar.gz",
+      "sha256": "1028efc56c5304248e370cc3c19d48ac7ec986f2b2327accd4afff02676b6e1e",
+      "size": 4925103
+    },
+    {
+      "kind": "binary",
+      "name": "evidence-v0.61.0-linux-amd64",
+      "sha256": "2e5df753f194429fb4af6af1f04989d3cf2d272f89cfcf6a2a6ac87c316f3bd1",
+      "size": 36744424
+    },
+    {
+      "kind": "binary",
+      "name": "evidence-v0.61.0-linux-arm64",
+      "sha256": "0f87cc96e9545e86c17709b1ed71b8ccd3606b2b96d703635b7dfc72c3fda929",
+      "size": 31327464
+    },
+    {
+      "kind": "binary",
+      "name": "evidence-v0.61.0-macos-arm64.tar.gz",
+      "sha256": "90103c1a0e433bb68e220d00d78d01ab741a71895be06cfbebe331ddb4fdb736",
+      "size": 13768554
+    },
+    {
+      "kind": "installer",
+      "name": "evidencectl-install.sh",
+      "sha256": "e6dffafb75cc696cf000534804b896a09ec64616d17fb032a85328807bba0949",
+      "size": 24230
+    },
+    {
+      "kind": "installer",
+      "name": "evidencectl-v0.61.0-install.sh",
+      "sha256": "e6dffafb75cc696cf000534804b896a09ec64616d17fb032a85328807bba0949",
+      "size": 24230
+    },
+    {
+      "kind": "binary",
+      "name": "evidencectl-v0.61.0-linux-amd64",
+      "sha256": "c766910eb8fe7fb9dae037c186e3496b932d2e803a465522d9ffdc220fa98ed9",
+      "size": 39450656
+    },
+    {
+      "kind": "binary",
+      "name": "evidencectl-v0.61.0-linux-arm64",
+      "sha256": "25710762edb881eadd795b7eb8a5709442a6c738a424059b0a21609a7ba18a60",
+      "size": 32430048
+    },
+    {
+      "kind": "binary",
+      "name": "evidencectl-v0.61.0-macos-arm64.tar.gz",
+      "sha256": "430430d36f86c7df4a8705a81517313460a06e024d41d53c943ad3aa80383e1c",
+      "size": 14846183
+    },
+    {
+      "kind": "installer",
+      "name": "messaging-install.sh",
+      "sha256": "961bffdc89c0443bce2416215d7ca734bc9f943dc65e147df21fa0d6633d55f7",
+      "size": 25503
+    },
+    {
+      "kind": "installer",
+      "name": "messaging-v0.61.0-install.sh",
+      "sha256": "961bffdc89c0443bce2416215d7ca734bc9f943dc65e147df21fa0d6633d55f7",
+      "size": 25503
+    },
+    {
+      "kind": "binary",
+      "name": "messaging-v0.61.0-linux-amd64",
+      "sha256": "99978edb29e09db855396ed24de9c62b9ae7a67aecdc7db0bec0f8cb52b5bf66",
+      "size": 20800480
+    },
+    {
+      "kind": "binary",
+      "name": "messaging-v0.61.0-linux-arm64",
+      "sha256": "1028052149df1df0f0288af10ee6225720de9ed97110849e73587c2e56bd3cce",
+      "size": 17827848
+    },
+    {
+      "kind": "binary",
+      "name": "messaging-v0.61.0-macos-arm64.tar.gz",
+      "sha256": "61cb8353494fa02adb4a004095830e5283594b77585a7153a9d35cbbc7e41dec",
+      "size": 8254714
+    },
+    {
+      "kind": "binary",
+      "name": "messagingctl-v0.61.0-linux-amd64",
+      "sha256": "9f79031b8d3efb74c2c7d4c19cf67fd6a5827b76605c0ec3ad0804b4333ebcd8",
+      "size": 31326992
+    },
+    {
+      "kind": "binary",
+      "name": "messagingctl-v0.61.0-linux-arm64",
+      "sha256": "e0657c264d3d7ba2cf1b05b38a8df46d2204024a2ccd8dc70856120b777836d9",
+      "size": 25919784
+    },
+    {
+      "kind": "binary",
+      "name": "messagingctl-v0.61.0-macos-arm64.tar.gz",
+      "sha256": "1eaa429c1594db38cabba93b3534904448281ace1ff09dd5030c39dd025ad4b0",
+      "size": 12037810
+    },
+    {
+      "kind": "binary",
+      "name": "registry-compact-v0.61.0-linux-amd64",
+      "sha256": "42705b27e95c58883cfe368ed6f82f4e7e18ef23d3d88ed5de28876353a3fa29",
+      "size": 123299816
+    },
+    {
+      "kind": "docs",
+      "name": "registry-docs-v0.61.0.tar.gz",
+      "sha256": "268c233216d8012d16c1b4f601e3d59ef88f8aebd62b6580f6516741ac4f70c6",
+      "size": 63798553
+    },
+    {
+      "kind": "binary",
+      "name": "registry-language-server-v0.61.0-linux-amd64",
+      "sha256": "caf6dc08a46e54a32bc69e66059a4a5d7085ce10a88c84f056870787b07c4082",
+      "size": 8999416
+    },
+    {
+      "kind": "binary",
+      "name": "registry-language-server-v0.61.0-macos-arm64.tar.gz",
+      "sha256": "798d389c09898fe833fd32f42a1636db063f9dee6baeb430bda3eb63e409e71c",
+      "size": 3165883
+    },
+    {
+      "kind": "installer",
+      "name": "registry-manifest-install.sh",
+      "sha256": "799866ed53a2ca1b77a236242d7bdf04b3cf226bf90a635861eb81c77c7a370b",
+      "size": 25278
+    },
+    {
+      "kind": "installer",
+      "name": "registry-manifest-v0.61.0-install.sh",
+      "sha256": "799866ed53a2ca1b77a236242d7bdf04b3cf226bf90a635861eb81c77c7a370b",
+      "size": 25278
+    },
+    {
+      "kind": "binary",
+      "name": "registry-manifest-v0.61.0-linux-amd64",
+      "sha256": "d182e381e04915cd9121dd045e4d795d913ef9dde3444d80e4b9563a4d88634f",
+      "size": 9432488
+    },
+    {
+      "kind": "binary",
+      "name": "registry-manifest-v0.61.0-linux-arm64",
+      "sha256": "5045a435b4772d6014d38d99e8b6a6f7b2038e19f82598e46b6a1fa8ea930295",
+      "size": 7513760
+    },
+    {
+      "kind": "binary",
+      "name": "registry-manifest-v0.61.0-macos-arm64",
+      "sha256": "7149aeb284e29d06ae6dbffa685c438dd311cf43642571be5ede1895fb7edad1",
+      "size": 7491408
+    },
+    {
+      "kind": "installer",
+      "name": "registry-render-install.sh",
+      "sha256": "4e787d2bfe23d97e7067031aca63951704f823efea6104d7f8f34653a1e338c9",
+      "size": 25571
+    },
+    {
+      "kind": "installer",
+      "name": "registry-render-v0.61.0-install.sh",
+      "sha256": "4e787d2bfe23d97e7067031aca63951704f823efea6104d7f8f34653a1e338c9",
+      "size": 25571
+    },
+    {
+      "kind": "binary",
+      "name": "registry-render-v0.61.0-linux-amd64",
+      "sha256": "8f408111830104875478050f2f4ac3a93ecd5e8a99f6c60dc918466f995d1463",
+      "size": 73578176
+    },
+    {
+      "kind": "binary",
+      "name": "registry-render-v0.61.0-linux-arm64",
+      "sha256": "7d8e06ff7da8c9dcbca09faebb92d77798e8521e74da901998bdf17e3a22463d",
+      "size": 64952144
+    },
+    {
+      "kind": "binary",
+      "name": "registry-render-v0.61.0-macos-arm64.tar.gz",
+      "sha256": "f65c2d580f8bfb442fa583b4ccf0cc654bf7e682e4227c71b56582dd3acffe21",
+      "size": 30549691
+    },
+    {
+      "kind": "binary",
+      "name": "registry-session-v0.61.0-linux-amd64",
+      "sha256": "25db88f38d7f35abc883ff58ca94ff56824327dff45df5fd4e7041575bd09a6e",
+      "size": 13919480
+    },
+    {
+      "kind": "binary",
+      "name": "registry-session-v0.61.0-linux-arm64",
+      "sha256": "c7de1d2628b64539c76c86d9a146167940cdde3a515c3a028d637d171f9b443b",
+      "size": 11551128
+    },
+    {
+      "kind": "binary",
+      "name": "registry-session-v0.61.0-macos-arm64.tar.gz",
+      "sha256": "64986975b03d9bef2ce0fc5f34dcd3f44e1fba75c9e40a1a3d2f3b9ec233271d",
+      "size": 5863581
+    },
+    {
+      "kind": "security-evidence",
+      "name": "registry-stack-v0.61.0-security-evidence.tar.gz",
+      "sha256": "302b95a3b41aab70409eb23ca56d7c46a4dbb8df45784933dbdf039b1e4e6240",
+      "size": 5099476
+    },
+    {
+      "kind": "sbom",
+      "name": "registry-stack-v0.61.0.sbom.spdx.json",
+      "sha256": "cbfa90d65f6340a8a8d6e4aff5d69c74ed4ee767395e0351e29d4518b1614c92",
+      "size": 18146
+    },
+    {
+      "kind": "client-package",
+      "name": "registry_stack_client-0.61.0-cp311-abi3-macosx_11_0_arm64.whl",
+      "sha256": "6db1ec48278476f79f1fbd73cee6b087604d725a7508df594d210e1ec5fc6337",
+      "size": 18854769
+    },
+    {
+      "kind": "client-package",
+      "name": "registry_stack_client-0.61.0-cp311-abi3-manylinux_2_17_aarch64.manylinux2014_aarch64.whl",
+      "sha256": "ff99b26dc9a34f4a799528aabadab439ed3833f6f17b482ea5c486997e20ef3c",
+      "size": 25609668
+    },
+    {
+      "kind": "client-package",
+      "name": "registry_stack_client-0.61.0-cp311-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+      "sha256": "978a370edab1f259f3e0a187e0d055aa9d4398ec2f64d80e9d272dd93191fc03",
+      "size": 27743315
+    },
+    {
+      "kind": "client-package",
+      "name": "registrystack-client-0.61.0.tgz",
+      "sha256": "e72c7c02d661df025ef4e98a15c8c33f2254c44d995fddd103bbe4a91d246736",
+      "size": 401873
+    },
+    {
+      "kind": "client-package",
+      "name": "registrystack-client-node-0.61.0.tgz",
+      "sha256": "4a65c1dc14cae11ffdd4bcb301807dcde036ace0cef9de480334d7cd90c387be",
+      "size": 69751
+    },
+    {
+      "kind": "client-package",
+      "name": "registrystack-client-node-darwin-arm64-0.61.0.tgz",
+      "sha256": "a50eec918d9c41d8a285745997047b194e0b5fedc17765dbe6d71870a941f67e",
+      "size": 20399147
+    },
+    {
+      "kind": "client-package",
+      "name": "registrystack-client-node-linux-arm64-gnu-0.61.0.tgz",
+      "sha256": "a9039cb25753743c271a10b4e082c2a01e3abc0bbcce4be4a1948d26670153da",
+      "size": 27448935
+    },
+    {
+      "kind": "client-package",
+      "name": "registrystack-client-node-linux-x64-gnu-0.61.0.tgz",
+      "sha256": "446fac7f57f1c8894b31e302f3468d94230d75546926c706f710827bacedbca6",
+      "size": 29172274
+    },
+    {
+      "kind": "installer",
+      "name": "rstack-install.sh",
+      "sha256": "5bcbafa4ee519e0c1ee0e59ec069078213b4afce44ac76c4b225df3fc4ffa454",
+      "size": 11665
+    },
+    {
+      "kind": "installer",
+      "name": "rstack-v0.61.0-install.sh",
+      "sha256": "5bcbafa4ee519e0c1ee0e59ec069078213b4afce44ac76c4b225df3fc4ffa454",
+      "size": 11665
+    },
+    {
+      "kind": "binary",
+      "name": "rstack-v0.61.0-linux-amd64",
+      "sha256": "78f67900f3fd0b12fbb44a3bc3b50eec54a033f0f352e3fff5545f699aa5ca96",
+      "size": 10594496
+    },
+    {
+      "kind": "binary",
+      "name": "rstack-v0.61.0-linux-arm64",
+      "sha256": "ffe8f7063b9ecd569fa33801bcb1ef586891f9a69a47b343fcdb2902cc39f194",
+      "size": 8874304
+    },
+    {
+      "kind": "binary",
+      "name": "rstack-v0.61.0-macos-arm64.tar.gz",
+      "sha256": "c29ef7d3cd595a92686e08acca879ef1ffe26a303b8bee6aef0950e64aa34c86",
+      "size": 3739246
+    },
+    {
+      "kind": "installer",
+      "name": "scheduling-install.sh",
+      "sha256": "6d96ed0504ec530a2c1c4e01a05c58863bb6f0e2611e2e9a5180b7c3ad73ae9e",
+      "size": 26066
+    },
+    {
+      "kind": "installer",
+      "name": "scheduling-v0.61.0-install.sh",
+      "sha256": "6d96ed0504ec530a2c1c4e01a05c58863bb6f0e2611e2e9a5180b7c3ad73ae9e",
+      "size": 26066
+    },
+    {
+      "kind": "binary",
+      "name": "scheduling-v0.61.0-linux-amd64",
+      "sha256": "8ac7c30f687f1b09985a74d6c776383c5c1163a382c0dfce97439fa92517a288",
+      "size": 20904536
+    },
+    {
+      "kind": "binary",
+      "name": "scheduling-v0.61.0-linux-arm64",
+      "sha256": "9840bf75b3e1b726b6294c3f03cd4a46bb63fd9f8d4f943f58de8c92036a5d56",
+      "size": 17827032
+    },
+    {
+      "kind": "binary",
+      "name": "scheduling-v0.61.0-macos-arm64.tar.gz",
+      "sha256": "c2778f573cfb96a82de57dd4912204cfd770e73dfd2500e101408467dd7a340e",
+      "size": 7968339
+    },
+    {
+      "kind": "binary",
+      "name": "schedulingctl-v0.61.0-linux-amd64",
+      "sha256": "1fdcc855baeb58c1696d2071bcea0b1c888254895a76469093dea48b2d8e07f6",
+      "size": 31903840
+    },
+    {
+      "kind": "binary",
+      "name": "schedulingctl-v0.61.0-linux-arm64",
+      "sha256": "5e4ced1a9336c7f480473d382f362a1baeb80d1ee49bb19d9a150f8cad673c32",
+      "size": 26400112
+    },
+    {
+      "kind": "binary",
+      "name": "schedulingctl-v0.61.0-macos-arm64.tar.gz",
+      "sha256": "26bdde7e574470795ad4f84e23d4621986a5afbe31feeb1ee2f0cbd2335ef657",
+      "size": 11771241
+    }
+  ],
+  "release": {
+    "release_id": "beta-75",
+    "source_sha": "677407396c53c709331318908cfddc07173a7712",
+    "tag": "v0.61.0",
+    "version": "0.61.0"
+  },
+  "repository": "registrystack/registry-stack",
+  "sbom": {
+    "name": "registry-stack-v0.61.0.sbom.spdx.json",
+    "sha256": "cbfa90d65f6340a8a8d6e4aff5d69c74ed4ee767395e0351e29d4518b1614c92"
+  },
+  "scans": [
+    {
+      "image": "breg",
+      "name": "breg.grype.json",
+      "sha256": "d13c1d7b957ed0d153bbc544ce8af0d9cd6be2618e46339a66362d4053e025da",
+      "status": "passed"
+    },
+    {
+      "image": "breg-mcp",
+      "name": "breg-mcp.grype.json",
+      "sha256": "2e7799371980f1d51c9e0afa30b9a9ad43b7469cc3887fdb11090afd38e0a1be",
+      "status": "passed"
+    },
+    {
+      "image": "breg-review",
+      "name": "breg-review.grype.json",
+      "sha256": "96759a4b2548ba31c59ff179a7e7ea3ef525a2c2f784e474a75a6526663698ee",
+      "status": "passed"
+    },
+    {
+      "image": "casework",
+      "name": "casework.grype.json",
+      "sha256": "20282345c1619babd37f47ceb66e2e9f3b4dd8a3894df1736642249037780b48",
+      "status": "passed"
+    },
+    {
+      "image": "coordinator",
+      "name": "coordinator.grype.json",
+      "sha256": "1d19dac0c9ba3d754eaea6eab3347d530db7ef77ba5165869e16f48464d740de",
+      "status": "passed"
+    },
+    {
+      "image": "discovery",
+      "name": "discovery.grype.json",
+      "sha256": "ea754a539d1e5b00067953aa40b0c00af785a53b6d24a2f1a297ace6f2d99803",
+      "status": "passed"
+    },
+    {
+      "image": "documents",
+      "name": "documents.grype.json",
+      "sha256": "e8311a4e9116caf691b1216625ad0db0e18664b183920e9f877d24aab895384d",
+      "status": "passed"
+    },
+    {
+      "image": "evidence",
+      "name": "evidence.grype.json",
+      "sha256": "74ad67282bf17259fdf738215718902e2af2709adc512f7f4388d72680cf68e8",
+      "status": "passed"
+    },
+    {
+      "image": "evidence-oid4vci",
+      "name": "evidence-oid4vci.grype.json",
+      "sha256": "226906af563e151178cbbebb35d846b96a97dea330926f76e2cf1b317d4a9299",
+      "status": "passed"
+    },
+    {
+      "image": "evidence-oid4vp",
+      "name": "evidence-oid4vp.grype.json",
+      "sha256": "d8c1b665cd14d6034e8dce1a9f3de0ba9322c1e0ec8dad5592cb25539edffd96",
+      "status": "passed"
+    },
+    {
+      "image": "functions-host",
+      "name": "functions-host.grype.json",
+      "sha256": "c8748e23945252b8489461f91a37b64efc7400c2e35492339fb36a28a5c70bec",
+      "status": "passed"
+    },
+    {
+      "image": "messaging",
+      "name": "messaging.grype.json",
+      "sha256": "6d0bb7aa357cd4c5f0f98bd83321e173363706df72a37b55b6543ce802724435",
+      "status": "passed"
+    },
+    {
+      "image": "registry-compact",
+      "name": "registry-compact.grype.json",
+      "sha256": "f80c96d5652c64b35b5a7fd13b202a99a3174a8d19dc009521769a55d47493da",
+      "status": "passed"
+    },
+    {
+      "image": "registry-render",
+      "name": "registry-render.grype.json",
+      "sha256": "5886b010ab3293b775cda527a7de717506c867db2911ae25175b2a7a7cc54807",
+      "status": "passed"
+    },
+    {
+      "image": "registry-service-runtime",
+      "name": "registry-service-runtime.grype.json",
+      "sha256": "4800ef566cbf1c705febbad6914774768209e423f59f5b20b7417604e0f7a902",
+      "status": "passed"
+    },
+    {
+      "image": "registry-session",
+      "name": "registry-session.grype.json",
+      "sha256": "e973175a6293cdf65ec5bbabc576572826f4039db31f05628cf98b3c87858e9b",
+      "status": "passed"
+    },
+    {
+      "image": "scheduling",
+      "name": "scheduling.grype.json",
+      "sha256": "991d0aa114d05c38df2b37b26342806dcbc603887d8df628c3fd931577e955b7",
+      "status": "passed"
+    }
+  ],
+  "schema_version": "registry-stack.release-candidate.v2",
+  "validity": {
+    "created_at": "2026-12-23T23:45:46Z",
+    "expires_at": "2026-12-30T23:45:46Z"
+  },
+  "workflow": {
+    "path": ".github/workflows/release-candidate.yml",
+    "revision": "677407396c53c709331318908cfddc07173a7712",
+    "run_attempt": 1,
+    "run_id": 51447921160
+  }
+}

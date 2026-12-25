@@ -10,6 +10,7 @@ use std::process::Command;
 use tempfile::TempDir;
 
 const TEST_RELEASE: &str = "v9.8.7";
+const BUNDLE: &str = "registry-stack-v9.8.7-SHA256SUMS.sigstore.json";
 
 #[test]
 fn help_does_not_require_home() {
@@ -89,6 +90,111 @@ fn ordinary_component_selection_is_forwarded_without_a_delimiter() {
         "launcher arguments: {arguments}"
     );
     assert!(!arguments.ends_with("--\nbreg\n"));
+}
+
+#[test]
+fn a_bundle_in_the_asset_directory_is_forwarded() {
+    let fixture = InstallerFixture::new();
+    let without = fixture.command().output().unwrap();
+    assert!(without.status.success(), "{without:?}");
+    let arguments = fs::read_to_string(&fixture.arguments).unwrap();
+    assert!(!arguments.contains("--checksum-bundle"), "{arguments}");
+
+    fs::write(fixture.assets.join(BUNDLE), "bundle\n").unwrap();
+    let with = fixture.command().output().unwrap();
+
+    assert!(with.status.success(), "{with:?}");
+    let arguments = fs::read_to_string(&fixture.arguments).unwrap();
+    let forwarded = arguments
+        .lines()
+        .skip_while(|line| *line != "--checksum-bundle")
+        .nth(1);
+    assert!(
+        forwarded.is_some_and(|path| path.ends_with(&format!("/{BUNDLE}"))),
+        "{arguments}"
+    );
+}
+
+#[test]
+fn a_bundle_that_is_not_a_file_stops_the_installer() {
+    let fixture = InstallerFixture::new();
+    symlink("absent", fixture.assets.join(BUNDLE)).unwrap();
+
+    let output = fixture.command().output().unwrap();
+
+    assert_eq!(output.status.code(), Some(3), "{output:?}");
+    assert!(!fixture.arguments.exists());
+}
+
+#[test]
+fn an_installation_from_the_network_needs_the_bundle() {
+    let fixture = InstallerFixture::new();
+    // Serves the asset directory in the place of the release page.
+    write_executable(
+        &fixture.tools.join("curl"),
+        &format!(
+            "#!/bin/sh\nwhile [ $# -gt 1 ]; do [ \"$1\" = --output ] && out=$2; shift; done\n[ -f '{assets}'/\"${{1##*/}}\" ] || exit 22\ncp '{assets}'/\"${{1##*/}}\" \"$out\"\n",
+            assets = fixture.assets.display()
+        ),
+    );
+
+    let missing = fixture.network_command().output().unwrap();
+    assert_eq!(missing.status.code(), Some(3), "{missing:?}");
+    let stderr = String::from_utf8(missing.stderr).unwrap();
+    assert!(
+        stderr.contains(&format!("Cannot download {BUNDLE}. Nothing was installed.")),
+        "{stderr}"
+    );
+    assert!(!fixture.arguments.exists());
+
+    fs::write(fixture.assets.join(BUNDLE), "bundle\n").unwrap();
+    let complete = fixture.network_command().output().unwrap();
+    assert!(complete.status.success(), "{complete:?}");
+    let arguments = fs::read_to_string(&fixture.arguments).unwrap();
+    assert!(arguments.contains("--checksum-bundle"), "{arguments}");
+    assert!(!arguments.contains("--asset-dir"), "{arguments}");
+}
+
+#[test]
+fn a_release_whose_rstack_does_not_check_is_refused_before_any_download() {
+    let fixture = InstallerFixture::new();
+    let downloads = fixture.tools.join("downloads");
+    write_executable(
+        &fixture.tools.join("curl"),
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexit 22\n",
+            downloads.display()
+        ),
+    );
+
+    for release in ["v0.62.0", "v0.62.99", "v0.9.0"] {
+        for asset_dir in [None, Some(&fixture.assets)] {
+            let mut command = fixture.release_command(release);
+            if let Some(directory) = asset_dir {
+                command.arg("--asset-dir").arg(directory);
+            }
+            let output = command.output().unwrap();
+
+            assert_eq!(output.status.code(), Some(2), "{output:?}");
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            assert!(
+                stderr.contains("installs v0.63.0 and later. Nothing was downloaded."),
+                "{stderr}"
+            );
+            assert!(
+                stderr.contains(&format!(
+                    "https://github.com/registrystack/registry-stack/releases/download/{release}/rstack-{release}-install.sh"
+                )),
+                "{stderr}"
+            );
+            assert!(!downloads.exists(), "{release} was downloaded");
+        }
+    }
+    for release in ["v0.63.0", "v0.100.0", "v1.0.0"] {
+        let output = fixture.release_command(release).output().unwrap();
+        assert!(downloads.exists(), "{release}: {output:?}");
+        fs::remove_file(&downloads).unwrap();
+    }
 }
 
 #[test]
@@ -252,6 +358,16 @@ impl InstallerFixture {
     }
 
     fn command(&self) -> Command {
+        let mut command = self.network_command();
+        command.arg("--asset-dir").arg(&self.assets);
+        command
+    }
+
+    fn network_command(&self) -> Command {
+        self.release_command(TEST_RELEASE)
+    }
+
+    fn release_command(&self, release: &str) -> Command {
         let mut paths = vec![self.tools.clone()];
         paths.extend(std::env::split_paths(
             &std::env::var_os("PATH").unwrap_or_default(),
@@ -259,9 +375,7 @@ impl InstallerFixture {
         let mut command = Command::new("bash");
         command
             .arg(installer_path())
-            .args(["--release", TEST_RELEASE, "--asset-dir"])
-            .arg(&self.assets)
-            .arg("--bin-dir")
+            .args(["--release", release, "--bin-dir"])
             .arg(&self.bin_dir)
             .arg("--install-root")
             .arg(&self.install_root)

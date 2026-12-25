@@ -10,6 +10,28 @@ use std::time::Duration;
 
 const MAX_METADATA_BYTES: usize = 16 * 1024 * 1024;
 
+/// Why a release file could not be opened.
+struct OpenError {
+    /// The file does not exist. Every other failure leaves this open.
+    missing: bool,
+    message: String,
+}
+
+impl From<String> for OpenError {
+    fn from(message: String) -> Self {
+        Self {
+            missing: false,
+            message,
+        }
+    }
+}
+
+impl From<OpenError> for String {
+    fn from(error: OpenError) -> Self {
+        error.message
+    }
+}
+
 pub struct AssetProvider {
     release: String,
     asset_dir: Option<PathBuf>,
@@ -40,18 +62,16 @@ impl AssetProvider {
     /// Fetch a small manifest or checksum list before its digest is known.
     /// Callers must verify it against the expected checksum before using it.
     pub fn fetch_metadata(&self, name: &str) -> Result<Vec<u8>, String> {
-        safe_name(name)?;
-        let mut reader = self.open(name)?;
-        let mut bytes = Vec::new();
-        reader
-            .by_ref()
-            .take((MAX_METADATA_BYTES + 1) as u64)
-            .read_to_end(&mut bytes)
-            .map_err(|error| format!("cannot read {name}: {error}"))?;
-        if bytes.len() > MAX_METADATA_BYTES {
-            return Err(format!("release metadata {name} exceeds 16 MiB"));
+        read_metadata(name, self.open(name)?)
+    }
+
+    /// Like `fetch_metadata`, but a file that does not exist is `None`.
+    pub fn fetch_optional_metadata(&self, name: &str) -> Result<Option<Vec<u8>>, String> {
+        match self.open(name) {
+            Ok(reader) => read_metadata(name, reader).map(Some),
+            Err(error) if error.missing => Ok(None),
+            Err(error) => Err(error.message),
         }
-        Ok(bytes)
     }
 
     /// Create an asset in a staging directory and make it usable only after
@@ -112,18 +132,20 @@ impl AssetProvider {
         }
     }
 
-    fn open(&self, name: &str) -> Result<Box<dyn Read>, String> {
+    fn open(&self, name: &str) -> Result<Box<dyn Read>, OpenError> {
         safe_name(name)?;
         if let Some(directory) = &self.asset_dir {
             let path = directory.join(name);
-            let metadata = fs::symlink_metadata(&path)
-                .map_err(|error| format!("cannot inspect asset {name}: {error}"))?;
+            let metadata = fs::symlink_metadata(&path).map_err(|error| OpenError {
+                missing: error.kind() == std::io::ErrorKind::NotFound,
+                message: format!("cannot inspect asset {name}: {error}"),
+            })?;
             if !metadata.file_type().is_file() {
-                return Err(format!("asset {name} must be a regular file"));
+                return Err(format!("asset {name} must be a regular file").into());
             }
             return File::open(&path)
                 .map(|file| Box::new(file) as Box<dyn Read>)
-                .map_err(|error| format!("cannot open asset {name}: {error}"));
+                .map_err(|error| format!("cannot open asset {name}: {error}").into());
         }
         let url = format!(
             "https://github.com/registrystack/registry-stack/releases/download/{}/{name}",
@@ -138,9 +160,28 @@ impl AssetProvider {
         let response = agent
             .get(&url)
             .call()
-            .map_err(|error| format!("cannot fetch release asset {name}: {error}"))?;
+            .map_err(|error| download_error(name, &error))?;
         Ok(Box::new(response.into_body().into_reader()))
     }
+}
+
+fn download_error(name: &str, error: &ureq::Error) -> OpenError {
+    OpenError {
+        missing: matches!(error, ureq::Error::StatusCode(404)),
+        message: format!("cannot fetch release asset {name}: {error}"),
+    }
+}
+
+fn read_metadata(name: &str, reader: impl Read) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    reader
+        .take((MAX_METADATA_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("cannot read {name}: {error}"))?;
+    if bytes.len() > MAX_METADATA_BYTES {
+        return Err(format!("release metadata {name} exceeds 16 MiB"));
+    }
+    Ok(bytes)
 }
 
 pub fn checksum_for(raw: &[u8], wanted: &str) -> Result<String, String> {
@@ -185,4 +226,23 @@ fn safe_name(name: &str) -> Result<(), String> {
         return Err("asset name must be a safe basename".into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_not_found_counts_as_a_missing_file() {
+        assert!(download_error("name", &ureq::Error::StatusCode(404)).missing);
+        for error in [
+            ureq::Error::StatusCode(403),
+            ureq::Error::StatusCode(500),
+            ureq::Error::HostNotFound,
+            ureq::Error::ConnectionFailed,
+        ] {
+            let error = download_error("name", &error);
+            assert!(!error.missing, "{}", error.message);
+        }
+    }
 }

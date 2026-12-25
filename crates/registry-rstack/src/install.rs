@@ -3,8 +3,10 @@
 
 use crate::assets::{checksum_for, verify_bytes, AssetProvider};
 use crate::model::parse_release_version;
-use crate::store::{GenerationStore, PublicLinkStatus};
+use crate::publisher::{self, PublisherCheck, Refusal};
+use crate::store::{Generation, GenerationStore, MutationGuard, PublicLinkStatus};
 use crate::{Asset, ReleaseManifest, Selection};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fmt;
@@ -18,18 +20,27 @@ use std::time::Duration;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAX_METADATA_BYTES: u64 = 16 * 1024 * 1024;
+/// The default installation paths, relative to the home directory.
+pub(crate) const DEFAULT_INSTALL_ROOT: &str = ".local/lib/registrystack";
+pub(crate) const DEFAULT_BIN_DIR: &str = ".local/bin";
+/// The Sigstore bundle of `SHA256SUMS`, saved beside it in a generation.
+const SAVED_BUNDLE: &str = "SHA256SUMS.sigstore.json";
 const EXECUTABLE_BUSY_RETRIES: usize = 5;
 const EXECUTABLE_BUSY_RETRY_DELAY: Duration = Duration::from_millis(20);
 
 pub struct BootstrapOptions {
     pub release_manifest: PathBuf,
     pub checksum_file: PathBuf,
+    /// The Sigstore bundle of `checksum_file`. Only a first installation from
+    /// `asset_dir` may go on without it.
+    pub checksum_bundle: Option<PathBuf>,
     pub launcher_asset: PathBuf,
     pub asset_dir: Option<PathBuf>,
     pub install_root: PathBuf,
     pub bin_dir: PathBuf,
     pub components: Vec<String>,
     pub all: bool,
+    pub check_publisher: PublisherCheck,
 }
 
 #[derive(Clone, Debug)]
@@ -37,6 +48,105 @@ pub struct ManagerOptions {
     pub install_root: PathBuf,
     pub bin_dir: PathBuf,
     pub asset_dir: Option<PathBuf>,
+    pub check_publisher: PublisherCheck,
+}
+
+impl ManagerOptions {
+    /// Check who signed `checksums`, and return the signing time.
+    ///
+    /// `components` are the ones the running command leaves installed. The
+    /// refusal names them in the command for the installer.
+    fn confirm(
+        &self,
+        release: &str,
+        components: &[String],
+        checksums: &[u8],
+        bundle: &[u8],
+    ) -> Result<Timestamp, String> {
+        (self.check_publisher)(checksums, bundle)
+            .map_err(|refusal| self.refusal_text(&refusal, release, components))
+    }
+
+    fn refusal_text(&self, refusal: &Refusal, release: &str, components: &[String]) -> String {
+        let installer = (release != own_release()).then(|| {
+            let names: String = components.iter().map(|name| format!(" {name}")).collect();
+            format!(
+                "bash rstack-{release}-install.sh --asset-dir DIR{names}{}",
+                self.path_arguments()
+            )
+        });
+        publisher::refusal_text(refusal, release, installer.as_deref())
+    }
+
+    /// How to check an installed release and save its published bundle.
+    pub(crate) fn publisher_steps(&self, release: &str, components: &[String]) -> [String; 2] {
+        let command = match components.first() {
+            Some(component) => format!("install {component}"),
+            None => format!("update --release {release}"),
+        };
+        [
+            format!("Run: rstack {command}{}", self.path_arguments()),
+            format!(
+                "On a server without internet add --asset-dir DIR with {} in it.",
+                publisher::bundle_name(release)
+            ),
+        ]
+    }
+
+    /// The path options a command needs to reach this installation.
+    fn path_arguments(&self) -> String {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let mut arguments = String::new();
+        for (option, path, default) in [
+            ("--install-root", &self.install_root, DEFAULT_INSTALL_ROOT),
+            ("--bin-dir", &self.bin_dir, DEFAULT_BIN_DIR),
+        ] {
+            if home.as_ref().map(|home| home.join(default)).as_ref() != Some(path) {
+                arguments.push_str(&format!(" {option} {}", shell_word(path)));
+            }
+        }
+        arguments
+    }
+}
+
+/// Quote a path for a command that a person copies into a shell.
+fn shell_word(path: &Path) -> String {
+    let text = path.display().to_string();
+    if !text.is_empty()
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"/._-+".contains(&byte))
+    {
+        text
+    } else {
+        format!("'{}'", text.replace('\'', r"'\''"))
+    }
+}
+
+/// What a report says about the publisher of the release.
+#[derive(Debug, Clone, Serialize)]
+pub struct PublisherReport {
+    /// `checked` or `not-checked`.
+    pub publisher: &'static str,
+    pub signed_at: Option<Timestamp>,
+    pub warnings: Vec<String>,
+}
+
+impl PublisherReport {
+    fn new(signed_at: Option<Timestamp>) -> Self {
+        Self {
+            publisher: if signed_at.is_some() {
+                "checked"
+            } else {
+                "not-checked"
+            },
+            signed_at,
+            warnings: signed_at
+                .and_then(|signed_at| publisher::old_release_text(Timestamp::now(), signed_at))
+                .into_iter()
+                .collect(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -47,6 +157,8 @@ pub struct InstallReport {
     pub components: Vec<String>,
     pub download_bytes: u64,
     pub public_link_created: bool,
+    #[serde(flatten)]
+    pub publisher: PublisherReport,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -75,7 +187,11 @@ pub struct UpdateReport {
     pub download_bytes: u64,
     #[serde(rename = "dryRun")]
     pub dry_run: bool,
+    /// A generation was activated. For the selected release this happens only
+    /// to save its bundle.
     pub activated: bool,
+    #[serde(flatten)]
+    pub publisher: PublisherReport,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -144,12 +260,31 @@ pub fn platform() -> Result<&'static str, String> {
     }
 }
 
+fn own_release() -> String {
+    format!("v{}", env!("CARGO_PKG_VERSION"))
+}
+
 pub fn bootstrap(options: BootstrapOptions) -> Result<InstallReport, String> {
     if options.all && !options.components.is_empty() {
         return Err("select component names or --all, but not both".into());
     }
     let manifest_bytes = read_small_file(&options.release_manifest)?;
     let checksum_bytes = read_small_file(&options.checksum_file)?;
+    // The program installs only its own release, which the manifest must name below.
+    let bundle = match &options.checksum_bundle {
+        Some(path) => Some(read_small_file(path)?),
+        None if options.asset_dir.is_none() => {
+            return Err(publisher::missing_text(&own_release(), None));
+        }
+        None => None,
+    };
+    let signed_at = match &bundle {
+        Some(bundle) => Some(
+            (options.check_publisher)(&checksum_bytes, bundle)
+                .map_err(|refusal| publisher::refusal_text(&refusal, &own_release(), None))?,
+        ),
+        None => None,
+    };
     let manifest_name = options
         .release_manifest
         .file_name()
@@ -203,6 +338,12 @@ pub fn bootstrap(options: BootstrapOptions) -> Result<InstallReport, String> {
     let store = GenerationStore::new(options.install_root, options.bin_dir);
     let mutation = store.lock_mutation()?;
     if let Some(current) = mutation.current()? {
+        if bundle.is_none() {
+            return Err(publisher::missing_text(
+                &manifest.release.tag,
+                options.asset_dir.as_deref(),
+            ));
+        }
         let active = read_active_release(current.path())?;
         ensure_not_downgrade(&active.selection.release, &manifest.release.tag)?;
     }
@@ -258,6 +399,9 @@ pub fn bootstrap(options: BootstrapOptions) -> Result<InstallReport, String> {
         .map_err(|error| format!("cannot stage release manifest: {error}"))?;
     fs::write(staged.path().join("SHA256SUMS"), &checksum_bytes)
         .map_err(|error| format!("cannot stage release checksums: {error}"))?;
+    if let Some(bundle) = &bundle {
+        save_bundle(staged.path(), bundle)?;
+    }
     let selection = InstalledSelection {
         schema_version: "registry-stack.install-selection.v1".into(),
         release: manifest.release.tag.clone(),
@@ -280,6 +424,7 @@ pub fn bootstrap(options: BootstrapOptions) -> Result<InstallReport, String> {
         components: plan.components,
         download_bytes: plan.download_bytes,
         public_link_created: link == PublicLinkStatus::Created,
+        publisher: PublisherReport::new(signed_at),
     })
 }
 
@@ -294,7 +439,7 @@ pub fn install(
             "select component names or --all, but not both",
         ));
     }
-    let store = GenerationStore::new(options.install_root, options.bin_dir);
+    let store = GenerationStore::new(&options.install_root, &options.bin_dir);
     let mutation = store.lock_mutation()?;
     let current = mutation
         .current()?
@@ -325,14 +470,17 @@ pub fn install(
         &active.selection.platform,
         desired_names.into_iter().collect(),
     )?;
+    let provider = AssetProvider::new(&active.selection.release, options.asset_dir.clone())?;
+    let (bundle, signed_at) = confirm_active(&active, &provider, &options, &desired)?;
     if desired == active.selection.components {
         return Ok(InstallReport {
             schema_version: "registry.rstack.install.v1",
+            generation: generation_with_bundle(&mutation, &current, &active, &bundle)?,
             release: active.selection.release,
-            generation: current.name().to_owned(),
             components: desired,
             download_bytes: 0,
             public_link_created: false,
+            publisher: PublisherReport::new(Some(signed_at)),
         });
     }
 
@@ -344,10 +492,10 @@ pub fn install(
         .collect();
     let download_bytes =
         component_download_bytes(&active.manifest, &active.selection.platform, &added)?;
-    let provider = AssetProvider::new(&active.selection.release, options.asset_dir)?;
     let generation_name = unique_generation_name(&active.selection.release)?;
     let staged = mutation.stage_generation(&generation_name)?;
     copy_generation_base(current.path(), staged.path())?;
+    save_bundle(staged.path(), &bundle)?;
     copy_components(current.path(), staged.path(), &active.selection.components)?;
     let raw_dir = staged.path().join(".assets");
     fs::create_dir(&raw_dir).map_err(|error| format!("cannot stage release assets: {error}"))?;
@@ -390,7 +538,65 @@ pub fn install(
         components: desired,
         download_bytes,
         public_link_created: link == PublicLinkStatus::Created,
+        publisher: PublisherReport::new(Some(signed_at)),
     })
+}
+
+/// The bundle that confirms the active release, and its signing time.
+///
+/// The published bundle takes the place of a saved one that is absent or cannot
+/// be confirmed. Another signing job or a wrong clock stops at once.
+fn confirm_active(
+    active: &ActiveRelease,
+    provider: &AssetProvider,
+    options: &ManagerOptions,
+    components: &[String],
+) -> Result<(Vec<u8>, Timestamp), String> {
+    let release = &active.selection.release;
+    if let Some(saved) = &active.bundle {
+        match (options.check_publisher)(&active.checksums, saved) {
+            Ok(signed_at) => return Ok((saved.clone(), signed_at)),
+            Err(Refusal::Unconfirmed(_)) => {}
+            Err(refusal @ (Refusal::OtherJob | Refusal::Clock { .. })) => {
+                return Err(options.refusal_text(&refusal, release, components));
+            }
+        }
+    }
+    let bundle = fetch_bundle(provider, release, options).map_err(|error| {
+        if active.bundle.is_some() {
+            format!("{}\n{error}", publisher::saved_unconfirmed_text(release))
+        } else {
+            error
+        }
+    })?;
+    let signed_at = options.confirm(release, components, &active.checksums, &bundle)?;
+    Ok((bundle, signed_at))
+}
+
+/// The active generation when it holds `bundle`, or else an activated copy
+/// that does.
+fn generation_with_bundle(
+    mutation: &MutationGuard<'_>,
+    current: &Generation,
+    active: &ActiveRelease,
+    bundle: &[u8],
+) -> Result<String, String> {
+    if active.bundle.as_deref() == Some(bundle) {
+        return Ok(current.name().to_owned());
+    }
+    let staged = mutation.stage_generation(&unique_generation_name(&active.selection.release)?)?;
+    copy_generation_base(current.path(), staged.path())?;
+    save_bundle(staged.path(), bundle)?;
+    copy_components(current.path(), staged.path(), &active.selection.components)?;
+    write_selection(
+        staged.path(),
+        &active.selection,
+        active.selection.components.clone(),
+    )?;
+    let generation = staged.publish_preverified()?;
+    mutation.ensure_public_link()?;
+    mutation.activate(&generation)?;
+    Ok(generation.name().to_owned())
 }
 
 /// Preview or activate an exact newer release while preserving the installed product set.
@@ -404,7 +610,7 @@ pub fn update(
     if dry_run {
         let current = store.acquire_current().map_err(manager_current_error)?;
         let active = read_active_release(current.path())?;
-        let plan = prepare_update(&active, release, options.asset_dir.clone())?;
+        let plan = prepare_update(&active, release, options)?;
         return Ok(UpdateReport {
             schema_version: "registry.rstack.update.v1",
             current_release: active.selection.release.clone(),
@@ -419,6 +625,7 @@ pub fn update(
             },
             dry_run: true,
             activated: false,
+            publisher: PublisherReport::new(Some(plan.target.signed_at)),
         });
     }
 
@@ -427,18 +634,20 @@ pub fn update(
         ManagerError::domain("no installation is selected; run a release-pinned rstack installer")
     })?;
     let active = read_active_release(current.path())?;
-    let plan = prepare_update(&active, release, options.asset_dir.clone())?;
+    let plan = prepare_update(&active, release, options)?;
     if release == active.selection.release {
+        let generation = generation_with_bundle(&mutation, &current, &active, &plan.target.bundle)?;
         return Ok(UpdateReport {
             schema_version: "registry.rstack.update.v1",
             current_release: active.selection.release.clone(),
             target_release: release.to_owned(),
-            generation: Some(current.name().to_owned()),
+            activated: generation != current.name(),
+            generation: Some(generation),
             components: plan.components,
             added_components: Vec::new(),
             download_bytes: 0,
             dry_run: false,
-            activated: false,
+            publisher: PublisherReport::new(Some(plan.target.signed_at)),
         });
     }
 
@@ -488,6 +697,7 @@ pub fn update(
     .map_err(|error| format!("cannot stage release manifest: {error}"))?;
     fs::write(staged.path().join("SHA256SUMS"), &plan.target.checksums)
         .map_err(|error| format!("cannot stage release checksums: {error}"))?;
+    save_bundle(staged.path(), &plan.target.bundle)?;
     write_selection(
         staged.path(),
         &InstalledSelection {
@@ -511,6 +721,7 @@ pub fn update(
         download_bytes: plan.download_bytes,
         dry_run: false,
         activated: true,
+        publisher: PublisherReport::new(Some(plan.target.signed_at)),
     })
 }
 
@@ -612,6 +823,31 @@ fn manager_current_error(message: String) -> ManagerError {
     }
 }
 
+/// Check the publisher of an installed generation offline, from its saved files.
+/// The result is `None` when the generation has no saved bundle.
+pub fn check_saved_publisher(
+    options: &ManagerOptions,
+    generation: &Path,
+) -> Result<Option<Timestamp>, String> {
+    let active = read_active_release(generation)?;
+    let Some(bundle) = &active.bundle else {
+        return Ok(None);
+    };
+    let release = &active.selection.release;
+    let components = &active.selection.components;
+    match (options.check_publisher)(&active.checksums, bundle) {
+        Ok(signed_at) => Ok(Some(signed_at)),
+        Err(Refusal::Unconfirmed(reason)) => {
+            let [command, asset_dir] = options.publisher_steps(release, components);
+            Err(format!(
+                "{} {command}\n{asset_dir}\nDetail: {reason}",
+                publisher::saved_unconfirmed_text(release)
+            ))
+        }
+        Err(refusal) => Err(options.refusal_text(&refusal, release, components)),
+    }
+}
+
 pub fn read_selection(generation: &Path) -> Result<InstalledSelection, String> {
     let bytes = read_small_file(&generation.join("selection.json"))?;
     let selection: InstalledSelection = serde_json::from_slice(&bytes)
@@ -626,6 +862,8 @@ struct ActiveRelease {
     manifest: ReleaseManifest,
     manifest_bytes: Vec<u8>,
     checksums: Vec<u8>,
+    /// Absent when the program that installed the release did not check it.
+    bundle: Option<Vec<u8>>,
     selection: InstalledSelection,
 }
 
@@ -633,6 +871,8 @@ struct ResolvedRelease {
     manifest: ReleaseManifest,
     manifest_bytes: Vec<u8>,
     checksums: Vec<u8>,
+    bundle: Vec<u8>,
+    signed_at: Timestamp,
 }
 
 struct UpdatePlan {
@@ -645,6 +885,11 @@ struct UpdatePlan {
 fn read_active_release(generation: &Path) -> Result<ActiveRelease, String> {
     let manifest_bytes = read_small_file(&generation.join("manifest.json"))?;
     let checksums = read_small_file(&generation.join("SHA256SUMS"))?;
+    let bundle_path = generation.join(SAVED_BUNDLE);
+    let bundle = match fs::symlink_metadata(&bundle_path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        _ => Some(read_small_file(&bundle_path)?),
+    };
     let manifest = ReleaseManifest::parse(&manifest_bytes)?;
     let manifest_name = format!(
         "registry-stack-{}-release-manifest.json",
@@ -670,6 +915,7 @@ fn read_active_release(generation: &Path) -> Result<ActiveRelease, String> {
         manifest,
         manifest_bytes,
         checksums,
+        bundle,
         selection,
     })
 }
@@ -677,11 +923,13 @@ fn read_active_release(generation: &Path) -> Result<ActiveRelease, String> {
 fn prepare_update(
     active: &ActiveRelease,
     release: &str,
-    asset_dir: Option<PathBuf>,
+    options: &ManagerOptions,
 ) -> Result<UpdatePlan, ManagerError> {
     ensure_not_downgrade(&active.selection.release, release).map_err(ManagerError::domain)?;
-    let target = resolve_release(release, asset_dir)?;
-    if release == active.selection.release && target.manifest_bytes != active.manifest_bytes {
+    let target = resolve_release(release, options, &active.selection.components)?;
+    if release == active.selection.release
+        && (target.manifest_bytes != active.manifest_bytes || target.checksums != active.checksums)
+    {
         return Err(ManagerError::operational(
             "selected release metadata differs from the immutable installed release",
         ));
@@ -740,10 +988,13 @@ fn ensure_not_downgrade(current_release: &str, target_release: &str) -> Result<(
 
 fn resolve_release(
     release: &str,
-    asset_dir: Option<PathBuf>,
+    options: &ManagerOptions,
+    components: &[String],
 ) -> Result<ResolvedRelease, ManagerError> {
-    let provider = AssetProvider::new(release, asset_dir)?;
+    let provider = AssetProvider::new(release, options.asset_dir.clone())?;
     let checksums = provider.fetch_metadata("SHA256SUMS")?;
+    let bundle = fetch_bundle(&provider, release, options)?;
+    let signed_at = options.confirm(release, components, &checksums, &bundle)?;
     let manifest_name = format!("registry-stack-{release}-release-manifest.json");
     let manifest_bytes = provider.fetch_metadata(&manifest_name)?;
     let digest = checksum_for(&checksums, &manifest_name)?;
@@ -758,7 +1009,24 @@ fn resolve_release(
         manifest,
         manifest_bytes,
         checksums,
+        bundle,
+        signed_at,
     })
+}
+
+fn fetch_bundle(
+    provider: &AssetProvider,
+    release: &str,
+    options: &ManagerOptions,
+) -> Result<Vec<u8>, String> {
+    provider
+        .fetch_optional_metadata(&publisher::bundle_name(release))?
+        .ok_or_else(|| publisher::missing_text(release, options.asset_dir.as_deref()))
+}
+
+fn save_bundle(generation: &Path, bundle: &[u8]) -> Result<(), String> {
+    fs::write(generation.join(SAVED_BUNDLE), bundle)
+        .map_err(|error| format!("cannot stage release signature: {error}"))
 }
 
 fn resolve_selection(
