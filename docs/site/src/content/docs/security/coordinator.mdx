@@ -132,6 +132,11 @@ Casework never erases an open request, so the conflict proves that this run has 
 In a rare case the earlier attempt did arrive, the office finished it, and Casework erased it after `accountabilityRetentionDays`. Then another case asked with other content. Coordinator can't tell this case apart and doesn't use an answer from then.
 An expired reply (`review-result-expired`) does not clear the uncertainty. Under the same service identity, Casework recognizes our own request by its idempotency key and does not answer it with this code. If the service identity changed between the two attempts, the refusal can be about our own request, and the office may still be working on it.
 
+A register that does not take a saved BReg command (`action-contract-changed`, `action-unavailable`, `prepared-command-mismatch`) holds the run for a person. Coordinator never prepares the command again by itself, and never accepts another contract than the saved one. BReg's typed refusal of an Action (`422 action.refused`) proves that this attempt changed no record, also when the saved contract does not know its code. An unknown code takes no authored route, and it does not clear the uncertainty of an earlier attempt.
+
+{/* Evidence: crates/registry-coordinator/src/breg_action.rs REGISTER_HOLDS, declared_refusal; crates/registry-coordinator/src/worker.rs person_hold, keep_uncertain;
+    crates/registry-coordinator/tests/postgres_state.rs a_changed_register_action_holds_the_run_and_its_command_goes_on_later, an_unknown_action_refusal_is_certain_only_for_its_own_attempt. */}
+
 ### `COORDINATOR-INV-02`: Scheduling commands are never replayed on inference
 
 Reads run again. Appointment creation and hold confirmation use keyed original-result receipts. Hold creation, rescheduling, and cancellation keep keyed commands without receipt lookup. Unkeyed hold release holds on ambiguity and never replays. Commitments take fresh task-bound authority per attempt, never standing reads.

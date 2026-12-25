@@ -743,6 +743,212 @@ async fn declared_refusal_is_checkpointed_and_prior_uncertainty_cannot_take_its_
     assert_eq!(held_fake.calls.lock().unwrap().len(), 2);
 }
 
+/// The register no longer takes the saved Action. The run waits for a person,
+/// and once the register takes it again the same command goes on.
+#[tokio::test]
+async fn a_changed_register_action_holds_the_run_and_its_command_goes_on_later() {
+    for code in [
+        "action-contract-changed",
+        "action-unavailable",
+        "prepared-command-mismatch",
+    ] {
+        for unclear_before in [false, true] {
+            let h = declared_refusal_harness().await;
+            let run = h.admit().await;
+            let mut outcomes = vec![
+                CallOutcome::Refused { code: code.into() },
+                CallOutcome::Success(json!({
+                    "action":"request-information",
+                    "applicationId":"00000000-0000-4000-8000-000000000101",
+                    "results":{"application":{"recordType":"application",
+                        "recordId":"00000000-0000-4000-8000-000000000001","revision":2}}
+                })),
+            ];
+            if unclear_before {
+                outcomes.insert(0, uncertain());
+            }
+            let fake = DeclaredRefusalFake::new(outcomes);
+            let worker = Worker::new(h.store.clone(), fake.clone());
+            if unclear_before {
+                assert!(worker.tick().await.unwrap(), "the first reply is unclear");
+                h.store.retry_same(run, "binding-a").await.unwrap();
+            }
+            assert!(worker.tick().await.unwrap(), "the register refuses");
+            let held = h.store.status(run).await.unwrap();
+            assert_eq!(held.state, "attention", "{code}");
+            assert_eq!(held.failure_code.as_deref(), Some(code));
+            assert_eq!(held.uncertain, unclear_before, "{code}");
+            assert_eq!(held.step, "action");
+            assert!(h.output_values(run).await.is_empty(), "no route is taken");
+
+            h.store.retry_same(run, "binding-a").await.unwrap();
+            assert!(worker.tick().await.unwrap(), "the same command goes on");
+            assert!(worker.tick().await.unwrap(), "the run ends");
+            let finished = h.store.status(run).await.unwrap();
+            assert_eq!(finished.state, "finished", "{code}");
+            assert_eq!(finished.outcome.as_deref(), Some("applied"));
+            assert!(!finished.uncertain);
+            let calls = fake.calls.lock().unwrap();
+            assert_eq!(calls.len(), if unclear_before { 3 } else { 2 });
+            assert!(calls[0].idempotency_key.is_some());
+            for call in calls.iter() {
+                assert_eq!(
+                    serde_json::to_value(call).unwrap(),
+                    serde_json::to_value(&calls[0]).unwrap(),
+                    "every attempt sends the same command"
+                );
+            }
+        }
+    }
+}
+
+/// A person can end a run that the register holds, when nothing was sent.
+#[tokio::test]
+async fn a_run_held_for_a_changed_register_action_can_be_cancelled() {
+    let h = declared_refusal_harness().await;
+    let run = h.admit().await;
+    let fake = DeclaredRefusalFake::new(vec![CallOutcome::Refused {
+        code: "action-contract-changed".into(),
+    }]);
+    let worker = Worker::new(h.store.clone(), fake.clone());
+    assert!(worker.tick().await.unwrap());
+    assert_eq!(h.store.status(run).await.unwrap().state, "attention");
+    let cancelled = h
+        .store
+        .cancel_owned(
+            run,
+            &actor("operator", true),
+            &attested_reason(
+                CoordinatorReasonCode::RequestWithdrawn,
+                "cancel-after-register-change",
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(cancelled.state, "cancelled");
+    assert!(!worker.tick().await.unwrap(), "nothing is sent any more");
+    assert_eq!(fake.calls.lock().unwrap().len(), 1);
+}
+
+/// Only the same command can settle an unknown result of a BReg Action. A
+/// cancel and the limit of the case both take that away.
+#[tokio::test]
+async fn an_unknown_action_result_is_not_settled_after_a_cancel_or_the_limit() {
+    for (cancelled, reason) in [
+        (true, RetryBlockReason::Cancelled),
+        (false, RetryBlockReason::DeadlineReached),
+    ] {
+        let h = declared_refusal_harness().await;
+        let run = h.admit().await;
+        let fake = DeclaredRefusalFake::new(vec![
+            uncertain(),
+            CallOutcome::Refused {
+                code: "prepared-command-mismatch".into(),
+            },
+        ]);
+        let worker = Worker::new(h.store.clone(), fake.clone());
+        assert!(worker.tick().await.unwrap(), "the first reply is unclear");
+        h.store.retry_same(run, "binding-a").await.unwrap();
+        assert!(worker.tick().await.unwrap(), "the register refuses");
+        let held = h.store.inspect(run, "binding-a").await.unwrap();
+        assert_eq!(held.run.state, "attention");
+        assert!(held.run.uncertain && held.recovery.retry_allowed);
+
+        let operator = actor("operator", true);
+        let lookup = attested_reason(CoordinatorReasonCode::ResponseLost, "look-for-a-receipt");
+        let refusal = h
+            .store
+            .reconcile_owned(run, "binding-a", &operator, &lookup, fake.as_ref())
+            .await
+            .unwrap_err();
+        assert_eq!(refusal.code, "reconciliation-unavailable");
+        assert!(refusal.message.contains("only that can settle"));
+
+        if cancelled {
+            let status = h
+                .store
+                .cancel_owned(
+                    run,
+                    &operator,
+                    &attested_reason(
+                        CoordinatorReasonCode::RequestWithdrawn,
+                        "cancel-an-unknown-result",
+                    ),
+                )
+                .await
+                .unwrap();
+            assert!(status.cancel_requested);
+        } else {
+            h.sql("UPDATE {schema}.runs SET deadline_at=clock_timestamp()-interval '1 second'")
+                .await;
+        }
+        assert_eq!(
+            h.store.retry_same(run, "binding-a").await.unwrap_err().code,
+            "retry-refused"
+        );
+        assert_eq!(
+            h.store
+                .reconcile_owned(run, "binding-a", &operator, &lookup, fake.as_ref())
+                .await
+                .unwrap_err()
+                .code,
+            "reconciliation-unavailable"
+        );
+        assert!(!worker.tick().await.unwrap(), "nothing goes on by itself");
+        let left = h.store.inspect(run, "binding-a").await.unwrap();
+        assert_eq!(left.run.state, "attention", "the run does not end");
+        assert!(left.run.uncertain && !left.recovery.retry_allowed);
+        assert_eq!(left.recovery.reason, Some(reason));
+        assert_eq!(fake.calls.lock().unwrap().len(), 2);
+    }
+}
+
+/// BReg names a refusal that the saved contract does not know. It proves that
+/// this attempt wrote nothing, and says nothing about another one.
+#[tokio::test]
+async fn an_unknown_action_refusal_is_certain_only_for_its_own_attempt() {
+    let unknown =
+        || CallOutcome::DeclaredRefusal(DeclaredRefusal::new("added-later").expect("bounded code"));
+    for (outcomes, state, code, is_uncertain) in [
+        (vec![unknown()], "failed", "product-refused", false),
+        (
+            vec![uncertain(), unknown()],
+            "attention",
+            "product-refused",
+            true,
+        ),
+        (
+            vec![unknown(), uncertain()],
+            "attention",
+            "remote-uncertain",
+            true,
+        ),
+    ] {
+        let h = declared_refusal_harness().await;
+        let run = h.admit().await;
+        let attempts = outcomes.len();
+        let fake = DeclaredRefusalFake::new(outcomes);
+        let worker = Worker::new(h.store.clone(), fake.clone());
+        for attempt in 0..attempts {
+            if attempt > 0 {
+                h.store.retry_same(run, "binding-a").await.unwrap();
+            }
+            assert!(worker.tick().await.unwrap());
+        }
+        let status = h.store.status(run).await.unwrap();
+        assert_eq!(status.state, state);
+        assert_eq!(status.failure_code.as_deref(), Some(code));
+        assert_eq!(status.uncertain, is_uncertain);
+        assert_eq!(status.step, "action", "an unknown code takes no route");
+        assert!(h.output_values(run).await.is_empty());
+        assert!(
+            !h.durable_rows(run).await.contains("added-later"),
+            "the code of the register is not kept"
+        );
+        assert_eq!(fake.calls.lock().unwrap().len(), attempts);
+    }
+}
+
 #[tokio::test]
 async fn declared_refusal_checkpoint_cannot_start_a_later_call_after_deadline() {
     let h = declared_refusal_harness_with(DECLARED_REFUSAL_THEN_CALL_WORKFLOW).await;

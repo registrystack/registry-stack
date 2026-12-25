@@ -1520,7 +1520,7 @@ fn refusal_advice(problem: ProblemCode) -> Option<&'static str> {
         ProblemCode::BindingConflict => "Restore the run's original connection settings in the runtime file and restart the service before retrying.",
         ProblemCode::BindingLiveConflict => "Restore the original connection settings live runs use, or start the service with --recovery-only to investigate.",
         ProblemCode::ReconcileRefused => "Inspect the run: reconcile applies to a held mutation with a prepared command, its original binding and no active lease; use retry-same for a read.",
-        ProblemCode::ReconcileUnsupported => "This operation has no original-result lookup; consult the receiving product's records and cancel the held run when no further execution is appropriate.",
+        ProblemCode::ReconcileUnsupported => "This operation has no original-result lookup; consult the receiving product's records. If inspect shows uncertain: true and retryAllowed: true, do not cancel the run, because only retry-same can still settle the result. Otherwise cancel it when no further execution is appropriate.",
         ProblemCode::CheckNotWaiting => "Run coordinatorctl inspect for the run; Check now applies only to a step that is waiting for a result.",
         ProblemCode::ReconcileRaced => "Inspect the run again; its progress changed during reconciliation.",
         ProblemCode::DeploymentActivationChanged => "An apply changed the active packages; restart the service with the runtime file that apply used.",
@@ -3453,6 +3453,15 @@ mod tests {
             mapping(&decision),
             r#"all(step read /status equals "passed", input /date present true)"#
         );
+    }
+
+    #[test]
+    fn missing_lookup_advice_keeps_the_retry_that_can_settle_the_result() {
+        let advice = ProblemCode::from_code("reconcile.unsupported")
+            .and_then(refusal_advice)
+            .unwrap();
+        assert!(advice.contains("uncertain: true") && advice.contains("retryAllowed: true"));
+        assert!(advice.contains("do not cancel") && advice.contains("only retry-same"));
     }
 
     #[test]

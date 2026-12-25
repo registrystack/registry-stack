@@ -401,6 +401,10 @@ fn registry_metadata() -> Value {
 }
 
 fn submit_metadata() -> ResponseTemplate {
+    response(200, submit_registry())
+}
+
+fn submit_registry() -> Value {
     let text = |id: &str, name: &str, max: u32| {
         json!({"id": id, "apiName": name, "required": true, "nullable": false,
             "classification": "internal", "schema": {"type": "string", "minLength": 1, "maxLength": max},
@@ -427,7 +431,14 @@ fn submit_metadata() -> ResponseTemplate {
             "responseSchema": "action-correct-address-invoke-response"}},
         "bounds": {"maximumTargets": 16, "maximumFieldMutations": 128, "maximumSnapshotBytes": 2097152}
     }]);
-    response(200, registry)
+    registry
+}
+
+/// The same Action in a register whose package changed elsewhere.
+fn changed_registry() -> Value {
+    let mut registry = submit_registry();
+    registry["revision"] = json!(format!("sha256:{}", "d".repeat(64)));
+    registry
 }
 
 fn draft() -> ResponseTemplate {
@@ -870,6 +881,16 @@ impl ProposalRun {
             .await;
     }
 
+    /// Where this run sent something other than a read.
+    async fn sent_to(&self) -> Vec<String> {
+        let requests = self.server.received_requests().await.unwrap();
+        requests
+            .iter()
+            .filter(|request| request.method != "GET")
+            .map(|request| request.url.path().to_owned())
+            .collect()
+    }
+
     async fn assert_submit_writes(&self, accepted_start: bool) -> Vec<HeaderValue> {
         let requests = self.server.received_requests().await.unwrap();
         let mut writes = requests.iter().filter(|request| request.method != "GET");
@@ -1233,6 +1254,138 @@ async fn cancellation_after_a_service_submit_refusal_counts_an_accepted_draft() 
         let inspected = run.inspect_after_restart().await;
         assert_eq!(inspected.run.state, expected);
         assert_draft_effect(&inspected, accepted_start);
+    }
+}
+
+/// The register took the draft and put the submission off. Then its package
+/// changed. The step is certain, and its draft is still in the register.
+#[tokio::test]
+async fn a_submit_held_by_a_changed_register_keeps_its_accepted_draft() {
+    let run = submit_run(project(), None).await;
+    run.refuse_write(true, rate_limited()).await;
+    assert!(run.worker.tick().await.unwrap());
+    let waiting = run.inspect().await;
+    assert_eq!(job_at(&waiting, "call").state, "pending");
+    run.assert_submit_writes(true).await;
+    run.server.reset().await;
+
+    Mock::given(method("GET"))
+        .and(path(METADATA))
+        .respond_with(response(200, changed_registry()))
+        .mount(&run.server)
+        .await;
+    run.h
+        .sql(
+            "UPDATE {schema}.jobs SET next_attempt_at=clock_timestamp() WHERE run_id=$1 AND state='pending'",
+            run.id,
+        )
+        .await;
+    assert!(run.worker.tick().await.unwrap());
+    let held = run.inspect().await;
+    assert_eq!(held.run.state, "attention");
+    assert_eq!(
+        held.run.failure_code.as_deref(),
+        Some("prepared-command-mismatch")
+    );
+    assert!(job_at(&held, "call").command_prepared);
+    assert_draft_effect(&held, true);
+    assert!(run.sent_to().await.is_empty(), "nothing is sent again");
+
+    assert_eq!(run.cancel().await, "cancelled-after-effect");
+    assert_draft_effect(&run.inspect_after_restart().await, true);
+}
+
+/// A run that starts a Proposal and cancels it at once.
+async fn run_that_cancels() -> ProposalRun {
+    let mut workflow = project();
+    workflow["operations"]["follow"]["uses"] = json!("breg.start-proposal/v1");
+    workflow["operations"]["withdraw"] = json!({"uses": "breg.cancel-proposal/v1",
+        "connection": "applications", "action": {"contract": "facilities", "id": ACTION}});
+    workflow["workflow"]["steps"] = json!({
+        "call": {"type": "call", "operation": "follow", "input": {"type": "input"}, "next": "withdraw"},
+        "withdraw": {"type": "call", "operation": "withdraw", "input": {"type": "fields",
+            "fields": {"proposalId": {"type": "step", "step": "call", "path": "/proposalId"}}},
+            "next": "late"},
+        "late": {"type": "finish", "outcome": "late"}
+    });
+    workflow["workflow"]["outcomes"] = json!({"late": {"type": "null"}});
+    let input = json!({"input": {"facilityId": Uuid::new_v4(), "addressLine": "Synthetic street",
+        "city": CITY, "postalCode": "12345"}});
+    ProposalRun::admit(workflow, input, None).await
+}
+
+/// The Proposal moves on in the register between the saved cancellation and its
+/// request. The run waits and sends nothing. While the Proposal is still open,
+/// somebody can cancel it there, and the same step then goes on under any
+/// package of the register.
+#[tokio::test]
+async fn the_cancellation_of_a_proposal_that_moved_on_holds_the_run() {
+    for (moved_on, still_open) in [
+        (terminal_or_rebased(1, "applied"), false),
+        (terminal_or_rebased(1, "rejected"), false),
+        (terminal_or_rebased(2, "submitted"), true),
+    ] {
+        let run = run_that_cancels().await;
+        let proposal = format!("/v1/proposals/{PROPOSAL}");
+        let mut registry = submit_registry();
+        registry["proposals"]["actions"][0]["operations"] = json!(["get", "submit", "cancel"]);
+        let mut open = submitted_proposal();
+        open["links"]["cancel"] = json!({"method": "POST", "path": format!("{proposal}/cancel"),
+            "accessProfile": PROFILE, "operation": "cancel", "ifMatch": "\"proposal-revision-2\""});
+        Mock::given(method("GET"))
+            .and(path(METADATA))
+            .respond_with(response(200, registry))
+            .mount(&run.server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path(START))
+            .respond_with(draft())
+            .mount(&run.server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(proposal.clone()))
+            .respond_with(response(200, open))
+            .up_to_n_times(1)
+            .mount(&run.server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(proposal.clone()))
+            .respond_with(moved_on)
+            .mount(&run.server)
+            .await;
+        assert!(run.worker.tick().await.unwrap(), "the Proposal starts");
+        assert!(run.worker.tick().await.unwrap(), "its cancellation");
+        let held = run.inspect().await;
+        assert_eq!(held.run.step, "withdraw");
+        assert_eq!(held.run.state, "attention");
+        assert_eq!(
+            held.run.failure_code.as_deref(),
+            Some("prepared-command-mismatch")
+        );
+        assert!(!held.run.uncertain);
+        assert_eq!(run.sent_to().await, [START], "no cancellation is sent");
+        run.server.reset().await;
+
+        if !still_open {
+            assert_eq!(run.cancel().await, "cancelled-after-effect");
+            continue;
+        }
+        Mock::given(method("GET"))
+            .and(path(METADATA))
+            .respond_with(response(200, changed_registry()))
+            .mount(&run.server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path(proposal))
+            .respond_with(terminal_or_rebased(2, "cancelled"))
+            .mount(&run.server)
+            .await;
+        run.retry_same_owned(&held).await;
+        run.h.drain(&run.worker).await;
+        let finished = run.inspect().await;
+        assert_eq!(finished.run.state, "finished");
+        assert_eq!(finished.run.outcome.as_deref(), Some("late"));
+        assert!(run.sent_to().await.is_empty());
     }
 }
 

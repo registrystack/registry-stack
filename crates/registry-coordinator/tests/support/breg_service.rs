@@ -129,7 +129,6 @@ impl Breg {
     ) -> Self {
         let citizen = citizen_project.is_some();
         let ctl = binary("COORDINATOR_BREGCTL_BIN");
-        let runtime_binary = binary("COORDINATOR_BREG_BIN");
         let admin_url = std::env::var("COORDINATOR_TEST_DATABASE_URL")
             .expect("owned disposable local PostgreSQL URL is required");
         let suffix = uuid::Uuid::new_v4().simple().to_string();
@@ -164,32 +163,9 @@ impl Breg {
             )).await.expect("fixture administrator creates owned role");
         }
         for (index, database) in service.databases.iter().enumerate() {
-            admin
-                .batch_execute(&format!("CREATE DATABASE {database}"))
-                .await
-                .unwrap();
+            service.create_database(&admin, database).await;
             let mut url = url::Url::parse(&service.admin_url).unwrap();
             url.set_path(&format!("/{database}"));
-            let (owner, connection) = tokio_postgres::connect(url.as_str(), tokio_postgres::NoTls)
-                .await
-                .unwrap();
-            let database_connection = tokio::spawn(connection);
-            owner.batch_execute(&format!(
-                "REVOKE ALL ON DATABASE {database} FROM PUBLIC; GRANT CONNECT, TEMPORARY ON DATABASE {database} TO {}; GRANT CONNECT ON DATABASE {database} TO {}",
-                service.roles[0], service.roles[1]
-            )).await.unwrap();
-            // This is deployment provisioning, not BReg runtime behavior.
-            // It follows BReg postgres::roles::provision_managed_schemas.
-            for schema in [
-                "registry_internal",
-                "registry_data",
-                "registry_source",
-                "registry_derived",
-                "registry_context",
-            ] {
-                owner.batch_execute(&format!("CREATE SCHEMA {schema} AUTHORIZATION {}; REVOKE ALL ON SCHEMA {schema} FROM PUBLIC", service.roles[0])).await.unwrap();
-            }
-            database_connection.abort();
             for (role_index, role) in service.roles.iter().enumerate() {
                 url.set_username(role).unwrap();
                 url.set_password(Some(&password)).unwrap();
@@ -502,22 +478,58 @@ impl Breg {
             ],
             &service.root.join("apply.log"),
         );
-        let log_path = service.root.join("service.log");
-        crate::support::private_file(&log_path, b"");
+        crate::support::private_file(&service.root.join("service.log"), b"");
+        service.base_url = format!("http://{address}");
+        service.serve(&live).await;
+        service
+    }
+
+    /// One empty fixture database, as a deployment hands it to BReg.
+    async fn create_database(&self, admin: &tokio_postgres::Client, database: &str) {
+        admin
+            .batch_execute(&format!("CREATE DATABASE {database}"))
+            .await
+            .unwrap();
+        let mut url = url::Url::parse(&self.admin_url).unwrap();
+        url.set_path(&format!("/{database}"));
+        let (owner, connection) = tokio_postgres::connect(url.as_str(), tokio_postgres::NoTls)
+            .await
+            .unwrap();
+        let database_connection = tokio::spawn(connection);
+        owner.batch_execute(&format!(
+            "REVOKE ALL ON DATABASE {database} FROM PUBLIC; GRANT CONNECT, TEMPORARY ON DATABASE {database} TO {}; GRANT CONNECT ON DATABASE {database} TO {}",
+            self.roles[0], self.roles[1]
+        )).await.unwrap();
+        // This is deployment provisioning, not BReg runtime behavior.
+        // It follows BReg postgres::roles::provision_managed_schemas.
+        for schema in [
+            "registry_internal",
+            "registry_data",
+            "registry_source",
+            "registry_derived",
+            "registry_context",
+        ] {
+            owner.batch_execute(&format!("CREATE SCHEMA {schema} AUTHORIZATION {}; REVOKE ALL ON SCHEMA {schema} FROM PUBLIC", self.roles[0])).await.unwrap();
+        }
+        database_connection.abort();
+    }
+
+    /// Start BReg with this runtime file and wait until it is ready.
+    async fn serve(&mut self, runtime: &Path) {
+        let log_path = self.root.join("service.log");
         let log = std::fs::OpenOptions::new()
             .append(true)
             .open(&log_path)
             .unwrap();
-        service.child = Some(
-            Command::new(runtime_binary)
+        self.child = Some(
+            Command::new(binary("COORDINATOR_BREG_BIN"))
                 .arg("--runtime-config")
-                .arg(live)
+                .arg(runtime)
                 .stdout(Stdio::from(log.try_clone().unwrap()))
                 .stderr(Stdio::from(log))
                 .spawn()
                 .unwrap(),
         );
-        service.base_url = format!("http://{address}");
         let http = registry_platform_httputil::reqwest_client_builder()
             .no_proxy()
             .build()
@@ -525,18 +537,12 @@ impl Breg {
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
             assert!(
-                service
-                    .child
-                    .as_mut()
-                    .unwrap()
-                    .try_wait()
-                    .unwrap()
-                    .is_none(),
+                self.child.as_mut().unwrap().try_wait().unwrap().is_none(),
                 "BReg exited; inspect {}",
                 log_path.display()
             );
             if http
-                .get(format!("{}/ready", service.base_url))
+                .get(format!("{}/ready", self.base_url))
                 .timeout(Duration::from_secs(2))
                 .send()
                 .await
@@ -551,7 +557,117 @@ impl Breg {
             );
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        service
+    }
+
+    /// Change the project, activate it as a successor and serve it at the same
+    /// address. The change must need no reviewed migration.
+    pub async fn activate(&mut self, change: fn(&mut Value)) {
+        let ctl = binary("COORDINATOR_BREGCTL_BIN");
+        let project = self.root.join("project");
+        let source = project.join("registry.yaml");
+        let mut registry: Value =
+            serde_norway::from_str(&std::fs::read_to_string(&source).unwrap()).unwrap();
+        change(&mut registry);
+        document(&source, registry);
+
+        // A successor is rehearsed on an empty database.
+        let (admin, connection) = tokio_postgres::connect(&self.admin_url, tokio_postgres::NoTls)
+            .await
+            .unwrap();
+        let admin_connection = tokio::spawn(connection);
+        let rehearsed = &self.databases[0];
+        admin
+            .batch_execute(&format!("DROP DATABASE {rehearsed} WITH (FORCE)"))
+            .await
+            .unwrap();
+        self.create_database(&admin, rehearsed).await;
+        admin_connection.abort();
+
+        let baseline = self.root.join("build/package");
+        let rehearsal = self.root.join("rehearsal.yaml");
+        let admin_url = self.root.join("admin-url");
+        operator(
+            &ctl,
+            &[
+                "provision".as_ref(),
+                project.as_os_str(),
+                "--baseline-package".as_ref(),
+                baseline.as_os_str(),
+                "--runtime-config".as_ref(),
+                rehearsal.as_os_str(),
+                "--admin-url-file".as_ref(),
+                admin_url.as_os_str(),
+            ],
+            &self.root.join("successor-provision-rehearsal.log"),
+        );
+        let receipt = self.root.join("successor-receipt.json");
+        operator(
+            &ctl,
+            &[
+                "test".as_ref(),
+                project.as_os_str(),
+                "--baseline-package".as_ref(),
+                baseline.as_os_str(),
+                "--runtime-config".as_ref(),
+                rehearsal.as_os_str(),
+                "--credentials".as_ref(),
+                self.root.join("credentials.yaml").as_os_str(),
+                "--output".as_ref(),
+                receipt.as_os_str(),
+            ],
+            &self.root.join("successor-test.log"),
+        );
+        let build = self.root.join("successor-build");
+        operator(
+            &ctl,
+            &[
+                "package".as_ref(),
+                project.as_os_str(),
+                "--baseline-package".as_ref(),
+                baseline.as_os_str(),
+                "--test-receipt".as_ref(),
+                receipt.as_os_str(),
+                "--output".as_ref(),
+                build.as_os_str(),
+            ],
+            &self.root.join("successor-package.log"),
+        );
+        let package = build.join("package");
+        let live = self.root.join("live.yaml");
+        operator(
+            &ctl,
+            &[
+                "provision".as_ref(),
+                "--package".as_ref(),
+                package.as_os_str(),
+                "--runtime-config".as_ref(),
+                live.as_os_str(),
+                "--admin-url-file".as_ref(),
+                admin_url.as_os_str(),
+            ],
+            &self.root.join("successor-provision-live.log"),
+        );
+        let mut child = self.child.take().unwrap();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        // Apply runs under the runtime file of the active package.
+        operator(
+            &ctl,
+            &[
+                "apply".as_ref(),
+                "--runtime-config".as_ref(),
+                live.as_os_str(),
+                "--package".as_ref(),
+                package.as_os_str(),
+            ],
+            &self.root.join("successor-apply.log"),
+        );
+        let mut runtime: Value =
+            serde_norway::from_str(&std::fs::read_to_string(&live).unwrap()).unwrap();
+        runtime["package"]["root"] = json!(package);
+        let successor = self.root.join("successor-live.yaml");
+        document(&successor, runtime);
+        self.serve(&successor).await;
     }
 
     /// The event contract BReg publishes for one hook, as an adopter reads it.

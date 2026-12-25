@@ -1208,7 +1208,7 @@ impl Store {
             // A linked disposition separately pins a conditional service action.
             // Older, general Action snapshots retain their original contract.
             let reviewed=snapshot.as_ref().is_some_and(|s|s.receipt_only(command.request().operation));
-            if !reviewed && !command.request().operation.supports_read_receipt(){return Err(refused("reconciliation-unavailable","this operation has no authoritative original-result lookup; inspect its declared recovery capability or cancel the held run"));}
+            if !reviewed && !command.request().operation.supports_read_receipt(){return Err(refused("reconciliation-unavailable","this operation has no authoritative original-result lookup; where inspection allows retry-same, only that can settle an uncertain result, and a cancel takes it away"));}
             let (Some(snapshot),Some(definition))=(snapshot,definition) else{return Err(refused("payload-erased","only the spent-key tombstone is retained"));};
             let Some(Step::Call{call,next,..})=definition.workflow.steps.get(&step) else{return Err(refused("definition-invalid","pinned step is not a product call"));};
             if !command.matches_call(&definition,call){return Err(refused("reconcile-refused","the original command does not match its pinned operation; preserve the held run for investigation"));}

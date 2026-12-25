@@ -350,7 +350,7 @@ The code of a held run that you cancel after a restore comes from the backup. It
 
 ### Check a register change
 
-A run keeps the contract of each BReg Action from its start. If the register changes such an Action, the call stops the run with `action-contract-changed`.
+A run keeps the contract of each BReg Action from its start. If the register changes such an Action, the call [holds the run](#held-by-the-register) with `action-contract-changed`.
 `coordinatorctl check-actions` finds this out before. It needs the runtime file, reads the database, and changes nothing.
 
 1. Generate the contracts of the changed BReg project: `bregctl generate actions PROJECT --output DIR`.
@@ -363,6 +363,7 @@ A run keeps the contract of each BReg Action from its start. If the register cha
 
    `CONNECTION` is the name of the BReg connection in the runtime file. Without the option, the command asks the running register.
 3. If runs are listed for an Action that is not `equal`, let them finish first, or keep the Action as it is.
+4. Stop Coordinator, activate the project, start Coordinator again.
 
 | `comparison` | Meaning |
 |---|---|
@@ -372,6 +373,7 @@ A run keeps the contract of each BReg Action from its start. If the register cha
 | `not-reachable` | The register could not be read, and `reason` says why. Nothing is known about the Action |
 
 Each line counts the open runs that **could still reach** the Action, how many stand there now, and when the oldest was admitted. Nobody knows yet which way a run will take.
+`stoppedRuns` are those that stand there because the register already refused their saved command, and `oldestStoppedAt` is when the first of them stopped.
 The active package of each workflow is compared too, also without a run, and so is the package of the runtime file. `inActivePackage` and `inRuntimeFilePackage` say which one holds the contract.
 If the runtime file names a version that is not active yet, Coordinator knows only the digest of the active one. Give its directory with `--active-package DIR`. Without it the command fails, because the next case still starts on the active version. Before the first `apply`, only the package of the runtime file is compared.
 The numbers belong to one moment. Runs start and move on after it, so repeat the check just before you activate the project.
@@ -386,6 +388,48 @@ It sees only the contracts of Actions. It does not see a removed field, a strict
     crates/registry-coordinator/src/store/action_runs.rs open_action_runs;
     crates/registry-coordinator/src/breg_action.rs current_action;
     crates/registry-coordinator/tests/deployment_postgres.rs check_actions_counts_the_runs_that_a_register_change_could_stop. */}
+
+#### Held by the register
+
+A run waits in `attention` when the register, as it is now, does not take the saved command of a BReg Action or Proposal. This attempt changed no record. [Inspect the run](#recover-a-run) and look at `uncertain` first:
+
+- **`uncertain: true`: do not cancel the run.** An earlier attempt may have written, so look in the register. Only `retry-same` with the earlier register package, before the limit of the case, can settle the result. BReg then gives the result of the first attempt, or does the write now. After a cancel or after the limit, Coordinator cannot settle it any more.
+  Two steps differ. In a [linked late decision](#handle-a-late-permit-decision), use `reconcile` and never `retry-same`. For the cancellation of a Proposal, see its row in the table.
+- **`uncertain: false`:** this step changed no record. If the step submits a Proposal, a draft can exist all the same. `effects` then shows the step as `accepted`, and a cancel ends the run as `cancelled-after-effect`. [Find the draft](#recover-a-draft-after-a-refused-submit) before you start the case again.
+
+The table and the steps below are for `uncertain: false`, unless they say otherwise.
+
+| `failureCode` | What happened | What you can do |
+|---|---|---|
+| `action-contract-changed` | The Action has another revision or mode than the one the run was started with | Put the Action back and use `retry-same`, or cancel the run and start the case again on a package with the current contract |
+| `action-unavailable` | The register has no such Action, or the access profile does not see it. If the whole access profile is refused, the run ends as `failed` with `product-forbidden` instead | Restore the Action or the permission and use `retry-same`, or cancel the run |
+| `prepared-command-mismatch` | The command was prepared before a register change, and belongs to the register of that time. The Action itself can be unchanged | Cancel the run and start the case again. `retry-same` works only if exactly the earlier register package is active again |
+| `prepared-command-mismatch` at the **cancellation of a Proposal** | The saved cancellation no longer fits the Proposal. Often somebody has decided it | Look at the Proposal in the register first. **Applied or rejected:** cancel the run, and do not start the case again. **Still open:** somebody with `cancel` on that Action cancels it there. `retry-same` then finds it cancelled and the run goes on, also with `uncertain: true` and without the earlier package |
+
+**What `retry-same` needs**, except at the cancellation of a Proposal: see `commandPrepared` of the step in `inspect`. With `true`, the whole earlier register package has to be active again. With `false`, the Action itself is enough.
+
+1. **Before `retry-same`, look for a newer case of the same matter**, also with `uncertain: true`. Each run has its own key, so BReg writes a second time unless one of its rules forbids it. If the newer case has already changed the register, do not use `retry-same`. Otherwise cancel one of the two, but never a run with `uncertain: true`.
+2. **If a rule was withdrawn for safety, cancel the held runs.** Do not put the old rule back to let them through, also not for a run with `uncertain: true`. Leave that run as it is.
+3. Do not wait too long. A held run does not end by itself and keeps its personal data. After the limit of the case, `retry-same` is refused.
+4. `cancel` ends the run and hands the work to the office in `deadlineFollowUp`. Without that member, no office gets it. While an office question of the case is still open, `cancel` can answer [`run.cancel-refused`](#recover-a-run).
+
+`coordinatorctl check-actions` counts these runs for each Action, except those held at the cancellation of a Proposal. It can say `equal` and still show `stoppedRuns`, because another part of the register changed or the Action is back. The run counts of the service show all of them, grouped by `failureCode`, with `earliestStoppedAt`.
+
+A refusal that BReg gives by name but that the saved contract does not know ends the run as `failed` with `product-refused`. BReg changed no record in that attempt, and the run takes no refusal route. If an earlier attempt was unclear, the run stays in `attention` as uncertain.
+
+{/* Evidence: crates/registry-coordinator/src/breg_action.rs REGISTER_HOLDS, binding, execute_as;
+    crates/registry-coordinator/src/breg_proposal.rs cancel;
+    crates/registry-coordinator/tests/breg_action_adapter.rs changed_command_metadata_and_profile_never_send_a_mutation;
+    crates/registry-coordinator/tests/breg_proposal_adapter.rs cancel_rebinds_to_the_current_proposal_and_sends_nothing_once_cancelled;
+    crates/registry-coordinator/tests/breg_proposal_wait_postgres.rs retry_keeps_an_accepted_draft_but_uncertainty_takes_precedence, a_submit_held_by_a_changed_register_keeps_its_accepted_draft, the_cancellation_of_a_proposal_that_moved_on_holds_the_run;
+    crates/registry-coordinator/tests/breg_action_native.rs a_harmless_activation_refuses_the_saved_command_and_changes_no_record;
+    crates/registry-coordinator/tests/worker_kill.rs an_action_killed_after_its_mark_meets_a_changed_register_and_can_still_be_settled;
+    crates/registry-coordinator/tests/read_lease_recovery.rs a_saved_command_that_lapses_before_a_register_change_holds_and_stays_certain;
+    crates/registry-coordinator/src/store.rs command_prepared, RetryBlockReason, draft_accepted;
+    crates/registry-coordinator/src/store/recovery.rs reconciliation-unavailable, cancel_leaves_review_open;
+    crates/registry-coordinator/src/worker.rs person_hold, a_register_that_no_longer_takes_the_saved_action_holds_the_run;
+    crates/registry-coordinator/src/store/find.rs RunGroup;
+    crates/registry-coordinator/tests/postgres_state.rs a_changed_register_action_holds_the_run_and_its_command_goes_on_later, a_run_held_for_a_changed_register_action_can_be_cancelled, an_unknown_action_result_is_not_settled_after_a_cancel_or_the_limit, an_unknown_action_refusal_is_certain_only_for_its_own_attempt. */}
 
 ### Calendar checks
 
@@ -874,7 +918,7 @@ Never infer success or absence from an ordinary record read.
   - A wait first pauses until its next read is allowed. If the wait ends during this pause, Coordinator reads the result once more before it takes the timeout route. A poll of an outside service takes that route at the end of the wait without another read.
   - If the limit of the case passed meanwhile, a call or a wait ends `expired` and the office gets its work. A choice or an ending still goes on.
   - A step has ten attempts, and a lapse uses one, like an answer to try again later. If the worker stops during the tenth attempt, the run is in `attention` with the code `lease-lapsed`, also after the limit of the case.
-  - `inspect` tells two stops with this code apart. With `uncertain: true` a command may have been sent, so check the receiver first. Do not cancel the run while the result is unknown, unless the step is an evaluation: its result cannot be checked. With `uncertain: false` no command is in doubt, but this step may be what stops the service. Look for the cause of the restarts first, then use `retry-same`, which gives the step ten more attempts. After the limit of the case only `cancel` is left.
+  - `inspect` tells two stops with this code apart. With `uncertain: true` a command may have been sent, so check the receiver first. Do not cancel the run while the result is unknown, unless the step is an evaluation: its result cannot be checked. If the register changed meanwhile, [Held by the register](#held-by-the-register) says what can still settle the result. With `uncertain: false` no command is in doubt, but this step may be what stops the service. Look for the cause of the restarts first, then use `retry-same`, which gives the step ten more attempts. After the limit of the case only `cancel` is left.
   - A mutation or evaluation that may have been sent holds `unknown` in `attention`. Only a review withdrawal is sent again.
   - After a crash, look for lines with `reminder-unconfirmed` in the service log and run `coordinatorctl list --unknown-reminders`. A wait goes on even when nobody knows whether its reminder went out.
   - Under a restore hold or restore review only a lapsed read stays due. Every other lapsed step holds.
