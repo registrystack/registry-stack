@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! A `$ref` of a JSON Schema that leads back to itself, or to no known place.
 
+use std::borrow::Cow;
 use std::collections::{HashSet, VecDeque};
 
 use serde_json::Value;
@@ -44,8 +45,10 @@ pub fn circular_reference(schema: &Value) -> Option<String> {
             Value::Object(members) => {
                 if !named && value.get("$ref").is_some_and(Value::is_string) {
                     let next = target(schema, value).filter(|_| !has_id);
-                    match next.filter(|next| !leads_to(schema, next, value, through_fields)) {
-                        Some(next) => open.push_back((place.clone(), next, false)),
+                    match next.filter(|(_, next)| !leads_to(schema, next, value, through_fields)) {
+                        Some((pointer, next)) => {
+                            open.push_back((pointer.into_owned(), next, false))
+                        }
                         None => return Some(place),
                     }
                 }
@@ -98,7 +101,7 @@ fn leads_to(root: &Value, from: &Value, to: &Value, through_fields: bool) -> boo
         if !done.insert(std::ptr::from_ref(schema)) {
             continue;
         }
-        open.extend(target(root, schema));
+        open.extend(target(root, schema).map(|(_, next)| next));
         if through_fields {
             match schema {
                 Value::Object(members) => open.extend(members.values()),
@@ -122,15 +125,15 @@ fn leads_to(root: &Value, from: &Value, to: &Value, through_fields: bool) -> boo
     false
 }
 
-/// What the `$ref` of a schema points to within `root`. A space at the end and a
+/// The pointer from `root` and the schema it names. A space at the end and a
 /// control character are no part of an address, so what they mean is not certain.
-fn target<'a>(root: &'a Value, schema: &Value) -> Option<&'a Value> {
+fn target<'a, 'b>(root: &'a Value, schema: &'b Value) -> Option<(Cow<'b, str>, &'a Value)> {
     let fragment = schema.get("$ref")?.as_str()?.strip_prefix('#')?;
     if fragment.ends_with(' ') || fragment.contains(char::is_control) {
         return None;
     }
     if !fragment.contains('%') {
-        return root.pointer(fragment);
+        return Some((Cow::Borrowed(fragment), root.pointer(fragment)?));
     }
     // A fragment can be percent-encoded. In a form these three have a meaning.
     let fragment = fragment
@@ -138,7 +141,8 @@ fn target<'a>(root: &'a Value, schema: &Value) -> Option<&'a Value> {
         .replace('&', "%26")
         .replace('=', "%3D");
     let (pointer, _) = form_urlencoded::parse(fragment.as_bytes()).next()?;
-    root.pointer(&pointer)
+    let value = root.pointer(&pointer)?;
+    Some((Cow::Owned(pointer.into_owned()), value))
 }
 
 #[cfg(test)]
@@ -184,9 +188,22 @@ mod tests {
     }
 
     #[test]
+    fn a_bad_reference_in_a_target_is_located_from_the_root() {
+        for reference in ["#/more~1info", "#/more%7E1info"] {
+            let schema = json!({
+                "$ref": reference,
+                "more/info": {"anyOf": [true, {"$ref": "#/absent"}]}
+            });
+            let place = circular_reference(&schema).unwrap();
+            assert_eq!(place, "/more~1info/anyOf/1");
+            assert_eq!(schema.pointer(&place), Some(&json!({"$ref": "#/absent"})));
+        }
+    }
+
+    #[test]
     fn a_path_into_data_makes_a_schema_of_it() {
         let schema = json!({"const": [{"$ref": "#/const/0"}], "not": {"$ref": "#/const/0"}});
-        assert_eq!(found(schema), Some("/not".into()));
+        assert_eq!(found(schema), Some("/const/0".into()));
     }
 
     #[test]
@@ -265,7 +282,7 @@ mod tests {
         let next = json!({"$ref": "#/$defs/node", "unevaluatedProperties": false});
         assert_eq!(
             found(tree(json!({"properties": {"next": next}}))),
-            Some("/properties/next".into())
+            Some("/$defs/node/properties/next".into())
         );
     }
 }
