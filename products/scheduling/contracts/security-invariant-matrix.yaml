@@ -281,9 +281,11 @@ invariants:
       grant, a stale observed revision, or a cancellation past its cutoff.
       Every request entry is answered. A commitment nothing decided, because
       its transaction rolled back on a failure, the environment records were
-      replaced under it, or its idempotency key was refused as reused or
-      expired, writes one response entry with the outcome unfinished and a
-      closed reason, and never an authorization verdict. A capacity commit
+      replaced under it, its process serves an earlier policy than the
+      published one while it confirms a hold (commitment.policy-stale), or its
+      idempotency key was refused as reused or expired, writes one response
+      entry with the outcome unfinished and a closed reason, and never an
+      authorization verdict. A capacity commit
       the server refused at ERROR severity rolled back. Any other that is not
       acknowledged is read back on a separate connection that mutates nothing,
       by the row only that writer wrote, never by its transaction identifier,

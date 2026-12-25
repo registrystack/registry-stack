@@ -14,6 +14,14 @@
   stores nothing, so the same `Idempotency-Key` works after the restart. A key
   that already holds a stored `412` keeps answering it, so confirm that hold
   under a new key.
+  A Coordinator run that confirms a hold between `schedulingctl apply` and the
+  restart now waits in `attention` with `transport-uncertain`, where the `412`
+  failed the run. Restart Scheduling, then use `coordinatorctl retry-same` on
+  the runs at the step that confirms the hold. If a run stops again with
+  `product-refused`, no appointment was booked: end it with
+  `coordinatorctl cancel --checked receiver`, release the old hold or let it
+  expire, and start the case again. If it stops with `product-forbidden`, use
+  `coordinatorctl reconcile` first, because the appointment may exist.
 - Confirming a hold on an arrival window now checks that the location is still
   open, as an exact-time hold does. A closure in the records answers
   `409 location.closed`, and a day that the policy no longer opens answers

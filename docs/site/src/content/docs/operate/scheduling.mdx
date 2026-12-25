@@ -364,6 +364,24 @@ If the offering changed, the caller receives `policy.changed`. The hold keeps it
 Restart every Scheduling process after `apply`.
 A process that still serves the earlier policy confirms no hold. It answers `503 service.unavailable`, and the same request with the same `Idempotency-Key` works after the restart.
 
+**If Coordinator confirms holds:** a run that gets this `503` stops in `attention` with `failureCode: transport-uncertain` and `uncertain: true`.
+Coordinator does not send the command again by itself.
+If several calls fail, it can also [pause the connection](../coordinator/#a-service-that-is-down).
+
+1. Restart every Scheduling process first.
+2. Find the runs that wait at the step that confirms the hold: `coordinatorctl list --failure-code transport-uncertain --workflow <workflow> --step <step>`. Lost answers of other services have the same code, so do not retry runs at other steps here.
+3. Use [`coordinatorctl retry-same`](../coordinator/#recover-a-run) on each of these runs. It sends the same command with the same key, and an unchanged hold is booked. Do this before the hold, its task grant or the run deadline ends.
+4. If the run stops again with `product-refused`, Scheduling refused the confirmation and booked no appointment. The offering changed, for example, or the hold expired. Another retry gets the same answer.
+5. If the run stops again with `product-forbidden`, for example because the task grant ended, this does not show whether an earlier attempt booked the appointment. Use [`coordinatorctl reconcile`](../coordinator/#recover-a-run). If it answers `confirmed`, the appointment exists and the run goes on. Otherwise check in Scheduling. Do not start the case again before you know that there is no appointment.
+6. A run refused in one of these ways keeps `uncertain: true`, and a plain `cancel` does not end it. Check in Scheduling that the case has no appointment. Then [end the run](../coordinator/#end-a-run-that-stays-in-doubt) with `coordinatorctl cancel --checked receiver`. This does not release the old hold, which can block a new one. Release it or wait until it expires, then start the case again with a new hold.
+
+{/* Evidence: crates/registry-coordinator/src/adapters.rs, scheduling_failure;
+    crates/registry-coordinator/src/worker.rs, call_result_with_failure;
+    crates/registry-coordinator/src/store/held.rs, cancel_checked;
+    crates/registry-coordinator/src/cli.rs, RetrySame;
+    crates/registry-coordinator/tests/scheduling_grant_native.rs,
+    a_booking_stays_in_doubt_when_its_grant_ended_before_the_repeat. */}
+
 {/* Evidence: crates/registry-scheduling/src/store.rs, check_held_offerings, CommitError::PolicyStale;
     crates/registry-scheduling/tests/postgres_commitments/hold_publication.rs,
     a_hold_confirms_after_another_offering_changes,

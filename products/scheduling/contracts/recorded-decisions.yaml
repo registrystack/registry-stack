@@ -281,11 +281,19 @@ decisions:
     alsoTrue: >-
       Every authored member of the entry counts, its label and reason
       included, and a member added to offerings later counts without a list
-      to extend. Openings, holiday sets, channels, hold length, holds per
-      caller, hooks, and retention are not part of the entry. A confirmation
-      of an exact-time or a window hold runs the opening check of a new
-      booking under the current policy and records, so a day closed since the
-      hold was made refuses it. A held revision that is absent, or stored in
+      to extend. Services, openings, holiday sets, channels, hold length,
+      holds per caller, hooks, and retention are not part of the entry, and
+      neither are the records of locations, pools, and windows. The entry
+      names its service, location, pool, and window by identifier, so a
+      service label can change under a hold, while naming another service
+      refuses it. A confirmation of an exact-time or a window hold runs the
+      opening check of a new booking under the current policy and records, so
+      a day closed since the hold was made refuses it. An exact-time
+      confirmation also checks that each held resource is still in its pool,
+      has the required capabilities, and is available for the held time. A
+      records swap that would move an occupied pool member, or remove or move
+      a held window or cut it below its commitments, is refused before any
+      confirmation can meet it (SCHEDULING-DEC-08). A held revision that is absent, or stored in
       an earlier release's form, refuses the hold as policy.changed. A
       process that does not serve the current policy revision answers
       service.unavailable and stores no receipt, so the same key works after
