@@ -32,6 +32,10 @@
 //! succeeds still grows an age. The verification, erasure, and hook delivery
 //! workers report no pass of their own: a stopped one shows as a growing
 //! oldest-overdue age instead.
+//!
+//! `documents_sending_held` is 1 for a process started without sending and 0
+//! for every other. The oldest-overdue ages grow in a held process, because
+//! those workers do not run.
 
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -183,6 +187,8 @@ pub struct Metrics {
     /// Counts and logs each refusal by the check it failed; its counter is
     /// `documents_request_refusals_total`.
     refusals: RefusalRecorder,
+    /// This process verifies, delivers and erases nothing.
+    sending_held: bool,
     started: Instant,
     /// Seconds after `started` at which each worker last completed a pass.
     last_success: [AtomicU64; 1],
@@ -217,6 +223,7 @@ impl Default for Metrics {
                 &[FailedCheck::Membership, FailedCheck::MandateCheck],
             )
             .expect(DECLARATION),
+            sending_held: false,
             started: Instant::now(),
             last_success: [AtomicU64::new(0)],
         }
@@ -232,6 +239,13 @@ pub struct Sampled {
 }
 
 impl Metrics {
+    /// These metrics for a process that sends nothing while `held`.
+    #[must_use]
+    pub fn with_sending_held(mut self, held: bool) -> Self {
+        self.sending_held = held;
+        self
+    }
+
     /// Count one answered request under its closed labels.
     pub fn record_request(&self, route: &str, method: &Method, status: StatusCode) {
         count(
@@ -278,6 +292,14 @@ impl Metrics {
         self.requests.write(&mut out).expect(DECLARATION);
         self.sample_failures.write(&mut out).expect(DECLARATION);
         self.refusals.counter().write(&mut out).expect(DECLARATION);
+        out.header(
+            "documents_sending_held",
+            Some("Whether this process was started without sending, 1 or 0."),
+            MetricKind::Gauge,
+        )
+        .expect(DECLARATION);
+        out.sample("documents_sending_held", &[], u8::from(self.sending_held))
+            .expect(DECLARATION);
         write_queue(
             &mut out,
             "documents_verification_jobs",

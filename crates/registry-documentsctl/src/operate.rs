@@ -111,6 +111,10 @@ pub(crate) fn plan(path: &Path, declared: DeclaredPosture) -> Outcome {
     }
 }
 
+/// What an operator does after an apply that found the database at the target.
+/// Whether the service was restarted since the activation is not known here.
+const UNCHANGED_NEXT_STEP: &str = "Restart the service unless you know that it was restarted after this activation finished. Then run `documentsctl status --runtime-config FILE`.";
+
 pub(crate) fn apply(
     path: &Path,
     declared: DeclaredPosture,
@@ -134,19 +138,23 @@ pub(crate) fn apply(
             } else {
                 Some(applied.activation.package_digest.clone())
             };
-            Outcome::new(
-                json!({
-                    "runtimeConfig": runtime.given,
-                    "packageDigest": applied.activation.package_digest,
-                    "activeDigest": active_digest,
-                    "change": if applied.recorded { "activate" } else { "none" },
-                    "applied": applied.recorded,
-                    "restartRequired": applied.recorded,
-                    "activation": applied.activation,
-                    "schemaVersionsApplied": applied.schema_versions_applied,
-                }),
-                View::Activation,
-            )
+            let mut report = json!({
+                "runtimeConfig": runtime.given,
+                "packageDigest": applied.activation.package_digest,
+                "activeDigest": active_digest,
+                "change": if applied.recorded { "activate" } else { "none" },
+                "applied": applied.recorded,
+                "activation": applied.activation,
+                "schemaVersionsApplied": applied.schema_versions_applied,
+            });
+            if applied.recorded {
+                report["restartRequired"] = json!(true);
+            } else {
+                report["activeActivationId"] = json!(applied.activation.activation_id);
+                report["activatedAt"] = json!(applied.activation.applied_at);
+                report["nextStep"] = json!(UNCHANGED_NEXT_STEP);
+            }
+            Outcome::new(report, View::Activation)
         }
     }
 }

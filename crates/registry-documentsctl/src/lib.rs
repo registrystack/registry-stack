@@ -1814,6 +1814,16 @@ fn render_activation(report: &Value, stdout: &mut dyn io::Write) -> io::Result<(
             "restart documents serve to load the activated package"
         )?;
     }
+    if let Some(id) = report.get("activeActivationId").and_then(Value::as_str) {
+        writeln!(
+            stdout,
+            "active activation: {id} at {}",
+            text(&report["activatedAt"])
+        )?;
+    }
+    if let Some(next) = report.get("nextStep").and_then(Value::as_str) {
+        writeln!(stdout, "next: {next}")?;
+    }
     Ok(())
 }
 

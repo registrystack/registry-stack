@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- BREAKING: `documentsctl apply` with the package that is already active no longer
+  reports `restartRequired: false`. The command cannot know which package the
+  running service loaded, so that value could leave the earlier one serving.
+  The report now names `activeActivationId` and `activatedAt` from the ledger
+  and a `nextStep`: restart the Document Store unless you know that it was restarted
+  after that activation finished. A recorded activation still reports
+  `restartRequired: true`. Read `change` (`none` or `activate`) to tell the two
+  apart.
+- The Document Store can start without sending or erasing, for use after a
+  restore. No content is verified, no hook is delivered, and no version or
+  orphaned object is erased until the next ordinary start. The records of
+  finished hook deliveries also stay past their retention until then. A new
+  upload stays unverified until then. When the content verifier changed since the backup,
+  every version the earlier one verified is suspended at the start and stays
+  unavailable until then. The API accepts and answers, and lapsed uploads still
+  expire. Deadlines keep running: the next ordinary start erases everything due
+  by then, and never sends a hook past its payload retention. The option for operators is
+  `registry-compact --restore-hold documents`.
+  Rust callers use `StartupInputs::without_sending`. The new gauge
+  `documents_sending_held` is `1` for a process started this way, and a warning
+  at the start names the work that waits. The audit journal does not record it.
+
 ## 0.61.0
 
 - BREAKING: a changed hook destination no longer refuses startup, so a

@@ -32,6 +32,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use clap::{Arg, Command};
+use futures::future::BoxFuture;
 use registry_documents_core::AccessProfiles;
 use registry_platform_audit::{AuditProfile, AuditWriter};
 use registry_platform_config::{DeclaredPosture, PostureReport};
@@ -152,6 +153,7 @@ pub struct StartupInputs {
     config: RuntimeConfig,
     posture: PostureReport,
     package: LoadedPackage,
+    held: bool,
 }
 
 impl StartupInputs {
@@ -182,6 +184,7 @@ impl StartupInputs {
             config,
             posture,
             package,
+            held: false,
         })
     }
 
@@ -193,6 +196,27 @@ impl StartupInputs {
     #[must_use]
     pub fn package(&self) -> &LoadedPackage {
         &self.package
+    }
+
+    /// Serve without the work that sends or erases on its own, for a start
+    /// after a restore: until a start without this, no content is verified, no
+    /// hook is delivered, and nothing is erased, whatever `cleanup.erasure`
+    /// says, nor is old hook metadata pruned. The API runs, and so does the
+    /// cleanup pass, which then only expires uploads. A version verified under
+    /// another verifier binding is still suspended at the start, and stays
+    /// suspended until it is verified again. Deadlines keep running: the next
+    /// ordinary start erases everything due by then, and a hook past its
+    /// payload retention is never delivered.
+    #[must_use]
+    pub fn without_sending(mut self) -> Self {
+        self.held = true;
+        self
+    }
+
+    /// Whether [`Self::without_sending`] applies to this start.
+    #[must_use]
+    pub fn sending_held(&self) -> bool {
+        self.held
     }
 
     /// Prepare the deployment and serve it until `shutdown` resolves, as
@@ -256,6 +280,7 @@ pub struct Prepared {
     alternate_hook_delivery: HookDeliveryService,
     metrics: Arc<Metrics>,
     metrics_listener: Option<(tokio::net::TcpListener, axum::Router)>,
+    held: bool,
     #[cfg(feature = "postgres-test")]
     sampler: Sampler,
 }
@@ -268,7 +293,8 @@ struct Cleanup {
     erasure: Erasure,
     orphan_age: Duration,
     hook_schema: String,
-    hook_horizon: Duration,
+    /// Absent while sending is held.
+    hook_horizon: Option<Duration>,
     dispatcher: Dispatcher<ErasureStore>,
     transport: Arc<ErasureTransport>,
     metrics: Arc<Metrics>,
@@ -392,6 +418,7 @@ async fn prepare_with(
         config,
         posture,
         package,
+        held,
     } = inputs;
     posture.log_startup();
     let secrets = Arc::new(config.secret_resolver()?);
@@ -499,15 +526,19 @@ async fn prepare_with(
     ))
     .map_err(|error| RuntimeError::Dispatch(error.to_string()))?;
     let deadline = TransferDeadline::new(&config.transfers);
-    let metrics = Arc::new(Metrics::default());
+    let metrics = Arc::new(Metrics::default().with_sending_held(held));
     let cleanup = Cleanup {
         store: store.clone(),
         storage: Arc::clone(&storage),
         audit: audit.clone(),
-        erasure: config.cleanup.erasure,
+        erasure: if held {
+            Erasure::Paused
+        } else {
+            config.cleanup.erasure
+        },
         orphan_age: deadline.for_length(ceiling) + ORPHAN_MARGIN,
         hook_schema,
-        hook_horizon: hook_metadata_horizon(&config.retention),
+        hook_horizon: (!held).then(|| hook_metadata_horizon(&config.retention)),
         dispatcher: erasure_dispatcher,
         transport: Arc::new(ErasureTransport::new(store.clone(), Arc::clone(&storage))),
         metrics: Arc::clone(&metrics),
@@ -563,7 +594,12 @@ async fn prepare_with(
             stage: "verifier binding sweep",
             source,
         })?;
-    if suspended > 0 {
+    if suspended > 0 && held {
+        tracing::warn!(
+            suspended,
+            "versions verified under another verifier binding were suspended for verification again, and stay suspended until an ordinary start"
+        );
+    } else if suspended > 0 {
         tracing::warn!(
             suspended,
             "versions verified under another verifier binding were suspended for verification again"
@@ -607,6 +643,7 @@ async fn prepare_with(
         alternate_hook_delivery,
         metrics,
         metrics_listener,
+        held,
         #[cfg(feature = "postgres-test")]
         sampler,
     })
@@ -1153,10 +1190,7 @@ impl Prepared {
 
     /// One drain of the content verification worker per call, stopping
     /// early once `stopped` turns true.
-    fn drain(
-        &self,
-        stopped: watch::Receiver<bool>,
-    ) -> impl FnMut() -> futures::future::BoxFuture<'static, ()> {
+    fn drain(&self, stopped: watch::Receiver<bool>) -> impl FnMut() -> BoxFuture<'static, ()> {
         let worker = Arc::new(self.worker());
         move || {
             let worker = Arc::clone(&worker);
@@ -1190,10 +1224,10 @@ impl Prepared {
             tracing::info!(address = %address, "the Document Store is serving");
         }
         let (stop, stopped) = watch::channel(false);
-        let mut tasks = vec![
+        let mut tasks: Vec<(&'static str, BoxFuture<'static, ()>)> = vec![
             (
                 "content verification worker",
-                tokio::spawn(drain_until_stopped(
+                Box::pin(drain_until_stopped(
                     self.drain(stopped.clone()),
                     self.routes.service.verification_wake(),
                     WORKER_IDLE_POLL,
@@ -1202,13 +1236,13 @@ impl Prepared {
             ),
             (
                 "hook delivery worker",
-                tokio::spawn(self.hook_delivery.worker().run(stopped.clone())),
+                Box::pin(self.hook_delivery.worker().run(stopped.clone())),
             ),
         ];
         match self.cleanup.worker_if_active() {
-            Some(erasure) => {
-                tasks.push(("erasure worker", tokio::spawn(erasure.run(stopped.clone()))))
-            }
+            Some(erasure) => tasks.push(("erasure worker", Box::pin(erasure.run(stopped.clone())))),
+            // The warning below names it with the rest of the held work.
+            None if self.held => {}
             None => {
                 tracing::warn!(
                     "cleanup.erasure is paused: no erasure runs and no orphaned object is erased until it is active again"
@@ -1217,8 +1251,28 @@ impl Prepared {
         }
         tasks.push((
             "cleanup pass",
-            tokio::spawn(Arc::new(self.cleanup).run(stopped.clone())),
+            Box::pin(Arc::new(self.cleanup).run(stopped.clone())),
         ));
+        // A list of what a held start runs, so other work waits by default.
+        if self.held {
+            let (running, waiting): (Vec<_>, Vec<_>) = tasks
+                .into_iter()
+                .partition(|(name, _)| *name == "cleanup pass");
+            tasks = running;
+            let mut waiting: Vec<_> = waiting.iter().map(|(name, _)| *name).collect();
+            // These have no task of their own: the cleanup pass skips them.
+            waiting.extend(["erasure worker", "orphan sweep", "hook metadata pruning"]);
+            tracing::warn!(
+                waiting = %waiting.join(", "),
+                "the Document Store started without sending after a restore; this work does not run until an ordinary start"
+            );
+        }
+        let names: Vec<_> = tasks.iter().map(|(name, _)| *name).collect();
+        tracing::info!(workers = %names.join(", "), "Document Store background work");
+        let tasks = tasks
+            .into_iter()
+            .map(|(name, task)| (name, tokio::spawn(task)))
+            .collect();
         let metrics_task = self.metrics_listener.map(|(listener, app)| {
             tokio::spawn(serve_metrics_until_stopped(
                 listener,

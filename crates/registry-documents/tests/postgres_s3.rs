@@ -11,6 +11,7 @@ mod support;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::body::{Body, Bytes};
 use axum::extract::{OriginalUri, State};
@@ -18,7 +19,7 @@ use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Router;
 use registry_documents::content::StorageError;
-use registry_documents::runtime::{prepare_with_posture, Prepared, RuntimeError};
+use registry_documents::runtime::{prepare_with_posture, Prepared, RuntimeError, StartupInputs};
 use registry_documents_core::ProblemCode;
 use registry_platform_objectstore::ObjectStoreError;
 use serde_json::json;
@@ -1033,6 +1034,113 @@ async fn a_failed_orphan_commit_is_audited_as_failed_and_retried() {
     assert!(fixture.state.bytes.lock().await.is_empty());
 }
 
+/// One start of `deployment` whose log is `log`, held or ordinary. It serves
+/// until the sender it returns is used.
+fn serve(
+    deployment: &Deployment,
+    log: &registry_platform_testing::CapturedDiagnosticLogs,
+    held: bool,
+) -> (
+    tokio::sync::oneshot::Sender<()>,
+    tokio::task::JoinHandle<Result<(), RuntimeError>>,
+) {
+    use tracing::instrument::WithSubscriber as _;
+
+    let mut inputs = StartupInputs::load(&deployment.runtime, support::TEST_POSTURE).unwrap();
+    if held {
+        inputs = inputs.without_sending();
+    }
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let service = inputs.serve_until(async {
+        stopped.await.ok();
+    });
+    (
+        stop,
+        tokio::spawn(service.with_subscriber(log.subscriber())),
+    )
+}
+
+/// A start without sending keeps the objects of unfinished uploads while its
+/// cleanup pass runs, and under another verifier binding it suspends what was
+/// verified and says that it stays suspended. The next ordinary start erases
+/// the objects and verifies again.
+#[tokio::test]
+async fn a_start_without_sending_keeps_orphaned_objects_and_suspended_versions() {
+    let fixture = Fixture::new().await;
+    let (prepared, api) = fixture.start().await;
+    let (_, verified) = upload(&api, &pdf(500, 93)).await;
+    assert_eq!(prepared.verify_due().await, 1);
+    two_old_orphans(&fixture, &api, 94).await;
+    let lapsed = api
+        .reserve(APP, "citizen-delivery", CITIZEN.subject, &pdf(400, 95), PDF)
+        .await;
+    let (_, lapsed, _) = reservation(&lapsed);
+    fixture
+        .deployment
+        .execute(&format!(
+            "UPDATE documents_versions
+                SET reserved_at = reserved_at - interval '2 days',
+                    upload_expires_at = now() - interval '1 second'
+              WHERE version_id = '{lapsed}'"
+        ))
+        .await;
+    drop((api, prepared));
+    let runtime = std::fs::read_to_string(&fixture.deployment.runtime).unwrap();
+    std::fs::write(
+        &fixture.deployment.runtime,
+        runtime.replace("policyId: synthetic-policy", "policyId: later-policy"),
+    )
+    .unwrap();
+    let eligibility =
+        format!("SELECT eligibility FROM documents_versions WHERE version_id = '{verified}'");
+    let expired = format!(
+        "SELECT count(*) FROM documents_versions
+          WHERE version_id = '{lapsed}' AND upload_state = 'expired'"
+    );
+    let staged = "SELECT count(*) FROM documents_staged_objects WHERE NOT committed";
+
+    let log = registry_platform_testing::CapturedDiagnosticLogs::default();
+    let (stop, held) = serve(&fixture.deployment, &log, true);
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while fixture.count(&expired).await == 0 {
+            assert!(!held.is_finished(), "the runtime stopped");
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .expect("the cleanup pass expires the lapsed upload");
+    // The rest of that pass, and the first polls of the other workers.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(fixture.count(staged).await, 2);
+    assert_eq!(fixture.state.bytes.lock().await.len(), 3);
+    let suspended: String = fixture.deployment.scalar(&eligibility).await;
+    assert_eq!(suspended, "suspended");
+    assert!(
+        log.text()
+            .contains("and stay suspended until an ordinary start"),
+        "{}",
+        log.text()
+    );
+    stop.send(()).unwrap();
+    held.await.unwrap().expect("a requested stop is clean");
+
+    let log = registry_platform_testing::CapturedDiagnosticLogs::default();
+    let (stop, ordinary) = serve(&fixture.deployment, &log, false);
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while fixture.count(staged).await != 0
+            || fixture.deployment.scalar::<String>(&eligibility).await != "releasable"
+        {
+            assert!(!ordinary.is_finished(), "the runtime stopped");
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .expect("the ordinary start erases the objects and verifies again");
+    assert_eq!(fixture.state.bytes.lock().await.len(), 1);
+    stop.send(()).unwrap();
+    ordinary.await.unwrap().expect("a requested stop is clean");
+}
+
 /// A commit that arrives after the orphan sweep erased its object finds no
 /// staged row and is refused, so the version stays unfinalized and no
 /// object is left that no row names. The commit is held back by a shared
@@ -1231,7 +1339,7 @@ async fn s3_verification_and_erasure_transports_do_not_deadlock_on_a_single_conn
         registry_documents::config::Erasure::Active,
         std::time::Duration::from_secs(3600),
         &fixture.deployment.schema,
-        std::time::Duration::from_secs(24 * 3600),
+        Some(std::time::Duration::from_secs(24 * 3600)),
     )
     .await
     .expect("cleanup arms due erasure on a single-connection pool");

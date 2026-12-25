@@ -293,6 +293,14 @@ async fn init_package_plan_apply_and_status_activate_a_starter_deployment() {
     assert_eq!(code, 0, "{again:#}");
     assert_eq!(again["change"], "none");
     assert_eq!(again["applied"], false);
+    assert!(again.get("restartRequired").is_none(), "{again}");
+    assert_eq!(
+        again["activeActivationId"],
+        applied["activation"]["activationId"]
+    );
+    assert_eq!(again["activatedAt"], applied["activation"]["appliedAt"]);
+    let next_step = "Restart the service unless you know that it was restarted after this activation finished. Then run `documentsctl status --runtime-config FILE`.";
+    assert_eq!(again["nextStep"], next_step);
 
     let (code, status) = ctl(&["status", "--runtime-config", &runtime]);
     assert_eq!(code, 0, "{status:#}");
