@@ -496,7 +496,10 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::{
-        sync::atomic::{AtomicUsize, Ordering},
+        sync::{
+            atomic::{AtomicUsize, Ordering},
+            mpsc,
+        },
         time::Duration,
     };
 
@@ -634,6 +637,37 @@ mod tests {
         go_on.send(()).unwrap();
         slow.await.unwrap().unwrap();
         large.await.unwrap().unwrap();
+    }
+
+    /// `registry-compact` gives Coordinator two threads. The check of a small
+    /// reply has no limit in time, and two of them may not hold both.
+    #[test]
+    fn two_slow_checks_of_small_replies_stop_no_other_lane() {
+        let service = Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let (started, has_started) = mpsc::channel();
+        let slow = [1, 2].map(|_| {
+            let started = started.clone();
+            let (go_on, wait) = mpsc::channel::<()>();
+            let lane = service.spawn(read(16, move || {
+                started.send(()).unwrap();
+                wait.recv().unwrap();
+                Ok(json!(1))
+            }));
+            has_started.recv_timeout(Duration::from_secs(10)).unwrap();
+            (go_on, lane)
+        });
+        let (answer, answered) = mpsc::channel();
+        service.spawn(async move { answer.send(read(16, || Ok(json!(2))).await).unwrap() });
+        let third = answered.recv_timeout(Duration::from_secs(10));
+        for (go_on, lane) in slow {
+            go_on.send(()).unwrap();
+            assert_eq!(service.block_on(lane).unwrap(), Ok(json!(1)));
+        }
+        assert_eq!(third, Ok(Ok(json!(2))), "a third lane moves");
     }
 
     /// A mistake in Coordinator costs the call that met it, and no other.
