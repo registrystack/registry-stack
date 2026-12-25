@@ -471,7 +471,7 @@ Run the preflight as the runtime user:
 caseworkctl doctor --runtime-config /etc/registry-casework/runtime.yaml
 ```
 
-Doctor checks configuration, package integrity, active database alignment and audit writability. It warns about [blocked open work](#resolve-blocked-open-work) and about serving teams that lack enough distinct reviewers for a stage.
+Doctor checks configuration, package integrity, active database alignment and audit writability. It warns about [blocked open work](#resolve-blocked-open-work), about [officers and applicants with different sign-in addresses](../../configure/casework/#read-the-review-policy-and-its-producer), and about serving teams that lack enough distinct reviewers for a stage.
 It opens no listener and does not probe issuers or providers.
 
 {/* Evidence: crates/registry-caseworkctl/src/project.rs, doctor();

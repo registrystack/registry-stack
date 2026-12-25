@@ -10,8 +10,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use registry_platform_config::{
-    Admitted, CallerIssuerCore, CallerIssuerEntry, ClientList, ClientRule, DevelopmentClass,
-    DevelopmentSetting,
+    Admitted, CallerIssuerCore, CallerIssuerEntry, ClientList, ClientRule, DeclaredActorKind,
+    DevelopmentClass, DevelopmentSetting,
 };
 use registry_platform_yaml::LocalId;
 use serde::{Deserialize, Deserializer};
@@ -29,6 +29,10 @@ pub static UNRESTRICTED_CLIENTS: DevelopmentSetting = DevelopmentSetting {
     summary: "This issuer entry admits a token from every client the issuer signs for",
     production: "List the OAuth clients whose access tokens this issuer entry admits.",
 };
+
+/// An issuer entry through which officers decide has another address than the
+/// `trustedInitiatorIssuer` that `excludeInitiator` compares with.
+pub const INITIATOR_ISSUER_DIFFERS: &str = "casework.runtime.initiator-issuer-differs";
 
 /// One entry of `authentication.oidc.issuers`.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -153,6 +157,26 @@ impl CaseworkIssuer {
         self.access_profiles
             .as_ref()
             .map(|profiles| profiles.iter().map(|id| id.as_str().to_owned()).collect())
+    }
+
+    /// Whether this entry can admit a person. An entry that declares no kind
+    /// can, because the token then says what the caller is.
+    pub(super) fn admits_people(&self) -> bool {
+        if let Some(kind) = &self.core.actor_kind {
+            return kind.get().0 == DeclaredActorKind::Human;
+        }
+        let (Some(kinds), Some(clients)) = (&self.core.client_actor_kinds, self.listed_clients())
+        else {
+            return true;
+        };
+        clients.iter().any(|client| {
+            kinds
+                .get()
+                .0
+                .iter()
+                .find(|(declared, _)| declared.as_str() == client)
+                .is_none_or(|(_, kind)| *kind == DeclaredActorKind::Human)
+        })
     }
 
     /// Whether this issuer entry may reach `profile_id`.

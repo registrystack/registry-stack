@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `caseworkctl check --runtime-config`, `plan`, `apply`, `doctor` and the start
+  warn with `casework.runtime.initiator-issuer-differs` when a policy excludes
+  its initiator and officers can sign in at another address than the producer's
+  `trustedInitiatorIssuer`. There is one warning for each issuer entry and
+  producer. `check --deny-warnings` stops on it. The start and `apply` go on.
 - An open review is blocked when a remaining stage excludes its initiator and the
   package names another `trustedInitiatorIssuer` for its producer than when the
   review was accepted. `plan` counts these reviews, and `apply` needs

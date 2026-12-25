@@ -51,7 +51,10 @@ use thiserror::Error;
 
 mod issuers;
 
-pub use issuers::{CaseworkAllowedClients, CaseworkIssuer, ISSUERS_POINTER, UNRESTRICTED_CLIENTS};
+pub use issuers::{
+    CaseworkAllowedClients, CaseworkIssuer, INITIATOR_ISSUER_DIFFERS, ISSUERS_POINTER,
+    UNRESTRICTED_CLIENTS,
+};
 
 /// The command that builds a Casework package, named in every package refusal.
 pub const PACKAGE_COMMAND: &str = "caseworkctl package";
@@ -1515,6 +1518,53 @@ impl RuntimeConfig {
             })
     }
 
+    /// A policy that excludes its initiator compares the address and the claim
+    /// that a person signs in with. This names each issuer entry through which
+    /// officers can decide such a policy at another address than the producer's
+    /// `trustedInitiatorIssuer`. It is a warning: two addresses can be intended,
+    /// and an installation that has them goes on.
+    #[must_use]
+    pub fn initiator_issuer_warnings(&self, project: &CaseworkProject) -> Vec<Diagnostic> {
+        let mut warnings = Vec::new();
+        for producer in &project.trusted_producers {
+            let Some(recorded) = &producer.trusted_initiator_issuer else {
+                continue;
+            };
+            let deciding: BTreeSet<&str> = project
+                .review_policies
+                .iter()
+                .filter(|policy| producer.review_policies.contains(&policy.id))
+                .flat_map(|policy| &policy.stages)
+                .filter(|stage| stage.exclude_initiator)
+                .flat_map(|stage| &stage.deciding_profiles)
+                .map(String::as_str)
+                .collect();
+            for (id, entry) in self.authentication.oidc.issuers.iter() {
+                let differs = entry.core.provider.issuer.as_str() != recorded.as_str()
+                    && entry.admits_people()
+                    && deciding
+                        .iter()
+                        .any(|profile| entry.reaches_profile(profile));
+                if !differs {
+                    continue;
+                }
+                warnings.push(Diagnostic::warning(
+                    INITIATOR_ISSUER_DIFFERS,
+                    format!(
+                        "{ISSUERS_POINTER}/{}/issuer",
+                        escape_pointer_segment(id.as_str())
+                    ),
+                    format!(
+                        "officers can decide reviews of producer \"{}\" through issuer entry \"{id}\", and its address is not the trustedInitiatorIssuer of that producer; a policy with excludeInitiator needs the same address in both",
+                        producer.id
+                    ),
+                    "Look at where the people who ask for these reviews and the officers sign in. If it is one service, give casework.yaml and the runtime file the same address. If this entry is only for programs, say so with actorKind, clientActorKinds or accessProfiles. If two services are intended, keep all officers at one of them and require a second approval. `caseworkctl check` can then accept this warning with your reason.",
+                ));
+            }
+        }
+        warnings
+    }
+
     fn check_principal_claims(
         &self,
         project: &CaseworkProject,
@@ -2493,6 +2543,18 @@ pub fn check_runtime(
                 .filter(|finding| !reads_deferred_value(&check, finding))
                 .map(|finding| positioned(&check, finding)),
         );
+        diagnostics.extend(
+            project
+                .into_iter()
+                .flat_map(|project| loaded.config.initiator_issuer_warnings(project))
+                .filter(|warning| !reads_deferred_issuer(&check, warning))
+                .map(|mut warning| {
+                    warning.source = check
+                        .error_at(RUNTIME_CONFIG_KIND, "", &warning.path, "", "")
+                        .source;
+                    warning
+                }),
+        );
         diagnostics.extend(issuer_set_diagnostics(&check, &loaded.config));
         diagnostics.extend(hook_destination_diagnostics(&check, &loaded.config));
         diagnostics.extend(runtime_identifier_collision_diagnostics(
@@ -2522,6 +2584,24 @@ pub fn check_runtime(
         unavailable: check.unavailable,
         explicit_settings,
     }
+}
+
+/// Whether a member that decides an [`INITIATOR_ISSUER_DIFFERS`] warning is
+/// still an expression.
+fn reads_deferred_issuer(check: &RuntimeFileCheck<RuntimeConfig>, warning: &Diagnostic) -> bool {
+    let entry = warning
+        .path
+        .strip_suffix("/issuer")
+        .unwrap_or(&warning.path);
+    [
+        "issuer",
+        "accessProfiles",
+        "actorKind",
+        "clientActorKinds",
+        "allowedClients",
+    ]
+    .iter()
+    .any(|member| check.defers_within(&format!("{entry}/{member}")))
 }
 
 /// Whether [`positioned`] places `finding`. An identifier collision and a
@@ -4778,6 +4858,111 @@ mod tests {
             findings.as_slice(),
             [RuntimeConfigError::InvalidContextProviders]
         ));
+    }
+
+    /// The entries that `check` names when officers and initiators sign in at
+    /// different addresses, for a runtime file with these issuer entries.
+    fn differing_initiator_issuers(
+        project: &CaseworkProject,
+        entries: serde_json::Value,
+    ) -> Vec<Diagnostic> {
+        let temp = tempfile::tempdir().unwrap();
+        let mut value = operator_value(temp.path(), temp.path());
+        value["authentication"]["oidc"]["issuers"] = entries;
+        let path = write_operator(&value, temp.path());
+        check_runtime(&path, Some(project), false, TEST_POSTURE)
+            .diagnostics
+            .into_iter()
+            .filter(|found| found.code == "casework.runtime.initiator-issuer-differs")
+            .collect()
+    }
+
+    #[test]
+    fn check_names_each_entry_where_officers_sign_in_at_another_address_than_initiators() {
+        let mut project = CaseworkProject::load(format!(
+            "{}/../../products/casework/examples/canonical-review/casework.yaml",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap();
+        let producer = project
+            .trusted_producers
+            .iter()
+            .find(|producer| producer.trusted_initiator_issuer.is_some())
+            .expect("the example trusts an initiator issuer")
+            .clone();
+        let recorded = producer.trusted_initiator_issuer.clone().unwrap();
+        let entry = |issuer: &str, extra: serde_json::Value| {
+            let mut entry = json!({
+                "issuer": issuer,
+                "audience": "urn:example:casework",
+                "allowedClients": ["casework-console", "review-producer"],
+            });
+            entry
+                .as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            entry
+        };
+        let staff = "https://staff.example.test";
+        let deciding = project
+            .review_policies
+            .iter()
+            .flat_map(|policy| &policy.stages)
+            .find(|stage| stage.exclude_initiator)
+            .expect("the example excludes an initiator")
+            .deciding_profiles[0]
+            .clone();
+
+        // One address for both, and the second entry only for programs.
+        for programs in [
+            json!({"actorKind": "service"}),
+            json!({"clientActorKinds": {"casework-console": "service", "review-producer": "agent"}}),
+            json!({"accessProfiles": [producer.profile.clone()]}),
+        ] {
+            let found = differing_initiator_issuers(
+                &project,
+                json!({"main": entry(&recorded, json!({})), "programs": entry(staff, programs)}),
+            );
+            assert!(found.is_empty(), "{found:?}");
+        }
+
+        // The entry that has the address does not cover the one beside it.
+        for people in [
+            json!({}),
+            json!({"actorKind": "human"}),
+            json!({"clientActorKinds": {"review-producer": "service"}}),
+            json!({"clientActorKinds": {"casework-console": "human", "review-producer": "service"}}),
+            json!({"accessProfiles": [deciding.clone()]}),
+        ] {
+            let found = differing_initiator_issuers(
+                &project,
+                json!({"main": entry(&recorded, json!({})), "staff": entry(staff, people)}),
+            );
+            let [warning] = found.as_slice() else {
+                panic!("one entry differs: {found:?}");
+            };
+            assert_eq!(warning.severity, registry_platform_yaml::Severity::Warning);
+            assert_eq!(warning.path, "/authentication/oidc/issuers/staff/issuer");
+            assert!(warning.source.as_ref().unwrap().line.is_some());
+            assert!(warning.message.contains("\"staff\""), "{warning:?}");
+            assert!(warning.message.contains(&producer.id), "{warning:?}");
+        }
+
+        // An address that is filled in later is not compared.
+        let deferred = differing_initiator_issuers(
+            &project,
+            json!({"main": entry("${CASEWORK_ISSUER}", json!({}))}),
+        );
+        assert!(deferred.is_empty(), "{deferred:?}");
+
+        for policy in &mut project.review_policies {
+            for stage in &mut policy.stages {
+                stage.exclude_initiator = false;
+            }
+        }
+        let allowed =
+            differing_initiator_issuers(&project, json!({"staff": entry(staff, json!({}))}));
+        assert!(allowed.is_empty(), "{allowed:?}");
     }
 
     fn document_store_block() -> serde_json::Value {

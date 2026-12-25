@@ -168,7 +168,7 @@ Secret files follow [Secret files](../hardening-checklist/#secret-files) (use `m
 7. **Treat `publicReason` and applicant ask text as released text** (`CASEWORK-RES-06`).
 8. **Use HTTPS issuers with explicit `allowedClients`** (production refuses `allowInsecureHttp: true` and `allowedClients: unrestricted`, `CASEWORK-RES-08`).
 9. **Add compromised or retiring `kid` values to `revokedKeyIds`, restart all instances, and revoke at the issuer** and other relying parties (`CASEWORK-RES-09`).
-10. **Standardise human `principalClaim` across all human profiles and pin `trustedInitiatorPrincipalClaim`** beside `trustedInitiatorIssuer` (`CASEWORK-SEC-16`, required on successor packages over sealed v0.52 packages).
+10. **Standardise human `principalClaim` across all human profiles and pin `trustedInitiatorPrincipalClaim`** beside `trustedInitiatorIssuer`, and let officers sign in at that same address (`CASEWORK-SEC-16`, required on successor packages over sealed v0.52 packages). `check`, `plan`, `apply`, `doctor` and the start warn where the two differ.
 11. **Verify the migration credential owns the activation ledger** before unattended `caseworkctl apply` (`plan` reads only the runtime role).
 12. **Set `audit.retentionDays` (1 to 36500) when audit writes to a file.** Casework does not start without it. Ship sealed files off-host before that period ends.
 13. **Run a content verifier for files of results, and give Casework's Document Store client to nothing else** (`CASEWORK-RES-12`).

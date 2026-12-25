@@ -258,3 +258,66 @@ fn every_maintained_project_declares_its_choice() {
         run(&["check", path, "--deny-warnings"], 0);
     }
 }
+
+/// Two sign-in services can be intended. The project then says so with a
+/// reason, and no policy digest changes.
+#[test]
+fn an_intended_second_sign_in_address_is_accepted_with_a_reason() {
+    let root = tempfile::tempdir().expect("temporary directory");
+    let project = root.path().canonicalize().unwrap().join("project");
+    let directory = project.to_str().unwrap();
+    run(&["init", directory, "--template", "canonical-review"], 0);
+    let runtime = project.join("runtime.example.yaml");
+    let check = [
+        "check",
+        directory,
+        "--runtime-config",
+        runtime.to_str().unwrap(),
+    ];
+    let strict = [&check[..], &["--deny-warnings"]].concat();
+    run(&strict, 0);
+
+    let authored = std::fs::read_to_string(&runtime).unwrap();
+    let address = "        issuer: https://identity.example.test\n";
+    assert!(authored.contains(address));
+    std::fs::write(
+        &runtime,
+        authored.replace(address, "        issuer: https://staff.example.test\n"),
+    )
+    .unwrap();
+    let code = "casework.runtime.initiator-issuer-differs";
+    let warning = |report: &Value| {
+        let found: Vec<_> = report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item["code"] == code)
+            .cloned()
+            .collect();
+        assert_eq!(found.len(), 1, "{report}");
+        found[0].clone()
+    };
+    let report = run(&check, 0);
+    let scope = warning(&report)["scope"].clone();
+    assert_eq!(scope["file"], "runtime.example.yaml", "{report}");
+    warning(&run(&strict, 1));
+
+    std::fs::write(
+        project.join("check-acceptances.yaml"),
+        format!(
+            "apiVersion: id.registrystack.org/formats/platform/check-acceptances/v1alpha1\nkind: PlatformCheckAcceptances\nacceptances:\n  - code: {code}\n    scope:\n      file: {}\n      path: {}\n    reason: Applicants use the national service, and two officers approve.\n",
+            scope["file"].as_str().unwrap(),
+            scope["path"].as_str().unwrap()
+        ),
+    )
+    .unwrap();
+    let accepted = run(&strict, 0);
+    assert!(
+        warning(&accepted)["acceptedReason"]
+            .as_str()
+            .unwrap()
+            .contains("two officers"),
+        "{accepted}"
+    );
+    assert_eq!(accepted["policyBindings"], report["policyBindings"]);
+}

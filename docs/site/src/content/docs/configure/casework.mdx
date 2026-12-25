@@ -136,6 +136,13 @@ When a policy excludes its initiator, the producer must set `trustedInitiatorIss
 `trustedInitiatorPrincipalClaim` matching every human profile's `principalClaim`.
 Applicants and officers must sign in at the same address: give `trustedInitiatorIssuer` and the
 `issuer` of the officers in the [runtime file](../../reference/casework-configuration/) the same value.
+`caseworkctl check --runtime-config`, `plan`, `apply`, `doctor` and the start warn with
+`casework.runtime.initiator-issuer-differs` for each issuer entry where they differ. If two sign-in
+services are intended, keep all officers at one of them and require a second approval. If the runtime file
+is inside the project, `check` can
+[accept the warning](../../reference/configuration-files/#accept-an-intentional-project-warning) with your reason.
+The acceptance covers this entry for every producer and stays when you change the address, so read it
+again after a change. The other commands and the start go on warning.
 
 A policy's digest covers its own rules (stages, context, outcomes, schemas, retention, and
 resubmission) and [only what it uses](#pin-a-policy-and-submit-a-request) of the rest of the project.
@@ -414,6 +421,10 @@ Labels are single-line presentation text (control characters are refused) and do
 digests. A policy digest covers the policy and only what it uses. That is its queues, the teams that
 serve them, its deciding access profiles, producers, clocks, calendars, task templates and context
 provider. Adding an unrelated queue, team or profile leaves it unchanged, and so does an `inbox` limit.
+The whole `trustedProducers` entry of each program that may use the policy counts, also its `issuer`,
+`subject` and `completion`. After such a change, update every program that pins the digest. A Coordinator
+case that reaches a decision under the earlier digest
+[waits for a person](../../operate/coordinator/#recover-a-run).
 
 Authenticated calls carry `Authorization: Bearer ...` and optional `accessProfile` query selection
 when multiple profiles admit the token. For strict policy pinning, read `policyBindings[]` from
