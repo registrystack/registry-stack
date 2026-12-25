@@ -115,6 +115,38 @@ pub struct WorkflowContract {
     pub outcomes: BTreeMap<String, Value>,
 }
 
+/// The reference of a case, for the operators of its workflow only.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CaseReference {
+    /// The name that the owner of the procedure gave the field.
+    pub label: String,
+    /// `None` when the start had no value there, or one of another form.
+    pub value: Option<String>,
+}
+
+/// The reference that a run list is searched for. Its debug form leaves the
+/// value out, because a reference can lead to a person.
+#[derive(Clone, PartialEq, Eq)]
+pub struct SearchedReference(String);
+
+impl SearchedReference {
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl<T: Into<String>> From<T> for SearchedReference {
+    fn from(value: T) -> Self {
+        Self(value.into())
+    }
+}
+
+impl std::fmt::Debug for SearchedReference {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("SearchedReference(..)")
+    }
+}
+
 /// The authenticated runtime's progress, not authorization to source records.
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", try_from = "RunStatusDocument")]
@@ -124,6 +156,10 @@ pub struct RunStatus {
     /// The authored title of the workflow this run was admitted on. It is
     /// absent when the workflow has no title and after erasure.
     pub workflow_label: Option<String>,
+    /// The reference that the operators of this workflow know the case by. It
+    /// is `None` for a requester, for a workflow whose owner named no field for
+    /// it, and after erasure.
+    pub case_reference: Option<CaseReference>,
     pub workflow_revision: String,
 
     pub binding_digest: String,
@@ -176,6 +212,8 @@ struct RunStatusDocument {
     workflow: String,
     #[serde(default)]
     workflow_label: Option<String>,
+    #[serde(default)]
+    case_reference: Option<CaseReference>,
     #[serde(deserialize_with = "revision")]
     workflow_revision: String,
 
@@ -231,6 +269,7 @@ impl TryFrom<RunStatusDocument> for RunStatus {
             run_id: document.run_id,
             workflow: document.workflow,
             workflow_label: document.workflow_label,
+            case_reference: document.case_reference,
             workflow_revision: document.workflow_revision,
             binding_digest: document.binding_digest,
             step: document.step,
@@ -871,6 +910,9 @@ pub struct RunListQuery {
     /// sent. A query takes at most one of the three.
     pub rejected_reminders: bool,
     pub workflow: Option<String>,
+    /// The whole reference of a case. It is for the operators of a workflow and
+    /// is never sent in the address.
+    pub case_reference: Option<SearchedReference>,
     /// A computed revision. It needs `workflow`.
     pub workflow_revision: Option<String>,
     /// The step where the run is now. It needs `workflow`.
@@ -920,6 +962,7 @@ impl RunListQuery {
             retry_reminders: false,
             rejected_reminders: false,
             workflow: None,
+            case_reference: None,
             workflow_revision: None,
             step: None,
             failure_code: None,
@@ -997,6 +1040,13 @@ impl RunListQuery {
     #[must_use]
     pub fn with_workflow(mut self, value: impl Into<String>) -> Self {
         self.workflow = Some(value.into());
+        self
+    }
+    /// Select the cases with exactly this reference. There is no search by a
+    /// part of it.
+    #[must_use]
+    pub fn with_case_reference(mut self, value: impl Into<SearchedReference>) -> Self {
+        self.case_reference = Some(value.into());
         self
     }
     #[must_use]

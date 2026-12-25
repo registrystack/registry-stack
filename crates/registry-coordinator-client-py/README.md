@@ -87,7 +87,10 @@ that office, including those on closed runs. Also with inspection access,
 unconfirmed reminder or correction notice, including closed runs without a
 handover. `rejected_reminders=True` finds runs with one that was not sent, and
 `retry_reminders=True` runs with a correction notice that has not gone out yet.
-Use one of the three.
+Use one of the three. `case_reference=` finds the cases with exactly that
+reference, for the operators of a workflow. The client sends it as a header,
+because proxies write addresses to their logs, and refuses a page with a run
+that does not show it (`protocol_failure` is `case-reference-unanswered`).
 Adding `office=` limits the results to runs with an open handover for that
 office. Inspect a run to read its optional `followUp` and `reminders`. An open
 handover has `resolvedAt=None`.
@@ -160,7 +163,8 @@ request body. A refusal counts as a `problem` only when it is an exact
 `application/problem+json` document whose status, type, and trace agree with
 the answer; anything else is a `protocol` failure. Its `kind` is one of `configuration`, `invalid-request`,
 `transport`, `problem`, or `protocol`; `protocol_failure` is one of
-`header-bounds`, `media-type`, `body`, `problem`, `status`, or `protocol`.
+`header-bounds`, `media-type`, `body`, `problem`, `status`,
+`case-reference-unanswered`, or `protocol`.
 
 The only resend is the Rust client's bounded same-key retry of `start`. An
 admission whose outcome is unknown (a timeout or broken exchange after it was

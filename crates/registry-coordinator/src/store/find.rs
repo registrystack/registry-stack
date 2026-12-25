@@ -271,6 +271,7 @@ pub(super) fn index_statements(ns: &str) -> String {
         "CREATE INDEX runs_admitted_idx ON {ns}.runs (workflow_id,admitted_at DESC,run_id DESC);
          CREATE INDEX runs_owner_idx ON {ns}.runs (workflow_id,owner_hash,admitted_at DESC,run_id DESC);
          CREATE INDEX runs_revision_idx ON {ns}.runs (workflow_id,definition_digest,admitted_at DESC,run_id DESC);
+         CREATE INDEX runs_reference_idx ON {ns}.runs (workflow_id,case_reference_key,admitted_at DESC,run_id DESC) WHERE case_reference_key IS NOT NULL;
          CREATE INDEX runs_unended_idx ON {ns}.runs (workflow_id,deadline_at,run_id) WHERE {unended};
          CREATE INDEX runs_unconfirmed_idx ON {ns}.runs (workflow_id,run_id) WHERE {UNCONFIRMED};
          CREATE INDEX runs_held_idx ON {ns}.runs (run_id) WHERE hold_code IS NOT NULL;
@@ -284,6 +285,7 @@ impl RunListFilter {
     #[must_use]
     pub fn reads_operator_facts(&self) -> bool {
         self.office.is_some()
+            || self.case_reference.is_some()
             || self.open_work
             || self.unknown_reminders
             || self.retry_reminders
@@ -377,7 +379,18 @@ impl Store {
         after: Option<(DateTime<Utc>, Uuid)>,
     ) -> Result<(String, Conditions)> {
         let mut found = Conditions::default();
-        let covered = found.bind(covered_flows(flows, filter.workflow.as_deref()));
+        let covered = covered_flows(flows, filter.workflow.as_deref());
+        if let Some(value) = &filter.case_reference {
+            // Each workflow has its own keyed value, so one read of its index
+            // answers for it and tells nothing of the others.
+            let keys: Vec<String> = covered
+                .iter()
+                .map(|flow| self.case_reference_key(flow, value))
+                .collect();
+            let keys = found.bind(keys);
+            found.require(format!("r.case_reference_key=ANY({keys})"));
+        }
+        let covered = found.bind(covered);
         self.run_list_conditions(&mut found, filter, actor, after)?;
         let most = found.bind(i64::from(limit) + 1);
         let (key, direction, _) = filter.order.sql();

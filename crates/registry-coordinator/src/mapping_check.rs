@@ -673,6 +673,60 @@ fn references_definitions_only(value: &Value) -> bool {
     }
 }
 
+/// What a schema says of the value at one path.
+pub(crate) enum TextAt {
+    /// No accepted value has the path, or the schema does not declare it.
+    Undeclared,
+    /// A value there can be something else than text.
+    Other,
+    /// Always text. `pattern` says whether every value must match one.
+    Text { pattern: bool, longest: Option<u64> },
+}
+
+/// Whether the value at `path` is always text, and what bounds it.
+pub(crate) fn text_at(root: &Value, path: &str) -> TextAt {
+    let mut schema = root.clone();
+    for token in path.split('/').skip(1) {
+        let token = token.replace("~1", "/").replace("~0", "~");
+        match member(root, &schema, &token, &mut budget()) {
+            Reach::Schema(next) => schema = next,
+            Reach::Forbidden | Reach::Undeclared | Reach::Silent => return TextAt::Undeclared,
+        }
+    }
+    let text = facts(root, &schema, &mut budget())
+        .kinds
+        .is_some_and(|kinds| {
+            !kinds.is_empty() && kinds.iter().all(|kind| matches!(kind, Kind::String(_)))
+        });
+    if !text {
+        return TextAt::Other;
+    }
+    let (pattern, longest) = text_bounds(root, &schema, &mut budget());
+    TextAt::Text { pattern, longest }
+}
+
+/// The bounds that hold for every text a schema accepts: its own, its
+/// reference's and every allOf part's.
+fn text_bounds(root: &Value, schema: &Value, budget: &mut usize) -> (bool, Option<u64>) {
+    let Some(object) = schema.as_object().filter(|_| *budget > 0) else {
+        return (false, None);
+    };
+    *budget -= 1;
+    let mut pattern = object.get("pattern").is_some_and(Value::is_string);
+    let mut longest = object.get("maxLength").and_then(Value::as_u64);
+    let referenced = object
+        .get("$ref")
+        .and_then(Value::as_str)
+        .and_then(|reference| resolve(root, reference));
+    let parts = object.get("allOf").and_then(Value::as_array);
+    for part in referenced.into_iter().chain(parts.into_iter().flatten()) {
+        let (has, most) = text_bounds(root, part, budget);
+        pattern |= has;
+        longest = longest.into_iter().chain(most).min();
+    }
+    (pattern, longest)
+}
+
 /// What a schema says about one member of the values it accepts.
 enum Reach {
     /// No accepted value has this member.

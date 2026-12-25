@@ -109,7 +109,7 @@ fn client_error(py: Python<'_>, error: RustClientError) -> PyErr {
         },
         RustClientError::Protocol { status, failure } => MappedError {
             kind: "protocol",
-            message: "Registry Coordinator returned an invalid response",
+            message: failure.message(),
             status: Some(status),
             protocol_failure: Some(protocol_failure(failure)),
             ..MappedError::default()
@@ -131,6 +131,7 @@ fn protocol_failure(failure: CoordinatorProtocolFailure) -> &'static str {
         CoordinatorProtocolFailure::Body => "body",
         CoordinatorProtocolFailure::Problem => "problem",
         CoordinatorProtocolFailure::Status => "status",
+        CoordinatorProtocolFailure::CaseReferenceUnanswered => "case-reference-unanswered",
         _ => "protocol",
     }
 }
@@ -509,7 +510,7 @@ impl CoordinatorClient {
         )
     }
 
-    #[pyo3(signature = (token, limit, cursor=None, state=None, attention=None, proposal=None, turn=None, outcome=None, office=None, unknown_reminders=None, workflow=None, workflow_revision=None, step=None, failure_code=None, uncertain=None, current=None, waiting=None, deadline_before=None, wait_ends_before=None, open_work=None, order=None, ran_out=None, ran_out_step=None, ran_out_after=None, ran_out_before=None, rejected_reminders=None, retry_reminders=None))]
+    #[pyo3(signature = (token, limit, cursor=None, state=None, attention=None, proposal=None, turn=None, outcome=None, office=None, unknown_reminders=None, workflow=None, workflow_revision=None, step=None, failure_code=None, uncertain=None, current=None, waiting=None, deadline_before=None, wait_ends_before=None, open_work=None, order=None, ran_out=None, ran_out_step=None, ran_out_after=None, ran_out_before=None, rejected_reminders=None, retry_reminders=None, case_reference=None))]
     #[allow(clippy::too_many_arguments)]
     fn list<'py>(
         &self,
@@ -541,6 +542,7 @@ impl CoordinatorClient {
         ran_out_before: Option<&str>,
         rejected_reminders: Option<&Bound<'_, PyAny>>,
         retry_reminders: Option<&Bound<'_, PyAny>>,
+        case_reference: Option<&str>,
     ) -> PyResult<Bound<'py, PyAny>> {
         let token = bearer(py, token)?;
         let limit = list_limit(py, limit)?;
@@ -559,6 +561,7 @@ impl CoordinatorClient {
         query.rejected_reminders = list_flag(py, rejected_reminders)?;
         query.retry_reminders = list_flag(py, retry_reminders)?;
         query.workflow = workflow.map(str::to_owned);
+        query.case_reference = case_reference.map(Into::into);
         query.workflow_revision = workflow_revision.map(str::to_owned);
         query.step = step.map(str::to_owned);
         query.failure_code = failure_code.map(str::to_owned);

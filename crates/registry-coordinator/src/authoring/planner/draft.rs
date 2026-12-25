@@ -28,6 +28,7 @@ use super::{
     valid_line, Fact, InstalledOffer, Mode, Start, PENDING_EXIT,
 };
 use crate::{
+    case_reference::CaseReferenceField,
     definition::{
         CalendarAmount, Confirmation, Meaning, Reference, RunAnchorType, RunLimit, TimeLimit,
         WaitAnchorType, WaitLimit, WorkResolution,
@@ -88,6 +89,8 @@ struct Choices {
     endings: Vec<Ending>,
     #[serde(rename = "deadlineFollowUp", skip_serializing_if = "Option::is_none")]
     deadline_follow_up: Option<Duty>,
+    #[serde(rename = "caseReference", skip_serializing_if = "Option::is_none")]
+    case_reference: Option<CaseReferenceField>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     joins: Vec<joins::Join>,
 }
@@ -625,6 +628,8 @@ fn decode_choices(doc: &Document, diagram: &str) -> Result<Choices> {
         timezone: Option<String>,
         #[serde(rename = "deadlineFollowUp")]
         deadline_follow_up: Option<Duty>,
+        #[serde(rename = "caseReference")]
+        case_reference: Option<CaseReferenceField>,
         #[serde(rename = "processId")]
         _process_id: String,
         #[serde(rename = "procedure")]
@@ -868,6 +873,7 @@ fn decode_choices(doc: &Document, diagram: &str) -> Result<Choices> {
         endings,
         joins,
         deadline_follow_up: workflow.deadline_follow_up,
+        case_reference: workflow.case_reference,
     })
 }
 
@@ -1178,6 +1184,9 @@ fn calculate(
     }
     if let Some(limit) = &choices.limit {
         workflow["limit"] = json!(limit);
+    }
+    if let Some(reference) = &choices.case_reference {
+        workflow["caseReference"] = json!(reference);
     }
     if let Some(duty) = &choices.deadline_follow_up {
         if choices.start.is_none() || choices.time_limit().is_none() {

@@ -8,6 +8,7 @@ mod brake;
 pub mod breg_action;
 mod breg_proposal;
 pub mod calendar_trigger;
+pub mod case_reference;
 pub mod compare;
 pub mod completion;
 pub mod contracts;

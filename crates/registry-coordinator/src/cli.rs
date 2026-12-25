@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Coordinator authoring, activation and authenticated operation.
 use crate::{
+    case_reference::CaseReferenceValue,
     definition::Definition,
-    deployment, http,
+    deployment,
+    http::{self, CASE_REFERENCE_HEADER},
     problem::ProblemCode,
     project,
     reason::{validate_reason, CoordinatorReason, CoordinatorReasonCode, OperatorReference},
@@ -458,6 +460,9 @@ enum Command {
         #[arg(long, value_parser = workflow_name)]
         /// Return only runs of this workflow.
         workflow: Option<String>,
+        #[arg(long, value_name = "VALUE", value_parser = case_reference_value)]
+        /// Return only runs with exactly this case reference: 1 to 64 letters, digits or . _ : / # -. The audit journal records the search. Requires workflow inspection access.
+        case_reference: Option<CaseReferenceValue>,
         #[arg(long, value_parser = revision_value, requires = "workflow")]
         /// Return only runs of this workflow revision.
         workflow_revision: Option<String>,
@@ -966,7 +971,11 @@ fn check(
             explained
         }
         Some((definition, _)) => {
-            json!({"workflow":definition.workflow.id,"workflowVersion":definition.workflow.version,"workflowRevision":definition.digest,"steps":definition.workflow.steps.len()})
+            let mut checked = json!({"workflow":definition.workflow.id,"workflowVersion":definition.workflow.version,"workflowRevision":definition.digest,"steps":definition.workflow.steps.len()});
+            if let Some(reference) = &definition.workflow.case_reference {
+                checked["caseReference"] = reference.describe();
+            }
+            checked
         }
         None => json!({}),
     };
@@ -1190,7 +1199,7 @@ async fn remote_http(
     method: reqwest::Method,
     path: &str,
     body: Option<Value>,
-    key: Option<&str>,
+    header: Option<(&'static str, &str)>,
     peer_policy: PeerPolicy,
 ) -> Result<(reqwest::StatusCode, Value)> {
     let mut url = service.url.clone().ok_or_else(|| {
@@ -1288,8 +1297,8 @@ async fn remote_http(
     if let Some(body) = body {
         request = request.json(&body);
     }
-    if let Some(key) = key {
-        request = request.header("idempotency-key", key);
+    if let Some((name, value)) = header {
+        request = request.header(name, value);
     }
     let response = request.send().await.map_err(|_| {
         CoordinatorError::new(
@@ -1324,10 +1333,10 @@ async fn remote(
     method: reqwest::Method,
     path: &str,
     body: Option<Value>,
-    key: Option<&str>,
+    header: Option<(&'static str, &str)>,
     peer_policy: PeerPolicy,
 ) -> Result<Value> {
-    let (status, value) = remote_http(service, method, path, body, key, peer_policy).await?;
+    let (status, value) = remote_http(service, method, path, body, header, peer_policy).await?;
     if !status.is_success() {
         return Err(remote_refusal(status, &value));
     }
@@ -1884,7 +1893,7 @@ async fn execute(
                 Some(
                     json!({"workflow":workflow,"workflowRevision":workflow_revision,"input":input}),
                 ),
-                Some(&key),
+                Some(("idempotency-key", &key)),
                 peer,
             )
             .await
@@ -1902,6 +1911,7 @@ async fn execute(
         }
         Command::List {
             workflow,
+            case_reference,
             workflow_revision,
             step,
             failure_code,
@@ -1987,7 +1997,28 @@ async fn execute(
                     query.push_str(&format!("&{name}={value}"));
                 }
             }
-            remote(service, reqwest::Method::GET, &query, None, None, peer).await
+            // The reference can lead to a person. It stays out of the address,
+            // which proxies write to their logs.
+            let header = case_reference
+                .as_ref()
+                .map(|value| (CASE_REFERENCE_HEADER, value.as_str()));
+            let page = remote(service, reqwest::Method::GET, &query, None, header, peer).await?;
+            // Without the header, for example after a proxy, the list is not
+            // filtered.
+            let shown = |run: &Value| run["caseReference"]["value"].as_str().map(str::to_owned);
+            if let (Some(reference), Some(runs)) = (case_reference, page["runs"].as_array()) {
+                if !runs
+                    .iter()
+                    .all(|run| shown(run).as_deref() == Some(reference.as_str()))
+                {
+                    return Err(CoordinatorError::new(
+                        "case-reference-unanswered",
+                        "a listed run does not show the reference: the service does not know this search, a proxy removed the header, or the stored reference cannot be read",
+                    )
+                    .suggest("Upgrade the service, let the proxy pass the Registry-Case-Reference header, or look in the service log."));
+                }
+            }
+            Ok(page)
         }
         Command::Inspect { run, service } => {
             remote(
@@ -2355,6 +2386,10 @@ fn bounded_list_cursor(value: &str) -> std::result::Result<String, String> {
         return Err("cursor must be the bounded opaque value returned by the service".into());
     }
     Ok(value.to_owned())
+}
+fn case_reference_value(value: &str) -> std::result::Result<CaseReferenceValue, String> {
+    CaseReferenceValue::parse(value)
+        .ok_or_else(|| "use the whole reference, 1 to 64 letters, digits or . _ : / # -".into())
 }
 fn workflow_name(value: &str) -> std::result::Result<String, String> {
     if !crate::definition::valid_name(value) {
@@ -2963,6 +2998,7 @@ fn render_human(cli: &Cli, value: &Value) -> String {
                     text(&value["workflowRevision"])
                 ));
             }
+            out.extend(crate::case_reference::render(&value["caseReference"]));
             if cli.runtime_config.is_some() {
                 out.push_str("Valid runtime configuration\n");
             }
@@ -3112,6 +3148,7 @@ fn render_explain(value: &Value) -> String {
     if let Some(timezone) = value["timezone"].as_str() {
         out.push_str(&format!("Time zone: {timezone}\n"));
     }
+    out.extend(crate::case_reference::render(&value["caseReference"]));
     if let Some(target) = value["onDeadline"].as_str() {
         out.push_str(&format!(
             "Service deadline in {} seconds routes to {target} while waiting.\n",

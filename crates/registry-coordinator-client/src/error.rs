@@ -10,6 +10,19 @@ pub enum CoordinatorProtocolFailure {
     Body,
     Problem,
     Status,
+    /// The page has a run that does not show the searched case reference.
+    CaseReferenceUnanswered,
+}
+
+impl CoordinatorProtocolFailure {
+    /// What went wrong, without any content of the response.
+    #[must_use]
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::CaseReferenceUnanswered => "a listed run does not show the reference: the service does not know this search, a proxy removed the header, or the stored reference cannot be read",
+            _ => "Registry Coordinator returned an invalid response",
+        }
+    }
 }
 
 /// Closed error categories. Remote prose, URLs, credentials and input never appear.
@@ -29,7 +42,7 @@ pub enum CoordinatorClientError {
     Transport { kind: TransportKind },
     #[error("Registry Coordinator refused the request (HTTP {status})")]
     Problem { status: u16, code: String },
-    #[error("Registry Coordinator returned an invalid response")]
+    #[error("{}", .failure.message())]
     Protocol {
         status: u16,
         failure: CoordinatorProtocolFailure,

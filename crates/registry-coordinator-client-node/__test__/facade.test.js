@@ -33,6 +33,7 @@ const STATUS = {
   workflowLabel: null,
   officeLabel: null,
   followUpRecordedAt: null,
+  caseReference: null,
 };
 const INSPECTION = {
   run: STATUS,
@@ -873,6 +874,31 @@ test('list forwards the outcome filter and refuses a name no workflow could decl
     );
   }
   assert.equal(requests.length, 1);
+});
+
+test('list searches one case by a header and refuses another form before I/O', async (context) => {
+  const FOUND = { ...STATUS, caseReference: { label: 'Application number', value: 'AP/2026-17#a' } };
+  const { baseUrl, requests } = await serve(context, scripted([
+    { status: 200, document: { runs: [FOUND] } }, { status: 200, document: { runs: [STATUS] } },
+  ]));
+  const { CoordinatorClient } = require('../client');
+  const client = new CoordinatorClient({ baseUrl });
+
+  const search = { caseReference: 'AP/2026-17#a' };
+  assert.deepEqual(await client.list('token', 5, search), { kind: 'complete', value: { runs: [FOUND] } });
+  assert.equal(requests[0].path, '/v1/runs?limit=5');
+  assert.equal(requests[0].headers['registry-case-reference'], 'AP/2026-17#a');
+  // Without the header the list is not filtered. It is never shown as found.
+  await assert.rejects(async () => client.list('token', 5, search), (error) =>
+    error.kind === 'protocol' && error.protocolFailure === 'case-reference-unanswered'
+      && error.message.includes('does not show the reference') && !error.message.includes('AP/2026'));
+  for (const caseReference of ['', 'AP 17', 'é', '9'.repeat(65)]) {
+    await assert.rejects(
+      async () => client.list('token', 5, { caseReference }),
+      (error) => error.kind === 'invalid-request',
+    );
+  }
+  assert.equal(requests.length, 2);
 });
 
 test('list combines office with outcome and refuses invalid office names before I/O', async (context) => {

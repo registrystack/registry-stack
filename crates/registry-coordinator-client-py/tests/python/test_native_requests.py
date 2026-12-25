@@ -570,6 +570,28 @@ class NativeRequestTests(unittest.TestCase):
                 self.assertEqual(raised.exception.kind, "invalid-request")
         self.assertEqual(len(self.observed()), 1)
 
+    def test_list_searches_one_case_by_a_header_and_refuses_another_form_before_io(self) -> None:
+        found = {**STATUS, "caseReference": {"label": "Application number", "value": "AP/2026-17#a"}}
+        # Without the header the second list is not filtered. It is never shown as found.
+        self.service.script(ok({"runs": [found]}), ok({"runs": [STATUS]}))
+        result = self.client.list("token", 1, case_reference="AP/2026-17#a")
+        self.assertEqual(result, {"kind": "complete", "value": {"runs": [found]}})
+        with self.assertRaises(CoordinatorClientError) as raised:
+            self.client.list("token", 1, case_reference="AP/2026-17#a")
+        self.assertEqual(raised.exception.kind, "protocol")
+        self.assertEqual(raised.exception.protocol_failure, "case-reference-unanswered")
+        self.assertIn("does not show the reference", str(raised.exception))
+        for observed in self.observed():
+            self.assertEqual(observed["path"], "/deployment/v1/runs?limit=1")
+            self.assertEqual(observed["case_reference"], "AP/2026-17#a")
+        self.service.script()
+        for reference in ("", "AP 17", "é", "9" * 65):
+            with self.subTest(reference=reference):
+                with self.assertRaises(CoordinatorClientError) as raised:
+                    self.client.list("token", 1, case_reference=reference)
+                self.assertEqual(raised.exception.kind, "invalid-request")
+        self.assertEqual(self.observed(), [])
+
     def test_list_selects_unknown_reminders_and_refuses_a_non_boolean_before_io(self) -> None:
         closed = {**STATUS, "state": "expired"}
         first_page = {"runs": [closed], "nextCursor": "cursor-next"}

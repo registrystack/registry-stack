@@ -35,6 +35,7 @@ class TypingContractTests(unittest.TestCase):
                 ("ran_out_before", "str | None"),
                 ("rejected_reminders", "bool | None"),
                 ("retry_reminders", "bool | None"),
+                ("case_reference", "str | None"),
             ],
         )
         self.assertEqual({ast.unparse(default) for default in args.defaults[-len(after):]}, {"None"})

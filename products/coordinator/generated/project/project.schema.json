@@ -893,6 +893,10 @@
           },
           "type": "object"
         },
+        "caseReference": {
+          "$ref": "#/$defs/CaseReferenceField",
+          "description": "The field of the start by which the operators of this workflow know a case. Without it, a case has no reference."
+        },
         "deadlineFollowUp": {
           "$ref": "#/$defs/Handover",
           "description": "Work remaining at the outer run limit."
@@ -1318,6 +1322,27 @@
         "party"
       ],
       "type": "string"
+    },
+    "CaseReferenceField": {
+      "additionalProperties": false,
+      "description": "The field of the start that names the case, and its name for operators.",
+      "properties": {
+        "label": {
+          "$ref": "#/$defs/DisplayText",
+          "description": "Name of the field for the operators of this workflow, of at most 64 characters."
+        },
+        "path": {
+          "description": "JSON Pointer to a text field of the Workflow input with a pattern and a maxLength of at most 64. Never name a field for a name, a birth date or a national ID.",
+          "maxLength": 256,
+          "pattern": "^/([^~]|~[01])*$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "label"
+      ],
+      "type": "object"
     },
     "Confirmation": {
       "additionalProperties": false,

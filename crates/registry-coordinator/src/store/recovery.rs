@@ -621,8 +621,10 @@ impl Store {
         .await
     }
 
-    /// Only operators see which office holds a run, as on the office lists.
-    fn visible_to(actor: &Actor, mut status: RunStatus) -> RunStatus {
+    /// Only operators see the case reference and which office holds a run. Every
+    /// other caller gets the same answer whether the workflow has one or not.
+    pub(super) fn visible_to(actor: &Actor, mut status: RunStatus) -> RunStatus {
+        status.case_reference = status.case_reference.filter(|_| actor.operator);
         status.office = status.office.filter(|_| actor.operator);
         status.office_label = status.office_label.filter(|_| actor.operator);
         status.follow_up_resolved_by = status.follow_up_resolved_by.filter(|_| actor.operator);
@@ -837,7 +839,17 @@ impl Store {
         actor: &Actor,
         allowed_flows: &[String],
     ) -> Result<RunListPage> {
-        self.audited("list", actor, None, None, async {
+        // The journal has every search for a reference, also a refused one, and
+        // never the reference itself.
+        let searched = filter.case_reference.as_ref().map(|value| {
+            let reference = self.reference("case-reference-v1", value.as_str());
+            ("caseReferenceRef", json!(reference))
+        });
+        let named = Named {
+            before: searched.into_iter().collect(),
+            ..Named::default()
+        };
+        self.audited_naming("list", actor, None, None, &named, async {
             if !(1..=100).contains(&limit) {
                 return Err(refused(
                     "list-limit-invalid",
@@ -896,7 +908,9 @@ impl Store {
             self.authorize_run(&tx, run, actor).await?;
             tx.commit().await.map_err(unavailable)?;
             drop(client);
-            self.inspect(run, binding).await
+            let mut inspection = self.inspect(run, binding).await?;
+            inspection.run = Self::visible_to(actor, inspection.run);
+            Ok(inspection)
         })
         .await
     }
@@ -912,7 +926,9 @@ impl Store {
             self.authorize_run(&tx, run, actor).await?;
             tx.commit().await.map_err(unavailable)?;
             drop(client);
-            self.inspect_runtime(run, runtime).await
+            let mut inspection = self.inspect_runtime(run, runtime).await?;
+            inspection.run = Self::visible_to(actor, inspection.run);
+            Ok(inspection)
         })
         .await
     }
@@ -1236,7 +1252,7 @@ impl Store {
             }
             if state=="pending" && !row.get::<_,bool>(4) { let _outcome=self.dispatcher()?.cancel(&JobKey::new(run,step).map_err(unavailable)?).await.map_err(unavailable)?; }
             self.status(run).await
-        }).await
+        }).await.map(|status| Self::visible_to(actor, status))
     }
     pub async fn reconcile_owned(
         &self,
@@ -1359,6 +1375,7 @@ impl Store {
             }
             // Missing, expired or unavailable receipts never prove no effect.
             let mut inspection=self.inspect(run,binding).await?;
+            inspection.run=Self::visible_to(actor,inspection.run);
             inspection.receipt_check=Some(check);
             Ok(inspection)
         }).await
@@ -2555,7 +2572,7 @@ impl Store {
             let erased = tx
                 .execute(
                     &format!(
-                        "UPDATE {}.runs SET snapshot=NULL,input=NULL,outputs=NULL,terminal_output=NULL,payload_erased_at=transaction_timestamp() WHERE run_id=ANY($1::uuid[])",
+                        "UPDATE {}.runs SET snapshot=NULL,input=NULL,outputs=NULL,terminal_output=NULL,case_reference=NULL,case_reference_key=NULL,payload_erased_at=transaction_timestamp() WHERE run_id=ANY($1::uuid[])",
                         self.namespace
                     ),
                     &[&eligible],

@@ -4,6 +4,7 @@
 use crate::{
     brake::{Asks, Heard, Reply, Rule},
     calendar_trigger::{CalendarSchedule, CalendarTriggerError},
+    case_reference::{CaseReference, CaseReferenceValue},
     definition::{
         CompletionKind, Definition, DefinitionCache, ReviewIdentities, Step, DEFINITION_REFUSED,
         HELD_RUN_ADVICE,
@@ -52,6 +53,7 @@ use uuid::Uuid;
 use checked_start::CheckedStart;
 
 mod action_runs;
+mod case_reference;
 mod check_now;
 mod checked_start;
 mod confirmation;
@@ -112,10 +114,10 @@ impl StepCancelIntent {
 /// The control row and ledger identify one complete layout. Every worker
 /// transaction requires the same version that created the namespace.
 ///
-/// One number names one layout. Version 12 is not released yet, so another
+/// One number names one layout. Version 13 is not released yet, so another
 /// change may still join it, as long as both reach `main` together. Once `main`
-/// has version 12, the next change of the layout takes 13.
-pub(crate) const SCHEMA_VERSION: i32 = 12;
+/// has version 13, the next change of the layout takes 14.
+pub(crate) const SCHEMA_VERSION: i32 = 13;
 
 /// Identifies a namespace whose tables this runtime created and owns.
 const NAMESPACE_MARKER: &str = "registry-coordinator protected-state";
@@ -423,6 +425,7 @@ pub enum CalendarCheck {
 
 /// Safe progress metadata plus the workflow author's declared terminal output.
 /// Source records, prepared commands, raw idempotency keys and credentials are omitted.
+/// The one field of the start shown here is `case_reference`, to operators only.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunStatus {
@@ -431,6 +434,10 @@ pub struct RunStatus {
     /// The authored title of the workflow in the snapshot this run was admitted
     /// on. `None` under the same conditions as `step_label`.
     pub workflow_label: Option<String>,
+    /// How the operators of the workflow know this case. `None` for every other
+    /// caller, when the workflow names no field for it, after retention erased
+    /// the run's payload, or when it cannot be read.
+    pub case_reference: Option<CaseReference>,
     pub workflow_revision: String,
     pub binding_digest: String,
     pub step: String,
@@ -573,6 +580,8 @@ pub enum RanOut {
 pub struct RunListFilter {
     /// Runs of this workflow.
     pub workflow: Option<String>,
+    /// Runs with exactly this case reference, in each workflow of the operator.
+    pub case_reference: Option<CaseReferenceValue>,
     /// Runs of this revision. It needs `workflow`.
     pub workflow_revision: Option<String>,
     /// Runs that are at this step now. It needs `workflow`.
@@ -1199,6 +1208,7 @@ pub(crate) fn schema_statements(namespace: &str) -> Result<Vec<String>> {
             run_id uuid PRIMARY KEY, start_identity text UNIQUE NOT NULL, input_digest text NOT NULL, owner_hash text NOT NULL,
             workflow_id text NOT NULL, workflow_version text NOT NULL, definition_digest text NOT NULL,
             snapshot jsonb, input jsonb, outputs jsonb, event_binding text,
+            case_reference jsonb, case_reference_key text, CHECK((case_reference IS NULL)=(case_reference_key IS NULL)),
             binding_digest text NOT NULL, step text NOT NULL, state text NOT NULL DEFAULT 'running',
             outcome text, terminal_output jsonb, failure_code text, failure_path text, admitted_at timestamptz NOT NULL, deadline_at timestamptz NOT NULL, service_deadline_at timestamptz, stop_office text, revision_finding text, state_since timestamptz,
             hold_code text CHECK(hold_code ~ '^[a-z][a-z0-9-]{{0,63}}$'), held_at timestamptz,
@@ -2486,6 +2496,7 @@ impl Store {
         let deadline = definition.deadline_at(now)?;
         let service_deadline = definition.service_deadline_at(now)?;
         let sealed_input = self.seal(run, "input", "", checked.input())?;
+        let reference = self.case_reference_of(run, &definition.workflow, checked.input())?;
         let due = match (checked.initial_due(now)?, service_deadline) {
             (Some(due), Some(service_deadline)) => Some(due.min(service_deadline)),
             (due, _) => due,
@@ -2497,7 +2508,7 @@ impl Store {
             .deadline_follow_up
             .as_ref()
             .map(|work| self.office_key(&work.office));
-        tx.execute(&format!("INSERT INTO {}.runs (run_id,start_identity,input_digest,workflow_id,workflow_version,definition_digest,snapshot,input,binding_digest,step,admitted_at,deadline_at,service_deadline_at,outputs,owner_hash,event_binding,stop_office) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)", self.namespace), &[&run, &identity, &input_digest, &definition.workflow.id, &definition.workflow.version, &definition.digest, &sealed_snapshot, &sealed_input, &binding_digest, &definition.workflow.start, &now, &deadline, &service_deadline, &sealed_outputs, &producer,&event_binding,&stop_office]).await.map_err(unavailable)?;
+        tx.execute(&format!("INSERT INTO {}.runs (run_id,start_identity,input_digest,workflow_id,workflow_version,definition_digest,snapshot,input,binding_digest,step,admitted_at,deadline_at,service_deadline_at,outputs,owner_hash,event_binding,stop_office,case_reference,case_reference_key) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)", self.namespace), &[&run, &identity, &input_digest, &definition.workflow.id, &definition.workflow.version, &definition.digest, &sealed_snapshot, &sealed_input, &binding_digest, &definition.workflow.start, &now, &deadline, &service_deadline, &sealed_outputs, &producer,&event_binding,&stop_office,&reference.sealed,&reference.key]).await.map_err(unavailable)?;
         let next_due_at = self
             .enqueue_step(
                 tx,
@@ -3056,7 +3067,7 @@ impl Store {
 
     fn status_select(&self) -> String {
         format!(
-            "SELECT r.workflow_id,r.workflow_version,r.definition_digest,r.binding_digest,r.step,{},r.outcome,{failure},r.admitted_at,r.deadline_at,j.next_attempt_at,j.uncertain,r.terminal_output,r.run_id,r.restore_review_required,r.cancel_requested,CASE WHEN NOT {held} THEN r.failure_path END,r.authored_cancel_requested,r.snapshot,r.stop_office IS NOT NULL AND {},(SELECT jsonb_build_object('step',w.step,'body',w.body) FROM {ns}.run_work w WHERE w.run_id=r.run_id AND w.visit=0 AND w.state='open'),r.revision_finding,(SELECT w.resolved_by FROM {ns}.run_work w WHERE w.run_id=r.run_id AND w.visit=0),{stop},(SELECT w.recorded_at FROM {ns}.run_work w WHERE w.run_id=r.run_id AND w.visit=0) FROM {ns}.runs r JOIN {ns}.jobs j ON j.run_id=r.run_id AND j.step=r.step",
+            "SELECT r.workflow_id,r.workflow_version,r.definition_digest,r.binding_digest,r.step,{},r.outcome,{failure},r.admitted_at,r.deadline_at,j.next_attempt_at,j.uncertain,r.terminal_output,r.run_id,r.restore_review_required,r.cancel_requested,CASE WHEN NOT {held} THEN r.failure_path END,r.authored_cancel_requested,r.snapshot,r.stop_office IS NOT NULL AND {},(SELECT jsonb_build_object('step',w.step,'body',w.body) FROM {ns}.run_work w WHERE w.run_id=r.run_id AND w.visit=0 AND w.state='open'),r.revision_finding,(SELECT w.resolved_by FROM {ns}.run_work w WHERE w.run_id=r.run_id AND w.visit=0),{stop},(SELECT w.recorded_at FROM {ns}.run_work w WHERE w.run_id=r.run_id AND w.visit=0),r.case_reference FROM {ns}.runs r JOIN {ns}.jobs j ON j.run_id=r.run_id AND j.step=r.step",
             Self::status_state(), self.stopped_predicate(), failure = Self::shown_failure(), held = Self::held("r."), stop = Self::shown_stop(), ns = self.namespace
         )
     }
@@ -4954,6 +4965,8 @@ fn admitted_run_status(
         run_id,
         workflow: definition.workflow.id.clone(),
         workflow_label: definition.workflow.presentation.label.clone(),
+        // The answer to the caller who started the run, never to an operator.
+        case_reference: None,
         workflow_revision: definition.digest.clone(),
         binding_digest: binding_digest.to_owned(),
         step,
@@ -5024,8 +5037,14 @@ impl Store {
         let office_label = office
             .as_ref()
             .and_then(|office| summary.offices.remove(office));
+        let case_reference = self.shown_case_reference(
+            run_id,
+            summary.case_reference_label.take(),
+            row.get::<_, Option<Value>>(25).as_ref(),
+        );
         Ok(RunStatus {
             run_id,
+            case_reference,
             workflow: row.get(0),
             workflow_label: summary.workflow_label,
             workflow_revision: row.get(2),
@@ -6549,8 +6568,8 @@ mod tests {
         assert_eq!(
             (SCHEMA_VERSION, digest.as_str()),
             (
-                12,
-                "42bd0ec981ce76d234014186ecf79eceddbb5a77abb31b337a3a5bb7d7281f78"
+                13,
+                "8f2b91489b21216fcef58d8efdabcee45ef0d90c28ceb28341c022b9d4487309"
             ),
             "{MIGRATION_PIN_RULE}"
         );

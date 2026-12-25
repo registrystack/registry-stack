@@ -3919,11 +3919,14 @@ async fn a_receipt_check_says_what_it_found_and_only_a_match_settles_the_step() 
         ReceiptCheckResult::{self, Confirmed, NotConfirmed, StillUnknown, Unavailable},
     };
     let h = harness().await;
+    let mut frozen: Value = serde_json::from_str(&h.definition.snapshot().unwrap()).unwrap();
+    frozen["workflow"]["caseReference"] = json!({"path": "/id", "label": "Contact"});
+    let definition = Definition::from_snapshot(&frozen.to_string()).unwrap();
     let owner = actor("owner", false);
     let run = h
         .store
         .admit_owned(
-            &h.definition,
+            &definition,
             input(Utc::now() - Duration::seconds(1)),
             &owner,
             "receipt-check",
@@ -3955,9 +3958,11 @@ async fn a_receipt_check_says_what_it_found_and_only_a_match_settles_the_step() 
         assert_eq!(inspection.receipt_check, expected, "{answer:?}");
         assert_eq!(inspection.run.state, "attention", "{answer:?}");
         assert!(inspection.run.uncertain, "{answer:?}");
+        assert!(inspection.run.case_reference.is_none(), "{answer:?}");
         assert_eq!(h.durable_rows(run).await, before, "{answer:?}");
     }
     let held = h.store.inspect(run, "binding-a").await.unwrap();
+    assert!(held.run.case_reference.is_some(), "only operators see it");
     assert_eq!(held.receipt_check, None, "only the check itself answers");
     assert_eq!(held.recovery.connection.as_deref(), Some("messages"));
     assert_eq!(held.effects[0].connection, "messages");
@@ -3974,6 +3979,7 @@ async fn a_receipt_check_says_what_it_found_and_only_a_match_settles_the_step() 
         .unwrap();
     assert_eq!(inspection.receipt_check, check(Confirmed, false));
     assert!(!inspection.run.uncertain);
+    assert!(inspection.run.case_reference.is_none());
 }
 
 #[tokio::test]

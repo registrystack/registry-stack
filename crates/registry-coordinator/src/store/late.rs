@@ -427,6 +427,7 @@ impl Store {
         )?;
         let checkpoint = self.seal(child, "outputs", "", &saved)?;
         let original = self.seal(child, "input", "", &input)?;
+        let reference = self.case_reference_of(child, flow, &input)?;
         let stop_office = self.office_key(&work.office);
         let linked = self.seal(
             run,
@@ -438,8 +439,8 @@ impl Store {
                 confirmed: None,
             },
         )?;
-        tx.execute(&format!("INSERT INTO {}.runs (run_id,start_identity,input_digest,owner_hash,workflow_id,workflow_version,definition_digest,snapshot,input,binding_digest,step,admitted_at,deadline_at,outputs,stop_office) VALUES($1,$2,$3,$2,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)",self.namespace),
-            &[&child,&identity,&row.get::<_,&str>(6),&flow.id,&flow.version,&definition.digest,&sealed,&original,&binding,&entry,&now,&deadline,&checkpoint,&stop_office]).await.map_err(unavailable)?;
+        tx.execute(&format!("INSERT INTO {}.runs (run_id,start_identity,input_digest,owner_hash,workflow_id,workflow_version,definition_digest,snapshot,input,binding_digest,step,admitted_at,deadline_at,outputs,stop_office,case_reference,case_reference_key) VALUES($1,$2,$3,$2,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)",self.namespace),
+            &[&child,&identity,&row.get::<_,&str>(6),&flow.id,&flow.version,&definition.digest,&sealed,&original,&binding,&entry,&now,&deadline,&checkpoint,&stop_office,&reference.sealed,&reference.key]).await.map_err(unavailable)?;
         self.enqueue_step(&tx, child, &definition, entry, None)
             .await
             .map_err(unavailable)?;

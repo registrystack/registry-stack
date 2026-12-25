@@ -358,6 +358,7 @@ impl CoordinatorClient {
             query.retry_reminders = filters.retry_reminders.unwrap_or_default();
             query.rejected_reminders = filters.rejected_reminders.unwrap_or_default();
             query.workflow = filters.workflow;
+            query.case_reference = filters.case_reference.map(Into::into);
             query.workflow_revision = filters.workflow_revision;
             query.step = filters.step;
             query.failure_code = filters.failure_code;
@@ -566,7 +567,7 @@ fn error_envelope(error: CoordinatorClientError) -> Value {
             "kind": "protocol",
             "status": status,
             "protocolFailure": protocol_failure(failure),
-            "message": "Registry Coordinator returned an invalid response",
+            "message": failure.message(),
         }),
         _ => json!({
             "kind": "protocol",
@@ -584,6 +585,7 @@ fn protocol_failure(failure: CoordinatorProtocolFailure) -> &'static str {
         CoordinatorProtocolFailure::Body => "body",
         CoordinatorProtocolFailure::Problem => "problem",
         CoordinatorProtocolFailure::Status => "status",
+        CoordinatorProtocolFailure::CaseReferenceUnanswered => "case-reference-unanswered",
         _ => "protocol",
     }
 }
@@ -669,6 +671,7 @@ struct RunListFilters {
     retry_reminders: Option<bool>,
     rejected_reminders: Option<bool>,
     workflow: Option<String>,
+    case_reference: Option<String>,
     workflow_revision: Option<String>,
     step: Option<String>,
     failure_code: Option<String>,

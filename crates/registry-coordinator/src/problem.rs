@@ -535,7 +535,9 @@ pub(crate) fn for_error(code: &str) -> Option<ProblemCode> {
         ACTING_FOR_UNSUPPORTED_PROBLEM => ProblemCode::ActingForUnsupported,
         CALL_CONTEXT_INVALID_PROBLEM => ProblemCode::CallContextInvalid,
         CALL_CONTEXT_REQUIRED_PROBLEM => ProblemCode::CallContextRequired,
-        "request.invalid" | "admission-invalid" => ProblemCode::RequestInvalid,
+        "request.invalid" | "admission-invalid" | "case-reference-invalid" => {
+            ProblemCode::RequestInvalid
+        }
         "request.acting-for-invalid" => ProblemCode::RequestActingForInvalid,
         "request.body-too-large" => ProblemCode::RequestBodyTooLarge,
         "request.content-type-invalid" => ProblemCode::RequestUnsupportedMediaType,
@@ -656,6 +658,7 @@ mod tests {
         "coordinator.workflow.package-mismatch",
         "calendar-invalid",
         "calendar-overflow",
+        "case-reference-unanswered",
         "continuation-unconfirmed",
         "database-identity-invalid",
         "database-invalid",

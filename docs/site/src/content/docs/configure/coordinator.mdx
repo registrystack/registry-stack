@@ -458,6 +458,36 @@ Trigonometric, exponential, and logarithmic functions are omitted.
     crates/registry-coordinator/src/authoring.rs on_failure, service_deadline_seconds, on_deadline, expected;
     crates/registry-coordinator/src/functions.rs PURE_PROFILE, INTERPRETER_ABI, pow_int, pow_float, holds_non_finite, explain. */}
 
+## Let operators find a case by its number
+
+An operator sees run identifiers, not which application a run is for.
+As the owner of the procedure you can name one field of the start as the reference of the case:
+
+```yaml
+workflow:
+  caseReference:
+    path: /applicationNumber
+    label: Application number
+```
+
+Choose a number that your office gave the application. Never name a field that holds a name, a birth date or a national ID, or a number that is made from one of them.
+
+`path` points to a text field of `workflow.input` that has a `pattern` and a `maxLength` of at most 64. `check` refuses any other field with `coordinator.definition.case-reference`, and otherwise prints the field and who will see it:
+
+```text
+Case reference: /applicationNumber, shown as "Application number" to the operators of this workflow in its run list and inspection. Requesters do not see it. Only a value of 1 to 64 letters, digits and . _ : / # - is kept. A case with another value, and one that the calendar starts, has no reference.
+```
+
+The checker cannot tell what a field holds. A national ID can fit the same pattern as an application number, so read this line with the person who knows the form.
+
+Coordinator reads the value once, when the case starts, and never changes it. A corrected number does not reach the reference.
+The value can hold ASCII letters, digits and `.`, `_`, `:`, `/`, `#` and `-`. A start with another value, or without one, is not refused: the case then has no reference, and the operator sees that.
+Without `caseReference` nothing is stored or shown. Cases that started before you added it have none.
+See how [operators search by the reference](../../operate/coordinator/#find-a-case-by-its-reference), and the [accepted risk](../../security/coordinator/#coordinator-res-43-a-case-reference-can-lead-to-a-person).
+
+{/* Evidence: crates/registry-coordinator/src/case_reference.rs findings, read, render;
+    crates/registry-coordinator/tests/run_find_postgres.rs a_reference_is_read_once_at_the_start_and_only_operators_see_it. */}
+
 ## Start runs on a calendar
 
 Declare `workflow.calendarTriggers` with a stable key, an IANA `timezone`, and a five-field `cron` restricted to `MIN HOUR 1|L * *` (first or last local day of each month, DST gaps advance to the first valid instant, folds take the earlier instant):

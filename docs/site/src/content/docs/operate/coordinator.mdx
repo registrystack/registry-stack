@@ -244,7 +244,7 @@ coordinatorctl --runtime-config /etc/registry-coordinator/runtime.yaml apply --o
 coordinatorctl --runtime-config /etc/registry-coordinator/runtime.yaml deployment-status
 ```
 
-`apply` uses `database.migrationUrlRef` to create schema version 12 in a new namespace.
+`apply` uses `database.migrationUrlRef` to create schema version 13 in a new namespace.
 It verifies pinned packages, grants runtime privileges, registers state key versions permanently and records the activation.
 It refuses earlier layouts and incomplete activation history.
 There is no upgrade in place from v0.62.0 or any earlier version, and its running cases do not continue.
@@ -758,12 +758,37 @@ coordinatorctl list --workflow permit --step await-review --current \
   --order deadline --url "$URL" --token-file "$TOKEN_FILE"
 ```
 
-`--current`, `--waiting`, `--wait-ends-before`, `--ran-out`, `--open-work`, `--office`, `--unknown-reminders`, `--retry-reminders` and `--rejected-reminders` need a profile in `operatorProfiles`.
+`--current`, `--waiting`, `--wait-ends-before`, `--ran-out`, `--open-work`, `--office`, `--case-reference`, `--unknown-reminders`, `--retry-reminders` and `--rejected-reminders` need a profile in `operatorProfiles`.
 A workflow that the caller may not read gives an empty list, like one that does not exist.
 Pass each `nextCursor` with the same filters and order. Any change is refused, and so is a cursor from an earlier release.
 
 {/* Evidence: crates/registry-coordinator/src/store/find.rs run_list_query, run_list_conditions, current_runs;
     crates/registry-coordinator/tests/run_find_postgres.rs every_filter_selects_its_exact_runs_before_paging, a_workflow_outside_the_policy_looks_like_an_absent_one, a_requester_finds_own_runs_and_no_operator_facts, a_cursor_continues_only_the_list_that_gave_it. */}
+
+### Find a case by its reference
+
+If the owner of the procedure [named a field for it](../../configure/coordinator/#let-operators-find-a-case-by-its-number), `list`, `status` and `inspect` show `caseReference` with a `label` and a `value`, for example the application number.
+
+```sh
+coordinatorctl list --case-reference AP-2026-00017 \
+  --url "$URL" --token-file "$TOKEN_FILE"
+```
+
+- The search needs a profile in `operatorProfiles` and covers only the workflows of that profile. A case of another workflow gives an empty list, like a reference that does not exist.
+- It finds the whole reference only, with the same capital and small letters. There is no search by a part, and no hint that a similar reference exists.
+- `value` is `null` when the start had no value, or one that does not fit the form. `caseReference` is `null` when the workflow names no field, when the case started before the field was named, and after retention erased the case. It is also `null` when the stored value cannot be read, and the service log then names the run.
+- Requesters always read `null`. They cannot see whether the workflow has a reference.
+- The audit journal records every search of the right form with a keyed value (`caseReferenceRef`) and never the reference itself. A malformed search is refused before it reads anything and is not recorded. The same search has the same keyed value, so you can count repeated searches without knowing the number.
+- `coordinatorctl` refuses the answer with `case-reference-unanswered` when it lists a case that does not show the reference: the service does not know the search, a proxy removed the header, or the stored value cannot be read.
+
+The reference is not in `counts`, `doctor`, the history, the metrics or the service log. Do not copy it into an `operatorReference`, which the journal keeps in clear.
+In your shell the command stays in the history of the terminal. Clear it if other people use the same account.
+
+{/* Evidence: crates/registry-coordinator/src/store/case_reference.rs;
+    crates/registry-coordinator/src/store/recovery.rs list_owned_page, visible_to;
+    crates/registry-coordinator/tests/run_find_postgres.rs a_search_for_a_reference_tells_nothing_of_another_workflow, retention_erases_a_reference_with_the_payload;
+    crates/registry-coordinator/tests/recovery_audit.rs every_search_for_a_reference_is_in_the_journal_and_the_reference_is_not;
+    crates/registry-coordinator/tests/cli_remote.rs list_searches_one_case_by_a_header_and_never_by_the_address. */}
 
 ### Count the runs that need somebody
 

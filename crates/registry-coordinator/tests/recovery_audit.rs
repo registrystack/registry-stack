@@ -4,11 +4,12 @@
 use async_trait::async_trait;
 use chrono::{Duration, Utc};
 use registry_coordinator::{
+    case_reference::CaseReferenceValue,
     definition::Definition,
     protected_state::StateKeys,
     protocol::{AdapterSet, CallOutcome, CallRequest},
     reason::{CoordinatorReason, CoordinatorReasonCode, OperatorReference},
-    store::{parse_audit_entry, Actor, Store, StoreSecurity, AUDIT_SCHEMA},
+    store::{parse_audit_entry, Actor, RunListFilter, Store, StoreSecurity, AUDIT_SCHEMA},
 };
 use registry_platform_audit::{AuditProfile, AuditWriter};
 use serde_json::{json, Value};
@@ -149,7 +150,12 @@ transforms:
     inputs: {input: {type: object}}
     output: {type: string, format: date-time}
 workflow:
-  input: {type: object}
+  caseReference: {path: /number, label: Application number}
+  input:
+    type: object
+    properties:
+      at: {type: string}
+      number: {type: string, pattern: '^AP-[0-9-]+$', maxLength: 13}
   deadlineSeconds: 3600
   start: wait
   steps:
@@ -172,7 +178,7 @@ workflow:
         .store
         .admit_owned(
             &definition,
-            json!({"at":(Utc::now()+Duration::minutes(10)).to_rfc3339()}),
+            json!({"at":(Utc::now()+Duration::minutes(10)).to_rfc3339(),"number":"AP-2026-00099"}),
             &actor("owner", false),
             "original-key",
             "binding-a",
@@ -453,6 +459,107 @@ async fn recovery_audit_failure_preserves_request_and_response_release_gates() {
     assert_eq!(entries[0]["record"]["operatorReference"], OPERATOR_REF);
     assert!(entries[0]["record"].get("reasonRef").is_none());
     assert_eq!(h.store.status(h.run).await.unwrap().state, "cancelled");
+}
+
+#[tokio::test]
+async fn every_search_for_a_reference_is_in_the_journal_and_the_reference_is_not() {
+    let h = harness().await;
+    let workflows = ["recovery-audit".to_owned()];
+    let search = async |store: &Store, reference: Option<&str>, operator: bool, limit: u32| {
+        let filter = RunListFilter {
+            case_reference: reference.map(|text| CaseReferenceValue::parse(text).unwrap()),
+            ..RunListFilter::default()
+        };
+        let actor = actor("operator", operator);
+        let page = store.list_owned_page(limit, None, filter, &actor, &workflows);
+        page.await.map(|page| page.runs.len()).map_err(|e| e.code)
+    };
+    let refused = |code: &str| Err(code.to_owned());
+    for (reference, operator, limit, answer, outcome) in [
+        (Some("AP-2026-00017"), true, 10, Ok(0), "accepted"),
+        (Some("AP-2026-00018"), true, 10, Ok(0), "accepted"),
+        (
+            Some("AP-2026-00017"),
+            false,
+            10,
+            refused("access.denied"),
+            "unknown",
+        ),
+        (
+            Some("AP-2026-00017"),
+            true,
+            0,
+            refused("list-limit-invalid"),
+            "unknown",
+        ),
+        (None, true, 10, Ok(1), "accepted"),
+    ] {
+        let before = h.capture.entries().len();
+        assert_eq!(search(&h.store, reference, operator, limit).await, answer);
+        let entries = &h.capture.entries()[before..];
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0]["phase"], "request");
+        assert_eq!(entries[0]["record"]["action"], "list");
+        assert_eq!(entries[1]["record"]["outcome"], outcome);
+        assert_eq!(
+            entries[0]["record"].get("caseReferenceRef").is_some(),
+            reference.is_some()
+        );
+    }
+    let searched: Vec<_> = h
+        .capture
+        .entries()
+        .iter()
+        .filter_map(|entry| {
+            entry["record"]["caseReferenceRef"]
+                .as_str()
+                .map(str::to_owned)
+        })
+        .collect();
+    assert_eq!(searched.len(), 4);
+    assert_ne!(searched[0], searched[1]);
+    assert_eq!(
+        searched[0], searched[2],
+        "the same search has the same mark"
+    );
+    assert_eq!(searched[0], searched[3]);
+    assert!(!h.capture.raw_lines().concat().contains("AP-2026"));
+
+    // A list without a search shows the references too, and its entry does not
+    // say so: the search marks do not find who reads the whole list.
+    let before = h.capture.entries().len();
+    let page = h
+        .store
+        .list_owned_page(
+            10,
+            None,
+            RunListFilter::default(),
+            &actor("operator", true),
+            &workflows,
+        )
+        .await
+        .unwrap();
+    let shown = page.runs[0].case_reference.as_ref().unwrap();
+    assert_eq!(
+        serde_json::to_value(shown).unwrap()["value"],
+        "AP-2026-00099"
+    );
+    for entry in &h.capture.entries()[before..] {
+        assert_eq!(entry["record"]["action"], "list");
+        assert!(entry["record"].get("caseReferenceRef").is_none());
+    }
+    assert!(!h.capture.raw_lines().concat().contains("AP-2026"));
+
+    // Without a journal there is no search.
+    let sink = LimitedSink {
+        capture: h.capture.clone(),
+        remaining: 0,
+    };
+    let failing = h.open(sink).await;
+    assert_eq!(
+        search(&failing, Some("AP-2026-00017"), true, 10).await,
+        refused("audit-unavailable")
+    );
 }
 
 #[tokio::test]

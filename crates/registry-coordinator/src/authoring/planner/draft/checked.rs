@@ -337,6 +337,7 @@ fn recover(workflow: &Value, bpmn: &str, origin: &Authoring) -> Result<Choices> 
         "limit",
         "timezone",
         "deadlineFollowUp",
+        "caseReference",
         "outcomes",
         "workLists",
     ] {

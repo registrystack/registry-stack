@@ -355,6 +355,9 @@ struct AuthoredWorkflow {
     event_triggers: BTreeMap<LocalId, AuthoredEventTrigger>,
     /// The typed Workflow start input, or a mapping supplying the called Operation input.
     input: Schema,
+    /// The field of the start by which the operators of this workflow know a case. Without it, a case has no reference.
+    #[serde(default)]
+    case_reference: Option<crate::case_reference::CaseReferenceField>,
     /// Maximum seconds from Run admission to expiry, from 1 to 31536000. Use exactly one of deadlineSeconds and limit.
     #[serde(default)]
     deadline_seconds: Option<BoundedU32<1, 31_536_000>>,
@@ -2242,6 +2245,7 @@ fn compile(
             AuthoredActingFor::Context {} => ActingFor::Context {},
         }),
         input,
+        case_reference: project.workflow.case_reference,
         connections,
         functions,
         operations,

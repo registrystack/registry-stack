@@ -1568,6 +1568,91 @@ async fn reconcile_reminder_checks_its_arguments_and_calls_no_service_without_th
 }
 
 #[tokio::test]
+async fn list_searches_one_case_by_a_header_and_never_by_the_address() {
+    const REFERENCE: &str = "AP/2026-17#a";
+    let server = MockServer::start().await;
+    let root = tempfile::tempdir().unwrap();
+    let shown = |label: &str, value: Value| json!({"runId": RUN, "caseReference": {"label": label, "value": value}});
+    let search = ["--case-reference", REFERENCE];
+    let answered = async |run: Value| {
+        server.reset().await;
+        Mock::given(method("GET"))
+            .and(path("/v1/runs"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"runs": [run]})))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let output = remote_json(&server, root.path(), "list", &search).await;
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests[0].url.query(), Some("limit=20"));
+        let sent: Vec<_> = requests[0]
+            .headers
+            .get_all("registry-case-reference")
+            .iter()
+            .collect();
+        assert_eq!(sent, [REFERENCE]);
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        (output.status.success(), report)
+    };
+    let found = shown("Application number", json!(REFERENCE));
+    let (success, report) = answered(found.clone()).await;
+    assert!(success, "{report}");
+    assert!(report.to_string().contains(REFERENCE), "{report}");
+
+    // Without the header the list is not filtered. It is never shown as found.
+    for run in [
+        shown("Application number", Value::Null),
+        shown("Application number", json!("AP/2026-17")),
+    ] {
+        let (success, report) = answered(run).await;
+        assert!(!success, "{report}");
+        let finding = &report["diagnostics"][0];
+        assert_eq!(
+            finding["code"],
+            "coordinator.command.case-reference-unanswered"
+        );
+        assert!(!report.to_string().contains(REFERENCE), "{report}");
+    }
+
+    // What a service says of a case reaches the console without its controls.
+    server.reset().await;
+    Mock::given(method("GET"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(
+                json!({"runs": [shown("Number\u{1b}[2J", json!("17\u{1b}]0;x\u{7}"))]}),
+            ),
+        )
+        .mount(&server)
+        .await;
+    let output = remote(&server, root.path(), "human", "list", &[]).await;
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert!(output.status.success(), "{text}");
+    assert!(text.contains("17"), "{text}");
+    for control in ['\u{1b}', '\u{7}'] {
+        assert!(!text.contains(control), "{text:?}");
+    }
+
+    server.reset().await;
+    let too_long = "9".repeat(65);
+    for reference in ["", "Ada Lovelace", "AP-17\n", "é", &too_long] {
+        let arguments = ["--case-reference", reference];
+        let output = remote_json(&server, root.path(), "list", &arguments).await;
+        assert_eq!(output.status.code(), Some(2), "{reference:?}");
+        let said = [output.stdout, output.stderr].concat();
+        let said = String::from_utf8(said).unwrap();
+        assert!(
+            said.contains("invalid value for --case-reference"),
+            "{said}"
+        );
+        assert!(
+            reference.is_empty() || !said.contains(reference.trim()),
+            "{said}"
+        );
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn list_forwards_the_place_doubt_and_time_filters_and_the_order() {
     let server = MockServer::start().await;
     let root = tempfile::tempdir().unwrap();

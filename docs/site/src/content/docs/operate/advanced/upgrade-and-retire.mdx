@@ -310,7 +310,7 @@ Never run v0.61.0 on the new database or v0.62.0 on the old one. Neither can rea
 ## Upgrade Coordinator to v0.63.0
 
 :::danger[Running Coordinator cases do not survive this upgrade]
-Coordinator v0.63.0 does not take over the database of v0.62.0 or any earlier version. It creates a new one with schema version 12.
+Coordinator v0.63.0 does not take over the database of v0.62.0 or any earlier version. It creates a new one with schema version 13.
 There is no upgrade in place. A case that is still open stays in the old database, and the new version can't read, continue or list it.
 :::
 
