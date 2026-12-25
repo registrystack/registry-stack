@@ -2197,7 +2197,7 @@ fn history() -> Value {
         "workflow": "permit",
         "workflowRevision": format!("sha256:{}", "0a".repeat(32)),
         "complete": true,
-        "entries": [{
+        "items": [{
             "recordedAt": "2026-10-10T12:00:00Z",
             "kind": "a-later-kind",
             "step": "await-review",
@@ -2243,7 +2243,7 @@ async fn a_history_page_belongs_to_its_run_and_its_limit() {
     let mut another = history();
     another["runId"] = json!(Uuid::nil());
     let mut long = history();
-    long["entries"] = json!([history()["entries"][0], history()["entries"][0]]);
+    long["items"] = json!([history()["items"][0], history()["items"][0]]);
     for (answer, limit, cursor) in [
         (another, 1, None),
         (long, 1, None),
@@ -3241,7 +3241,7 @@ fn dto_contract_tracks_the_runtime_generated_schema() {
         ),
         (&schemas["RetryScheduled"], retry_scheduled()),
         (&schemas["RunHistory"], history()),
-        (&schemas["HistoryEntry"], history()["entries"][0].clone()),
+        (&schemas["HistoryEntry"], history()["items"][0].clone()),
         (&schemas["RunCounts"], counts()),
         (&schemas["RunGroup"], counts()["groups"][0].clone()),
         (

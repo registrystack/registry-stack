@@ -1699,7 +1699,7 @@ async fn history_forwards_its_run_limit_and_cursor() {
     Mock::given(method("GET"))
         .and(path(format!("/v1/runs/{RUN}/history")))
         .and(header("authorization", format!("Bearer {TOKEN}")))
-        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"entries":[]})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"items":[]})))
         .expect(2)
         .mount(&server)
         .await;

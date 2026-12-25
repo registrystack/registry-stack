@@ -479,9 +479,9 @@ impl CoordinatorClient {
             .query(&parameters);
         let value: RunHistory = self.answer(self.send(request).await?).await?;
         if value.run_id != run
-            || value.entries.len() > limit as usize
+            || value.items.len() > limit as usize
             || value.next_cursor.as_deref().is_some_and(|next| {
-                !valid_cursor(next) || value.entries.len() != limit as usize || cursor == Some(next)
+                !valid_cursor(next) || value.items.len() != limit as usize || cursor == Some(next)
             })
         {
             return Err(protocol(200, Failure::Body));

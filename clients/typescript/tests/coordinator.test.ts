@@ -413,3 +413,24 @@ test('Coordinator refuses a retry confirmation that JSON would drop before sendi
   await client.call('retrySame', { path: { runId }, body: { reasonCode: 'receiver-recovered' } })
   assert.equal(sent, 1)
 })
+
+test('Coordinator refuses a cancel confirmation that JSON would drop before sending', async () => {
+  let sent = 0
+  const client = new Coordinator(new Transport({
+    baseUrl: 'https://coordinator.example',
+    token: () => 'fixture',
+    fetch: async () => {
+      sent += 1
+      return Response.json(status())
+    },
+  }))
+  const inherited = Object.assign(Object.create({ expected: { step: 'notify', generation: 3, held: true } }),
+    { reasonCode: 'request-withdrawn' })
+  for (const body of [{ reasonCode: 'request-withdrawn', expected: undefined }, inherited]) {
+    await assert.rejects(client.call('cancelRun', { path: { runId }, body }),
+      { name: 'TypeError', message: 'Request body field expected has no JSON value. Omit it or give it a value' })
+  }
+  assert.equal(sent, 0)
+  await client.call('cancelRun', { path: { runId }, body: { reasonCode: 'request-withdrawn' } })
+  assert.equal(sent, 1)
+})

@@ -454,7 +454,7 @@ export interface RunHistory {
   workflowRevision: string
   /** Whether the history begins with the start of the run. */
   complete: boolean
-  entries: ReadonlyArray<HistoryEntry>
+  items: ReadonlyArray<HistoryEntry>
   nextCursor?: string
 }
 

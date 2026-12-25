@@ -232,9 +232,12 @@ impl Store {
         adapters: &dyn AdapterSet,
     ) -> Result<Uuid> {
         Self::operator(&caller.actor)?;
-        if reason.reason_code != CoordinatorReasonCode::Other || reason.operator_reference.is_none()
-        {
-            return Err(blocked());
+        crate::reason::validate_reason(reason, true)?;
+        if reason.reason_code != CoordinatorReasonCode::Other {
+            return Err(CoordinatorError::new(
+                "reason-code-not-other",
+                "reasonCode must be other for accept-late-decision",
+            ));
         }
         self.audited(
             "accept-late-decision",

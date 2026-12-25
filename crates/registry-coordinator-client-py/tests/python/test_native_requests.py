@@ -725,7 +725,7 @@ class NativeRequestTests(unittest.TestCase):
         }
         page = {
             "runId": RUN, "workflow": "permit", "workflowRevision": "sha256:" + "0a" * 32, "complete": True,
-            "entries": [entry], "nextCursor": "next",
+            "items": [entry], "nextCursor": "next",
         }
         self.service.script(ok(page), ok({**page, "runId": OTHER_RUN}))
         self.assertEqual(

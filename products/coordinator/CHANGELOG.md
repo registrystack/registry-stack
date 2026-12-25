@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- BREAKING: the history of a run lists what happened as `items` instead of
+  `entries`, like every other list. This covers `GET /v1/runs/{runId}/history`,
+  the JSON output of `coordinatorctl history`, the OpenAPI document and the
+  Rust, Node.js, Python and TypeScript clients.
+  - What to change: read `items` in clients and in scripts over
+    `coordinatorctl history`. Upgrade the clients and Coordinator together.
+- TypeScript client now keeps `expected` in `keptBodyFields` on
+  `POST /v1/runs/{runId}/cancel` (matching `retry-same`) so confirmation
+  fields dropped by JSON serialization fail before sending.
+- BREAKING: a wrong `reasonCode` on `resolve-follow-up`, `settle-reminder` and
+  `accept-late-decision`, and an invalid `noticeReference` on
+  `resolve-late-decision`, answer `400 request.reason-invalid` instead of
+  `409 reconcile.refused`. The answer names the member in a JSON pointer and
+  says what it must be, as it does for `outcomeReference`.
+  - What to change: treat this `400` as a request to correct. A `409` from these
+    routes now always speaks about the state of the case.
 - BREAKING: protected state schema version 12 records the connection of each
   step, whether the step can wait while its service is down, and when and as which
   caller a command first went out. There is no upgrade in place from v0.62.0 or

@@ -396,7 +396,10 @@ impl Store {
         Self::operator(actor)?;
         validate_reason(reason, true)?;
         if reason.reason_code != CoordinatorReasonCode::SettledOutOfBand {
-            return Err(refused("handover-refused","confirm settlement by the responsible office and supply its external evidence reference"));
+            return Err(CoordinatorError::new(
+                "reason-code-not-settled",
+                "reasonCode must be settled-out-of-band for resolve-follow-up",
+            ));
         }
         let settlement = async {
             let mut client = self.client().await.map_err(unavailable)?;
@@ -941,9 +944,9 @@ impl Store {
     ) -> Result<RunInspection> {
         validate_reason(reason, true)?;
         if reason.reason_code != CoordinatorReasonCode::SettledOutOfBand {
-            return Err(refused(
-                "reminder-refused",
-                "confirm the settlement and supply its external evidence reference",
+            return Err(CoordinatorError::new(
+                "reason-code-not-settled",
+                "reasonCode must be settled-out-of-band for settle-reminder",
             ));
         }
         self.look_up_reminder(run, (step, visit), actor, reason, adapters, true)

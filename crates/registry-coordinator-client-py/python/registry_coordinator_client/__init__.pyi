@@ -412,7 +412,7 @@ class RunHistory(TypedDict):
     workflowRevision: str
     # Whether the history begins with the start of the run.
     complete: bool
-    entries: list[HistoryEntry]
+    items: list[HistoryEntry]
     nextCursor: NotRequired[str]
 
 class RetryScheduled(TypedDict):

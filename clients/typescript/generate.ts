@@ -809,7 +809,11 @@ export function generate(source: string, settings: Settings = {}): string {
       definition.mutating = method !== 'get' && !(bregProbe && method === 'head') && !(method === 'post' && safePost)
       if (title === 'Registry Messaging API') definition.messaging = true
       // Without its confirmation a retry is unconditional, so a dropped one must not be sent.
-      if (title === 'Registry Coordinator' && method === 'post' && path === '/v1/runs/{runId}/retry-same') {
+      if (
+        title === 'Registry Coordinator' &&
+        method === 'post' &&
+        (path === '/v1/runs/{runId}/retry-same' || path === '/v1/runs/{runId}/cancel')
+      ) {
         definition.keptBodyFields = ['expected']
       }
       let requestType = ''

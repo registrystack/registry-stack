@@ -1237,7 +1237,7 @@ pub struct RunHistory {
     pub workflow_revision: String,
     /// Whether the history begins with the start of the run.
     pub complete: bool,
-    pub entries: Vec<HistoryEntry>,
+    pub items: Vec<HistoryEntry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
 }

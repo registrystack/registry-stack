@@ -479,7 +479,7 @@ async fn a_person_closes_a_message_only_after_messaging_has_no_receipt() {
                 .unwrap();
             let story = serde_json::to_value(story).unwrap();
             let results = |kind: &str| -> Vec<Value> {
-                let entries = story["entries"].as_array().unwrap().iter();
+                let entries = story["items"].as_array().unwrap().iter();
                 entries
                     .filter(|entry| entry["kind"] == kind)
                     .map(|entry| entry["result"].clone())

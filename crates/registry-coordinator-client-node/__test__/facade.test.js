@@ -975,7 +975,7 @@ test('history reads one page of its run', async (context) => {
     visit: 2, attempts: 3, result: 'correct', cause: null, reasonCode: 'dependency-recovered', operatorReference: 'INC-1',
   };
   const page = {
-    runId: RUN_ID, workflow: 'permit', workflowRevision: `sha256:${'0a'.repeat(32)}`, complete: true, entries: [entry], nextCursor: 'next',
+    runId: RUN_ID, workflow: 'permit', workflowRevision: `sha256:${'0a'.repeat(32)}`, complete: true, items: [entry], nextCursor: 'next',
   };
   let document = page;
   const { baseUrl, requests } = await serve(context, () => ({ status: 200, document }));
