@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
 import http from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
 
-import { exchange, portalCheckout, relay } from './payment-native-support.mjs';
+import { exchange, portalCheckout, ready, relay, start } from './payment-native-support.mjs';
 
 test('checkout rechecks the signed-in person and current bill on every visit', async () => {
   const bill = { billId: 'bill-one', billVersion: 1 };
@@ -155,4 +158,19 @@ test('a failed, mismatched or missing initial observation stops checkout', async
     ]);
   }
   await assert.rejects(proxy.waitForCollectionRead(path, expected, 10), /timed out/);
+});
+
+test('a service that exits before readiness is refused with its own reason and no other log line', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'payment-native-'));
+  t.after(() => rm(directory, { recursive: true }));
+  const service = start(process.execPath, ['-e', `console.error('{"private":"value"}');
+    console.error('adapter: payment listener could not bind'); process.exit(1);`], join(directory, 'service.log'));
+  await service.exited;
+  await assert.rejects(ready('http://127.0.0.1:9/', service),
+    { message: 'native service exited before readiness (1): adapter: payment listener could not bind' });
+
+  const silent = start(process.execPath, ['-e', `console.error('{"private":"value"}'); process.exit(2);`], join(directory, 'silent.log'));
+  await silent.exited;
+  await assert.rejects(ready('http://127.0.0.1:9/', silent),
+    { message: 'native service exited before readiness (2): its log names no reason' });
 });
