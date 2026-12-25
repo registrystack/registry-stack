@@ -2153,3 +2153,79 @@ fn explain_access_human_names_stated_actor_grants_and_mandate_checks() {
         "rowReach must stay distinct from grant stated actor: {row_reach_section}"
     );
 }
+
+#[test]
+fn explain_lists_the_record_rules_a_form_cannot_follow() {
+    let project = fixture_path("crates/registry-bregctl/tests/fixtures/record-rules");
+    let reasons = |explanation: &Value, action: &str| {
+        let index = item_index(&explanation["actions"], action);
+        explanation["actions"][index]["uncarriedRules"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|rule| {
+                (
+                    rule["id"].as_str().unwrap().to_owned(),
+                    rule["reason"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let owned = |rules: &[(&str, &str)]| {
+        rules
+            .iter()
+            .map(|(id, reason)| ((*id).to_owned(), (*reason).to_owned()))
+            .collect::<Vec<_>>()
+    };
+    let correction = owned(&[
+        ("permit-number.required-when", "stored-value-kept"),
+        ("permit-number.allowed-when", "stored-value-kept"),
+    ]);
+    for (subject, kind) in [
+        ("actions", "ActionsExplanation"),
+        ("model", "ModelExplanation"),
+        ("proposals", "ProposalsExplanation"),
+    ] {
+        let explanation = explain(subject, &project);
+        assert_matches_contract("record rules", kind, &explanation);
+        assert_eq!(reasons(&explanation, "correct-licence"), correction);
+        assert!(reasons(&explanation, "apply-licence").is_empty());
+        if subject != "proposals" {
+            assert_eq!(
+                reasons(&explanation, "register-foreign"),
+                owned(&[(
+                    "permit-number.required-when",
+                    "controlling-field-not-an-input"
+                )])
+            );
+        }
+    }
+    assert_matches_contract(
+        "record rules",
+        "AccessExplanation",
+        &explain("access", &project),
+    );
+
+    let output = bregctl(&["explain", "actions", project.to_str().unwrap()]);
+    let text = String::from_utf8(output.stdout).expect("text output is UTF-8");
+    for sentence in [
+        "record rules a form cannot follow, checked when the change is saved:",
+        "licence.permit-number is required when nationality-status is foreign",
+        "an input left out keeps the stored value",
+        "no input sets every field the rule reads",
+    ] {
+        assert!(text.contains(sentence), "{sentence}\n{text}");
+    }
+
+    let output = bregctl(&["--format", "json", "check", project.to_str().unwrap()]);
+    let report = json_stdout(&output);
+    let warned = report["diagnostics"]
+        .as_array()
+        .expect("check reports diagnostics")
+        .iter()
+        .filter(|item| item["code"] == "breg.field-rule.governed-field-not-clearable")
+        .collect::<Vec<_>>();
+    assert_eq!(warned.len(), 1, "{report:#?}");
+    assert_eq!(warned[0]["severity"], "warning");
+    assert!(output.status.success(), "a warning does not fail the check");
+}

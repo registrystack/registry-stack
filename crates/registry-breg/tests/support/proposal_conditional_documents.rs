@@ -546,21 +546,52 @@ async fn a_reviewer_reads_and_opens_the_document_the_applicant_stated() {
             "identity":{"type":"document","slot":"proof-of-identity"},
             "permit":{"type":"document","slot":"residence-permit"},
             "birthCertificate":{"type":"document","slot":"birth-certificate"}}});
-    let grant = &mut source["accessProfiles"]["clerk"]["permissions"]["proposals"][0];
-    grant["operations"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!("get-review-context"));
-    grant["readableContextFields"] = json!(["identity", "permit", "birthCertificate"]);
+    // The reviewer is another person, whose profile opens the review and
+    // nothing else of the Proposal.
+    let mut reviewer = source["accessProfiles"]["clerk"].clone();
+    reviewer["default"] = json!(false);
+    let permissions = reviewer["permissions"].as_object_mut().unwrap();
+    permissions.remove("actions");
+    permissions["proposals"] = json!([{
+        "action":"apply-licence","operations":["get-review-context"],
+        "readableContextFields":["identity", "permit", "birthCertificate"],
+        "targets":permissions["proposals"][0]["targets"]}]);
+    source["accessProfiles"]["reviewer"] = reviewer;
     let mut applicant = Applicant::start(source, foreign()).await;
     applicant.upload("proof-of-identity", &["passport"]).await;
     applicant.upload("residence-permit", &[]).await;
     applicant.submitted().await;
 
-    let client = &applicant.fixture.http.client;
-    let metadata = client.registry_contract(Some("clerk")).await.unwrap().value;
+    let reviewer = applicant
+        .fixture
+        .client_for(claims("reviewer", "zone-a"))
+        .await;
+    for path in ["", "/attachments/proof-of-identity"] {
+        for profile in ["reviewer", "clerk"] {
+            let refused = applicant
+                .http
+                .get(format!(
+                    "{}/v1/proposals/{}{path}?accessProfile={profile}",
+                    reviewer.base_url, applicant.id
+                ))
+                .send()
+                .await
+                .unwrap();
+            assert!(
+                [403, 404].contains(&refused.status().as_u16()),
+                "{profile} {path}: {}",
+                refused.status()
+            );
+        }
+    }
+    let client = &reviewer.client;
+    let metadata = client
+        .registry_contract(Some("reviewer"))
+        .await
+        .unwrap()
+        .value;
     let binding = metadata
-        .select_proposal_review_context("clerk", "apply-licence")
+        .select_proposal_review_context("reviewer", "apply-licence")
         .unwrap();
     let context = client
         .read_proposal_review_by_id(&binding, &applicant.id)
@@ -577,6 +608,7 @@ async fn a_reviewer_reads_and_opens_the_document_the_applicant_stated() {
         .await
         .unwrap();
     assert_eq!(downloaded.value.as_bytes(), b"a scanned proof-of-identity");
+    drop(reviewer);
 
     let action = &applicant.fixture.registry.actions().actions[0];
     let exported = registry_breg::compiler::review_context::compile_schema(

@@ -901,6 +901,40 @@ pub(crate) fn apply_entity_field_rules_schema(
     }
 }
 
+/// The input schema of a record type for its author. A caller's schema leaves a
+/// rule out when it reads a field the caller cannot write. The author's report
+/// names it as checked by the server only, so no rule is missing in silence.
+fn inspected_entity_input_schema(entity: &CompiledEntity) -> Value {
+    let mut schema = openapi_entity_input_schema(entity, None);
+    let generated = |id: &String| {
+        entity
+            .fields
+            .get(id)
+            .is_some_and(|field| field.generate.is_some())
+    };
+    let mut server_checked = schema["x-registry-serverChecked"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect::<BTreeSet<_>>();
+    for (id, field) in entity.fields.iter().filter(|(id, _)| !generated(id)) {
+        for (kind, rule) in [
+            ("required-when", field.required_when.as_ref()),
+            ("allowed-when", field.allowed_when.as_ref()),
+        ] {
+            if rule.is_some_and(|rule| rule.subjects().iter().any(&generated)) {
+                server_checked.insert(crate::predicate::field_rule_id(id, kind));
+            }
+        }
+    }
+    if !server_checked.is_empty() {
+        schema["x-registry-serverChecked"] = json!(server_checked);
+    }
+    schema
+}
+
 fn stored_field_value_schema(field: &crate::model::CompiledStoredField, generated: bool) -> Value {
     let mut schema = field_value_schema(&field.logical.field_type, !field.required);
     if generated {
@@ -1144,6 +1178,30 @@ fn compact_event_condition(value: &mut Value) {
     }
 }
 
+/// Author inspection of an Action, with the Record rules its commit checks and
+/// its served schema leaves out. Only the author's reports list them: a
+/// caller's document stays silent, since the caller may not read the field.
+pub fn inspect_registered_action(
+    registry: &crate::model::CompiledRegistry,
+    action: &CompiledAction,
+) -> Value {
+    let mut inspection = inspect_action(action);
+    let rules = crate::record_rule_coverage::uncarried_rules(action, registry.entities());
+    if !rules.is_empty() {
+        inspection["uncarriedRules"] = json!(rules);
+    }
+    inspection
+}
+
+pub(crate) fn inspect_actions(registry: &crate::model::CompiledRegistry) -> Vec<Value> {
+    registry
+        .actions()
+        .actions
+        .iter()
+        .map(|action| inspect_registered_action(registry, action))
+        .collect()
+}
+
 /// Inspect deliveries with the lifecycle selection owned by their definitions.
 /// Delivery inventories alone do not carry Proposal transitions or hook phases.
 pub fn inspect_events(registry: &crate::model::CompiledRegistry) -> Value {
@@ -1272,7 +1330,7 @@ pub fn inspect_registry(registry: &crate::model::CompiledRegistry) -> Value {
                     "sourceRecordTypes": relation.source_entities,
                     "usesEvaluationDate": relation.uses_evaluation_date,
                 })).collect::<Vec<_>>(),
-                "inputSchema": openapi_entity_input_schema(record_type, None),
+                "inputSchema": inspected_entity_input_schema(record_type),
                 "fields": record_type.stored_fields.iter().map(|field| { let mut value = json!({
                     "id": field.logical.id, "apiName": field.logical.api_name,
                     "display": record_type.fields[&field.logical.id].display,
@@ -1316,7 +1374,7 @@ pub fn inspect_registry(registry: &crate::model::CompiledRegistry) -> Value {
         "accessProfiles": registry.access_profile_displays().iter().map(inspected_presentation).collect::<Vec<_>>(),
         "recordTypes": record_types,
         "statisticalDatasets": registry.statistical_datasets().values().map(inspect_statistical_dataset).collect::<Vec<_>>(),
-        "actions": registry.actions().actions.iter().map(inspect_action).collect::<Vec<_>>()});
+        "actions": inspect_actions(registry)});
     flatten_inspected_display(&mut inspection);
     inspection
 }

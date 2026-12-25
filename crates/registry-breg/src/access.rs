@@ -1827,7 +1827,7 @@ pub fn explain_access(registry: &CompiledRegistry) -> AccessExplanation {
             })
             .collect(),
         actions: serde_json::json!({
-            "actions": registry.actions().actions.iter().map(crate::artifacts::inspect_action).collect::<Vec<_>>(),
+            "actions": crate::artifacts::inspect_actions(registry),
             "routes": registry.actions().routes,
             "access": registry.actions().access,
         }),

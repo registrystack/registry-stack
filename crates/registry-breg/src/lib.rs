@@ -176,6 +176,7 @@ pub(crate) mod query_binding;
 #[cfg(feature = "runtime")]
 pub(crate) mod record_contract;
 pub mod record_profile;
+mod record_rule_coverage;
 pub mod release_hooks;
 pub mod review_integration;
 #[cfg(feature = "runtime")]

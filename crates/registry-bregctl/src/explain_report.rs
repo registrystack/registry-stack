@@ -67,6 +67,41 @@ fn field_rules(id: &str, value: &Value, keys: &[(&str, bool)], depth: usize, lin
     }
 }
 
+/// The Record rules a form of this Action cannot follow, each with the reason.
+fn uncarried_rules(rules: &Value, lines: &mut Lines) {
+    if items(rules).next().is_none() {
+        return;
+    }
+    lines.listed(
+        2,
+        "record rules a form cannot follow, checked when the change is saved:",
+    );
+    for rule in items(rules) {
+        let key = if rule["kind"] == "required-when" {
+            ("requiredWhen", true)
+        } else {
+            ("allowedWhen", false)
+        };
+        let field = format!("{}.{}", text(&rule["recordType"]), text(&rule["field"]));
+        field_rules(
+            &field,
+            &serde_json::json!({ key.0: rule["when"] }),
+            &[key],
+            3,
+            lines,
+        );
+        let reason = match text(&rule["reason"]) {
+            "scripted-plan" => "a script decides what is written",
+            "controlling-field-not-an-input" => "no input sets every field the rule reads",
+            "governed-field-not-an-input" => "no input sets this field",
+            "stored-value-kept" => "an input left out keeps the stored value",
+            "input-fills-several-fields" => "one input fills several fields",
+            other => other,
+        };
+        lines.listed(4, reason);
+    }
+}
+
 fn attachment_slot(id: &str, slot: &Value, lines: &mut Lines) {
     let types = names(&slot["documentTypes"], "id");
     lines.listed(
@@ -185,6 +220,7 @@ pub(crate) fn actions(value: &Value, lines: &mut Lines) {
         {
             attachment_slot(id, slot, lines);
         }
+        uncarried_rules(&action["uncarriedRules"], lines);
         let plan = &action["plan"];
         if plan["type"] == "scripted" {
             let action_plan = &plan["actionPlan"];
