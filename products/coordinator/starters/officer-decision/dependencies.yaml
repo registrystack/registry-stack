@@ -8,5 +8,5 @@ releases:
   permits:
     publisher: permits-office
     id: permit-decisions
-    version: 1.0.0
-    digest: sha256:fa98458919fd4b65c89ca126d2239c2cdda644cb31227c3f7d88b0cba9eed388
+    version: 1.0.1
+    digest: sha256:2f578a7e5c49d764f66cdc2c80bfdb07acb747e3b5e76a3bbb89ae8d05678bf5

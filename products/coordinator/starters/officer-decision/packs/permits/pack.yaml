@@ -3,7 +3,7 @@ kind: CoordinatorPack
 releaseKind: service
 publisher: permits-office
 id: permit-decisions
-version: 1.0.0
+version: 1.0.1
 entry: service.yaml
 members:
-  service.yaml: sha256:840474d9961daf7fa3ee015bdaa2fab7b0d19a4e53340f8f8a0469bfe34b5c3f
+  service.yaml: sha256:51049bea7b0127910c59e5b391e73bcf1dd50b45716f5ba691cb037fa25cf0f8

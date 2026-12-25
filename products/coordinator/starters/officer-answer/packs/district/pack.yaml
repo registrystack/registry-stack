@@ -3,7 +3,7 @@ kind: CoordinatorPack
 releaseKind: service
 publisher: district-office
 id: district-journeys
-version: 1.0.0
+version: 1.0.1
 entry: service.yaml
 members:
-  service.yaml: sha256:d8c08dbcf65ead8391d44c4f40b142aef802d4501b43402cee29a40eaffa25e8
+  service.yaml: sha256:0a18c893499670b866f73076fa5908f53007e5e30fe4d582d56d46ee2eb67782

@@ -10,7 +10,7 @@ types:
       application: {title: Application reference, type: string, minLength: 1, maxLength: 64}
       version: {title: Submitted version, type: string, minLength: 1, maxLength: 64}
       contentDigest:
-        title: Content fingerprint
+        title: Version seal
         type: string
         pattern: '^sha256:[0-9a-f]{64}$'
       activity: {title: Activity, type: string, minLength: 1, maxLength: 64}
@@ -36,7 +36,7 @@ starts:
           properties:
             version: {title: Submitted version, type: string, minLength: 1, maxLength: 64}
             contentDigest:
-              title: Content fingerprint
+              title: Version seal
               type: string
               pattern: '^sha256:[0-9a-f]{64}$'
             activity: {title: Activity, type: string, minLength: 1, maxLength: 64}

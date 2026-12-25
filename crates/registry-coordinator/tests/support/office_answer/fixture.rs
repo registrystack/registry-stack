@@ -35,7 +35,7 @@ const REGIONAL_ACCESS_POLICY_DIGEST: &str =
 /// Expected SHA-256 digest of the maintained one-install district service
 /// definition in `products/coordinator/starters/officer-answer/packs/district/service.yaml`.
 pub const EXPECTED_ONE_INSTALL_SERVICE_SHA256: &str =
-    "d8c08dbcf65ead8391d44c4f40b142aef802d4501b43402cee29a40eaffa25e8";
+    "0a18c893499670b866f73076fa5908f53007e5e30fe4d582d56d46ee2eb67782";
 
 pub const EXPECTED_QUESTION_TITLE: &str = "Which arrangement does the pupil need at this stop?";
 
