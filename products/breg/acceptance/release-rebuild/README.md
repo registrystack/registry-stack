@@ -22,6 +22,11 @@ contact directory, the parts of BReg whose result a package decides:
 - `close-office`, an Action whose guard compares a status, an input and today's
   date in the time zone of the project, and `reopen-office`, which clears a
   field
+- `open-office`, an Action that creates an office and its contact, both or none
+- `record-inspection`, an Action whose plan is a script. For some findings the
+  script makes a mistake on purpose, which BReg must refuse
+- `plan-visit`, an Action whose guard needs a true value and a date that has
+  not passed
 - a catalogue of the directory, its dataset and its API
 - hooks for a created Record, a patched Record and a finished registration
 

@@ -1265,9 +1265,10 @@ that is no change of behavior, such as a time, at the exact members where it
 stands. In the report, `breg.answers` gives the number of requests for each
 project and access profile, the expected differences by name, and what
 `bregctl provision` changed in the database roles. It also gives the date in
-the time zone of the project, which a request can use as `{today}` and
-`{tomorrow}`, and whether that date differs from the date in UTC. When the
-date changes between the three points, the rehearsal asks the project again.
+the time zone of the project, and whether that date differs from the date in
+UTC. A request can use it as `{today}`, next to `{yesterday}` and `{tomorrow}`.
+When the date changes between the three points, the rehearsal asks the project
+again.
 
 Evidence's normalized model starts at `v0.42.0`. Earlier releases wrote split
 question/source projects and targets containing `governance.yaml` and

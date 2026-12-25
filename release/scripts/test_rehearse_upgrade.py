@@ -2402,7 +2402,7 @@ class BregAnswersTest(unittest.TestCase):
                 self.assertEqual([day.kept()["today"] for day in days], asked)
                 self.assertEqual((answer, day), (len(asked), days[-1]))
                 self.assertEqual(day.report()["differsFromUtc"], ahead)
-        self.assertEqual(day.kept(), {"today": "2026-03-02", "tomorrow": "2026-03-03"})
+        self.assertEqual(day.kept(), {"yesterday": "2026-03-01", "today": "2026-03-02", "tomorrow": "2026-03-03"})
 
     def test_refuses_a_request_file_it_cannot_send(self) -> None:
         send = {"profile": "clerk", "method": "GET", "path": "/v1/registry"}

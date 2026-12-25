@@ -68,6 +68,11 @@
 #   the engine used.
 # - `timezone`: an allowed and a refused request at a moment when the local date
 #   differs from the UTC date.
+# - `minimum` and `maximum` of a constraint: the limit itself is allowed, and one
+#   step beyond it is refused.
+# - `values` of a constraint: the refused code is one of the field's vocabulary.
+#   Otherwise the vocabulary refuses it first.
+# - `mode: automatic` of a Proposal: a Proposal that the engine did apply.
 #
 # Two lines stand for more than one entry:
 # - `PLACE/**: unused` for every entry below the place that is marked `unused`.
@@ -839,15 +844,8 @@ projects:
           - "/recordTypes/*/accessProfiles/*/requiredFilters: several"
           - "/queryInventory/operations/[]/requiredFilters: several"
           - "/recordTypes/*/accessProfiles/*/requiredFilters/[]/fields: several"
-          - "/queryInventory/operations/[]/requiredFilters/[]: several"
-          - '/recordTypes/*/accessProfiles/*/requiredFilters/[]/fields/[]: "email"'
-          - '/recordTypes/*/accessProfiles/*/requiredFilters/[]/fields/[]: "jurisdiction"'
-          - '/recordTypes/*/accessProfiles/*/requiredFilters/[]/fields/[]: "name"'
-          - '/recordTypes/*/accessProfiles/*/requiredFilters/[]/fields/[]: "status"'
-          - '/queryInventory/operations/[]/requiredFilters/[]/[]: "email"'
-          - '/queryInventory/operations/[]/requiredFilters/[]/[]: "jurisdiction"'
-          - '/queryInventory/operations/[]/requiredFilters/[]/[]: "name"'
-          - '/queryInventory/operations/[]/requiredFilters/[]/[]: "status"'
+          - "/recordTypes/*/accessProfiles/*/requiredFilters/[]/fields: one"
+          - "/queryInventory/operations/[]/requiredFilters/[]: one"
           - "/recordTypes/*/accessProfiles/*/requiredFilters/[]/minimumLength: absent"
       - id: supervisor-searches-with-only-a-name
         outcome: refused
@@ -861,16 +859,31 @@ projects:
           - "/recordTypes/*/accessProfiles/*/requiredFilters: several"
           - "/queryInventory/operations/[]/requiredFilters: several"
           - "/recordTypes/*/accessProfiles/*/requiredFilters/[]/fields: several"
-          - "/queryInventory/operations/[]/requiredFilters/[]: several"
-          - '/recordTypes/*/accessProfiles/*/requiredFilters/[]/fields/[]: "email"'
-          - '/recordTypes/*/accessProfiles/*/requiredFilters/[]/fields/[]: "jurisdiction"'
-          - '/recordTypes/*/accessProfiles/*/requiredFilters/[]/fields/[]: "name"'
-          - '/recordTypes/*/accessProfiles/*/requiredFilters/[]/fields/[]: "status"'
-          - '/queryInventory/operations/[]/requiredFilters/[]/[]: "email"'
-          - '/queryInventory/operations/[]/requiredFilters/[]/[]: "jurisdiction"'
-          - '/queryInventory/operations/[]/requiredFilters/[]/[]: "name"'
-          - '/queryInventory/operations/[]/requiredFilters/[]/[]: "status"'
+          - "/recordTypes/*/accessProfiles/*/requiredFilters/[]/fields: one"
+          - "/queryInventory/operations/[]/requiredFilters/[]: one"
           - "/recordTypes/*/accessProfiles/*/requiredFilters/[]/minimumLength: absent"
+      - id: supervisor-searches-for-an-email-or-a-name
+        outcome: refused
+        send:
+          profile: directory-supervisor
+          claims: {jurisdiction: zone-a, sector: health}
+          method: GET
+          path: /v1/records/contacts
+          query: {$filter: "email eq 'ada@example.test' or name eq 'Ada'"}
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/requiredFilters: several"
+          - "/queryInventory/operations/[]/requiredFilters: several"
+      - id: supervisor-searches-for-every-other-email
+        outcome: refused
+        send:
+          profile: directory-supervisor
+          claims: {jurisdiction: zone-a, sector: health}
+          method: GET
+          path: /v1/records/contacts
+          query: {$filter: "not (email eq 'ada@example.test')"}
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/requiredFilters: several"
+          - "/queryInventory/operations/[]/requiredFilters: several"
       - id: supervisor-lists-contacts-without-a-search
         outcome: refused
         send:
@@ -893,7 +906,6 @@ projects:
           - "/recordTypes/*/accessProfiles/*/requiredFilters: one"
           - "/queryInventory/operations/[]/requiredFilters: one"
           - "/recordTypes/*/accessProfiles/*/requiredFilters/[]/fields: one"
-          - "/queryInventory/operations/[]/requiredFilters/[]: one"
       - id: supervisor-lists-offices-without-a-search
         outcome: refused
         send:
@@ -905,7 +917,6 @@ projects:
           - "/recordTypes/*/accessProfiles/*/requiredFilters: one"
           - "/queryInventory/operations/[]/requiredFilters: one"
           - "/recordTypes/*/accessProfiles/*/requiredFilters/[]/fields: one"
-          - "/queryInventory/operations/[]/requiredFilters/[]: one"
 
       # Before this point starts Proposals of its own: they have random identifiers.
       - id: editor-lists-its-proposals
@@ -2133,9 +2144,7 @@ projects:
           - "/recordTypes/*/fields/*/fieldType/type: int64"
           - "/recordTypes/*/storedFields/[]/fieldType/type: int64"
           - "/recordTypes/*/constraints/*/type: int-range"
-          - "/recordTypes/*/constraints/*/minimum: 1"
           - "/recordTypes/*/constraints/*/field"
-          - "/recordTypes/*/constraints/*/maximum: 500"
           - "/recordTypes/*/fields/*/fieldType/type: timestamp"
           - "/recordTypes/*/storedFields/[]/fieldType/type: timestamp"
       - id: editor-creates-an-office-with-an-unknown-status
@@ -2183,8 +2192,8 @@ projects:
           body: {data: {name: West, status: open, openedOn: "2021-06-01", desks: 0}}
         exercises:
           - "/recordTypes/*/constraints/*/type: int-range"
-          - "/recordTypes/*/constraints/*/minimum: 1"
           - "/recordTypes/*/constraints/*/field"
+          - "/recordTypes/*/constraints/*/minimum"
       - id: editor-creates-an-office-with-too-many-desks
         outcome: refused
         send:
@@ -2195,7 +2204,7 @@ projects:
           body: {data: {name: West, status: open, openedOn: "2021-06-01", desks: 501}}
         exercises:
           - "/recordTypes/*/constraints/*/type: int-range"
-          - "/recordTypes/*/constraints/*/maximum: 500"
+          - "/recordTypes/*/constraints/*/maximum"
       - id: editor-creates-an-office-with-a-malformed-closing-time
         outcome: refused
         send:
@@ -2451,6 +2460,417 @@ projects:
         exercises:
           - "/actionInventory/actions/[]/requires/[]/when/equals: (text)"
           - "/actionInventory/actions/[]/effects/[]/mutations/[]/kind: clear"
+
+      # An Action that creates two Records creates both or none. The contact holds the id
+      # of the office.
+      - id: editor-opens-west-with-a-used-email
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/actions/open-office
+          body: {input: {officeName: West, openedOn: "2022-02-01", desks: 2, name: Wes, email: eli@example.test, jurisdiction: zone-a}}
+        exercises:
+          - "/actionInventory/actions/[]/effects/[]/mutations/[]/value/kind: from-effect"
+      - id: reader-looks-for-west-before-it-opens
+        outcome: allowed
+        send:
+          profile: directory-reader
+          method: GET
+          path: /v1/records/offices
+          query: {$filter: "openedOn eq '2022-02-01'"}
+        exercises: []
+        withholds:
+          - missing: West
+            shownBy: reader-reads-the-office-of-wes
+            entries: []
+      - id: editor-opens-west-for-another-jurisdiction
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/actions/open-office
+          body: {input: {officeName: West, openedOn: "2022-02-01", desks: 2, name: Wes, email: wes@example.test, jurisdiction: zone-b}}
+        exercises: []
+      - id: editor-opens-west
+        outcome: allowed
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/actions/open-office
+          body: {input: {officeName: West, openedOn: "2022-02-01", desks: 2, name: Wes, email: wes@example.test, jurisdiction: zone-a}}
+          keep: {west: /results/office/recordId, wes: /results/contact/recordId}
+        exercises:
+          - "/actionInventory/actions/[]/effects/[]/mutations/[]/value/kind: from-effect"
+      - id: editor-reads-wes
+        outcome: allowed
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: GET
+          path: /v1/records/contacts/{wes}
+          keep: {office-of-wes: /data/domainData/office}
+        exercises: []
+      - id: reader-reads-the-office-of-wes
+        outcome: allowed
+        send:
+          profile: directory-reader
+          method: GET
+          path: /v1/records/offices/{office-of-wes}
+        exercises: []
+
+      # A script changes the office that the input names. BReg checks what the script writes.
+      - id: editor-asks-for-the-conditions-to-inspect-west
+        outcome: allowed
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/actions/record-inspection/target-conditions
+          body: {input: {office: "{west}"}}
+          keep: {inspect-west: /preconditions}
+        exercises: []
+      - id: editor-records-a-finding-that-is-too-short
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/actions/record-inspection
+          body: {input: {office: "{west}", accessible: true, desks: 2, dueOn: "{today}", finding: Ok}, preconditions: "{inspect-west}"}
+        exercises:
+          - "/actionInventory/actions/[]/handler/writes/[]/fieldTypes/*/minimumLength"
+      - id: editor-records-a-finding-that-is-too-long
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/actions/record-inspection
+          body: {input: {office: "{west}", accessible: true, desks: 2, dueOn: "{today}", finding: Everything is in good order}, preconditions: "{inspect-west}"}
+        exercises:
+          - "/actionInventory/actions/[]/handler/writes/[]/fieldTypes/*/maximumLength"
+      - id: editor-records-an-unknown-follow-up
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/actions/record-inspection
+          body: {input: {office: "{west}", accessible: true, desks: 2, dueOn: "{today}", finding: In good order, followUp: party}, preconditions: "{inspect-west}"}
+        exercises:
+          - "/actionInventory/actions/[]/handler/writes/[]/fieldTypes/*/values/[]"
+          - "/actionInventory/actions/[]/handler/writes/[]/fieldTypes/*/type: vocabulary-code"
+      - id: editor-records-a-finding-with-a-field-that-the-plan-does-not-declare
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/actions/record-inspection
+          body: {input: {office: "{west}", accessible: true, desks: 2, dueOn: "{today}", finding: undeclared field}, preconditions: "{inspect-west}"}
+        exercises:
+          - "/actionInventory/actions/[]/handler/writes/[]/operation: patch"
+          - "/actionInventory/actions/[]/handler/kind: rhai"
+      - id: editor-records-a-finding-with-text-for-a-number
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/actions/record-inspection
+          body: {input: {office: "{west}", accessible: true, desks: 2, dueOn: "{today}", finding: text for a number}, preconditions: "{inspect-west}"}
+        exercises:
+          - "/actionInventory/actions/[]/handler/writes/[]/fieldTypes/*/type: int64"
+      - id: editor-records-a-finding-with-text-for-a-boolean
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/actions/record-inspection
+          body: {input: {office: "{west}", accessible: true, desks: 2, dueOn: "{today}", finding: text for a boolean}, preconditions: "{inspect-west}"}
+        exercises:
+          - "/actionInventory/actions/[]/handler/writes/[]/fieldTypes/*/type: boolean"
+      - id: editor-records-a-finding-with-a-number-for-a-date
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/actions/record-inspection
+          body: {input: {office: "{west}", accessible: true, desks: 2, dueOn: "{today}", finding: number for a date}, preconditions: "{inspect-west}"}
+        exercises:
+          - "/actionInventory/actions/[]/handler/writes/[]/fieldTypes/*/type: date"
+      - id: editor-records-a-finding-with-a-number-for-a-text
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/actions/record-inspection
+          body: {input: {office: "{west}", accessible: true, desks: 2, dueOn: "{today}", finding: number for a text}, preconditions: "{inspect-west}"}
+        exercises:
+          - "/actionInventory/actions/[]/handler/writes/[]/fieldTypes/*/type: string"
+      - id: editor-records-access-as-text
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/actions/record-inspection
+          body: {input: {office: "{west}", accessible: "true", desks: 2, dueOn: "{today}", finding: In good order}, preconditions: "{inspect-west}"}
+        exercises:
+          - "/actionInventory/actions/[]/inputs/[]/fieldType/type: boolean"
+      - id: editor-records-a-date-that-does-not-exist
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/actions/record-inspection
+          body: {input: {office: "{west}", accessible: true, desks: 2, dueOn: "2026-02-30", finding: In good order}, preconditions: "{inspect-west}"}
+        exercises:
+          - "/actionInventory/actions/[]/inputs/[]/fieldType/type: date"
+      - id: editor-of-another-jurisdiction-records-an-inspection-of-west
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-b}
+          method: POST
+          path: /v1/actions/record-inspection
+          body: {input: {office: "{west}", accessible: true, desks: 2, dueOn: "{today}", finding: In good order}, preconditions: "{inspect-west}"}
+        exercises: []
+      - id: editor-records-an-inspection-of-west
+        outcome: allowed
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/actions/record-inspection
+          body: {input: {office: "{west}", accessible: true, desks: 2, dueOn: "{today}", finding: In good order, followUp: repair}, preconditions: "{inspect-west}"}
+        exercises:
+          - "/actionInventory/actions/[]/handler/writes/[]/fieldTypes/*/minimumLength"
+          - "/actionInventory/actions/[]/handler/writes/[]/fieldTypes/*/maximumLength"
+          - "/actionInventory/actions/[]/handler/writes/[]/fieldTypes/*/values/[]"
+          - "/actionInventory/actions/[]/handler/writes/[]/fieldTypes/*/type: vocabulary-code"
+          - "/actionInventory/actions/[]/handler/writes/[]/fieldTypes/*/type: int64"
+          - "/actionInventory/actions/[]/handler/writes/[]/fieldTypes/*/type: boolean"
+          - "/actionInventory/actions/[]/handler/writes/[]/fieldTypes/*/type: date"
+          - "/actionInventory/actions/[]/handler/writes/[]/fieldTypes/*/type: string"
+          - "/actionInventory/actions/[]/handler/writes/[]/operation: patch"
+          - "/actionInventory/actions/[]/handler/kind: rhai"
+          - "/actionInventory/actions/[]/inputs/[]/fieldType/type: boolean"
+          - "/actionInventory/actions/[]/inputs/[]/fieldType/type: date"
+          - "/actionInventory/actions/[]/requires/[]/revisionUnchanged: true"
+          - "/actionInventory/actions/[]/requires/[]/when: absent"
+      - id: editor-records-an-inspection-of-the-changed-west
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/actions/record-inspection
+          body: {input: {office: "{west}", accessible: true, desks: 2, dueOn: "{today}", finding: In good order}, preconditions: "{inspect-west}"}
+        exercises:
+          - "/actionInventory/actions/[]/requires/[]/revisionUnchanged: true"
+          - "/actionInventory/actions/[]/requires/[]/when: absent"
+      - id: reader-reads-north-after-the-inspection-of-west
+        outcome: allowed
+        send:
+          profile: directory-reader
+          method: GET
+          path: /v1/records/offices/{north}
+        exercises: []
+
+      # The guard needs an accessible office whose inspection is due today or later.
+      - id: editor-asks-for-the-conditions-to-visit-west
+        outcome: allowed
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/actions/plan-visit/target-conditions
+          body: {input: {office: "{west}"}}
+          keep: {visit-west: /preconditions}
+        exercises: []
+      - id: editor-plans-a-visit-with-a-malformed-id
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/actions/plan-visit
+          body: {input: {office: "{west}", visit: first, visitOn: "2026-07-01"}, preconditions: "{visit-west}"}
+        exercises:
+          - "/actionInventory/actions/[]/inputs/[]/fieldType/type: uuid"
+          - "/recordTypes/*/fields/*/fieldType/type: uuid"
+          - "/recordTypes/*/storedFields/[]/fieldType/type: uuid"
+      - id: editor-plans-a-visit-for-an-unknown-purpose
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/actions/plan-visit
+          body: {input: {office: "{west}", visit: "0e0f5a52-6a53-4d0b-9f1b-3c1f4b6f0a11", visitOn: "2026-07-01", purpose: party}, preconditions: "{visit-west}"}
+        exercises:
+          - "/actionInventory/actions/[]/inputs/[]/fieldType/type: vocabulary-code"
+          - "/actionInventory/actions/[]/inputs/[]/fieldType/values/[]"
+      - id: editor-plans-a-visit-with-an-empty-purpose
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/actions/plan-visit
+          body: {input: {office: "{west}", visit: "0e0f5a52-6a53-4d0b-9f1b-3c1f4b6f0a11", visitOn: "2026-07-01", purpose: null}, preconditions: "{visit-west}"}
+        exercises:
+          - "/actionInventory/actions/[]/inputs/[]/required: false"
+      - id: editor-plans-a-visit-for-a-purpose-that-no-office-allows
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/actions/plan-visit
+          body: {input: {office: "{west}", visit: "0e0f5a52-6a53-4d0b-9f1b-3c1f4b6f0a11", visitOn: "2026-07-01", purpose: closing}, preconditions: "{visit-west}"}
+        exercises:
+          - "/recordTypes/*/constraints/*/type: vocabulary"
+          - "/recordTypes/*/constraints/*/values/[]"
+      - id: editor-plans-a-visit-to-west
+        outcome: allowed
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/actions/plan-visit
+          body: {input: {office: "{west}", visit: "0e0f5a52-6a53-4d0b-9f1b-3c1f4b6f0a11", visitOn: "2026-07-01"}, preconditions: "{visit-west}"}
+        exercises:
+          - "/actionInventory/actions/[]/inputs/[]/fieldType/type: uuid"
+          - "/recordTypes/*/fields/*/fieldType/type: uuid"
+          - "/recordTypes/*/storedFields/[]/fieldType/type: uuid"
+          - "/actionInventory/actions/[]/inputs/[]/required: false"
+          - "/actionInventory/actions/[]/requires/[]/when/allOf/[]/equals: (boolean)"
+          - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/type: boolean"
+      - id: editor-asks-for-the-conditions-to-visit-west-again
+        outcome: allowed
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/actions/plan-visit/target-conditions
+          body: {input: {office: "{west}"}}
+          keep: {visit-west-again: /preconditions}
+        exercises: []
+      - id: editor-plans-a-visit-to-west-for-a-repair
+        outcome: allowed
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/actions/plan-visit
+          body: {input: {office: "{west}", visit: "0e0f5a52-6a53-4d0b-9f1b-3c1f4b6f0a11", visitOn: "2026-08-01", purpose: repair}, preconditions: "{visit-west-again}"}
+        exercises:
+          - "/actionInventory/actions/[]/inputs/[]/fieldType/type: vocabulary-code"
+          - "/actionInventory/actions/[]/inputs/[]/fieldType/values/[]"
+          - "/recordTypes/*/constraints/*/type: vocabulary"
+          - "/recordTypes/*/constraints/*/values/[]"
+      - id: editor-creates-an-inaccessible-office
+        outcome: allowed
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/records/offices
+          body: {data: {name: Of inaccessible visits, status: open, openedOn: "2022-03-01", desks: 1, accessible: false, inspectionDueOn: "{today}"}}
+          keep: {inaccessible-office: /data/recordId}
+        exercises:
+          - "/recordTypes/*/constraints/*/minimum"
+      - id: editor-asks-for-the-conditions-to-visit-an-inaccessible-office
+        outcome: allowed
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/actions/plan-visit/target-conditions
+          body: {input: {office: "{inaccessible-office}"}}
+          keep: {visit-inaccessible-office: /preconditions}
+        exercises: []
+      - id: editor-plans-a-visit-to-an-inaccessible-office
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/actions/plan-visit
+          body: {input: {office: "{inaccessible-office}", visit: "0e0f5a52-6a53-4d0b-9f1b-3c1f4b6f0a11", visitOn: "2026-07-01"}, preconditions: "{visit-inaccessible-office}"}
+        exercises:
+          - "/actionInventory/actions/[]/requires/[]/when/allOf/[]/equals: (boolean)"
+          - "/actionInventory/actions/[]/requires/[]/fieldTypes/*/type: boolean"
+      - id: editor-creates-an-office-of-unknown-access
+        outcome: allowed
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/records/offices
+          body: {data: {name: Of office visits, status: open, openedOn: "2022-03-01", desks: 500, inspectionDueOn: "{today}"}}
+          keep: {office-of-unknown-access: /data/recordId}
+        exercises:
+          - "/recordTypes/*/constraints/*/maximum"
+      - id: editor-asks-for-the-conditions-to-visit-an-office-of-unknown-access
+        outcome: allowed
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/actions/plan-visit/target-conditions
+          body: {input: {office: "{office-of-unknown-access}"}}
+          keep: {visit-office-of-unknown-access: /preconditions}
+        exercises: []
+      - id: editor-plans-a-visit-to-an-office-of-unknown-access
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/actions/plan-visit
+          body: {input: {office: "{office-of-unknown-access}", visit: "0e0f5a52-6a53-4d0b-9f1b-3c1f4b6f0a11", visitOn: "2026-07-01"}, preconditions: "{visit-office-of-unknown-access}"}
+        exercises:
+          - "/actionInventory/actions/[]/requires/[]/when/allOf/[]/equals: (boolean)"
+      - id: editor-creates-an-office-with-an-overdue-inspection
+        outcome: allowed
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/records/offices
+          body: {data: {name: Of overdue visits, status: open, openedOn: "2022-03-01", desks: 3, accessible: true, inspectionDueOn: "{yesterday}"}}
+          keep: {overdue-office: /data/recordId}
+        exercises: []
+      - id: editor-asks-for-the-conditions-to-visit-an-office-with-an-overdue-inspection
+        outcome: allowed
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/actions/plan-visit/target-conditions
+          body: {input: {office: "{overdue-office}"}}
+          keep: {visit-overdue-office: /preconditions}
+        exercises: []
+      - id: editor-plans-a-visit-to-an-office-with-an-overdue-inspection
+        outcome: refused
+        send:
+          profile: directory-editor
+          claims: {jurisdiction: zone-a}
+          method: POST
+          path: /v1/actions/plan-visit
+          body: {input: {office: "{overdue-office}", visit: "0e0f5a52-6a53-4d0b-9f1b-3c1f4b6f0a11", visitOn: "2026-07-01"}, preconditions: "{visit-overdue-office}"}
+        exercises: []
 
   - id: reviewed-notice
     path: products/coordinator/examples/reviewed-notice-service/breg

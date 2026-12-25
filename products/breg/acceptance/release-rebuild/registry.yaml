@@ -16,11 +16,13 @@ package:
 modules:
   directory-offices:
     version: 0.1.0
-    digest: "sha256:c3757a0d9aaf604f84b8799eb2c5076ca8ec9b74dd781bd031f50c6cfb800674"
+    digest: "sha256:8f144352cad1ee56b3ba72c15c773cab1c70319b2a6d8b519cf234f90e1eecec"
 
 vocabularies:
   office-status:
     values: [open, closed]
+  visit-purpose:
+    values: [inspection, repair, closing]
   sector:
     values: [health, education]
 
@@ -191,6 +193,78 @@ actions:
           set:
             email:
               fromInput: email
+
+  open-office:
+    label: Open office
+    description: Create an office and the contact who runs it, both or none.
+    execution:
+      mode: immediate
+    inputs:
+      - id: office-name
+        apiName: officeName
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 160
+        classification: public
+      - id: opened-on
+        type: date
+        required: true
+        classification: public
+      - id: desks
+        type: int64
+        required: true
+        classification: public
+      - id: name
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 160
+        classification: internal
+      - id: email
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 254
+        classification: internal
+      - id: jurisdiction
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 40
+        pattern: '^zone-[a-z]$'
+        classification: internal
+    plan:
+      type: fixed
+      effects:
+        - id: office
+          target:
+            recordType: office
+          operation: create
+          set:
+            name:
+              fromInput: office-name
+            status:
+              value: open
+            opened-on:
+              fromInput: opened-on
+            desks:
+              fromInput: desks
+            jurisdiction:
+              fromInput: jurisdiction
+        - id: contact
+          target:
+            recordType: contact
+          operation: create
+          set:
+            name:
+              fromInput: name
+            email:
+              fromInput: email
+            jurisdiction:
+              fromInput: jurisdiction
+            office:
+              fromEffect: office
 
   register-contact:
     label: Register contact
@@ -373,10 +447,37 @@ accessProfiles:
               valueOrigin: request
         - recordType: office
           operations: [create, get, list]
-          readableFields: [name, status, opened-on, desks, closed-at]
-          writableFields: [name, status, opened-on, desks, closed-at]
+          readableFields:
+            [name, status, opened-on, desks, closed-at, jurisdiction, accessible, inspection-due-on, finding, visit, visit-on, visit-purpose]
+          writableFields: [name, status, opened-on, desks, closed-at, jurisdiction, accessible, inspection-due-on]
           rowBoundaries: unrestricted
       actions:
+        - action: open-office
+          operations: [invoke]
+          targets:
+            - recordType: office
+              rowBoundaries: unrestricted
+            - recordType: contact
+              rowBoundaries:
+                - field: jurisdiction
+                  claim: jurisdiction
+                  operator: equals
+          results: [office, contact]
+        - action: record-inspection
+          operations: [invoke]
+          targets:
+            - recordType: office
+              rowBoundaries:
+                - field: jurisdiction
+                  claim: jurisdiction
+                  operator: equals
+          results: [office]
+        - action: plan-visit
+          operations: [invoke]
+          targets:
+            - recordType: office
+              rowBoundaries: unrestricted
+          results: [office]
         - action: close-office
           operations: [invoke]
           targets:
