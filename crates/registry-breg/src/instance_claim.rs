@@ -92,6 +92,8 @@ impl InstanceIdentity {
 pub(crate) enum ClaimCheck {
     Current,
     Mismatch,
+    /// No database was ever recorded. The next activation records this one.
+    Unrecorded,
     Unavailable,
 }
 
@@ -117,9 +119,8 @@ pub(crate) async fn record_if_unclaimed(
     Ok(())
 }
 
-/// Compare the claim with the database the connection reached. A state row
-/// without a claim, or no state row, is a mismatch: no claim names this
-/// database.
+/// Compare the claim with the database the connection reached. No claim names
+/// this database when the state row has none, or there is no state row.
 pub(crate) async fn check(client: &impl GenericClient) -> ClaimCheck {
     let Ok(live) = live_identity(client).await else {
         return ClaimCheck::Unavailable;
@@ -137,7 +138,7 @@ pub(crate) async fn check(client: &impl GenericClient) -> ClaimCheck {
         Err(_) => return ClaimCheck::Unavailable,
     };
     let Some(row) = row else {
-        return ClaimCheck::Mismatch;
+        return ClaimCheck::Unrecorded;
     };
     match identity_from(&row) {
         Ok(claim) if live.named_by(&claim) => ClaimCheck::Current,

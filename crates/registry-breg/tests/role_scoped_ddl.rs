@@ -12,6 +12,7 @@ use registry_breg::package::{
     prepare_package, CompiledRegistryMigrationBaseline, PackageBuildRequest,
     PackageMigrationPlanInput, PackageSourceFile, FIXTURE_JOURNEYS_PATH,
 };
+use registry_breg::postgres::ExpectedManagedCatalog;
 use registry_breg::{
     compile_project, compile_project_with_assets, parse_project_json, parse_project_yaml,
     CompileProfile, CompiledRegistry,
@@ -627,6 +628,28 @@ fn a_moved_subtree_is_counted_by_the_closure_owner() {
         .find(&registry_breg::hierarchy::closure_table_name("unit"))
         .expect("the function reads the closure");
     assert!(guard < read, "{sql}");
+}
+
+/// The catalog a successor computes for its predecessor holds the grants of the
+/// predecessor's own list filters. A `within` filter that only the successor
+/// has reads the closure table, which the predecessor never granted.
+#[test]
+fn a_predecessor_catalog_leaves_out_the_grants_of_a_successor_only_filter() {
+    let readable = "          readableFields: [title, unit]\n          writableFields: [title, unit]\n  reader:";
+    assert_eq!(AREA_ACCESS.matches(readable).count(), 1);
+    let filtered = readable.replace(
+        "          writableFields",
+        "          filterableFields: [unit]\n          writableFields",
+    );
+    let predecessor = compile_yaml(AREA_ACCESS);
+    let successor = compile_yaml(&AREA_ACCESS.replace(readable, &filtered));
+    let own = ExpectedManagedCatalog::compiled(&predecessor);
+    assert_ne!(ExpectedManagedCatalog::compiled(&successor), own);
+    let baseline = CompiledRegistryMigrationBaseline::from_compiled("fixture", &predecessor);
+    assert_eq!(
+        ExpectedManagedCatalog::compiled(&successor.with_migration_baseline_schema(&baseline)),
+        own
+    );
 }
 
 /// A policy that serves several Proposal steps holds the boundary of each of

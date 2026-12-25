@@ -25,6 +25,7 @@ use registry_breg::package::{
     load_package, load_predecessor_package, prepare_package, PackageBuildRequest,
     PackageLoadContext, PackageMigrationPlanInput, PackageSourceFile,
 };
+use registry_breg::postgres::RegistryLockKey;
 use registry_platform_canonical_json::canonicalize_json;
 use registry_platform_config::package::{write_sum_file, PackageLimits};
 use registry_platform_config::Posture;
@@ -39,6 +40,20 @@ const AUDIENCE: &str = "urn:example:applications";
 fn private_file(path: &Path, contents: &[u8]) {
     std::fs::write(path, contents).unwrap();
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+}
+
+const UNATTENDED_REFERENCE: &str = "pipeline-run-4711";
+
+/// The options of an `apply` that runs with no person present: it names its
+/// job and the package that is meant.
+fn unattended_options(digest: &str) -> [&std::ffi::OsStr; 5] {
+    [
+        "--unattended".as_ref(),
+        "--operator-reference".as_ref(),
+        UNATTENDED_REFERENCE.as_ref(),
+        "--expected-digest".as_ref(),
+        digest.as_ref(),
+    ]
 }
 
 /// Run the built binary with `--format json` and return its exit code and
@@ -850,7 +865,8 @@ async fn a_reproduced_active_package_from_an_earlier_release_plans_as_this_relea
     ];
     let before = ctl_ok(&status_args);
     let mut unattended = edited_args("apply");
-    unattended.push("--unattended".as_ref());
+    let edited_digest = planned["packageDigest"].as_str().unwrap();
+    unattended.extend(unattended_options(edited_digest));
     let (code, refused) = ctl(&unattended);
     assert_eq!(code, 1, "{refused:#}");
     let codes = |entries: &Value| -> Vec<String> {
@@ -891,17 +907,20 @@ async fn a_reproduced_active_package_from_an_earlier_release_plans_as_this_relea
         )
         .await
         .unwrap();
+    let rebuild_digest = rebuild["packageDigest"].as_str().unwrap();
     let replaced = {
         let (runtime, place) = (runtime.clone(), place.clone());
+        let digest = rebuild_digest.to_owned();
         tokio::task::spawn_blocking(move || {
-            ctl(&[
+            let mut arguments: Vec<&std::ffi::OsStr> = vec![
                 "apply".as_ref(),
-                "--unattended".as_ref(),
                 "--runtime-config".as_ref(),
                 runtime.as_ref(),
                 "--package".as_ref(),
                 place.as_os_str(),
-            ])
+            ];
+            arguments.extend(unattended_options(&digest));
+            ctl(&arguments)
         })
     };
     let mut waits = false;
@@ -1062,17 +1081,91 @@ async fn a_reproduced_active_package_from_an_earlier_release_plans_as_this_relea
     );
     admin.batch_execute(&dropped_index).await.unwrap();
 
+    // Another release built the active package, and the files of the rebuild
+    // are the same. A claim that names another database still needs a person,
+    // and over a lost grant the activation does not begin at all.
+    let rebuild_args = |command: &'static str| -> Vec<&std::ffi::OsStr> {
+        vec![
+            command.as_ref(),
+            "--runtime-config".as_ref(),
+            runtime.as_ref(),
+            "--package".as_ref(),
+            rebuilt.as_os_str(),
+        ]
+    };
+    let mut unattended = rebuild_args("apply");
+    unattended.extend(unattended_options(rebuild_digest));
+    let claim = "UPDATE registry_internal.registry_state SET database_oid =";
+    let live: i64 = admin
+        .query_one(
+            "SELECT database_oid::bigint FROM registry_internal.registry_state",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    admin
+        .batch_execute(&format!("{claim} 1 WHERE singleton"))
+        .await
+        .unwrap();
+    let before = ctl_ok(&status_args);
+    let planned = ctl_ok(&rebuild_args("plan"));
+    assert_eq!(planned["activation"], "successor", "{planned:#}");
+    assert!(
+        planned["unattendedReasons"]
+            .to_string()
+            .contains("`bregctl instance-claim adopt`"),
+        "{planned:#}"
+    );
+    let (code, refused) = ctl(&unattended);
+    assert_eq!(code, 1, "{refused:#}");
+    assert_eq!(
+        codes(&refused["diagnostics"]),
+        ["breg.unattended.package-not-servable"]
+    );
+    assert_eq!(ctl_ok(&status_args), before);
+    admin
+        .batch_execute(&format!("{claim} {live} WHERE singleton"))
+        .await
+        .unwrap();
+    let before = ctl_ok(&status_args);
+    let grant = "SELECT ON registry_internal.registry_state";
+    let role = &deployment.runtime_role;
+    admin
+        .batch_execute(&format!("REVOKE {grant} FROM {role}"))
+        .await
+        .unwrap();
+    for arguments in [&rebuild_args("plan"), &unattended] {
+        let (code, refused) = ctl(arguments);
+        assert_eq!(code, 1, "{refused:#}");
+        assert_eq!(
+            codes(&refused["diagnostics"]),
+            ["apply.database.catalog-refused"]
+        );
+    }
+    assert_eq!(ctl_ok(&status_args), before);
+    admin
+        .batch_execute(&format!("GRANT {grant} TO {role}"))
+        .await
+        .unwrap();
+
     // The rebuild with no change applies with no person present.
-    let applied = ctl_ok(&[
-        "apply".as_ref(),
-        "--unattended".as_ref(),
-        "--runtime-config".as_ref(),
-        runtime.as_ref(),
-        "--package".as_ref(),
-        rebuilt.as_os_str(),
-    ]);
+    let applied = ctl_ok(&unattended);
     assert_eq!(applied["activation"], "successor", "{applied:#}");
     assert_eq!(applied["packageDigest"], rebuild["packageDigest"]);
+
+    // The audit journal names the job, as the keyed hash of its reference.
+    let journal = std::fs::read_to_string(deployment.path("audit/breg.bregctl.jsonl")).unwrap();
+    assert!(!journal.contains(UNATTENDED_REFERENCE));
+    let activation = applied["activationId"].as_str().unwrap();
+    let entries: Vec<&str> = journal
+        .lines()
+        .filter(|line| line.contains(&format!("\"activationId\":\"{activation}\"")))
+        .collect();
+    assert!(!entries.is_empty(), "the activation is in the journal");
+    for entry in entries {
+        assert!(entry.contains("\"operatorReference\":\""), "{entry}");
+    }
 
     // It installs the computed policy, so `doctor` is clean and `breg`
     // starts.
@@ -1125,29 +1218,32 @@ async fn a_repeated_apply_answers_unchanged_at_every_step_of_an_update() {
     let rehearsal = deployment.write_runtime("rehearsal", &database, &empty_package, "127.0.0.1:0");
     let (code, provisioned) = deployment.provision_project(&rehearsal, &project_root);
     assert_eq!(code, 0, "{provisioned:#}");
-    let measured = ctl_ok(&[
-        "test".as_ref(),
-        project_root.as_os_str(),
-        "--runtime-config".as_ref(),
-        rehearsal.as_ref(),
-        "--fingerprint-only".as_ref(),
-    ]);
-    let fingerprint = measured["schemaFingerprint"].as_str().unwrap();
     let source = std::fs::read_to_string(project_root.join("registry.yaml")).unwrap();
-    let labelled = |label: &str| {
+    let edited = |edit: fn(&mut Value)| {
         let mut project: Value = serde_norway::from_str(&source).unwrap();
-        project["recordTypes"]["note"]["label"] = json!(label);
+        edit(&mut project["recordTypes"]["note"]);
         serde_norway::to_string(&project).unwrap()
     };
-    let publish = |name: &str, project: &str, from, migration_plan| {
+    let publish = |name: &str, source: &str, from, migration_plan| {
         let package = deployment.path(name);
+        let root = deployment.path(&format!("{name}-project"));
+        project(&root, false);
+        std::fs::write(root.join("registry.yaml"), source).unwrap();
+        let measured = ctl_ok(&[
+            "test".as_ref(),
+            root.as_os_str(),
+            "--runtime-config".as_ref(),
+            rehearsal.as_ref(),
+            "--fingerprint-only".as_ref(),
+        ]);
+        let fingerprint = measured["schemaFingerprint"].as_str().unwrap();
         prepare_package(PackageBuildRequest {
             from_package_digest: from,
             compiler_source_revision: "provision-proof".into(),
             schema_fingerprint: fingerprint.into(),
             project: PackageSourceFile {
                 path: "source/registry.yaml".into(),
-                bytes: project.as_bytes().to_vec(),
+                bytes: source.as_bytes().to_vec(),
             },
             modules: vec![],
             fixture_journeys: PackageSourceFile {
@@ -1169,7 +1265,7 @@ async fn a_repeated_apply_answers_unchanged_at_every_step_of_an_update() {
     );
     let unrelated = publish(
         "unrelated",
-        &labelled("Other notes"),
+        &edited(|note| note["label"] = json!("Other notes")),
         None,
         PackageMigrationPlanInput::InitialCompiledDdl,
     );
@@ -1180,9 +1276,15 @@ async fn a_repeated_apply_answers_unchanged_at_every_step_of_an_update() {
         },
     )
     .unwrap();
+    // It adds one optional field, which needs no person.
     let successor = publish(
         "successor",
-        &labelled("Notes"),
+        &edited(|note| {
+            note["fields"].as_array_mut().unwrap().push(json!({
+                "id": "remark", "type": "string", "maximumLength": 80,
+                "classification": "internal"
+            }));
+        }),
         Some(active.package_digest().into()),
         PackageMigrationPlanInput::SuccessorFromBaseline {
             prior_baseline: Box::new(active.migration_baseline().clone()),
@@ -1197,7 +1299,15 @@ async fn a_repeated_apply_answers_unchanged_at_every_step_of_an_update() {
             "--package".into(),
             package.into(),
         ];
-        args.extend(option.map(Into::into));
+        if option == Some("--unattended") {
+            let context = PackageLoadContext {
+                posture: Posture::Production,
+            };
+            let target = load_package(package, &context).unwrap();
+            args.extend(unattended_options(target.package_digest()).map(Into::into));
+        } else {
+            args.extend(option.map(Into::into));
+        }
         args
     };
     let run = |args: Vec<std::ffi::OsString>| {
@@ -1249,7 +1359,134 @@ async fn a_repeated_apply_answers_unchanged_at_every_step_of_an_update() {
     assert_eq!(unchanged(&first, None, &initial), restart);
     assert_eq!(unchanged(&first, Some("--unattended"), &initial), restart);
 
-    let (code, applied) = run(args("apply", &successor, None));
+    let admin = connect_verified(&deployment.base_url, &deployment.ca, Some(&database)).await;
+    let state = "SELECT ON registry_internal.registry_state";
+    let role = &deployment.runtime_role;
+    // A grant lost after the apply computed its answer, and before it takes
+    // its lock to activate, is not in that answer: the apply refuses and gives
+    // nothing back. The command takes the apply lock three times for the
+    // answer, to read the recorded state twice and to plan, before it takes it
+    // again to apply. The lock goes to the waiting sessions in the order they
+    // asked for it, so two sessions of this test let it through one at a time.
+    let context = PackageLoadContext {
+        posture: Posture::Production,
+    };
+    let registry_id = load_package(&successor, &context)
+        .unwrap()
+        .manifest()
+        .package_id
+        .clone();
+    let lock = RegistryLockKey::derive(&registry_id).unwrap().get();
+    let waiting = |expected: i64| {
+        let admin = &admin;
+        async move {
+            for _ in 0..1500 {
+                let count: i64 = admin
+                    .query_one(
+                        "SELECT count(*) FROM pg_catalog.pg_locks
+                          WHERE locktype = 'advisory' AND NOT granted
+                            AND database = (SELECT oid FROM pg_catalog.pg_database
+                                             WHERE datname = pg_catalog.current_database())",
+                        &[],
+                    )
+                    .await
+                    .unwrap()
+                    .get(0);
+                if count == expected {
+                    return;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            panic!("{expected} session(s) wait for the apply lock");
+        }
+    };
+    let granted = || async {
+        admin
+            .query_one(
+                "SELECT pg_catalog.has_table_privilege($1, 'registry_internal.registry_state', 'SELECT')",
+                &[role],
+            )
+            .await
+            .unwrap()
+            .get::<_, bool>(0)
+    };
+    let grant_lost_after_the_answer = || async {
+        let before = status();
+        let first_gate =
+            connect_verified(&deployment.base_url, &deployment.ca, Some(&database)).await;
+        let second_gate =
+            connect_verified(&deployment.base_url, &deployment.ca, Some(&database)).await;
+        let (take, give) = (
+            "SELECT pg_catalog.pg_advisory_lock($1)",
+            "SELECT pg_catalog.pg_advisory_unlock($1)",
+        );
+        first_gate.execute(take, &[&lock]).await.unwrap();
+        let arguments = args("apply", &successor, Some("--unattended"));
+        let raced = tokio::task::spawn_blocking(move || {
+            ctl(&arguments
+                .iter()
+                .map(|argument| argument.as_os_str())
+                .collect::<Vec<_>>())
+        });
+        let (mut holds, mut next) = (&first_gate, &second_gate);
+        for _ in 0..3 {
+            waiting(1).await;
+            let (taken, ()) = tokio::join!(async { next.execute(take, &[&lock]).await }, async {
+                waiting(2).await;
+                holds.execute(give, &[&lock]).await.unwrap();
+            });
+            taken.unwrap();
+            std::mem::swap(&mut holds, &mut next);
+        }
+        holds
+            .batch_execute(&format!("REVOKE {state} FROM {role}"))
+            .await
+            .unwrap();
+        holds.execute(give, &[&lock]).await.unwrap();
+        let (code, refused) = raced.await.unwrap();
+        assert_eq!(code, 1, "{refused:#}");
+        assert_eq!(
+            refused["diagnostics"][0]["code"], "apply.plan.outdated",
+            "{refused:#}"
+        );
+        assert_eq!(status(), before, "a refused apply records nothing");
+        assert!(!granted().await, "a refused apply gives no grant back");
+    };
+
+    // A successor of the same release applies with no person present. One over
+    // a database whose runtime role lost a grant needs a person, whether the
+    // grant went before the answer or after it. The reason names the way out:
+    // an apply of the active package gives the grant back, and then the
+    // successor applies with no person present.
+    let answer = || {
+        let (code, planned) = run(args("plan", &successor, None));
+        assert_eq!(code, 0, "{planned:#}");
+        assert_eq!(planned["activation"], "successor", "{planned:#}");
+        planned["unattendedReasons"].clone()
+    };
+    assert_eq!(answer(), json!([]));
+    grant_lost_after_the_answer().await;
+    let reasons = answer();
+    assert_eq!(reasons.as_array().unwrap().len(), 1, "{reasons:#}");
+    assert_eq!(reasons[0]["code"], "breg.unattended.package-not-servable");
+    let reason = reasons[0]["message"].as_str().unwrap();
+    assert!(reason.contains("lost a grant"), "{reason}");
+    assert!(
+        reason.contains("`bregctl apply` with the active package"),
+        "{reason}"
+    );
+    refused(
+        args("apply", &successor, Some("--unattended")),
+        "breg.unattended.package-not-servable",
+    );
+    assert!(!granted().await, "a refused apply gives no grant back");
+    let (code, restored) = run(args("apply", &first, None));
+    assert_eq!(code, 0, "{restored:#}");
+    assert_eq!(restored["change"], "activate");
+    assert_eq!(restored["packageDigest"], initial["packageDigest"]);
+    assert!(granted().await, "the active package gives its grant back");
+    assert_eq!(answer(), json!([]));
+    let (code, applied) = run(args("apply", &successor, Some("--unattended")));
     assert_eq!(code, 0, "{applied:#}");
     assert_eq!(applied["change"], "activate");
     assert_eq!(applied["activation"], "successor");
@@ -1272,9 +1509,6 @@ async fn a_repeated_apply_answers_unchanged_at_every_step_of_an_update() {
     refused(args("apply", &first, None), "apply.package.active-mismatch");
 
     // A lost grant is an activation, which neither repeat starts.
-    let admin = connect_verified(&deployment.base_url, &deployment.ca, Some(&database)).await;
-    let state = "SELECT ON registry_internal.registry_state";
-    let role = &deployment.runtime_role;
     admin
         .batch_execute(&format!("REVOKE {state} FROM {role}"))
         .await
@@ -1346,6 +1580,14 @@ async fn a_repeated_apply_answers_unchanged_at_every_step_of_an_update() {
     assert_eq!(planned["pending"], true);
     assert_eq!(planned["repairedRowPolicies"], json!([name]));
     assert_eq!(planned["appliesUnattended"], true, "{planned:#}");
+
+    // A grant lost beside it is not in the answer of the repair either.
+    grant_lost_after_the_answer().await;
+    admin
+        .batch_execute(&format!("GRANT {state} TO {role}"))
+        .await
+        .unwrap();
+
     let (code, repaired) = run(args("apply", &successor, Some("--unattended")));
     assert_eq!(code, 0, "{repaired:#}");
     assert_eq!(repaired["change"], "activate");

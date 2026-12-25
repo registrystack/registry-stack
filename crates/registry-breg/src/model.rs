@@ -2642,10 +2642,11 @@ impl CompiledRegistry {
     /// This registry with the schema-bearing inventories of a retained
     /// migration baseline. Its entities, physical names, actions and mandate
     /// grants determine generated DDL, and its External Views determine whether
-    /// the catalog includes indexed projection storage. A successor plan is computed from
-    /// the baseline, so this is the schema the plan runs over, even when the
-    /// predecessor's sources compile to more engine-owned objects under this
-    /// compiler.
+    /// the catalog includes indexed projection storage. Its statistical
+    /// datasets and list filters determine grants of the row policy roles. A
+    /// successor plan is computed from the baseline, so this is the schema the
+    /// plan runs over, even when the predecessor's sources compile to more
+    /// engine-owned objects under this compiler.
     #[cfg(feature = "runtime")]
     pub fn with_migration_baseline_schema(
         &self,
@@ -2653,9 +2654,11 @@ impl CompiledRegistry {
     ) -> Self {
         Self {
             entities: baseline.entities.clone(),
+            statistical_datasets: baseline.statistical_datasets.clone(),
             external_views: baseline.external_views.clone(),
             physical_names: baseline.physical_names.clone(),
             action_inventory: baseline.actions.clone(),
+            query_inventory: baseline.queries.clone(),
             access_inventory: CompiledAccessInventory {
                 mandate_checks: baseline.access.mandate_checks.clone(),
                 entries: self.access_inventory.entries.clone(),
