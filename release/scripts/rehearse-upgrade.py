@@ -45,6 +45,7 @@ import argparse
 import base64
 import collections
 import contextlib
+import functools
 import hashlib
 import json
 import os
@@ -2559,9 +2560,29 @@ class BregAnswers:
             yield breg_answers.Conversation(
                 self.files.origin, http, self.token, self.profiles,
                 breg_answers.Database(lambda statement: self.postgres.sql(self.database, statement)),
-                self.receiver, self.authority)
+                self.receiver, self.authority,
+                functools.partial(self.export, side, Path(load_yaml(runtime)["package"]["root"])))
         finally:
             service.stop()
+
+    def export(self, side: Side, package: Path, send: dict[str, Any], token: str) -> tuple[int, dict[str, str], Any]:
+        """Export with `bregctl`, which reads in the package whether the access profile may.
+
+        The command has no HTTP status. 200 stands for done and 403 for refused.
+        """
+        with tempfile.TemporaryDirectory(dir=self.files.work) as directory:
+            output = Path(directory) / "records.jsonl"
+            token_file = write_secret(Path(directory) / "token", token)
+            result = run([
+                side.path("bregctl"), "data", "export", "--format", "json", "--package", str(package),
+                "--breg-url", self.files.origin, "--access-token-file", str(token_file),
+                "--record-type", send["export"]["recordType"], "--profile", send["profile"],
+                *(part for field in send["export"]["fields"] for part in ("--field", field)),
+                "--output", str(output), "--checkpoint", str(Path(directory) / "checkpoint.json"),
+            ], env=side.env(), check=False)
+            if result.returncode:
+                return 403, {}, {"code": json.loads(result.stdout)["diagnostics"][0]["code"]}
+            return 200, {}, {"items": [json.loads(line) for line in output.read_text(encoding="utf-8").splitlines()]}
 
     def compare(self, old: Side, new: Side) -> dict[str, Any]:
         """Send the requests at the three points and compare B and C with A."""

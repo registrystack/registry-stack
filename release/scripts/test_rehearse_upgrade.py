@@ -7,9 +7,11 @@ import copy
 import hashlib
 import importlib.util
 import io
+import itertools
 import json
 import shutil
 import socket
+import subprocess
 import tarfile
 import tempfile
 import unittest
@@ -2299,7 +2301,8 @@ class BregAnswersTest(unittest.TestCase):
         self.assertNotIn("confidential", reported)
         self.assertNotIn(self.KNOWN, reported)
 
-    def conversation(self, answers: list[tuple[int, dict[str, str], Any]]) -> tuple[Any, list[dict[str, Any]]]:
+    def conversation(self, answers: list[tuple[int, dict[str, str], Any]],
+                     export: Any = None) -> tuple[Any, list[dict[str, Any]]]:
         """A conversation with a program that gives these answers, and the calls it got."""
         calls: list[dict[str, Any]] = []
 
@@ -2311,7 +2314,7 @@ class BregAnswersTest(unittest.TestCase):
         receiver = unittest.mock.Mock(complete=unittest.mock.Mock(side_effect=lambda captured: captured))
         return self.ANSWERS.Conversation(
             "http://breg", http, lambda caller: "token-of-" + caller["principal"], {"clerk": {}},
-            database, receiver, unittest.mock.Mock()), calls
+            database, receiver, unittest.mock.Mock(), export), calls
 
     def test_a_wrong_outcome_fails_without_the_answer_or_the_token(self) -> None:
         send = {"profile": "clerk", "method": "GET", "path": "/v1/records/contacts/1"}
@@ -2358,6 +2361,48 @@ class BregAnswersTest(unittest.TestCase):
                 conversation.send({"id": "clerk-lists", "outcome": "allowed", "send": {**send, **members}})
                 self.assertEqual(calls[0]["url"], "http://breg" + url)
                 self.assertEqual(calls[0]["headers"], {"Authorization": "Bearer token-of-synthetic-clerk"})
+
+    def test_an_export_runs_the_command_of_the_operator_instead_of_the_call(self) -> None:
+        send = {"profile": "clerk", "method": "GET", "path": "/v1/records/contacts",
+                "export": {"recordType": "contact", "fields": ["name"]}}
+        refusal = (403, {}, {"code": "data.export.binding.refused"})
+        export = unittest.mock.Mock(return_value=refusal)
+        conversation, calls = self.conversation([], export)
+        recorded = conversation.send({"id": "clerk-exports", "outcome": "refused", "send": send})
+        export.assert_called_once_with(send, "token-of-synthetic-clerk")
+        self.assertEqual(calls, [])
+        self.assertEqual(recorded["answer"], {"status": 403, "headers": {}, "body": refusal[2]})
+        conversation, _ = self.conversation([], lambda *_: (200, {}, {"items": ["confidential"]}))
+        with self.assertRaisesRegex(
+                self.ANSWERS.AnswersError, "^clerk-exports as clerk: expected refused, got status 200$"):
+            conversation.send({"id": "clerk-exports", "outcome": "refused", "send": send})
+
+    def test_an_export_answers_with_its_records_or_with_the_code_of_its_refusal(self) -> None:
+        send = {"profile": "clerk", "export": {"recordType": "contact", "fields": ["name", "code"]}}
+        refusal = json.dumps({"diagnostics": [{"code": "data.export.binding.refused", "message": "refused"}]})
+        side = unittest.mock.Mock(path=lambda name: f"/release/{name}", env=lambda: {})
+
+        def run(command: list[str], **members: Any) -> subprocess.CompletedProcess[str]:
+            commands.append(command)
+            named = dict(itertools.pairwise(command))
+            self.assertEqual(Path(named["--access-token-file"]).read_text(encoding="utf-8"), "secret-token")
+            self.assertNotIn("secret-token", command)
+            if not status:
+                Path(named["--output"]).write_text('{"recordId": "1"}\n{"recordId": "2"}\n', encoding="utf-8")
+            return subprocess.CompletedProcess(command, status, refusal if status else "{}", "")
+
+        for status, expected in ((1, (403, {}, {"code": "data.export.binding.refused"})),
+                                 (0, (200, {}, {"items": [{"recordId": "1"}, {"recordId": "2"}]}))):
+            commands: list[list[str]] = []
+            with (self.subTest(status=status), tempfile.TemporaryDirectory() as directory,
+                  unittest.mock.patch.object(MODULE, "run", side_effect=run)):
+                answers = object.__new__(MODULE.BregAnswers)
+                answers.files = unittest.mock.Mock(work=Path(directory), origin="http://127.0.0.1:1")
+                self.assertEqual(answers.export(side, Path("/package"), send, "secret-token"), expected)
+                self.assertEqual(list(Path(directory).iterdir()), [])
+                self.assertEqual(commands[0][:3], ["/release/bregctl", "data", "export"])
+                self.assertEqual([value for name, value in itertools.pairwise(commands[0]) if name == "--field"],
+                                 ["name", "code"])
 
     def test_what_a_request_withholds_stands_nowhere_in_its_answer_or_event(self) -> None:
         def problems(change: Any = lambda recorded: None, **members: str) -> list[str]:

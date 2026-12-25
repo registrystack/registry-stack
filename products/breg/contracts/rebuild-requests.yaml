@@ -782,9 +782,18 @@ projects:
           query: {$count: "true"}
         exercises:
           - "/recordTypes/*/accessProfiles/*/allowCount: true"
+          - "/recordTypes/*/accessProfiles/*/allowCount: absent"
           - "/queryInventory/operations/[]/allowCount: true"
-          - "/queryInventory/operations/[]/**: unused"
-          - "/recordTypes/*/**: unused"
+          - "/queryInventory/operations/[]/allowCount: false"
+      - id: reader-exports-contacts
+        outcome: refused
+        send:
+          profile: directory-reader
+          method: GET
+          path: /v1/records/contacts
+          export: {recordType: contact, fields: [name]}
+        exercises:
+          - "/recordTypes/*/accessProfiles/*/allowDataExport: false"
       - id: editor-looks-up-a-number
         outcome: allowed
         send:
@@ -1247,6 +1256,7 @@ projects:
         exercises:
           - "/recordTypes/*/accessProfiles/*/operations/[]: revisions"
           - "/recordTypes/*/accessProfiles/*/revisionAccess: true"
+          - "/recordTypes/*/accessProfiles/*/revisionAccess: false"
 
       # The immediate Action and its guard.
       - id: editor-asks-for-the-conditions-of-fay
@@ -3604,7 +3614,7 @@ projects:
           method: GET
           path: /v1/records/applications/{ada}/revisions
         exercises:
-          - "/recordTypes/*/**: unused"
+          - "/recordTypes/*/accessProfiles/*/revisionAccess: false"
       - id: intake-uses-the-key-of-ada-for-another-application
         outcome: refused
         send:
