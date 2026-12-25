@@ -25,7 +25,8 @@ use registry_breg::migration_plan::open_work::{
 use registry_breg::migration_plan::{ReviewedMigrationError, ReviewedMigrationRecovery};
 use registry_breg::model::CompiledEventOwner;
 use registry_breg::open_work_report::{
-    blocked_open_work, BlockedOpenWork, OpenImportRunImpact, OpenProposalImpact, OpenWorkBlocked,
+    blocked_open_work, BlockedOpenWork, OpenHookAnswers, OpenImportRunImpact, OpenProposalImpact,
+    OpenWorkBlocked,
 };
 use registry_breg::package::{
     inspect_package_integrity_with_verified_envelope, load_predecessor_rehearsal_baseline,
@@ -2918,6 +2919,8 @@ struct PlanSuccessReport {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     hierarchy_fills: Vec<registry_breg::migration::PlannedHierarchyFill>,
     open_import_runs: OpenImportRunImpact,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    open_hook_answers: Vec<OpenHookAnswers>,
     /// The apply command that accepts the open work this package blocks,
     /// present only when it blocks some.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -8109,6 +8112,7 @@ fn plan(posture: DeclaredPosture, args: &PlanArgs) -> Result<PlanSuccessReport, 
         prepared_indexes: outcome.plan.prepared_indexes,
         hierarchy_fills: outcome.plan.hierarchy_fills,
         open_import_runs: outcome.plan.open_import_runs,
+        open_hook_answers: outcome.plan.open_hook_answers,
         apply_command,
     })
 }
@@ -8178,6 +8182,23 @@ fn push_open_import_runs(runs: &OpenImportRunImpact, lines: &mut report::Lines) 
         runs.blocked,
         oldest_blocked(runs.oldest_blocked_at)
     ));
+}
+
+fn push_open_hook_answers(answers: &[OpenHookAnswers], lines: &mut report::Lines) {
+    if answers.is_empty() {
+        return;
+    }
+    lines.heading("Events of `url` hooks that can answer with a change:");
+    for hook in answers {
+        lines.bullet(&format!(
+            "{}: {} pending or leased, {} dead letter(s)",
+            hook.compiled_delivery_id, hook.unfinished, hook.dead_lettered
+        ));
+    }
+    lines.prose(
+        0,
+        "BReg refuses an answer that arrives after the activation, also after a replay, and somebody must then make that change again. Let the pending and leased events end before you apply. Replay the dead letters that matter before it too, and leave the others.",
+    );
 }
 
 /// What an activation blocked, where the counts before it, `counted`, are what
@@ -17070,6 +17091,7 @@ fn write_plan_success(
             }
         }
         push_open_import_runs(&report.open_import_runs, &mut lines);
+        push_open_hook_answers(&report.open_hook_answers, &mut lines);
         push_planned_blocks(
             &report.open_proposals,
             &report.open_import_runs,
@@ -26782,8 +26804,33 @@ fn a_plan_that_blocks_open_work_prints_the_command_that_accepts_it() {
 
     let mut lines = report::Lines::new();
     push_open_import_runs(&OpenImportRunImpact::default(), &mut lines);
+    push_open_hook_answers(&[], &mut lines);
     push_planned_blocks(&[], &OpenImportRunImpact::default(), None, &mut lines);
     assert_eq!(lines.finish().trim(), "", "nothing open needs no line");
+}
+
+#[test]
+fn a_plan_names_the_events_whose_answer_it_would_refuse() {
+    let answers =
+        [("checked", 2, 0), ("corrected", 0, 3)].map(|(hook, unfinished, dead_lettered)| {
+            OpenHookAnswers {
+                compiled_delivery_id: format!("events.contact.{hook}.webhook"),
+                unfinished,
+                dead_lettered,
+            }
+        });
+    let mut lines = report::Lines::new();
+    push_open_hook_answers(&answers, &mut lines);
+    let text = lines.finish();
+    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    for part in [
+        "events.contact.checked.webhook: 2 pending or leased, 0 dead letter(s)",
+        "events.contact.corrected.webhook: 0 pending or leased, 3 dead letter(s)",
+        "refuses an answer that arrives after the activation, also after a replay",
+        "Replay the dead letters that matter before it too, and leave the others.",
+    ] {
+        assert!(text.contains(part), "{text}");
+    }
 }
 
 #[test]

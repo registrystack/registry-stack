@@ -8229,7 +8229,7 @@ fn compile_event_delivery_inventory(
             let classification_ceiling = event_classification_ceiling(entity, event)
                 .expect("validated event projection is non-empty");
             Ok(CompiledEventDelivery {
-                id: format!("events.{}.{}.webhook", entity.id, event.id),
+                id: crate::model::record_type_delivery_id(&entity.id, &event.id),
                 owner: crate::model::CompiledEventOwner::RecordType {
                     record_type: entity.id.clone(),
                     trigger: event.trigger,

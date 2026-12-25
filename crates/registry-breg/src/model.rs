@@ -2322,6 +2322,11 @@ pub struct CompiledEventDelivery {
     pub operator_replay: bool,
 }
 
+/// The [`CompiledEventDelivery::id`] of the hook `hook_id` of a Record type.
+pub(crate) fn record_type_delivery_id(record_type: &str, hook_id: &str) -> String {
+    format!("events.{record_type}.{hook_id}.webhook")
+}
+
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(

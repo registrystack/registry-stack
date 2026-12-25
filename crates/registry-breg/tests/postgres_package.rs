@@ -27,6 +27,10 @@ mod derived_upgrade_tests;
 mod compiler_upgrade_tests;
 
 #[cfg(feature = "tooling")]
+#[path = "postgres_package/open_hook_answers.rs"]
+mod open_hook_answer_tests;
+
+#[cfg(feature = "tooling")]
 #[path = "postgres_package/reconcile_predecessor.rs"]
 mod reconcile_predecessor_tests;
 

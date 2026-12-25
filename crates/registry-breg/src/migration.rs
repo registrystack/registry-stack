@@ -28,8 +28,8 @@ use crate::migration_plan::{
     ValidatedReviewedMigrationPlan,
 };
 use crate::open_work_report::{
-    open_proposal_impacts_reading, BlockedOpenWork, OpenImportRunImpact, OpenProposalImpact,
-    OpenWorkBlocked,
+    open_proposal_impacts_reading, read_open_hook_answers, unfinished_hook_answers,
+    BlockedOpenWork, OpenHookAnswers, OpenImportRunImpact, OpenProposalImpact, OpenWorkBlocked,
 };
 use crate::package::{
     CompiledRegistryChangeClass, CompiledRegistryChangeCode, CompiledRegistryMigrationBaseline,
@@ -1897,6 +1897,7 @@ fn already_active_plan(
         notice: ActivationNotice::default(),
         open_proposals: Vec::new(),
         open_import_runs: OpenImportRunImpact::default(),
+        open_hook_answers: Vec::new(),
         field_rule_impacts: Vec::new(),
         prepared_indexes: Vec::new(),
         hierarchy_fills: Vec::new(),
@@ -1998,6 +1999,8 @@ pub struct ActivationPlan {
     pub open_proposals: Vec<OpenProposalImpact>,
     /// The open import runs, counted with the check activation applies.
     pub open_import_runs: OpenImportRunImpact,
+    /// The events whose answer this activation refuses.
+    pub open_hook_answers: Vec<OpenHookAnswers>,
     /// Existing-row violation counts for new or changed conditional field rules
     /// (`requiredWhen` / `allowedWhen`, #3523 D12).
     pub field_rule_impacts: Vec<FieldRuleImpact>,
@@ -2793,6 +2796,26 @@ async fn activate_inner(
         }
         _ => Vec::new(),
     };
+    // This session holds the registry lock, so no event joins this count while
+    // it is open.
+    let open_hook_answers = match current {
+        Some(current) if mode == ApplyMode::Plan || request.expected_plan.is_some() => {
+            let read = read_open_hook_answers(
+                connection.client_for_activation_inspection(),
+                &current.activation_id,
+                request.active_model_baseline().as_deref(),
+            )
+            .await;
+            match read {
+                Ok(answers) => answers,
+                Err(error) => {
+                    let _ = connection.release().await;
+                    return Err(named_refusal(error.into()).unwrap_or(MigrationError::ApplyFailed));
+                }
+            }
+        }
+        _ => Vec::new(),
+    };
     if let Some(expected) = request.expected_plan {
         if activation != expected.activation
             || active_activation_id != expected.active_activation_id
@@ -2801,6 +2824,8 @@ async fn activate_inner(
             || repaired_row_policies != expected.repaired_row_policies
             || remaining_finding != expected.active_catalog_finding
             || statistical_release_impacts != expected.statistical_release_impacts
+            || unfinished_hook_answers(&open_hook_answers)
+                != unfinished_hook_answers(&expected.open_hook_answers)
         {
             let _ = connection.release().await;
             return Err(MigrationError::PlanOutdated);
@@ -2977,6 +3002,7 @@ async fn activate_inner(
             notice,
             open_proposals,
             open_import_runs,
+            open_hook_answers,
             field_rule_impacts,
             prepared_indexes,
             hierarchy_fills,
