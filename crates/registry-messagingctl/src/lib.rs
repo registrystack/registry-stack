@@ -1723,6 +1723,10 @@ fn plan(path: &Path, declared: DeclaredPosture) -> Outcome {
     }
 }
 
+/// What an operator does after an apply that found the database at the target.
+/// Whether the service was restarted since the activation is not known here.
+const UNCHANGED_NEXT_STEP: &str = "Restart the service unless you know that it was restarted after this activation finished. A restart is always safe. Then run `messagingctl status --runtime-config FILE`.";
+
 fn apply(args: &ApplyArgs, declared: DeclaredPosture) -> Outcome {
     let path = &args.activation.runtime_config;
     let config = match load_runtime(path, declared) {
@@ -1745,20 +1749,24 @@ fn apply(args: &ApplyArgs, declared: DeclaredPosture) -> Outcome {
             } else {
                 Some(applied.activation.package_digest.clone())
             };
-            Outcome::new(
-                json!({
+            let mut report = json!({
                 "ok": true,
                 "runtimeConfig": path,
                 "packageDigest": applied.activation.package_digest,
                 "activeDigest": active_digest,
                 "change": change,
                 "applied": applied.recorded,
-                "restartRequired": applied.recorded,
                 "activation": applied.activation,
                 "schemaVersionsApplied": applied.schema_versions_applied,
-                }),
-                View::Activation,
-            )
+            });
+            if applied.recorded {
+                report["restartRequired"] = json!(true);
+            } else {
+                report["activeActivationId"] = json!(applied.activation.activation_id);
+                report["activatedAt"] = json!(applied.activation.applied_at);
+                report["nextStep"] = json!(UNCHANGED_NEXT_STEP);
+            }
+            Outcome::new(report, View::Activation)
         }
         Err(error) => apply_failure(error),
     }
@@ -2570,6 +2578,16 @@ fn render_activation(report: &Value, stdout: &mut dyn io::Write) -> io::Result<(
     }
     if let Some(mode) = report.get("runtimeRoleMode").and_then(Value::as_str) {
         writeln!(stdout, "runtime role mode: {mode}")?;
+    }
+    if let Some(id) = report.get("activeActivationId").and_then(Value::as_str) {
+        writeln!(
+            stdout,
+            "active activation: {id} at {}",
+            text(&report["activatedAt"])
+        )?;
+    }
+    if let Some(next) = report.get("nextStep").and_then(Value::as_str) {
+        writeln!(stdout, "next: {next}")?;
     }
     if let Some(diagnostics) = report["diagnostics"].as_array() {
         for finding in diagnostics {

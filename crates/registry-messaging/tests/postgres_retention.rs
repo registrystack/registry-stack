@@ -22,7 +22,7 @@ use std::time::{Duration, SystemTime};
 
 use axum::http::StatusCode;
 use registry_messaging::messages::{
-    idempotency_key_reference, MESSAGE_ACCEPTED_EVENT, SUBMIT_OPERATION,
+    idempotency_key_reference, message_id_for, MESSAGE_ACCEPTED_EVENT, SUBMIT_OPERATION,
 };
 use registry_messaging::retention::{
     erase_expired, erase_expired_in_batches, RetentionActor, RetentionError, RetentionSweep,
@@ -357,6 +357,13 @@ async fn a_record_is_deleted_record_days_after_a_terminal_state_with_everything_
         messages
     );
     assert_eq!(accepted_records(&harness).await, accepted);
+    // The caller and the key fix the message id, and no retry stored a
+    // second message under it.
+    assert_eq!(
+        message_id_for(&sender_key_reference(SENDER_PRINCIPAL, &key)),
+        old
+    );
+    assert_eq!(rows_of(&harness, old).await, [0; 6]);
 }
 
 async fn accepted_records(harness: &Harness) -> usize {

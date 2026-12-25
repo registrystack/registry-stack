@@ -464,3 +464,19 @@ decisions:
       `requesterClients` likewise lists at least one client, each once.
     evidence:
       - {path: crates/registry-messaging-core/src/access.rs, name: required_scopes_are_unrestricted_or_listed_never_empty}
+  - id: MESSAGING-DEC-30
+    subject: A message identifier is derived from the caller and the idempotency key
+    decision: >-
+      The identifier of an accepted message is a version 8 UUID over an
+      unkeyed digest of the submitter's issuer, subject, operation and
+      idempotency key, so a submission repeated after a restore to before it
+      keeps its identifier and, for the same content, its provider key. The
+      request is not part of the digest, because the identifier is visible
+      outside the runtime and would then confirm a guessed recipient. A
+      submission whose identifier an existing message already holds answers
+      503 service.unavailable and changes nothing.
+    evidence:
+      - {path: crates/registry-messaging/src/messages.rs, name: a_message_id_never_changes_for_one_caller_and_key}
+      - {path: crates/registry-messaging/tests/postgres_dispatch.rs, name: a_submission_repeated_after_a_restore_keeps_its_message_id_and_provider_key}
+      - {path: crates/registry-messaging/tests/postgres_messages.rs, name: a_submission_meeting_a_message_that_holds_its_id_is_refused_and_changes_nothing}
+      - {path: crates/registry-messaging/tests/postgres_messages.rs, name: a_predicted_message_id_does_not_tell_another_caller_whether_it_exists}

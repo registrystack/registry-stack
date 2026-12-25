@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+- BREAKING: `messagingctl apply` with the package that is already active no longer
+  reports `restartRequired: false`. The command cannot know which package the
+  running service loaded, so that value could leave the earlier one serving.
+  The report now names `activeActivationId` and `activatedAt` from the ledger
+  and a `nextStep`: restart Messaging unless you know that it was restarted
+  after that activation finished. A recorded activation still reports
+  `restartRequired: true`. Read `change` (`none` or `activate`) to tell the two
+  apart.
+- A message id is now derived from the caller's issuer, subject and
+  `Idempotency-Key` instead of being random. A caller that repeats a submission
+  with the same key after the database was restored to a time before it gets the
+  same message id. When the content is also the same, the provider gets the same
+  idempotency key, so a provider that deduplicates on that key does not send the
+  message twice. A provider without idempotent submit still sends it twice.
+  This does not cover a message that was still queued in the backup: the
+  restored worker sends it whether or not it was sent before. It also does not
+  cover a submission first accepted by an earlier release, whose id was random.
+  Stored messages keep their ids, and there is no migration or configuration
+  change. New ids are version 8 UUIDs, so update any reader that accepts only
+  version 4.
+- Anyone who knows a caller's issuer and subject and guesses its key can compute
+  the message id. Use random keys. The id gives no access: a caller
+  who may not see a message still gets `404 message.not-visible`.
+
 ## 0.61.0
 
 - BREAKING: `audit.retentionDays` (1 to 36500) is now required whenever
