@@ -3886,7 +3886,7 @@ fn play(
                     error(
                         "scenario.reply",
                         "/replies",
-                        format!("the run reached call step {step}, which has no synthetic replies"),
+                        no_replies(&step),
                         format!(
                             "Add replies.{step} with the replies this call receives in this case."
                         ),
@@ -4340,6 +4340,21 @@ fn play(
     Ok((report, None))
 }
 
+fn no_replies(step: &str) -> String {
+    format!("the run reached call step {step}, which has no synthetic replies")
+}
+
+fn unexpected_request(step: &str) -> String {
+    format!("The workflow prepared an unexpected request at {step}.")
+}
+
+/// Whether this refusal says that a case gives no answer for the step. The
+/// planner says that to an owner in other words. The name of the case can stand
+/// before the message.
+pub(crate) fn unanswered(message: &str, step: &str) -> bool {
+    message.ends_with(&no_replies(step)) || message.ends_with(&unexpected_request(step))
+}
+
 /// Compare one prepared request with the next one the example lists, if it
 /// lists any.
 fn expect_request<'a>(
@@ -4356,7 +4371,7 @@ fn expect_request<'a>(
         return Err(error(
             "scenario.expectation",
             format!("/expect/{kind}"),
-            format!("The workflow prepared an unexpected request at {step}."),
+            unexpected_request(step),
             format!("Check the route and the number of expected {kind}."),
         ));
     };

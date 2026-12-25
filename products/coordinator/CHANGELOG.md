@@ -309,6 +309,11 @@
     `test` and `package`, also with `--deny-warnings`. Nothing in it changes.
     `requiredCases` shows the open case in its draft, and the next version cannot be
     saved without an example of it.
+- `author --example` and `--promote` say in the owner's words when a case comes to a
+  step that it has no entry for: which step it is, that nobody has given an example
+  answer for it at this place yet, and that whoever tries the case writes it. The
+  finding points to `reads`. Before, the text was about synthetic replies. `test`
+  keeps its text for hand-written fixtures.
 - The starters `event-permission` and `officer-decision` call the digest of a
   submitted version "Version seal" and no longer "Content fingerprint". In
   `officer-answer`, "Plan fingerprint" is now "Plan seal".
