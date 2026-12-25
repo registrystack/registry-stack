@@ -32,7 +32,8 @@ use wiremock::{
     Mock, MockServer, ResponseTemplate,
 };
 
-const RECEIPT: &str = "receipt-canary-0001";
+/// Long enough for a pattern that takes long to check.
+const RECEIPT: &str = "receipt-canary-0000000000000000000000000000000000000000000001";
 const RECORD: &str = "record-canary-0001";
 const REVISION: &str = "4";
 const TOKEN: &str = "synthetic-function-host-token-canary";
@@ -307,6 +308,68 @@ async fn only_the_declared_state_of_the_exact_receipt_closes_the_handover() {
         closed["followUp"]
     );
     assert_eq!(h.reads().await, 1);
+}
+
+/// The issued receipt has the schema of the author, and nothing can end a slow
+/// check. While two people wait for theirs, a third request is answered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_slow_checks_of_a_saved_receipt_stop_no_other_request() {
+    // The library tries a million ways for each of these patterns with the
+    // receipt of this file, and then goes on to the next branch.
+    const SLOW_BRANCH: &str = r"{type: string, pattern: '^receipt-canary-((0|00)\2?)+$'}";
+    let folder = tempfile::tempdir().unwrap();
+    for file in std::fs::read_dir(project()).unwrap() {
+        let file = file.unwrap();
+        std::fs::copy(file.path(), folder.path().join(file.file_name())).unwrap();
+    }
+    let path = folder.path().join("workflow.yaml");
+    let workflow = std::fs::read_to_string(&path).unwrap();
+    let field = "receiptId: {type: string, ";
+    assert_eq!(workflow.matches(field).count(), 1);
+    let slow = [SLOW_BRANCH; 8].join(", ");
+    let slow = format!("{field}anyOf: [{slow}, {{type: string}}], ");
+    std::fs::write(&path, workflow.replace(field, &slow)).unwrap();
+    let mut cases = Vec::new();
+    for _ in 0..2 {
+        let definition = Definition::load(folder.path()).unwrap();
+        let (h, run) = Harness::with(definition, 200).await;
+        h.answer(200, revoked()).await;
+        cases.push((Arc::new(h), run));
+    }
+
+    let mut stopped = Vec::new();
+    for request in ["inspect", "confirm"] {
+        let busy: Vec<_> = cases
+            .iter()
+            .cloned()
+            .map(|(h, run)| {
+                tokio::spawn(async move {
+                    match request {
+                        "inspect" => h.inspect(run).await,
+                        _ => h.confirm(run).await.unwrap(),
+                    }
+                })
+            })
+            .collect();
+        // They are at their check by then, which takes at least a second.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let (h, run) = cases[0].clone();
+        let third = tokio::spawn(async move { h.store.status(run).await.unwrap() });
+        assert_eq!(third.await.unwrap().state, "finished");
+        // A confirmation asks the service only after its check.
+        let mut asked = 0;
+        for (h, _) in &cases {
+            asked += h.reads().await;
+        }
+        if asked > 0 || busy.iter().any(|slow| slow.is_finished()) {
+            stopped.push(request);
+        }
+        for slow in busy {
+            let inspected = slow.await.unwrap();
+            assert_eq!(inspected["effects"][0]["state"], "accepted", "{inspected}");
+        }
+    }
+    assert!(stopped.is_empty(), "stopped the others: {stopped:?}");
 }
 
 /// The service stamps its answer with its own clock.
