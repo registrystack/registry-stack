@@ -976,6 +976,11 @@ pub const FRESH_DATABASE_PATH: &str = "create a fresh database, rebuild the pack
 /// the package refusal and `bregctl` guidance share this text.
 pub const PREDECESSOR_SUCCESSOR_PATH: &str = "the package was sealed by a supported predecessor release in the authored `display` format, which this release reads only as the baseline for a successor. Keep the database. Convert the authored project with this release's `convert-display.py`, build a successor with this release's `bregctl test` and `bregctl package`, each with `--baseline-package` naming the original package, run `bregctl verify` on the successor, then `bregctl plan` and `bregctl apply` it";
 
+/// The refusal and recovery path for a package that this release does not
+/// generate again byte for byte, such as one that an earlier release sealed.
+/// Startup and the package refusal share this text.
+pub const REBUILD_SUCCESSOR_PATH: &str = "this release generates other files from the sources of the package than the package holds, so it does not serve the package. Keep the database and the package. Build a successor with this release's `bregctl test` and `bregctl package`, each with `--baseline-package` naming the active package, then run `bregctl plan` and `bregctl apply`";
+
 /// The refusal and recovery path for a package in the retired apiVersion.
 /// Startup and the package refusal share this text.
 pub const RETIRED_PACKAGE_PATH: &str = "the package carries the retired apiVersion registry.registrystack.org/package/v2, which BReg used through v0.39.x. Keep its database for reconciliation and inspect the original package with the BReg release line that sealed it. To deploy this release, create a fresh database, rebuild the package with this release's `bregctl test` and `bregctl package`, and run `bregctl apply --package DIR --initial`";
@@ -1018,7 +1023,9 @@ pub enum PackageError {
     Binding,
     #[error("the package compiler derivation failed")]
     Derivation,
-    #[error("the sealed sources use historical Action Plan or Proposal grant spelling, or the generated artifacts differ from this release's compiler output")]
+    /// Another release sealed the package, its sources use a historical
+    /// spelling, or its content is not what a compiler generated.
+    #[error("{path}", path = REBUILD_SUCCESSOR_PATH)]
     GeneratedArtifactsMismatch,
     #[error("this release cannot read the sealed predecessor. {path}", path = PREDECESSOR_UPGRADE_PATH)]
     PredecessorUnreadable,
@@ -6960,21 +6967,6 @@ fn compile_package_sources(
     ))
 }
 
-/// The compiled registry with the generated files in the form of the release
-/// that sealed `manifest`. v0.63.0 added members to the OpenAPI document. A
-/// package an earlier release sealed holds exactly the document without them,
-/// and a later package exactly the one with them. An untouched package also
-/// keeps the register revision its clients saved.
-fn as_the_sealing_release_generated(
-    manifest: &PackageManifest,
-    compiled: CompiledRegistry,
-) -> Result<CompiledRegistry> {
-    if !sealed_by_an_earlier_release(&manifest.compiler, "0.63.0") {
-        return Ok(compiled);
-    }
-    compiled.before_v063().map_err(|_| PackageError::Derivation)
-}
-
 fn rederive(
     manifest: &PackageManifest,
     loaded: &BTreeMap<String, Vec<u8>>,
@@ -6986,7 +6978,6 @@ fn rederive(
     validate_engine_features(manifest)?;
     let (compiled, placeholder_identity) =
         compile_package_sources(manifest, loaded, PackageSourceMode::Strict)?;
-    let compiled = as_the_sealing_release_generated(manifest, compiled)?;
     let expected_artifacts = expected_artifact_bytes(manifest, &compiled)?;
     let packaged_artifacts = manifest
         .files

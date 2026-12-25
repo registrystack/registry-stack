@@ -416,7 +416,8 @@ two packages:
   `apply.database.catalog-refused`, or `apply.package.fingerprint-mismatch` when only the schema
   fingerprint differs. In that case, run `bregctl doctor` before you rebuild the package. To give a
   lost grant back, first run `bregctl apply` with the active package and the release that built it.
-- **Another release built the successor.** `plan` names a lost `USAGE` on the schema
+- **Another release built the successor**, and this release generates the same files from it. Every
+  other one is refused with `apply.package.build-mismatch`. `plan` names a lost `USAGE` on the schema
   `registry_internal`, and a lost `SELECT` on its tables `registry_state`,
   `registry_field_encryption_keys`, `registry_field_encryption_flips` and
   `registry_history_schemas`. It does not compare any other grant or the rest of the catalog. An
@@ -427,14 +428,11 @@ two packages:
 When `plan` reports `resumesActivationId`, it compares none of this. The `apply` finishes the stopped
 activation and gives lost grants back.
 
-**A package that waits while you move to v0.63.0.** BReg v0.63.0 adds a table to its own schema, for
-the earlier registers under which a prepared Action command may still be sent. A package that
-v0.62.0 or earlier built does not know this table. You can still apply it with `bregctl` v0.63.0
-over a package of such a release. BReg then leaves the table out, and clients hold the commands that
-they prepared before, as with v0.62.0. The first package that you build with v0.63.0 adds the table.
-After that, `plan` and `apply` refuse a package that still waits from an earlier release with
-`apply.package.refused`, and the register keeps running. Build that package again with your
-`bregctl`, on top of the active package.
+**A package that waits while you move to v0.63.0.** `plan` and `apply` of v0.63.0 refuse a package
+that v0.62.0 or earlier built, with `apply.package.build-mismatch`, and change nothing. Build it
+again with `bregctl` v0.63.0, on top of the active package. The first package that you build with
+v0.63.0 also adds a table to BReg's own schema, for the earlier registers under which a prepared
+Action command may still be sent.
 
 `--unattended` does not go with `--initial`, `--backup` or `--accept-blocked`, because each of these
 is a person's decision.
@@ -452,7 +450,8 @@ any of it.
     crates/registry-breg/src/proposal_retention/activation.rs, submission_admission;
     crates/registry-bregctl/src/apply_lifecycle.rs, planned_unattended;
     crates/registry-bregctl/tests/provision_postgres.rs,
-    a_reproduced_active_package_from_an_earlier_release_plans_as_this_releases_own;
+    a_reproduced_active_package_from_an_earlier_release_plans_as_this_releases_own,
+    a_waiting_v062_package_is_refused_and_the_rebuilt_one_adds_the_table;
     crates/registry-breg/src/compiler.rs, compile_project (revision over canonical_inventory_bytes);
     crates/registry-breg/src/artifacts.rs, generate_artifacts;
     crates/registry-breg-client/src/actions.rs, recover_action, recover_continued_action;
@@ -490,7 +489,7 @@ An Action that changes itself is not in the second list. Coordinator holds a run
     crates/registry-breg/src/action_continuation.rs, changed_rules_around_actions;
     crates/registry-bregctl/src/lib.rs, push_activation_notice;
     crates/registry-bregctl/tests/provision_postgres.rs,
-    an_untouched_v062_package_is_accepted_changes_roles_and_then_upgrades. */}
+    an_untouched_v062_package_is_refused_and_the_rebuilt_one_upgrades. */}
 
 ### Read what a plan does to open work
 

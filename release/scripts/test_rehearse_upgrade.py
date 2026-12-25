@@ -1624,7 +1624,7 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                               "draft/edit", "draft/submit"])
 
     def test_same_compiler_carries_the_draft_and_cancels_only_the_blocked_submission(self) -> None:
-        versions = {"from_version": "0.61.0", "candidate_version": "0.61.0-dev", "workspace_version": "0.61.0"}
+        versions = {"from_version": "0.63.0", "candidate_version": "0.63.0-dev", "workspace_version": "0.63.0"}
         # Five predecessor records plus two audit entries for each of 15 requests.
         with self.mocked_breg_rehearsal(**versions, audit_after=37) as run:
             self.assertEqual(run["status"], 0, run["stderr"])
@@ -1826,9 +1826,11 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
                 self.assertEqual(live[-2:] == ("--package", str(work / "baseline" / "package")), role_scoped)
 
     def test_candidate_serves_the_untouched_predecessor_package_before_a_successor_exists(self) -> None:
-        for from_version, serves in (("0.60.0", False), ("0.61.0", True)):
+        self.assertEqual(MODULE.BREG_UNTOUCHED_PACKAGE_FIRST_PREDECESSOR, (0, 63, 0))
+        for from_version, candidate, serves in (
+                ("0.60.0", "0.61.0", False), ("0.62.0", "0.63.0", False), ("0.63.0", "0.64.0", True)):
             with self.subTest(from_version=from_version), self.mocked_breg_rehearsal(
-                    workspace_version="0.61.0", candidate_version="0.61.0-dev",
+                    workspace_version=candidate, candidate_version=f"{candidate}-dev",
                     from_version=from_version) as run:
                 self.assertEqual(run["status"], 0, run["stderr"])
                 breg = run["document"]["breg"]

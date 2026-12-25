@@ -80,59 +80,6 @@ impl GeneratedArtifacts {
         let digest = Sha256::digest(self.canonical_inventory_bytes()?);
         Ok(format!("sha256:{}", hex_prefix(&digest, digest.len())))
     }
-
-    /// The files as a release before v0.63.0 generated them from the same
-    /// sources.
-    #[cfg(feature = "runtime")]
-    pub(crate) fn before_v063(mut self) -> Result<Self, Diagnostic> {
-        let openapi = self
-            .artifacts
-            .get(OPENAPI_ARTIFACT_PATH)
-            .ok_or_else(canonicalization_error)?;
-        let mut document =
-            serde_json::from_slice(&openapi.bytes).map_err(|_| canonicalization_error())?;
-        restore_openapi_before_v063(&mut document);
-        insert_json_value(&mut self.artifacts, OPENAPI_ARTIFACT_PATH, &document)?;
-        Ok(self)
-    }
-}
-
-/// Takes out of the OpenAPI document what v0.63.0 added to it: the earlier
-/// revisions an Action continues from, and the database as a reason why the
-/// registry metadata is unavailable. Each addition is written out here and not
-/// taken from the generator. One that says anything else stays in, so an
-/// earlier package no longer matches and is not served as unchanged.
-#[cfg(feature = "runtime")]
-fn restore_openapi_before_v063(document: &mut Value) {
-    let continues_from = json!({
-        "description": "The earlier register revisions, newest first, under which a call that was prepared but not sent means the same as under the current one.",
-        "type": "array",
-        "minItems": 1,
-        "items": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["registryRevision", "revision"],
-            "properties": {
-                "registryRevision": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
-                "revision": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
-            }
-        }
-    });
-    if let Some(members) = document
-        .pointer_mut("/components/schemas/RegistryMetadata/properties/actions/items/properties")
-        .and_then(Value::as_object_mut)
-        .filter(|members| members.get("continuesFrom") == Some(&continues_from))
-    {
-        members.remove("continuesFrom");
-    }
-    if let Some(description) = document
-        .pointer_mut("/paths/~1v1~1registry/get/responses/503/description")
-        .filter(|description| {
-            **description == "Authentication key material or the registry database is unavailable."
-        })
-    {
-        *description = json!("Authentication key material is unavailable.");
-    }
 }
 
 #[derive(Serialize)]
@@ -10758,40 +10705,6 @@ mod discovery_openapi_tests {
             }
             Value::Array(items) => items.iter().any(|child| contains_key(child, needle)),
             _ => false,
-        }
-    }
-
-    /// Only the exact additions of v0.63.0 are taken out for an earlier
-    /// package. An addition that says more stays in the document.
-    #[cfg(feature = "runtime")]
-    #[test]
-    fn the_form_before_v063_leaves_out_only_the_exact_additions() {
-        const CONTINUES_FROM: &str = "/components/schemas/RegistryMetadata/properties/actions/items/properties/continuesFrom";
-        const UNAVAILABLE: &str = "/paths/~1v1~1registry/get/responses/503/description";
-        let document = static_openapi(&compile_reader_entry_registry());
-
-        let mut restored = document.clone();
-        restore_openapi_before_v063(&mut restored);
-        assert_eq!(restored.pointer(CONTINUES_FROM), None);
-        assert_eq!(
-            restored.pointer(UNAVAILABLE),
-            Some(&json!("Authentication key material is unavailable."))
-        );
-
-        let mut one_more_member = document.clone();
-        one_more_member.pointer_mut(CONTINUES_FROM).unwrap()["items"]["properties"]["reason"] =
-            json!({"type": "string"});
-        let mut one_more_word = document;
-        *one_more_word.pointer_mut(UNAVAILABLE).unwrap() =
-            json!("Authentication key material or the registry database is currently unavailable.");
-        for (place, changed) in [
-            (CONTINUES_FROM, one_more_member),
-            (UNAVAILABLE, one_more_word),
-        ] {
-            let mut restored = changed.clone();
-            restore_openapi_before_v063(&mut restored);
-            assert_eq!(restored.pointer(place), changed.pointer(place), "{place}");
-            assert_ne!(restored, changed, "the other addition is taken out");
         }
     }
 

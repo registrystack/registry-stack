@@ -2668,18 +2668,6 @@ impl CompiledRegistry {
         }
     }
 
-    /// This registry with the files, and so the revision, that a release before
-    /// v0.63.0 generated from the same sources.
-    #[cfg(feature = "runtime")]
-    pub(crate) fn before_v063(self) -> Result<Self, Diagnostic> {
-        let artifacts = self.artifacts.before_v063()?;
-        Ok(Self {
-            revision: artifacts.revision()?,
-            artifacts,
-            ..self
-        })
-    }
-
     pub fn registry_id(&self) -> &str {
         &self.registry_id
     }

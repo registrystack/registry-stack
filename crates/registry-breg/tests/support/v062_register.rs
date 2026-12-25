@@ -1,39 +1,28 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! A register as the released v0.62.0 left it, with a frozen package of that
-//! release active. The packages are `tests/fixtures/v0.62.0-action-*`.
+//! A register as v0.62.0 left it.
 
-use std::path::{Path, PathBuf};
-
-use registry_breg::package::VerifiedPackage;
 use registry_breg::postgres::{
     initialize_compiled_registry_state_for_test, install_compiled_schema, ExpectedRegistryIdentity,
     RegistryStateTestIdentity, SqlIdentifier,
 };
+use registry_breg::CompiledRegistry;
 
 /// The table this release adds to the engine's own schema.
 pub const CONTINUATIONS: &str = "registry_internal.registry_action_continuations";
 
-/// A frozen package the released v0.62.0 sealed.
-pub fn sealed_by_v062(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join(format!(
-            "../registry-breg/tests/fixtures/v0.62.0-action-{name}/package"
-        ))
-        .canonicalize()
-        .unwrap()
-}
-
-/// Leaves the empty database of `migration` as the released v0.62.0 left it
-/// with its own `package` active: the schema of this release without the table
-/// it adds. The fingerprint v0.62.0 sealed proves that nothing else differs.
+/// Leaves the empty database of `migration` as v0.62.0 left it with the package
+/// of `registry` active, which served `registry_revision`: the schema of this
+/// release without the table it adds. The caller compares the fingerprint with
+/// the sealed one, which proves that nothing else differs.
 pub async fn activate_as_v062(
     migration: &tokio_postgres::Client,
     runtime_role: &SqlIdentifier,
     database_id: &str,
-    package: &VerifiedPackage,
+    registry: &CompiledRegistry,
+    package_digest: &str,
+    registry_revision: &str,
 ) -> ExpectedRegistryIdentity {
-    let registry = package.registry();
     install_compiled_schema(migration, registry, runtime_role)
         .await
         .unwrap();
@@ -48,21 +37,17 @@ pub async fn activate_as_v062(
         RegistryStateTestIdentity {
             package_id: registry.registry_id(),
             database_id,
-            label: package.package_digest(),
+            label: package_digest,
         },
     )
     .await
     .unwrap();
-    assert_eq!(identity.package_digest, package.package_digest());
-    assert_eq!(
-        identity.schema_fingerprint,
-        package.manifest().schema_fingerprint
-    );
+    assert_eq!(identity.package_digest, package_digest);
     // An apply records the register revision it serves.
     migration
         .execute(
             "UPDATE registry_internal.registry_migrations SET registry_revision = $1",
-            &[&registry.revision()],
+            &[&registry_revision],
         )
         .await
         .unwrap();

@@ -124,6 +124,10 @@ FIPS_LIBRARY = re.compile(r"^libaws_lc_fips_[A-Za-z0-9_]+\.dylib$")
 FORWARD_PATH_FLOOR = (0, 62, 0)
 EVIDENCE_FRESH_AUTHORITY_PREDECESSOR = (0, 48, 0)
 BREG_REHEARSAL_FIRST_PREDECESSOR = (0, 54, 0)
+# BReg v0.63.0 does not serve a package that an earlier release sealed. Every
+# later release serves the untouched package of its predecessor, or moves this
+# floor on purpose.
+BREG_UNTOUCHED_PACKAGE_FIRST_PREDECESSOR = (0, 63, 0)
 SCHEDULING_REHEARSAL_FIRST_PREDECESSOR = (0, 60, 0)
 
 STACK_VERSION = re.compile(r"\Astack:\n(?:  .*\n)*?  version: (\S+)\n")
@@ -2174,9 +2178,12 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
 
     # An operator who changes only the image starts the candidate on the
     # package and the database the predecessor left. A candidate that cannot
-    # serve them fails here, before any successor exists.
+    # serve them fails here, before any successor exists. From a predecessor
+    # before the floor, the operator first builds the package again, as the
+    # steps below do.
+    serves_untouched_package = tool_version(previous_tool) >= BREG_UNTOUCHED_PACKAGE_FIRST_PREDECESSOR
     untouched_seconds: float | None = None
-    if predecessor_role_scoped:
+    if serves_untouched_package:
         started = time.monotonic()
         service = Service(new, "breg", old_runtime, work / "breg-to-untouched.log", origin + "/ready")
         try:
@@ -2373,7 +2380,7 @@ def rehearse_breg(work: Path, keys: Keys, postgres: Postgres, old: Side, new: Si
     # untouched predecessor package adds one Record read.
     proposal_calls = 2 + 3 * 3 + int(release_only) + (2 + 2 * 3) * int(submission_retired)
     candidate_records = 2 * (1 + len(expected_allocations) + proposal_calls
-                             + int(predecessor_role_scoped))
+                             + int(serves_untouched_package))
     losses = audit_stream_losses("BReg", audit_before,
                                  audit_record_count(work, "breg_rehearsal-audit.jsonl"),
                                  candidate_records)
