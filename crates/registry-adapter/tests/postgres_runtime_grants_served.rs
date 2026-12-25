@@ -1204,6 +1204,10 @@ fn disbursement_token(serving: &SplitRoles) -> String {
 }
 
 fn payment_token(serving: &SplitRoles, scope: &str) -> String {
+    payment_token_of(serving, "payment-workflow", scope)
+}
+
+fn payment_token_of(serving: &SplitRoles, subject: &str, scope: &str) -> String {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     let now = SystemTime::now()
@@ -1215,7 +1219,7 @@ fn payment_token(serving: &SplitRoles, scope: &str) -> String {
         "at+jwt",
         "canary-resource-key",
         serde_json::json!({
-            "iss": ISSUER, "aud": AUDIENCE, "sub": "payment-workflow",
+            "iss": ISSUER, "aud": AUDIENCE, "sub": subject,
             "client_id": "synthetic-client", "scope": scope,
             "iat": now, "exp": now + 300, "jti": uuid::Uuid::new_v4().to_string()
         }),
@@ -1428,6 +1432,81 @@ async fn payment_refusal_traceparent_continues_a_valid_trace_or_generates_one() 
         );
         assert_no_payment_rows(&client).await;
     }
+}
+
+/// The lookup says that this caller has no saved command under the key. It says
+/// the same about the command of another caller, and something else about a
+/// connection that does not exist.
+#[tokio::test]
+async fn a_disbursement_receipt_lookup_without_a_saved_command_is_unresolved() {
+    use registry_platform_config::Posture;
+
+    let database = served_harness::schema_url().await;
+    let directory = private_scratch().unwrap();
+    let (payments, packs) = payments_fixture(directory.path(), true);
+    let yaml = disbursement_only_config(&payments);
+    std::fs::write(&payments, &yaml).unwrap();
+    let packs: Vec<_> = packs.iter().map(std::path::PathBuf::as_path).collect();
+    let posture = Posture::Production;
+    let mut serving = SplitRoles::spawn_launch(
+        "",
+        &database,
+        &database,
+        None,
+        Some((&payments, &packs)),
+        posture.as_str(),
+        "",
+    );
+    serving.wait_until_listening();
+    let saved = "command-key";
+    let (_, _, request) = seed_bound_disbursement(&database, &yaml, posture, saved).await;
+    let body = serde_json::to_string(&request).unwrap();
+    let before = disbursement_events(&database).await.len();
+
+    let owner = disbursement_token(&serving);
+    let other = payment_token_of(&serving, "another-workflow", "payments:disburse");
+    let unscoped = payment_token(&serving, "payments:collect");
+    let mut kinds = Vec::new();
+    for (connection, token, key, status, problem) in [
+        (
+            "cash-transfers",
+            &owner,
+            "unused-key",
+            404,
+            "receipt-unresolved",
+        ),
+        ("cash-transfers", &other, saved, 404, "receipt-unresolved"),
+        ("cash-transfers", &owner, saved, 409, "recovery-held"),
+        ("cash-transfers", &unscoped, "unused-key", 403, "forbidden"),
+        ("no-such-connection", &owner, "unused-key", 404, "not-found"),
+    ] {
+        let (answered, _, answer) = served_request_with_body(
+            serving.port,
+            "POST",
+            &format!("/v1/payments/{connection}/disbursements/receipt"),
+            Some(token),
+            &[("idempotency-key", key)],
+            &body,
+        )
+        .await;
+        assert_eq!(answered, status, "{connection} {key}: {answer}");
+        let answer: serde_json::Value = serde_json::from_str(&answer).expect("payment problem");
+        assert_eq!(answer["code"], format!("adapter.payment.{problem}"));
+        kinds.push(format!(
+            "request-disbursement-receipt.adapter.payment.{problem}"
+        ));
+    }
+    let audited: Vec<String> = payment_events(&database)
+        .await
+        .iter()
+        .map(|row| row.get("kind"))
+        .collect();
+    assert_eq!(audited, kinds, "each lookup leaves one access row");
+    assert_eq!(
+        disbursement_events(&database).await.len(),
+        before,
+        "a lookup changes no disbursement"
+    );
 }
 
 #[tokio::test]

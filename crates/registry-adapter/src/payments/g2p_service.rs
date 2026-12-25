@@ -637,7 +637,7 @@ impl G2pService {
             .store
             .lookup_command(connection, principal, command_key, &digest)
             .await?
-            .ok_or(G2pError::NotFound)?;
+            .ok_or(G2pError::ReceiptUnresolved)?;
         if saved.provider_acceptance.is_none() {
             return Err(G2pError::RecoveryHeld);
         }
