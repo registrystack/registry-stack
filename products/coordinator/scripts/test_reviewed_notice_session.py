@@ -54,6 +54,7 @@ class ReviewedNoticeSessionStartupTests(unittest.TestCase):
             previous_umask = os.umask(0o022)
             try:
                 with unittest.mock.patch.object(session.subprocess, "Popen", side_effect=spawn), \
+                        unittest.mock.patch.object(session, "pull_images"), \
                         unittest.mock.patch("builtins.print"):
                     session.start(args)
             finally:
@@ -94,6 +95,7 @@ class ReviewedNoticeSessionStartupTests(unittest.TestCase):
                 child.poll.side_effect = poll
                 with unittest.mock.patch.object(session, "write_private", side_effect=write_starting) as write, \
                         unittest.mock.patch.object(session.subprocess, "Popen", side_effect=spawn) as launch, \
+                        unittest.mock.patch.object(session, "pull_images"), \
                         unittest.mock.patch("builtins.print") as output:
                     session.start(args)
 
@@ -147,6 +149,7 @@ class ReviewedNoticeSessionStartupTests(unittest.TestCase):
                 child = unittest.mock.Mock()
                 child.poll.side_effect = poll
                 with unittest.mock.patch.object(session.subprocess, "Popen", return_value=child), \
+                        unittest.mock.patch.object(session, "pull_images"), \
                         unittest.mock.patch.object(session.time, "monotonic", side_effect=[0, 0, 0.5, 1.5, 2]), \
                         unittest.mock.patch.object(session.time, "sleep"), \
                         unittest.mock.patch("builtins.print") as output:
@@ -231,7 +234,7 @@ class ReviewedNoticeSessionStartupTests(unittest.TestCase):
                     self.assertEqual(session.read_state(root), state)
                     self.assertFalse((root / "control").exists())
 
-    def test_pinned_messaging_tool_pulls_and_mounts_issuer_files_on_the_owned_engine(self):
+    def test_pinned_messaging_tool_mounts_issuer_files_on_the_owned_engine_without_a_pull(self):
         session = load_session()
         fixture = session.load_fixture()
         image = "ghcr.io/registrystack/messaging@sha256:" + "a" * 64
@@ -242,16 +245,19 @@ class ReviewedNoticeSessionStartupTests(unittest.TestCase):
             journey.bin.mkdir(parents=True)
             journey.pin_docker = unittest.mock.Mock()
             journey.docker = unittest.mock.Mock()
+            journey.pull_policy = "never"
 
             session.messaging_image_tools(journey, image)
 
-            journey.docker.assert_called_once_with("pull", "--platform", "linux/amd64", image)
+            journey.docker.assert_not_called()
             wrapper = journey.bin / "messagingctl"
             command = shlex.split(wrapper.read_text().splitlines()[-1])
             self.assertEqual(command[3:6], [
                 "--run-image-tool", str(fixture.container_receipts(root, INVOCATION)), INVOCATION,
             ])
             self.assertEqual(command[-4:], ["--entrypoint", "/usr/local/bin/messagingctl", image, "$@"])
+            self.assertEqual(command[command.index("--pull") + 1], "never")
+            self.assertEqual(command[command.index("--platform") + 1], "linux/amd64")
             self.assertIn(f"org.registrystack.invocation={INVOCATION}", command)
             mount = command[command.index("--mount") + 1]
             self.assertEqual(mount, f"type=bind,source={root},target={root}")
@@ -301,6 +307,7 @@ class ReviewedNoticeSessionStartupTests(unittest.TestCase):
             )
             fixture.free_ports.assert_called_once_with(2)
             self.assertTrue(fixture.Journey.call_args.kwargs["use_dev_issuer"])
+            self.assertEqual(journey.pull_policy, "never")
             journey.coordinator_service.assert_called_once()
             self.assertEqual(journey.coordinator_service.call_args.args[:2], (owner, "reviewed-notice"))
             state = session.read_state(root)

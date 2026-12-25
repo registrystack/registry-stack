@@ -372,6 +372,31 @@ def verified_docker(binding, environment):
     return command, scoped
 
 
+def ensure_images(images, environment):
+    """Pull each image Docker does not hold yet, given as (reference, *pull options).
+
+    Run this before anything that cleanup would have to settle. The connection
+    sets the time a pull needs, so a pull has no limit here. Docker's progress
+    goes to stderr, and Ctrl-C ends the wait.
+    """
+    command, scoped = verified_docker(discover_docker(environment), environment)
+    for image, *options in images:
+        held = subprocess.run([*command, "image", "inspect", "--format", "{{.Id}}", image], env=scoped,
+                              capture_output=True, timeout=30)
+        # The inspect does not say for which platform Docker holds the image.
+        if held.returncode == 0 and not scoped.get("DOCKER_DEFAULT_PLATFORM"):
+            continue
+        print(f"Downloading the container image {image}. This can take long on a slow connection.",
+              file=sys.stderr, flush=True)
+        try:
+            pulled = subprocess.run([*command, "pull", *options, image], env=scoped,
+                                    stdin=subprocess.DEVNULL, stdout=sys.stderr).returncode == 0
+        except KeyboardInterrupt:
+            pulled = False
+        if not pulled:
+            raise RuntimeError(f"cannot download the container image {image}")
+
+
 def docker_wrapper(root, invocation):
     command = ["python3", str(Path(__file__).resolve()), "--owned-docker",
                str(container_receipts(root, invocation))]
@@ -956,6 +981,8 @@ class Journey:
     dev_issuer_run = None
     issuer_fixture = None
     messaging_image = None
+    # Docker's own default. A caller that ran ensure_images sets "never".
+    pull_policy = "missing"
     active_tool = None
 
     def __init__(self, root, binaries, wait_seconds, build_manifest=None, authority_preflight=False,
@@ -2480,7 +2507,7 @@ class Journey:
 
     def docker_launch_options(self):
         self.pin_docker()
-        return ["--label", "org.registrystack.journey=coordinator-real-services",
+        return ["--pull", self.pull_policy, "--label", "org.registrystack.journey=coordinator-real-services",
                 "--label", f"{DOCKER_INVOCATION_LABEL}={self.invocation}"]
 
     def messaging_image_options(self, tool):
@@ -2491,10 +2518,10 @@ class Journey:
                 "--entrypoint", "/usr/local/bin/" + tool, self.messaging_image]
 
     def create_container(self, name, *options):
-        labels = self.docker_launch_options()
+        launch_options = self.docker_launch_options()
         cidfile = container_launch(container_receipts(self.root, self.invocation), name)
         output = self.docker("create", "--name", container_name(self.invocation, name),
-                             *labels, "--cidfile", cidfile, *options, create_cidfile=cidfile)
+                             *launch_options, "--cidfile", cidfile, *options, create_cidfile=cidfile)
         container = cidfile.read_text(encoding="ascii").strip()
         if not re.fullmatch(r"[0-9a-f]{64}", container) or output.strip() != container.encode():
             raise RuntimeError("Docker did not record an exact container identity")

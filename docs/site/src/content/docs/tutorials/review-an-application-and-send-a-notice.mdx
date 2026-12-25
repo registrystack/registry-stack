@@ -32,9 +32,11 @@ You will approve an application in Casework so Messaging sends an approval email
 
 This tutorial requires Registry Stack 0.53 or later (`rstack dev issuer`) and `psql` on your `PATH`.
 
-Before running the preparation script, choose how to verify the release.
+Choose a [release](https://github.com/registrystack/registry-stack/releases/latest) and how to verify it before running the preparation script.
 The script checks every file against `SHA256SUMS`.
-To verify the publisher signature first, follow [Verify a release](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md) at your chosen [release](https://github.com/registrystack/registry-stack/releases/latest) tag.
+To verify the publisher signature first, open the guide of your release at `https://github.com/registrystack/registry-stack/blob/<tag>/release/VERIFY.md`.
+Replace `<tag>` with the release tag, including the leading `v`.
+That guide needs more tools, including `cosign` and `crane`.
 
 Place the release manifest, `SHA256SUMS`, the unified Python wheel for your platform, and the native `rstack`, `breg`, `bregctl`, `casework`, `caseworkctl`, `coordinator` and `coordinatorctl` assets in one directory.
 Extract the matching source archive into a fresh directory and work from its root.
@@ -135,11 +137,11 @@ prepare_reviewed_notice
 
 If preparation fails, correct the paths or replace the mismatched release assets and rerun the block.
 Preparation checks the release manifest against `SHA256SUMS` before reading the Messaging image digest.
-The session pulls the Linux amd64 image when it starts.
-It uses the same local Unix socket and Docker engine for the pull and the rest of the session.
+The start step below downloads the Linux amd64 image, together with the PostgreSQL and Mailpit images.
+It uses the same local Unix socket and Docker engine for the downloads and the rest of the session.
 
 {/* Evidence: release/VERIFY.md, Verify release identity and image bindings;
-    products/coordinator/examples/reviewed-notice/session.py, messaging_image_tools. */}
+    products/coordinator/examples/reviewed-notice/session.py, pull_images, messaging_image_tools. */}
 
 Export the prepared directory onto your `PATH` and verify every binary is executable:
 
@@ -166,6 +168,9 @@ Use `coordinatorctl explain` to follow the routes in `procedure.bpmn` and see wh
 coordinatorctl explain products/coordinator/examples/reviewed-notice
 ```
 
+The command warns with `coordinator.project.unread-directory` about the `tests` folder of the example.
+The folder holds Python tests that Coordinator does not read, so you can ignore the warning here.
+
 Look for the steps that check the application revision and request a review.
 
 ```text test-excerpt
@@ -189,6 +194,9 @@ A late approval triggers no notice.
 
 `session.py` starts BReg, Casework and Coordinator natively alongside Messaging, PostgreSQL and Mailpit in Docker (loopback HTTP only, for local evaluation).
 It seeds one application for Amina Example and starts one **[run](../../reference/glossary/#run)** (`POST /v1/runs`).
+Before it starts anything, it downloads each container image that Docker does not have yet and shows the progress.
+On a slow connection this can take long. You can stop it with Ctrl-C and run the block again later.
+
 Declare development so the client tools accept the local services:
 
 ```sh
@@ -211,9 +219,11 @@ jq '{status, workflow}' tutorial-work/session.json
 }
 ```
 
-If startup fails, check `"$reviewed_notice_session/session.json"` for `cleanupStatus`.
-When it is `complete`, correct the reported problem, set `REVIEWED_NOTICE_SESSION_DIR`
-to a fresh path under `tutorial-work`, and repeat the start block.
+If the error says `Nothing was started`, correct the problem and repeat the start block.
+After any other startup failure, check `"$reviewed_notice_session/session.json"` for `cleanupStatus`:
+
+- `complete`: correct the reported problem, set `REVIEWED_NOTICE_SESSION_DIR` to a fresh path under `tutorial-work`, and repeat the start block.
+- `failed` or any other value: [stop the session](#stop-the-session) first. When it has stopped, continue as for `complete`.
 
 `tutorial-work/session.json` holds service URLs and owner-only token file paths for the local test identities (`staff` and the Coordinator operator).
 Read the addresses and extract the operator bearer into an owner-only file for `coordinatorctl`:
@@ -381,7 +391,8 @@ output:
 state: finished
 ```
 
-If it is still `running`, repeat it after a few seconds. Then look at the local mail server:
+If it is still `running`, repeat it after a few seconds. Then look at the local mail server.
+The email can arrive shortly after the run finishes. If `count` is `0`, repeat this command after a few seconds:
 
 ```sh test-retry="30"
 curl -fsS "$mailpit_url/api/v1/messages" \
@@ -410,9 +421,29 @@ python3 products/coordinator/examples/reviewed-notice/session.py stop \
   --session-dir "$reviewed_notice_session"
 ```
 
-If the supervisor exits before confirming cleanup, `stop` reports incomplete
-cleanup and preserves the session directory. Inspect its private state and logs
-before starting another session.
+### If cleanup stays incomplete
+
+If `stop` reports incomplete cleanup, run it once more.
+If the answer stays the same, the session cannot confirm that everything it started has ended.
+It keeps its directory, and you remove the rest yourself.
+List the processes and containers of this session:
+
+```sh test-skip="manual recovery after an incomplete cleanup"
+session_path="$(cd "${reviewed_notice_session:?}" && pwd -P)"
+pgrep -fl "${session_path:?}[ /]"
+docker ps --all --filter \
+  "label=org.registrystack.invocation=$(jq -er .invocationId "$session_path/session.json")"
+```
+
+Stop each listed process by its number, then remove each listed container by its ID:
+
+```sh test-skip="manual recovery after an incomplete cleanup"
+kill <process-id>
+docker rm --force --volumes <container-id>
+```
+
+Docker can still finish an interrupted command, so repeat the first block until it lists nothing.
+Then use a fresh `REVIEWED_NOTICE_SESSION_DIR` for the next start.
 
 {/* Evidence: products/coordinator/examples/reviewed-notice/session.py, signal_supervisor, serve;
     products/coordinator/scripts/test-real-services.py, cleanup, cleanup_containers. */}

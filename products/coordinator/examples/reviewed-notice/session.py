@@ -139,6 +139,18 @@ def cleanup_outcome(state):
     return "Cleanup is unconfirmed."
 
 
+def pull_images(messaging_image):
+    fixture = load_fixture()
+    images = [(fixture.POSTGRES_IMAGE,), (fixture.MAILPIT_IMAGE,)]
+    if messaging_image:
+        images.append((messaging_image, "--platform", "linux/amd64"))
+    try:
+        fixture.ensure_images(images, os.environ)
+    except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as error:
+        raise SystemExit(f"{error}. Nothing was started and there is nothing to clean up. Check Docker and the "
+                         "connection, then repeat the start with the same --session-dir.") from None
+
+
 def launch_supervisor(args, session_dir):
     state_path = session_dir / STATE
     if state_path.exists():
@@ -150,6 +162,8 @@ def launch_supervisor(args, session_dir):
         raise SystemExit(f"{cleanup_outcome(state)} Inspect the private reviewed-notice session state.")
     if any(session_dir.iterdir()):
         raise SystemExit(f"the reviewed-notice session directory is not empty at {session_dir}. Use a fresh --session-dir")
+    # A download can outlast any startup deadline. Finish it before the session has state to settle.
+    pull_images(args.messaging_image)
     invocation = uuid.uuid4().hex
     command = [sys.executable, str(Path(__file__).resolve()), "_serve",
                "--session-dir", str(session_dir), "--bin-dir", str(args.bin_dir.resolve()),
@@ -384,7 +398,6 @@ def messaging_image_tools(journey, image):
     journey.env["TMPDIR"] = str(scratch)
     journey.messaging_image = image
     journey.pin_docker()
-    journey.docker("pull", "--platform", "linux/amd64", image)
     receipts = journey.root / ("containers-" + journey.invocation)
     command = [sys.executable, str(SCRIPTS / "test-real-services.py"), "--run-image-tool",
                str(receipts), journey.invocation, *journey.docker_launch_options(),
@@ -431,6 +444,8 @@ def serve(args):
         journey = journey_type(owned, args.bin_dir.resolve(), 2,
             require_reviewed_notice_starter=not args.released_clients,
             required_binaries=binaries, use_dev_issuer=True, invocation=args.invocation)
+        # The start pulled every image before it launched this supervisor.
+        journey.pull_policy = "never"
         if args.messaging_image:
             messaging_image_tools(journey, args.messaging_image)
         coordinator_database, _, _ = journey.tls_database("coordinator-database", superuser=True)

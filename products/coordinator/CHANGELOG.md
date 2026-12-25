@@ -36,6 +36,11 @@
   applied settings, since when they are connected and when they were last seen.
   The sessions carry an `application_name` for it, which replaces one from the
   database address.
+- The start of the `reviewed-notice` tutorial session downloads each missing
+  container image before it starts anything, shows the progress, and has no time
+  limit for it. A failed download names the image and leaves nothing to clean up.
+  Before, a slow connection cut off a later Docker command, and `stop` could not
+  confirm the cleanup.
 - Documentation: run one Coordinator process for each database. A second one with
   the same settings is not refused, but it is not supported yet.
 - Coordinator works on up to 8 steps at the same time, so one service that hangs
