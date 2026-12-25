@@ -853,10 +853,11 @@ Residuals reference these obligations by number. Secret files follow [Secret fil
 ### `COORDINATOR-RES-39`: a service that is down holds its cases back
 
 - **Condition**: a service fails three times in a row, or an answer that Coordinator cannot use counts as a failure three times in a row.
-- **Consequence**: Coordinator holds back the steps of this connection and lets one step at a time try it, every 30 seconds to 5 minutes. The other cases wait, also when only the content of the first three was the reason. Each try is a real case, and its command can end in doubt. Each process counts by itself, and a restart starts the count again.
-- **Mitigation**: alert on `coordinator_connection_paused`. The first clear answer ends the pause. Cases that wait were not sent and are not in doubt. See [A service that is down](../../operate/coordinator/#a-service-that-is-down).
+- **Consequence**: Coordinator holds back the steps of this connection and lets one step at a time try it. The pause before a try grows from 30 seconds to 2 minutes if the service gives answers that Coordinator cannot use, and to 5 minutes if it does not answer. The other cases wait, also when only the content of the first three was the reason. So faulty cases delay the correct ones on the same connection. A correct case that arrives later tries within two tries: up to about 4 minutes if the service answers, and up to about 10 minutes if it does not. A correct case between many faulty ones can wait longer: while the service answers, about 4 minutes for each faulty case on its shorter side. A case whose run deadline comes first ends as `expired`. Each try is a real case, and its command can end in doubt: up to about 30 cases an hour if the service answers, and about 12 if it does not. Each process counts by itself, and a restart starts the count again.
+- **Mitigation**: alert on `coordinator_connection_paused`. The first clear answer ends the pause. If the content is the reason, look at the cases that tried and have the same `failureCode`, and cancel the waiting cases of the same kind. A cancelled case does not try. A restart begins the count again. A case that waits was not sent in this pause. One that got a 503 before, or that you sent again with `retry-same`, can still be in doubt. If its limit passes during the pause, it waits in `attention` with `deadline-reached`, and you can only look at the receiver and end the run. See [A service that is down](../../operate/coordinator/#a-service-that-is-down).
 
-{/* Evidence: crates/registry-coordinator/src/brake.rs; crates/registry-coordinator/src/lanes.rs heard. */}
+{/* Evidence: crates/registry-coordinator/src/brake.rs; crates/registry-coordinator/src/lanes.rs heard;
+    crates/registry-coordinator/tests/support/lanes_postgres.rs a_command_in_doubt_that_reaches_its_limit_in_a_pause_needs_a_person. */}
 
 ## Report a vulnerability
 

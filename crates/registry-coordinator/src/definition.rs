@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
+    brake::Asks,
     functions::{
         check_value, Transforms, INTERPRETER_ABI, MAXIMUM_FUNCTION_ARRAY_ITEMS,
         MAXIMUM_FUNCTION_CALL_LEVELS, MAXIMUM_FUNCTION_EXPRESSION_DEPTH,
@@ -3313,14 +3314,20 @@ impl Workflow {
     /// cannot, and neither can the read that waits for a correction: their time
     /// limit takes effect only through an attempt. A step with a failure route
     /// needs its attempts to get there.
-    pub(crate) fn is_pausable(&self, step: &str) -> bool {
-        matches!(
-            self.steps.get(step),
-            Some(Step::Call {
-                on_failure: None,
-                ..
-            })
-        ) && !self.corrections().any(|route| route[0] == step)
+    /// The answer is what a step that can wait asks of its service.
+    pub(crate) fn pausable(&self, step: &str) -> Option<Asks> {
+        let Some(Step::Call {
+            call,
+            on_failure: None,
+            ..
+        }) = self.steps.get(step)
+        else {
+            return None;
+        };
+        if self.corrections().any(|route| route[0] == step) {
+            return None;
+        }
+        Some(call.operation.asks())
     }
     pub fn completion(&self, reference: &CompletionReference) -> Option<&CompletionDefinition> {
         let Step::Call { call, .. } = self.steps.get(&reference.step)? else {

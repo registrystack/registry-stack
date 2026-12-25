@@ -511,8 +511,8 @@ async fn provider_statuses_are_classified_without_claiming_a_provider_failure() 
             "uncertain-retryable:external-unavailable:-",
         ),
         (ResponseTemplate::new(500), "uncertain:external-uncertain"),
-        (ResponseTemplate::new(502), "uncertain:external-uncertain"),
-        (ResponseTemplate::new(504), "uncertain:external-uncertain"),
+        (ResponseTemplate::new(502), "uncertain:transport-uncertain"),
+        (ResponseTemplate::new(504), "uncertain:transport-uncertain"),
         (
             ResponseTemplate::new(409).set_body_json(json!({"error":"duplicate"})),
             "success:409",

@@ -46,10 +46,17 @@
 - A service that fails three times in a row no longer uses up the attempts of all
   its cases. Coordinator holds its steps back and lets one step try after 30
   seconds, 1, 2 and 4 minutes, and then every 5 minutes. The first clear answer
-  ends it. The other cases are not sent and not in doubt. Waits and steps with
-  `onFailure` go on. A refusal is an answer, a doubt is a failure. `doctor`
+  ends it. The other cases are not sent in the pause. One that was in doubt
+  before stays so, and needs a person if its limit passes. Waits and steps with
+  `onFailure` go on, and so do reads when only commands failed. A refusal is an
+  answer, a doubt is a failure. The oldest and the newest step take turns, so a
+  correct case does not wait behind many faulty ones. After an answer that
+  cannot be used, the pause is 2 minutes at most. `doctor`
   reports `paused` for each connection, and the metric is
   `coordinator_connection_paused`.
+- A command to an `external-http` connection that a gateway answers with 502 or
+  504 is held with the code `transport-uncertain`, before `external-uncertain`. It
+  is in doubt as before.
 - A call to an `external-http` or `service-function` connection may take 10
   seconds by default, before 2, and `attemptTimeoutMilliseconds` may be up to
   120,000, before 2,000. You can change it while cases are open, except from or

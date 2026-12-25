@@ -7,6 +7,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 use std::{future::Future, pin::Pin, time::Duration};
 
+use crate::brake::Asks;
 use crate::store::{CallPermit, Sending};
 
 /// An operation resolved from the reviewed binding catalog. An identifier alone
@@ -126,6 +127,15 @@ impl Operation {
                 | Self::RecordReceipt
                 | Self::RecordProviderConfirmation
         )
+    }
+
+    /// What the brake counts a call of this operation as.
+    pub(crate) fn asks(self) -> Asks {
+        if self.has_dispatch_risk() {
+            Asks::Work
+        } else {
+            Asks::Read
+        }
     }
 
     /// Calls whose bounded provider response becomes a step result only

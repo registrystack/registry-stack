@@ -2,7 +2,7 @@
 //! Coordinator-owned durable rows, driven by the shared Dispatch lease engine.
 
 use crate::{
-    brake::Heard,
+    brake::{Asks, Heard, Reply, Rule},
     calendar_trigger::{CalendarSchedule, CalendarTriggerError},
     definition::{
         CompletionKind, Definition, DefinitionCache, ReviewIdentities, Step, DEFINITION_REFUSED,
@@ -239,10 +239,14 @@ struct Settling {
 /// nobody. It cannot be the name of a connection.
 pub(crate) const EVERY_CONNECTION: &str = "*";
 
-/// The entry in the list of a lane claim that leaves out the steps of this
-/// connection that a pause holds back. It cannot be the name of a connection.
-pub(crate) fn held_back(connection: &str) -> String {
-    format!("!{connection}")
+/// The entry in the list of a lane claim for one rule of the brake. It cannot
+/// be the name of a connection.
+pub(crate) fn brake_rule((connection, asks, rule): (&str, Asks, Rule)) -> String {
+    let mark = match rule {
+        Rule::HoldBack => '!',
+        Rule::NewestFirst => '^',
+    };
+    format!("{}{mark}{connection}", asks.as_str())
 }
 
 /// See [`Store::lane_dispatchers`].
@@ -826,8 +830,8 @@ pub struct Job {
     pub(crate) failure_code: Option<String>,
     /// The connection that the step calls, or an empty text.
     connection: Option<String>,
-    /// Whether a pause of the connection holds the step back.
-    pub(crate) pausable: bool,
+    /// What the step asks of its service, when a pause can hold it back.
+    pub(crate) pausable: Option<Asks>,
     /// Whether the store let the call of this attempt go.
     let_go: Arc<AtomicBool>,
     /// What this attempt learned about the service of the connection.
@@ -848,11 +852,11 @@ impl Job {
         self.let_go.load(Ordering::Acquire)
     }
 
-    /// Note whether the service answered. `None` notes nothing: the service was
-    /// not asked. The first note of an attempt counts.
-    pub(crate) fn hear(&self, answered: Option<bool>, work: bool) {
-        if let Some(answered) = answered {
-            self.heard.get_or_init(|| Heard { answered, work });
+    /// Note how the service replied. `None` notes nothing: the service was not
+    /// asked. The first note of an attempt counts.
+    pub(crate) fn hear(&self, reply: Option<Reply>, asked: Asks) {
+        if let Some(reply) = reply {
+            self.heard.get_or_init(|| Heard { reply, asked });
         }
     }
 }
@@ -1133,14 +1137,15 @@ pub(crate) fn schema_statements(namespace: &str) -> Result<Vec<String>> {
     // The workflow of a job finds the jobs with an unknown result. The
     // connection is the one that the step calls, or an empty text for a step
     // that calls none, so that the lanes can share out their calls. A step is
-    // pausable when it can wait while the service of its connection is down.
+    // pausable when it can wait while the service of its connection is down,
+    // and the column says what it asks of the service.
     // `sent` is the sealed record of the first send, see `sent.rs`.
     statements.push(format!(
         "ALTER TABLE {0}.jobs ADD COLUMN command jsonb,
                 ADD COLUMN sent jsonb,
                 ADD COLUMN workflow_id text,
                 ADD COLUMN connection text,
-                ADD COLUMN pausable boolean NOT NULL DEFAULT false,
+                ADD COLUMN pausable text CHECK(pausable IN ('read','work')),
                 ADD COLUMN uncertain boolean NOT NULL DEFAULT false
                 CHECK(NOT uncertain OR workflow_id IS NOT NULL),
                 ADD COLUMN receipt_expired boolean NOT NULL DEFAULT false,
@@ -1762,7 +1767,7 @@ impl Store {
                     &pure,
                     &definition.workflow.id,
                     &definition.workflow.connection_of(step).unwrap_or_default(),
-                    &definition.workflow.is_pausable(step),
+                    &definition.workflow.pausable(step).map(Asks::as_str),
                 ],
             )
             .await?;
@@ -3653,13 +3658,17 @@ impl Store {
     /// records the attempts that sent nothing, the other records what a call
     /// did that the store let go. The claim binds the connections without a
     /// free lane as `$1`. A step that calls nobody passes every list, and a
-    /// step of a connection does not pass [`EVERY_CONNECTION`]. [`held_back`]
-    /// leaves out only the steps that can wait.
+    /// step of a connection does not pass [`EVERY_CONNECTION`]. A
+    /// [`brake_rule`] touches only the steps that can wait. It holds them back,
+    /// or it lets only the newest of them pass, among those with the fewest
+    /// attempts: a step that failed before is not newer because it is due again.
     pub(crate) fn lane_dispatchers(&self) -> Result<LaneDispatchers> {
         const CLAIM: &str = concat!(
             "NOT control.restore_hold AND ",
             claimable_run!(),
-            " AND (state.connection='' OR COALESCE(state.connection,'?') <> ALL($1::text[]) AND '*' <> ALL($1::text[]) AND (NOT state.pausable OR '!' || COALESCE(state.connection,'?') <> ALL($1::text[])))"
+            " AND (state.connection='' OR COALESCE(state.connection,'?') <> ALL($1::text[]) AND '*' <> ALL($1::text[]) AND (state.pausable IS NULL OR state.pausable || '!' || COALESCE(state.connection,'?') <> ALL($1::text[]) AND (state.pausable || '^' || COALESCE(state.connection,'?') <> ALL($1::text[]) OR NOT EXISTS (SELECT 1 FROM {schema}.jobs AS newer JOIN {schema}.runs AS run ON run.run_id = newer.run_id WHERE ",
+            claimable_run!(),
+            " AND newer.state = 'pending' AND newer.next_attempt_at <= transaction_timestamp() AND newer.connection = state.connection AND newer.pausable || '^' || newer.connection = ANY($1::text[]) AND (newer.attempt < state.attempt OR newer.attempt = state.attempt AND (newer.next_attempt_at, newer.run_id, newer.step) > (state.next_attempt_at, state.run_id, state.step))))))"
         );
         let mut store = self.clone();
         store.settling = Arc::default();
@@ -4898,7 +4907,9 @@ fn decode(row: &Row, first: usize) -> std::result::Result<Job, DispatchError> {
         service_deadline_at: row.try_get(first + 17)?,
         failure_code: row.try_get(first + 18)?,
         connection: row.try_get(first + 19)?,
-        pausable: row.try_get(first + 20)?,
+        pausable: row
+            .try_get::<_, Option<&str>>(first + 20)?
+            .and_then(Asks::parse),
         let_go: Arc::default(),
         heard: Arc::default(),
         attempt_timeout: ATTEMPT_TIMEOUT,
@@ -6316,7 +6327,7 @@ mod tests {
             (SCHEMA_VERSION, digest.as_str()),
             (
                 12,
-                "9a375e9ebb154c49bb61566cbeef2474e40b3d7c62383476f11955e8a340415b"
+                "42bd0ec981ce76d234014186ecf79eceddbb5a77abb31b337a3a5bb7d7281f78"
             ),
             "{MIGRATION_PIN_RULE}"
         );
@@ -6418,7 +6429,7 @@ mod tests {
             service_deadline_at: None,
             failure_code: None,
             connection: None,
-            pausable: false,
+            pausable: None,
             let_go: Arc::default(),
             heard: Arc::default(),
             attempt_timeout: ATTEMPT_TIMEOUT,
