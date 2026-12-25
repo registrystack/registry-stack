@@ -54,8 +54,16 @@ class ExpectedRetry(_ExpectedRetryOptional):
     step: str
     generation: int
 
+# checked ends a run whose command is in doubt, because somebody looked for its
+# effect there. It takes an operatorReference, and nothing is sent again. attempt is
+# the attempt of the inspected step, always and only with checked: if Coordinator sent
+# the command again since then, it refuses the cancel.
+class _ExpectedCancelOptional(TypedDict, total=False):
+    checked: Literal["receiver", "payment-provider"]
+    attempt: int
+
 # held says whether the inspected run had the failure code definition-refused.
-class ExpectedCancel(TypedDict):
+class ExpectedCancel(_ExpectedCancelOptional):
     step: str
     generation: int
     held: bool

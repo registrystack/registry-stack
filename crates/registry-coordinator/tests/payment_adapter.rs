@@ -3,6 +3,10 @@
 //! completion observations through the configured Adapter connection.
 mod support;
 
+#[path = "support/payout_receipt_answers.rs"]
+mod payout_receipt_answers;
+
+use payout_receipt_answers::PAYOUT_RECEIPT_ANSWERS;
 use registry_coordinator::{
     adapters::{ConnectionConfig, HttpAdapters},
     definition::{CompletionDefinition, CompletionKind},
@@ -312,26 +316,18 @@ fn receipt_lookups() -> [(&'static str, CallRequest); 2] {
 
 #[tokio::test]
 async fn a_receipt_lookup_keeps_what_the_payment_service_answered() {
-    use PaymentProblemCode::{
-        Forbidden, NotFound, OutcomeUnknown, ReceiptExpired, ReceiptUnresolved, RecoveryHeld,
-        Unavailable,
-    };
     for (lookup, command) in receipt_lookups() {
-        for (answer, expected) in [
-            (problem(ReceiptUnresolved), "receipt-unresolved"),
-            (problem(ReceiptExpired), "receipt-unresolved"),
-            (problem(RecoveryHeld), "outcome-unknown"),
-            (problem(OutcomeUnknown), "outcome-unknown"),
-            (problem(Unavailable), "observation-unavailable"),
+        let refusals = PAYOUT_RECEIPT_ANSWERS
+            .iter()
+            .map(|(code, expected, _)| (problem(*code), *expected));
+        let unusable = [
             (ResponseTemplate::new(502), "observation-unavailable"),
-            // The Adapter has no record of the request. Asking again never helps.
-            (problem(NotFound), "observation-refused"),
-            (problem(Forbidden), "observation-refused"),
             (
                 json_answer(200, json!({"unexpected": true})),
                 "observation-refused",
             ),
-        ] {
+        ];
+        for (answer, expected) in refusals.chain(unusable) {
             let fixture = fixture().await;
             Mock::given(method("POST"))
                 .and(path(lookup))

@@ -687,15 +687,15 @@ pub struct ExpectedRetry {
     pub generation: i64,
     /// The failure code that holds the step. A code in `SEND_REFUSALS` has to
     /// be named, because the command may then go out as a new one.
-    #[serde(default, deserialize_with = "present_code")]
+    #[serde(default, deserialize_with = "present")]
     pub code: Option<String>,
 }
 
-// Only omission leaves the code out. A null must not weaken a confirmation.
-fn present_code<'de, D: serde::Deserializer<'de>>(
+// Only omission leaves a member out. A null must not weaken a confirmation.
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     deserializer: D,
-) -> std::result::Result<Option<String>, D::Error> {
-    String::deserialize(deserializer).map(Some)
+) -> std::result::Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
 }
 
 /// What a person inspected before a cancel, which cannot be undone. `held` is
@@ -706,6 +706,35 @@ pub struct ExpectedCancel {
     pub step: String,
     pub generation: i64,
     pub held: bool,
+    /// Where the person looked, when the run ends although its command is in
+    /// doubt. See `Store::cancel_checked`.
+    #[serde(default, deserialize_with = "present")]
+    pub checked: Option<Checked>,
+    /// The attempt of the step, always and only with `checked`. A repeat by
+    /// itself raises it and keeps the generation, and a look from before the
+    /// last send says nothing about that send.
+    #[serde(default, deserialize_with = "present")]
+    pub attempt: Option<i16>,
+}
+
+/// Where a person looked for the effect of a command in doubt.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, clap::ValueEnum)]
+#[serde(rename_all = "kebab-case")]
+pub enum Checked {
+    /// The service that the command was sent to. Not for a payout.
+    Receiver,
+    /// The payment provider's own statement for the instruction of a payout.
+    PaymentProvider,
+}
+
+impl Checked {
+    /// The value of the API, the journal and the history.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Receiver => "receiver",
+            Self::PaymentProvider => "payment-provider",
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]

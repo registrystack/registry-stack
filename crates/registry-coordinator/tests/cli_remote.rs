@@ -2293,6 +2293,8 @@ fn office_command_help_states_each_duty_and_its_arguments() {
 async fn cancel_can_confirm_what_was_inspected() {
     let base = ["cancel", "--run", RUN, "--reason-code", "incident"];
     let inspected = ["--expected-step", "notify", "--expected-generation", "2"];
+    let looked = ["--operator-reference", "INC-2026-10-12"];
+    let attempt = ["--expected-attempt", "3"];
     for (more, expected) in [
         (vec![], None),
         (
@@ -2302,6 +2304,30 @@ async fn cancel_can_confirm_what_was_inspected() {
         (
             [&inspected[..], &["--expected-held"]].concat(),
             Some(json!({"step":"notify","generation":2,"held":true})),
+        ),
+        (
+            [
+                &inspected[..],
+                &attempt,
+                &looked,
+                &["--checked", "receiver"],
+            ]
+            .concat(),
+            Some(
+                json!({"step":"notify","generation":2,"held":false,"checked":"receiver","attempt":3}),
+            ),
+        ),
+        (
+            [
+                &inspected[..],
+                &attempt,
+                &looked,
+                &["--checked", "payment-provider"],
+            ]
+            .concat(),
+            Some(
+                json!({"step":"notify","generation":2,"held":false,"checked":"payment-provider","attempt":3}),
+            ),
         ),
     ] {
         let server = MockServer::start().await;
@@ -2345,6 +2371,17 @@ async fn cancel_can_confirm_what_was_inspected() {
         &["--expected-generation", "2"],
         &["--expected-held"],
         &["--expected-step", "notify", "--expected-generation", "0"],
+        &[&inspected[..], &attempt, &["--checked", "receiver"]].concat(),
+        &[&looked[..], &attempt, &["--checked", "receiver"]].concat(),
+        &[&inspected[..], &looked, &["--checked", "receiver"]].concat(),
+        &[&inspected[..], &looked, &attempt].concat(),
+        &[
+            &inspected[..],
+            &attempt,
+            &looked,
+            &["--checked", "nobody-can-tell"],
+        ]
+        .concat(),
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_coordinatorctl"))
             .args(base)

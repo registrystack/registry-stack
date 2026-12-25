@@ -8,8 +8,10 @@
   any earlier version.
   - Migration: finish the open cases on the old version, then `apply` to a new
     namespace and database identity.
-- BREAKING: in the Rust client, `ExpectedRetry` has the new public member `code`.
-  - Migration: code that builds it with a literal has to add `code: None`.
+- BREAKING: in the Rust client, `ExpectedRetry` has the new public member `code`,
+  and `ExpectedCancel` has `checked` and `attempt`.
+  - Migration: code that builds them with a literal has to add these members, with
+    `None` for the request as it was before.
 - BREAKING: a changed address, client, audience, scope, issuer or limit of a
   connection that a workflow uses needs `apply` before the restart. `apply`
   records these settings, and a process with other ones serves nothing and exits
@@ -129,9 +131,23 @@
   `database-changed`, which `retry-same` can name. A start writes a warning when
   the last command came from another database, and `coordinatorctl doctor` shows
   `state.lastSendFromAnotherDatabase`. This does not replace the restore hold: a
-  snapshot looks like the same database. `apply`, `deployment-status` and the
-  start refuse a PostgreSQL whose runtime role cannot execute
-  `pg_control_system()`, `pg_current_wal_lsn()` and `pg_walfile_name()`.
+  snapshot or a plain copy of the files looks like the same database. `apply`,
+  `deployment-status` and the start refuse a PostgreSQL whose runtime role cannot
+  execute `pg_control_system()`, `pg_current_wal_lsn()` and `pg_walfile_name()`.
+- A person can end a run whose command stays in doubt. Before, a command without
+  a receipt lookup could keep its run open, and a restored deployment closed.
+  After a look at the receiver, `coordinatorctl cancel --expected-step
+  --expected-generation --expected-attempt --operator-reference --checked
+  receiver` ends the run as `cancelled-after-effect` with `receiver-checked`.
+  Nothing is sent again, and the result stays `unknown`. Coordinator asks for a
+  receipt first where the service has one. A payout needs `--checked
+  payment-provider` and an Adapter that answers. In the API and in the Rust,
+  Node.js and Python clients the value is `expected.checked`, always with
+  `expected.attempt`. If the command went out again after the inspection, the
+  cancel is refused. The audit journal keeps it as `checked`, with the step, the
+  attempt, the operation and the connection, and the history as `cause` of the
+  entry `cancel`. The run then no longer holds back the release of a restore
+  hold, `apply`, the closing of office work or erasure.
 - An attempt no longer depends on the difference between the clocks of the worker
   and the database. Before, a worker whose clock was ahead lost that time in
   every attempt.

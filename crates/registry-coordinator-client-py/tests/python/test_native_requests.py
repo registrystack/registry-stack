@@ -856,12 +856,35 @@ class NativeRequestTests(unittest.TestCase):
             {"step": "read-record", "generation": 0, "held": False},
             {"step": "read-record", "generation": 1, "held": 1},
             {"step": "read-record", "generation": 1, "held": False, "extra": True},
+            {"step": "read-record", "generation": 1, "held": False, "attempt": 1, "checked": "nobody"},
+            {"step": "read-record", "generation": 1, "held": False, "attempt": 1, "checked": None},
+            {"step": "read-record", "generation": 1, "held": False, "attempt": 1},
         ):
             with self.subTest(expected=invalid):
                 with self.assertRaises(CoordinatorClientError) as refused:
                     self.client.cancel_if("cancel-token", RUN, REASON_WITHDRAWN, invalid)
                 self.assertEqual(refused.exception.kind, "invalid-request")
         self.assertEqual(len(self.observed()), 1)
+
+    def test_cancel_if_with_checked_needs_an_operator_reference_and_the_attempt(self) -> None:
+        looked_at = {"step": "read-record", "generation": 7, "held": False, "checked": "receiver"}
+        expected = {**looked_at, "attempt": 2}
+        looked = {"reasonCode": "settled-out-of-band"}
+        self.service.script(ok({**STATUS, "state": "cancelled-after-effect"}))
+
+        with self.assertRaises(CoordinatorClientError) as refused:
+            self.client.cancel_if("cancel-token", RUN, looked, expected)
+        self.assertEqual(refused.exception.kind, "invalid-request")
+        looked["operatorReference"] = "TKT-1482"
+        for half in (looked_at, *({**looked_at, "attempt": wrong} for wrong in (None, -1, 1.5))):
+            with self.subTest(expected=half):
+                with self.assertRaises(CoordinatorClientError) as refused:
+                    self.client.cancel_if("cancel-token", RUN, looked, half)
+                self.assertEqual(refused.exception.kind, "invalid-request")
+        self.client.cancel_if("cancel-token", RUN, looked, expected)
+
+        (observed,) = self.observed()
+        self.assertEqual(json.loads(observed["body"]), {**looked, "expected": expected})
 
     def test_a_list_limit_outside_one_to_one_hundred_is_refused_before_io(self) -> None:
         for limit in (0, 101, -1, 2**32, True, 1.0, "5", None):

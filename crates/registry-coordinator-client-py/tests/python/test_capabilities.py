@@ -78,6 +78,7 @@ class CapabilityTests(unittest.TestCase):
         for name, fields in (
             ("_ExpectedRetryOptional", {"code"}),
             ("ExpectedRetry", {"step", "generation"}),
+            ("_ExpectedCancelOptional", {"checked", "attempt"}),
             ("ExpectedCancel", {"step", "generation", "held"}),
         ):
             expected = next(

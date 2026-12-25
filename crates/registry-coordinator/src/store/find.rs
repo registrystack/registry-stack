@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Which runs a caller finds. The run list and the run counts take their
 //! conditions from here, so that a count and the list it opens are one set.
-use super::*;
+use super::{held::RECEIVER_CHECKED, *};
 use crate::definition::SnapshotSummary;
 use tokio_postgres::types::ToSql;
 
@@ -345,13 +345,16 @@ impl Store {
     /// Runs that can still need somebody: those that have not ended, and ended
     /// ones with an unknown result, an unconfirmed reminder or a review that an
     /// office may still have. The last ones stay until their office closes its
-    /// duty, or without an office until the run is erased. `workflow` is the
+    /// duty, or without an office until the run is erased. An unknown result
+    /// that a person closed counts only while its office has open work. `workflow` is the
     /// comparison that limits a workflow column to the caller's workflows.
     fn current_runs(&self, workflow: &str) -> String {
         format!(
             "r.payload_erased_at IS NULL AND r.run_id IN (
                SELECT live.run_id FROM {ns}.runs live WHERE live.workflow_id{workflow} AND ({unended})
                UNION ALL SELECT doubt.run_id FROM {ns}.jobs doubt WHERE doubt.workflow_id{workflow} AND doubt.uncertain
+                 AND (doubt.failure_code IS DISTINCT FROM '{RECEIVER_CHECKED}'
+                      OR EXISTS(SELECT 1 FROM {ns}.run_work duty WHERE duty.run_id=doubt.run_id AND duty.visit=0 AND duty.state='open'))
                UNION ALL SELECT sent.run_id FROM {ns}.run_work sent WHERE sent.workflow_id{workflow} AND sent.state='unknown'
                UNION ALL SELECT asked.run_id FROM {ns}.runs asked WHERE asked.workflow_id{workflow} AND {UNCONFIRMED}
                  AND NOT EXISTS(SELECT 1 FROM {ns}.run_work duty WHERE duty.run_id=asked.run_id AND duty.visit=0 AND duty.state<>'open'))",

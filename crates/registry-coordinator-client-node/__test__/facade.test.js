@@ -751,6 +751,9 @@ test('cancelIf sends the inspected state exactly once', async (context) => {
     { step: 'read-record', generation: 0, held: false },
     { step: 'read-record', generation: 1, held: 'no' },
     { step: 'read-record', generation: 1, held: false, extra: true },
+    { step: 'read-record', generation: 1, held: false, attempt: 1, checked: 'nobody' },
+    { step: 'read-record', generation: 1, held: false, attempt: 1, checked: null },
+    { step: 'read-record', generation: 1, held: false, attempt: 1 },
   ]) {
     await assert.rejects(
       async () => client.cancelIf('cancel-secret', RUN_ID, REASON_WITHDRAWN, invalid),
@@ -758,6 +761,36 @@ test('cancelIf sends the inspected state exactly once', async (context) => {
     );
   }
   assert.equal(requests.length, 1);
+});
+
+test('cancelIf with checked needs an operator reference and the attempt', async (context) => {
+  const cancelled = { ...STATUS, state: 'cancelled-after-effect' };
+  const { baseUrl, requests } = await serve(context, () => ({ status: 200, document: cancelled }));
+  const { CoordinatorClient, CoordinatorClientError } = require('../client');
+  const client = new CoordinatorClient({ baseUrl });
+  const expected = { step: 'read-record', generation: 7, held: false, checked: 'receiver', attempt: 2 };
+  const looked = { reasonCode: 'settled-out-of-band' };
+
+  await assert.rejects(
+    async () => client.cancelIf('cancel-secret', RUN_ID, looked, expected),
+    (error) => error instanceof CoordinatorClientError && error.kind === 'invalid-request',
+  );
+  looked.operatorReference = 'TKT-1482';
+  const { attempt, ...withoutAttempt } = expected;
+  for (const half of [
+    withoutAttempt,
+    { ...withoutAttempt, attempt: null },
+    { ...withoutAttempt, attempt: -attempt },
+    { ...withoutAttempt, attempt: attempt + 0.5 },
+  ]) {
+    await assert.rejects(
+      async () => client.cancelIf('cancel-secret', RUN_ID, looked, half),
+      (error) => error instanceof CoordinatorClientError && error.kind === 'invalid-request',
+    );
+  }
+  await client.cancelIf('cancel-secret', RUN_ID, looked, expected);
+  assert.equal(requests.length, 1);
+  assert.deepEqual(JSON.parse(requests[0].body), { ...looked, expected });
 });
 
 test('a list limit outside one to one hundred fails before I/O', async (context) => {

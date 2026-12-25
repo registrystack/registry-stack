@@ -60,8 +60,30 @@
         "properties": {
           "expected": {
             "additionalProperties": false,
+            "dependentRequired": {
+              "attempt": [
+                "checked"
+              ],
+              "checked": [
+                "attempt"
+              ]
+            },
             "description": "Confirm what the inspection showed: the current step, its generation, and whether the run is held. A mismatch refuses the cancel with 409 run.cancel-refused and changes nothing. Each check of a wait raises the generation, so inspect directly before the cancel. A run that has ended answers with its status.",
             "properties": {
+              "attempt": {
+                "description": "The attempt of the step from the inspection, always and only with checked. A repeat that Coordinator makes by itself raises the attempt and keeps the generation. If a command went out after the inspection, the cancel is refused: look at the receiver again.",
+                "maximum": 32767,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "checked": {
+                "description": "Ends a run whose command is in doubt, because somebody looked for its effect: at the service that received the command, or for payments.request-disbursement/v1 at the payment provider's own statement. Takes attempt and an operatorReference. Coordinator sends nothing again. Where the service can answer for the original command, Coordinator asks it first: a receipt settles the step, the run goes on, and the answer is 409 run.cancel-refused. A payout also needs an answer of its Adapter. Otherwise the run ends as cancelled-after-effect with the failureCode receiver-checked, and uncertain stays true. The same request again answers with the status.",
+                "enum": [
+                  "receiver",
+                  "payment-provider"
+                ],
+                "type": "string"
+              },
               "generation": {
                 "format": "int64",
                 "minimum": 1,
@@ -596,7 +618,7 @@
             ]
           },
           "cause": {
-            "description": "A failure code, or for example answer, time-limit or case-limit when a wait ended. For the action retry-same it is the code that the operator named, if they named one that held a command.",
+            "description": "A failure code, or for example answer, time-limit or case-limit when a wait ended. For the action retry-same it is the code that the operator named, if they named one that held a command. For the action cancel it is receiver or payment-provider, if the operator looked there.",
             "type": [
               "string",
               "null"
@@ -6160,7 +6182,7 @@
     },
     "/v1/runs/{runId}/cancel": {
       "post": {
-        "description": "An authorized cancellation of a parked completion wait with onCancel records durable intent and takes that authored path, after any leased read settles or expires. On a live call whose direct next step is an observing wait-for with onCancel, cancellation before dispatch sends nothing: pending ends cancelled, while leased before the dispatch fence first answers attention with cancelRequested true and ends cancelled after settlement or lease expiry. After dispatch intent is recorded, cancellation records deferred intent (authoredCancelRequested true, cancelRequested false), and repeating cancellation preserves it. Accepted correlated settlement, through worker settlement or supported reconcile, takes onCancel in the same transaction without leaving a wait or reading its result. A definite first refusal, a definite retryable failure without prior uncertainty, or a route completed without effect ends ordinary cancelled with no cleanup. Any other non-wait or uncorrelatable settlement with dispatch risk ends cancelled-after-effect. While an automatic uncertain-busy retry is runnable, the run stays running with authoredCancelRequested true. Any other unknown outcome, or a refusal after an earlier unknown outcome, keeps attention, cleanup intent, and replay available for authorized retry-same with the frozen command and original idempotency key or supported reconcile, so a later accepted replay takes onCancel (withdrawing exactly once in the review example). If the receiver's idempotency receipt has expired, the run stays held unresolved. Other cancellation stops future calls where possible and never implicitly reverses an accepted product effect. See the Coordinator operate guide for recovery details.",
+        "description": "An authorized cancellation of a parked completion wait with onCancel records durable intent and takes that authored path, after any leased read settles or expires. On a live call whose direct next step is an observing wait-for with onCancel, cancellation before dispatch sends nothing: pending ends cancelled, while leased before the dispatch fence first answers attention with cancelRequested true and ends cancelled after settlement or lease expiry. After dispatch intent is recorded, cancellation records deferred intent (authoredCancelRequested true, cancelRequested false), and repeating cancellation preserves it. Accepted correlated settlement, through worker settlement or supported reconcile, takes onCancel in the same transaction without leaving a wait or reading its result. A definite first refusal, a definite retryable failure without prior uncertainty, or a route completed without effect ends ordinary cancelled with no cleanup. Any other non-wait or uncorrelatable settlement with dispatch risk ends cancelled-after-effect. While an automatic uncertain-busy retry is runnable, the run stays running with authoredCancelRequested true. Any other unknown outcome, or a refusal after an earlier unknown outcome, keeps attention, cleanup intent, and replay available for authorized retry-same with the frozen command and original idempotency key or supported reconcile, so a later accepted replay takes onCancel (withdrawing exactly once in the review example). If the receiver's idempotency receipt has expired, the run stays held unresolved. Other cancellation stops future calls where possible and never implicitly reverses an accepted product effect. With expected.checked, an operator ends a run whose command is in doubt. See the Coordinator operate guide for recovery details.",
         "operationId": "cancelRun",
         "parameters": [
           {

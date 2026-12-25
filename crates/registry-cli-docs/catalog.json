@@ -16895,6 +16895,27 @@
               "environment": null
             },
             {
+              "display": "--expected-attempt <NUMBER>",
+              "description": "The attempt of that step from the inspection, together with --checked. If the command went out again since then, nothing is cancelled: look again",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--checked <CHECKED>",
+              "description": "End a run whose command is in doubt, because you looked for its effect there. Nothing is sent again, and the result stays unknown. Coordinator asks for a receipt first where the service has one. A payout takes only payment-provider",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [
+                "receiver",
+                "payment-provider"
+              ],
+              "environment": null
+            },
+            {
               "display": "--url <URL>",
               "description": "Authenticated Coordinator service origin, HTTPS or explicit loopback HTTP",
               "always_required": false,
@@ -16968,6 +16989,16 @@
               "arguments": [
                 "--expected-generation <NUMBER>",
                 "--expected-step <STEP>"
+              ]
+            },
+            {
+              "kind": "requires-all",
+              "when": "--checked <CHECKED>",
+              "arguments": [
+                "--expected-attempt <NUMBER>",
+                "--expected-step <STEP>",
+                "--operator-reference <OPERATOR_REFERENCE>",
+                "--expected-generation <NUMBER>"
               ]
             }
           ],

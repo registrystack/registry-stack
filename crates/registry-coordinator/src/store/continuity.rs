@@ -345,7 +345,8 @@ impl Store {
 
     /// Lock the run and refuse to close its work while one of its effects is
     /// uncertain, naming that effect. Dispatch takes the same lock before it
-    /// records an intent, so none can appear until this transaction ends.
+    /// records an intent, so none can appear until this transaction ends. A
+    /// doubt that a person closed no longer counts, or its work never ends.
     pub(super) async fn require_known_effects(
         &self,
         tx: &Transaction<'_>,
@@ -363,8 +364,9 @@ impl Store {
         let call = tx
             .query_opt(
                 &format!(
-                    "SELECT step FROM {}.jobs WHERE run_id=$1 AND uncertain ORDER BY step LIMIT 1",
-                    self.namespace
+                    "SELECT j.step FROM {}.jobs j WHERE j.run_id=$1 AND {} ORDER BY j.step LIMIT 1",
+                    self.namespace,
+                    Self::open_doubt()
                 ),
                 &[&run],
             )

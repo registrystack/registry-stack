@@ -33,10 +33,14 @@ use tokio::sync::{Notify, Semaphore};
 use tokio_postgres::{Client, NoTls};
 use uuid::Uuid;
 
+#[path = "support/checked_cancel.rs"]
+mod checked_cancel;
 #[path = "support/database_clock.rs"]
 mod database_clock;
 #[path = "support/every_command.rs"]
 mod every_command;
+#[path = "support/payout_receipt_answers.rs"]
+mod payout_receipt_answers;
 #[path = "support/story.rs"]
 mod story;
 
