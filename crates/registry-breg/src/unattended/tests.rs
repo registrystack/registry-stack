@@ -232,6 +232,8 @@ fn plan(activation: PlannedActivation) -> ActivationPlan {
         hierarchy_fills: Vec::new(),
         open_import_runs: OpenImportRunImpact::default(),
         active_catalog_finding: None,
+        repaired_row_policies: Vec::new(),
+        only_row_policies: false,
         checks: &[],
     }
 }
@@ -864,6 +866,23 @@ fn activations_other_than_a_plain_successor_name_their_reason() {
         )),
         [ROLE_MODE_CHANGE]
     );
+    let mut repair = plan(PlannedActivation::RoleChange);
+    repair.repaired_row_policies = vec!["registry_data.contact.contact_read".to_owned()];
+    // Policies beside a lost grant or other roles are not all that differs.
+    assert_eq!(
+        codes(&unattended_reasons(&repair, &candidate, Some(&active))),
+        [ROLE_MODE_CHANGE]
+    );
+    repair.only_row_policies = true;
+    assert_eq!(
+        unattended_reasons(&repair, &candidate, Some(&active)),
+        Vec::new()
+    );
+    repair.open_import_runs.blocked = 1;
+    assert_eq!(
+        codes(&unattended_reasons(&repair, &candidate, Some(&active))),
+        [OPEN_IMPORT_RUNS_AFFECTED]
+    );
     assert_eq!(
         unattended_reasons(
             &plan(PlannedActivation::AlreadyActive),
@@ -877,7 +896,12 @@ fn activations_other_than_a_plain_successor_name_their_reason() {
     let reasons = unattended_reasons(&drifted, &candidate, Some(&active));
     assert_eq!(codes(&reasons), [PACKAGE_NOT_SERVABLE]);
     assert_eq!(reasons[0].path, "activePackageDigest");
-    assert!(reasons[0].message.contains("bregctl doctor"));
+    assert!(reasons[0].message.contains("catalog-index-mismatch"));
+    drifted.activation = PlannedActivation::RoleChange;
+    assert_eq!(
+        codes(&unattended_reasons(&drifted, &candidate, Some(&active))),
+        [PACKAGE_NOT_SERVABLE, ROLE_MODE_CHANGE]
+    );
 
     let mut resumed = plan(PlannedActivation::Successor);
     resumed.resumes_activation_id = Some("00000000-0000-4000-8000-000000000000".to_owned());

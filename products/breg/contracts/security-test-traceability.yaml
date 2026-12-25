@@ -419,3 +419,5 @@ traceability:
   - {id: BREG-SEC-342, state: enforced, negativeId: BREG-NEG-342, negativeTest: {path: crates/registry-breg/src/unattended/tests.rs, name: a_document_that_differs_across_releases_needs_a_person}}
   # Row policy comparison proof under one role: crates/registry-breg/tests/postgres_startup.rs::one_role_starts_only_over_the_policies_this_release_computes
   - {id: BREG-SEC-343, state: enforced, negativeId: BREG-NEG-343, negativeTest: {path: crates/registry-breg/tests/postgres_startup.rs, name: a_separate_runtime_role_starts_only_over_the_policies_this_release_computes}}
+  # Open activation proof: crates/registry-breg/tests/postgres_migration.rs::real_postgres_a_repeated_apply_finishes_the_open_activation_of_the_active_package
+  - {id: BREG-SEC-344, state: enforced, negativeId: BREG-NEG-344, negativeTest: {path: crates/registry-breg/tests/postgres_migration.rs, name: real_postgres_a_repeated_apply_is_unchanged_only_over_a_database_this_release_serves}}

@@ -104,15 +104,12 @@ async fn main() {
             }
             if let StartupError::RowPoliciesOutdated {
                 ref policies,
-                catalog_verified,
+                remedy,
             } = error
             {
                 eprintln!(
                     "breg did not start. {}.",
-                    registry_breg::migration::outdated_row_policies_message(
-                        policies,
-                        catalog_verified
-                    )
+                    registry_breg::migration::outdated_row_policies_message(policies, remedy)
                 );
             }
             OperationalEvent::StoppedWithError(error).emit();

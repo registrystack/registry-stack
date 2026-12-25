@@ -92,7 +92,8 @@ pub mod tool_schema;
 
 use active_registry::ActiveRegistryError;
 use apply_lifecycle::{
-    ApplyLifecycleActivation, ApplyLifecycleError, ApplyLifecycleRequest, PlanLifecycleRequest,
+    ApplyLifecycleActivation, ApplyLifecycleChange, ApplyLifecycleError, ApplyLifecycleRequest,
+    PlanLifecycleRequest,
 };
 use data_lifecycle::{
     DataExportRequest, DataImportRequest, DataLifecycleError, DataRunCancelOutcome,
@@ -2803,14 +2804,53 @@ struct ApplySuccessReport {
     diagnostics: Vec<ToolDiagnostic>,
     ok: bool,
     command: &'static str,
+    change: ApplyChange,
+    applied: bool,
     activation: ApplyActivation,
     package_digest: String,
     schema_fingerprint: String,
-    activation_id: String,
-    open_proposals: Vec<OpenProposalImpact>,
-    open_import_runs: OpenImportRunImpact,
+    /// What this apply blocked, so nothing when it changed nothing.
     blocked_open_work: BlockedOpenWork,
+    #[serde(flatten)]
+    outcome: ApplyReportOutcome,
 }
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum ApplyChange {
+    Activate,
+    None,
+}
+
+#[derive(Serialize)]
+#[serde(untagged, rename_all_fields = "camelCase")]
+enum ApplyReportOutcome {
+    Activated {
+        activation_id: String,
+        open_proposals: Vec<OpenProposalImpact>,
+        open_import_runs: OpenImportRunImpact,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        repaired_row_policies: Vec<String>,
+        #[serde(skip)]
+        only_row_policies: bool,
+        /// What startup still refuses the database for, after an activation
+        /// that gave back a lost runtime grant.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        finding: Option<String>,
+    },
+    Unchanged {
+        active_activation_id: String,
+        activated_at: String,
+        next_step: &'static str,
+    },
+}
+
+/// What an operator does after an apply that found the database at the target.
+/// Whether the service was restarted since the activation is not known here.
+const UNCHANGED_NEXT_STEP: &str = "Restart the service unless you know that it was restarted after this activation finished. Then run `bregctl doctor --runtime-config FILE`.";
+
+/// The same, while the runtime file names the package the target replaced.
+const RUNTIME_FILE_NEXT_STEP: &str = "Set `package.root` in the runtime file to this package, and `package.expectedDigest` to its digest. Then restart the service, and run `bregctl doctor --runtime-config FILE`.";
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -2837,6 +2877,12 @@ struct PlanSuccessReport {
     active_schema_fingerprint: Option<String>,
     role_mode: &'static str,
     resumes_activation_id: Option<String>,
+    /// The outdated row policies the activation installs, when it activates
+    /// the active package again.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    repaired_row_policies: Vec<String>,
+    #[serde(skip)]
+    only_row_policies: bool,
     required_backups: Vec<String>,
     checks: &'static [&'static str],
     migration: MigrationInspectionSummary,
@@ -3151,6 +3197,7 @@ enum ApplyActivation {
     Initial,
     Successor,
     RoleChange,
+    None,
 }
 
 #[derive(Serialize)]
@@ -7749,6 +7796,7 @@ fn apply(posture: DeclaredPosture, args: &ApplyArgs) -> Result<ApplySuccessRepor
             expected_database_id: args.expected_database_id.as_deref(),
             accepted_blocks: args.accept_blocked,
             unattended: args.unattended,
+            only_unchanged: false,
         },
     )
     .map_err(|error| match error {
@@ -7772,21 +7820,54 @@ fn apply(posture: DeclaredPosture, args: &ApplyArgs) -> Result<ApplySuccessRepor
         }
         error => lifecycle_refusal("apply", error),
     })?;
+    let (change, activation, blocked_open_work, reported) = match outcome.change {
+        ApplyLifecycleChange::Activated(recorded) => (
+            ApplyChange::Activate,
+            match recorded.activation {
+                ApplyLifecycleActivation::Initial => ApplyActivation::Initial,
+                ApplyLifecycleActivation::Successor => ApplyActivation::Successor,
+                ApplyLifecycleActivation::RoleChange => ApplyActivation::RoleChange,
+            },
+            recorded.blocked_open_work,
+            ApplyReportOutcome::Activated {
+                activation_id: recorded.activation_id,
+                open_proposals: recorded.open_proposals,
+                open_import_runs: recorded.open_import_runs,
+                repaired_row_policies: recorded.repaired_row_policies,
+                only_row_policies: recorded.only_row_policies,
+                finding: recorded.finding,
+            },
+        ),
+        ApplyLifecycleChange::Unchanged {
+            active_activation_id,
+            activated_at,
+            runtime_file_is_behind,
+        } => (
+            ApplyChange::None,
+            ApplyActivation::None,
+            BlockedOpenWork::default(),
+            ApplyReportOutcome::Unchanged {
+                active_activation_id,
+                activated_at,
+                next_step: if runtime_file_is_behind {
+                    RUNTIME_FILE_NEXT_STEP
+                } else {
+                    UNCHANGED_NEXT_STEP
+                },
+            },
+        ),
+    };
     Ok(ApplySuccessReport {
         diagnostics: runtime_posture_findings(outcome.diagnostics),
         ok: true,
         command: "apply",
-        activation: match outcome.activation {
-            ApplyLifecycleActivation::Initial => ApplyActivation::Initial,
-            ApplyLifecycleActivation::Successor => ApplyActivation::Successor,
-            ApplyLifecycleActivation::RoleChange => ApplyActivation::RoleChange,
-        },
+        change,
+        applied: change == ApplyChange::Activate,
+        activation,
         package_digest: outcome.package_digest,
         schema_fingerprint: outcome.schema_fingerprint,
-        activation_id: outcome.activation_id,
-        open_proposals: outcome.open_proposals,
-        open_import_runs: outcome.open_import_runs,
-        blocked_open_work: outcome.blocked_open_work,
+        blocked_open_work,
+        outcome: reported,
     })
 }
 
@@ -7957,6 +8038,8 @@ fn plan(posture: DeclaredPosture, args: &PlanArgs) -> Result<PlanSuccessReport, 
         active_schema_fingerprint: outcome.active_schema_fingerprint,
         role_mode: outcome.plan.role_mode,
         resumes_activation_id: outcome.plan.resumes_activation_id,
+        repaired_row_policies: outcome.plan.repaired_row_policies,
+        only_row_policies: outcome.plan.only_row_policies,
         required_backups: outcome.plan.required_backups,
         checks: outcome.plan.checks,
         migration: outcome.migration,
@@ -8935,6 +9018,20 @@ fn lifecycle_failure(command: &'static str, error: ApplyLifecycleError) -> Failu
             DiagnosticArtifact::PackageActivation,
             SuggestedAction::VerifyMigrationAuthority,
         ),
+        ApplyLifecycleError::AlreadyInitialized => (
+            "apply.initial.already-initialized",
+            "package",
+            "the database already runs this package, and applying it again would record an activation, which `--initial` does not do: run `bregctl plan` to see what differs, then `bregctl apply` without `--initial`. Nothing was changed",
+            DiagnosticArtifact::PackageActivation,
+            SuggestedAction::RerunPlanOnIntendedPackage,
+        ),
+        ApplyLifecycleError::AlreadyAtTarget => (
+            "apply.database.already-at-target",
+            "database",
+            "this apply reported a failure, and the database is now at the target. Run the same command again",
+            DiagnosticArtifact::PackageActivation,
+            SuggestedAction::RetryPinnedApply,
+        ),
         ApplyLifecycleError::EventDestinations(ref reason) => (
             "apply.hook-destinations.refused",
             "destinations.hooks",
@@ -9196,7 +9293,14 @@ fn lifecycle_failure(command: &'static str, error: ApplyLifecycleError) -> Failu
             registry_breg::migration::MigrationError::ActivationAuditIncomplete => (
                 "apply.audit.incomplete",
                 "audit",
-                "the package was activated, but the audit destination refused a record the activation owed, so the audit trail is incomplete: do not apply again; check the audit path and its directory permissions, and run `bregctl status` to see the active package",
+                "the package was activated, but the audit destination refused a record the activation owed, so the audit trail is incomplete. Check the audit path and its directory permissions, and run `bregctl status` to see the active package. Running the same `bregctl apply` again is safe, and does not repair the audit trail",
+                DiagnosticArtifact::RuntimeConfiguration,
+                SuggestedAction::CorrectRuntimeConfiguration,
+            ),
+            registry_breg::migration::MigrationError::UnchangedAuditIncomplete => (
+                "apply.audit.unchanged-incomplete",
+                "audit",
+                "the database already runs this package and nothing was changed, but the audit destination refused the response entry of this apply: check the audit path and its directory permissions, then run the same `bregctl apply` again",
                 DiagnosticArtifact::RuntimeConfiguration,
                 SuggestedAction::CorrectRuntimeConfiguration,
             ),
@@ -9221,10 +9325,11 @@ fn lifecycle_failure(command: &'static str, error: ApplyLifecycleError) -> Failu
                 DiagnosticArtifact::RuntimeConfiguration,
                 SuggestedAction::CorrectRuntimeConfiguration,
             ),
-            registry_breg::migration::MigrationError::ActivePackageMismatch => (
+            registry_breg::migration::MigrationError::ActivePackageMismatch
+            | registry_breg::migration::MigrationError::NotAtTarget => (
                 "apply.package.active-mismatch",
                 "package.root",
-                "package.root names a package the database does not record as its active, ready package: set package.root to the active package directory, which `bregctl status` reports, and apply again; if the database has never been activated, apply it with --initial; if the database is pinned in maintenance, assess it with migration reconcile. Nothing was changed",
+                "package.root names a package the database does not record as its active, ready package: set package.root to the active package directory, which `bregctl status` reports, and apply again; if another apply finished meanwhile, run the same command again; if the database has never been activated, apply it with --initial; if the database is pinned in maintenance, assess it with migration reconcile. Nothing was changed",
                 DiagnosticArtifact::PackageActivation,
                 SuggestedAction::CorrectRuntimeConfiguration,
             ),
@@ -9242,6 +9347,20 @@ fn lifecycle_failure(command: &'static str, error: ApplyLifecycleError) -> Failu
                         SuggestedAction::CorrectPackageBuild,
                     )],
                 };
+            }
+            registry_breg::migration::MigrationError::ActivePackageNotServable(finding) => {
+                return source_failure(
+                    command,
+                    diagnostic(
+                        "apply.package.not-servable",
+                        "package",
+                        &format!(
+                            "the database already runs this package, but this release does not serve it from there: {finding}. Nothing was changed. Run the same command again once it is corrected"
+                        ),
+                    ),
+                    DiagnosticArtifact::PackageActivation,
+                    SuggestedAction::VerifyStartupDependencies,
+                );
             }
             registry_breg::migration::MigrationError::DatabaseMismatch => (
                 "apply.database.identity-mismatch",
@@ -16508,42 +16627,98 @@ fn write_apply_success(
             .and_then(|()| writeln!(stdout))
     } else {
         let mut lines = report::Lines::new();
+        let repaired = matches!(
+            &report.outcome,
+            ApplyReportOutcome::Activated {
+                only_row_policies: true,
+                ..
+            }
+        );
         lines.lead(match report.activation {
             ApplyActivation::Initial => "Activated the first package on this registry.",
             ApplyActivation::Successor => "Activated the package over its predecessor.",
+            ApplyActivation::RoleChange if repaired => {
+                "Activated the active package again to install the row policies this release computes for it. Restart the service: running servers answer 503 until then."
+            }
             ApplyActivation::RoleChange => {
                 "Activated the active package again with the configured database roles."
             }
+            ApplyActivation::None => {
+                "The database already runs this package with the configured database roles. Nothing was changed."
+            }
         });
-        lines.pairs(&[
+        let mut pairs = vec![
             (
                 "activation",
                 match report.activation {
                     ApplyActivation::Initial => "initial",
                     ApplyActivation::Successor => "successor",
                     ApplyActivation::RoleChange => "role-change",
+                    ApplyActivation::None => "none",
                 }
                 .to_owned(),
             ),
             ("package digest", report.package_digest.clone()),
             ("schema fingerprint", report.schema_fingerprint.clone()),
-            ("activation id", report.activation_id.clone()),
-        ]);
-        push_open_proposals(
-            "Open submitted Proposals by Action, counted before the activation:",
-            &report.open_proposals,
-            &mut lines,
-        );
-        push_open_import_runs(&report.open_import_runs, &mut lines);
-        push_blocked_open_work(
-            &report.blocked_open_work,
-            &report.open_proposals,
-            &mut lines,
-        );
+        ];
+        match &report.outcome {
+            ApplyReportOutcome::Activated {
+                activation_id,
+                open_proposals,
+                open_import_runs,
+                repaired_row_policies,
+                finding,
+                ..
+            } => {
+                pairs.push(("activation id", activation_id.clone()));
+                lines.pairs(&pairs);
+                push_repaired_row_policies(
+                    "installed row policies",
+                    repaired_row_policies,
+                    &mut lines,
+                );
+                if let Some(finding) = finding {
+                    lines.blank();
+                    lines.prose(
+                        0,
+                        &format!("The service does not start from this database yet: {finding}"),
+                    );
+                }
+                push_open_proposals(
+                    "Open submitted Proposals by Action, counted before the activation:",
+                    open_proposals,
+                    &mut lines,
+                );
+                push_open_import_runs(open_import_runs, &mut lines);
+                push_blocked_open_work(&report.blocked_open_work, open_proposals, &mut lines);
+            }
+            ApplyReportOutcome::Unchanged {
+                active_activation_id,
+                activated_at,
+                next_step,
+            } => {
+                pairs.push(("active activation id", active_activation_id.clone()));
+                pairs.push(("activated at", activated_at.clone()));
+                lines.pairs(&pairs);
+                lines.blank();
+                lines.prose(0, next_step);
+            }
+        }
         lines.findings(&report_findings(&report.diagnostics));
         stdout.write_all(lines.finish().as_bytes())
     };
     write_result(result, stderr)
+}
+
+fn push_repaired_row_policies(title: &str, policies: &[String], lines: &mut report::Lines) {
+    if policies.is_empty() {
+        return;
+    }
+    lines.blank();
+    lines.item(title);
+    for policy in policies {
+        lines.item_at(1, policy);
+    }
 }
 
 fn write_plan_success(
@@ -16564,11 +16739,17 @@ fn write_plan_success(
             PlanActivation::Successor => {
                 "Planned a successor activation over the active package; nothing was changed. Run `bregctl apply --package DIR` to activate it."
             }
+            PlanActivation::RoleChange if report.only_row_policies => {
+                "Planned activating the active package again to install the row policies this release computes for it; nothing was changed. Run `bregctl apply --package DIR` to activate it, then restart the service: running servers answer 503 until then."
+            }
             PlanActivation::RoleChange => {
                 "Planned activating the active package again with the configured database roles; nothing was changed. Run `bregctl apply --package DIR` to activate it."
             }
-            PlanActivation::None => {
+            PlanActivation::None if report.applies_unattended => {
                 "The database already runs this package with the configured database roles; there is nothing to apply."
+            }
+            PlanActivation::None => {
+                "The database already runs this package with the configured database roles, but this release does not serve it from there, and apply refuses it."
             }
         };
         let mut lines = report::Lines::new();
@@ -16619,6 +16800,11 @@ fn write_plan_success(
         ));
         pairs.push(("checks passed", report.checks.join(", ")));
         lines.pairs(&pairs);
+        push_repaired_row_policies(
+            "row policies to install",
+            &report.repaired_row_policies,
+            &mut lines,
+        );
         push_timer_activation_previews(&report.timer_previews, &mut lines);
         if !report.statistical_release_impacts.is_empty() {
             lines.blank();
@@ -22678,6 +22864,7 @@ fn apply_lifecycle_enforces_shared_operator_reference_grammar_before_runtime_con
                 expected_database_id: None,
                 accepted_blocks: 0,
                 unattended: false,
+                only_unchanged: false,
             },
         )
     };
@@ -22845,6 +23032,12 @@ fn apply_chain_refusals_name_the_operators_next_command() {
             "bregctl status",
         ),
         (
+            ApplyLifecycleError::AlreadyInitialized,
+            "apply.initial.already-initialized",
+            "package",
+            "`bregctl apply` without `--initial`",
+        ),
+        (
             ApplyLifecycleError::Apply(MigrationError::DatabaseMismatch),
             "apply.database.identity-mismatch",
             "identity.databaseId",
@@ -22914,6 +23107,41 @@ fn apply_chain_refusals_name_the_operators_next_command() {
             "{}",
             diagnostic.message
         );
+    }
+}
+
+/// These failures leave the database at the target, so none of them says that
+/// this apply changed nothing before it failed.
+#[cfg(test)]
+#[test]
+fn an_apply_that_fails_with_the_target_active_says_to_run_it_again() {
+    use registry_breg::migration::MigrationError;
+
+    for (error, code, path, next) in [
+        (
+            ApplyLifecycleError::AlreadyAtTarget,
+            "apply.database.already-at-target",
+            "database",
+            "Run the same command again",
+        ),
+        (
+            ApplyLifecycleError::Apply(MigrationError::ActivationAuditIncomplete),
+            "apply.audit.incomplete",
+            "audit",
+            "Running the same `bregctl apply` again is safe, and does not repair the audit trail",
+        ),
+        (
+            ApplyLifecycleError::Apply(MigrationError::UnchangedAuditIncomplete),
+            "apply.audit.unchanged-incomplete",
+            "audit",
+            "then run the same `bregctl apply` again",
+        ),
+    ] {
+        let report = apply_lifecycle_failure(error);
+        assert!(!report.ok);
+        let diagnostic = &report.diagnostics[0];
+        assert_eq!((&*diagnostic.code, &*diagnostic.path), (code, path));
+        assert!(diagnostic.message.contains(next), "{}", diagnostic.message);
     }
 }
 

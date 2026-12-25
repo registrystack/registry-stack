@@ -810,7 +810,7 @@ impl VerifiedPredecessorPackage {
     }
 
     pub(crate) fn crosses_compiler_release(&self, successor: &VerifiedPackage) -> bool {
-        successor.manifest().compiler.release.as_deref() == Some(env!("CARGO_PKG_VERSION"))
+        successor.built_by_this_release()
             && self.manifest.compiler.release != successor.manifest().compiler.release
     }
 
@@ -929,6 +929,12 @@ impl VerifiedPackage {
 
     pub fn manifest(&self) -> &PackageManifest {
         &self.manifest
+    }
+
+    /// Whether this release's compiler sealed the package, so what this
+    /// release computes for it is what the seal covers.
+    pub(crate) fn built_by_this_release(&self) -> bool {
+        self.manifest.compiler.release.as_deref() == Some(env!("CARGO_PKG_VERSION"))
     }
 
     pub fn registry(&self) -> &CompiledRegistry {

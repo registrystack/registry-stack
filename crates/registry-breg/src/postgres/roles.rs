@@ -913,6 +913,44 @@ pub async fn verify_migration_role(
     verify_schema_owner(client, expected_role).await
 }
 
+/// The first database-level authority the runtime role holds that startup
+/// refuses in either role mode, with the statement that removes it.
+pub(crate) async fn runtime_role_attribute_finding(
+    client: &impl GenericClient,
+    runtime_role: &SqlIdentifier,
+) -> Result<Option<String>> {
+    let runtime = runtime_role.as_str();
+    let row = client
+        .query_opt(
+            "SELECT rolsuper, rolbypassrls, rolcreatedb, rolcreaterole,
+                    has_database_privilege(oid, current_database(), 'CREATE'),
+                    current_database()::text
+             FROM pg_catalog.pg_roles
+             WHERE rolname = $1",
+            &[&runtime],
+        )
+        .await?;
+    let Some(row) = row else {
+        return Ok(Some(format!("the runtime role {runtime} does not exist")));
+    };
+    for (index, attribute) in ["SUPERUSER", "BYPASSRLS", "CREATEDB", "CREATEROLE"]
+        .into_iter()
+        .enumerate()
+    {
+        if row.get(index) {
+            return Ok(Some(format!(
+                "the runtime role {runtime} has the {attribute} attribute. Run `ALTER ROLE {runtime} NO{attribute}`"
+            )));
+        }
+    }
+    Ok(row.get::<_, bool>(4).then(|| {
+        let database: String = row.get(5);
+        format!(
+            "the runtime role {runtime} holds CREATE on the database {database}. Revoke it from the role, and from PUBLIC if PUBLIC holds it"
+        )
+    }))
+}
+
 /// One way a split-role runtime role could write the activation ledger or the
 /// registry state, with the statement that removes it.
 ///

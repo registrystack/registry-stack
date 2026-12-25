@@ -234,15 +234,11 @@ fn startup_diagnostic(error: StartupError) -> Diagnostic {
             &registry_breg::migration::index_repair_message(&index, &repair),
         );
     }
-    if let StartupError::RowPoliciesOutdated {
-        policies,
-        catalog_verified,
-    } = error
-    {
+    if let StartupError::RowPoliciesOutdated { policies, remedy } = error {
         return diagnostic(
             "startup.database.row-policies-outdated",
             "database.rowPolicies",
-            &registry_breg::migration::outdated_row_policies_message(&policies, catalog_verified),
+            &registry_breg::migration::outdated_row_policies_message(&policies, remedy),
         );
     }
     if let StartupError::DatabaseCatalogDrift { objects } = error {
@@ -489,6 +485,7 @@ fn diagnostic(code: &str, path: &str, message: &str) -> Diagnostic {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use registry_breg::migration::RowPolicyRemedy;
     use registry_breg::package::PackageError;
     use registry_breg::runtime_config::RuntimeConfigError;
     use registry_platform_config::MetricsBindError;
@@ -543,7 +540,7 @@ mod tests {
             },
             StartupError::RowPoliciesOutdated {
                 policies: vec!["registry_data.example.example_policy".to_owned()],
-                catalog_verified: true,
+                remedy: RowPolicyRemedy::ActivateSuccessor,
             },
             StartupError::DatabaseIndexInvalid {
                 index: "registry_data.example_idx".to_owned(),
@@ -768,7 +765,7 @@ mod tests {
             (
                 StartupError::RowPoliciesOutdated {
                     policies: vec!["registry_data.example.example_policy".to_owned()],
-                    catalog_verified: true,
+                    remedy: RowPolicyRemedy::ActivateSuccessor,
                 },
                 "startup.database.row-policies-outdated",
                 "database.rowPolicies",
@@ -776,7 +773,7 @@ mod tests {
             (
                 StartupError::RowPoliciesOutdated {
                     policies: vec!["registry_data.example.example_policy".to_owned()],
-                    catalog_verified: false,
+                    remedy: RowPolicyRemedy::FindTheChange,
                 },
                 "startup.database.row-policies-outdated",
                 "database.rowPolicies",

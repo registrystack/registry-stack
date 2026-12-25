@@ -8,15 +8,15 @@ use registry_breg::migration::{
     apply_verified_package_with_report, bind_active_package, operator_reference_is_well_formed,
     plan_verified_package, read_activation_status, read_recorded_registry_state,
     successor_plan_is_empty_with_predecessor, ActivationDeployment, ActivationPlan,
-    ActivationStatus, AppliedActivation, AppliedFieldEncryptionKeySource, ApplyPrecondition,
-    ApplyRoles, ApplyTimeouts, ApplyVerifiedPackageRequest, DestructiveBackupEvidence,
-    MigrationError, RecordedRegistryState,
+    ActivationStatus, AppliedActivation, AppliedFieldEncryptionKeySource, ApplyOutcome,
+    ApplyPrecondition, ApplyRoles, ApplyTimeouts, ApplyVerifiedPackageRequest,
+    DestructiveBackupEvidence, MigrationError, RecordedRegistryState, UnchangedActivation,
 };
 use registry_breg::open_work_report::{BlockedOpenWork, OpenImportRunImpact, OpenProposalImpact};
 use registry_breg::package::{
     MigrationInspectionSummary, PackageError, VerifiedPredecessorPackage,
 };
-use registry_breg::postgres::ConnectionConfig;
+use registry_breg::postgres::{ConnectionConfig, ExpectedRegistryIdentity};
 use registry_breg::runtime_config::{load_runtime_config, RuntimeConfig, RuntimeConfigError};
 use registry_breg::unattended::{unattended_reasons, UnattendedReason};
 
@@ -40,6 +40,12 @@ pub(crate) enum ApplyLifecycleError {
         found: String,
     },
     Uninitialized,
+    /// `--initial` names the package that is already active, and applying it
+    /// again would record an activation.
+    AlreadyInitialized,
+    /// The apply failed, and the database now records the target as its
+    /// active, ready package.
+    AlreadyAtTarget,
     EventDestinations(String),
     FieldEncryptionConfiguration,
     DatabaseConfiguration,
@@ -74,6 +80,8 @@ pub(crate) struct ApplyLifecycleRequest<'a> {
     /// No person is present, so the apply first computes what `plan` reports
     /// and refuses a package that needs one.
     pub unattended: bool,
+    /// The plan found nothing pending, so the apply starts no activation.
+    pub only_unchanged: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -88,6 +96,23 @@ pub(crate) struct ApplyLifecycleOutcome {
     pub diagnostics: Vec<registry_platform_yaml::Diagnostic>,
     pub package_digest: String,
     pub schema_fingerprint: String,
+    pub change: ApplyLifecycleChange,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum ApplyLifecycleChange {
+    Activated(RecordedActivation),
+    /// The database was at the target.
+    Unchanged {
+        active_activation_id: String,
+        activated_at: String,
+        /// The runtime file still names the package the target replaced.
+        runtime_file_is_behind: bool,
+    },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct RecordedActivation {
     pub activation_id: String,
     pub activation: ApplyLifecycleActivation,
     /// The open submitted Proposals of each changed Action, as the
@@ -97,6 +122,36 @@ pub(crate) struct ApplyLifecycleOutcome {
     pub open_import_runs: OpenImportRunImpact,
     /// What the activation blocked.
     pub blocked_open_work: BlockedOpenWork,
+    /// The outdated row policies an activation of the active package
+    /// installed.
+    pub repaired_row_policies: Vec<String>,
+    /// Whether those row policies were all that differed.
+    pub only_row_policies: bool,
+    /// What startup still refuses the database for.
+    pub finding: Option<String>,
+}
+
+/// An apply of the active package that reached it by another way than the
+/// runtime file. It may find the database at the target, and starts no
+/// activation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Repeat {
+    /// `--initial` names the active package.
+    Initial,
+    /// `package.root` still names the package the target replaced.
+    RuntimeFileBehind,
+}
+
+impl Repeat {
+    /// The refusal of a repeat that would have to start an activation.
+    fn refusal(self) -> ApplyLifecycleError {
+        match self {
+            Self::Initial => ApplyLifecycleError::AlreadyInitialized,
+            Self::RuntimeFileBehind => {
+                ApplyLifecycleError::Apply(MigrationError::ActivePackageMismatch)
+            }
+        }
+    }
 }
 
 /// What `bregctl plan` reports: the activation `bregctl apply` would make,
@@ -135,28 +190,31 @@ pub(crate) fn run(
     let planned_digest;
     let mut request = request;
     if request.unattended {
-        planned_digest = planned_unattended(posture, &request)?;
+        (planned_digest, request.only_unchanged) = planned_unattended(posture, &request)?;
         request.expected_digest = Some(&planned_digest);
     }
     match execute(posture, request, LifecycleMode::Apply)? {
-        Executed::Applied(outcome) => Ok(outcome),
+        Executed::Applied(outcome) => Ok(*outcome),
         Executed::Planned(_) => Err(ApplyLifecycleError::Apply(MigrationError::ApplyFailed)),
     }
 }
 
 /// Computes the answer `plan` gives for this package against this database,
-/// and returns the digest of the package it holds for.
+/// and returns the digest of the package it holds for, and whether nothing is
+/// pending.
 ///
 /// Threat: a deploy job runs `apply` on an answer an earlier `plan` gave for
 /// another package, another active package or other open work. Enforcement:
 /// the answer is computed again here, before the apply opens its audit
 /// destination or writes anything, and the apply is pinned to the package it
 /// was computed for. The activation binds the active package again under its
-/// lock, and refuses to block any open work.
+/// lock, and refuses to block any open work. After a plan with nothing
+/// pending, the apply starts no activation, so a grant lost in between still
+/// needs a person.
 fn planned_unattended(
     posture: registry_platform_config::DeclaredPosture,
     request: &ApplyLifecycleRequest<'_>,
-) -> Result<String, ApplyLifecycleError> {
+) -> Result<(String, bool), ApplyLifecycleError> {
     let planned = plan(
         posture,
         PlanLifecycleRequest {
@@ -168,7 +226,10 @@ fn planned_unattended(
         },
     )?;
     if planned.unattended_reasons.is_empty() {
-        Ok(planned.package_digest)
+        Ok((
+            planned.package_digest,
+            !planned.plan.activation.is_pending(),
+        ))
     } else {
         Err(ApplyLifecycleError::NeedsAPerson(
             planned.unattended_reasons,
@@ -196,6 +257,7 @@ pub(crate) fn plan(
             expected_database_id: request.expected_database_id,
             accepted_blocks: 0,
             unattended: false,
+            only_unchanged: false,
         },
         LifecycleMode::Plan,
     )? {
@@ -227,7 +289,7 @@ pub(crate) fn status(
 }
 
 enum Executed {
-    Applied(ApplyLifecycleOutcome),
+    Applied(Box<ApplyLifecycleOutcome>),
     Planned(Box<PlanLifecycleOutcome>),
 }
 
@@ -270,6 +332,25 @@ fn plans_initial_activation(
         Ok(Some(recorded)) => Ok(!recorded.activation_applied),
         Err(error) => Err(ApplyLifecycleError::Apply(error)),
     }
+}
+
+/// Whether the package is the one the database was last activated with.
+fn runs_package(recorded: &RecordedRegistryState, package_digest: &str) -> bool {
+    recorded.activation_applied && recorded.identity.package_digest == package_digest
+}
+
+/// Whether the database reached the target by an activation recorded after
+/// `before` was read.
+fn reached_target(
+    recorded: Option<&RecordedRegistryState>,
+    package_digest: &str,
+    before: Option<&ExpectedRegistryIdentity>,
+) -> bool {
+    recorded.is_some_and(|recorded| {
+        recorded.ready
+            && runs_package(recorded, package_digest)
+            && before.is_none_or(|before| before.activation_id != recorded.identity.activation_id)
+    })
 }
 
 fn execute(
@@ -426,24 +507,52 @@ fn execute(
     // A package carries no place in the apply order, so a successor is bound
     // to what the database records: the active package digest, and the
     // configured active package that must be that exact package.
+    let read_recorded = || {
+        runtime
+            .block_on(read_recorded_registry_state(
+                &connection,
+                &target.manifest().package_id,
+                config.database().roles().migration(),
+                timeouts,
+            ))
+            .map_err(ApplyLifecycleError::Apply)
+    };
+    let runs_target =
+        |recorded: &RecordedRegistryState| runs_package(recorded, target.package_digest());
+    let mut repeat = None;
     let current_identity = match current_package.as_ref() {
+        // The first package was activated before: an earlier `--initial`
+        // finished, and its answer may have been lost.
+        None if mode == LifecycleMode::Apply => {
+            let recorded = read_recorded()?.filter(runs_target);
+            repeat = recorded.as_ref().map(|_| Repeat::Initial);
+            recorded.map(|recorded| recorded.identity)
+        }
         None => None,
         Some(current_package) => {
-            let recorded = runtime
-                .block_on(read_recorded_registry_state(
-                    &connection,
-                    &target.manifest().package_id,
-                    config.database().roles().migration(),
-                    timeouts,
-                ))
-                .map_err(ApplyLifecycleError::Apply)?
-                .ok_or(ApplyLifecycleError::Uninitialized)?;
-            bind_active_package(
+            let recorded = read_recorded()?.ok_or(ApplyLifecycleError::Uninitialized)?;
+            match bind_active_package(
                 &recorded.identity,
                 current_package.package_digest(),
                 deployment,
-            )
-            .map_err(ApplyLifecycleError::Apply)?;
+            ) {
+                Ok(()) => {}
+                // The successor of the package the runtime file names is
+                // active: an earlier apply finished before the file was
+                // changed. Any other package in the file stays refused.
+                Err(MigrationError::ActivePackageMismatch)
+                    if runs_target(&recorded)
+                        && target
+                            .manifest()
+                            .migration_plan
+                            .from_package_digest
+                            .as_deref()
+                            == Some(current_package.package_digest()) =>
+                {
+                    repeat = Some(Repeat::RuntimeFileBehind);
+                }
+                Err(error) => return Err(ApplyLifecycleError::Apply(error)),
+            }
             Some(recorded.identity)
         }
     };
@@ -488,9 +597,8 @@ fn execute(
             DestructiveBackupEvidence::new(backup.binding_path.as_str(), &backup.local_path)
         })
         .collect::<Vec<_>>();
-    // Applying the active package again is a role change: the library
-    // refuses it as already active when the configured roles are the ones
-    // the active activation serves with.
+    // Applying the active package again is a role change: the library answers
+    // that nothing changed when the database is at the target.
     let role_change = current_identity
         .as_ref()
         .is_some_and(|current| current.package_digest == target.package_digest());
@@ -529,12 +637,20 @@ fn execute(
     if let Some(reference) = request.operator_reference {
         apply = apply.with_operator_reference(reference);
     }
-    if let Some(package) = current_package.as_ref() {
-        apply = apply.with_verified_predecessor(package);
+    if repeat.is_some() || request.only_unchanged {
+        apply = apply.only_unchanged();
+    } else {
+        if let Some(package) = current_package.as_ref() {
+            apply = apply.with_verified_predecessor(package);
+        }
+        if let Some(descriptor) = current_history_descriptor.as_ref() {
+            apply = apply.with_predecessor_history_descriptor(descriptor);
+        }
     }
-    if let Some(descriptor) = current_history_descriptor.as_ref() {
-        apply = apply.with_predecessor_history_descriptor(descriptor);
-    }
+    let refusal = |error| match (error, repeat) {
+        (MigrationError::NotAtTarget, Some(repeat)) => repeat.refusal(),
+        (error, _) => ApplyLifecycleError::Apply(error),
+    };
     if let (Some(provider), Some(secrets)) =
         (field_encryption_provider, field_encryption_secrets.as_ref())
     {
@@ -546,7 +662,7 @@ fn execute(
     if mode == LifecycleMode::Plan {
         let plan = runtime
             .block_on(plan_verified_package(apply))
-            .map_err(ApplyLifecycleError::Apply)?;
+            .map_err(refusal)?;
         let migration = target
             .migration_summary()
             .map_err(ApplyLifecycleError::TargetPackage)?;
@@ -556,11 +672,14 @@ fn execute(
             package_digest: target.package_digest().to_owned(),
             database_id: deployment.database_id().to_owned(),
             registry_revision: target.registry().revision().to_owned(),
+            active_schema_fingerprint: match current_identity.as_ref() {
+                Some(_) if role_change => Some(target.manifest().schema_fingerprint.clone()),
+                _ => current_package
+                    .as_ref()
+                    .map(|active| active.schema_fingerprint().to_owned()),
+            },
             active_package_digest: current_identity.map(|current| current.package_digest),
             schema_fingerprint: target.manifest().schema_fingerprint.clone(),
-            active_schema_fingerprint: current_package
-                .as_ref()
-                .map(|active| active.schema_fingerprint().to_owned()),
             plan,
             migration,
             unattended_reasons,
@@ -634,30 +753,73 @@ fn execute(
             }
         }
     }));
-    let AppliedActivation {
-        identity: activated,
-        open_proposals,
-        open_import_runs,
-        blocked_open_work,
-    } = runtime
-        .block_on(apply_verified_package_with_report(apply))
-        .map_err(ApplyLifecycleError::Apply)?;
-    Ok(Executed::Applied(ApplyLifecycleOutcome {
+    let outcome = match runtime.block_on(apply_verified_package_with_report(apply)) {
+        Ok(outcome) => outcome,
+        // Another apply may have activated the target, or this one did and
+        // only its last step failed. The database says which package is
+        // active now.
+        Err(MigrationError::ApplyFailed) => {
+            let recorded = read_recorded().ok().flatten();
+            return Err(
+                if reached_target(
+                    recorded.as_ref(),
+                    target.package_digest(),
+                    current_identity.as_ref(),
+                ) {
+                    ApplyLifecycleError::AlreadyAtTarget
+                } else {
+                    ApplyLifecycleError::Apply(MigrationError::ApplyFailed)
+                },
+            );
+        }
+        Err(error) => return Err(refusal(error)),
+    };
+    let (identity, change) = match outcome {
+        ApplyOutcome::Activated(AppliedActivation {
+            identity,
+            open_proposals,
+            open_import_runs,
+            blocked_open_work,
+            repaired_row_policies,
+            only_row_policies,
+            finding,
+        }) => {
+            let change = ApplyLifecycleChange::Activated(RecordedActivation {
+                activation_id: identity.activation_id.clone(),
+                activation: if initial {
+                    ApplyLifecycleActivation::Initial
+                } else if role_change {
+                    ApplyLifecycleActivation::RoleChange
+                } else {
+                    ApplyLifecycleActivation::Successor
+                },
+                open_proposals,
+                open_import_runs,
+                blocked_open_work,
+                repaired_row_policies,
+                only_row_policies,
+                finding,
+            });
+            (identity, change)
+        }
+        ApplyOutcome::Unchanged(UnchangedActivation {
+            identity,
+            activated_at,
+        }) => {
+            let change = ApplyLifecycleChange::Unchanged {
+                active_activation_id: identity.activation_id.clone(),
+                activated_at,
+                runtime_file_is_behind: repeat == Some(Repeat::RuntimeFileBehind),
+            };
+            (identity, change)
+        }
+    };
+    Ok(Executed::Applied(Box::new(ApplyLifecycleOutcome {
         diagnostics,
-        package_digest: activated.package_digest,
-        schema_fingerprint: activated.schema_fingerprint,
-        activation_id: activated.activation_id,
-        activation: if initial {
-            ApplyLifecycleActivation::Initial
-        } else if role_change {
-            ApplyLifecycleActivation::RoleChange
-        } else {
-            ApplyLifecycleActivation::Successor
-        },
-        open_proposals,
-        open_import_runs,
-        blocked_open_work,
-    }))
+        package_digest: identity.package_digest,
+        schema_fingerprint: identity.schema_fingerprint,
+        change,
+    })))
 }
 
 struct BackupArgument {
@@ -708,6 +870,42 @@ mod tests {
         ] {
             assert!(parse_backup_arguments(&[refused.to_owned()]).is_err());
         }
+    }
+
+    /// A failed apply says that the database is at the target only when an
+    /// activation of the target finished meanwhile.
+    #[test]
+    fn a_failed_apply_names_a_target_that_another_activation_reached() {
+        let state = |package: &str, activation: &str, ready| RecordedRegistryState {
+            posture: registry_platform_config::Posture::Production,
+            identity: ExpectedRegistryIdentity {
+                package_id: "registry".to_owned(),
+                database_id: "database".to_owned(),
+                package_digest: package.to_owned(),
+                activation_id: activation.to_owned(),
+                schema_fingerprint: "sha256:schema".to_owned(),
+            },
+            ready,
+            activation_applied: true,
+        };
+        let before = state("sha256:active", "first", true).identity;
+        let reached = |recorded: Option<&RecordedRegistryState>,
+                       before: Option<&ExpectedRegistryIdentity>| {
+            reached_target(recorded, "sha256:target", before)
+        };
+        let done = state("sha256:target", "second", true);
+        assert!(reached(Some(&done), Some(&before)));
+        assert!(reached(Some(&done), None));
+        assert!(!reached(Some(&done), Some(&done.identity)));
+        assert!(!reached(
+            Some(&state("sha256:target", "second", false)),
+            Some(&before)
+        ));
+        assert!(!reached(
+            Some(&state("sha256:active", "first", true)),
+            Some(&before)
+        ));
+        assert!(!reached(None, Some(&before)));
     }
 
     #[test]

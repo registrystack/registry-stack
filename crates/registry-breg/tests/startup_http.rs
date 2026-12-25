@@ -28,6 +28,7 @@ use registry_breg::api::{
 use registry_breg::auth::{AuthorityClaimConfig, RegistryAuthenticator};
 use registry_breg::cursor::CursorCodec;
 use registry_breg::metrics::{self, Metrics};
+use registry_breg::migration::RowPolicyRemedy;
 use registry_breg::package::PackageError;
 use registry_breg::postgres::{
     advise, AdvisorySeverity, BaselineAdvisory, BaselineSettings, RoleMode,
@@ -512,7 +513,7 @@ const AUDIT_DESTINATION_REASON: &str = "the audit file could not be opened: audi
 
 const EVENT_DESTINATION_REASON: &str = "the configured delivery key file is unavailable";
 
-fn startup_errors() -> [StartupError; 45] {
+fn startup_errors() -> [StartupError; 46] {
     [
         // The wrapped cause never changes the rendered operational message: it
         // only lets `bregctl doctor` name it. Any `RuntimeConfigError` variant
@@ -547,11 +548,15 @@ fn startup_errors() -> [StartupError; 45] {
         },
         StartupError::RowPoliciesOutdated {
             policies: vec!["registry_data.example.example_policy".to_owned()],
-            catalog_verified: true,
+            remedy: RowPolicyRemedy::ApplyActivePackage,
         },
         StartupError::RowPoliciesOutdated {
             policies: vec!["registry_data.example.example_policy".to_owned()],
-            catalog_verified: false,
+            remedy: RowPolicyRemedy::ActivateSuccessor,
+        },
+        StartupError::RowPoliciesOutdated {
+            policies: vec!["registry_data.example.example_policy".to_owned()],
+            remedy: RowPolicyRemedy::FindTheChange,
         },
         StartupError::DatabaseIndexInvalid {
             index: "registry_data.example_idx".to_owned(),
@@ -830,8 +835,9 @@ fn expected_startup_error(error: StartupError) -> &'static str {
         StartupError::PrerequisiteMissing(reason) => reason,
         StartupError::SchemaTestSetupRefused(_) => "the schema-test database setup was refused",
         StartupError::DatabaseCatalogDrift { .. } => "the Registry database catalog differs from the runtime package; run `bregctl doctor` to name the objects",
-        StartupError::RowPoliciesOutdated { catalog_verified: true, .. } => "the installed row policies differ from the ones this release computes for the runtime package; the check wrote nothing and the previous release still serves this database, so start it again, then run `bregctl doctor` to name the policies and the next step",
-        StartupError::RowPoliciesOutdated { catalog_verified: false, .. } => "the Registry database catalog and the installed row policies differ from the runtime package; the check wrote nothing; run `bregctl doctor` to name the policies and the next step",
+        StartupError::RowPoliciesOutdated { remedy: RowPolicyRemedy::ActivateSuccessor, .. } => "the installed row policies differ from the ones this release computes for the runtime package; the check wrote nothing and the previous release still serves this database, so start it again, then run `bregctl doctor` to name the policies and the next step",
+        StartupError::RowPoliciesOutdated { remedy: RowPolicyRemedy::ApplyActivePackage, .. } => "the installed row policies differ from the ones this release computes for the runtime package; the check wrote nothing; run `bregctl doctor` to name the policies and the next step",
+        StartupError::RowPoliciesOutdated { remedy: RowPolicyRemedy::FindTheChange, .. } => "the Registry database catalog and the installed row policies differ from the runtime package; the check wrote nothing; run `bregctl doctor` to name the policies and the next step",
         StartupError::DatabaseIndexInvalid { .. } => "a Registry database index cannot be used; run `bregctl doctor` to name the index and the statement that repairs it",
         StartupError::DatabaseUninitialized => {
             "the Registry database records no activated package; run `bregctl apply --package DIR --initial` to activate the first package"

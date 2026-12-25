@@ -102,25 +102,30 @@ pub fn unattended_reasons(
             "activation",
             "the database has no active package; its first activation is a person's decision",
         )),
+        // Installing the row policies this release computes for the active
+        // package changes no contract, role or grant.
+        PlannedActivation::RoleChange if plan.only_row_policies => {
+            blocked_proposal_reasons(&plan.open_proposals, &mut reasons);
+            blocked_import_run_reason(&plan.open_import_runs, &mut reasons);
+        }
         PlannedActivation::RoleChange => reasons.push(UnattendedReason::new(
             ROLE_MODE_CHANGE,
             "activation",
             "apply would activate the active package again to change its database roles or restore its runtime grants",
         )),
-        PlannedActivation::AlreadyActive => {
-            if let Some(finding) = &plan.active_catalog_finding {
-                reasons.push(UnattendedReason::new(
-                    PACKAGE_NOT_SERVABLE,
-                    "activePackageDigest",
-                    format!(
-                        "the database is not in the state this release serves the active package from ({finding}); run `bregctl doctor` to name the cause"
-                    ),
-                ));
-            }
-        }
+        PlannedActivation::AlreadyActive => {}
         PlannedActivation::Successor => {
             successor_reasons(plan, candidate, active, &mut reasons);
         }
+    }
+    if let Some(finding) = &plan.active_catalog_finding {
+        reasons.push(UnattendedReason::new(
+            PACKAGE_NOT_SERVABLE,
+            "activePackageDigest",
+            format!(
+                "the database is not in the state this release serves the active package from: {finding}"
+            ),
+        ));
     }
     reasons.sort();
     reasons.dedup();
@@ -160,7 +165,7 @@ fn successor_reasons(
     // This release installs its own engine schema, grants and policies, so its
     // answer holds only for a package it built itself.
     let candidate_release = candidate.manifest().compiler.release.as_deref();
-    if candidate_release != Some(env!("CARGO_PKG_VERSION")) {
+    if !candidate.built_by_this_release() {
         reasons.push(UnattendedReason::new(
             BUILT_BY_ANOTHER_RELEASE,
             "packageDigest",

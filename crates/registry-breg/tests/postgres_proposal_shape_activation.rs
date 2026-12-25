@@ -411,7 +411,7 @@ async fn shape_journey(change: Change) {
         .database
         .provision_policy_roles(candidate.registry())
         .await;
-    let applied = apply_verified_package_with_report(
+    let ApplyOutcome::Activated(applied) = apply_verified_package_with_report(
         ApplyVerifiedPackageRequest::new(
             &fixture.database.migration_config,
             &candidate,
@@ -434,7 +434,9 @@ async fn shape_journey(change: Change) {
         .with_verified_predecessor(&archive),
     )
     .await
-    .expect("valid shape successor activates");
+    .expect("valid shape successor activates") else {
+        panic!("a successor is an activation");
+    };
     let active = applied.identity;
     let current = successor_client(
         &fixture,

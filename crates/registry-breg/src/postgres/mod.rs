@@ -43,6 +43,10 @@ pub use catalog::{
     CatalogIdentity, ExpectedManagedCatalog, ExpectedRegistryIdentity, PolicyLayout,
     MANAGED_SCHEMAS,
 };
+pub(crate) use catalog::{
+    catalog_finding_with_grants, pre_1_0_attachment_verification_present, registry_state_shape,
+    runtime_grants_missing, RegistryStateShape,
+};
 #[cfg(feature = "postgres-test")]
 #[doc(hidden)]
 pub use catalog::{
@@ -50,10 +54,6 @@ pub use catalog::{
     initialize_compiled_registry_state_with_posture_for_test,
     initialize_registry_state_for_catalog_test, test_activation_id, test_package_digest,
     RegistryStateTestIdentity,
-};
-pub(crate) use catalog::{
-    pre_1_0_attachment_verification_present, registry_state_shape, runtime_grants_missing,
-    RegistryStateShape,
 };
 pub(crate) use config::MAX_POOL_TIMEOUT;
 pub use config::{
@@ -246,7 +246,9 @@ pub mod store_indexes_for_test {
 }
 #[doc(hidden)]
 pub use roles::RuntimeRevoke;
-pub(crate) use roles::{find_runtime_write_authority, verify_postgis_prerequisites};
+pub(crate) use roles::{
+    find_runtime_write_authority, runtime_role_attribute_finding, verify_postgis_prerequisites,
+};
 pub(crate) use timer_activation_preview::read_timer_activation_previews;
 
 #[cfg(feature = "postgres-test")]

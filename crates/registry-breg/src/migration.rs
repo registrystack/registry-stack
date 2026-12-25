@@ -148,6 +148,14 @@ pub enum MigrationError {
     /// The database already records this package digest as active.
     #[error("the database already records this package as active")]
     AlreadyActive,
+    /// The active package was applied again, and startup would refuse the
+    /// database. Refused before maintenance began.
+    #[error("this release does not serve the active package from this database: {0}")]
+    ActivePackageNotServable(String),
+    /// The request accepts only a database that is already at the target,
+    /// and an activation would start or resume.
+    #[error("the database is not at the target, and this apply starts no activation")]
+    NotAtTarget,
     /// The runtime identity names a different database than the one the
     /// registry state records.
     #[error("the runtime identity names a different database than the registry records")]
@@ -324,6 +332,10 @@ pub enum MigrationError {
     /// the activation stands and its audit trail is incomplete.
     #[error("the activation committed but the audit refused a record it owed")]
     ActivationAuditIncomplete,
+    /// The database was at the target and nothing was changed, and the
+    /// response entry of that answer was refused.
+    #[error("the database is at the target, but the response entry of this apply was refused")]
+    UnchangedAuditIncomplete,
     /// The request entry was accepted, but its pre-maintenance refusal
     /// response was not recorded. The registry remains ready with no target.
     #[error("the activation was refused but its audit response was not recorded")]
@@ -1033,25 +1045,50 @@ pub fn index_repair_message(index: &str, repair: &str) -> String {
     )
 }
 
+/// What installs the row policies this release computes for the active
+/// package, where the installed ones differ.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RowPolicyRemedy {
+    /// This release built the active package, so applying that package again
+    /// installs them.
+    ApplyActivePackage,
+    /// Another release built the active package, so a successor package built
+    /// with this release installs them.
+    ActivateSuccessor,
+    /// The rest of the managed catalog is not the active package's either, so
+    /// a person finds out who changed the database first.
+    FindTheChange,
+}
+
+impl RowPolicyRemedy {
+    pub(crate) fn of(package: &VerifiedPackage, catalog_verified: bool) -> Self {
+        match (catalog_verified, package.built_by_this_release()) {
+            (false, _) => Self::FindTheChange,
+            (true, true) => Self::ApplyActivePackage,
+            (true, false) => Self::ActivateSuccessor,
+        }
+    }
+}
+
 /// The one text for installed row policies this release computes differently,
-/// for every command that finds some. `catalog_verified` says whether the
-/// rest of the managed catalog is the active package's: only then does a
-/// successor package repair the policies.
+/// for every command that finds some.
 #[must_use]
-pub fn outdated_row_policies_message(policies: &[String], catalog_verified: bool) -> String {
+pub fn outdated_row_policies_message(policies: &[String], remedy: RowPolicyRemedy) -> String {
     let named = policies
         .iter()
         .map(|policy| format!("`{policy}`"))
         .collect::<Vec<_>>()
         .join(", ");
-    if catalog_verified {
-        format!(
-            "The check wrote nothing. The previous release still serves this database: start it again. The installed row policies differ from the ones this release computes for the active package: {named}. To serve with this release, build a successor package with its `bregctl test` and `bregctl package`, and activate it with `bregctl apply`, which installs them. If this same release built the active package, also edit a label in the source, because a package with no change is refused"
-        )
-    } else {
-        format!(
+    match remedy {
+        RowPolicyRemedy::ApplyActivePackage => format!(
+            "The check wrote nothing. The installed row policies differ from the ones this release computes for the active package: {named}. This release built that package. Run `bregctl apply` with it again, which installs them"
+        ),
+        RowPolicyRemedy::ActivateSuccessor => format!(
+            "The check wrote nothing. The previous release still serves this database: start it again. The installed row policies differ from the ones this release computes for the active package: {named}. To serve with this release, build a successor package with its `bregctl test` and `bregctl package`, and activate it with `bregctl apply`, which installs them"
+        ),
+        RowPolicyRemedy::FindTheChange => format!(
             "The check wrote nothing. The database catalog differs from the active package, and so do the installed row policies: {named}. Do not build a successor package. Find out who changed the database first, or restore a backup taken under the active package"
-        )
+        ),
     }
 }
 
@@ -1165,6 +1202,7 @@ pub struct ApplyVerifiedPackageRequest<'a> {
     operator_reference: Option<&'a str>,
     on_index_preparation_event: Option<Arc<dyn Fn(IndexPreparationEvent) + Send + Sync>>,
     accepted_blocks: u64,
+    only_unchanged: bool,
 }
 
 /// The key source one apply resolves field-encryption data keys through. It
@@ -1216,6 +1254,7 @@ impl<'a> ApplyVerifiedPackageRequest<'a> {
             operator_reference: None,
             on_index_preparation_event: None,
             accepted_blocks: 0,
+            only_unchanged: false,
         }
     }
 
@@ -1261,6 +1300,7 @@ impl<'a> ApplyVerifiedPackageRequest<'a> {
             operator_reference: None,
             on_index_preparation_event: None,
             accepted_blocks: 0,
+            only_unchanged: false,
         }
     }
 
@@ -1269,6 +1309,14 @@ impl<'a> ApplyVerifiedPackageRequest<'a> {
     #[must_use]
     pub fn with_operator_reference(mut self, operator_reference: &'a str) -> Self {
         self.operator_reference = Some(operator_reference);
+        self
+    }
+
+    /// Accept only a database that is already at the target. An apply that
+    /// would start or resume an activation is refused and writes nothing.
+    #[must_use]
+    pub fn only_unchanged(mut self) -> Self {
+        self.only_unchanged = true;
         self
     }
 
@@ -1431,19 +1479,20 @@ impl<'a> ApplyVerifiedPackageRequest<'a> {
 pub async fn apply_verified_package(
     request: ApplyVerifiedPackageRequest<'_>,
 ) -> Result<ExpectedRegistryIdentity> {
-    match activate(request, ApplyMode::Activate).await? {
-        Activated::Applied(applied) => Ok(applied.identity),
-        Activated::Planned(_) | Activated::Checked => Err(MigrationError::ApplyFailed),
+    match apply_verified_package_with_report(request).await? {
+        ApplyOutcome::Activated(applied) => Ok(applied.identity),
+        ApplyOutcome::Unchanged(unchanged) => Ok(unchanged.identity),
     }
 }
 
-/// As [`apply_verified_package`], with what the activation did to the open
-/// submitted Proposals of the changed Actions.
+/// As [`apply_verified_package`], with whether it recorded an activation and
+/// what that did to the open submitted Proposals of the changed Actions.
 pub async fn apply_verified_package_with_report(
     request: ApplyVerifiedPackageRequest<'_>,
-) -> Result<AppliedActivation> {
+) -> Result<ApplyOutcome> {
     match activate(request, ApplyMode::Activate).await? {
-        Activated::Applied(applied) => Ok(applied),
+        Activated::Applied(applied) => Ok(ApplyOutcome::Activated(applied)),
+        Activated::Unchanged(unchanged) => Ok(ApplyOutcome::Unchanged(unchanged)),
         Activated::Planned(_) | Activated::Checked => Err(MigrationError::ApplyFailed),
     }
 }
@@ -1459,7 +1508,8 @@ pub async fn apply_verified_package_with_report(
 /// only reports on. Enforcement: plan and apply are one coordinator that
 /// branches only after the last check before the activation's first
 /// durable write. The active package with the roles its activation serves
-/// with is not a refusal here: it is an activation with nothing pending.
+/// with is not a refusal here: it is an activation with nothing pending, and
+/// a database this release does not serve is a finding of that plan.
 pub async fn plan_verified_package(
     request: ApplyVerifiedPackageRequest<'_>,
 ) -> Result<ActivationPlan> {
@@ -1469,63 +1519,191 @@ pub async fn plan_verified_package(
     // nothing pending, which would skip that check.
     match activate(request, ApplyMode::Plan).await? {
         Activated::Planned(plan) => Ok(plan),
-        Activated::Applied(_) | Activated::Checked => Err(MigrationError::ApplyFailed),
+        Activated::Applied(_) | Activated::Unchanged(_) | Activated::Checked => {
+            Err(MigrationError::ApplyFailed)
+        }
     }
 }
 
-/// The finding a plan of the active package reports when the database is in
-/// maintenance: an earlier apply stopped before it finished, and startup
-/// refuses to serve until a person settles it.
-const MAINTENANCE_NOT_READY_FINDING: &str =
-    "the database is in maintenance after an apply that did not finish";
+/// What the active package needs when it is planned or applied again with the
+/// roles its activation serves with.
+enum ActivePackageState {
+    /// The database is at the target.
+    AtTarget,
+    /// The runtime role lost a grant, which an activation of the same package
+    /// gives back. Startup refuses the database for the finding as well, which
+    /// that activation does not change.
+    GrantsMissing(Option<String>),
+    /// Only row policies differ from the ones this release computes. It built
+    /// the package, so an activation of the same package installs them.
+    RowPoliciesOutdated,
+    /// Startup refuses the database, and an activation of the same package
+    /// does not change that.
+    NotServable(String),
+}
 
-/// What keeps this release from serving the active package from the live
-/// catalog, as startup checks it: the managed catalog first, then the
-/// installed row policies.
-async fn active_package_finding(
+/// The installed row policies this release computes differently for the
+/// package, as an operator finds them in the database.
+async fn outdated_policy_names(
+    connection: &VerifiedPackageApplyConnection,
+    package: &VerifiedPackage,
+    migration: &SqlIdentifier,
+    runtime: &SqlIdentifier,
+) -> Result<Vec<String>> {
+    let outdated = crate::postgres::outdated_policies(
+        connection.client_for_activation_inspection(),
+        package.registry(),
+        migration,
+        runtime,
+    )
+    .await
+    .map_err(refusal_before_maintenance)?;
+    Ok(outdated
+        .iter()
+        .map(crate::postgres::OutdatedPolicy::qualified_name)
+        .collect())
+}
+
+/// Compare the database with the active package, as startup does.
+///
+/// Threat: an apply answers that nothing changed over a database this release
+/// would not serve from, and an update goes on over it. Enforcement: plan and
+/// apply both decide here, under the apply lock, and anything but the target
+/// is an activation or a finding with its next step.
+async fn active_package_state(
     connection: &mut VerifiedPackageApplyConnection,
     current: &ExpectedRegistryIdentity,
-    registry: &crate::CompiledRegistry,
+    package: &VerifiedPackage,
     roles: ApplyRoles<'_>,
-) -> crate::postgres::Result<Option<String>> {
-    if let Some(finding) = connection
-        .managed_catalog_finding(
+    outdated: Vec<String>,
+) -> Result<ActivePackageState> {
+    let maintenance = connection
+        .maintenance_snapshot()
+        .await
+        .map_err(refusal_before_maintenance)?;
+    // The caller read the active identity before this lock was taken.
+    if maintenance.identity != *current {
+        return Err(MigrationError::ActivePackageMismatch);
+    }
+    if maintenance.maintenance_status != "ready"
+        || maintenance.maintenance_target_package_digest.is_some()
+    {
+        return Ok(ActivePackageState::NotServable(
+            match maintenance.maintenance_target_package_digest {
+                Some(target) if target != current.package_digest => format!(
+                    "the database is in maintenance after an apply that did not finish. Run `bregctl migration reconcile` with the package {target}"
+                ),
+                _ => "the database is in maintenance, and no activation of this package is open. Run `bregctl status`"
+                    .to_owned(),
+            },
+        ));
+    }
+    let remedy = RowPolicyRemedy::of(package, true);
+    // An apply gives back a grant the split-role runtime role lost, as
+    // reassigning an object's ownership back strips them. Such an activation
+    // installs the outdated policies too, so it needs the same package.
+    let grants_missing = RoleMode::from_roles(roles.migration, roles.runtime) == RoleMode::Split
+        && connection
+            .runtime_grants_missing(
+                roles.runtime,
+                &ExpectedManagedCatalog::compiled(package.registry()),
+            )
+            .await
+            .map_err(refusal_before_maintenance)?;
+    if grants_missing && !outdated.is_empty() && remedy != RowPolicyRemedy::ApplyActivePackage {
+        return Ok(ActivePackageState::NotServable(
+            outdated_row_policies_message(&outdated, remedy),
+        ));
+    }
+    let finding = servable_finding(connection, current, package, roles, grants_missing).await?;
+    Ok(match finding {
+        finding if grants_missing => ActivePackageState::GrantsMissing(finding),
+        Some(finding) => ActivePackageState::NotServable(finding),
+        None if outdated.is_empty() => ActivePackageState::AtTarget,
+        None if remedy == RowPolicyRemedy::ApplyActivePackage => {
+            ActivePackageState::RowPoliciesOutdated
+        }
+        None => ActivePackageState::NotServable(outdated_row_policies_message(&outdated, remedy)),
+    })
+}
+
+/// What startup refuses the database for, beside a lost runtime grant and
+/// outdated row policies, with its next step.
+async fn servable_finding(
+    connection: &mut VerifiedPackageApplyConnection,
+    current: &ExpectedRegistryIdentity,
+    package: &VerifiedPackage,
+    roles: ApplyRoles<'_>,
+    grants_missing: bool,
+) -> Result<Option<String>> {
+    let client = connection.client_for_activation_inspection();
+    let claim = match crate::instance_claim::check(client).await {
+        crate::instance_claim::ClaimCheck::Current => None,
+        crate::instance_claim::ClaimCheck::Mismatch => Some(
+            "the instance claim does not name this database, as in a restored copy. If this database takes the place of its original, run `bregctl instance-claim adopt`",
+        ),
+        crate::instance_claim::ClaimCheck::Unavailable => {
+            Some("the instance claim could not be read. Run `bregctl doctor`")
+        }
+    };
+    if let Some(claim) = claim {
+        return Ok(Some(claim.to_owned()));
+    }
+    if let Some(finding) = crate::postgres::runtime_role_attribute_finding(client, roles.runtime)
+        .await
+        .map_err(refusal_before_maintenance)?
+    {
+        return Ok(Some(finding));
+    }
+    let catalog = ExpectedManagedCatalog::compiled(package.registry());
+    let finding = if grants_missing {
+        // The catalog is compared as the activation leaves it.
+        let rehearsal = connection
+            .activation_guard_transaction()
+            .await
+            .map_err(refusal_before_maintenance)?;
+        let finding = crate::postgres::catalog_finding_with_grants(
+            &rehearsal,
+            package.registry(),
             current,
-            &ExpectedManagedCatalog::compiled(registry),
+            &catalog,
             roles.migration,
             roles.runtime,
         )
-        .await?
-    {
-        return Ok(Some(finding.to_owned()));
-    }
-    let outdated = crate::postgres::outdated_policies(
-        connection.client_for_activation_inspection(),
-        registry,
-        roles.migration,
-        roles.runtime,
-    )
-    .await?;
-    Ok((!outdated.is_empty()).then(|| {
-        outdated_row_policies_message(
-            &outdated
-                .iter()
-                .map(crate::postgres::OutdatedPolicy::qualified_name)
-                .collect::<Vec<_>>(),
-            true,
-        )
+        .await
+        .map_err(refusal_before_maintenance)?;
+        rehearsal
+            .rollback()
+            .await
+            .map_err(|_| MigrationError::DatabaseUnavailable)?;
+        finding
+    } else {
+        connection
+            .managed_catalog_finding(current, &catalog, roles.migration, roles.runtime)
+            .await
+            .map_err(refusal_before_maintenance)?
+    };
+    Ok(finding.map(|finding| {
+        if package.built_by_this_release() {
+            format!(
+                "{finding}. Run `bregctl doctor` to name the objects, and find out who changed the database"
+            )
+        } else {
+            format!(
+                "{finding}. Build a successor package with this release and apply it. If that is refused, run `bregctl doctor` to name the objects"
+            )
+        }
     }))
 }
 
 fn already_active_plan(
     role_mode: RoleMode,
-    resumes_activation_id: Option<String>,
     active_catalog_finding: Option<String>,
 ) -> ActivationPlan {
     ActivationPlan {
         activation: PlannedActivation::AlreadyActive,
         role_mode: role_mode.as_str(),
-        resumes_activation_id,
+        resumes_activation_id: None,
         required_backups: Vec::new(),
         timer_previews: Vec::new(),
         statistical_release_impacts: Vec::new(),
@@ -1535,6 +1713,8 @@ fn already_active_plan(
         prepared_indexes: Vec::new(),
         hierarchy_fills: Vec::new(),
         active_catalog_finding,
+        repaired_row_policies: Vec::new(),
+        only_row_policies: false,
         checks: PlannedActivation::AlreadyActive.checks(),
     }
 }
@@ -1551,8 +1731,27 @@ enum ApplyMode {
 
 enum Activated {
     Applied(AppliedActivation),
+    Unchanged(UnchangedActivation),
     Planned(ActivationPlan),
     Checked,
+}
+
+/// How an apply that was not refused ended.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ApplyOutcome {
+    /// The apply recorded an activation, or finished an open one.
+    Activated(AppliedActivation),
+    /// The database was at the target, and no activation was recorded.
+    Unchanged(UnchangedActivation),
+}
+
+/// The active activation of a database an apply found at its target.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UnchangedActivation {
+    pub identity: ExpectedRegistryIdentity,
+    /// When the active activation was applied, from the ledger, as RFC 3339
+    /// in UTC.
+    pub activated_at: String,
 }
 
 /// One applied activation, as [`apply_verified_package_with_report`] reports
@@ -1567,6 +1766,14 @@ pub struct AppliedActivation {
     pub open_import_runs: OpenImportRunImpact,
     /// What the activation blocked, where the counts above are what it could.
     pub blocked_open_work: BlockedOpenWork,
+    /// The outdated row policies an activation of the active package
+    /// installed.
+    pub repaired_row_policies: Vec<String>,
+    /// Whether those row policies were all that differed.
+    pub only_row_policies: bool,
+    /// What startup still refuses the database for, after an activation that
+    /// gave back a lost runtime grant.
+    pub finding: Option<String>,
 }
 
 /// The activation a package would make, as [`plan_verified_package`]
@@ -1605,9 +1812,16 @@ pub struct ActivationPlan {
     /// With nothing pending, the managed-catalog invariant the live database
     /// breaks for this release's engine, which startup would refuse: for
     /// example an engine-owned index this release adds and the database
-    /// lacks, or a row policy this release computes differently. Other
-    /// activations install and verify the exact target catalog.
+    /// lacks, or a row policy that only a successor package installs. An
+    /// activation that gives back a lost runtime grant names here what it
+    /// does not change. Other activations install and verify the exact target
+    /// catalog.
     pub active_catalog_finding: Option<String>,
+    /// The outdated row policies apply would install by activating the active
+    /// package again.
+    pub repaired_row_policies: Vec<String>,
+    /// Whether those row policies are all that differs.
+    pub only_row_policies: bool,
     /// The database checks that passed, in the order they ran.
     pub checks: &'static [&'static str],
 }
@@ -2109,80 +2323,79 @@ async fn activate_inner(
         }
     }
     // A re-apply of the active package is an activation only when it changes
-    // the roles the active activation serves with.
+    // the roles the active activation serves with, gives back a lost grant or
+    // installs row policies this release computes differently.
+    let mut repaired_row_policies = Vec::new();
+    let mut only_row_policies = false;
+    let mut remaining_finding = None;
     let retired_runtime_role = if role_change {
         match connection.active_activation_roles().await {
             Ok(Some((role_mode, runtime_role))) => {
-                if role_mode == ledger.role_mode.as_str() && runtime_role == ledger.runtime_role {
-                    // Unchanged roles leave nothing to activate unless the
-                    // split-role runtime role lost a grant, as reassigning
-                    // an object's ownership back strips them: the apply then
-                    // reissues them.
-                    let grants_missing = if ledger.role_mode == RoleMode::Split {
-                        connection
-                            .runtime_grants_missing(
-                                request.roles.runtime,
-                                &ExpectedManagedCatalog::compiled(request.package.registry()),
-                            )
-                            .await
-                    } else {
-                        Ok(false)
-                    };
-                    match grants_missing {
-                        Ok(true) => {}
-                        Ok(false) if mode == ApplyMode::Plan => {
-                            // Nothing is pending, so the plan reports whether
-                            // this release's engine would serve the live
-                            // catalog, as startup checks it, instead of
-                            // leaving that to the first start after an image
-                            // change.
-                            let maintenance =
-                                connection.maintenance_snapshot().await.map(|snapshot| {
-                                    snapshot.maintenance_status != "ready"
-                                        || snapshot.maintenance_target_package_digest.is_some()
-                                });
-                            let finding = match (current, maintenance) {
-                                (_, Err(error)) => Err(error),
-                                (_, Ok(true)) => Ok(Some(MAINTENANCE_NOT_READY_FINDING.to_owned())),
-                                (Some(current), Ok(false)) => {
-                                    active_package_finding(
-                                        &mut connection,
-                                        current,
-                                        request.package.registry(),
-                                        request.roles,
-                                    )
-                                    .await
-                                }
-                                (None, Ok(false)) => {
-                                    Err(crate::postgres::PostgresKernelError::Configuration(
-                                        "a role change names the active identity",
-                                    ))
-                                }
-                            };
-                            let _ = connection.release().await;
-                            return match finding {
-                                Ok(finding) => Ok(Activated::Planned(already_active_plan(
-                                    RoleMode::from_roles(
-                                        request.roles.migration,
-                                        request.roles.runtime,
-                                    ),
-                                    resumes_activation_id,
-                                    finding,
-                                ))),
-                                Err(error) => Err(refusal_before_maintenance(error)),
-                            };
+                // Compared for the runtime role they were installed for, so
+                // other roles alone make no policy outdated.
+                let installed_for = SqlIdentifier::parse(&runtime_role);
+                repaired_row_policies = match outdated_policy_names(
+                    &connection,
+                    request.package,
+                    request.roles.migration,
+                    installed_for.as_ref().unwrap_or(request.roles.runtime),
+                )
+                .await
+                {
+                    Ok(policies) => policies,
+                    Err(error) => {
+                        let _ = connection.release().await;
+                        return Err(error);
+                    }
+                };
+                // An open activation of this package is finished first,
+                // whatever it left behind.
+                if role_mode == ledger.role_mode.as_str()
+                    && runtime_role == ledger.runtime_role
+                    && resumes_activation_id.is_none()
+                {
+                    let current = current.ok_or(MigrationError::PackageBinding)?;
+                    let state = active_package_state(
+                        &mut connection,
+                        current,
+                        request.package,
+                        request.roles,
+                        repaired_row_policies.clone(),
+                    )
+                    .await;
+                    let finding = match state {
+                        Ok(ActivePackageState::GrantsMissing(finding)) => {
+                            remaining_finding = finding;
+                            None
                         }
-                        Ok(false) => {
-                            let _ = connection.release().await;
-                            return Err(MigrationError::AlreadyActive);
+                        Ok(ActivePackageState::RowPoliciesOutdated) => {
+                            only_row_policies = true;
+                            None
                         }
+                        Ok(ActivePackageState::AtTarget) => Some(None),
+                        Ok(ActivePackageState::NotServable(finding)) => Some(Some(finding)),
                         Err(error) => {
                             let _ = connection.release().await;
-                            return Err(refusal_before_maintenance(error));
+                            return Err(error);
                         }
+                    };
+                    if let Some(finding) = finding {
+                        if mode == ApplyMode::Plan {
+                            let _ = connection.release().await;
+                            return Ok(Activated::Planned(already_active_plan(
+                                ledger.role_mode,
+                                finding,
+                            )));
+                        }
+                        let answered = match finding {
+                            None => record_unchanged(&connection, request, current, &ledger).await,
+                            Some(finding) => Err(MigrationError::ActivePackageNotServable(finding)),
+                        };
+                        let _ = connection.release().await;
+                        return answered.map(Activated::Unchanged);
                     }
                 }
-                SqlIdentifier::parse(&runtime_role)
+                installed_for
                     .ok()
                     .filter(|retired| retired != request.roles.runtime)
             }
@@ -2231,6 +2444,10 @@ async fn activate_inner(
     } else {
         None
     };
+    if request.only_unchanged {
+        let _ = connection.release().await;
+        return Err(MigrationError::NotAtTarget);
+    }
     let target = target_package_identity(
         request.package,
         request.deployment.database_id(),
@@ -2394,7 +2611,9 @@ async fn activate_inner(
             field_rule_impacts,
             prepared_indexes,
             hierarchy_fills,
-            active_catalog_finding: None,
+            active_catalog_finding: remaining_finding,
+            repaired_row_policies,
+            only_row_policies,
             checks: activation.checks(),
         }));
     }
@@ -2448,6 +2667,7 @@ async fn activate_inner(
             &target,
             &ledger,
             request.accepted_blocks,
+            &repaired_row_policies,
         )
         .await
         {
@@ -2465,6 +2685,7 @@ async fn activate_inner(
         &target,
         &ledger,
         request.accepted_blocks,
+        &repaired_row_policies,
     )
     .await
     {
@@ -2631,6 +2852,9 @@ async fn activate_inner(
                     open_proposals,
                     open_import_runs,
                     blocked_open_work,
+                    repaired_row_policies,
+                    only_row_policies,
+                    finding: remaining_finding,
                 })
             });
     }
@@ -2795,6 +3019,9 @@ async fn activate_inner(
                 open_proposals,
                 open_import_runs,
                 blocked_open_work,
+                repaired_row_policies: Vec::new(),
+                only_row_policies: false,
+                finding: None,
             })
         })
 }
@@ -3468,6 +3695,53 @@ async fn finish_activation(
     Ok((target, settled.blocked))
 }
 
+/// Answer an apply that found the database at the target. It records no
+/// activation. Its audit request and response have a correlation of their
+/// own and name the active activation, so they complete no earlier entry.
+async fn record_unchanged(
+    connection: &VerifiedPackageApplyConnection,
+    request: &ApplyVerifiedPackageRequest<'_>,
+    current: &ExpectedRegistryIdentity,
+    ledger: &MigrationLedgerEntry,
+) -> Result<UnchangedActivation> {
+    let activated_at = connection
+        .client_for_activation_inspection()
+        .query_one(
+            "SELECT to_char(applied_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')
+             FROM registry_internal.registry_migrations
+             WHERE activation_id = $1::text::uuid",
+            &[&current.activation_id],
+        )
+        .await
+        .and_then(|row| row.try_get(0))
+        .map_err(|_| MigrationError::DatabaseUnavailable)?;
+    let audit = request
+        .audit
+        .as_ref()
+        .ok_or(MigrationError::ActivationAuditUnavailable)?;
+    let record = json!({
+        "operationId": ACTIVATION_AUDIT_OPERATION_ID,
+        "activeActivationId": current.activation_id,
+        "packageDigest": current.package_digest,
+        "registryRevision": ledger.registry_revision,
+        "databaseId": request.deployment.database_id(),
+        "environment": request.deployment.environment(),
+        "posture": ledger.posture.as_str(),
+        "instanceId": request.deployment.instance_id(),
+        "roleMode": ledger.role_mode.as_str(),
+        "operatorReference": ledger.operator_reference_hash,
+    });
+    ActivationAttempt::open(audit, ledger.activation_id.to_string(), record)
+        .await?
+        .respond("unchanged")
+        .await
+        .map_err(|_| MigrationError::UnchangedAuditIncomplete)?;
+    Ok(UnchangedActivation {
+        identity: current.clone(),
+        activated_at,
+    })
+}
+
 /// One activation's audit request, accepted before the activation changes
 /// any state and answered once the durable state shows how it ended.
 ///
@@ -3491,9 +3765,9 @@ const MAX_AUDIT_INTEGER: u64 = (1 << 53) - 1;
 
 impl ActivationAttempt {
     /// Records identities, the plan shape, the role mode, the keyed operator
-    /// reference, and how much open work it may block; no package, catalog, or
-    /// record value. Request and response share the activation id as their
-    /// correlation.
+    /// reference, how much open work it may block, and the row policies the
+    /// activation is for, by name; no package, catalog, or record value.
+    /// Request and response share the activation id as their correlation.
     async fn begin(
         audit: &RegistryAudit,
         deployment: ActivationDeployment<'_>,
@@ -3501,8 +3775,9 @@ impl ActivationAttempt {
         target: &ExpectedRegistryIdentity,
         ledger: &MigrationLedgerEntry,
         accepted_blocks: u64,
+        repaired_row_policies: &[String],
     ) -> Result<Self> {
-        let record = json!({
+        let mut record = json!({
             "operationId": ACTIVATION_AUDIT_OPERATION_ID,
             "activationId": target.activation_id,
             "priorActivationId": prior.map(|prior| &prior.activation_id),
@@ -3518,11 +3793,18 @@ impl ActivationAttempt {
             "operatorReference": ledger.operator_reference_hash,
             "acceptedBlocks": accepted_blocks.min(MAX_AUDIT_INTEGER),
         });
+        if !repaired_row_policies.is_empty() {
+            record["repairedRowPolicies"] = json!(repaired_row_policies);
+        }
+        Self::open(audit, target.activation_id.clone(), record).await
+    }
+
+    async fn open(audit: &RegistryAudit, correlation: String, record: Value) -> Result<Self> {
         let request = audit
             .begin(
                 AuditEntry::request(
                     ACTIVATION_AUDIT_SCHEMA,
-                    target.activation_id.clone(),
+                    correlation,
                     outcome_record(&record, "attempt", "started"),
                 ),
                 outcome_record(&record, "terminal", "unfinished"),

@@ -34,6 +34,7 @@ use crate::hooks::{
     HookBlockedDeliveries, HookDeliveryService, HookRetainedBindingError, HookWorker,
 };
 use crate::metrics::{self, LastSuccess, Metrics, ProgressWorker};
+use crate::migration::RowPolicyRemedy;
 #[cfg(all(feature = "runtime", feature = "tooling"))]
 use crate::model::CompiledRegistry;
 use crate::package::{
@@ -89,12 +90,12 @@ pub enum StartupError {
     #[error("the Registry database catalog differs from the runtime package")]
     DatabaseCatalogDrift { objects: Vec<String> },
     /// Installed row policies this release computes differently for the
-    /// runtime package, as schema, table and policy name, and whether the
-    /// rest of the managed catalog is the package's.
+    /// runtime package, as schema, table and policy name, and what installs
+    /// the computed ones.
     #[error("the Registry database row policies differ from the runtime package")]
     RowPoliciesOutdated {
         policies: Vec<String>,
-        catalog_verified: bool,
+        remedy: RowPolicyRemedy,
     },
     /// One managed index cannot be used. Its rows are intact, so `repair`, a
     /// SQL statement, restores the catalog without a backup.
@@ -936,13 +937,19 @@ impl StartupError {
                 "the Registry database catalog differs from the runtime package; run `bregctl doctor` to name the objects"
             }
             Self::RowPoliciesOutdated {
-                catalog_verified: true,
+                remedy: RowPolicyRemedy::ActivateSuccessor,
                 ..
             } => {
                 "the installed row policies differ from the ones this release computes for the runtime package; the check wrote nothing and the previous release still serves this database, so start it again, then run `bregctl doctor` to name the policies and the next step"
             }
             Self::RowPoliciesOutdated {
-                catalog_verified: false,
+                remedy: RowPolicyRemedy::ApplyActivePackage,
+                ..
+            } => {
+                "the installed row policies differ from the ones this release computes for the runtime package; the check wrote nothing; run `bregctl doctor` to name the policies and the next step"
+            }
+            Self::RowPoliciesOutdated {
+                remedy: RowPolicyRemedy::FindTheChange,
                 ..
             } => {
                 "the Registry database catalog and the installed row policies differ from the runtime package; the check wrote nothing; run `bregctl doctor` to name the policies and the next step"
@@ -3297,7 +3304,7 @@ async fn verify_opened_startup(
                 .iter()
                 .map(crate::postgres::OutdatedPolicy::qualified_name)
                 .collect(),
-            catalog_verified,
+            remedy: RowPolicyRemedy::of(&package, catalog_verified),
         });
     }
     if !catalog_verified {

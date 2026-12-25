@@ -3366,6 +3366,43 @@ pub(crate) async fn runtime_grants_missing(
     }))
 }
 
+/// What differs from the active package's catalog once an activation gave its
+/// runtime grants back. It gives them back in the caller's transaction, which
+/// the caller rolls back.
+pub(crate) async fn catalog_finding_with_grants(
+    rehearsal: &tokio_postgres::Transaction<'_>,
+    registry: &CompiledRegistry,
+    expected: &ExpectedRegistryIdentity,
+    expected_catalog: &ExpectedManagedCatalog,
+    migration_role: &SqlIdentifier,
+    runtime_role: &SqlIdentifier,
+) -> Result<Option<&'static str>> {
+    if super::schema::reconcile_compiled_runtime_acl(rehearsal, registry, runtime_role)
+        .await
+        .is_err()
+    {
+        return Ok(Some(
+            "the runtime grants cannot be given back, as when a managed object is missing",
+        ));
+    }
+    match verify_serving_catalog(
+        rehearsal,
+        expected,
+        expected_catalog,
+        migration_role,
+        runtime_role,
+    )
+    .await
+    {
+        Ok(()) => Ok(None),
+        Err(PostgresKernelError::CatalogInvariant(finding)) => Ok(Some(finding)),
+        Err(PostgresKernelError::SchemaFingerprintMismatch { .. }) => Ok(Some(
+            "managed schema fingerprint differs from the active package",
+        )),
+        Err(error) => Err(error),
+    }
+}
+
 /// Compares every managed column ACL with the closed catalog. In single-role
 /// mode a runtime column grant on a migration-owned table is held by the owner.
 async fn verify_exact_column_acl(

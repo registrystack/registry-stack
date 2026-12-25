@@ -36,9 +36,9 @@ use registry_breg::{
 #[cfg(feature = "tooling")]
 use registry_breg::{
     migration::{
-        apply_verified_package, plan_verified_package, read_recorded_registry_state,
-        ActivationDeployment, ApplyPrecondition, ApplyRoles, ApplyTimeouts,
-        ApplyVerifiedPackageRequest, PlannedActivation,
+        apply_verified_package, apply_verified_package_with_report, plan_verified_package,
+        read_recorded_registry_state, ActivationDeployment, ApplyOutcome, ApplyPrecondition,
+        ApplyRoles, ApplyTimeouts, ApplyVerifiedPackageRequest, PlannedActivation,
     },
     migration_plan::{
         MigrationRehearsalReceipt, ReviewedChangeCover, ReviewedMigrationDescriptor,
@@ -847,6 +847,50 @@ impl NativeTimerHarness {
         let project_bytes = fs::read(fixture_root.join("registry.yaml"))
             .map_err(|_| "maintained timer successor project could not be read".to_owned())?;
         self.activate_reviewed_successor(project_bytes).await
+    }
+
+    /// Give one installed row policy another marker and apply the active
+    /// package again, which installs the computed policy.
+    #[cfg(feature = "tooling")]
+    pub async fn repair_row_policy(&self) -> Result<(), String> {
+        let timeouts = ApplyTimeouts::new(Duration::from_secs(2), Duration::from_secs(5))
+            .map_err(|_| "native timer repair timeouts were invalid".to_owned())?;
+        let active = read_recorded_registry_state(
+            &self.database().migration_config,
+            &self.package_id,
+            &self.database().migration_role,
+            timeouts,
+        )
+        .await
+        .map_err(|error| format!("native timer active state read failed: {error}"))?
+        .ok_or_else(|| "native timer active state was absent".to_owned())?
+        .identity;
+        let package = load_package(&self.package_root, &package_context())
+            .map_err(|error| format!("native timer active package did not verify: {error}"))?;
+        let policy = self
+            .database()
+            .outdate_a_row_policy(package.registry())
+            .await;
+        let outcome = apply_verified_package_with_report(ApplyVerifiedPackageRequest::new(
+            &self.database().migration_config,
+            &package,
+            ActivationDeployment::new(ENVIRONMENT, INSTANCE_ID, DATABASE_ID),
+            ApplyPrecondition::RoleChange { current: &active },
+            ApplyRoles::new(
+                &self.database().migration_role,
+                &self.database().runtime_role,
+            ),
+            timeouts,
+            self.database().activation_audit(),
+        ))
+        .await
+        .map_err(|error| format!("native timer row policy repair failed: {error}"))?;
+        match outcome {
+            ApplyOutcome::Activated(repaired) if repaired.repaired_row_policies == [policy] => {
+                Ok(())
+            }
+            other => Err(format!("the row policy was not repaired: {other:?}")),
+        }
     }
 
     #[cfg(feature = "tooling")]

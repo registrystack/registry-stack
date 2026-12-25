@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- BREAKING: `bregctl apply` with the package that is already active now exits
+  `0` when the database is at the target. Releases before v0.63.0 exited `1`
+  with `apply.package.already-active`. A pipeline that read that exit code as
+  "nothing changed" must read `change` in the JSON report: `none` for an
+  unchanged database, `activate` for a recorded activation. Running `apply`
+  again after an interrupted update is therefore safe. An unchanged `apply`
+  writes no activation. It reports `activeActivationId` and `activatedAt` from
+  the ledger, and a `nextStep`: restart the service unless you know that it was
+  restarted after that activation finished. It gives the same answer while
+  `package.root` still names the package that the active one replaced, and then
+  names the two settings to change first. `--initial` gives it too for the
+  package it already activated. Its audit entry says `unchanged` and does not
+  complete the entries of an earlier `apply`.
+- When a row policy is outdated and this release built the active package,
+  `bregctl apply` with that package installs the computed row policies in one
+  activation. `bregctl plan` announces it, both reports name the policies in
+  `repairedRowPolicies`, and `--unattended` accepts it. Restart `breg` after
+  it: running servers answer `503` until then. An activation that gives back a
+  runtime grant or changes the roles names the policies it installs too, and
+  still needs a person. Proposals, hook
+  deliveries and Record timers stay as they are, and open import runs that
+  patch Records are blocked as by every activation.
 - BREAKING: `bregctl plan` reports `appliesUnattended: false` when the active
   package and the candidate come from different releases and a packaged file
   differs. Each such file is one `breg.unattended.package-file-changed` reason
@@ -22,12 +44,27 @@
   If one differs, it does not start and names the policy. The check covers the
   Record table policies that the compiler generates, and no others.
   `bregctl plan` reports the same, and `bregctl doctor` reports it as
-  `startup.database.row-policies-outdated`. The check writes nothing, so the
-  previous release still serves the database. To serve with this release, build
-  a successor package and activate it. An untouched database that v0.62.0
-  activated starts as before.
+  `startup.database.row-policies-outdated`. The check writes nothing. If another
+  release built the active package, that release still serves the database. To
+  serve with this release, build a successor package and activate it. If this
+  release built it, apply the active package again. An untouched database that
+  v0.62.0 activated starts as before.
 - `bregctl` operator commands that cannot open the active package, such as
   `proposal-retention` and `instance-claim`, now direct to `bregctl doctor`.
+- `bregctl apply` with the active package finishes an activation of that
+  package that stopped part way, under its own activation id. When the runtime
+  role held its grants again, v0.62.0 refused with
+  `apply.package.already-active` and the database stayed in maintenance.
+- `bregctl apply` with the active package checks that this release serves the
+  package from the database. If it does not, `apply` refuses with
+  `apply.package.not-servable`, names what differs and the next step, and
+  changes nothing. `bregctl plan` reports the same finding. The check covers
+  maintenance, the instance claim, the attributes of the runtime role, the
+  managed catalog and the row policies. A missing runtime grant, or other
+  database roles, start a recorded activation as before. It checks the catalog
+  itself and stops in maintenance if the catalog differs. When a grant is
+  missing, `plan` also names what else keeps `breg` from starting, and `apply`
+  reports it as `finding`.
 
 ## 0.62.0
 
