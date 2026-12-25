@@ -17,6 +17,13 @@ use crate::{
 use registry_platform_yaml::{Diagnostic, LocalId, Related, Source};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// An order that a way reaches without an approval, while its service does not
+/// say whether it needs one.
+pub(super) const APPROVAL_NOT_SAID: &str = "procedure.order.approval-not-said";
+
+/// One approval stands for the same order twice.
+const APPROVAL_USED_AGAIN: &str = "procedure.order.approval-used-again";
+
 /// Some cases ask one office twice about one version of a record.
 pub(super) const ASKED_AGAIN: &str = "procedure.decision.same-office-again";
 
@@ -178,6 +185,103 @@ fn before<'a>(id: &str, choices: &'a Choices) -> Vec<(&'a str, &'a str)> {
         .map(|p| (p.from.as_str(), p.exit.as_str()))
         .chain(joined.map(|join| (join.from.as_str(), join.exit.as_str())))
         .collect()
+}
+
+/// Every result on the ways that lead into this step.
+pub(super) fn results_before<'a>(id: &str, choices: &'a Choices) -> BTreeSet<(&'a str, &'a str)> {
+    let mut found: BTreeSet<_> = before(id, choices).into_iter().collect();
+    for step in upstream(id, choices) {
+        found.extend(before(step, choices));
+    }
+    found
+}
+
+/// Orders whose service does not say whether they need a decision, where a way
+/// arrives whose last decision, if it has one, approved nothing. A request that
+/// nobody decided leaves an earlier decision as it was.
+pub(super) fn approval_not_said(choices: &Choices, offers: &Offers) -> Vec<Diagnostic> {
+    let decided = |from: &str, exit: &str| {
+        let ask = offered(from, choices, offers).and_then(|offer| offer.ask());
+        ask.is_some_and(|ask| {
+            ask.purpose == Purpose::Approval && ask.results().any(|status| status == exit)
+        })
+    };
+    let approved = |from: &str, exit: &str| exit == "approved" && decided(from, exit);
+    let mut found = Vec::new();
+    for (index, placement) in choices.placements.iter().enumerate() {
+        let id = placement.id.as_str();
+        let order = offered(id, choices, offers).and_then(|offer| offer.service_function());
+        if order.is_none_or(|order| order.request().is_none() || order.approval().is_some()) {
+            continue;
+        }
+        let unapproved = before(id, choices).into_iter().filter(|&(from, exit)| {
+            let way = Arrival {
+                path: String::new(),
+                from,
+                exit,
+            };
+            let (passed, started) = back(&[way], choices, decided);
+            started
+                || passed
+                    .iter()
+                    .any(|(from, exit)| decided(from, exit) && !approved(from, exit))
+        });
+        let unapproved = unapproved.map(|(from, exit)| match from {
+            "start" => "the start".to_owned(),
+            _ => format!("the {}", result_of(exit, from, choices, offers)),
+        });
+        let unapproved = unapproved.collect::<Vec<_>>();
+        if unapproved.is_empty() {
+            continue;
+        }
+        found.push(warning(
+            APPROVAL_NOT_SAID,
+            &format!("/placements/{index}"),
+            format!(
+                "IT has not said whether {} needs a decision. This way reaches it without an approval: after {}.",
+                named(id, choices, offers),
+                located::listed(unapproved),
+            ),
+            "Ask IT to say in the service file which decision this step needs, or that it needs none. If it needs one, place it after the approval.",
+        ));
+    }
+    found
+}
+
+/// Orders that a case can send twice after one approval. `approvals` holds the
+/// decision that each order relies on.
+fn approval_used_again(
+    choices: &Choices,
+    offers: &Offers,
+    approvals: &BTreeMap<String, String>,
+) -> Vec<Diagnostic> {
+    let mut found = Vec::new();
+    for (index, placement) in choices.placements.iter().enumerate() {
+        let Some(approval) = approvals.get(&placement.id) else {
+            continue;
+        };
+        let passed = results_before(&placement.id, choices);
+        let earlier = choices.placements.iter().find(|earlier| {
+            earlier.offer == placement.offer
+                && approvals.get(&earlier.id) == Some(approval)
+                && passed.contains(&(earlier.id.as_str(), NEXT_EXIT))
+        });
+        let Some(earlier) = earlier else {
+            continue;
+        };
+        found.push(warning(
+            APPROVAL_USED_AGAIN,
+            &format!("/placements/{index}"),
+            format!(
+                "{} sends the same order as {}, and both rely on the approval of {}. A case that passes both sends the order twice.",
+                named(&placement.id, choices, offers),
+                named(&earlier.id, choices, offers),
+                named(approval, choices, offers),
+            ),
+            "Remove one of the two orders, or ask for the decision again before the second one. Keep both if one approval is meant for both.",
+        ));
+    }
+    found
 }
 
 /// Whether the accepted result of this step means that the applicant was told.
@@ -650,6 +754,7 @@ pub(super) fn check(
     offers: &Offers,
     offices: &BTreeMap<LocalId, Office>,
     records: &Records,
+    approvals: &BTreeMap<String, String>,
 ) -> Vec<Diagnostic> {
     let mut found = Vec::new();
     for (index, ending) in choices.endings.iter().enumerate() {
@@ -708,6 +813,8 @@ pub(super) fn check(
         ));
     }
     found.extend(late(choices, offers, offices));
+    found.extend(approval_not_said(choices, offers));
+    found.extend(approval_used_again(choices, offers, approvals));
     found
 }
 

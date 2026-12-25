@@ -604,6 +604,22 @@ pub(super) fn repeated<'a>(choices: &'a Choices, preview: &Preview) -> Vec<Probl
     preview.repeated.iter().map(problem).collect()
 }
 
+pub(super) const UNDECIDED: &str = "decision-missing";
+
+/// Orders that need a decision which a way to them does not have.
+pub(super) fn undecided<'a>(choices: &'a Choices, preview: &Preview) -> Vec<Problem<'a>> {
+    let problem = |undecided: &super::approvals::Undecided| {
+        let index = undecided.placement;
+        let error = misplaced(
+            format!("/placements/{index}"),
+            &undecided.message,
+            &undecided.action,
+        );
+        Problem::new(UNDECIDED, Some(&choices.placements[index].id), error)
+    };
+    preview.undecided.iter().map(problem).collect()
+}
+
 /// Why an event cannot supply the fields of a guided example.
 pub(super) fn unguided() -> CoordinatorError {
     refusal("Guided examples need an event with a usable synthetic source, named data or subject fields and named text outputs. Choose another start or review the service.")
@@ -629,6 +645,7 @@ pub(super) fn problems<'a>(
     }
     found.extend(same_endings(choices));
     found.extend(repeated(choices, preview));
+    found.extend(undecided(choices, preview));
     if !guided && !choices.placements.is_empty() {
         found.push(Problem::new("event-fields", None, unguided()));
     }
@@ -793,7 +810,9 @@ pub(super) fn prepare(
     if let Some((reason, step)) = blockers(choices, offers, &preview).first() {
         return Err(explain(reason, *step, choices, offers));
     }
-    if let Some(problem) = unfinished(choices, offers, &preview).into_iter().next() {
+    let undecided = undecided(choices, &preview);
+    let open = unfinished(choices, offers, &preview);
+    if let Some(problem) = open.into_iter().chain(undecided).next() {
         return Err(problem.error);
     }
     let id = choices.start.as_ref().ok_or_else(incomplete)?;
@@ -895,6 +914,13 @@ pub(super) fn prepare(
                 placement.rule.as_deref(),
             )?;
         }
+        if let Some(decision_id) = preview.order_links.get(&placement.id) {
+            let needed = installed.needed_decision().ok_or_else(incomplete)?;
+            let on = needed.on_decision;
+            let activities = &mut candidate["workflow"]["activities"];
+            activities[decision_id]["outputs"][on] = json!({"onExit":on});
+            activities[&placement.id]["requires"] = json!([{"activity":decision_id,"output":on}]);
+        }
         if placement.reminder_after_seconds.is_some() {
             let notice = placement
                 .told()
@@ -981,18 +1007,16 @@ pub(super) fn prepare(
         }
     }
     // Bind each use of an answer to the exit that supplies it, so that the
-    // compiler also refuses a route that arrives without the answer.
+    // compiler also refuses a route that arrives without the answer. An order
+    // can need a decision as well.
     for placement in &choices.placements {
-        if candidate["workflow"]["activities"][&placement.id]
-            .get("subject")
-            .is_some()
-            || candidate["workflow"]["activities"][&placement.id]
-                .get("requires")
-                .is_some()
-        {
+        let activity = &candidate["workflow"]["activities"][&placement.id];
+        let ordered = preview.order_links.contains_key(&placement.id);
+        if activity.get("subject").is_some() || (activity.get("requires").is_some() && !ordered) {
             continue;
         }
-        let mut requires = Vec::new();
+        let decided = activity["requires"].as_array();
+        let mut requires = decided.cloned().unwrap_or_default();
         for source in preview.resolved.get(&placement.id).into_iter().flatten() {
             if choices
                 .placements

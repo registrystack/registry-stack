@@ -43,6 +43,9 @@ with `type: order`:
 - `receipt` names the information that later activities can use. It holds only
   `receiptId`.
 - `refusals` lists the codes that lead to the `refused` result.
+- `approval` says whether an office has to decide before the order. This laboratory
+  tests every sample, so it is `not-required`. For an order that needs an approval,
+  name the decision instead: `{decision: <activity>, onDecision: approved}`.
 
 To accept, the service returns status 200 with a UUID in `receiptId` and every
 request field unchanged. To refuse, it returns a 4xx status with a listed `code`

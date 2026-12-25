@@ -134,8 +134,12 @@ pub(super) fn needs(offer: &InstalledOffer, offers: &Offers) -> Result<BTreeMap<
         needs.insert(offer.fact_name(fact), label);
     }
     let earlier = |id: &str| offers.get(&format!("{}.{id}", offer.alias));
-    if let Some(disp) = offer.disposition() {
-        let (id, result) = (&disp.decision, disp.on_decision.as_str());
+    let disposition = offer
+        .disposition()
+        .map(|disp| (&disp.decision, disp.on_decision.as_str()));
+    let order = offer.needed_decision();
+    let order = order.map(|needed| (needed.decision, needed.on_decision));
+    if let Some((id, result)) = disposition.or(order) {
         let decision = earlier(id.as_str());
         let label = decision.map_or(id.as_str(), |offer| offer.work.label.as_str());
         let words = words_for(result, decision).unwrap_or(result);

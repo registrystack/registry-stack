@@ -3,8 +3,8 @@
 //! shows a procedure. Set REGISTRY_COORDINATOR_WRITE_GOLDEN=1 to write the
 //! observed reports, then review the diff.
 use super::{
-    calendar, late_steps, observations, officer_decision as permits, owner_question,
-    repeated_checks as copies, service_function, *,
+    calendar, late_steps, observations, officer_decision as permits, order_approval,
+    owner_question, repeated_checks as copies, service_function, *,
 };
 use registry_platform_config::sha256_uri;
 use std::collections::BTreeSet;
@@ -369,7 +369,14 @@ fn a_draft_with_every_warning() {
     let unanswered = service_function::closed_without_an_answer();
     let open = plan(temp.path(), &unanswered, true);
     let open = sample("open-request-warning", temp.path(), open);
-    let codes = [&report, &own, &hidden, &open].map(|report| list(report, "diagnostics"));
+    let temp = order_approval::permits(None);
+    let unsaid = plan(temp.path(), &order_approval::without_a_decision(), true);
+    let unsaid = sample("order-warning", temp.path(), unsaid);
+    let temp = order_approval::permits(Some(order_approval::needed()));
+    let twice = plan(temp.path(), &order_approval::ordered_twice(), true);
+    let twice = sample("order-twice-warning", temp.path(), twice);
+    let codes = [&report, &own, &hidden, &open, &unsaid, &twice];
+    let codes = codes.map(|report| list(report, "diagnostics"));
     let codes = codes.into_iter().flatten();
     let codes = codes.map(|finding| finding["code"].as_str().unwrap());
     // The planner source holds each code once, so a new one needs a sample.

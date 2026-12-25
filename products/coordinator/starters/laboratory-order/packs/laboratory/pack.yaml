@@ -3,7 +3,7 @@ kind: CoordinatorPack
 releaseKind: service
 publisher: example-laboratory
 id: laboratory-orders
-version: 1.0.0
+version: 1.1.0
 entry: service.yaml
 members:
-  service.yaml: sha256:cf184a4f08ae6294150fd9e60278bd8717b437bff18ea0f131102baeee3d4a1e
+  service.yaml: sha256:bca0828645d3b1bdb915a7f04658fc6427ab3d3c4affea5528c4b9711057f99b

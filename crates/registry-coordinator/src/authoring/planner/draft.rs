@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! A non-executable working copy. The temporary edit list is never stored.
 //! Edges live only in BPMN. Reopen joins them to the typed YAML bindings.
+mod approvals;
 mod candidate;
 mod cautions;
 mod checked;
@@ -896,6 +897,8 @@ struct Preview {
     resolved: BTreeMap<String, Vec<SourceChoice>>,
     disposition_links: BTreeMap<String, (String, String)>,
     function_links: BTreeMap<String, (String, String)>,
+    /// The decision before each order that needs one.
+    order_links: BTreeMap<String, String>,
     corrections: BTreeMap<String, Correction>,
     distinct_record_guards: BTreeMap<String, Vec<(String, String)>>,
     entry_inputs: BTreeMap<String, String>,
@@ -903,6 +906,8 @@ struct Preview {
     readings: Vec<Diagnostic>,
     /// Requests that no office would see, because it has them already.
     repeated: Vec<corrections::Repeated>,
+    /// Orders that a way reaches without the decision that they need.
+    undecided: Vec<approvals::Undecided>,
     max_points: usize,
     layout_redrawn: bool,
 }
@@ -1162,6 +1167,7 @@ fn calculate(
     }
     let mut facts = Facts::default();
     let mut repeated = Vec::new();
+    let mut undecided = Vec::new();
     let mut workflow = json!({"procedure":"procedure.bpmn","processId":"procedure","bindings":{}});
     if let Some(limit) = &choices.limit_seconds {
         workflow["deadlineSeconds"] = json!(limit);
@@ -1232,6 +1238,7 @@ fn calculate(
     let mut disposition_offers: BTreeMap<&str, (&str, &str, &str)> = BTreeMap::new();
     let mut disposition_links: BTreeMap<String, (String, String)> = BTreeMap::new();
     let mut function_links: BTreeMap<String, (String, String)> = BTreeMap::new();
+    let mut order_links: BTreeMap<String, String> = BTreeMap::new();
     let mut corrections: BTreeMap<String, Correction> = BTreeMap::new();
     let mut used = BTreeSet::new();
     let mut timers = BTreeSet::new();
@@ -1724,6 +1731,23 @@ fn calculate(
                 outputs.insert(id.as_str(), (installed.output_step(id), *work));
             }
         }
+        if let Some(needed) = installed.needed_decision() {
+            let decisions = approvals::Decisions {
+                choices,
+                sources: &resolved,
+                passed: &ancestors[id.as_str()],
+                before: &cautions::upstream(id, choices),
+            };
+            // An input without a source is an open point of its own.
+            let source = found.get(&(alias.as_str(), needed.role)).copied();
+            let uses = |other: &str| source.is_none_or(|source| source == other);
+            match decisions.approval(installed, &uses) {
+                Some(visit) => {
+                    order_links.insert(id.clone(), visit.to_owned());
+                }
+                None => undecided.extend(decisions.undecided(index, installed, source, offers)),
+            }
+        }
         if let Some(office) = office {
             repeated.extend(corrections::asked_before(
                 id,
@@ -1929,7 +1953,9 @@ fn calculate(
         .map(|(_, offer, roles)| {
             192 + (roles.len()
                 + usize::from(
-                    offer.disposition().is_some() || offer.after().is_some(),
+                    offer.disposition().is_some()
+                        || offer.after().is_some()
+                        || offer.needed_decision().is_some(),
                 ))
                 * 68
         })
@@ -1958,6 +1984,7 @@ fn calculate(
     let mut offices = installation.work_lists.values();
     let questions = editing && offices.any(|office| office.questions.is_some());
     let mut records = BTreeMap::new();
+    let mut before = BTreeMap::new();
     let points = points
         .iter()
         .map(|((from, exit), facts)| {
@@ -1994,6 +2021,23 @@ fn calculate(
                             });
                         if !approved_match {
                             missing.push(format!("{}.{}", disp.decision, disp.on_decision));
+                        }
+                    }
+                    if let Some(needed) = offer.needed_decision() {
+                        let sources = facts.candidates(alias, needed.role.as_str());
+                        let decisions = approvals::Decisions {
+                            choices,
+                            sources: &resolved,
+                            passed: &passed,
+                            before: before.entry(from).or_insert_with(|| {
+                                let mut before = cautions::upstream(from, choices);
+                                before.insert(from);
+                                before
+                            }),
+                        };
+                        let uses = |source: &str| sources.contains(&source);
+                        if decisions.approval(offer, &uses).is_none() {
+                            missing.push(format!("{}.{}", needed.decision, needed.on_decision));
                         }
                     }
                     if let Some(after) = offer.after() {
@@ -2161,11 +2205,13 @@ fn calculate(
         resolved,
         disposition_links,
         function_links,
+        order_links,
         corrections,
         distinct_record_guards,
         entry_inputs,
         readings,
         repeated,
+        undecided,
     })
 }
 
@@ -2499,6 +2545,7 @@ pub(super) fn render(
             offers,
             &installation.work_lists,
             &preview.disposition_links,
+            &preview.order_links,
         )
         .into_iter()
         .chain(preview.readings.iter().cloned())
@@ -2640,6 +2687,7 @@ pub(super) fn render(
         offers,
         &installation.work_lists,
         &preview.disposition_links,
+        &preview.order_links,
     )
     .into_iter()
     .chain(cautions::long_case(&choices))
@@ -2878,6 +2926,8 @@ pub(super) fn render(
         report["rehearsalBlocker"] = json!("duplicate-ending");
     } else if !preview.repeated.is_empty() {
         report["rehearsalBlocker"] = json!(rehearsal::REPEATED);
+    } else if !preview.undecided.is_empty() {
+        report["rehearsalBlocker"] = json!(rehearsal::UNDECIDED);
     }
     Ok(report)
 }

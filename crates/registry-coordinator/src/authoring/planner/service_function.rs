@@ -10,14 +10,15 @@
 //!
 //! An `order` requests work from named input fields. Its
 //! receipt proves only that the service accepted that exact order, never that
-//! the work was done. Later work receives the receipt as its own role.
+//! the work was done. Later work receives the receipt as its own role. Its
+//! `approval` says whether an office has to decide first.
 use super::{
-    disposition::Disposition, invalid, record, record_read::NEXT_EXIT, request::Source,
-    CoordinatorService, InstalledOffer, Offer, Uses, Work,
+    disposition::Disposition, invalid, question::Purpose, record, record_read::NEXT_EXIT,
+    request::Source, CoordinatorService, InstalledOffer, Offer, Uses, Work,
 };
 use crate::{authoring::FieldName, CoordinatorError, Result};
 use registry_platform_yaml::LocalId;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -75,6 +76,11 @@ pub(super) enum ServiceFunction {
         /// Role supplied on `next` once the order is accepted. A closed record with
         /// only `receiptId`, a uuid. It says nothing about fulfilment.
         receipt: LocalId,
+        /// The decision that has to come before this order, or `not-required`. Without
+        /// it nobody has said, and the author report warns about an order that a
+        /// procedure can reach without an approval.
+        #[serde(default)]
+        approval: Option<Approval>,
         /// Non-empty, finite list of declared business refusal codes routed to `refused`.
         #[cfg_attr(feature = "schema", schemars(length(min = 1, max = 32)))]
         refusals: Vec<String>,
@@ -85,6 +91,44 @@ pub(super) enum ServiceFunction {
     },
 }
 registry_platform_yaml::tagged_union!(ServiceFunction);
+
+/// Whether an office has to decide before an order.
+#[derive(Debug)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(untagged))]
+pub(super) enum Approval {
+    /// A procedure may place this order without a decision before it.
+    Unneeded(Unneeded),
+    /// A procedure may place this order only after this decision.
+    After(DecisionBefore),
+}
+registry_platform_yaml::shape_union!(Approval { scalar => Unneeded, mapping => After });
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub(super) enum Unneeded {
+    NotRequired,
+}
+
+/// The decision about the information that an order sends.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub(super) struct DecisionBefore {
+    /// Review offer in this service. The subject of the review comes from a role
+    /// that this order takes too.
+    decision: LocalId,
+    /// Decision status (such as approved) that every way to this order needs.
+    on_decision: LocalId,
+}
+
+/// The decision that has to come before an activity, and the role that both use.
+pub(super) struct NeededDecision<'a> {
+    pub decision: &'a LocalId,
+    pub on_decision: &'a str,
+    pub role: &'a LocalId,
+}
 
 fn refused(message: &'static str, action: &'static str, field: &str) -> CoordinatorError {
     CoordinatorError::new("pack.contract", message)
@@ -134,6 +178,14 @@ impl ServiceFunction {
         match self {
             Self::AfterDisposition { .. } => None,
             Self::Order { receipt, .. } => Some(receipt),
+        }
+    }
+
+    /// What the service says about a decision before an order.
+    pub(super) fn approval(&self) -> Option<&Approval> {
+        match self {
+            Self::AfterDisposition { .. } => None,
+            Self::Order { approval, .. } => approval.as_ref(),
         }
     }
 
@@ -222,8 +274,16 @@ impl CoordinatorService {
         match func {
             ServiceFunction::AfterDisposition { after, .. } => self.check_after(offer, after)?,
             ServiceFunction::Order {
-                request, receipt, ..
-            } => self.check_order(offer, request, receipt)?,
+                request,
+                receipt,
+                approval,
+                ..
+            } => {
+                self.check_order(offer, request, receipt)?;
+                if let Some(Approval::After(decided)) = approval {
+                    self.check_approval(offer, decided)?;
+                }
+            }
         }
         let refusals = func.refusals();
         if refusals.is_empty() || refusals.len() > 32 {
@@ -315,6 +375,38 @@ impl CoordinatorService {
         Ok(())
     }
 
+    /// The named decision is one of this service, about an input of the order.
+    fn check_approval(&self, offer: &Offer, decided: &DecisionBefore) -> Result<()> {
+        let review = self.offers.get(&decided.decision);
+        let review = review.and_then(|review| Some((review, review.ask()?)));
+        let Some((review, ask)) = review.filter(|(_, ask)| ask.purpose == Purpose::Approval) else {
+            return Err(refused(
+                "function.approval.decision must name a decision of this service. An answer to a question is not an approval.",
+                "Set it to an ask-for-decision activity declared in this service, or write approval: not-required.",
+                "/function/approval/decision",
+            ));
+        };
+        if !ask
+            .results()
+            .any(|status| status == decided.on_decision.as_str())
+        {
+            return Err(refused(
+                "function.approval.onDecision must name one of the review's declared decision statuses.",
+                "Use a status declared in the review's decisions (such as approved).",
+                "/function/approval/onDecision",
+            ));
+        }
+        let subject = ask.subject_role(review);
+        if subject.is_none_or(|role| offer.inputs.values().all(|input| input != role)) {
+            return Err(refused(
+                "The order takes no input that the named decision is about.",
+                "Give the order the role that supplies the id, version and digest of the review's subject.",
+                "/function/approval/decision",
+            ));
+        }
+        Ok(())
+    }
+
     fn check_after(&self, offer: &Offer, after: &LocalId) -> Result<()> {
         if offer.inputs.len() != 1 {
             return Err(refused(
@@ -360,6 +452,19 @@ impl InstalledOffer<'_> {
         self.service_function()?.after()
     }
 
+    /// The decision that the service requires before this order.
+    pub(super) fn needed_decision(&self) -> Option<NeededDecision<'_>> {
+        let Approval::After(decided) = self.service_function()?.approval()? else {
+            return None;
+        };
+        let review = self.service.offers.get(&decided.decision)?;
+        Some(NeededDecision {
+            decision: &decided.decision,
+            on_decision: decided.on_decision.as_str(),
+            role: review.ask()?.subject_role(review)?,
+        })
+    }
+
     pub(super) fn service_function_name(&self) -> Result<&str> {
         self.read()
             .service_function
@@ -392,13 +497,21 @@ impl InstalledOffer<'_> {
     pub(super) fn describe_function(&self, func: &ServiceFunction) -> Result<Value> {
         let service_function = self.service_function_name()?;
         let Some(after) = func.after() else {
-            return Ok(json!({
+            let mut entry = json!({
                 "serviceFunction": service_function,
                 "request": self.request_rows(),
                 "receipt": func.receipt(),
                 "refusals": func.refusals(),
                 "receiptProves": "order-accepted-only",
-            }));
+            });
+            if let Some(Approval::Unneeded(word)) = func.approval() {
+                entry["approval"] = json!(word);
+            }
+            if let Some(needed) = self.needed_decision() {
+                entry["decision"] = json!(format!("{}.{}", self.alias, needed.decision));
+                entry["onDecision"] = json!(needed.on_decision);
+            }
+            return Ok(entry);
         };
         let (_, disp) = self.after_disposition(func)?;
         Ok(json!({

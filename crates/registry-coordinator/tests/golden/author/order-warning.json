@@ -1,0 +1,497 @@
+{
+  "activities": [
+    {
+      "connection": "casework",
+      "exitLabels": {
+        "approved": "Permit approved",
+        "cancelled": "Cancelled",
+        "changes-requested": "Corrections requested",
+        "correction-overdue": "No correction in time",
+        "pending-at-limit": "No answer in time",
+        "rejected": "Permit refused",
+        "superseded": "Replaced by a newer request"
+      },
+      "exits": [
+        "approved",
+        "rejected",
+        "changes-requested",
+        "cancelled",
+        "superseded",
+        "pending-at-limit"
+      ],
+      "id": "permits.decision",
+      "inputs": [
+        {
+          "fields": [
+            "activity",
+            "application",
+            "contentDigest",
+            "location",
+            "version"
+          ],
+          "role": "submitted-application"
+        }
+      ],
+      "kind": "ask-for-decision",
+      "label": "Request a decision on the application",
+      "needs": {
+        "submitted-application": "Submitted application"
+      },
+      "review": {
+        "alsoSent": [
+          {
+            "field": "application",
+            "label": "Application reference",
+            "name": "requesterReference",
+            "role": "submitted-application"
+          },
+          {
+            "name": "subject.source",
+            "value": "permits"
+          },
+          {
+            "name": "subject.type",
+            "value": "permit-application"
+          },
+          {
+            "field": "application",
+            "label": "Application reference",
+            "name": "subject.id",
+            "role": "submitted-application"
+          },
+          {
+            "field": "version",
+            "label": "Submitted version",
+            "name": "subject.version",
+            "role": "submitted-application"
+          },
+          {
+            "field": "contentDigest",
+            "label": "Version seal",
+            "name": "subject.digest",
+            "role": "submitted-application"
+          }
+        ],
+        "closedExits": [
+          "cancelled",
+          "superseded"
+        ],
+        "decisions": [
+          {
+            "exit": "approved",
+            "label": "Permit approved"
+          },
+          {
+            "exit": "rejected",
+            "label": "Permit refused"
+          },
+          {
+            "exit": "changes-requested",
+            "label": "Corrections requested"
+          }
+        ],
+        "noDecision": {
+          "followUpRequired": true,
+          "taskStaysOpen": true
+        },
+        "offices": [
+          {
+            "office": "central",
+            "policy": {
+              "digest": "sha256:e9afa24f68084936e78a4974d9ef04ff8eb64af3657381bf302b454f7a508a79",
+              "id": "central-permit-decision",
+              "version": "1"
+            }
+          },
+          {
+            "office": "coastal",
+            "policy": {
+              "digest": "sha256:ff419d89191078832f230bbc7c9534c0db6f393b8abb53a66fdabc890cce5e9d",
+              "id": "coastal-permit-decision",
+              "version": "1"
+            }
+          }
+        ],
+        "policiesVerified": false,
+        "purpose": "approval",
+        "show": [
+          {
+            "field": "activity",
+            "label": "Activity",
+            "name": "activity",
+            "role": "submitted-application"
+          },
+          {
+            "field": "location",
+            "label": "Location",
+            "name": "location",
+            "role": "submitted-application"
+          }
+        ],
+        "text": "Should this permit be granted?"
+      },
+      "wait": {
+        "minimumSeconds": 1,
+        "pendingExit": "pending-at-limit"
+      },
+      "whenLate": {
+        "text": "The case closes. No notice is sent. Only an office that the ending names has work after that. The task of the office that was asked stays open, but an answer no longer changes anything.",
+        "type": "close-case"
+      }
+    },
+    {
+      "connection": "payments",
+      "exitLabels": {
+        "paid": "Paid",
+        "unpaid": "Unpaid"
+      },
+      "exits": [
+        "paid",
+        "unpaid"
+      ],
+      "id": "permits.fee",
+      "inputs": [
+        {
+          "fields": [
+            "activity",
+            "application",
+            "contentDigest",
+            "location",
+            "version"
+          ],
+          "role": "submitted-application"
+        }
+      ],
+      "kind": "action",
+      "label": "Check whether the fee is paid",
+      "needs": {
+        "submitted-application": "Submitted application"
+      },
+      "request": {
+        "path": "applications/fee",
+        "query": [
+          {
+            "field": "application",
+            "parameter": "application",
+            "role": "submitted-application"
+          }
+        ]
+      },
+      "wait": null
+    },
+    {
+      "connection": "permit-office",
+      "exitLabels": {
+        "next": "Done",
+        "refused": "Refused"
+      },
+      "exits": [
+        "next",
+        "refused"
+      ],
+      "function": {
+        "receipt": "permit-receipt",
+        "receiptProves": "order-accepted-only",
+        "refusals": [
+          "permit-refused"
+        ],
+        "request": [
+          {
+            "field": "application",
+            "parameter": "application",
+            "role": "submitted-application"
+          }
+        ],
+        "serviceFunction": "issue-permit"
+      },
+      "id": "permits.issue",
+      "inputs": [
+        {
+          "fields": [
+            "activity",
+            "application",
+            "contentDigest",
+            "location",
+            "version"
+          ],
+          "role": "submitted-application"
+        }
+      ],
+      "kind": "action",
+      "label": "Issue the permit",
+      "needs": {
+        "submitted-application": "Submitted application"
+      },
+      "wait": null
+    }
+  ],
+  "apiVersion": "id.registrystack.org/formats/coordinator/ctl-report/v1alpha1",
+  "capability": "procedure-draft/v1",
+  "caseLimit": {
+    "seconds": 2592000,
+    "text": "The case closes when it reaches this limit, also while a step keeps waiting for an office."
+  },
+  "choices": {
+    "deadlineFollowUp": {
+      "office": "intake",
+      "work": "Review the unfinished application."
+    },
+    "endings": [
+      {
+        "exit": "next",
+        "followUp": {
+          "office": "central",
+          "work": "Follow up the application."
+        },
+        "from": "work-2",
+        "id": "end-1",
+        "label": "Permit issued",
+        "meaning": "granted"
+      },
+      {
+        "exit": "refused",
+        "followUp": {
+          "office": "intake",
+          "work": "Follow up the application."
+        },
+        "from": "work-2",
+        "id": "end-2",
+        "label": "Not issued",
+        "meaning": "other"
+      }
+    ],
+    "limitSeconds": 2592000,
+    "placements": [
+      {
+        "exit": "next",
+        "from": "start",
+        "id": "work-2",
+        "offer": "permits.issue"
+      }
+    ],
+    "start": "permits.submitted"
+  },
+  "command": "author",
+  "diagnostics": [
+    {
+      "code": "procedure.order.approval-not-said",
+      "message": "IT has not said whether \"Issue the permit\" needs a decision. This way reaches it without an approval: after the start.",
+      "path": "/placements/0",
+      "related": [
+        {
+          "file": "choices.json",
+          "message": "work-2",
+          "path": ""
+        }
+      ],
+      "severity": "warning",
+      "source": {
+        "file": "choices.json"
+      },
+      "suggestedAction": "Ask IT to say in the service file which decision this step needs, or that it needs none. If it needs one, place it after the approval."
+    }
+  ],
+  "exampleFields": {
+    "about": {
+      "activity": {
+        "label": "Activity",
+        "limits": {
+          "maxLength": 64,
+          "minLength": 1
+        }
+      },
+      "application": {
+        "label": "Application reference",
+        "limits": {
+          "maxLength": 64,
+          "minLength": 1
+        }
+      },
+      "contentDigest": {
+        "label": "Version seal",
+        "limits": {
+          "pattern": "^sha256:[0-9a-f]{64}$"
+        }
+      },
+      "location": {
+        "label": "Location",
+        "limits": {
+          "maxLength": 64,
+          "minLength": 1
+        }
+      },
+      "version": {
+        "label": "Submitted version",
+        "limits": {
+          "maxLength": 64,
+          "minLength": 1
+        }
+      }
+    },
+    "activities": [
+      {
+        "echo": false,
+        "id": "permits.issue",
+        "lostReply": true,
+        "output": {
+          "about": {
+            "receiptId": {
+              "limits": {
+                "format": "uuid"
+              }
+            }
+          },
+          "exit": "next",
+          "fields": [
+            "receiptId"
+          ]
+        }
+      }
+    ],
+    "event": {
+      "activity": "/data/activity",
+      "application": "/subject/recordReference",
+      "contentDigest": "/data/contentDigest",
+      "location": "/data/location",
+      "version": "/data/version"
+    },
+    "start": [
+      "activity",
+      "application",
+      "contentDigest",
+      "location",
+      "version"
+    ]
+  },
+  "files": {
+    "procedure.bpmn": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<definitions xmlns=\"http://www.omg.org/spec/BPMN/20100524/MODEL\" xmlns:bpmndi=\"http://www.omg.org/spec/BPMN/20100524/DI\" xmlns:dc=\"http://www.omg.org/spec/DD/20100524/DC\" xmlns:di=\"http://www.omg.org/spec/DD/20100524/DI\" targetNamespace=\"https://id.registrystack.org/formats/coordinator/procedure/v1\">\n  <error id=\"declared-refusal\" errorCode=\"declared-refusal\"/>\n  <process id=\"procedure\" isExecutable=\"false\">\n    <startEvent id=\"start\"/>\n    <serviceTask id=\"work-2\" name=\"Issue the permit\"/>\n    <boundaryEvent id=\"refusal-work-2\" attachedToRef=\"work-2\" cancelActivity=\"true\">\n      <errorEventDefinition errorRef=\"declared-refusal\"/>\n    </boundaryEvent>\n    <endEvent id=\"end-1\" name=\"Permit issued\"/>\n    <endEvent id=\"end-2\" name=\"Not issued\"/>\n    <sequenceFlow id=\"to-work-2\" sourceRef=\"start\" targetRef=\"work-2\"/>\n    <sequenceFlow id=\"to-end-1\" sourceRef=\"work-2\" targetRef=\"end-1\"/>\n    <sequenceFlow id=\"to-end-2\" sourceRef=\"refusal-work-2\" targetRef=\"end-2\"/>\n  </process>\n  <bpmndi:BPMNDiagram id=\"diagram\">\n    <bpmndi:BPMNPlane id=\"plane\" bpmnElement=\"procedure\">\n      <bpmndi:BPMNShape id=\"start_di\" bpmnElement=\"start\"><dc:Bounds x=\"40\" y=\"72\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"work-2_di\" bpmnElement=\"work-2\"><dc:Bounds x=\"140\" y=\"50\" width=\"160\" height=\"80\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"refusal-work-2_di\" bpmnElement=\"refusal-work-2\"><dc:Bounds x=\"202\" y=\"112\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"end-1_di\" bpmnElement=\"end-1\"><dc:Bounds x=\"350\" y=\"72\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNShape id=\"end-2_di\" bpmnElement=\"end-2\"><dc:Bounds x=\"350\" y=\"232\" width=\"36\" height=\"36\"/></bpmndi:BPMNShape>\n      <bpmndi:BPMNEdge id=\"to-work-2_di\" bpmnElement=\"to-work-2\"><di:waypoint x=\"76\" y=\"90\"/><di:waypoint x=\"140\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-end-1_di\" bpmnElement=\"to-end-1\"><di:waypoint x=\"300\" y=\"90\"/><di:waypoint x=\"350\" y=\"90\"/></bpmndi:BPMNEdge>\n      <bpmndi:BPMNEdge id=\"to-end-2_di\" bpmnElement=\"to-end-2\"><di:waypoint x=\"220\" y=\"148\"/><di:waypoint x=\"220\" y=\"164\"/><di:waypoint x=\"308\" y=\"164\"/><di:waypoint x=\"308\" y=\"250\"/><di:waypoint x=\"350\" y=\"250\"/></bpmndi:BPMNEdge>\n    </bpmndi:BPMNPlane>\n  </bpmndi:BPMNDiagram>\n</definitions>\n",
+    "workflow.yaml": "apiVersion: id.registrystack.org/formats/coordinator/draft/v1\ndraft:\n  base: empty\n  dependencies: sha256:a18edb457f86d12d7004c794d0249b719efb6a7f7b2b2cf4879706130fed399f\nkind: CoordinatorDraft\nworkflow:\n  bindings:\n    end-1:\n      followUp:\n        office: central\n        work: Follow up the application.\n      meaning: granted\n      outcome: end-1\n      type: finish\n    end-2:\n      followUp:\n        office: intake\n        work: Follow up the application.\n      meaning: other\n      outcome: end-2\n      type: finish\n    work-2:\n      input:\n        fields:\n          application:\n            path: /application\n            type: input\n        type: fields\n      offer: permits.issue\n      type: call\n  deadlineFollowUp:\n    office: intake\n    work: Review the unfinished application.\n  deadlineSeconds: 2592000\n  outcomes:\n    end-1:\n      type: 'null'\n    end-2:\n      type: 'null'\n  procedure: procedure.bpmn\n  processId: procedure\n  start: permits.submitted\n  workLists:\n    central:\n      label: Central permits\n    intake:\n      label: Applications desk\n"
+  },
+  "kind": "CoordinatorCtlReport",
+  "maxPoints": 3767,
+  "meanings": [
+    {
+      "id": "granted",
+      "label": "Granted"
+    },
+    {
+      "id": "refused",
+      "label": "Refused"
+    },
+    {
+      "id": "closed-without-decision",
+      "label": "Closed without a decision"
+    },
+    {
+      "id": "other",
+      "label": "Something else"
+    }
+  ],
+  "offices": [
+    {
+      "id": "central",
+      "label": "Central permits"
+    },
+    {
+      "id": "coastal",
+      "label": "Coastal permits"
+    },
+    {
+      "id": "intake",
+      "label": "Applications desk"
+    }
+  ],
+  "ok": true,
+  "points": [
+    {
+      "available": [
+        {
+          "id": "permits.decision",
+          "missing": []
+        },
+        {
+          "id": "permits.fee",
+          "missing": []
+        },
+        {
+          "id": "permits.issue",
+          "missing": []
+        }
+      ],
+      "exit": "next",
+      "from": "start"
+    },
+    {
+      "available": [
+        {
+          "id": "permits.decision",
+          "missing": []
+        },
+        {
+          "id": "permits.fee",
+          "missing": []
+        },
+        {
+          "id": "permits.issue",
+          "missing": []
+        }
+      ],
+      "exit": "next",
+      "from": "work-2"
+    },
+    {
+      "available": [
+        {
+          "id": "permits.decision",
+          "missing": []
+        },
+        {
+          "id": "permits.fee",
+          "missing": []
+        },
+        {
+          "id": "permits.issue",
+          "missing": []
+        }
+      ],
+      "exit": "refused",
+      "from": "work-2"
+    }
+  ],
+  "posture": {
+    "source": "default",
+    "value": "production"
+  },
+  "problems": [],
+  "proposedMeanings": {},
+  "requiredCases": [
+    {
+      "coveredBy": [],
+      "kind": "ending",
+      "step": "end-1"
+    },
+    {
+      "coveredBy": [],
+      "kind": "ending",
+      "step": "end-2"
+    }
+  ],
+  "starts": [
+    {
+      "id": "permits.submitted",
+      "label": "Application submitted",
+      "produces": "submitted-application"
+    }
+  ],
+  "status": "complete",
+  "suppliers": [
+    {
+      "from": [
+        "start"
+      ],
+      "id": "work-2",
+      "role": "submitted-application"
+    }
+  ],
+  "version": "0.0.0"
+}

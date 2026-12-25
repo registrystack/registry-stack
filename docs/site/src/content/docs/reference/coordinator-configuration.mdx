@@ -1710,6 +1710,41 @@ For an uncertain function command, `reconcile` reports `reconciliation-unavailab
 
 For a new order, set `function.type` to `order` in the installed service. Map the fields to send in `function.request` and name the receipt in `function.receipt`.
 The acceptance receipt lets the procedure check the report for that particular order. Wait for a matching report before acting on its findings.
+Say in `function.approval` whether an office has to decide before the order:
+
+```yaml
+function:
+  type: order
+  request:
+    application:
+      slot: application
+      field: application
+  receipt: permit-receipt
+  refusals: [permit-refused]
+  approval:
+    decision: decision
+    onDecision: approved
+```
+
+- With `decision` and `onDecision`, every way to the order needs that result of that `ask-for-decision` activity, about the same information. Only the last answer of that decision counts. A later request for it takes the earlier approval away, also when it is approved about a newer reading or concerns a record from another place. A draft without the approval can be saved, and `problems` names the order with the reason `decision-missing`. `--example` and `--promote` refuse it. The saved version holds the requirement in `requires`, so `check` also refuses a changed route without the service beside it. If somebody deletes `requires` by hand, `check` finds that only with `dependencies.yaml` and `packs` beside the version.
+- With `approval: not-required`, the order can stand anywhere.
+- Without `approval`, nobody has said. The warning `procedure.order.approval-not-said` names the order if a way reaches it without an approval. Set `approval`. If the order needs a decision, place it after that approval.
+
+An approval has these limits:
+
+- It covers only the input that the decision is about. If the order also sends an amount from another reading, nobody has decided on that amount.
+- A refusal by a different decision after the approval doesn't stop the order.
+- If the request is withdrawn after the approval, the order is still sent.
+- One approval can stand for several orders. If the same order can run twice after one approval, `author` warns with `procedure.order.approval-used-again`.
+
+`check` gives the warning `procedure.order.approval-not-said` also for a saved version with the installed services beside it, and succeeds. `check --deny-warnings` refuses such a version. There are two ways out:
+
+- **Keep the version.** Accept the warning in [`check-acceptances.yaml`](../configuration-files/#accept-an-intentional-project-warning), with `code: procedure.order.approval-not-said`, `file: workflow.yaml` and `path: /authoring/placements/work-3` for the step `work-3`. The acceptance names the step, so read it again when a later version moves that step. `author --promote --deny-warnings` doesn't read this file.
+- **Set `approval` in the service.** This changes the service, and the saved version [no longer fits](#when-the-saved-version-no-longer-fits). From then on `check`, `test` and `package` refuse it, also without `--deny-warnings`. So do it in this order:
+  1. Set `approval` in `service.yaml` and run `coordinatorctl project lock`.
+  2. The owner opens the procedure with `--draft`, saves the draft and plays every case.
+  3. The owner saves the next version with `--promote`. Package that version.
+
 For work that requires a reviewed register change, set `function.type` to `after-disposition` and name the preceding action in `function.after`.
 On that action, set `disposition.idField` to the field mapped to `/data/recordId` in the earlier read.
 For example, the reviewed copy service uses `requestId` so the approval applies to the request the office reviewed.
@@ -1721,6 +1756,10 @@ The request must send `recordId` and `revision`. The accepted result must requir
 The [recovery operator](../../operate/coordinator/#check-an-offices-work-list) asks Coordinator to check the original receipt. Keep the receipt, record and revision out of query logs.
 
 {/* Evidence: products/coordinator/starters/laboratory-order/packs/laboratory/service.yaml;
+    crates/registry-coordinator/src/authoring/planner/service_function.rs Approval, check_approval;
+    crates/registry-coordinator/src/authoring/planner/draft/approvals.rs undecided;
+    crates/registry-coordinator/src/authoring/planner/draft/cautions.rs approval_not_said, approval_used_again;
+    crates/registry-coordinator/tests/procedure_draft/order_approval.rs;
     products/coordinator/starters/reviewed-copy/packs/copies/service.yaml;
     crates/registry-coordinator/src/mapping_check.rs check_confirmations;
     crates/registry-coordinator/src/store/confirmation.rs confirm_follow_up_owned;

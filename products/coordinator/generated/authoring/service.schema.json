@@ -32,6 +32,19 @@
       ],
       "type": "object"
     },
+    "Approval": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Unneeded",
+          "description": "A procedure may place this order without a decision before it."
+        },
+        {
+          "$ref": "#/$defs/DecisionBefore",
+          "description": "A procedure may place this order only after this decision."
+        }
+      ],
+      "description": "Whether an office has to decide before an order."
+    },
     "AuthoredCondition": {
       "additionalProperties": false,
       "description": "One reference and exactly one test of it.",
@@ -347,6 +360,25 @@
         "changes-requested"
       ],
       "type": "string"
+    },
+    "DecisionBefore": {
+      "additionalProperties": false,
+      "description": "The decision about the information that an order sends.",
+      "properties": {
+        "decision": {
+          "$ref": "#/$defs/LocalId",
+          "description": "Review offer in this service. The subject of the review comes from a role\nthat this order takes too."
+        },
+        "onDecision": {
+          "$ref": "#/$defs/LocalId",
+          "description": "Decision status (such as approved) that every way to this order needs."
+        }
+      },
+      "required": [
+        "decision",
+        "onDecision"
+      ],
+      "type": "object"
     },
     "Digest": {
       "description": "A SHA-256 digest: `sha256:` followed by 64 lowercase hex digits.",
@@ -1193,6 +1225,10 @@
           "additionalProperties": false,
           "description": "Order work from the inputs of this activity.",
           "properties": {
+            "approval": {
+              "$ref": "#/$defs/Approval",
+              "description": "The decision that has to come before this order, or `not-required`. Without\nit nobody has said, and the author report warns about an order that a\nprocedure can reach without an approval."
+            },
             "receipt": {
               "$ref": "#/$defs/LocalId",
               "description": "Role supplied on `next` once the order is accepted. A closed record with\nonly `receiptId`, a uuid. It says nothing about fulfilment."
@@ -1343,6 +1379,12 @@
         "digestFrom"
       ],
       "type": "object"
+    },
+    "Unneeded": {
+      "enum": [
+        "not-required"
+      ],
+      "type": "string"
     },
     "Uses": {
       "oneOf": [
