@@ -16,6 +16,7 @@ use crate::generated_ddl::{
     DdlObjectOwner, DdlPolicyRole, DdlStatementKind, PolicyCommand, PolicyRoleKey, PolicyRoleKind,
     TablePrivilege,
 };
+use crate::idempotency::sha256_reference;
 use crate::membership::MembershipLocks;
 use crate::model::CompiledRegistry;
 
@@ -4180,6 +4181,453 @@ pub(super) async fn fingerprint_catalog(
     Ok(fingerprint)
 }
 
+/// Every fact of the installed catalog a trial installation compares, as
+/// `(part, object, state, role, grantor)`, in every schema but the ones of
+/// PostgreSQL itself. `$1` keeps only the facts that define one table with its
+/// indexes and owned sequences, and `$2` names the runtime role.
+///
+/// A null privilege list stands for the built-in default, so it is read as
+/// that default: a `REVOKE` that takes nothing away changes no fact. Roles are
+/// the ones this database uses, with every role they are a member of.
+const CATALOG_ENTRIES_SQL: &str = r#"WITH RECURSIVE user_schema AS MATERIALIZED (
+    SELECT n.oid, n.nspowner, n.nspacl
+      FROM pg_catalog.pg_namespace n
+     WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'
+), relation AS MATERIALIZED (
+    SELECT c.*,
+           sequence_of.refobjid AS owning_table,
+           sequence_of.refobjsubid AS owning_column,
+           COALESCE(x.indrelid, sequence_of.refobjid, c.oid) AS subject
+      FROM pg_catalog.pg_class c
+      JOIN user_schema n ON n.oid = c.relnamespace
+      LEFT JOIN pg_catalog.pg_index x ON x.indexrelid = c.oid
+      LEFT JOIN pg_catalog.pg_depend sequence_of
+        ON c.relkind = 'S'
+       AND sequence_of.classid = 'pg_catalog.pg_class'::regclass
+       AND sequence_of.objid = c.oid
+       AND sequence_of.refclassid = 'pg_catalog.pg_class'::regclass
+       AND sequence_of.deptype IN ('a', 'i')
+), this_database AS MATERIALIZED (
+    SELECT d.oid, d.datdba, d.datacl
+      FROM pg_catalog.pg_database d
+     WHERE d.datname = pg_catalog.current_database()
+), used_role(oid) AS (
+    SELECT r.oid
+      FROM pg_catalog.pg_roles r
+     WHERE r.rolname::text IN (current_user::text, $2::text)
+    UNION
+    SELECT d.refobjid
+      FROM pg_catalog.pg_shdepend d
+      JOIN this_database
+        ON this_database.oid = d.dbid
+        OR (d.classid = 'pg_catalog.pg_database'::regclass AND this_database.oid = d.objid)
+     WHERE d.refclassid = 'pg_catalog.pg_authid'::regclass
+    UNION
+    SELECT m.roleid
+      FROM pg_catalog.pg_auth_members m
+      JOIN used_role ON used_role.oid = m.member
+), owned(subject, classid, objid, owner) AS (
+    SELECT subject, 'pg_catalog.pg_class'::regclass::oid, oid, relowner
+      FROM relation
+     WHERE relkind NOT IN ('i', 'I')
+    UNION ALL
+    SELECT NULL, 'pg_catalog.pg_namespace'::regclass, oid, nspowner FROM user_schema
+    UNION ALL
+    SELECT NULL, 'pg_catalog.pg_database'::regclass, oid, datdba FROM this_database
+    UNION ALL
+    SELECT NULL, 'pg_catalog.pg_proc'::regclass, p.oid, p.proowner
+      FROM pg_catalog.pg_proc p
+      JOIN user_schema n ON n.oid = p.pronamespace
+), granted(subject, classid, objid, objsubid, acl) AS (
+    SELECT subject, 'pg_catalog.pg_class'::regclass::oid, oid, 0,
+           COALESCE(relacl, pg_catalog.acldefault(
+               CASE WHEN relkind = 'S' THEN 's' ELSE 'r' END::"char", relowner))
+      FROM relation
+     WHERE relkind NOT IN ('i', 'I', 'c')
+    UNION ALL
+    SELECT r.subject, 'pg_catalog.pg_class'::regclass, r.oid, a.attnum, a.attacl
+      FROM relation r
+      JOIN pg_catalog.pg_attribute a ON a.attrelid = r.oid AND a.attacl IS NOT NULL
+    UNION ALL
+    SELECT NULL, 'pg_catalog.pg_namespace'::regclass, oid, 0,
+           COALESCE(nspacl, pg_catalog.acldefault('n', nspowner))
+      FROM user_schema
+    UNION ALL
+    SELECT NULL, 'pg_catalog.pg_database'::regclass, oid, 0,
+           COALESCE(datacl, pg_catalog.acldefault('d', datdba))
+      FROM this_database
+    UNION ALL
+    SELECT NULL, 'pg_catalog.pg_proc'::regclass, p.oid, 0,
+           COALESCE(p.proacl, pg_catalog.acldefault('f', p.proowner))
+      FROM pg_catalog.pg_proc p
+      JOIN user_schema n ON n.oid = p.pronamespace
+), entry(part, subject, classid, objid, objsubid, state, role, grantor) AS (
+    SELECT 'relation', r.subject, 'pg_catalog.pg_class'::regclass::oid, r.oid, 0,
+           pg_catalog.jsonb_build_array(
+               r.relkind, r.relpersistence, r.relrowsecurity, r.relforcerowsecurity,
+               r.relreplident, r.reloptions,
+               (SELECT m.amname FROM pg_catalog.pg_am m WHERE m.oid = r.relam),
+               pg_catalog.pg_get_expr(r.relpartbound, r.oid),
+               ARRAY(SELECT i.inhparent::regclass::text
+                       FROM pg_catalog.pg_inherits i
+                      WHERE i.inhrelid = r.oid
+                      ORDER BY i.inhseqno),
+               r.owning_table::regclass, r.owning_column)::text,
+           NULL::oid, NULL::oid
+      FROM relation r
+    UNION ALL
+    SELECT 'column', r.subject, 'pg_catalog.pg_class'::regclass, r.oid, a.attnum,
+           pg_catalog.jsonb_build_array(
+               pg_catalog.format_type(a.atttypid, a.atttypmod), a.attnotnull,
+               pg_catalog.pg_get_expr(d.adbin, d.adrelid), a.attidentity, a.attgenerated,
+               a.attcollation::regcollation, a.attstorage, a.attcompression,
+               a.attoptions)::text,
+           NULL, NULL
+      FROM relation r
+      JOIN pg_catalog.pg_attribute a
+        ON a.attrelid = r.oid AND a.attnum > 0 AND NOT a.attisdropped
+      LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid = r.oid AND d.adnum = a.attnum
+     WHERE r.relkind NOT IN ('i', 'I')
+    UNION ALL
+    SELECT 'constraint', r.subject, 'pg_catalog.pg_constraint'::regclass, x.oid, 0,
+           pg_catalog.pg_get_constraintdef(x.oid, false), NULL, NULL
+      FROM relation r
+      JOIN pg_catalog.pg_constraint x ON x.conrelid = r.oid
+    UNION ALL
+    SELECT 'index', r.subject, 'pg_catalog.pg_class'::regclass, r.oid, 0,
+           pg_catalog.jsonb_build_array(
+               pg_catalog.pg_get_indexdef(r.oid, 0, false),
+               x.indisvalid, x.indisready, x.indislive, x.indimmediate)::text,
+           NULL, NULL
+      FROM relation r
+      JOIN pg_catalog.pg_index x ON x.indexrelid = r.oid
+    UNION ALL
+    SELECT 'trigger', CASE WHEN t.tgisinternal THEN NULL ELSE r.subject END,
+           'pg_catalog.pg_trigger'::regclass, t.oid, 0,
+           pg_catalog.jsonb_build_array(pg_catalog.pg_get_triggerdef(t.oid), t.tgenabled)::text,
+           NULL, NULL
+      FROM relation r
+      JOIN pg_catalog.pg_trigger t ON t.tgrelid = r.oid
+    UNION ALL
+    SELECT 'policy', r.subject, 'pg_catalog.pg_policy'::regclass, p.oid, 0,
+           pg_catalog.jsonb_build_array(
+               p.polcmd, p.polpermissive, 0 = ANY(p.polroles),
+               pg_catalog.pg_get_expr(p.polqual, p.polrelid),
+               pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid))::text,
+           NULL, NULL
+      FROM relation r
+      JOIN pg_catalog.pg_policy p ON p.polrelid = r.oid
+    UNION ALL
+    SELECT 'policy role', r.subject, 'pg_catalog.pg_policy'::regclass, p.oid, 0,
+           NULL, policy_role.oid, NULL
+      FROM relation r
+      JOIN pg_catalog.pg_policy p ON p.polrelid = r.oid
+     CROSS JOIN LATERAL pg_catalog.unnest(p.polroles) AS policy_role(oid)
+     WHERE policy_role.oid <> 0
+    UNION ALL
+    SELECT 'rule', r.subject, 'pg_catalog.pg_rewrite'::regclass, w.oid, 0,
+           pg_catalog.jsonb_build_array(pg_catalog.pg_get_ruledef(w.oid), w.ev_enabled)::text,
+           NULL, NULL
+      FROM relation r
+      JOIN pg_catalog.pg_rewrite w ON w.ev_class = r.oid
+    UNION ALL
+    SELECT 'sequence settings', r.subject, 'pg_catalog.pg_class'::regclass, r.oid, 0,
+           pg_catalog.jsonb_build_array(
+               pg_catalog.format_type(s.seqtypid, NULL), s.seqstart, s.seqincrement,
+               s.seqmin, s.seqmax, s.seqcache, s.seqcycle)::text,
+           NULL, NULL
+      FROM relation r
+      JOIN pg_catalog.pg_sequence s ON s.seqrelid = r.oid
+    UNION ALL
+    SELECT 'owner', subject, classid, objid, 0, NULL, owner, NULL FROM owned
+    UNION ALL
+    SELECT 'grant', g.subject, g.classid, g.objid, g.objsubid,
+           pg_catalog.concat(
+               acl.privilege_type, CASE WHEN acl.is_grantable THEN ' with grant option' END),
+           acl.grantee, acl.grantor
+      FROM granted g
+     CROSS JOIN LATERAL pg_catalog.aclexplode(g.acl) AS acl
+    UNION ALL
+    SELECT 'storage file', NULL, 'pg_catalog.pg_class'::regclass, r.oid, 0,
+           pg_catalog.pg_relation_filenode(r.oid)::text, NULL, NULL
+      FROM relation r
+     WHERE pg_catalog.pg_relation_filenode(r.oid) IS NOT NULL
+    UNION ALL
+    SELECT 'function', NULL, 'pg_catalog.pg_proc'::regclass, p.oid, 0,
+           (pg_catalog.to_jsonb(p) - ARRAY['oid', 'proowner', 'proacl'])::text, NULL, NULL
+      FROM pg_catalog.pg_proc p
+      JOIN user_schema n ON n.oid = p.pronamespace
+    UNION ALL
+    SELECT 'object', NULL, d.classid, d.objid, 0, NULL, NULL, NULL
+      FROM pg_catalog.pg_depend d
+      JOIN user_schema n
+        ON d.refclassid = 'pg_catalog.pg_namespace'::regclass AND n.oid = d.refobjid
+    UNION ALL
+    SELECT 'comment', NULL, d.classoid, d.objoid, d.objsubid, d.description, NULL, NULL
+      FROM pg_catalog.pg_description d
+     WHERE d.objoid >= 16384
+    UNION ALL
+    SELECT 'default privileges', NULL, 'pg_catalog.pg_default_acl'::regclass, d.oid, 0,
+           (SELECT pg_catalog.jsonb_agg(
+                       pg_catalog.to_jsonb(acl)
+                       ORDER BY acl.grantee, acl.grantor, acl.privilege_type)
+              FROM pg_catalog.aclexplode(d.defaclacl) AS acl)::text,
+           NULL, NULL
+      FROM pg_catalog.pg_default_acl d
+    UNION ALL
+    SELECT 'extension', NULL, 'pg_catalog.pg_extension'::regclass, e.oid, 0,
+           (pg_catalog.to_jsonb(e) - 'oid')::text, NULL, NULL
+      FROM pg_catalog.pg_extension e
+    UNION ALL
+    SELECT 'role', NULL, 'pg_catalog.pg_authid'::regclass, r.oid, 0,
+           (pg_catalog.to_jsonb(r) - ARRAY['rolpassword', 'rolconfig'])::text, NULL, NULL
+      FROM pg_catalog.pg_roles r
+      JOIN used_role ON used_role.oid = r.oid
+    UNION ALL
+    SELECT 'setting', NULL,
+           CASE WHEN s.setrole = 0 THEN 'pg_catalog.pg_database'::regclass
+                ELSE 'pg_catalog.pg_authid'::regclass END,
+           CASE WHEN s.setrole = 0 THEN this_database.oid ELSE s.setrole END, 0,
+           pg_catalog.to_jsonb(s)::text, NULL, NULL
+      FROM pg_catalog.pg_db_role_setting s
+      JOIN this_database ON s.setdatabase IN (0, this_database.oid)
+     WHERE s.setrole = 0 OR s.setrole IN (SELECT oid FROM used_role)
+    UNION ALL
+    SELECT 'membership', NULL, 'pg_catalog.pg_auth_members'::regclass, m.oid, 0,
+           (pg_catalog.to_jsonb(m) - 'oid')::text, NULL, NULL
+      FROM pg_catalog.pg_auth_members m
+     WHERE m.roleid IN (SELECT oid FROM used_role)
+        OR m.member IN (SELECT oid FROM used_role)
+)
+SELECT entry.part,
+       COALESCE(named.type || ' ' || named.identity,
+                pg_catalog.concat_ws(' ', entry.classid::regclass, entry.objid)) AS object,
+       COALESCE(entry.state, '') AS state,
+       entry.role,
+       entry.grantor
+  FROM entry
+ CROSS JOIN LATERAL pg_catalog.pg_identify_object(
+            entry.classid, entry.objid, entry.objsubid) AS named
+ WHERE $1::oid IS NULL OR entry.subject = $1"#;
+
+/// One fact of the installed catalog.
+#[derive(Eq, Ord, PartialEq, PartialOrd)]
+struct CatalogEntry {
+    part: String,
+    object: String,
+    state: String,
+    /// The role an owner, a grant, or a policy names. Zero is `PUBLIC`. The id
+    /// is kept because a label would not show that two roles changed places.
+    role: Option<u32>,
+    grantor: Option<u32>,
+}
+
+/// The installed catalog at one moment: the managed schema fingerprint, and
+/// the facts it does not hold or cannot name.
+pub(crate) struct CatalogSnapshot {
+    fingerprint: String,
+    entries: BTreeSet<CatalogEntry>,
+}
+
+/// One object that differs between two snapshots, and which part of it. It
+/// carries no value of that part.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(crate) struct CatalogDifference {
+    pub(crate) part: String,
+    pub(crate) object: String,
+}
+
+impl CatalogSnapshot {
+    /// Names everything that was added, removed, or changed between the two.
+    #[cfg_attr(
+        not(all(test, feature = "postgres-test")),
+        expect(
+            dead_code,
+            reason = "only the PostgreSQL tests call it until a plan does"
+        )
+    )]
+    pub(crate) fn difference(&self, other: &Self) -> BTreeSet<CatalogDifference> {
+        let mut differences: BTreeSet<_> = self
+            .entries
+            .symmetric_difference(&other.entries)
+            .map(|entry| CatalogDifference {
+                part: entry.part.clone(),
+                object: entry.object.clone(),
+            })
+            .collect();
+        if self.fingerprint != other.fingerprint {
+            differences.insert(CatalogDifference {
+                part: "fingerprint".to_owned(),
+                object: "managed schemas".to_owned(),
+            });
+        }
+        differences
+    }
+}
+
+/// Reads the installed catalog inside the caller's transaction. Two snapshots
+/// compare only when both were taken with the same arguments.
+#[cfg_attr(
+    not(all(test, feature = "postgres-test")),
+    expect(
+        dead_code,
+        reason = "only the PostgreSQL tests call it until a plan does"
+    )
+)]
+pub(crate) async fn snapshot(
+    client: &impl GenericClient,
+    runtime_role: &SqlIdentifier,
+    expected_catalog: &ExpectedManagedCatalog,
+    accepted_prepared: &BTreeSet<String>,
+) -> Result<CatalogSnapshot> {
+    Ok(CatalogSnapshot {
+        fingerprint: fingerprint_catalog(client, runtime_role, expected_catalog, accepted_prepared)
+            .await?,
+        entries: catalog_entries(client, None, runtime_role).await?,
+    })
+}
+
+/// Digests what defines one installed table: its columns, constraints,
+/// indexes, triggers, policies, rules, row security flags, owned sequences,
+/// and every grant. The migration role, which reads it, stands as the owner
+/// and the runtime role as the runtime, so the digest is the same in every
+/// database of one PostgreSQL major version. Any other owner or grantee is
+/// refused. `None` means the table does not exist.
+#[cfg_attr(
+    not(all(test, feature = "postgres-test")),
+    expect(
+        dead_code,
+        reason = "only the PostgreSQL tests call it until a plan does"
+    )
+)]
+pub(crate) async fn table_definition(
+    client: &impl GenericClient,
+    table: &str,
+    runtime_role: &SqlIdentifier,
+) -> Result<Option<String>> {
+    let row = client
+        .query_one(
+            "SELECT pg_catalog.to_regclass($1)::oid,
+                    (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = current_user),
+                    (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = $2)",
+            &[&table, &runtime_role.as_str()],
+        )
+        .await?;
+    let Some(table) = row.get::<_, Option<u32>>(0) else {
+        return Ok(None);
+    };
+    let owner: u32 = row.get(1);
+    let runtime: Option<u32> = row.get(2);
+    let label = |role: Option<u32>| match role {
+        None => Ok(""),
+        Some(role) if role == owner => Ok("owner"),
+        Some(role) if Some(role) == runtime => Ok("runtime"),
+        Some(_) => Err(PostgresKernelError::CatalogInvariant(
+            "a role other than the migration role and the runtime role owns an \
+             engine table or holds a privilege on it",
+        )),
+    };
+    // Labels replace the ids before the order is fixed, because two databases
+    // give the same roles ids in another order.
+    let mut facts = BTreeSet::new();
+    for entry in catalog_entries(client, Some(table), runtime_role).await? {
+        let (role, grantor) = (label(entry.role)?, label(entry.grantor)?);
+        facts.insert([
+            entry.part,
+            entry.object,
+            entry.state,
+            role.to_owned(),
+            grantor.to_owned(),
+        ]);
+    }
+    let parts: Vec<&str> = facts.iter().flatten().map(String::as_str).collect();
+    Ok(Some(sha256_reference("breg/table-definition/v1", &parts)))
+}
+
+async fn catalog_entries(
+    client: &impl GenericClient,
+    table: Option<u32>,
+    runtime_role: &SqlIdentifier,
+) -> Result<BTreeSet<CatalogEntry>> {
+    // PostgreSQL leaves out the schema of a name the search path finds, so
+    // every definition is written under the same path.
+    let prior_search_path: String = client
+        .query_one("SELECT pg_catalog.current_setting('search_path')", &[])
+        .await?
+        .get(0);
+    let set_search_path = "SELECT pg_catalog.set_config('search_path', $1, true)";
+    client.execute(set_search_path, &[&"pg_catalog"]).await?;
+    let rows = client
+        .query(CATALOG_ENTRIES_SQL, &[&table, &runtime_role.as_str()])
+        .await?;
+    client
+        .execute(set_search_path, &[&prior_search_path])
+        .await?;
+    Ok(rows
+        .into_iter()
+        .map(|row| CatalogEntry {
+            part: row.get(0),
+            object: row.get(1),
+            state: row.get(2),
+            role: row.get(3),
+            grantor: row.get(4),
+        })
+        .collect())
+}
+
+/// Names each text sorting order whose recorded version is not the one the
+/// server sorts by now: the database default, and every collation an index of
+/// a managed schema uses. Such an index can miss rows until it is rebuilt.
+#[cfg_attr(
+    not(all(test, feature = "postgres-test")),
+    expect(
+        dead_code,
+        reason = "only the PostgreSQL tests call it until a plan does"
+    )
+)]
+pub(crate) async fn outdated_text_sorting(client: &impl GenericClient) -> Result<Vec<String>> {
+    Ok(client
+        .query(
+            "WITH managed_index AS (
+                 SELECT x.indexrelid, x.indcollation
+                   FROM pg_catalog.pg_index x
+                   JOIN pg_catalog.pg_class c ON c.oid = x.indexrelid
+                   JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                  WHERE n.nspname = ANY($1::text[])
+             ), used_collation(oid) AS (
+                 SELECT pg_catalog.unnest(indcollation) FROM managed_index
+                 UNION
+                 -- A collation inside an index expression or predicate, except
+                 -- one PostgreSQL ships: it records no dependency on those.
+                 SELECT d.refobjid
+                   FROM pg_catalog.pg_depend d
+                   JOIN managed_index ON managed_index.indexrelid = d.objid
+                  WHERE d.classid = 'pg_catalog.pg_class'::regclass
+                    AND d.refclassid = 'pg_catalog.pg_collation'::regclass
+             )
+             SELECT 'database default'
+               FROM pg_catalog.pg_database d
+              WHERE d.datname = pg_catalog.current_database()
+                AND d.datcollversion IS DISTINCT FROM
+                    pg_catalog.pg_database_collation_actual_version(d.oid)
+             UNION ALL
+             SELECT 'collation ' || pg_catalog.format('%I.%I', n.nspname, c.collname)
+               FROM pg_catalog.pg_collation c
+               JOIN pg_catalog.pg_namespace n ON n.oid = c.collnamespace
+              WHERE c.oid IN (SELECT oid FROM used_collation)
+                -- The default collation has the version of the database.
+                AND c.collprovider <> 'd'
+                AND c.collversion IS DISTINCT FROM
+                    pg_catalog.pg_collation_actual_version(c.oid)
+              ORDER BY 1",
+            &[&MANAGED_SCHEMAS],
+        )
+        .await?
+        .into_iter()
+        .map(|row| row.get(0))
+        .collect())
+}
+
 async fn current_role(client: &impl GenericClient) -> Result<SqlIdentifier> {
     let role: String = client.query_one("SELECT current_user", &[]).await?.get(0);
     SqlIdentifier::parse(&role)
@@ -4732,6 +5180,755 @@ mod tests {
             assert_eq!(object.runtime_privileges, expected);
             assert!(object.spatial_bbox_privileges.is_empty());
             assert_eq!(object.row_security, Some((false, false)));
+        }
+    }
+
+    #[cfg(feature = "postgres-test")]
+    mod snapshots {
+        use tokio::task::JoinHandle;
+        use tokio_postgres::Client;
+
+        use super::super::*;
+        use crate::postgres::{
+            install_compiled_schema, posture_test_support::TestDatabase, SqlIdentifier,
+        };
+
+        /// An engine table that nothing else in the catalog depends on.
+        const ENGINE_TABLE: &str = "registry_internal.registry_subject_access_log";
+
+        /// The minimal registry, installed for its own migration and runtime
+        /// roles.
+        struct Installed {
+            database: TestDatabase,
+            migration: Client,
+            migration_task: JoinHandle<()>,
+            catalog: ExpectedManagedCatalog,
+            /// The table of the one Record type.
+            records: String,
+            /// The column of its one text field.
+            label: String,
+        }
+
+        impl Installed {
+            async fn create() -> Self {
+                let database = TestDatabase::create(1).await;
+                let (migration, migration_task) = database.connect_migration().await;
+                let registry = super::minimal_compiled_registry();
+                let entry = &registry.entities()["entry"];
+                database.provision_policy_roles(&registry).await;
+                install_compiled_schema(&migration, &registry, &database.runtime_role)
+                    .await
+                    .expect("the migration role installs the compiled schema");
+                Self {
+                    database,
+                    migration,
+                    migration_task,
+                    catalog: ExpectedManagedCatalog::compiled(&registry),
+                    records: format!("registry_data.{}", entry.physical_table),
+                    label: entry.fields["label"].physical_name.clone(),
+                }
+            }
+
+            /// Read by the migration role inside a transaction, as a trial
+            /// installation reads it.
+            async fn snapshot(&self) -> CatalogSnapshot {
+                self.migration.batch_execute("BEGIN").await.unwrap();
+                let taken = snapshot(
+                    &self.migration,
+                    &self.database.runtime_role,
+                    &self.catalog,
+                    &BTreeSet::new(),
+                )
+                .await
+                .expect("the migration role reads the installed catalog");
+                self.migration.batch_execute("ROLLBACK").await.unwrap();
+                taken
+            }
+
+            async fn definition(&self, runtime_role: &SqlIdentifier) -> Result<Option<String>> {
+                self.migration.batch_execute("BEGIN").await.unwrap();
+                let measured = table_definition(&self.migration, ENGINE_TABLE, runtime_role).await;
+                self.migration.batch_execute("ROLLBACK").await.unwrap();
+                measured
+            }
+
+            async fn administer(&self, statements: &str) {
+                self.database
+                    .admin
+                    .batch_execute(statements)
+                    .await
+                    .unwrap_or_else(|error| panic!("{statements}: {error:?}"));
+            }
+
+            async fn database_name(&self) -> String {
+                self.database
+                    .admin
+                    .query_one("SELECT pg_catalog.quote_ident(current_database())", &[])
+                    .await
+                    .unwrap()
+                    .get(0)
+            }
+
+            /// The differences the administrator's statements make. The
+            /// fingerprint is one of them only when it changed too.
+            async fn changed_by(&self, statements: &str) -> Vec<(String, String)> {
+                let before = self.snapshot().await;
+                self.administer(statements).await;
+                before
+                    .difference(&self.snapshot().await)
+                    .into_iter()
+                    .map(|difference| (difference.part, difference.object))
+                    .collect()
+            }
+
+            async fn assert_changes(&self, statements: &str, expected: &[(&str, &str)]) {
+                let expected: Vec<(String, String)> = expected
+                    .iter()
+                    .map(|(part, object)| ((*part).to_owned(), (*object).to_owned()))
+                    .collect();
+                assert_eq!(self.changed_by(statements).await, expected, "{statements}");
+            }
+
+            async fn cleanup(self) {
+                self.migration_task.abort();
+                self.database.cleanup().await;
+            }
+        }
+
+        #[tokio::test]
+        async fn a_snapshot_names_a_grant_that_changed_role_column_option_or_grantor() {
+            let installed = Installed::create().await;
+            let records = installed.records.clone();
+            let label = installed.label.clone();
+            let table = format!("table {records}");
+            let policy = format!("policy keep on {records}");
+            let runtime = installed.database.runtime_role.as_str().to_owned();
+            let intruder = installed.database.intruder_role.as_str().to_owned();
+
+            // The package names neither role, so the fingerprint gives both
+            // the same label and does not see them change places.
+            installed
+                .administer(&format!(
+                    "GRANT SELECT ON {records} TO \"{intruder}\";
+                     GRANT INSERT ON {records} TO pg_monitor;
+                     CREATE POLICY keep ON {records} TO \"{intruder}\" USING (true);"
+                ))
+                .await;
+            installed
+                .assert_changes(
+                    &format!(
+                        "REVOKE SELECT ON {records} FROM \"{intruder}\";
+                         REVOKE INSERT ON {records} FROM pg_monitor;
+                         GRANT INSERT ON {records} TO \"{intruder}\";
+                         GRANT SELECT ON {records} TO pg_monitor;"
+                    ),
+                    &[("grant", &table)],
+                )
+                .await;
+            installed
+                .assert_changes(
+                    &format!("ALTER POLICY keep ON {records} TO pg_monitor"),
+                    &[("policy role", &policy)],
+                )
+                .await;
+            installed
+                .assert_changes(
+                    &format!("GRANT REFERENCES ({label}) ON {records} TO \"{intruder}\""),
+                    &[("grant", &format!("table column {records}.{label}"))],
+                )
+                .await;
+            // The fingerprint leaves every grant to the runtime role out.
+            installed
+                .assert_changes(
+                    &format!("GRANT SELECT ON {records} TO \"{runtime}\" WITH GRANT OPTION"),
+                    &[("grant", &table)],
+                )
+                .await;
+            // The other role has the privilege already. Only who granted it
+            // is another.
+            installed
+                .administer(&format!("GRANT SELECT ON {records} TO \"{intruder}\""))
+                .await;
+            installed
+                .assert_changes(
+                    &format!(
+                        "SET ROLE \"{runtime}\";
+                         GRANT SELECT ON {records} TO \"{intruder}\";
+                         RESET ROLE;"
+                    ),
+                    &[("fingerprint", "managed schemas"), ("grant", &table)],
+                )
+                .await;
+            installed.cleanup().await;
+        }
+
+        #[tokio::test]
+        async fn a_snapshot_names_a_changed_grant_or_owner_on_every_kind_of_object() {
+            let installed = Installed::create().await;
+            let runtime = installed.database.runtime_role.as_str().to_owned();
+            let intruder = installed.database.intruder_role.as_str().to_owned();
+            let migration = installed.database.migration_role.as_str().to_owned();
+            let database = installed.database_name().await;
+            let records = &installed.records;
+            // The database already uses the role, so it is no new role below.
+            installed
+                .administer(&format!("GRANT SELECT ON {records} TO \"{intruder}\""))
+                .await;
+            // The kind and name each `ALTER ... OWNER TO` takes are the ones
+            // the difference names.
+            for (privilege, kind, name) in [
+                ("TRUNCATE", "table", records.as_str()),
+                ("INSERT", "view", "registry_source.entry"),
+                (
+                    "UPDATE",
+                    "sequence",
+                    "registry_internal.registry_outbox_outbox_id_seq",
+                ),
+                (
+                    "EXECUTE",
+                    "function",
+                    "registry_internal.expire_subject_access_log()",
+                ),
+                ("CREATE", "schema", "registry_data"),
+                ("CREATE", "schema", "public"),
+                ("TEMPORARY", "database", database.as_str()),
+            ] {
+                let object = format!("{kind} {name}");
+                let on = match kind {
+                    "view" => format!("TABLE {name}"),
+                    _ => format!("{} {name}", kind.to_uppercase()),
+                };
+                let granted = installed
+                    .changed_by(&format!("GRANT {privilege} ON {on} TO \"{intruder}\""))
+                    .await;
+                assert!(
+                    granted.contains(&("grant".to_owned(), object.clone())),
+                    "{object}: {granted:?}"
+                );
+                assert!(
+                    granted
+                        .iter()
+                        .all(|(part, named)| part == "fingerprint" || *named == object),
+                    "{object}: {granted:?}"
+                );
+                // A sequence has the owner of the table that owns it.
+                if kind == "sequence" {
+                    continue;
+                }
+                let owned = installed
+                    .changed_by(&format!("ALTER {kind} {name} OWNER TO \"{intruder}\""))
+                    .await;
+                assert!(
+                    owned.contains(&("owner".to_owned(), object.clone())),
+                    "{object}: {owned:?}"
+                );
+            }
+
+            let defaults =
+                format!("default acl for role {migration} in schema registry_internal on tables");
+            installed
+                .assert_changes(
+                    &format!(
+                        "ALTER DEFAULT PRIVILEGES FOR ROLE \"{migration}\"
+                             IN SCHEMA registry_internal
+                             GRANT SELECT ON TABLES TO \"{intruder}\""
+                    ),
+                    &[("default privileges", &defaults), ("object", &defaults)],
+                )
+                .await;
+            installed
+                .assert_changes(
+                    &format!(
+                        "ALTER DEFAULT PRIVILEGES FOR ROLE \"{migration}\"
+                             IN SCHEMA registry_internal
+                             GRANT INSERT ON TABLES TO \"{runtime}\""
+                    ),
+                    &[("default privileges", &defaults)],
+                )
+                .await;
+            installed.cleanup().await;
+        }
+
+        #[tokio::test]
+        async fn a_revoke_that_takes_nothing_away_is_no_difference() {
+            let installed = Installed::create().await;
+            let runtime = installed.database.runtime_role.as_str().to_owned();
+            installed
+                .administer(
+                    "CREATE TABLE public.plain (id integer);
+                     CREATE SEQUENCE public.plain_ids;
+                     CREATE FUNCTION public.plain_one() RETURNS integer LANGUAGE sql AS 'SELECT 1';
+                     CREATE SCHEMA plain;",
+                )
+                .await;
+            let written = "SELECT count(*) FROM (
+                     SELECT relacl FROM pg_catalog.pg_class
+                      WHERE oid IN ('public.plain'::regclass, 'public.plain_ids'::regclass)
+                     UNION ALL SELECT proacl FROM pg_catalog.pg_proc
+                      WHERE oid = 'public.plain_one'::regproc
+                     UNION ALL SELECT nspacl FROM pg_catalog.pg_namespace WHERE nspname = 'plain'
+                 ) AS lists(acl) WHERE acl IS NOT NULL";
+            let admin = &installed.database.admin;
+            assert_eq!(
+                admin
+                    .query_one(written, &[])
+                    .await
+                    .unwrap()
+                    .get::<_, i64>(0),
+                0
+            );
+            installed
+                .assert_changes(
+                    &format!(
+                        "REVOKE ALL ON public.plain FROM \"{runtime}\";
+                         REVOKE ALL ON SEQUENCE public.plain_ids FROM \"{runtime}\";
+                         REVOKE ALL ON FUNCTION public.plain_one() FROM \"{runtime}\";
+                         REVOKE ALL ON SCHEMA plain FROM \"{runtime}\";"
+                    ),
+                    &[],
+                )
+                .await;
+            // PostgreSQL wrote each default list out, and the snapshot reads
+            // the two forms as one.
+            assert_eq!(
+                admin
+                    .query_one(written, &[])
+                    .await
+                    .unwrap()
+                    .get::<_, i64>(0),
+                4
+            );
+            installed
+                .assert_changes(
+                    "REVOKE EXECUTE ON FUNCTION public.plain_one() FROM PUBLIC",
+                    &[("grant", "function public.plain_one()")],
+                )
+                .await;
+            installed.cleanup().await;
+        }
+
+        #[tokio::test]
+        async fn a_snapshot_names_changed_roles_settings_and_memberships() {
+            let installed = Installed::create().await;
+            let runtime = installed.database.runtime_role.as_str().to_owned();
+            let intruder = installed.database.intruder_role.as_str().to_owned();
+            let role = format!("role {runtime}");
+            let membership =
+                format!("role membership membership of role {runtime} in role {intruder}");
+            installed
+                .assert_changes(
+                    &format!("GRANT \"{intruder}\" TO \"{runtime}\""),
+                    &[
+                        ("membership", &membership),
+                        ("role", &format!("role {intruder}")),
+                    ],
+                )
+                .await;
+            installed
+                .assert_changes(
+                    &format!("GRANT \"{intruder}\" TO \"{runtime}\" WITH ADMIN OPTION"),
+                    &[("membership", &membership)],
+                )
+                .await;
+            // A role counts once this database names it, and once a role that
+            // counts is a member of it.
+            let stranger = format!("{runtime}_stranger");
+            let database = installed.database_name().await;
+            installed
+                .assert_changes(&format!("CREATE ROLE \"{stranger}\""), &[])
+                .await;
+            installed
+                .assert_changes(
+                    &format!("GRANT \"{stranger}\" TO \"{intruder}\""),
+                    &[
+                        (
+                            "membership",
+                            &format!(
+                                "role membership membership of role {intruder} in role {stranger}"
+                            ),
+                        ),
+                        ("role", &format!("role {stranger}")),
+                    ],
+                )
+                .await;
+            installed
+                .administer(&format!(
+                    "REVOKE \"{stranger}\" FROM \"{intruder}\";
+                     GRANT CONNECT ON DATABASE {database} TO \"{stranger}\";"
+                ))
+                .await;
+            installed
+                .assert_changes(
+                    &format!("ALTER ROLE \"{stranger}\" CREATEDB"),
+                    &[("role", &format!("role {stranger}"))],
+                )
+                .await;
+            installed
+                .administer(&format!(
+                    "REVOKE CONNECT ON DATABASE {database} FROM \"{stranger}\";
+                     DROP ROLE \"{stranger}\";"
+                ))
+                .await;
+            installed
+                .assert_changes(
+                    &format!("ALTER ROLE \"{runtime}\" BYPASSRLS"),
+                    &[("role", &role)],
+                )
+                .await;
+            installed
+                .assert_changes(
+                    &format!("ALTER ROLE \"{runtime}\" SET row_security = off"),
+                    &[("setting", &role)],
+                )
+                .await;
+            installed
+                .assert_changes(
+                    &format!("ALTER DATABASE {database} SET row_security = off"),
+                    &[("setting", &format!("database {database}"))],
+                )
+                .await;
+            installed.cleanup().await;
+        }
+
+        #[tokio::test]
+        async fn a_snapshot_names_objects_outside_the_managed_schemas() {
+            let installed = Installed::create().await;
+            installed
+                .assert_changes(
+                    "CREATE TABLE public.extra (id integer)",
+                    &[
+                        ("column", "table column public.extra.id"),
+                        ("grant", "table public.extra"),
+                        ("object", "table public.extra"),
+                        ("owner", "table public.extra"),
+                        ("relation", "table public.extra"),
+                        ("storage file", "table public.extra"),
+                    ],
+                )
+                .await;
+            installed
+                .assert_changes(
+                    "ALTER TABLE public.extra ENABLE ROW LEVEL SECURITY",
+                    &[("relation", "table public.extra")],
+                )
+                .await;
+            installed
+                .assert_changes(
+                    "CREATE FUNCTION public.extra_one() RETURNS integer LANGUAGE sql AS 'SELECT 1'",
+                    &[
+                        ("function", "function public.extra_one()"),
+                        ("grant", "function public.extra_one()"),
+                        ("object", "function public.extra_one()"),
+                        ("owner", "function public.extra_one()"),
+                    ],
+                )
+                .await;
+            installed
+                .assert_changes(
+                    "ALTER FUNCTION public.extra_one() SECURITY DEFINER",
+                    &[("function", "function public.extra_one()")],
+                )
+                .await;
+            installed
+                .assert_changes(
+                    "CREATE TYPE public.extra_kind AS ENUM ('one')",
+                    &[("object", "type public.extra_kind")],
+                )
+                .await;
+            installed
+                .assert_changes(
+                    "CREATE SCHEMA extra",
+                    &[("grant", "schema extra"), ("owner", "schema extra")],
+                )
+                .await;
+            installed.cleanup().await;
+        }
+
+        #[tokio::test]
+        async fn a_snapshot_names_what_the_fingerprint_does_not_hold() {
+            let installed = Installed::create().await;
+            let records = installed.records.clone();
+            let table = format!("table {records}");
+            installed
+                .administer(&format!(
+                    "CREATE FUNCTION public.keep() RETURNS trigger LANGUAGE plpgsql
+                         AS 'BEGIN RETURN NEW; END';
+                     CREATE TRIGGER keep BEFORE UPDATE ON {records}
+                         FOR EACH ROW EXECUTE FUNCTION public.keep();"
+                ))
+                .await;
+            installed
+                .assert_changes(
+                    &format!("ALTER TABLE {records} DISABLE TRIGGER keep"),
+                    &[("trigger", &format!("trigger keep on {records}"))],
+                )
+                .await;
+            let policy: String = installed
+                .database
+                .admin
+                .query_one(
+                    "SELECT pg_catalog.quote_ident(polname) FROM pg_catalog.pg_policy
+                      WHERE polrelid = pg_catalog.to_regclass($1) ORDER BY 1 LIMIT 1",
+                    &[&records],
+                )
+                .await
+                .expect("the Record table has a row policy")
+                .get(0);
+            installed
+                .assert_changes(
+                    &format!("COMMENT ON POLICY {policy} ON {records} IS 'another marker'"),
+                    &[("comment", &format!("policy {policy} on {records}"))],
+                )
+                .await;
+            let outbox = "sequence registry_internal.registry_outbox_outbox_id_seq";
+            let step = installed
+                .changed_by(
+                    "ALTER SEQUENCE registry_internal.registry_outbox_outbox_id_seq INCREMENT BY 2",
+                )
+                .await;
+            assert!(
+                step.contains(&("sequence settings".to_owned(), outbox.to_owned())),
+                "{step:?}"
+            );
+            assert!(step.iter().all(|(_, object)| object == outbox), "{step:?}");
+            installed
+                .assert_changes(
+                    "UPDATE pg_catalog.pg_extension SET extversion = 'other'
+                      WHERE extname = 'plpgsql'",
+                    &[("extension", "extension plpgsql")],
+                )
+                .await;
+            let emptied = installed.changed_by(&format!("TRUNCATE {records}")).await;
+            assert!(
+                emptied.contains(&("storage file".to_owned(), table.clone())),
+                "{emptied:?}"
+            );
+            assert!(
+                emptied.iter().all(|(part, _)| part == "storage file"),
+                "{emptied:?}"
+            );
+            installed
+                .assert_changes(
+                    &format!("CREATE RULE keep_all AS ON DELETE TO {records} DO INSTEAD NOTHING"),
+                    &[("rule", &format!("rule keep_all on {records}"))],
+                )
+                .await;
+            // What the fingerprint holds is named too.
+            installed
+                .assert_changes(
+                    &format!("ALTER TABLE {records} ADD COLUMN extra integer"),
+                    &[
+                        ("column", &format!("table column {records}.extra")),
+                        ("fingerprint", "managed schemas"),
+                    ],
+                )
+                .await;
+            installed.cleanup().await;
+        }
+
+        #[tokio::test]
+        async fn a_table_definition_is_the_same_in_every_database_and_holds_every_part() {
+            let installed = Installed::create().await;
+            let other = Installed::create().await;
+            let runtime = installed.database.runtime_role.clone();
+            let declared = installed
+                .definition(&runtime)
+                .await
+                .unwrap()
+                .expect("the engine table exists");
+            // The runtime role of the first database is older than the
+            // migration role of the second, so there the two ids sort the
+            // other way round.
+            other
+                .administer(&format!(
+                    "REVOKE ALL ON {ENGINE_TABLE} FROM \"{}\";
+                     GRANT SELECT, INSERT ON {ENGINE_TABLE} TO \"{}\";",
+                    other.database.runtime_role.as_str(),
+                    runtime.as_str(),
+                ))
+                .await;
+            assert_eq!(
+                other.definition(&runtime).await.unwrap(),
+                Some(declared.clone())
+            );
+            other.cleanup().await;
+
+            let migration = installed.database.migration_role.as_str();
+            installed
+                .administer(&format!("GRANT CREATE ON SCHEMA public TO \"{migration}\""))
+                .await;
+            for (part, change, back) in [
+                (
+                    "column",
+                    "ALTER TABLE @ ADD COLUMN extra text",
+                    "ALTER TABLE @ DROP COLUMN extra",
+                ),
+                (
+                    "trigger",
+                    "CREATE FUNCTION public.keep() RETURNS trigger LANGUAGE plpgsql
+                         AS 'BEGIN RETURN NEW; END';
+                     CREATE TRIGGER keep BEFORE UPDATE ON @
+                         FOR EACH ROW EXECUTE FUNCTION public.keep()",
+                    "DROP TRIGGER keep ON @",
+                ),
+                (
+                    "policy",
+                    "CREATE POLICY keep ON @ USING (true)",
+                    "DROP POLICY keep ON @",
+                ),
+                (
+                    "row security",
+                    "ALTER TABLE @ ENABLE ROW LEVEL SECURITY",
+                    "ALTER TABLE @ DISABLE ROW LEVEL SECURITY",
+                ),
+                (
+                    "foreign key",
+                    "ALTER TABLE @ ADD CONSTRAINT keep FOREIGN KEY (event_id) REFERENCES @",
+                    "ALTER TABLE @ DROP CONSTRAINT keep",
+                ),
+                (
+                    "index",
+                    "DROP INDEX registry_internal.registry_subject_access_log_expiry;
+                     CREATE INDEX registry_subject_access_log_expiry ON @ (accessed_at)",
+                    "DROP INDEX registry_internal.registry_subject_access_log_expiry;
+                     CREATE INDEX registry_subject_access_log_expiry ON @ (expires_at)",
+                ),
+                (
+                    "rule",
+                    "CREATE RULE keep AS ON DELETE TO @ DO INSTEAD NOTHING",
+                    "DROP RULE keep ON @",
+                ),
+                (
+                    "owned sequence",
+                    "CREATE SEQUENCE registry_internal.keep OWNED BY @.event_id",
+                    "DROP SEQUENCE registry_internal.keep",
+                ),
+                (
+                    "grant",
+                    "GRANT DELETE ON @ TO \"RUNTIME\"",
+                    "REVOKE DELETE ON @ FROM \"RUNTIME\"",
+                ),
+                (
+                    "column grant",
+                    "GRANT UPDATE (purpose) ON @ TO \"RUNTIME\"",
+                    "REVOKE UPDATE (purpose) ON @ FROM \"RUNTIME\"",
+                ),
+                (
+                    "grant option",
+                    "GRANT SELECT ON @ TO \"RUNTIME\" WITH GRANT OPTION",
+                    "REVOKE GRANT OPTION FOR SELECT ON @ FROM \"RUNTIME\"",
+                ),
+            ] {
+                let statement = |sql: &str| {
+                    let sql = sql
+                        .replace('@', ENGINE_TABLE)
+                        .replace("RUNTIME", runtime.as_str());
+                    // The table and its sequence have one owner.
+                    format!("SET ROLE \"{migration}\"; {sql}; RESET ROLE;")
+                };
+                installed.administer(&statement(change)).await;
+                let measured = installed.definition(&runtime).await.unwrap();
+                assert!(measured.is_some(), "{part}");
+                assert_ne!(measured, Some(declared.clone()), "{part}");
+                installed.administer(&statement(back)).await;
+                assert_eq!(
+                    installed.definition(&runtime).await.unwrap(),
+                    Some(declared.clone()),
+                    "{part}"
+                );
+            }
+
+            for grantee in [
+                format!("\"{}\"", installed.database.intruder_role.as_str()),
+                "PUBLIC".to_owned(),
+            ] {
+                installed
+                    .administer(&format!("GRANT SELECT ON {ENGINE_TABLE} TO {grantee}"))
+                    .await;
+                assert!(
+                    matches!(
+                        installed.definition(&runtime).await,
+                        Err(PostgresKernelError::CatalogInvariant(_))
+                    ),
+                    "{grantee}"
+                );
+                installed
+                    .administer(&format!("REVOKE SELECT ON {ENGINE_TABLE} FROM {grantee}"))
+                    .await;
+            }
+            installed
+                .administer(&format!(
+                    "ALTER TABLE {ENGINE_TABLE} OWNER TO \"{}\"",
+                    installed.database.intruder_role.as_str()
+                ))
+                .await;
+            assert!(matches!(
+                installed.definition(&runtime).await,
+                Err(PostgresKernelError::CatalogInvariant(_))
+            ));
+            installed
+                .administer(&format!("DROP TABLE {ENGINE_TABLE}"))
+                .await;
+            assert_eq!(installed.definition(&runtime).await.unwrap(), None);
+            installed.cleanup().await;
+        }
+
+        #[tokio::test]
+        async fn text_sorting_is_outdated_when_the_database_or_an_index_collation_is() {
+            let installed = Installed::create().await;
+            let (records, label) = (&installed.records, &installed.label);
+            let outdated = || async { outdated_text_sorting(&installed.migration).await.unwrap() };
+            assert_eq!(outdated().await, Vec::<String>::new());
+            // PostgreSQL records the version it is given, as pg_upgrade does.
+            installed
+                .administer(
+                    "CREATE COLLATION public.key_order
+                         (provider = icu, locale = 'de', version = 'older');
+                     CREATE COLLATION public.predicate_order
+                         (provider = icu, locale = 'fr', version = 'older');
+                     CREATE COLLATION public.current_order (provider = icu, locale = 'sv');
+                     UPDATE pg_catalog.pg_collation SET collversion = 'older'
+                      WHERE oid = 'pg_catalog.unicode'::regcollation;",
+                )
+                .await;
+            assert_eq!(
+                outdated().await,
+                Vec::<String>::new(),
+                "no managed index uses them"
+            );
+            // PostgreSQL records no dependency on `unicode`, which it ships.
+            installed
+                .administer(&format!(
+                    "CREATE INDEX by_label ON {records}
+                         ({label} COLLATE public.key_order, {label} COLLATE public.current_order,
+                          {label} COLLATE pg_catalog.unicode)
+                         WHERE {label} COLLATE public.predicate_order < 'm'"
+                ))
+                .await;
+            assert_eq!(
+                outdated().await,
+                [
+                    "collation pg_catalog.unicode",
+                    "collation public.key_order",
+                    "collation public.predicate_order"
+                ]
+            );
+            installed
+                .administer(
+                    "UPDATE pg_catalog.pg_database SET datcollversion = 'older'
+                      WHERE datname = current_database()",
+                )
+                .await;
+            assert_eq!(
+                outdated().await,
+                [
+                    "collation pg_catalog.unicode",
+                    "collation public.key_order",
+                    "collation public.predicate_order",
+                    "database default"
+                ]
+            );
+            installed.cleanup().await;
         }
     }
 }
