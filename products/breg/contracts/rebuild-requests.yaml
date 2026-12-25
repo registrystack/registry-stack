@@ -1,6 +1,10 @@
 # The requests that the upgrade rehearsal sends to each project, and the parts
 # of the compiled model that each request exercises.
 #
+# People write which parts these are. No program tests whether a request shows
+# the part it names, and a wrong line covers the part for every project. So name
+# a part only at a request whose answer changes when BReg gets that part wrong.
+#
 # Two programs read this file:
 # - The rehearsal (release/scripts/rehearse-upgrade.py) sends every request
 #   below. It fails if it cannot send one, if the answer does not match
@@ -80,9 +84,11 @@
 # - `PLACE/**` for every entry below a place without an entry marked `access` or
 #   `withholds`.
 #
-# The generated file lists every covered entry by its own name. So a member
-# that a later release adds is not covered by these lines until somebody
-# generates the file again, and then it is a line of its own in the diff.
+# The generated file lists every covered entry by its own name, and these two
+# lines do not cover an entry that the file does not have yet. So somebody must
+# name a member that a later release adds, also where a project leaves it out. If
+# it allows more when it is left out, add it to RESTRICTIONS in
+# crates/registry-breg/src/member_coverage/rules.rs.
 #
 # The generator refuses:
 # - a request without profile, method and path;
@@ -90,6 +96,8 @@
 # - an entry that the project does not use;
 # - an entry that only refused requests exercise;
 # - `/**` at a place with an `access` or `withholds` entry below it;
+# - an entry that only a `/**` line covers and that coverage.json does not have
+#   yet;
 # - a refused request with more than one `limit`, or with `withholds`;
 # - an entry marked `withholds` under `exercises`, and any other entry under
 #   `withholds`;
@@ -848,8 +856,7 @@ projects:
           - "/recordTypes/*/accessProfiles/*/requiredFilters: several"
           - "/queryInventory/operations/[]/requiredFilters: several"
           - "/recordTypes/*/accessProfiles/*/requiredFilters/[]/fields: several"
-          - "/recordTypes/*/accessProfiles/*/requiredFilters/[]/fields: one"
-          - "/queryInventory/operations/[]/requiredFilters/[]: one"
+          - "/queryInventory/operations/[]/requiredFilters/[]: several"
           - "/recordTypes/*/accessProfiles/*/requiredFilters/[]/minimumLength: absent"
       - id: supervisor-searches-with-only-a-name
         outcome: refused
@@ -863,8 +870,7 @@ projects:
           - "/recordTypes/*/accessProfiles/*/requiredFilters: several"
           - "/queryInventory/operations/[]/requiredFilters: several"
           - "/recordTypes/*/accessProfiles/*/requiredFilters/[]/fields: several"
-          - "/recordTypes/*/accessProfiles/*/requiredFilters/[]/fields: one"
-          - "/queryInventory/operations/[]/requiredFilters/[]: one"
+          - "/queryInventory/operations/[]/requiredFilters/[]: several"
           - "/recordTypes/*/accessProfiles/*/requiredFilters/[]/minimumLength: absent"
       - id: supervisor-searches-for-an-email-or-a-name
         outcome: refused
@@ -910,6 +916,7 @@ projects:
           - "/recordTypes/*/accessProfiles/*/requiredFilters: one"
           - "/queryInventory/operations/[]/requiredFilters: one"
           - "/recordTypes/*/accessProfiles/*/requiredFilters/[]/fields: one"
+          - "/queryInventory/operations/[]/requiredFilters/[]: one"
       - id: supervisor-lists-offices-without-a-search
         outcome: refused
         send:
@@ -921,6 +928,7 @@ projects:
           - "/recordTypes/*/accessProfiles/*/requiredFilters: one"
           - "/queryInventory/operations/[]/requiredFilters: one"
           - "/recordTypes/*/accessProfiles/*/requiredFilters/[]/fields: one"
+          - "/queryInventory/operations/[]/requiredFilters/[]: one"
 
       # Before this point starts Proposals of its own: they have random identifiers.
       - id: editor-lists-its-proposals

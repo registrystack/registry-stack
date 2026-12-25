@@ -25,6 +25,10 @@ required-features = ["runtime"]
 name = "hook-envelope-schema"
 required-features = ["schema"]
 
+[[example]]
+name = "member-coverage"
+required-features = ["schema"]
+
 [[test]]
 name = "postgres_tls"
 path = "tests/postgres_tls.rs"
@@ -153,6 +157,7 @@ schema = [
     "registry-platform-oidc?/schema",
     "registry-platform-predicate/schema",
     "registry-platform-yaml/schema",
+    "registry-review-protocol/schema",
 ]
 tooling = ["dep:tempfile", "dep:tower"]
 

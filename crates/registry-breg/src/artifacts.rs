@@ -83,6 +83,7 @@ impl GeneratedArtifacts {
     }
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct EffectiveModel<'a> {
@@ -94,7 +95,19 @@ pub(crate) struct EffectiveModel<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timezone: Option<&'a str>,
     #[serde(skip_serializing_if = "<[crate::contract::ReviewAuthoritySource]>::is_empty")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(
+            with = "Vec<crate::contract::presentation::CompiledDisplay<crate::contract::ReviewAuthoritySource>>"
+        )
+    )]
     pub review_authorities: &'a [crate::contract::ReviewAuthoritySource],
+    #[cfg_attr(
+        feature = "schema",
+        schemars(
+            with = "Vec<crate::contract::presentation::CompiledDisplay<crate::contract::DatasetSource>>"
+        )
+    )]
     pub datasets: &'a [crate::contract::DatasetSource],
     pub access_profiles: &'a [crate::model::CompiledAccessProfileDisplay],
     #[serde(skip_serializing_if = "Option::is_none")]

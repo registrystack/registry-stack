@@ -131,6 +131,7 @@ pub mod lifecycle;
 pub mod literal_text;
 pub mod logical_names;
 pub mod manifest_adapter;
+pub mod member_coverage;
 pub(crate) mod membership;
 #[cfg(feature = "runtime")]
 pub mod metrics;

@@ -156,6 +156,35 @@ pub(crate) fn retain_compiled_display(node: &mut Value, layout: LegacyDisplay) {
     }
 }
 
+/// The schema of an element in the form that [`retain_compiled_display`] gives it.
+#[cfg(feature = "schema")]
+pub(crate) struct CompiledDisplay<T>(std::marker::PhantomData<T>);
+
+#[cfg(feature = "schema")]
+impl<T: schemars::JsonSchema> schemars::JsonSchema for CompiledDisplay<T> {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        format!("Compiled{}", T::schema_name()).into()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let mut schema = T::json_schema(generator);
+        let members = schema
+            .get_mut("properties")
+            .and_then(Value::as_object_mut)
+            .expect("an element with presentation members is an object");
+        for member in LegacyDisplay::Title.members() {
+            members.remove(*member);
+        }
+        members.insert(
+            "display".to_owned(),
+            generator
+                .subschema_for::<crate::contract::DisplaySource>()
+                .to_value(),
+        );
+        schema
+    }
+}
+
 // These fields use authored types internally while retaining their compiled
 // wire shape in effective models and the manifest's migration baseline.
 macro_rules! compiled_display_map {

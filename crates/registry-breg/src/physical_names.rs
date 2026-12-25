@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256};
 
 use crate::diagnostics::Diagnostic;
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct EntityPhysicalNames {
@@ -17,6 +18,7 @@ pub struct EntityPhysicalNames {
     pub policies: BTreeMap<String, String>,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct PhysicalNameInventory {
