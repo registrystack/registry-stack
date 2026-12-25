@@ -543,28 +543,33 @@ async fn initial_apply_records_the_package_and_a_previous_package_reapplies_as_a
 }
 
 #[tokio::test]
-async fn reapplying_the_active_package_is_refused_and_writes_nothing() {
+async fn reapplying_the_active_package_reports_unchanged_and_writes_nothing() {
     let fixture = Fixture::single("same").await;
     let project = project();
     let first = digest('a');
-    fixture
+    let applied = fixture
         .apply(&candidate(&project, &first, &[]))
         .await
         .expect("initial apply");
-    let error = fixture
+    assert!(applied.recorded);
+    let unchanged = fixture
         .apply(&candidate(&project, &first, &[]))
         .await
-        .expect_err("the active package is refused");
-    assert_eq!(
-        refusal_codes(&error),
-        ["casework.activation.already-active"]
-    );
-    assert!(error.to_string().contains(&first));
-    assert!(error.to_string().contains("nothing needs applying"));
+        .expect("a repeat is not a failure");
+    assert!(!unchanged.recorded);
+    // The answer names the ledger's activation, never this attempt's id.
+    assert_eq!(unchanged.activation, applied.activation);
+    assert!(unchanged.schema_versions_applied.is_empty());
     assert_eq!(fixture.ledger().await.len(), 1);
     let responses = activation_responses(&fixture.capture);
     assert_eq!(responses.len(), 2);
-    assert_eq!(responses[1]["record"]["outcome"], "refused");
+    let record = &responses[1]["record"];
+    let active = json!(applied.activation.activation_id);
+    assert_eq!(record["outcome"], "unchanged");
+    assert_eq!(record["packageDigest"], first);
+    assert_eq!(record["activeActivationId"], active);
+    assert_ne!(record["eventId"], active);
+    assert!(record.get("activationId").is_none(), "{record}");
     let plan = fixture
         .migration
         .plan_activation(&candidate(&project, &first, &[]))
@@ -590,6 +595,56 @@ async fn reapplying_the_active_package_is_refused_and_writes_nothing() {
             .collect::<Vec<_>>(),
         ["casework.unattended.package-changed"]
     );
+}
+
+/// The active package digest does not hide a refusal: each one is named
+/// alone, and nothing is written.
+#[tokio::test]
+async fn reapplying_the_active_package_still_meets_every_other_refusal() {
+    let fixture = Fixture::single("same_refused").await;
+    let project = CaseworkProject::load(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../products/casework/examples/laboratory-report/casework.yaml"
+    ))
+    .expect("load an example project whose result names a file");
+    let first = digest('a');
+    let active = || ActivationCandidate {
+        document_store: true,
+        ..candidate(&project, &first, &[])
+    };
+    fixture.apply(&active()).await.expect("initial apply");
+    for (changed, code) in [
+        (
+            ActivationCandidate {
+                posture: registry_platform_config::Posture::Development,
+                ..active()
+            },
+            "platform.activation.posture-mismatch",
+        ),
+        (
+            ActivationCandidate {
+                document_store: false,
+                ..active()
+            },
+            "casework.activation.document-store-missing",
+        ),
+        (
+            ActivationCandidate {
+                database_id: "another-database",
+                ..active()
+            },
+            "casework.activation.database-id-mismatch",
+        ),
+    ] {
+        let error = fixture
+            .apply(&changed)
+            .await
+            .expect_err("the database is not at the target");
+        assert_eq!(refusal_codes(&error), [code]);
+        assert_eq!(fixture.ledger().await.len(), 1);
+    }
+    let unchanged = fixture.apply(&active()).await.expect("the active package");
+    assert!(!unchanged.recorded);
 }
 
 #[tokio::test]
@@ -768,6 +823,36 @@ async fn a_refused_audit_response_after_commit_reports_the_activation_applied_bu
     )
     .await
     .expect("the applied package starts");
+}
+
+/// A repeat whose response entry is refused names the activation the ledger
+/// holds, and says that the missing entry is its own.
+#[tokio::test]
+async fn a_refused_audit_response_after_a_repeat_names_the_active_activation() {
+    let fixture = Fixture::single("unaudited_repeat").await;
+    let project = project();
+    let first = digest('a');
+    let applied = fixture
+        .apply(&candidate(&project, &first, &[]))
+        .await
+        .expect("initial apply");
+    fixture
+        .capture
+        .refuse_after(fixture.capture.entries().len() + 1);
+    let error = fixture
+        .apply(&candidate(&project, &first, &[]))
+        .await
+        .expect_err("the repeat's response entry is refused");
+    assert!(
+        matches!(&error, ActivationError::AppliedUnaudited { activation_id, .. }
+            if *activation_id == applied.activation.activation_id),
+        "{error}"
+    );
+    assert!(
+        error.to_string().contains("this command's response entry"),
+        "{error}"
+    );
+    assert_eq!(fixture.ledger().await.len(), 1);
 }
 
 #[tokio::test]
@@ -1218,14 +1303,11 @@ async fn the_migration_role_s_own_default_trigger_privilege_refuses_no_single_ro
         .await
         .expect("a single-role plan");
     assert!(plan.applies_unattended, "{:?}", plan.refusals);
-    let error = fixture
+    let unchanged = fixture
         .apply(&candidate(&project, &first, &[]))
         .await
-        .expect_err("nothing needs applying");
-    assert_eq!(
-        refusal_codes(&error),
-        ["casework.activation.already-active"]
-    );
+        .expect("nothing needs applying");
+    assert!(!unchanged.recorded);
 }
 
 #[tokio::test]
@@ -1406,14 +1488,11 @@ async fn moving_to_split_and_rotating_the_runtime_role_reapply_the_active_packag
         .expect("the rotated runtime role starts"),
         RoleMode::Split
     );
-    let error = fixture
+    let unchanged = fixture
         .apply_as(&two, &candidate(&project, &first, &[]))
         .await
-        .expect_err("nothing changed since the rotation");
-    assert_eq!(
-        refusal_codes(&error),
-        ["casework.activation.already-active"]
-    );
+        .expect("nothing changed since the rotation");
+    assert!(!unchanged.recorded);
     assert_eq!(fixture.ledger().await.len(), 3);
     drop((one_store, two_store));
     fixture.drop_roles(&[&one, &two]).await;
