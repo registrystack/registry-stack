@@ -17,10 +17,6 @@ refuse() {
   printf 'Online backup check refused. %s\n' "$1" >&2
   exit 1
 }
-step() {
-  printf '[%4ss] %s\n' "$SECONDS" "$1" >&2
-}
-
 original=$1 REFERENCE_CONFIG=$2 scratch=$3 app_port=$4 issuer_port=$5
 shift 5
 given=("$@")
@@ -30,41 +26,8 @@ recipe=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
   refuse 'Export REFERENCE_ARTIFACTS as an absolute path and REFERENCE_COMPACT_IMAGE.'
 # shellcheck source=deploy/examples/business-registration/tests/instance-state.sh
 source "$recipe/tests/instance-state.sh"
-
-page_block() {
-  local block
-  block=$(awk -v marker="<!-- online-backup: $1 -->" '
-    { line = $0; sub(/^ */, "", line) }
-    line == marker { found = 1; indent = length($0) - length(line); next }
-    found && line == "```bash" { inside = 1; next }
-    inside && line == "```" { exit }
-    inside { print substr($0, indent + 1) }' "$recipe/reviewed-notice/README.md" "$recipe/README.md")
-  [[ -n "$block" ]] || refuse "The page has no command block $1."
-  printf '%s\n' "$block"
-}
-# run_page NAME: run a block in this shell. The exit holds inside $(...) too,
-# where a failed assignment alone would go on with an empty block.
-run_page() {
-  local page_commands
-  page_commands=$(page_block "$1") || exit 1
-  eval "$page_commands"
-}
-# must_fail MESSAGE LOG COMMAND...: the command fails and its output has MESSAGE.
-# It runs outside a condition, because a condition would switch off the block's own set -e,
-# and without the options of this script, which an operator's shell does not have.
-must_fail() {
-  local message=$1 log=$2 code
-  shift 2
-  set +e
-  (
-    set +euo pipefail
-    "$@"
-  ) >"$log" 2>&1
-  code=$?
-  set -e
-  ((code != 0)) || refuse "The page went on. Expected: $message"
-  grep -qF -- "$message" "$log" || refuse "The page stopped for another reason. Expected: $message"
-}
+# shellcheck source=deploy/examples/business-registration/tests/reviewed-notice-steps.sh
+source "$recipe/tests/reviewed-notice-steps.sh"
 
 # The page's variables, as an operator sets them. The page exports five of them.
 # Compose reads the others from the environment file alone.
@@ -134,51 +97,16 @@ cleanup() {
 }
 trap cleanup EXIT
 
-sql() {
-  "${compose[@]}" exec -T --user postgres postgres psql --username postgres --dbname "$1" --tuples-only --no-align \
-    --set ON_ERROR_STOP=1 --command "$2" </dev/null
-}
-# await SECONDS MESSAGE COMMAND...: repeat a check until it holds.
-await() {
-  local deadline=$((SECONDS + $1)) message=$2
-  shift 2
-  until "$@"; do
-    ((SECONDS < deadline)) || refuse "$message"
-    sleep 1
-  done
-}
 # start_run NAME: file an application of NAME@example.invalid and start its run.
 start_run() {
   "${compose[@]}" run -T --rm --no-deps intake start "Run $1" "$1@example.invalid" 300 </dev/null | tail -1 >"$evidence/run-$1.json"
   jq -e '.runId and .applicationId' "$evidence/run-$1.json" >/dev/null || refuse "Run $1 did not start."
 }
-field() { jq -er ".$2" "$evidence/run-$1.json"; }
-step_of() { sql review_coordinator "SELECT step FROM coordinator_review.runs WHERE run_id = '$(field "$1" runId)'"; }
-at_step() { [[ "$(step_of "$1")" == "$2" ]]; }
-review_of() { sql review_casework "SELECT lifecycle FROM casework_review_requests WHERE subject_id = '$(field "$1" applicationId)'"; }
-approve() { node "$recipe/tests/online-backup-approve.mjs" "$REFERENCE_CONFIG" "$app_port" "$issuer_port" "$(field "$1" applicationId)"; }
 # signed_in save|accepted|refused: keep one sign-in, and say what the running instance must answer it.
 signed_in() { node "$recipe/tests/online-backup-signin.mjs" "$1" "$REFERENCE_CONFIG" "$app_port" "$issuer_port" "$evidence/signin.json"; }
 timeline() { sql postgres 'SELECT timeline_id FROM pg_control_checkpoint()'; }
-# mails NAME: how many notices the sink of the running instance holds for NAME.
-mails() {
-  "${compose[@]}" exec -T mail-relay wget -q -O - http://127.0.0.1:8025/api/v1/messages </dev/null |
-    jq --arg to "$1@example.invalid" '[.messages[] | select(any(.To[]; .Address == $to))] | length'
-}
-has_mails() { [[ "$(mails "$1")" == "$2" ]]; }
-# notice_state NAME: the state of the dispatch job of the notice for NAME.
-notice_state() {
-  sql notice_messaging "SELECT state FROM messaging_dispatch_jobs JOIN messaging_message_payloads USING (message_id) WHERE recipient = '$1@example.invalid' ORDER BY updated_at DESC LIMIT 1"
-}
-notice_waits() { [[ "$(notice_state "$1")" == pending ]]; }
 sealed_files() { find "$REFERENCE_CONFIG/breg/audit" -name 'audit.jsonl.[0-9]*' | wc -l; }
 more_sealed_than() { (($(sealed_files) > $1)); }
-ready() {
-  local port
-  for port in 8100 8500 8108 8107; do
-    "${compose[@]}" exec -T mail-relay wget -q -T 2 -O /dev/null "http://127.0.0.1:$port/ready" </dev/null 2>/dev/null || return 1
-  done
-}
 containers() {
   local -a ids
   mapfile -t ids < <(docker ps --no-trunc --filter "label=com.docker.compose.project=$original" \
@@ -198,15 +126,18 @@ done
 "${compose[@]}" restart compact
 await 90 'The products do not serve after the restart.' ready
 
-step 'leave one run waiting for its review and one notice waiting in the queue'
+step 'leave one run waiting for its review and two notices waiting in the queue'
 start_run waiting
 start_run queued
+start_run held
 await 60 'The run did not reach its review.' at_step waiting await-review
-await 60 'The run did not reach its review.' at_step queued await-review
 "${compose[@]}" stop mail-relay
-approve queued
-await 60 'The approved run did not finish.' at_step queued notice-accepted
-await 30 'The notice does not wait in the queue.' notice_waits queued
+for run in queued held; do
+  await 60 'The run did not reach its review.' at_step "$run" await-review
+  approve "$run"
+  await 60 'The approved run did not finish.' at_step "$run" notice-accepted
+  await 30 'The notice does not wait in the queue.' notice_waits "$run"
+done
 
 step 'stop a backup that names another instance or fails half way'
 other_backup() {
@@ -303,11 +234,17 @@ docker rm "$original-load" >/dev/null
 printf 'Backup: %s seconds, %s.\n' "$backup_seconds" \
   "$(sudo du -sh "$backup/data/postgres" "$backup/data/audit" "$backup/data/images.tar" "$backup/keys" | awk '{ sub(".*/", "", $2); printf "%s%s %s", separator, $2, $1; separator = ", " }')" >&2
 
-step 'send the waiting notice after the backup'
+step 'send one of the waiting notices after the backup'
+# The other one keeps waiting on this instance until it is stopped.
+sql notice_messaging "UPDATE messaging_dispatch_jobs SET next_attempt_at = now() + interval '1 hour' WHERE message_id = '$(notice_id held)'" >/dev/null
 "${compose[@]}" up --detach --no-deps mail-relay
 # Do not wait for the next attempt, which is up to two minutes away.
-sql notice_messaging "UPDATE messaging_dispatch_jobs SET next_attempt_at = now() WHERE state = 'pending'" >/dev/null
+sql notice_messaging "UPDATE messaging_dispatch_jobs SET next_attempt_at = now() WHERE message_id = '$(notice_id queued)'" >/dev/null
 await 180 'The waiting notice did not leave after the backup.' has_mails queued 1
+# What this mail service took is the evidence for the decisions on the copy.
+recipients >"$evidence/provider.json"
+[[ "$(<"$evidence/provider.json")" == *'"queued@example.invalid"'* && "$(<"$evidence/provider.json")" != *'"held@example.invalid"'* ]] ||
+  refuse 'The mail service of the original did not take exactly one of the two notices.'
 
 step 'find every image in the archive'
 # This Docker still has all images, so the restore alone would not miss one.
@@ -425,10 +362,27 @@ sorting=$(run_page sorting)
 [[ "$sorting" == applications* ]] || refuse 'The page does not report a sorting change.'
 sql applications 'ALTER DATABASE applications REFRESH COLLATION VERSION' >/dev/null
 
-step 'start the restored instance'
+step 'mark the notices that may have left, and settle each one'
 run_page sign-out
-run_page queue >"$evidence/queue.out"
-grep -q ' queued ' "$evidence/queue.out" || refuse 'The page did not show the waiting notice.'
+run_page park-check >"$evidence/park-check.out"
+run_page park >"$evidence/park.out"
+for report in park-check park; do
+  [[ "$(sed -n '2s/.*: //p' "$evidence/$report.out") $(tail -n 1 "$evidence/$report.out" | sed 's/.*: //')" == '2 0' ]] ||
+    refuse "The page did not count two queued notices and no later one: $report."
+done
+run_page unknown >"$evidence/unknown.out"
+[[ "$(wc -l <"$evidence/unknown.out")" == 2 ]] || refuse 'The page did not list the two marked notices.'
+while read -r message _; do
+  recipient=$(sql notice_messaging "SELECT recipient FROM messaging_message_payloads WHERE message_id = '$message'")
+  if jq -e --arg to "$recipient" 'index($to)' "$evidence/provider.json" >/dev/null; then
+    run_page settle-sent
+  else
+    run_page settle-not-sent
+  fi </dev/null >>"$evidence/settle.out"
+done <"$evidence/unknown.out"
+[[ "$(run_page unknown)" == 'no messages' ]] || refuse 'A marked notice has no decision.'
+
+step 'start the restored instance'
 run_page start >"$evidence/start.out"
 [[ -z "$("${compose[@]}" ps --quiet gateway)" ]] || refuse 'The gateway started before it was opened.'
 await 90 'The restored products do not serve.' ready
@@ -451,14 +405,14 @@ agrees() {
     *) return 1 ;;
   esac
 }
-for run in delivered queued waiting during; do
+for run in delivered queued held waiting during; do
   await 60 "The application, the review and the run of $run do not agree." agrees "$run"
   if [[ -n "$(step_of "$run")" ]]; then
     grep -qxF "$(field "$run" applicationId)" "$evidence/stored" || refuse "The run of $run has no application."
   fi
   printf 'Run %s: step %s, review %s.\n' "$run" "$(step_of "$run")" "$(review_of "$run")" >&2
 done
-if ! { at_step delivered notice-accepted && at_step queued notice-accepted && at_step waiting await-review; }; then
+if ! { at_step delivered notice-accepted && at_step queued notice-accepted && at_step held notice-accepted && at_step waiting await-review; }; then
   refuse 'A run is not where it was at the backup.'
 fi
 
@@ -466,12 +420,13 @@ step 'finish the waiting run on the restored instance'
 approve waiting
 await 60 'The waiting run did not finish.' at_step waiting notice-accepted
 await 90 'The restored instance did not send the notice of the waiting run.' has_mails waiting 1
-await 90 'The queued notice did not leave again. If a held start now stops it, change this check and the page.' has_mails queued 1
-[[ "$("${compose[@]}" exec -T mail-relay wget -q -O - http://127.0.0.1:8025/api/v1/messages |
-  jq '[.messages[].To[].Address] | sort == ["queued@example.invalid", "waiting@example.invalid"]')" == true ]] ||
-  refuse 'The restored instance sent another notice.'
+await 90 'The restored instance did not send the notice that had never left.' has_mails held 1
+[[ "$(sql notice_messaging "SELECT count(*) FROM messaging_dispatch_jobs WHERE state IN ('pending', 'leased')")" == 0 ]] ||
+  refuse 'A notice still waits on the restored instance.'
+has_mails queued 0 || refuse 'The notice that had left before the restore was sent a second time.'
+[[ "$(recipients)" == '["held@example.invalid","waiting@example.invalid"]' ]] || refuse 'The restored instance sent another notice.'
 start_run after
 printf 'Timeline: %s before the restore, %s after it.\n' "$before_timeline" "$after_timeline" >&2
 printf 'Journals up to the backup, by events and doubles: %s\n' "$(<"$evidence/journals.json")" >&2
-printf 'KNOWN GAP: the notice that waited in the queue at the backup was sent twice, before and after the restore. The recipe cannot start the products on hold.\n' >&2
-printf 'Online backup and restore drill passed, except for the known gap above. %s seconds.\n' "$SECONDS" >&2
+printf 'Not covered: hooks of BReg and Casework, and Coordinator. They go on from the backup and can send something a second time.\n' >&2
+printf 'Online backup and restore drill passed. %s seconds.\n' "$SECONDS" >&2

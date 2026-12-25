@@ -181,6 +181,7 @@ The Registry Stack tools run as Linux executables in the pinned Ubuntu image,
 offline, as your user. The runner's `tool` function mounts one scratch
 directory. Here it mounts `WORK` and `REFERENCE_CONFIG` instead:
 
+<!-- upgrade: tool -->
 ```bash
 tool() {
   docker run --rm --network none --user "$REFERENCE_UID:$REFERENCE_GID" --read-only --tmpfs /tmp \
@@ -509,6 +510,10 @@ only.
 ```bash
 PROJECT=reviewed-notice
 backup=/srv/backups/reviewed-notice-$(date -u +%Y%m%dT%H%M%SZ)
+```
+
+<!-- upgrade: stopped-backup -->
+```bash
 sudo install -d -m 0700 "$backup"
 "${compose[@]}" stop
 for volume in postgres-data issuer-certs issuer-secrets; do
@@ -519,6 +524,11 @@ done
 sudo tar -C "$REFERENCE_CONFIG" --exclude "./relay/*" --exclude "./products-relay/*" --exclude "./functions/*" --exclude "./doors/*/*" --dereference --numeric-owner -cpzf "$backup/reference-config.tgz" .
 sudo tar -C / --dereference --numeric-owner -cpzf "$backup/outside-inputs.tgz" "${REFERENCE_ARTIFACTS#/}" "${REFERENCE_ENV#/}"
 sudo chmod 0600 "$backup"/{postgres-data,issuer-certs,issuer-secrets,reference-config,outside-inputs}.tgz
+```
+
+Then start the instance again:
+
+```bash
 "${compose[@]}" up --detach --wait --no-build
 ```
 
@@ -532,6 +542,7 @@ makes any missing parent directory of the two inputs, owned by `REFERENCE_UID`
 and `REFERENCE_GID` (1000 unless you set them, as for Compose) and private, so
 `sudo tar` does not create it owned by root.
 
+<!-- upgrade: stopped-restore -->
 ```bash
 for dir in "${REFERENCE_ARTIFACTS%/*}" "${REFERENCE_ENV%/*}"; do
   [[ -d "$dir" ]] || sudo install -d -m 0700 -o "${REFERENCE_UID:-1000}" -g "${REFERENCE_GID:-1000}" "$dir"
@@ -871,8 +882,9 @@ after each change to the backup, and on a date that you both know.
 The drill proves that you can read a backup and that an instance starts from it.
 **It starts the ordinary Coordinator and Messaging, and both send at once. Run
 it only where no outside send can reach a real person, and delete the copy
-afterwards.** A notice that waited in the queue at the backup and left the old
-server later is sent a second time.
+afterwards.** Step 6 keeps back the notices that waited in the queue at the
+backup. Nothing keeps back Coordinator and the hooks of BReg and Casework: they
+go on from the time of the backup and can send something a second time.
 
 **Do not touch the live server.** Use a separate one with the same CPU
 architecture and the same kind of Docker image store:
@@ -978,7 +990,8 @@ step 1 stays the first step.
 PostgreSQL also needs `max_connections` at least as high as on the original. It
 comes from [compose.yaml](../compose.yaml) at the recipe commit of the backup.
 With a lower value it stops with `recovery aborted because of insufficient
-parameter settings`.
+parameter settings`. The line `the database system is starting up` is harmless.
+It only means that a program connected before PostgreSQL was ready.
 
 If an image is not found, the Docker image store differs from the old server.
 
@@ -1010,15 +1023,57 @@ that needs a running product after step 6. This ends every old sign-in:
 openssl rand 32 >"$REFERENCE_CONFIG/session/secrets/sealing-key"
 ```
 
-**6. Look, then start.** Messaging sends what waits in the queue as soon as it
-starts. Read the list first, and go on only if step 1 is done:
+**6. Mark what may have left, then start.** A notice that waited in the queue at
+the backup may have left the old server later. The copy cannot show this, and
+Messaging sends the queue as soon as it starts. So mark these notices before
+anything starts. This needs `messagingctl` from v0.63.0 or later. Look first:
 
-<!-- online-backup: queue -->
+<!-- online-backup: park-check -->
 ```bash
-"${compose[@]}" run -T --rm messaging-admin messages list --runtime-config /run/messaging/runtime.yaml --status queued
+"${compose[@]}" run -T --rm messaging-admin messages park-restored --runtime-config /run/messaging/runtime.yaml \
+  --accepted-before "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 ```
 
-Then start everything except the gateway:
+The last line of the result, `messages left as they are`, must end with 0. If
+it does not, the clock of this server is behind. Correct the clock first. Then
+mark them:
+
+<!-- online-backup: park -->
+```bash
+"${compose[@]}" run -T --rm messaging-admin messages park-restored --runtime-config /run/messaging/runtime.yaml \
+  --accepted-before "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --apply
+```
+
+Now list every notice that needs a decision:
+
+<!-- online-backup: unknown -->
+```bash
+"${compose[@]}" run -T --rm messaging-admin messages list --runtime-config /run/messaging/runtime.yaml --status unknown --limit 500
+```
+
+Look for each one in the log of the mail service that the old server used, from
+the time after `accepted` on. Set `message` to the identifier at the start of
+the line. If the mail service took the notice, it does not leave again:
+
+<!-- online-backup: settle-sent -->
+```bash
+"${compose[@]}" run -T --rm messaging-admin messages settle --runtime-config /run/messaging/runtime.yaml --outcome sent --apply "$message"
+```
+
+If the mail service never had it, Messaging sends it at the next start:
+
+<!-- online-backup: settle-not-sent -->
+```bash
+"${compose[@]}" run -T --rm messaging-admin messages settle --runtime-config /run/messaging/runtime.yaml --outcome not-sent --apply "$message"
+```
+
+If you cannot find out, choose between a second notice and a missing one. List
+again until the answer is `no messages`.
+[Mark messages that may have left](../../../../docs/site/src/content/docs/operate/advanced/back-up-and-restore.mdx#mark-messages-that-may-have-left)
+explains cancelled and scheduled messages.
+
+This covers Messaging only. Go on only if step 1 is done, because the other
+products still send on their own. Then start everything except the gateway:
 
 <!-- online-backup: start -->
 ```bash
@@ -1026,9 +1081,9 @@ Then start everything except the gateway:
 "${compose[@]}" logs compact
 ```
 
-The log has one `serving` line for each product. Compare the messages in the
-sink with the queue that you read. Each of them would have reached a real
-person now, perhaps for the second time.
+The log has one `serving` line for each product. The sink gets the notices that
+you settled as `not-sent` and those that Coordinator asks for now. Each of them
+would have reached a real person.
 
 **7. Open the gateway and finish.**
 
@@ -1087,38 +1142,108 @@ What to know about the copy:
 ### Upgrade
 
 All four products stop during an upgrade. Read each product's release notes
-first. No runner rehearses an upgrade of this composition, so try it on a
-restored copy of the instance.
+first, and try the upgrade on a restored copy of your instance.
+[The rehearsal](#rehearse-the-upgrade) runs these steps on a small instance of
+this example. It does not know your data or your changes.
 
-1. Verify the new release's executables. Build the new packages as in steps 3,
-   5 and 6 and get the new image as above. Build the BReg package against the
-   active one, as [Upgrade the release](../README.md#upgrade-the-release)
-   describes. Do not change the running instance yet.
+1. Verify the new release's executables and get the new image as above. Keep
+   the shell of the running instance, with its values and its `run` array, and
+   set these, all as absolute paths:
+
+   | Variable | Value |
+   | --- | --- |
+   | `NEW_REPO` | The source checkout of the new release |
+   | `NEW_ARTIFACTS` | The directory of the new executables |
+   | `NEW_SESSION_DIGEST` | The new `registry-session` image digest. For a locally built executable, the 64 zeros as before |
+   | `NEW_COMPACT_IMAGE` | The ID of the new image |
+   | `NEW_WORK` | A folder that does not exist yet. It takes the place of `WORK` |
 
    The schema test needs an empty test database, and it still holds the last
-   run. Drop it, then repeat step 5 from its `provision` command. This is not
-   the live database, which is `applications`:
+   run. Drop it. This is not the live database, which is `applications`:
 
+   <!-- upgrade: schema-test -->
    ```bash
    "${compose[@]}" exec -T --user postgres postgres psql --username postgres \
      --command 'DROP DATABASE applications_schema_test'
    ```
 
-   Read in the release notes whether Coordinator needs a new database. If it
-   does, finish its open cases now, while it still runs, as
+   Build the four packages. These are the commands of steps 3, 5 and 6 with the
+   new executables. They write to `NEW_WORK` and not to the running instance.
+   The BReg package is built against the active one, as
+   [Upgrade the release](../README.md#upgrade-the-release) describes:
+
+   <!-- upgrade: build -->
+   ```bash
+   (
+     set -euo pipefail
+     mkdir -m 0700 "$NEW_WORK"
+     mkdir "$NEW_WORK/projects" "$NEW_WORK/rehearsal"
+     REPO=$NEW_REPO WORK=$NEW_WORK
+     SERVICE="$REPO/products/coordinator/examples/reviewed-notice-service"
+     rehearse=("${run[@]}" --volume "$NEW_ARTIFACTS/bregctl:/opt/native/bregctl:ro"
+       --volume "$REFERENCE_CONFIG/breg/rehearsal:/run/breg:ro"
+       --volume "$REFERENCE_CONFIG/breg/admin/package:/run/active:ro"
+       --volume "$WORK/rehearsal:/run/rehearsal" --volume "$SERVICE/breg:/run/project:ro" breg-admin)
+     "${rehearse[@]}" provision /run/project --posture production --runtime-config /run/breg/runtime.yaml \
+       --admin-url-file /run/breg/secrets/admin-database-url
+     "${rehearse[@]}" test /run/project --posture production --runtime-config /run/breg/runtime.yaml \
+       --credentials /run/breg/credentials.yaml --baseline-package /run/active --output /run/rehearsal/receipt.json
+     "${rehearse[@]}" package /run/project --posture production --test-receipt /run/rehearsal/receipt.json \
+       --baseline-package /run/active --output /run/rehearsal/build --format json >"$WORK/breg-package.json"
+
+     # Only `tool` uses the new executables from here on. `run` stays with the old ones.
+     REFERENCE_ARTIFACTS=$NEW_ARTIFACTS
+     cp -R "$SERVICE/casework" "$WORK/projects/casework"
+     cp -R "$REPO/products/coordinator/examples/reviewed-notice" "$WORK/projects/reviewed-notice"
+     node --input-type=module - "$YAML_MODULE" "$REFERENCE_CONFIG/thunderid/identity-receipt.json" \
+       "$WORK/projects/casework/casework.yaml" <<'JS'
+   import { readFileSync, writeFileSync } from 'node:fs'
+   import { pathToFileURL } from 'node:url'
+   const [yaml, receiptPath, casework] = process.argv.slice(2)
+   const { parse, stringify } = await import(pathToFileURL(yaml))
+   const receipt = JSON.parse(readFileSync(receiptPath, 'utf8'))
+   const subject = receipt.clients['coordinator-review-producer']?.sub
+   if (!subject) throw new Error('The identity receipt has no client coordinator-review-producer.')
+   const policy = parse(readFileSync(casework, 'utf8'))
+   Object.assign(policy.trustedProducers.coordinator, { issuer: receipt.issuer, subject })
+   writeFileSync(casework, stringify(policy))
+   JS
+     tool /opt/native/messagingctl package "$SERVICE/messaging" --output "$WORK/messaging-package"
+     tool /opt/native/caseworkctl package "$WORK/projects/casework" --posture production --output "$WORK/casework-package"
+     tool /opt/native/caseworkctl check "$WORK/projects/casework" --format json >"$WORK/casework-check.json"
+     node "$REPO/deploy/examples/business-registration/reviewed-notice/bind-review-policy.mjs" \
+       "$WORK/casework-check.json" "$WORK/projects/reviewed-notice"
+     tool /opt/native/coordinatorctl --format json package "$WORK/projects/reviewed-notice" \
+       --output "$WORK/coordinator-package" >"$WORK/coordinator-package.json"
+   )
+   ```
+
+   Ask the new Coordinator if it can use its database. This changes nothing:
+
+   <!-- upgrade: coordinator-check -->
+   ```bash
+   "${run[@]}" --volume "$NEW_ARTIFACTS/coordinatorctl:/opt/native/coordinatorctl:ro" \
+     coordinator-admin --posture production --runtime-config /run/coordinator/runtime.yaml plan
+   ```
+
+   If it prints a plan, set `NEW_COORDINATOR_NAMESPACE` to an empty value. Open
+   cases continue after the upgrade. If it refuses with
+   `Another version created this namespace`, open cases do not continue. Finish
+   them now, while the old Coordinator still runs, as steps 1 and 2 of
    [Replace the Coordinator database](https://docs.registrystack.org/operate/advanced/upgrade-and-retire/#replace-the-coordinator-database)
-   says, and choose the new namespace after the backup.
+   say. Set `NEW_COORDINATOR_NAMESPACE` to a name that the database does not use
+   yet, for example `coordinator_review_2`.
 2. Create the PostgreSQL roles that the new BReg package needs, while the old
    release still serves. BReg runs each access profile under its own roles, and
    `plan`, `apply` and BReg itself refuse a database that lacks them. This is
    the command of step 9 with the new `bregctl` and the new package mounted for
    this one run. It uses the administrator credential, which only the
-   administration container reads. Set `NEW_ARTIFACTS` to the directory of the
-   new executables and `NEW_BREG_PACKAGE` to the new package, both absolute.
+   administration container reads.
 
+   <!-- upgrade: roles -->
    ```bash
    "${run[@]}" --volume "$NEW_ARTIFACTS/bregctl:/opt/native/bregctl:ro" \
-     --volume "$NEW_BREG_PACKAGE:/run/breg/package:ro" \
+     --volume "$NEW_WORK/rehearsal/build/package:/run/breg/package:ro" \
      breg-admin provision --posture production --runtime-config /run/breg/runtime.yaml \
      --admin-url-file /run/breg/secrets/admin-database-url --package /run/breg/package
    ```
@@ -1127,6 +1252,7 @@ restored copy of the instance.
 3. Stop the gateway and the products. PostgreSQL keeps running. The host may
    need up to 90 seconds to finish work in progress.
 
+   <!-- upgrade: stop -->
    ```bash
    "${compose[@]}" stop gateway compact
    ```
@@ -1158,28 +1284,70 @@ restored copy of the instance.
 
    If `pg_hba.conf` of the running recipe has no `local replication` line, the
    backup block cannot connect. Then take the
-   [backup of a stopped instance](#back-up-and-restore-the-instance) without
-   its last command, and start only `postgres` for the dumps.
-4. Point `REFERENCE_ARTIFACTS` in the environment file to the new executables
-   and `REFERENCE_COMPACT_IMAGE` to the new image. For Casework, Coordinator
-   and Messaging, move the old `<product>/admin/package` aside and put the new
-   package in its place. For BReg, leave `breg/admin/package` as it is, because
-   `bregctl` compares it with the active package. Copy the new package beside
-   it, as the operator and not as root. The folder must not exist yet:
+   [backup of a stopped instance](#back-up-and-restore-the-instance), do not
+   start the instance again, and start only `postgres` for the dumps:
+   `"${compose[@]}" up --detach --wait postgres`. That backup does not hold
+   `WORK`, so keep that folder.
+4. Switch the shell and the environment file to the new release. The shell needs
+   it too, because its exported values win over the file:
 
+   <!-- upgrade: switch -->
    ```bash
-   test ! -e "$REFERENCE_CONFIG/breg/admin/successor" &&
-     cp -R "$NEW_BREG_PACKAGE" "$REFERENCE_CONFIG/breg/admin/successor"
+   REPO=$NEW_REPO WORK=$NEW_WORK REFERENCE_ARTIFACTS=$NEW_ARTIFACTS
+   REFERENCE_SESSION_DIGEST=$NEW_SESSION_DIGEST REFERENCE_COMPACT_IMAGE=$NEW_COMPACT_IMAGE
+   RECIPE="$REPO/deploy/examples/business-registration"
+   SERVICE="$REPO/products/coordinator/examples/reviewed-notice-service"
+   WORKFLOW="$REPO/products/coordinator/examples/reviewed-notice"
+   sed -i -e "s|^REFERENCE_ARTIFACTS=.*|REFERENCE_ARTIFACTS=$REFERENCE_ARTIFACTS|" \
+     -e "s|^REFERENCE_SESSION_DIGEST=.*|REFERENCE_SESSION_DIGEST=$REFERENCE_SESSION_DIGEST|" \
+     -e "s|^REFERENCE_COMPACT_IMAGE=.*|REFERENCE_COMPACT_IMAGE=$REFERENCE_COMPACT_IMAGE|" "$REFERENCE_ENV"
    ```
 
-   Set `BREG_PACKAGE_DIGEST` to the new BReg package digest, and the new
-   workflow digest in `coordinator/admin/runtime.yaml` as step 6 does.
+   Build the `compose`, `native` and `run` arrays again as in
+   [First run](#first-run), so that they use the new recipe. Leave out a file
+   `$WORK/images.json` from an earlier restore. It names the old images.
+
+   Then put the new packages in place. For Casework, Coordinator and Messaging,
+   this moves the old package aside. For BReg, `breg/admin/package` stays as it
+   is, because `bregctl` compares it with the active package. The new one goes
+   beside it, as `successor`. Run this as the operator and not as root. It also
+   sets the new workflow digest and, if you chose one, the new namespace:
+
+   <!-- upgrade: packages -->
+   ```bash
+   (
+     set -euo pipefail
+     if [[ -e "$REFERENCE_CONFIG/breg/admin/successor" ]]; then
+       printf 'Nothing changed: breg/admin/successor already exists. Move it aside.\n' >&2
+       exit 1
+     fi
+     stamp=$(date -u +%Y%m%dT%H%M%SZ)
+     for product in casework coordinator messaging; do
+       mv "$REFERENCE_CONFIG/$product/admin/package" "$REFERENCE_CONFIG/$product/admin/package-$stamp"
+       cp -R "$WORK/$product-package" "$REFERENCE_CONFIG/$product/admin/package"
+     done
+     cp -R "$WORK/rehearsal/build/package" "$REFERENCE_CONFIG/breg/admin/successor"
+     coordinator_digest=$(jq -er '.packageDigest | select(test("^sha256:[a-f0-9]{64}$"))' "$WORK/coordinator-package.json")
+     node --input-type=module - "$YAML_MODULE" "$REFERENCE_CONFIG/coordinator/admin/runtime.yaml" \
+       "$coordinator_digest" "$NEW_COORDINATOR_NAMESPACE" <<'JS'
+   import { readFileSync, writeFileSync } from 'node:fs'
+   import { pathToFileURL } from 'node:url'
+   const [yaml, path, digest, namespace] = process.argv.slice(2)
+   const { parse, stringify } = await import(pathToFileURL(yaml))
+   const runtime = parse(readFileSync(path, 'utf8'))
+   runtime.deployment.workflows['reviewed-notice'].package.expectedDigest = digest
+   if (namespace) runtime.namespace = namespace
+   writeFileSync(path, stringify(runtime))
+   JS
+   )
+   ```
 5. If the new recipe names another digest for the `postgres` image,
    [check the text sorting](../README.md#check-the-text-sorting-after-a-new-postgresql-image)
    before a product uses the database.
 6. Plan every change and read the plans. Then apply them. `apply` uses the
    migration role, which only the administration containers can read.
 
+   <!-- upgrade: plan -->
    ```bash
    "${run[@]}" casework-admin plan --posture production --runtime-config /run/casework/runtime.yaml
    "${run[@]}" messaging-admin plan --posture production --runtime-config /run/messaging/runtime.yaml
@@ -1190,9 +1358,12 @@ restored copy of the instance.
 
    BReg answers `Planned a successor activation`, also when it counts no
    changes. If it says that the database already runs this package, you copied
-   the old one.
+   the old one. In a new namespace, Coordinator lists one schema version as
+   pending.
 
+   <!-- upgrade: apply -->
    ```bash
+   BREG_PACKAGE_DIGEST=$(jq -er '.packageDigest | select(test("^sha256:[a-f0-9]{64}$"))' "$WORK/breg-package.json")
    "${run[@]}" casework-admin apply --posture production --runtime-config /run/casework/runtime.yaml
    "${run[@]}" messaging-admin apply --posture production --runtime-config /run/messaging/runtime.yaml
    "${run[@]}" coordinator-admin --posture production --runtime-config /run/coordinator/runtime.yaml apply
@@ -1202,16 +1373,51 @@ restored copy of the instance.
 
    When BReg has activated the package, make it the active one on disk too:
 
+   <!-- upgrade: activate -->
    ```bash
    mv "$REFERENCE_CONFIG/breg/admin/package" "$REFERENCE_CONFIG/breg/admin/package-$(date -u +%Y%m%dT%H%M%SZ)"
    mv "$REFERENCE_CONFIG/breg/admin/successor" "$REFERENCE_CONFIG/breg/admin/package"
    ```
 
-7. Move each old `<product>/runtime` directory and `compact/workspace` aside,
-   outside `REFERENCE_CONFIG`. Stage them again with the commands of step 9 and
-   the `--workspace` command above.
-8. Start the instance and check the `serving` lines. Then review the
+7. Move the old serving copies aside, outside `REFERENCE_CONFIG`, and stage them
+   again. They hold secrets. Delete them when you no longer need to go back.
+
+   <!-- upgrade: stage -->
+   ```bash
+   (
+     set -euo pipefail
+     aside=$WORK/serving-$(date -u +%Y%m%dT%H%M%SZ)
+     mkdir -m 0700 "$aside"
+     for product in breg casework coordinator messaging; do
+       mv "$REFERENCE_CONFIG/$product/runtime" "$aside/$product"
+     done
+     mv "$REFERENCE_CONFIG/compact/workspace" "$aside/workspace"
+     bash "$RECIPE/stage-runtime.sh" "$REFERENCE_CONFIG" breg cursor-key
+     bash "$RECIPE/stage-runtime.sh" "$REFERENCE_CONFIG" casework review-completion-key
+     bash "$RECIPE/stage-runtime.sh" "$REFERENCE_CONFIG" messaging
+     bash "$RECIPE/stage-runtime.sh" "$REFERENCE_CONFIG" coordinator review-completion-key application-reader-jwk \
+       review-producer-jwk notices-jwk state-key-1 admission-key
+     bash "$RECIPE/stage-runtime.sh" "$REFERENCE_CONFIG" --workspace \
+       reviewed-notice-service/service.yaml="$SERVICE/service.yaml" \
+       reviewed-notice-service/breg="$SERVICE/breg" \
+       reviewed-notice-service/casework="$WORK/projects/casework" \
+       reviewed-notice-service/messaging="$SERVICE/messaging" \
+       reviewed-notice="$WORK/projects/reviewed-notice"
+   )
+   ```
+
+8. Start the instance:
+
+   <!-- upgrade: serve -->
+   ```bash
+   "${compose[@]}" up --detach --wait --wait-timeout 120
+   "${compose[@]}" logs compact
+   ```
+
+   Check that the log has one `serving` line for each product. Then review the
    `DROP ROLE` statements from step 2, if there were any, and run them yourself.
+   If Coordinator has a new namespace, tell its callers not to repeat a start
+   from before the upgrade. It would open a second case.
 
 If the upgrade fails, [go back](#go-back-after-a-failed-upgrade). Once
 `breg-admin apply` has run, never start an older BReg against that database,
@@ -1225,6 +1431,14 @@ after the backup then, so the old release can go on from it. Once the new
 release has served, going back loses that work, and the rules for a loss in
 [Back up without a stop](#back-up-without-a-stop) apply.
 
+**Did you run step 8 of the upgrade?** If not, nothing left the server after the
+backup, and no notice needs a mark. If you did, notices may have left, also when
+the start failed: Messaging can serve and send while another product in the same
+container fails. Then mark and settle the notices as in step 6 of the
+[restore drill](#restore-drill) before anything starts on the copy.
+Coordinator and the hooks of BReg and Casework may have sent too, and that step
+does not mark them. Compare their audit files with the systems that they call.
+
 1. In the shell of the failed upgrade, stop it and move its files aside. This
    keeps its volumes. Write down who did it and when.
 
@@ -1236,13 +1450,29 @@ release has served, going back loses that work, and the rules for a loss in
      mv -T "$REFERENCE_ENV" "$REFERENCE_ENV.retired-$stopped"
    ```
 
-2. Set every shell value and the source checkout back to the old release. Set
-   `backup` to the backup of the upgrade and `PROJECT` to a new name, for example
-   `reviewed-notice-2`. Build the `compose` array again and add
-   `--file "$WORK/images.json"` as its last file.
+2. Set every shell value and the source checkout back to the old release, also
+   `WORK`. Set `backup` to the backup of the upgrade and `PROJECT` to a new name,
+   for example `reviewed-notice-2`. Build the `compose` and `run` arrays again and
+   add `--file "$WORK/images.json"` as the last file. Leave that file out for the
+   backup of a stopped instance, which has none.
 3. Run the blocks of the [restore drill](#restore-drill) on this server: check
    the backup (step 2), put it back (step 3) and adopt it (step 4). The flag is
    right because you stopped the original in step 1.
+
+   For the backup of a stopped instance, run
+   `install -d -m 0700 "$REFERENCE_CONFIG"` and then the restore block of
+   [Back up and restore the instance](#back-up-and-restore-the-instance)
+   instead. It also starts the instance. Skip step 5. If you ran step 8 of the
+   upgrade, leave out the last line of that block, which starts everything. Run
+   `"${compose[@]}" up --detach --wait postgres`, adopt the copy (step 4 of the
+   drill), mark and settle the notices, and then go on with step 4 here. If you
+   did not, the copy needs no adoption, because nothing ran after it.
+
+   To mark the notices for a release v0.61.0 or v0.62.0, use the `messagingctl`
+   of the new release: add
+   `--volume "$NEW_ARTIFACTS/messagingctl:/opt/native/messagingctl:ro"` before
+   `messaging-admin` in each command. For an older release,
+   [upgrade the copy first](../../../../docs/site/src/content/docs/operate/advanced/back-up-and-restore.mdx#mark-messages-that-may-have-left).
 4. The audit files of the failed upgrade are newer than the copy. Keep them.
 5. Start everything except the gateway (step 6), look at the log, then open the
    gateway (step 7).
@@ -1276,8 +1506,10 @@ The runner checks this layout with the local image ID. After the stopped
 backup and restore it runs the commands of
 [Back up without a stop](#back-up-without-a-stop) and the
 [restore drill](#restore-drill), under writes and with a journal that rotates
-during the copy. It needs a Linux host for that. It prints one known gap: the
-notice that waited in the queue at the backup is sent a second time. Add
+during the copy. It needs a Linux host for that. Two notices wait in the queue
+at the backup, and one of them leaves the old instance afterwards. The restored
+instance sends only the other one. Hooks are not part of this check, and
+Coordinator is not held. Add
 `REFERENCE_COMPACT_ROLLBACK=1` to switch to the four native containers while an
 application awaits review, and back after the notice is delivered. The runner
 then restarts the container while Messaging may not log in to its database. It
@@ -1290,6 +1522,34 @@ REFERENCE_COMPACT_IMAGE="$image" REFERENCE_COMPACT_ROLLBACK=1 \
 ```
 
 The receipt records the image ID and the four products in `compact`.
+
+### Rehearse the upgrade
+
+`tests/rehearse-upgrade.sh` installs a published release with the recipe of that
+release, upgrades it to this checkout with the command blocks of
+[Upgrade](#upgrade), goes back once, and upgrades again. The `workflow-upgrade`
+profile of the reference host job in CI runs it from the release in
+`tests/upgrade-from.txt`. It needs a Linux amd64 host and the ten executables and the image of this
+source. Fetch the published release first. `--fetch-only` checks its signature
+with cosign and names the image by digest:
+
+```bash
+old_release=$(<"$recipe/tests/upgrade-from.txt")
+source=$PWD/upgrade-source
+python3 release/scripts/rehearse-upgrade.py --fetch-only --compact-set --from-tag "$old_release" \
+  --platform linux-amd64 --work-dir "$source" --report "$source.json"
+old_image=$(jq -er .compactImage "$source.json")
+docker pull "$old_image"
+bash "$recipe/tests/rehearse-upgrade.sh" "$old_release" "$source/from-bin" "$old_image" \
+  /path/to/linux/binaries "$REFERENCE_COMPACT_IMAGE" \
+  "$client/node_modules/yaml/dist/index.js" "$PWD/upgrade-report.json"
+```
+
+The report names both releases, their digests and the downtime. The programs of
+this source do not name their commit. Set `NEW_PROGRAMS_COMMIT` to the commit
+that you built them from, and the report shows it beside the commit of the page
+and the test files. The script cannot check this value. The report's list
+`doesNotShow` names what the run leaves open.
 
 ## What the runner sets at deploy time
 
@@ -1315,8 +1575,9 @@ listener in `upstreams` serves the same path on the private namespace at
 
 - Recovery of a lost server. The [restore drill](#restore-drill) proves the
   backup on an isolated copy only.
-- Upgrade of this composition: no runner rehearses the products' upgrades
-  together on this host, and each product's operate page covers its own.
+- Upgrade of the separate containers of this composition.
+  [The rehearsal](#rehearse-the-upgrade) covers the shared process alone, and
+  each product's operate page covers its own upgrade.
 - Evidence. This service declares no Evidence project, so neither layout runs
   it and the recipe has no signing service for it.
 - A staff application. The desk page proves sign-in only; the journey calls
