@@ -20,7 +20,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from state_bundle import DNS_LABEL, BundleError, file_hashes, stderr_tail, verify_capture_age
+from state_bundle import DNS_LABEL, BundleError, capture_timestamp, file_hashes, stderr_tail, verify_capture_age
 
 CHART = Path(__file__).resolve().parent / "helm" / "registry-stack"
 PACKAGE_ANNOTATION = "registrystack.org/package-digest"
@@ -351,18 +351,21 @@ def verify_backup_receipt(receipt, namespace, release, database_id, digest, acti
 
 
 def verify_restored_database(status, receipt, database_id, digest):
-    """Check that a restored database is the one --database-id and its backup receipt name, on the staged package."""
+    """Check that a restored database is the one --database-id and its backup receipt name, on the staged package.
+
+    A physical copy has no receipt, so receipt is None and only the other checks run.
+    """
     if status.get("databaseId") != database_id:
         raise OperationError(
             "The restored database has another database ID than --database-id. "
-            "Restore the bundle into the intended database or correct --database-id."
+            "Restore the backup into the intended database or correct --database-id."
         )
-    if receipt.get("databaseId") != database_id:
+    if receipt is not None and receipt.get("databaseId") != database_id:
         raise OperationError(
             "The backup receipt names another database than --database-id. "
             "Use the receipt of the bundle you restored or correct --database-id."
         )
-    if (
+    if receipt is not None and (
         not isinstance(receipt.get("packageDigest"), str) or not receipt.get("activationId")
         or status.get("activePackageDigest") != receipt["packageDigest"]
         or status.get("activationId") != receipt["activationId"]
@@ -376,7 +379,24 @@ def verify_restored_database(status, receipt, database_id, digest):
             "The restored database runs another package than the values file stages. "
             "Stage the package the backup was taken with."
         )
-    verify_active(status, digest, database_id)
+    try:
+        verify_active(status, digest, database_id)
+    except OperationError as error:
+        raise OperationError(
+            f"{error} If the backup was taken during an activation, restore another recovery point, or settle only "
+            "the activation as \"Resolve an interrupted upgrade\" in deploy/OPERATIONS.md describes. Then run "
+            "adopt-restored again, not upgrade."
+        ) from error
+
+
+def claimed_since_backup(claim, receipt):
+    """Whether the instance claim was recorded after the backup was captured, so on a restored copy of it."""
+    try:
+        return datetime.fromisoformat(claim["claimedAt"]) > capture_timestamp(receipt)
+    except (BundleError, ValueError) as error:
+        raise OperationError(
+            f"Cannot compare the instance claim with the backup receipt. {error} Use the receipt that snapshot wrote."
+        ) from error
 
 
 def operator_reference(value):
@@ -653,6 +673,11 @@ class Installation:
                 repair = f"roll Helm back to its last deployed revision with `{rollback}`"
             else:
                 repair = "repair the release by hand: Helm has no deployed revision to roll back to"
+            if self.args.action == "adopt-restored":
+                repair += (
+                    ". Keep the restored database offline meanwhile, because the repaired release can start BReg. "
+                    "Run `stop` if a release still exists, bring the database back"
+                )
             raise OperationError(
                 f"Helm release {release} is in {state} at revision {item.get('revision')}. An earlier Helm "
                 "command stopped before it finished, and Helm refuses every later change until it is repaired. "
@@ -1339,7 +1364,8 @@ class Installation:
             raise OperationError(f"{message} {resource} could not be read: {error}") from error
         return listed["items"]
 
-    def wait_for_pods(self, selector, message, resources=("pods",), deadline=None):
+    def wait_for_pods(self, selector, message, resources=("pods",), deadline=None, notice=None):
+        """Wait until every listed item has ended, or refuse with message. notice is printed once if any has not."""
         if deadline is None:
             deadline = time.monotonic() + self.args.timeout
         while (remaining := deadline - time.monotonic()) > 0:
@@ -1353,6 +1379,9 @@ class Installation:
             # A listed ReplicaSet has no phase, so it holds the wait.
             if all(item.get("status", {}).get("phase") in {"Succeeded", "Failed"} for item in items):
                 return
+            if notice:
+                print(f"registry-stack: {notice}", file=sys.stderr)
+                notice = None
             time.sleep(min(2, max(0, deadline - time.monotonic())))
         raise OperationError(message)
 
@@ -1557,7 +1586,10 @@ class Installation:
 
     def require_no_upgrade_record(self):
         if self.upgrade_record() is not None:
-            raise OperationError("An upgrade is pending. Use upgrade with the original chart, values and backup receipt.")
+            raise OperationError(
+                "An upgrade is pending. Use upgrade with the original chart, values and backup receipt. "
+                "If you restored the database, use adopt-restored instead."
+            )
 
     def bundle_configmap(self, reviewed):
         """Read one reviewed ConfigMap without exposing its contents in an error."""
@@ -1813,29 +1845,100 @@ class Installation:
 
     def adopt(self):
         self.require_no_ordinary_coordinator(self.target)
-        receipt = self.read_receipt()
-        self.require_no_upgrade_record()
+        messaging = self.target.get("messaging") or {}
+        if messaging.get("enabled") and messaging.get("serve") and not self.args.confirm_messages_settled:
+            raise OperationError(
+                "The values serve Messaging, and messages that waited in the backup would leave when it starts. "
+                "Nothing was changed. Set messaging.serve to false in the values file and run the command again. Then "
+                "mark the messages with `messagingctl messages park-restored` and settle them. If they are settled "
+                "already, run the command with --confirm-messages-settled."
+            )
+        physical = self.args.physical_copy
+        receipt = None if physical else self.read_receipt()
+        if self.upgrade_record() is not None:
+            raise OperationError(
+                f"An upgrade record from before the restore exists, the ConfigMap {self.upgrade_record_name}. Do not "
+                "run upgrade. Follow step 3 of \"Restore a physical copy\" in deploy/OPERATIONS.md, then run the same "
+                "command again."
+            )
         self.check_serving_render()
         live_values = self.values() if self.releases() else None
         if live_values is not None:
             self.require_no_ordinary_coordinator(live_values)
+            if live_values["breg"].get("serve"):
+                raise OperationError(
+                    "This release already serves BReg. Nothing was changed. If adopt-restored finished, nothing is "
+                    "left to do. If it stopped before it finished, or you restored a physical copy under this "
+                    "release, run `stop`, then run the same command again. The copy must be claimed before BReg "
+                    "serves it. If you restored a dump under this release, use a clean target Helm release instead."
+                )
+        # The recorded values do not show a Pod that outlived its Deployment.
+        self.wait_for_pods(
+            self.selector,
+            "Could not confirm that every Pod of this release has ended. One of them may serve the restored database. "
+            "Nothing was changed. Find out why they still run, then run the same command again. For a Pod on a lost "
+            "server, confirm that the server is off, then remove the node or the Pod. `stop` does not stop "
+            "Coordinator, Messaging or the Document Store: set their serve values to false in the applied Helm "
+            "values, and keep breg.serve false there.",
+            notice=f"Waiting up to {self.args.timeout} seconds for the Pods of this release to end.",
+        )
+        # The checks only read. Nothing changes until they pass.
+        digest = self.check_physical_copy() if physical else self.check_logical_copy(live_values, receipt)
+        # A claim that names this database does not prove that claim-adopt ran on this copy, because a physical copy
+        # keeps the claim it was taken with. Nothing serves the copy yet, so claiming it again is safe, and a retry
+        # does that rather than trust an earlier run.
+        self.job("claim-adopt", digest)
+        status = self.verify_ready(digest)
+        self.apply_release(serve=True)
+        return status
+
+    def check_logical_copy(self, live_values, receipt):
+        """Check a restored dump against its backup receipt and return its package digest."""
         report, digest = self.job("claim-status")
         claim = report.get("instanceClaim")
         if not isinstance(claim, dict) or not claim.get("claim") or type(claim.get("matches")) is not bool:
-            raise OperationError("The target did not show a restored logical copy with a prior instance claim.")
+            raise OperationError(
+                "The target did not show a restored logical copy with a prior instance claim. "
+                "Restore the bundle into the database that the database URLs name, then run the same command again."
+            )
         if live_values is not None and (
             not claim["matches"] or live_values["breg"]["package"]["expectedDigest"] != digest
         ):
             raise OperationError("Use a clean target Helm release for a logical restore.")
         # The status report answers for a copy that has not been adopted, with instanceClaim.matches false.
-        # Nothing changes until it matches the receipt.
         restored, _ = self.job("status", digest)
         verify_restored_database(restored, receipt, self.args.database_id, digest)
-        if not claim["matches"]:
-            self.job("claim-adopt", digest)
-        status = self.verify_ready(digest)
-        self.apply_release(serve=True)
-        return status
+        if claim["matches"] and not claimed_since_backup(claim["claim"], receipt):
+            raise OperationError(
+                "The instance claim already names this database and is not newer than the backup in the receipt, so "
+                "nothing shows that adopt-restored ever claimed this copy. Nothing was changed. If this is a physical "
+                "copy (a base backup, point-in-time recovery, storage snapshot or promoted standby), run the command "
+                "with --physical-copy instead of --backup-receipt. If you restored the bundle, either the database "
+                "URLs still name the original, or the clock of the database server is behind the backup host. Correct "
+                "that, then run the same command again. If it refuses again, restore the bundle again into an empty "
+                "database first."
+            )
+        return digest
+
+    def check_physical_copy(self):
+        """Check what a physical copy itself records, name what stays unchecked and return its package digest."""
+        # A stopped release may record another package: the recovery point can lie before an upgrade.
+        restored, digest = self.job("status")
+        verify_restored_database(restored, None, self.args.database_id, digest)
+        if (restored.get("instanceClaim") or {}).get("matches") is not True:
+            raise OperationError(
+                "The instance claim names another database, so this is not a physical copy. For a restored dump, run "
+                "the command with --backup-receipt instead of --physical-copy."
+            )
+        print(
+            f"registry-stack: A physical copy has no backup receipt. Checked: database ID {self.args.database_id}, "
+            f"active package {digest} as staged, and a ready activation {restored['activationId']}. Not checked: "
+            "which backup this copy came from, whether it reached the intended recovery point, and whether this is "
+            "the copy and not the original. Compare the activation with your backup record. This path has not been run "
+            "on a Kubernetes cluster by the project yet.",
+            file=sys.stderr,
+        )
+        return digest
 
 
 def bind_service_bundle(args, snapshot):
@@ -1943,11 +2046,23 @@ def main():
             help="Change or ticket reference that BReg and Coordinator record, as a keyed hash, with a package "
             "activation. Needed only when the command activates a package.",
         )
-    restore = commands.add_parser("adopt-restored", help="Adopt a logical restore after permanently fencing the source.")
+    restore = commands.add_parser("adopt-restored", help="Adopt a restored copy after permanently fencing the source.")
     restore.add_argument("--confirm-original-fenced", action="store_true", required=True)
-    restore.add_argument(
-        "--backup-receipt", type=Path, required=True,
+    origin = restore.add_mutually_exclusive_group(required=True)
+    origin.add_argument(
+        "--backup-receipt", type=Path,
         help="Receipt of the backup bundle that was restored. The restored database must match it.",
+    )
+    origin.add_argument(
+        "--physical-copy", action="store_true",
+        help="The database is a physical copy: a base backup, point-in-time recovery, storage snapshot or promoted "
+        "standby. It has no receipt, and its claim is always adopted again before BReg serves. Not run on a "
+        "Kubernetes cluster by the project yet: rehearse it first.",
+    )
+    restore.add_argument(
+        "--confirm-messages-settled", action="store_true",
+        help="States that the messages that waited in the backup are marked and settled. Required when the values "
+        "serve Messaging, because it sends the ones that still wait.",
     )
     args = parser.parse_args()
     explicit = (args.namespace, args.release, args.database_id, args.values, args.chart)
@@ -2014,7 +2129,10 @@ def run_operation(args):
             print(json.dumps(report, indent=2))
         elif args.action == "stop":
             installation.stop()
-            print("Serving workloads are stopped. Helm keeps the release stopped until install, with the same values, or upgrade reopens it.")
+            print(
+                "Serving workloads are stopped. Helm keeps the release stopped until install, with the same values, or "
+                "upgrade reopens it. If you restore the database, use adopt-restored instead."
+            )
         elif args.action == "adopt-restored":
             print(json.dumps(installation.adopt(), indent=2))
         elif (result := installation.apply()) is not None:

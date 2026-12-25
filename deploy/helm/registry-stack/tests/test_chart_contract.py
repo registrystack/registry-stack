@@ -10,6 +10,7 @@ import ipaddress
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -4746,6 +4747,178 @@ class OperatorCommandTest(OperatorValues):
         self.assertEqual(self.release["session"]["reviewDoor"], {"enabled": True})
         self.run_command("install")
         self.assertEqual(self.review_ports[-2:], ["", "8131"])
+
+
+class OneTimeJobExampleTest(ChartTest):
+    """The one-time Job of deploy/OPERATIONS.md, compared with the Job the chart renders."""
+
+    GUIDE = CHART.parents[1] / "OPERATIONS.md"
+    CATALOG = CHART.parents[2] / "crates" / "registry-cli-docs" / "catalog.json"
+    TOOLS = {"breg": "bregctl", "messaging": "messagingctl"}
+    # Stands in for k3s: converts the manifests as kubectl does, refuses empty
+    # input, keeps what the example creates and records every call.
+    K3S = r"""#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >> "$RECORD/calls"
+case "$*" in
+  "kubectl create --dry-run=client -f - -o json") "$YQ" "$CONVERT" -o=json | grep . ;;
+  "kubectl create -f -") cat > "$RECORD/created.json" && [[ -s "$RECORD/created.json" ]] ;;
+  *" get job "*) printf '%s' "$CONDITIONS" ;;
+esac
+"""
+    # kubectl prints the objects one after the other, or as one List.
+    CONVERSIONS = {
+        "objects": ["eval", "."],
+        "list": ["eval-all", '[.] | {"apiVersion": "v1", "kind": "List", "items": .}'],
+    }
+
+    def setUp(self):
+        guide = self.GUIDE.read_text(encoding="utf-8")
+        self.section = guide.split("### Restore a physical copy\n", 1)[1].split("\n### ", 1)[0]
+        blocks = [block for block in re.findall(r"^```bash\n(.*?)^```$", self.section, re.M | re.S)
+                  if "one_time_job() {" in block]
+        self.assertEqual(len(blocks), 1, "the page needs one one-time Job example")
+        self.example = blocks[0]
+        self.uses = [
+            (product, name, shlex.split(command))
+            for product, name, command in re.findall(
+                r"one_time_job (breg|messaging) (\S+) ([^`\n]+)", self.section)
+        ]
+
+    def run_example(self, product, name, command, conversion="objects", conditions="Complete",
+                    base=(FIXTURE, WORKFLOW), overrides=None):
+        """Run the example as the page shows it and return what it created and called."""
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        record = Path(directory.name)
+        # The reader keeps Coordinator and Messaging off until BReg is adopted.
+        layer = record / "overrides.json"
+        layer.write_text(json.dumps(
+            overrides or {"coordinator": {"serve": False}, "messaging": {"serve": False}}))
+        self.values = (*base, layer)
+        k3s = record / "k3s"
+        k3s.write_text(self.K3S.replace('"$CONVERT"', shlex.join(self.CONVERSIONS[conversion])))
+        k3s.chmod(0o755)
+        script = self.example
+        for shown, local in (
+            ("/usr/local/lib/registry-stack/helm ", shlex.quote(HELM) + " "),
+            ("VALUES=/srv/registry-directory/inputs/values.json\n",
+             "VALUES=" + ",".join(map(str, self.values)) + "\n"),
+        ):
+            self.assertEqual(script.count(shown), 1, shown)
+            script = script.replace(shown, local)
+        result = run(
+            ["bash", "-c", script + '\none_time_job "$@"\n', "example", product, name, *command],
+            cwd=CHART.parents[2],
+            env={"PATH": f"{record}:{os.environ['PATH']}", "HOME": str(record), "RECORD": str(record),
+                 "YQ": YQ, "CONDITIONS": conditions},
+        )
+        created = run(["jq", "-s", "."], input=(record / "created.json").read_text(), check=True)
+        return result, json.loads(created.stdout), (record / "calls").read_text().splitlines()
+
+    def chart_job(self, product, name):
+        """What the chart itself renders for the operator's release and namespace."""
+        return render(
+            NO_SERVE + ["--set", "session.serve=false", "--set", "application.serve=false"]
+            + operation(product, name, "status"),
+            f"templates/{product}-operation-job.yaml",
+            values=self.values, release="directory", namespace="directory",
+        )
+
+    def test_the_example_changes_only_the_command_and_one_volume(self):
+        commands = {
+            "breg": ["history", "erase", "--request-file", "/etc/breg-secrets/erase-001.json", "--apply"],
+            "messaging": ["messages", "settle", "message with spaces", "--outcome", "sent"],
+        }
+        for product, command in commands.items():
+            for conversion in self.CONVERSIONS:
+                with self.subTest(product=product, conversion=conversion):
+                    result, created, _ = self.run_example(product, "once-001", command, conversion)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    expected = self.chart_job(product, "once-001")
+                    job = named(expected, "Job", f"directory-registry-stack-{product}-once-001")
+                    args = container(job, self.TOOLS[product])["args"]
+                    at = args.index("status")
+                    args[at:at + 1] = command
+                    if product == "breg":
+                        source = volumes(job)["migration-secret-source"]
+                        self.assertEqual(source.pop("secret"),
+                                         {"secretName": "breg-migration-inputs", "defaultMode": 444})
+                        source["projected"] = {"defaultMode": 444, "sources": [
+                            {"secret": {"name": "breg-migration-inputs"}},
+                            {"secret": {"name": "directory-one-time", "optional": True}},
+                        ]}
+                    self.assertEqual(created, expected)
+                    self.assert_invariants(created, f"{product} one-time Job")
+
+    def test_the_example_renders_from_values_that_serve_session_and_the_page_host(self):
+        result, created, _ = self.run_example(
+            "breg", "once-001", ["hook", "list"], base=(ONE_HOST,),
+            overrides={"breg": {"migrationSecrets": {"secretName": "breg-migration-v1"}}},
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("hook", container(of_kind(created, "Job")[0], "bregctl")["args"])
+
+    def test_the_example_waits_for_its_job_and_shows_the_report(self):
+        for conditions, code in (("SuccessCriteriaMet Complete", 0), ("FailureTarget Failed", 1)):
+            with self.subTest(conditions=conditions):
+                result, created, calls = self.run_example(
+                    "breg", "hooks-001", ["hook", "list"], conditions=conditions)
+                self.assertEqual(result.returncode, code, result.stderr)
+                job = of_kind(created, "Job")[0]["metadata"]["name"]
+                policy = of_kind(created, "NetworkPolicy")[0]["metadata"]["name"]
+                self.assertEqual(calls[2:], [
+                    f"kubectl -n directory get job {job} -o jsonpath={{.status.conditions[*].type}}",
+                    f"kubectl -n directory logs job/{job} --all-containers",
+                    f"kubectl -n directory delete networkpolicy {policy} --ignore-not-found",
+                ])
+
+    def test_every_one_time_job_on_the_page_renders_and_names_a_real_command(self):
+        commands = {}
+
+        def collect(node):
+            if isinstance(node, dict):
+                if "invocation" in node:
+                    commands[node["invocation"]] = {
+                        option["display"].split()[0] for option in node.get("options", [])}
+                for value in node.values():
+                    collect(value)
+            elif isinstance(node, list):
+                for value in node:
+                    collect(value)
+
+        collect(json.loads(self.CATALOG.read_text(encoding="utf-8")))
+        self.assertTrue(self.uses)
+        names = [name for _, name, _ in self.uses]
+        self.assertEqual(len(names), len(set(names)), "each Job on the page needs its own name")
+        for product, name, command in self.uses:
+            with self.subTest(name=name):
+                words = [word for word in command if not word.startswith("-")][:2]
+                self.assertEqual(command[:2], words)
+                options = commands[" ".join([self.TOOLS[product], *words])]
+                self.assertIn("--runtime-config", options)
+                used = {word for word in command if word.startswith("--")}
+                self.assertLessEqual(used, options)
+                result, _, _ = self.run_example(product, name, command)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                if "--request-file" in command:
+                    request = Path(command[command.index("--request-file") + 1])
+                    job = named(self.chart_job(product, name), "Job", f"directory-registry-stack-{product}-{name}")
+                    mount = mounts(container(job, self.TOOLS[product]))["secret-private"]
+                    self.assertEqual(str(request.parent), mount["mountPath"])
+                    self.assertRegex(
+                        self.section,
+                        rf"create secret generic directory-one-time --from-file=/\S*/{re.escape(request.name)}\n")
+
+    def test_the_page_repeats_what_it_can_before_breg_serves(self):
+        adopt = self.section.index("adopt-restored --confirm-original-fenced --physical-copy")
+        steps = {" ".join(command[:2]): self.section.index(f"{name} {command[0]}")
+                 for _, name, command in reversed(self.uses)}
+        for before in ("history erase", "hook list", "hook discard", "external-projection purge",
+                       "messages park-restored"):
+            self.assertLess(steps[before], adopt, before)
+        # Adoption holds the Record timers, so their state shows only after it.
+        self.assertGreater(steps["timer status"], adopt)
 
 
 class EvidenceStatusReconcileTest(ChartTest):

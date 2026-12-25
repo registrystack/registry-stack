@@ -32,6 +32,8 @@ OTHER_DIGEST = "sha256:" + "b" * 64
 REPOSITORY = Path(__file__).resolve().parents[2]
 PACKAGE_VALUES = {"breg": {"package": {"existingClaim": "package", "expectedDigest": DIGEST}}}
 ADOPT_RESTORED = ("adopt-restored", "--confirm-original-fenced")
+ADOPT_PHYSICAL = (*ADOPT_RESTORED, "--physical-copy")
+MESSAGES_SETTLED = "--confirm-messages-settled"
 RESTORED_ACTIVATION = "restored-activation"
 
 
@@ -2506,6 +2508,11 @@ class CommandLineTest(unittest.TestCase):
             "matches": False,
         }
         self.reported_database_id = "registry-test-db"
+        self.maintenance = "ready"
+        self.failing_claims = 0
+        self.failing_doctors = 0
+        self.failing_applies = 0
+        self.pods = []
         self.events = []
         self.operations = {}
         self.policies = {}
@@ -2513,13 +2520,31 @@ class CommandLineTest(unittest.TestCase):
         self.history = []
         self.write_receipt()
 
+    def physical_copy(self):
+        """A physical restore, which keeps the identity its instance claim names."""
+        self.restore_target()
+        self.claim["claim"].update(self.claim["live"])
+        self.claim["matches"] = True
+
+    def adoptions(self):
+        """Each kind of copy with the command that adopts it."""
+        return (
+            (self.restore_target, (*ADOPT_RESTORED, "--backup-receipt", str(self.receipt))),
+            (self.physical_copy, ADOPT_PHYSICAL),
+        )
+
+    def release(self, *, serve):
+        """An existing Helm release of the staged package."""
+        self.releases = [{"name": "directory"}]
+        self.deployed = release_values(self.target, serve=serve)
+
     def write_receipt(self, **overrides):
         """The receipt of the bundle the restored database came from."""
         self.receipt = self.root / "backup-receipt.json"
         self.receipt.write_text(json.dumps({
             "namespace": "source-namespace", "release": "source-release", "databaseId": "registry-test-db",
             "packageDigest": DIGEST, "activationId": RESTORED_ACTIVATION,
-            "capturedAt": "2026-01-01T00:00:00+00:00", **overrides,
+            "capturedAt": "2026-11-20T12:00:00+00:00", **overrides,
         }))
 
     def adopt_restored(self):
@@ -2592,6 +2617,9 @@ class CommandLineTest(unittest.TestCase):
         self.events.append("helm upgrade")
         self.deployed = json.loads(data)
         self.releases = [{"name": "directory"}]
+        if self.failing_applies:
+            self.failing_applies -= 1
+            raise CommandFailed("Apply Helm release failed with exit 1.", "Error: context deadline exceeded")
         return ""
 
     def kubectl(self, verb, args, data):
@@ -2604,8 +2632,8 @@ class CommandLineTest(unittest.TestCase):
             if event:
                 self.events.append(event)
             return result
-        if verb == "get" and args[0] in ("jobs", "networkpolicies"):
-            return json.dumps({"items": []})
+        if verb == "get" and args[0] in ("jobs", "networkpolicies", "pods"):
+            return json.dumps({"items": self.pods if args[0] == "pods" else []})
         if verb == "create" and body["kind"] == "NetworkPolicy":
             name = body["metadata"]["name"]
             self.policies[name] = None
@@ -2616,8 +2644,9 @@ class CommandLineTest(unittest.TestCase):
             name = body["metadata"]["name"]
             self.assertIn(name, self.policies)
             self.events.append(f"job {self.operations[name]}")
-            if self.operations[name] == "claim-adopt":
-                self.claim.update(claim={**self.claim["live"], "epoch": 8, "claimedAt": "2026-11-21T10:00:00Z"}, matches=True)
+            if self.operations[name] == "claim-adopt" and not self.failing_claims:
+                epoch = self.claim["claim"]["epoch"] + 1
+                self.claim.update(claim={**self.claim["live"], "epoch": epoch, "claimedAt": "2026-11-21T10:00:00Z"}, matches=True)
             return json.dumps({"metadata": {"uid": f"{name}-uid"}})
         if verb == "patch":
             self.policies[args[1]] = json.loads(args[-1])["metadata"]["ownerReferences"][0]["uid"]
@@ -2640,15 +2669,27 @@ class CommandLineTest(unittest.TestCase):
         if kind == "claim-status":
             claim = {} if self.claim is None else {"instanceClaim": copy.deepcopy(self.claim)}
             return {**envelope, "command": "instance-claim status", **claim}
+        if kind == "claim-adopt" and self.failing_claims:
+            self.failing_claims -= 1
+            return {**envelope, "ok": False, "command": "instance-claim adopt", "diagnostics": [{"code": "instance-claim.unavailable"}]}
         if kind == "claim-adopt":
             return {**envelope, "command": "instance-claim adopt"}
         if kind == "status":
             return {
                 **envelope, "command": "status", "databaseId": self.reported_database_id,
                 "activePackageDigest": DIGEST, "activationId": RESTORED_ACTIVATION, "roleMode": "split",
-                "maintenanceStatus": "ready", "maintenanceTargetPackageDigest": None,
+                "maintenanceStatus": self.maintenance, "maintenanceTargetPackageDigest": None,
+                "instanceClaim": {"matches": self.claim["matches"]},
+            }
+        if kind == "plan":
+            return {
+                **envelope, "command": "plan", "packageDigest": DIGEST, "activePackageDigest": DIGEST,
+                "roleMode": "split", "pending": False, "activation": "none",
             }
         self.assertEqual(kind, "doctor")
+        if self.failing_doctors:
+            self.failing_doctors -= 1
+            return {**envelope, "ok": False, "command": "doctor", "diagnostics": [{"code": "startup.oidc.refused"}]}
         # BReg does not start a copy whose instance claim names another database.
         matches = self.claim["matches"]
         return {**envelope, "ok": matches, "command": "doctor", "diagnostics": [] if matches else [{"code": "startup.instance-claim"}]}
@@ -2673,30 +2714,79 @@ class CommandLineTest(unittest.TestCase):
         self.assertEqual(json.loads(stdout), self.report("status"))
         self.assertEqual(self.deployed, release_values(self.target, serve=True))
 
-    def test_adopt_restored_resumes_an_adopted_copy_without_adopting_again(self):
-        self.claim["matches"] = True
-        self.releases = [{"name": "directory"}]
-        self.deployed = release_values(self.target, serve=True)
-        code, stdout, stderr = self.adopt_restored()
-        self.assertEqual((code, stderr), (0, ""))
-        self.assertEqual(self.events, [
-            "lease acquire", "helm release state", "helm template serving", "helm list", "helm get values", "job claim-status", "job status", "job status", "job doctor",
-            "helm upgrade", "lease release",
-        ])
-        self.assertEqual(json.loads(stdout)["activationId"], "restored-activation")
+    def test_adoption_refuses_a_serving_release_and_claims_the_copy_after_stop(self):
+        for prepare, action in self.adoptions():
+            with self.subTest(action=action[2]):
+                prepare()
+                self.failing_applies = 1
+                code, _, stderr = self.run_operator(*action)
+                self.assertEqual(code, 1)
+                self.assertIn("Apply Helm release failed", stderr)
+                self.events.clear()
+                self.assert_adoption_refused(
+                    self.run_operator(*action), "already serves BReg", "nothing is left to do", "run `stop`",
+                    "If you restored a dump under this release, use a clean target Helm release instead",
+                )
+                self.assertFalse([event for event in self.events if event.startswith("job ")])
+                code, _, _ = self.run_operator("stop")
+                self.assertEqual(code, 0)
+                self.events.clear()
+                code, _, _ = self.run_operator(*action)
+                self.assertEqual(code, 0)
+                self.assertLess(self.events.index("job claim-adopt"), self.events.index("helm upgrade"))
+                self.assertEqual(self.claim["claim"]["epoch"], 9)
+                self.assertEqual(self.deployed, release_values(self.target, serve=True))
+
+    def test_a_database_replaced_under_a_serving_release_is_refused_with_either_option(self):
+        for _, action in self.adoptions():
+            with self.subTest(action=action[2]):
+                self.physical_copy()
+                self.release(serve=True)
+                self.assert_adoption_refused(self.run_operator(*action), "already serves BReg", "run `stop`")
+
+    def test_adoption_waits_until_no_pod_of_the_release_runs(self):
+        for prepare, action in self.adoptions():
+            for stopped in (True, False):
+                with self.subTest(action=action[2], stopped=stopped):
+                    prepare()
+                    if stopped:
+                        self.release(serve=False)
+                        # The claim of an earlier adoption that stopped.
+                        self.claim["claim"].update(self.claim["live"], claimedAt="2026-11-21T10:00:00Z")
+                        self.claim["matches"] = True
+                    self.pods = [{"status": {"phase": "Succeeded"}}, {"status": {"phase": "Running"}}]
+                    waiting = "registry-stack: Waiting up to 5 seconds for the Pods of this release to end.\n"
+                    clock, slept = clock_with()
+                    with patch("stack_operator.time", clock):
+                        refused = self.run_operator(*action)
+                    self.assert_adoption_refused(
+                        refused, "Could not confirm that every Pod of this release has ended", "Nothing was changed",
+                        "a lost server", "`stop` does not stop Coordinator, Messaging", "keep breg.serve false",
+                    )
+                    self.assertEqual(refused[2].count(waiting), 1)
+                    self.assertEqual(sum(slept), 5)
+                    self.pods.pop()
+                    self.events.clear()
+                    code, _, stderr = self.run_operator(*action)
+                    self.assertEqual(code, 0)
+                    self.assertNotIn(waiting, stderr)
+                    self.assertLess(self.events.index("job claim-adopt"), self.events.index("helm upgrade"))
 
     def test_adopt_restored_refuses_a_target_that_is_not_a_clean_restore(self):
         other_package = copy.deepcopy(self.target)
         other_package["breg"]["package"]["expectedDigest"] = OTHER_DIGEST
-        existing = {"releases": [{"name": "directory"}], "deployed": release_values(self.target, serve=True)}
+        existing = {"releases": [{"name": "directory"}], "deployed": release_values(self.target, serve=False)}
         cases = (
-            ("pending upgrade", {"upgrade_record": {"data": {}}}, "An upgrade is pending"),
+            (
+                "upgrade record", {"upgrade_record": {"data": {}}},
+                "An upgrade record from before the restore exists.*Do not run upgrade.*step 3 of \"Restore a physical copy\"",
+            ),
             ("fresh database", {"claim": {**self.claim, "claim": None}}, "The target did not show a restored logical copy"),
             ("report without an instance claim", {"claim": None}, "The target did not show a restored logical copy"),
             ("existing release", existing, "Use a clean target Helm release"),
             (
                 "release of another package",
-                {**existing, "claim": {**self.claim, "matches": True}, "deployed": release_values(other_package, serve=True)},
+                {**existing, "claim": {**self.claim, "matches": True}, "deployed": release_values(other_package, serve=False)},
                 "Use a clean target Helm release",
             ),
         )
@@ -2769,8 +2859,7 @@ class CommandLineTest(unittest.TestCase):
 
     def test_adopt_restored_resume_refuses_a_receipt_of_another_activation(self):
         self.claim["matches"] = True
-        self.releases = [{"name": "directory"}]
-        self.deployed = release_values(self.target, serve=True)
+        self.release(serve=False)
         self.write_receipt(activationId="other-activation")
         code, stdout, stderr = self.adopt_restored()
         self.assertEqual((code, stdout), (1, ""))
@@ -2784,6 +2873,239 @@ class CommandLineTest(unittest.TestCase):
         self.assertEqual((code, stdout), (2, ""))
         self.assertIn("--backup-receipt", stderr)
         self.assertEqual(self.events, [])
+
+    def test_adopt_restored_takes_a_receipt_or_a_physical_copy_and_always_the_fencing_statement(self):
+        cases = (
+            ((*ADOPT_PHYSICAL, "--backup-receipt", str(self.receipt)), "not allowed with argument"),
+            (("adopt-restored", "--physical-copy"), "--confirm-original-fenced"),
+        )
+        for action, message in cases:
+            with self.subTest(action=action):
+                code, stdout, stderr = self.run_operator(*action)
+                self.assertEqual((code, stdout), (2, ""))
+                self.assertIn(message, stderr)
+                self.assertEqual(self.events, [])
+
+    def assert_adoption_refused(self, result, *messages):
+        code, stdout, stderr = result
+        self.assertEqual((code, stdout), (1, ""))
+        for message in messages:
+            self.assertIn(message, stderr)
+        self.assertNotIn("job claim-adopt", self.events)
+        self.assertNotIn("helm upgrade", self.events)
+        self.assertEqual(self.events[-1], "lease release")
+
+    def test_adopt_restored_refuses_to_guess_why_the_claim_already_names_the_database(self):
+        self.physical_copy()
+        self.assert_adoption_refused(
+            self.adopt_restored(),
+            "registry-stack: The instance claim already names this database",
+            "physical copy", "--physical-copy instead of --backup-receipt",
+            "If you restored the bundle", "the database URLs still name the original",
+            "the clock of the database server is behind the backup host",
+        )
+
+    def test_adopt_restored_needs_a_claim_that_is_newer_than_the_backup(self):
+        for claimed, accepted in (("2026-11-20T12:00:00Z", False), ("2026-11-20T12:00:01Z", True)):
+            with self.subTest(claimed=claimed):
+                self.physical_copy()
+                self.claim["claim"]["claimedAt"] = claimed
+                result = self.adopt_restored()
+                if accepted:
+                    self.assertEqual(result[0], 0)
+                    self.assertIn("job claim-adopt", self.events)
+                else:
+                    self.assert_adoption_refused(result, "is not newer than the backup")
+
+    def test_adopt_restored_checks_a_matching_claim_under_a_stopped_release(self):
+        self.physical_copy()
+        self.release(serve=False)
+        self.assert_adoption_refused(
+            self.adopt_restored(),
+            "registry-stack: The instance claim already names this database",
+            "--physical-copy instead of --backup-receipt", "If you restored the bundle",
+        )
+        # A claim newer than the backup belongs to an adoption that stopped. Nothing serves, so it is claimed again.
+        self.claim["claim"]["claimedAt"] = "2026-11-21T10:00:00Z"
+        self.events.clear()
+        code, _, stderr = self.adopt_restored()
+        self.assertEqual((code, stderr), (0, ""))
+        self.assertLess(self.events.index("job claim-adopt"), self.events.index("helm upgrade"))
+        self.assertEqual(self.deployed, release_values(self.target, serve=True))
+
+    def test_adoption_starts_messaging_only_with_the_statement_that_the_messages_are_settled(self):
+        serving = {**self.target, "messaging": {"enabled": True, "serve": True}}
+        for prepare, action in self.adoptions():
+            with self.subTest(action=action[2]):
+                prepare()
+                self.assert_adoption_refused(
+                    self.run_operator(*action, values=serving), "messages that waited in the backup", "Nothing was changed",
+                    "messaging.serve to false", "`messagingctl messages park-restored`", MESSAGES_SETTLED,
+                )
+                self.assertFalse([event for event in self.events if event.startswith("job ")])
+                code, _, _ = self.run_operator(*action, MESSAGES_SETTLED, values=serving)
+                self.assertEqual(code, 0)
+                self.assertEqual(self.deployed, release_values(serving, serve=True))
+
+    def test_adoption_needs_no_statement_about_messages_while_messaging_stays_off(self):
+        for prepare, action in self.adoptions():
+            for messaging in ({"enabled": True, "serve": False}, {"enabled": False, "serve": True}):
+                with self.subTest(action=action[2], messaging=messaging):
+                    prepare()
+                    code, _, stderr = self.run_operator(*action, values={**self.target, "messaging": messaging})
+                    self.assertEqual(code, 0)
+                    self.assertNotIn(MESSAGES_SETTLED, stderr)
+
+    def test_the_statement_about_messages_belongs_to_adopt_restored(self):
+        code, _, stderr = self.run_operator("install", MESSAGES_SETTLED)
+        self.assertEqual(code, 2)
+        self.assertIn(MESSAGES_SETTLED, stderr)
+        self.assertEqual(self.events, [])
+
+    def test_a_new_backup_and_upgrade_turn_messaging_on_after_an_adoption(self):
+        held = {**self.target, "messaging": {"enabled": True, "serve": False}}
+        code, _, _ = self.run_operator(*ADOPT_RESTORED, "--backup-receipt", str(self.receipt), values=held)
+        self.assertEqual(code, 0)
+        code, _, _ = self.run_operator("stop", values=held)
+        self.assertEqual(code, 0)
+        self.write_receipt(
+            namespace="directory", release="directory", snapshotId="a" * 64, manifestSha256="b" * 64,
+            capturedAt=datetime.now(timezone.utc).isoformat(),
+        )
+        self.events.clear()
+        serving = {**self.target, "messaging": {"enabled": True, "serve": True}}
+        code, _, stderr = self.run_operator("upgrade", "--backup-receipt", str(self.receipt), values=serving)
+        self.assertEqual((code, stderr), (0, ""))
+        self.assertEqual([event for event in self.events if event.startswith(("job ", "helm upgrade"))],
+                         ["job status", "job plan", "job status", "job doctor", "helm upgrade"])
+        self.assertEqual(self.deployed, release_values(serving, serve=True))
+        self.assertIs(self.deployed["messaging"]["serve"], True)
+
+    def test_stop_and_another_adoption_turn_messaging_on_for_a_physical_copy(self):
+        self.physical_copy()
+        held = {**self.target, "messaging": {"enabled": True, "serve": False}}
+        for action in (ADOPT_PHYSICAL, ("stop",)):
+            code, _, _ = self.run_operator(*action, values=held)
+            self.assertEqual(code, 0)
+        self.events.clear()
+        serving = {**self.target, "messaging": {"enabled": True, "serve": True}}
+        code, _, _ = self.run_operator(*ADOPT_PHYSICAL, MESSAGES_SETTLED, values=serving)
+        self.assertEqual(code, 0)
+        self.assertEqual([event for event in self.events if event.startswith(("job ", "helm upgrade"))],
+                         ["job status", "job claim-adopt", "job status", "job doctor", "helm upgrade"])
+        self.assertEqual(self.claim["claim"]["epoch"], 9)
+        self.assertEqual(self.deployed, release_values(serving, serve=True))
+
+    def test_install_beside_an_upgrade_record_names_the_command_for_a_restored_database(self):
+        self.upgrade_record = {"data": {}}
+        code, _, stderr = self.run_operator("install")
+        self.assertEqual(code, 1)
+        self.assertIn("An upgrade is pending. Use upgrade with the original chart, values and backup receipt.", stderr)
+        self.assertIn("If you restored the database, use adopt-restored instead.", stderr)
+        self.assertFalse([event for event in self.events if event.startswith(("job ", "helm upgrade"))])
+
+    def test_stop_names_the_command_for_a_restored_database(self):
+        self.release(serve=True)
+        code, stdout, stderr = self.run_operator("stop")
+        self.assertEqual((code, stderr), (0, ""))
+        self.assertIn("If you restore the database, use adopt-restored instead.", stdout)
+
+    def test_adopt_restored_refuses_a_matching_claim_with_a_receipt_without_a_capture_time(self):
+        self.physical_copy()
+        for captured in (None, "yesterday", "2026-11-20T12:00:00"):
+            with self.subTest(captured=captured):
+                self.write_receipt(capturedAt=captured)
+                self.assert_adoption_refused(self.adopt_restored(), "Use the receipt that snapshot wrote")
+
+    def test_adopt_restored_retry_claims_the_logical_copy_again_before_it_first_serves(self):
+        self.failing_doctors = 1
+        code, stdout, stderr = self.adopt_restored()
+        self.assertEqual((code, stdout), (1, ""))
+        self.assertIn("startup.oidc.refused", stderr)
+        self.assertEqual(self.releases, [])
+        self.assertTrue(self.claim["matches"])
+        self.events.clear()
+        code, stdout, stderr = self.adopt_restored()
+        self.assertEqual((code, stderr), (0, ""))
+        self.assertEqual(self.events, [
+            "lease acquire", "helm release state", "helm template serving", "helm list", "job claim-status", "job status",
+            "job claim-adopt", "job status", "job doctor",
+            "helm upgrade", "lease release",
+        ])
+        self.assertEqual(self.deployed, release_values(self.target, serve=True))
+
+    def test_physical_copy_is_claimed_again_before_it_serves_and_names_what_was_not_checked(self):
+        self.physical_copy()
+        self.receipt.unlink()
+        code, stdout, stderr = self.run_operator(*ADOPT_PHYSICAL)
+        self.assertEqual(code, 0)
+        self.assertEqual(self.events, [
+            "lease acquire", "helm release state", "helm template serving", "helm list", "job status",
+            "job claim-adopt", "job status", "job doctor",
+            "helm upgrade", "lease release",
+        ])
+        self.assertEqual(self.claim["claim"]["epoch"], 8)
+        self.assertEqual(json.loads(stdout), self.report("status"))
+        self.assertEqual(self.deployed, release_values(self.target, serve=True))
+        self.assertRegex(stderr, "^registry-stack: A physical copy has no backup receipt")
+        for text in ("Not checked:", "the copy and not the original", "recovery point", DIGEST, RESTORED_ACTIVATION,
+                     "has not been run on a Kubernetes cluster"):
+            self.assertIn(text, stderr)
+
+    def test_physical_copy_names_what_was_not_checked_before_it_changes_anything(self):
+        self.physical_copy()
+        self.failing_claims = 1
+        code, _, stderr = self.run_operator(*ADOPT_PHYSICAL)
+        self.assertEqual(code, 1)
+        self.assertRegex(stderr, r"Not checked: [^\n]*\nregistry-stack: BReg claim-adopt failed")
+
+    def test_physical_copy_retry_claims_again_before_it_first_serves(self):
+        self.physical_copy()
+        self.failing_doctors = 1
+        code, _, stderr = self.run_operator(*ADOPT_PHYSICAL)
+        self.assertEqual(code, 1)
+        self.assertIn("startup.oidc.refused", stderr)
+        self.assertNotIn("helm upgrade", self.events)
+        self.events.clear()
+        code, _, _ = self.run_operator(*ADOPT_PHYSICAL)
+        self.assertEqual(code, 0)
+        self.assertLess(self.events.index("job claim-adopt"), self.events.index("helm upgrade"))
+        self.assertEqual(self.claim["claim"]["epoch"], 9)
+
+    def test_physical_copy_replaces_a_stopped_release_of_a_later_package(self):
+        # A recovery point before an upgrade leaves the later package in Helm.
+        self.physical_copy()
+        later = copy.deepcopy(self.target)
+        later["breg"]["package"]["expectedDigest"] = OTHER_DIGEST
+        self.releases = [{"name": "directory"}]
+        self.deployed = release_values(later, serve=False)
+        code, _, _ = self.run_operator(*ADOPT_PHYSICAL)
+        self.assertEqual(code, 0)
+        self.assertLess(self.events.index("job claim-adopt"), self.events.index("helm upgrade"))
+        self.assertEqual(self.deployed, release_values(self.target, serve=True))
+
+    def test_physical_copy_refuses_a_database_that_differs_from_the_command_and_the_staged_package(self):
+        other_package = copy.deepcopy(self.target)
+        other_package["breg"]["package"]["expectedDigest"] = OTHER_DIGEST
+        logical = {"systemIdentifier": "7300000000000000000", "databaseOid": 16400, "epoch": 7, "claimedAt": "2026-11-20T10:00:00Z"}
+        cases = (
+            ("database ID", {"reported_database_id": "other-registry-db"}, None,
+             ("The restored database has another database ID than --database-id", "correct --database-id")),
+            ("package", {}, other_package,
+             ("The restored database runs another package than the values file stages", "Stage the package")),
+            ("interrupted activation", {"maintenance": "applying"}, None,
+             ("did not verify the expected ready database", "Resolve an interrupted upgrade",
+              "Then run adopt-restored again, not upgrade", "another recovery point")),
+            ("logical copy", {"claim": {"live": {}, "claim": logical, "matches": False}}, None,
+             ("The instance claim names another database", "--backup-receipt instead of --physical-copy")),
+            ("upgrade record", {"upgrade_record": {"data": {}}}, None,
+             ("An upgrade record from before the restore exists", "Do not run upgrade", "step 3 of \"Restore a physical copy\"")),
+        )
+        for description, state, values, messages in cases:
+            with self.subTest(description=description):
+                self.physical_copy()
+                vars(self).update(copy.deepcopy(state))
+                self.assert_adoption_refused(self.run_operator(*ADOPT_PHYSICAL, values=values), *messages)
 
     def test_values_file_without_the_package_is_refused_before_any_command(self):
         for values, path in (
@@ -2822,6 +3144,9 @@ class CommandLineTest(unittest.TestCase):
                 self.assertIn("Helm release directory is in pending-upgrade at revision 6", stderr)
                 self.assertIn("helm --kube-context restore-target --namespace directory rollback directory 5", stderr)
                 self.assertIn("run the same command again", stderr)
+                # The revision Helm returns to can serve BReg.
+                self.assertEqual("Keep the restored database offline" in stderr, action[0] == "adopt-restored")
+                self.assertEqual("Run `stop` if a release still exists" in stderr, action[0] == "adopt-restored")
                 self.assertFalse([event for event in self.events if event.startswith(("job ", "helm upgrade"))])
                 self.assertEqual(self.events[-1], "lease release")
 
