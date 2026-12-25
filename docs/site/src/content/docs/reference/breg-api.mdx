@@ -147,12 +147,12 @@ Production and development return the same fields even in the largest permitted 
 
 ```text
 $filter=status eq 'active' and (region in ('north','east') or startswith(label,'Depot'))
-$filter=not contains(label,'closed') and validFrom ge 2026-01-01
+$filter=not contains(label,'closed') and validFrom ge '2026-01-01'
 $filter=within(caseUnit,'2f1c0f4e-6c0e-4a53-9f39-0d8d1a2b7c11')
 bbox=30.0,-2.1,30.9,-1.8
 ```
 
-Strings use single quotes, numbers and dates are bare, and `null` compares with `eq` and `ne`.
+Strings, dates and times use single quotes, numbers are bare, and `null` compares with `eq` and `ne`.
 `within(<field>,'<id>')` matches Records whose filterable reference names the given Record or one below it, on fields that reference a type with [`hierarchy`](../../configure/breg-access/#grant-an-area-and-everything-below-it).
 It narrows the Records the caller can already read. An unknown id, or one with no such Records, answers an ordinary empty page.
 
