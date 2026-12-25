@@ -1279,7 +1279,7 @@ against the original seal, plans and applies it with the predecessor still
 pinned in the runtime configuration, and checks that the restarted service
 serves the same Record with the successor active. A cross-release rehearsal uses
 the unchanged registry model. A rehearsal with the same compiler release on
-both sides adds one optional field to exercise activation.
+both sides adds one optional field with an `allowedWhen` condition to exercise activation.
 
 The released binaries leave a draft and a submitted Proposal open on the
 example's Action, which the rehearsal holds for manual Apply. The draft must
@@ -1291,7 +1291,7 @@ later cannot apply a submission from before v0.61.0. For that upgrade, Apply
 must answer `410 proposal.evaluation-contract-retired`, and the rehearsal then
 cancels the submission. For any other pair of releases, the rehearsal applies
 it with its original submission version and effect digest and reads back the
-created Record. With the same compiler release, the optional field
+created Record. With the same compiler release, the condition on the field
 changes the shape of the contact the Action creates. The draft must take the
 new Action revision. Only the submission must show `package-changed`, with
 its version and effect digest intact. The rehearsal cancels it through the
